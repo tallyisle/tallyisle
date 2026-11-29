@@ -1,0 +1,946 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../app/adaptive.dart';
+import '../../data/automation/ocr_service.dart';
+import '../../domain/rules/ocr_bill_rules.dart';
+import '../../domain/rules/smart_bill_nlp_rules.dart';
+import '../../domain/rules/url_scheme_rules.dart' show parseUrlMoney;
+import '../common/common.dart';
+import '../common/desktop_modal_page.dart';
+import 'automation_providers.dart';
+
+/// Opens a centered borderless `20dp` [Dialog] (`maxWidth: 520`) on desktop or
+/// a `20dp` modal bottom sheet with drag handle and keyboard-inset padding on
+/// mobile.
+Future<T?> showAutomationAdaptiveSheetOrDialog<T>(
+  BuildContext context, {
+  Key? panelKey,
+  required Widget Function(BuildContext panelContext) builder,
+}) {
+  if (DesktopAdaptive.isDesktop(context)) {
+    return showDialog<T>(
+      context: context,
+      builder: (dialogCtx) {
+        final scheme = Theme.of(dialogCtx).colorScheme;
+        final maxHeight = (MediaQuery.sizeOf(dialogCtx).height - 48.0).clamp(
+          240.0,
+          720.0,
+        );
+        return Dialog(
+          key: panelKey,
+          elevation: 0,
+          backgroundColor: scheme.surface,
+          surfaceTintColor: Colors.transparent,
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 24,
+            vertical: 24,
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: 520, maxHeight: maxHeight),
+            child: builder(dialogCtx),
+          ),
+        );
+      },
+    );
+  }
+
+  return showModalBottomSheet<T>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: true,
+    elevation: 0,
+    backgroundColor: Theme.of(context).colorScheme.surface,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    ),
+    builder: (ctx) {
+      final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
+      return Padding(
+        key: panelKey,
+        padding: EdgeInsets.only(bottom: bottomInset),
+        child: builder(ctx),
+      );
+    },
+  );
+}
+
+/// Shared layout shell for panels presented via
+/// [showAutomationAdaptiveSheetOrDialog]: header row with title + close button,
+/// scrollable body, and optional bottom action row.
+class AutomationAdaptivePanel extends StatelessWidget {
+  const AutomationAdaptivePanel({
+    super.key,
+    required this.title,
+    required this.body,
+    this.actions = const [],
+    this.onClose,
+  });
+
+  final String title;
+  final Widget body;
+  final List<Widget> actions;
+  final VoidCallback? onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDesktop = DesktopAdaptive.isDesktop(context);
+    final horizontalPad = isDesktop ? 20.0 : 16.0;
+    final closeCallback = onClose ?? () => Navigator.of(context).maybePop();
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            horizontalPad,
+            isDesktop ? 14 : 0,
+            isDesktop ? 10 : 8,
+            8,
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (isDesktop)
+                CloseButton(onPressed: closeCallback)
+              else
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: '关闭',
+                  onPressed: closeCallback,
+                  icon: const Icon(Icons.close),
+                ),
+            ],
+          ),
+        ),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(horizontalPad, 4, horizontalPad, 12),
+            child: body,
+          ),
+        ),
+        if (actions.isNotEmpty)
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                horizontalPad,
+                4,
+                horizontalPad,
+                isDesktop ? 16 : 14,
+              ),
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: actions,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Opens the adaptive candidate amount/remark editor sheet or dialog.
+Future<OcrBillCandidate?> showCandidateEditSheetOrDialog(
+  BuildContext context,
+  OcrBillCandidate candidate,
+) {
+  return showAutomationAdaptiveSheetOrDialog<OcrBillCandidate>(
+    context,
+    panelKey: const Key('ocr_edit_candidate_dialog'),
+    builder: (_) => _EditCandidatePanel(candidate: candidate),
+  );
+}
+
+class _EditCandidatePanel extends StatefulWidget {
+  const _EditCandidatePanel({required this.candidate});
+
+  final OcrBillCandidate candidate;
+
+  @override
+  State<_EditCandidatePanel> createState() => _EditCandidatePanelState();
+}
+
+class _EditCandidatePanelState extends State<_EditCandidatePanel> {
+  late final TextEditingController _amountController;
+  late final TextEditingController _remarkController;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _amountController = TextEditingController(
+      text: widget.candidate.money.decimal,
+    );
+    _remarkController = TextEditingController(text: widget.candidate.remark);
+  }
+
+  @override
+  void dispose() {
+    _amountController.dispose();
+    _remarkController.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    try {
+      final money = parseUrlMoney(_amountController.text, fieldLabel: '金额');
+      Navigator.of(context).pop(
+        widget.candidate.copyWith(
+          money: money,
+          remark: _remarkController.text.trim(),
+        ),
+      );
+    } catch (e) {
+      setState(() => _error = safeMessage(e));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return AutomationAdaptivePanel(
+      title: '修改识别记录',
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            key: const Key('ocr_edit_amount_input'),
+            controller: _amountController,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(labelText: '金额（元）'),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('ocr_edit_remark_input'),
+            controller: _remarkController,
+            decoration: const InputDecoration(labelText: '备注'),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 8),
+            Text(_error!, style: TextStyle(color: scheme.error)),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('ocr_edit_save_button'),
+          onPressed: _submit,
+          child: const Text('确定'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Shared `16dp` borderless status card summarizing the active OCR channel and
+/// AI parser status, with a compact [TallySoftButton] (`ocr_config_button`)
+/// opening [OcrAiSettingsPage].
+class OcrProviderStatusCard extends StatelessWidget {
+  const OcrProviderStatusCard({
+    super.key,
+    required this.provider,
+    required this.config,
+    required this.aiConfig,
+    required this.onConfigure,
+  });
+
+  final OcrProvider provider;
+  final OcrEndpointConfig config;
+  final AiBillParserConfig aiConfig;
+  final VoidCallback onConfigure;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final configured = provider.isConfigured;
+    final aiSuffix = aiConfig.isConfigured ? ' · 已开启 AI 智能解析' : '';
+    final description = switch (provider.id) {
+      'native_offline' => '本机离线识图引擎开箱即用，全程断网本地提取文字，零上传零费用$aiSuffix。',
+      'ai_vision' =>
+        '多模态 AI 识图：${aiConfig.chatCompletionsUri.host}（${aiConfig.model}）',
+      'configurable_http' => 'HTTP 接口地址：${config.endpointUrl}$aiSuffix',
+      _ =>
+        '${provider.capability.reason}；可点击右侧配置自定义 HTTP OCR 或 AI 大模型接口$aiSuffix。',
+    };
+
+    return Card(
+      key: const Key('ocr_provider_status_card'),
+      margin: EdgeInsets.zero,
+      elevation: 0,
+      surfaceTintColor: Colors.transparent,
+      clipBehavior: Clip.antiAlias,
+      color: tallyCardColor(context),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(kTallyCardRadius),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            Icon(
+              provider.id == 'native_offline'
+                  ? Icons.offline_bolt_outlined
+                  : (configured
+                        ? Icons.cloud_done_outlined
+                        : Icons.cloud_off_outlined),
+              color: configured ? scheme.primary : scheme.outline,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        provider.label,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Container(
+                        key: const Key('ocr_provider_status_badge'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: configured
+                              ? scheme.primaryContainer
+                              : scheme.errorContainer,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          provider.statusLabel,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontWeight: FontWeight.bold,
+                            color: configured
+                                ? scheme.onPrimaryContainer
+                                : scheme.onErrorContainer,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    description,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            TallySoftButton(
+              key: const Key('ocr_config_button'),
+              compact: true,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              onPressed: onConfigure,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  configured ? '识别设置' : '配置接口',
+                  maxLines: 1,
+                  softWrap: false,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Adaptive form page (`maxWidth: 680` on desktop, `560×720` centered modal
+/// when pushed via [pushDesktopModalOrMaterialRoute]) configuring pluggable
+/// image OCR channels and optional OpenAI-compatible AI parsing (`F-021`, `ADR-017`).
+class OcrAiSettingsPage extends ConsumerStatefulWidget {
+  const OcrAiSettingsPage({super.key, this.initialOcr, this.initialAi});
+
+  final OcrEndpointConfig? initialOcr;
+  final AiBillParserConfig? initialAi;
+
+  @override
+  ConsumerState<OcrAiSettingsPage> createState() => _OcrAiSettingsPageState();
+}
+
+class _OcrAiSettingsPageState extends ConsumerState<OcrAiSettingsPage> {
+  late OcrEndpointConfig _baseOcr;
+  late AiBillParserConfig _baseAi;
+
+  late OcrModePreference _mode;
+  late final TextEditingController _urlController;
+  late final TextEditingController _apiKeyController;
+
+  late bool _aiEnabled;
+  late bool _aiUseForImages;
+  late bool _aiFallbackOnly;
+  late final TextEditingController _aiBaseUrlController;
+  late final TextEditingController _aiModelController;
+  late final TextEditingController _aiApiKeyController;
+
+  ProviderSubscription<AsyncValue<OcrEndpointConfig>>? _ocrSub;
+  ProviderSubscription<AsyncValue<AiBillParserConfig>>? _aiSub;
+  final CommandIds _commandIds = CommandIds();
+
+  bool _userTouched = false;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final seedOcr =
+        widget.initialOcr ??
+        ref.read(ocrConfigProvider).value ??
+        const OcrEndpointConfig();
+    final seedAi =
+        widget.initialAi ??
+        ref.read(aiBillParserConfigProvider).value ??
+        const AiBillParserConfig();
+
+    _baseOcr = seedOcr;
+    _baseAi = seedAi;
+    _mode = seedOcr.effectiveMode;
+    _urlController = TextEditingController(text: seedOcr.endpointUrl);
+    _apiKeyController = TextEditingController(text: seedOcr.apiKey);
+
+    _aiEnabled = seedAi.enabled;
+    _aiUseForImages = seedAi.useForImages;
+    _aiFallbackOnly = seedAi.fallbackOnly;
+    _aiBaseUrlController = TextEditingController(text: seedAi.baseUrl);
+    _aiModelController = TextEditingController(text: seedAi.model);
+    _aiApiKeyController = TextEditingController(text: seedAi.apiKey);
+
+    if (widget.initialOcr == null) {
+      _ocrSub = ref.listenManual<AsyncValue<OcrEndpointConfig>>(
+        ocrConfigProvider,
+        (_, next) {
+          final loaded = next.value;
+          if (loaded != null) {
+            _applyLoadedOcrIfUntouched(loaded);
+          }
+        },
+      );
+    }
+    if (widget.initialAi == null) {
+      _aiSub = ref.listenManual<AsyncValue<AiBillParserConfig>>(
+        aiBillParserConfigProvider,
+        (_, next) {
+          final loaded = next.value;
+          if (loaded != null) {
+            _applyLoadedAiIfUntouched(loaded);
+          }
+        },
+      );
+    }
+    if (widget.initialOcr == null || widget.initialAi == null) {
+      unawaited(_loadStoredConfigs());
+    }
+  }
+
+  void _applyLoadedOcrIfUntouched(OcrEndpointConfig loaded) {
+    if (!mounted || _userTouched || _saving) return;
+    setState(() {
+      _baseOcr = loaded;
+      _mode = loaded.effectiveMode;
+      _urlController.text = loaded.endpointUrl;
+      _apiKeyController.text = loaded.apiKey;
+    });
+  }
+
+  void _applyLoadedAiIfUntouched(AiBillParserConfig loaded) {
+    if (!mounted || _userTouched || _saving) return;
+    setState(() {
+      _baseAi = loaded;
+      _aiEnabled = loaded.enabled;
+      _aiUseForImages = loaded.useForImages;
+      _aiFallbackOnly = loaded.fallbackOnly;
+      _aiBaseUrlController.text = loaded.baseUrl;
+      _aiModelController.text = loaded.model;
+      _aiApiKeyController.text = loaded.apiKey;
+    });
+  }
+
+  Future<void> _loadStoredConfigs() async {
+    try {
+      if (widget.initialOcr == null) {
+        final ocrService = await ref.read(ocrServiceProvider.future);
+        final freshOcr = await ocrService.getConfig();
+        if (mounted) _applyLoadedOcrIfUntouched(freshOcr);
+      }
+      if (widget.initialAi == null) {
+        final autoService = await ref.read(autoBillServiceProvider.future);
+        final freshAi = await autoService.getAiParserConfig();
+        if (mounted) _applyLoadedAiIfUntouched(freshAi);
+      }
+    } catch (_) {
+      // Keep default unconfigured values if read fails before user edits.
+    }
+  }
+
+  @override
+  void dispose() {
+    _ocrSub?.close();
+    _aiSub?.close();
+    _urlController.dispose();
+    _apiKeyController.dispose();
+    _aiBaseUrlController.dispose();
+    _aiModelController.dispose();
+    _aiApiKeyController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final ocrService = await ref.read(ocrServiceProvider.future);
+      final autoService = await ref.read(autoBillServiceProvider.future);
+
+      final effectiveMode =
+          _mode == OcrModePreference.nativeOffline &&
+              _urlController.text.trim().isNotEmpty
+          ? OcrModePreference.customHttp
+          : _mode;
+
+      final nextOcr = OcrEndpointConfig(
+        mode: effectiveMode,
+        endpointUrl: effectiveMode == OcrModePreference.nativeOffline
+            ? ''
+            : _urlController.text,
+        apiKey: effectiveMode == OcrModePreference.nativeOffline
+            ? ''
+            : _apiKeyController.text,
+        timeoutSeconds: _baseOcr.timeoutSeconds,
+      );
+
+      final wantAiEnabled =
+          _aiEnabled || effectiveMode == OcrModePreference.aiVision;
+      final wantAiImages =
+          _aiUseForImages || effectiveMode == OcrModePreference.aiVision;
+      final nextAi = AiBillParserConfig(
+        enabled: wantAiEnabled,
+        baseUrl: _aiBaseUrlController.text,
+        apiKey: _aiApiKeyController.text,
+        model: _aiModelController.text,
+        useForImages: wantAiImages,
+        fallbackOnly: _aiFallbackOnly,
+        timeoutSeconds: _baseAi.timeoutSeconds,
+      );
+
+      await ocrService.saveConfig(
+        commandId: _commandIds.forPayload(['save-ocr-cfg', nextOcr.encode()]),
+        config: nextOcr,
+      );
+      await autoService.saveAiParserConfig(
+        commandId: _commandIds.forPayload(['save-ai-cfg', nextAi.encode()]),
+        config: nextAi,
+      );
+      if (!mounted) return;
+      if (Navigator.of(context).canPop()) {
+        Navigator.of(context).pop(true);
+      } else {
+        setState(() {
+          _baseOcr = nextOcr;
+          _baseAi = nextAi;
+          _userTouched = false;
+        });
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('识图与 AI 解析设置已保存')));
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = safeMessage(e));
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _clear() async {
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final ocrService = await ref.read(ocrServiceProvider.future);
+      final autoService = await ref.read(autoBillServiceProvider.future);
+      final ts = DateTime.now().millisecondsSinceEpoch;
+      await ocrService.clearConfig(
+        commandId: _commandIds.forPayload(['clear-ocr-cfg', ts]),
+      );
+      await autoService.saveAiParserConfig(
+        commandId: _commandIds.forPayload(['clear-ai-cfg', ts]),
+        config: const AiBillParserConfig(),
+      );
+      if (!mounted) return;
+      if (Navigator.of(context).canPop()) {
+        Navigator.of(context).pop(true);
+      } else {
+        setState(() {
+          _baseOcr = const OcrEndpointConfig();
+          _baseAi = const AiBillParserConfig();
+          _mode = OcrModePreference.nativeOffline;
+          _urlController.clear();
+          _apiKeyController.clear();
+          _aiEnabled = false;
+          _aiUseForImages = false;
+          _aiFallbackOnly = true;
+          _aiBaseUrlController.clear();
+          _aiModelController.clear();
+          _aiApiKeyController.clear();
+          _userTouched = false;
+        });
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('已恢复默认识图设置')));
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = safeMessage(e));
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isPopupModal = ModalRoute.of(context) is PopupRoute;
+    final hasCustomConfig =
+        !_baseOcr.isDefault || _baseAi != const AiBillParserConfig();
+    final showAiFields = _aiEnabled || _mode == OcrModePreference.aiVision;
+
+    final modeStatusHint = switch (_mode) {
+      OcrModePreference.nativeOffline =>
+        'Android / iOS / HarmonyOS 默认调用系统本机离线识别引擎，无需联网与密钥；桌面端可直接解析文本或切换在线通道。',
+      OcrModePreference.customHttp => '将账单图片通过 POST 发送至自定义识别接口提取文字。',
+      OcrModePreference.aiVision => '直接调用下方支持视觉能力的 AI 模型识别账单截图并提取金额、分类与商户。',
+    };
+
+    final actionButtons = isDesktop && hasCustomConfig
+        ? Row(
+            children: [
+              TallySoftButton(
+                key: const Key('ocr_config_clear_button'),
+                onPressed: _saving ? null : _clear,
+                child: const Text('恢复默认'),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton(
+                  key: const Key('ocr_config_save_button'),
+                  onPressed: _saving ? null : _save,
+                  child: Text(_saving ? '保存中…' : '保存配置'),
+                ),
+              ),
+            ],
+          )
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  key: const Key('ocr_config_save_button'),
+                  onPressed: _saving ? null : _save,
+                  child: Text(_saving ? '保存中…' : '保存配置'),
+                ),
+              ),
+              if (hasCustomConfig) ...[
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: TallySoftButton(
+                    key: const Key('ocr_config_clear_button'),
+                    onPressed: _saving ? null : _clear,
+                    child: const Text('恢复默认'),
+                  ),
+                ),
+              ],
+            ],
+          );
+
+    final scrollForm = SingleChildScrollView(
+      padding: isDesktop
+          ? const EdgeInsets.fromLTRB(20, 12, 20, 16)
+          : const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TallyFormCard(
+            title: '图片识别通道',
+            spacing: 12,
+            children: [
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<OcrModePreference>(
+                  key: const Key('ocr_mode_segment'),
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(
+                      value: OcrModePreference.nativeOffline,
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('本机离线', maxLines: 1, softWrap: false),
+                      ),
+                    ),
+                    ButtonSegment(
+                      value: OcrModePreference.customHttp,
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('HTTP OCR', maxLines: 1, softWrap: false),
+                      ),
+                    ),
+                    ButtonSegment(
+                      value: OcrModePreference.aiVision,
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('AI 识图', maxLines: 1, softWrap: false),
+                      ),
+                    ),
+                  ],
+                  selected: {_mode},
+                  onSelectionChanged: _saving
+                      ? null
+                      : (s) => setState(() {
+                          _userTouched = true;
+                          _mode = s.first;
+                          if (_mode == OcrModePreference.aiVision) {
+                            _aiEnabled = true;
+                            _aiUseForImages = true;
+                          }
+                        }),
+                ),
+              ),
+              Text(
+                modeStatusHint,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              if (_mode == OcrModePreference.customHttp) ...[
+                TextField(
+                  key: const Key('ocr_endpoint_input'),
+                  controller: _urlController,
+                  enabled: !_saving,
+                  keyboardType: TextInputType.url,
+                  onChanged: (_) => _userTouched = true,
+                  decoration: const InputDecoration(
+                    labelText: 'OCR 接口地址',
+                    hintText: 'https://ocr.example.com/v1/recognize',
+                  ),
+                ),
+                TextField(
+                  key: const Key('ocr_apikey_input'),
+                  controller: _apiKeyController,
+                  enabled: !_saving,
+                  obscureText: true,
+                  onChanged: (_) => _userTouched = true,
+                  decoration: const InputDecoration(
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'Bearer API Key（可选）',
+                        maxLines: 1,
+                        softWrap: false,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 12),
+          TallyFormCard(
+            title: '可选 AI 大模型智能解析',
+            spacing: 10,
+            children: [
+              SwitchListTile(
+                key: const Key('ocr_ai_enable_switch'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('启用 AI 智能解析'),
+                subtitle: const Text(
+                  '兼容 DeepSeek / 通义千问 / OpenAI 接口，辅助解析复杂小票与口语',
+                ),
+                value: showAiFields,
+                onChanged: _saving || _mode == OcrModePreference.aiVision
+                    ? null
+                    : (v) => setState(() {
+                        _userTouched = true;
+                        _aiEnabled = v;
+                      }),
+              ),
+              if (showAiFields) ...[
+                TextField(
+                  key: const Key('ocr_ai_baseurl_input'),
+                  controller: _aiBaseUrlController,
+                  enabled: !_saving,
+                  keyboardType: TextInputType.url,
+                  onChanged: (_) => _userTouched = true,
+                  decoration: const InputDecoration(
+                    labelText: 'Base URL 地址',
+                    helperText: '兼容 OpenAI 接口格式',
+                    helperMaxLines: 2,
+                    hintText: 'https://api.deepseek.com/v1',
+                  ),
+                ),
+                TextField(
+                  key: const Key('ocr_ai_model_input'),
+                  controller: _aiModelController,
+                  enabled: !_saving,
+                  onChanged: (_) => _userTouched = true,
+                  decoration: const InputDecoration(
+                    labelText: '模型名称',
+                    hintText: '例如：deepseek-chat 或 qwen-vl-max',
+                  ),
+                ),
+                TextField(
+                  key: const Key('ocr_ai_apikey_input'),
+                  controller: _aiApiKeyController,
+                  enabled: !_saving,
+                  obscureText: true,
+                  onChanged: (_) => _userTouched = true,
+                  decoration: const InputDecoration(
+                    labelText: 'API Key（可选）',
+                    helperText: '本地模型可留空',
+                    helperMaxLines: 2,
+                  ),
+                ),
+                SwitchListTile(
+                  key: const Key('ocr_ai_vision_switch'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('允许用于多模态图片直识'),
+                  value: _aiUseForImages || _mode == OcrModePreference.aiVision,
+                  onChanged: _saving || _mode == OcrModePreference.aiVision
+                      ? null
+                      : (v) => setState(() {
+                          _userTouched = true;
+                          _aiUseForImages = v;
+                        }),
+                ),
+                SwitchListTile(
+                  key: const Key('ocr_ai_fallback_switch'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('仅在离线规则置信度不足时调用'),
+                  value: _aiFallbackOnly,
+                  onChanged: _saving
+                      ? null
+                      : (v) => setState(() {
+                          _userTouched = true;
+                          _aiFallbackOnly = v;
+                        }),
+                ),
+              ],
+            ],
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              key: const Key('ocr_config_error_banner'),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: scheme.errorContainer,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                _error!,
+                style: TextStyle(color: scheme.onErrorContainer),
+              ),
+            ),
+          ],
+          if (!isDesktop) ...[
+            const SizedBox(height: 16),
+            TallyFormCard(children: [actionButtons]),
+          ],
+        ],
+      ),
+    );
+
+    return PopScope(
+      canPop: !_saving,
+      child: DesktopModalEscapeScope(
+        enabled: isPopupModal,
+        child: Scaffold(
+          key: const Key('ocr_config_dialog'),
+          appBar: AppBar(
+            leading: isPopupModal ? const CloseButton() : null,
+            scrolledUnderElevation: isDesktop ? 0 : null,
+            title: const FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text('识图与 AI 解析设置'),
+            ),
+          ),
+          bottomNavigationBar: isDesktop
+              ? SafeArea(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
+                    child: Center(
+                      heightFactor: 1,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 640),
+                        child: actionButtons,
+                      ),
+                    ),
+                  ),
+                )
+              : null,
+          body: Column(
+            children: [
+              if (_saving)
+                const LinearProgressIndicator(key: Key('ocr_config_busy')),
+              Expanded(
+                child: isDesktop
+                    ? Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 680),
+                          child: scrollForm,
+                        ),
+                      )
+                    : scrollForm,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

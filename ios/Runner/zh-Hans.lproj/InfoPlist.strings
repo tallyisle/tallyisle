@@ -1,0 +1,7 @@
+"CFBundleDisplayName" = "帐屿";
+"CFBundleName" = "帐屿";
+"SHORTCUT_NEW_RECORD_TITLE" = "记一笔";
+"SHORTCUT_SMART_BILL_TITLE" = "智能识账";
+"SHORTCUT_OCR_BILL_TITLE" = "识图记账";
+"SHORTCUT_DRAFTS_TITLE" = "待确认账单";
+"NSLocalNetworkUsageDescription" = "帐屿用于在同一局域网内连接您的 WebDAV / S3 私有备份服务或开启局域网 MCP 记账接口，所有数据仅在您授权的设备间传输。";

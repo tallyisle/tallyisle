@@ -1,0 +1,28 @@
+{
+  "flutter": {
+    "version": "3.47.7",
+    "channel": "stable",
+    "sourceTag": "https://github.com/flutter/flutter/tree/3.47.7",
+    "frameworkRevision": "abaf9c523780a608bd46686fd5e53740a07077f8",
+    "engineRevision": "deb287481e3ce9468f3434937ced4240a60539ca"
+  },
+  "dart": "3.13.5",
+  "jdk": "17.0.13+11",
+  "android": {
+    "applicationId": "com.tallyisle.app",
+    "minSdk": 26,
+    "compileSdk": 36,
+    "targetSdk": 36,
+    "buildTools": "36.0.0",
+    "ndk": "28.2.13676358",
+    "ndkSha256": {
+      "linux-x86_64": "dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa552f",
+      "linux-aarch64": "3e961b2dac764b0e326b271307e7059c2ef1ce3dac5223e75302400727cc046b"
+    },
+    "agp": "9.1.0",
+    "gradle": "9.3.1",
+    "kotlinDeclared": "2.4.0",
+    "developmentApkSupportedAbis": ["arm64-v8a"]
+  },
+  "dependencies": "Exact direct dependencies in pubspec.yaml; all resolved dependencies and archive hashes in pubspec.lock. No dependency_overrides."
+}

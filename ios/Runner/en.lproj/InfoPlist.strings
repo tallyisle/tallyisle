@@ -1,0 +1,7 @@
+"CFBundleDisplayName" = "TallyIsle";
+"CFBundleName" = "TallyIsle";
+"SHORTCUT_NEW_RECORD_TITLE" = "New Record";
+"SHORTCUT_SMART_BILL_TITLE" = "Smart Bill";
+"SHORTCUT_OCR_BILL_TITLE" = "Scan Receipt";
+"SHORTCUT_DRAFTS_TITLE" = "Pending Bills";
+"NSLocalNetworkUsageDescription" = "TallyIsle uses the local network to connect to your private WebDAV / S3 backup server or expose the optional local-network MCP ledger endpoint across your trusted devices.";

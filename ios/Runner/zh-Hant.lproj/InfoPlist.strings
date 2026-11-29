@@ -1,0 +1,7 @@
+"CFBundleDisplayName" = "帐屿";
+"CFBundleName" = "帐屿";
+"SHORTCUT_NEW_RECORD_TITLE" = "記一筆";
+"SHORTCUT_SMART_BILL_TITLE" = "智慧識帳";
+"SHORTCUT_OCR_BILL_TITLE" = "識圖記帳";
+"SHORTCUT_DRAFTS_TITLE" = "待確認帳單";
+"NSLocalNetworkUsageDescription" = "帳嶼用於在同一區域網路內連接您的 WebDAV / S3 私有備份服務或開啟區域網路 MCP 記帳介面，所有資料僅在您授權的裝置間傳輸。";

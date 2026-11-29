@@ -1,0 +1,1173 @@
+import 'dart:async';
+import 'dart:ui' show AppExitResponse, PointerDeviceKind;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/app_version.dart';
+import '../data/automation/mcp_server_service.dart';
+import '../data/backup/backup_sync_scheduler.dart';
+import '../data/backup/tally_backup_service.dart';
+import '../data/catalog/exchange_rate_provider.dart';
+import '../data/db/database.dart';
+import '../domain/model/codes.dart';
+import '../domain/rules/app_settings_rules.dart';
+import '../domain/rules/cloud_sync_rules.dart';
+import '../domain/rules/url_scheme_rules.dart' show autoBillDraftsRoute;
+import '../features/automation/automation_providers.dart';
+import '../features/backup/backup_providers.dart';
+import '../features/backup/post_restore_refresh.dart';
+import '../features/common/tally_button.dart'
+    show
+        tallyFabTheme,
+        tallyPrimaryButtonTheme,
+        tallySoftOutlinedButtonTheme,
+        tallyTextButtonTheme;
+import '../features/common/tally_card.dart' show tallyCardTheme;
+import '../features/common/tally_form_fields.dart'
+    show tallyChipTheme, tallyInputDecorationTheme, tallySegmentedButtonTheme;
+import '../features/currencies/currency_rate_providers.dart';
+import '../features/deposit/fixed_deposit_providers.dart';
+import '../features/installment/installment_providers.dart';
+import '../features/periodic/periodic_providers.dart';
+import '../features/reminder/reminder_providers.dart';
+import '../features/savings/savings_providers.dart';
+import '../features/security/app_lock_gate.dart';
+import '../features/security/app_lock_providers.dart';
+import '../platform/auto_bill_bridge.dart';
+import '../platform/files.dart' show Capability;
+import 'adaptive.dart';
+import 'desktop_shell.dart';
+import 'providers.dart';
+import 'router.dart';
+
+/// User-facing version shown in 「更多」 and 「帮助与关于」 (ADR-019).
+const String appDisplayVersion = appVersionName;
+
+const List<String> _desktopCjkFontFallback = <String>[
+  'PingFang SC',
+  'Hiragino Sans GB',
+  'Microsoft YaHei UI',
+  'Microsoft YaHei',
+  'Noto Sans CJK SC',
+  'Source Han Sans SC',
+  'sans-serif',
+];
+
+ThemeData _buildDesktopTheme(ThemeData base) => base.copyWith(
+  textTheme: base.textTheme.apply(fontFamilyFallback: _desktopCjkFontFallback),
+  primaryTextTheme: base.primaryTextTheme.apply(
+    fontFamilyFallback: _desktopCjkFontFallback,
+  ),
+  inputDecorationTheme: tallyInputDecorationTheme(
+    base.colorScheme,
+    isDesktop: true,
+  ),
+  cardTheme: tallyCardTheme(base.colorScheme),
+  chipTheme: tallyChipTheme(base.colorScheme, isDesktop: true),
+  filledButtonTheme: tallyPrimaryButtonTheme(base.colorScheme, isDesktop: true),
+  outlinedButtonTheme: tallySoftOutlinedButtonTheme(
+    base.colorScheme,
+    isDesktop: true,
+  ),
+  textButtonTheme: tallyTextButtonTheme(base.colorScheme, isDesktop: true),
+  floatingActionButtonTheme: tallyFabTheme(base.colorScheme),
+  segmentedButtonTheme: tallySegmentedButtonTheme(
+    base.colorScheme,
+    isDesktop: true,
+  ),
+);
+
+String brandName(Locale locale) =>
+    locale.languageCode.toLowerCase() == 'zh' ? '帐屿' : 'TallyIsle';
+
+/// Subclasses [AppLifecycleListener] to wire [onExitRequested] for desktop
+/// window-close requests while delegating lifecycle state transitions to
+/// [_TallyIsleAppState.didChangeAppLifecycleState] (avoiding debug state-machine
+/// assertions when widget tests dispatch `paused -> resumed` directly).
+final class _AppExitLifecycleListener extends AppLifecycleListener {
+  _AppExitLifecycleListener({required super.onExitRequested});
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {}
+}
+
+class TallyIsleApp extends ConsumerStatefulWidget {
+  const TallyIsleApp({super.key});
+  @override
+  ConsumerState<TallyIsleApp> createState() => _TallyIsleAppState();
+}
+
+class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
+    with WidgetsBindingObserver {
+  static final ScrollBehavior _appScrollBehavior =
+      const MaterialScrollBehavior().copyWith(
+        dragDevices: const <PointerDeviceKind>{
+          PointerDeviceKind.touch,
+          PointerDeviceKind.mouse,
+          PointerDeviceKind.stylus,
+          PointerDeviceKind.invertedStylus,
+          PointerDeviceKind.trackpad,
+        },
+      );
+
+  final DesktopPopupRouteObserver _popupObserver = DesktopPopupRouteObserver();
+  late final router = buildRouter(
+    observers: <NavigatorObserver>[_popupObserver],
+    popupObserver: _popupObserver,
+  );
+  AppLifecycleListener? _lifecycleListener;
+  BackupSyncScheduler? _backupSyncScheduler;
+  TallyBackupService? _schedulerService;
+  McpServerService? _mcpServerService;
+  Future<BackupSyncScheduler?>? _schedulerInitFuture;
+  StreamSubscription<String>? _launchRouteSub;
+  StreamSubscription<String>? _deepLinkSub;
+  StreamSubscription<CapturedPaymentEvent>? _capturedEventSub;
+  StreamSubscription<AutoBillSharedPayload>? _sharedPayloadSub;
+  StreamSubscription<AutoBillPromptActionEvent>? _promptActionSub;
+  StreamSubscription<SyncBackoffState>? _backoffStateSub;
+  StreamSubscription<DatabaseReplaceEvent>? _dbReplacedSub;
+  AppDatabase? _subscribedDb;
+  final List<String> _deferredDeepLinks = <String>[];
+  final List<AutoBillSharedPayload> _deferredSharedPayloads =
+      <AutoBillSharedPayload>[];
+  final List<AutoBillPromptActionEvent> _deferredPromptActions =
+      <AutoBillPromptActionEvent>[];
+  final List<CapturedPaymentEvent> _deferredCapturedEvents =
+      <CapturedPaymentEvent>[];
+  static const int _maxDeferredExternalItems = 64;
+  int _deepLinkSeq = 0;
+  int _capturedEventSeq = 0;
+  bool _disposed = false;
+  bool _syncRunning = false;
+  bool _pendingResync = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _lifecycleListener = _AppExitLifecycleListener(
+      onExitRequested: _handleExitRequested,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_disposed || !mounted) return;
+      ref.read(initialStartupSyncPendingProvider.notifier).setPending(true);
+      _attachDatabaseReplaceListenerIfNeeded(ref.read(databaseProvider).value);
+      _attachLaunchRouteListener();
+      unawaited(_runLifecycleSync(isInitial: true));
+    });
+  }
+
+  void _attachDatabaseReplaceListenerIfNeeded(AppDatabase? db) {
+    if (_disposed || !mounted || db == null) return;
+    if (identical(_subscribedDb, db) && _dbReplacedSub != null) return;
+    unawaited(_dbReplacedSub?.cancel());
+    _subscribedDb = db;
+    _dbReplacedSub = db.watchDatabaseReplaced().listen((event) {
+      if (_disposed || !mounted) return;
+      unawaited(_handleRootDatabaseReplaced(db, event));
+    });
+  }
+
+  Future<void> _handleRootDatabaseReplaced(
+    AppDatabase db,
+    DatabaseReplaceEvent event,
+  ) async {
+    if (_disposed || !mounted) return;
+    await invalidateAllAfterDatabaseReplace(
+      ref,
+      forReplaceGeneration: event.generation,
+    );
+    if (_disposed || !mounted) return;
+    await _evictDanglingDetailRouteIfNeeded(
+      db,
+      isFullReplace: event.isFullReplace,
+    );
+  }
+
+  Future<void> _evictDanglingDetailRouteIfNeeded(
+    AppDatabase db, {
+    required bool isFullReplace,
+  }) async {
+    if (_disposed || !mounted) return;
+    try {
+      final path = router.routeInformationProvider.value.uri.path;
+      final segs = path.split('/').where((s) => s.isNotEmpty).toList();
+      if (segs.length < 2) return;
+
+      final isEditRoute = segs.last == 'edit';
+
+      if (segs[0] == 'record' && segs[1] != 'new') {
+        final recordId = segs[1];
+        if (isEditRoute && isFullReplace) {
+          router.go('/');
+          return;
+        }
+        final row = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(recordId))).getSingleOrNull();
+        if (row == null && !_disposed && mounted) {
+          router.go('/');
+        }
+        return;
+      }
+
+      if (segs[0] == 'assets') {
+        final assetId = int.tryParse(segs[1]);
+        if (assetId == null) return;
+        if (isEditRoute && isFullReplace) {
+          router.go('/assets');
+          return;
+        }
+        final row = await (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(assetId))).getSingleOrNull();
+        if (row == null && !_disposed && mounted) {
+          router.go('/assets');
+        }
+        return;
+      }
+
+      if (segs[0] == 'debts') {
+        final debtId = int.tryParse(segs[1]);
+        if (debtId == null) return;
+        if (isEditRoute && isFullReplace) {
+          router.go('/debts');
+          return;
+        }
+        final row = await (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(debtId))).getSingleOrNull();
+        if ((row == null || row.type != AssetType.debt) &&
+            !_disposed &&
+            mounted) {
+          router.go('/debts');
+        }
+        return;
+      }
+
+      if (segs[0] == 'installments') {
+        final instId = int.tryParse(segs[1]);
+        if (instId == null) return;
+        if (isEditRoute && isFullReplace) {
+          router.go('/installments');
+          return;
+        }
+        final row = await (db.select(
+          db.installments,
+        )..where((t) => t.id.equals(instId))).getSingleOrNull();
+        if (row == null && !_disposed && mounted) {
+          router.go('/installments');
+        }
+        return;
+      }
+
+      if (segs[0] == 'periodic') {
+        final periodId = int.tryParse(segs[1]);
+        if (periodId == null) return;
+        if (isEditRoute && isFullReplace) {
+          router.go('/periodic');
+          return;
+        }
+        final row = await (db.select(
+          db.recordPeriods,
+        )..where((t) => t.id.equals(periodId))).getSingleOrNull();
+        if (row == null && !_disposed && mounted) {
+          router.go('/periodic');
+        }
+        return;
+      }
+
+      if (segs[0] == 'savings') {
+        final planId = int.tryParse(segs[1]);
+        if (planId == null) return;
+        if (isEditRoute && isFullReplace) {
+          router.go('/savings');
+          return;
+        }
+        final row = await (db.select(
+          db.moneySavePlans,
+        )..where((t) => t.id.equals(planId))).getSingleOrNull();
+        if (row == null && !_disposed && mounted) {
+          router.go('/savings');
+        }
+        return;
+      }
+
+      if (segs[0] == 'deposits' && segs.length >= 3) {
+        final assetId = int.tryParse(segs[1]);
+        if (assetId == null) return;
+        if (isFullReplace) {
+          router.go('/deposits');
+          return;
+        }
+        final row = await (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(assetId))).getSingleOrNull();
+        if (row == null && !_disposed && mounted) {
+          router.go('/deposits');
+        }
+        return;
+      }
+
+      if (segs[0] == 'stats' && segs.length >= 3) {
+        if (segs[1] == 'category') {
+          final catId = int.tryParse(segs[2]);
+          if (catId == null) return;
+          final row = await (db.select(
+            db.recordCategories,
+          )..where((t) => t.id.equals(catId))).getSingleOrNull();
+          if (row == null && !_disposed && mounted) {
+            router.go('/stats/category');
+          }
+          return;
+        }
+        if (segs[1] == 'tag') {
+          final tagId = segs[2];
+          final row = await (db.select(
+            db.tags,
+          )..where((t) => t.tagId.equals(tagId))).getSingleOrNull();
+          if (row == null && !_disposed && mounted) {
+            router.go('/stats/tags');
+          }
+          return;
+        }
+      }
+
+      if (segs[0] == 'import' && segs.length >= 3 && segs[1] == 'batches') {
+        final batchId = int.tryParse(segs[2]);
+        if (batchId == null) return;
+        final row = await (db.select(
+          db.importPlatforms,
+        )..where((t) => t.id.equals(batchId))).getSingleOrNull();
+        if (row == null && !_disposed && mounted) {
+          router.go('/import/batches');
+        }
+        return;
+      }
+
+      if (segs[0] == 'wishes' && segs[1] != 'new') {
+        final wishId = segs[1];
+        if (isEditRoute && isFullReplace) {
+          router.go('/wishes');
+          return;
+        }
+        final row = await (db.select(
+          db.wishes,
+        )..where((t) => t.id.equals(wishId))).getSingleOrNull();
+        if (row == null && !_disposed && mounted) {
+          router.go('/wishes');
+        }
+        return;
+      }
+
+      if (segs[0] == 'notes' && segs[1] != 'new' && segs[1] != 'trash') {
+        final noteId = int.tryParse(segs[1]);
+        if (noteId == null) return;
+        if (isEditRoute && isFullReplace) {
+          router.go('/notes');
+          return;
+        }
+        final row = await (db.select(
+          db.notes,
+        )..where((t) => t.id.equals(noteId))).getSingleOrNull();
+        if (row == null && !_disposed && mounted) {
+          router.go('/notes');
+        }
+        return;
+      }
+
+      if (segs[0] == 'templates' && segs[1] != 'new') {
+        final tplId = int.tryParse(segs[1]);
+        if (tplId == null) return;
+        if (isEditRoute && isFullReplace) {
+          router.go('/templates');
+          return;
+        }
+        final row = await (db.select(
+          db.recordTemplates,
+        )..where((t) => t.id.equals(tplId))).getSingleOrNull();
+        if (row == null && !_disposed && mounted) {
+          router.go('/templates');
+        }
+        return;
+      }
+
+      if (segs[0] == 'bank-cards' && segs[1] != 'new') {
+        final cardId = int.tryParse(segs[1]);
+        if (cardId == null) return;
+        if (isEditRoute && isFullReplace) {
+          router.go('/bank-cards');
+          return;
+        }
+        final row = await (db.select(
+          db.bankCards,
+        )..where((t) => t.id.equals(cardId))).getSingleOrNull();
+        if (row == null && !_disposed && mounted) {
+          router.go('/bank-cards');
+        }
+      }
+    } catch (_) {
+      // Non-blocking route safety fallback.
+    }
+  }
+
+  Future<bool> _isAppLockedNow() async {
+    if (_disposed || !mounted) return false;
+    return ref
+        .read(appLockSessionProvider.notifier)
+        .evaluateEffectiveLockedAsync();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_disposed || !mounted) return;
+    if (state == AppLifecycleState.resumed) {
+      ref.read(appLockSessionProvider.notifier).onAppResumed();
+      ref
+        ..invalidate(accessibilityStatusProvider)
+        ..invalidate(notificationListenerStatusProvider)
+        ..invalidate(overlayPermissionStatusProvider);
+      unawaited(_runLifecycleSync(isInitial: false));
+    } else if (state == AppLifecycleState.paused) {
+      ref.read(appLockSessionProvider.notifier).onAppBackgrounded();
+      unawaited(_runSchedulerOnPause());
+    } else if (state == AppLifecycleState.hidden) {
+      ref.read(appLockSessionProvider.notifier).onAppBackgrounded();
+    }
+  }
+
+  Future<BackupSyncScheduler?> _ensureBackupSyncScheduler() {
+    if (_disposed || !mounted) return Future<BackupSyncScheduler?>.value(null);
+    return _schedulerInitFuture ??= _initOrUpdateBackupSyncScheduler()
+        .whenComplete(() {
+          _schedulerInitFuture = null;
+        });
+  }
+
+  Future<BackupSyncScheduler?> _initOrUpdateBackupSyncScheduler() async {
+    if (_disposed || !mounted) return null;
+    final service = await ref.read(tallyBackupServiceProvider.future);
+    if (_disposed || !mounted) return null;
+
+    var scheduler = _backupSyncScheduler;
+    if (scheduler == null ||
+        scheduler.isDisposed ||
+        !identical(_schedulerService, service)) {
+      await _backoffStateSub?.cancel();
+      _backoffStateSub = null;
+      await scheduler?.dispose();
+      if (_disposed || !mounted) return null;
+      _schedulerService = service;
+      scheduler = BackupSyncScheduler(
+        service: service,
+        onCloudSyncOutcome: (outcome) {
+          if (_disposed || !mounted) return;
+          unawaited(_applyCloudSyncOutcome(outcome));
+        },
+        onLocalBackupCreated: (_) {
+          if (!_disposed && mounted) {
+            ref
+              ..invalidate(localBackupsProvider)
+              ..invalidate(lastBackupAtMsProvider);
+          }
+        },
+        onCloudBackupUploaded: (_) {
+          if (!_disposed && mounted) {
+            ref
+              ..invalidate(webDavBackupsProvider)
+              ..invalidate(s3BackupsProvider)
+              ..invalidate(activeCloudBackupsProvider)
+              ..invalidate(lastBackupAtMsProvider);
+          }
+        },
+      );
+      _backupSyncScheduler = scheduler;
+      _backoffStateSub = scheduler.watchBackoffState().listen((state) {
+        if (!_disposed && mounted) {
+          ref.read(syncBackoffStateProvider.notifier).updateState(state);
+        }
+      });
+    }
+    await scheduler.start();
+    if (_disposed || !mounted) return null;
+    return scheduler;
+  }
+
+  Future<AppExitResponse> _handleExitRequested() async {
+    if (_disposed || !mounted) return AppExitResponse.exit;
+    try {
+      final scheduler =
+          _backupSyncScheduler ??
+          await _ensureBackupSyncScheduler().timeout(
+            const Duration(seconds: 5),
+            onTimeout: () => null,
+          );
+      await scheduler?.onDesktopExitRequested(
+        timeout: const Duration(seconds: 5),
+      );
+    } catch (_) {
+      // Never allow exit backup/sync failures to block desktop window close.
+    }
+    return AppExitResponse.exit;
+  }
+
+  Future<void> _applyCloudSyncOutcome(CloudSyncOutcome outcome) async {
+    if (_disposed || !mounted) return;
+    ref
+      ..invalidate(cloudSyncCursorProvider)
+      ..invalidate(lastBackupAtMsProvider);
+    if (outcome.conflictBackupFileName != null ||
+        outcome.didReplaceLocalDatabase) {
+      ref.invalidate(localBackupsProvider);
+    }
+    if (outcome.archivedBackupFileName != null ||
+        outcome.conflictBackupFileName != null ||
+        outcome.didReplaceLocalDatabase) {
+      ref
+        ..invalidate(webDavBackupsProvider)
+        ..invalidate(s3BackupsProvider)
+        ..invalidate(activeCloudBackupsProvider);
+    }
+    if (outcome.didReplaceLocalDatabase) {
+      await invalidateAllAfterDatabaseReplace(ref);
+      return;
+    }
+    if (outcome.status == CloudSyncStatus.conflict) {
+      _notifyBackgroundSyncConflictSafely(outcome);
+    }
+  }
+
+  void _notifyBackgroundSyncConflictSafely(CloudSyncOutcome outcome) {
+    if (_disposed || !mounted) return;
+    try {
+      final currentUri = router.routeInformationProvider.value.uri.toString();
+      if (currentUri.startsWith('/backup')) {
+        return;
+      }
+      final navContext = router.routerDelegate.navigatorKey.currentContext;
+      final messenger = navContext == null
+          ? null
+          : ScaffoldMessenger.maybeOf(navContext);
+      if (messenger == null) return;
+      final backupLabel = outcome.conflictBackupFileName ?? 'conflict_*.tally';
+      messenger
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            key: const Key('background_sync_conflict_snackbar'),
+            content: Text('检测到多端云同步冲突，本机快照已保护存为 $backupLabel'),
+            action: SnackBarAction(
+              label: '去处理',
+              onPressed: () {
+                if (!_disposed && mounted) {
+                  _handleLaunchRoute('/backup');
+                }
+              },
+            ),
+          ),
+        );
+    } catch (_) {
+      // Never allow background conflict notification to crash UI.
+    }
+  }
+
+  Future<void> _runSchedulerOnPause() async {
+    if (_disposed || !mounted) return;
+    try {
+      final scheduler = await _ensureBackupSyncScheduler();
+      if (_disposed || !mounted || scheduler == null) return;
+      await scheduler.onAppPaused();
+    } catch (_) {
+      // Non-blocking background backup/sync on pause.
+    }
+  }
+
+  void _attachLaunchRouteListener() {
+    final scheduler = ref.read(reminderSchedulerProvider);
+    _launchRouteSub ??= scheduler.onLaunchRoute.listen(_handleLaunchRoute);
+
+    final autoBridge = ref.read(autoBillBridgeProvider);
+    _deepLinkSub ??= autoBridge.onDeepLink.listen(
+      (uri) => unawaited(_handleDeepLink(uri)),
+    );
+    _capturedEventSub ??= autoBridge.onCapturedEvent.listen(
+      (event) => unawaited(_handleCapturedEvent(event)),
+    );
+    _sharedPayloadSub ??= autoBridge.onSharedPayload.listen(
+      (payload) => unawaited(_handleSharedPayload(payload)),
+    );
+    _promptActionSub ??= autoBridge.onPromptAction.listen(
+      (action) => unawaited(_handlePromptAction(action)),
+    );
+  }
+
+  Future<void> _refreshWidgetSnapshotBestEffort() async {
+    if (_disposed || !mounted) return;
+    try {
+      final widgetService = await ref.read(
+        widgetSnapshotServiceProvider.future,
+      );
+      if (_disposed || !mounted) return;
+      await widgetService.syncToPlatform();
+      if (!_disposed && mounted) {
+        ref.invalidate(widgetSnapshotProvider);
+      }
+    } catch (_) {
+      // Non-blocking widget refresh.
+    }
+  }
+
+  Future<void> _handleSharedPayload(AutoBillSharedPayload payload) async {
+    if (_disposed || !mounted || !payload.isValid) return;
+    if (await _isAppLockedNow()) {
+      if (_deferredSharedPayloads.length < _maxDeferredExternalItems) {
+        _deferredSharedPayloads.add(payload);
+      }
+      return;
+    }
+    switch (payload.kind) {
+      case AutoBillSharedPayloadKind.shortcut:
+        final target = switch (payload.shortcutAction) {
+          AutoBillShortcutAction.newRecord => '/record/new',
+          AutoBillShortcutAction.smartBill => '/automation/smart-bill',
+          AutoBillShortcutAction.ocrBill => '/automation/ocr',
+          AutoBillShortcutAction.drafts => autoBillDraftsRoute,
+          _ => null,
+        };
+        _handleLaunchRoute(target);
+      case AutoBillSharedPayloadKind.text:
+      case AutoBillSharedPayloadKind.image:
+        ref.read(pendingSharedPayloadProvider.notifier).push(payload);
+        final currentPath = router.routeInformationProvider.value.uri.path;
+        if (currentPath != '/automation/smart-bill') {
+          _handleLaunchRoute('/automation/smart-bill');
+        }
+    }
+  }
+
+  Future<void> _handlePromptAction(AutoBillPromptActionEvent event) async {
+    if (_disposed || !mounted || !event.isValid) return;
+    if (await _isAppLockedNow()) {
+      if (_deferredPromptActions.length < _maxDeferredExternalItems) {
+        _deferredPromptActions.add(event);
+      }
+      return;
+    }
+    try {
+      final service = await ref.read(autoBillServiceProvider.future);
+      if (_disposed || !mounted) return;
+      final res = await service.executePromptAction(event);
+      if (_disposed || !mounted) return;
+      if (res.targetRoute != null) {
+        _handleLaunchRoute(res.targetRoute);
+      }
+      await _refreshWidgetSnapshotBestEffort();
+    } catch (_) {
+      // Non-blocking prompt action execution.
+    }
+  }
+
+  void _handleLaunchRoute(String? route) {
+    if (_disposed || !mounted || route == null || route.isEmpty) return;
+    final current = router.routeInformationProvider.value.uri.toString();
+    if (current == route) return;
+    if (route == '/' ||
+        route == '/stats' ||
+        route.startsWith('/stats?') ||
+        route == '/assets' ||
+        route == '/me' ||
+        route.startsWith('/me?')) {
+      router.go(route);
+      return;
+    }
+    unawaited(router.push(route));
+  }
+
+  Future<void> _handleDeepLink(String rawUri) async {
+    if (_disposed || !mounted || rawUri.trim().isEmpty) return;
+    if (await _isAppLockedNow()) {
+      if (_deferredDeepLinks.length < _maxDeferredExternalItems) {
+        _deferredDeepLinks.add(rawUri);
+      }
+      return;
+    }
+    try {
+      final service = await ref.read(urlSchemeServiceProvider.future);
+      if (_disposed || !mounted) return;
+      final seq = _deepLinkSeq++;
+      final result = await service.executeUri(
+        rawUri,
+        commandId:
+            'live-deeplink:$seq:${DateTime.now().microsecondsSinceEpoch}',
+      );
+      if (_disposed || !mounted) return;
+      if (result.targetRoute != null) {
+        _handleLaunchRoute(result.targetRoute);
+      }
+      if (result.wroteRecord || result.createdDraftId != null) {
+        await _refreshWidgetSnapshotBestEffort();
+      }
+    } catch (_) {
+      // Non-blocking external deep-link handling.
+    }
+  }
+
+  Future<void> _handleCapturedEvent(CapturedPaymentEvent event) async {
+    if (_disposed || !mounted) return;
+    if (await _isAppLockedNow()) {
+      if (_deferredCapturedEvents.length < _maxDeferredExternalItems) {
+        _deferredCapturedEvents.add(event);
+      }
+      return;
+    }
+    try {
+      final service = await ref.read(autoBillServiceProvider.future);
+      if (_disposed || !mounted) return;
+      await service.ingestCapturedEvent(event, index: _capturedEventSeq++);
+    } catch (_) {
+      // Non-blocking capture event ingestion.
+    }
+  }
+
+  Future<void> _consumeUnlockedExternalInputs(
+    Future<void> Function(Future<void> Function() action) safeStep,
+  ) async {
+    await safeStep(() async {
+      if (await _isAppLockedNow()) return;
+      final scheduler = ref.read(reminderSchedulerProvider);
+      final pending = await scheduler.consumePendingLaunchRoute();
+      _handleLaunchRoute(pending);
+    });
+    await safeStep(() async {
+      if (await _isAppLockedNow()) return;
+      if (_deferredDeepLinks.isNotEmpty) {
+        final queued = List<String>.of(_deferredDeepLinks);
+        _deferredDeepLinks.clear();
+        for (final uri in queued) {
+          await _handleDeepLink(uri);
+        }
+      }
+      if (await _isAppLockedNow()) return;
+      final service = await ref.read(urlSchemeServiceProvider.future);
+      if (_disposed || !mounted || await _isAppLockedNow()) return;
+      final res = await service.consumeAndExecutePendingDeepLink();
+      if (_disposed || !mounted || res == null) return;
+      if (res.targetRoute != null) {
+        _handleLaunchRoute(res.targetRoute);
+      }
+    });
+    await safeStep(() async {
+      if (await _isAppLockedNow()) return;
+      if (_deferredSharedPayloads.isNotEmpty) {
+        final queued = List<AutoBillSharedPayload>.of(_deferredSharedPayloads);
+        _deferredSharedPayloads.clear();
+        for (final payload in queued) {
+          await _handleSharedPayload(payload);
+        }
+      }
+      if (await _isAppLockedNow()) return;
+      final autoBridge = ref.read(autoBillBridgeProvider);
+      final shared = await autoBridge.consumePendingSharedPayloads();
+      if (_disposed || !mounted) return;
+      for (final payload in shared) {
+        await _handleSharedPayload(payload);
+      }
+    });
+    await safeStep(() async {
+      if (await _isAppLockedNow()) return;
+      if (_deferredPromptActions.isNotEmpty) {
+        final queued = List<AutoBillPromptActionEvent>.of(
+          _deferredPromptActions,
+        );
+        _deferredPromptActions.clear();
+        for (final act in queued) {
+          await _handlePromptAction(act);
+        }
+      }
+      if (await _isAppLockedNow()) return;
+      final service = await ref.read(autoBillServiceProvider.future);
+      if (_disposed || !mounted || await _isAppLockedNow()) return;
+      final actionResults = await service
+          .consumeAndExecutePendingPromptActions();
+      if (_disposed || !mounted) return;
+      for (final r in actionResults) {
+        if (r.targetRoute != null) {
+          _handleLaunchRoute(r.targetRoute);
+        }
+      }
+      if (_deferredCapturedEvents.isNotEmpty) {
+        final queued = List<CapturedPaymentEvent>.of(_deferredCapturedEvents);
+        _deferredCapturedEvents.clear();
+        for (final ev in queued) {
+          await _handleCapturedEvent(ev);
+        }
+      }
+      if (await _isAppLockedNow()) return;
+      await service.ingestCapturedEvents();
+      if (_disposed || !mounted) return;
+      final notif = await service.getNotificationListenerStatus();
+      final a11y = await service.getAccessibilityStatus();
+      if (_disposed || !mounted) return;
+      if (notif.supported || a11y.supported) {
+        await service.syncNativeConfig();
+      }
+      if (_disposed || !mounted) return;
+      ref
+        ..invalidate(accessibilityStatusProvider)
+        ..invalidate(notificationListenerStatusProvider)
+        ..invalidate(overlayPermissionStatusProvider);
+    });
+  }
+
+  Future<void> _onAppLockUnlocked() async {
+    if (_disposed || !mounted) return;
+    Future<void> safeStep(Future<void> Function() action) async {
+      if (_disposed || !mounted) return;
+      try {
+        await action();
+      } catch (_) {}
+    }
+
+    await _consumeUnlockedExternalInputs(safeStep);
+    await _refreshWidgetSnapshotBestEffort();
+  }
+
+  Future<void> _runLifecycleSync({required bool isInitial}) async {
+    if (_disposed || !mounted) return;
+    if (_syncRunning) {
+      _pendingResync = true;
+      return;
+    }
+    _syncRunning = true;
+    var passInitial = isInitial;
+    try {
+      Future<void> safeStep(Future<void> Function() action) async {
+        if (_disposed || !mounted) return;
+        try {
+          await action();
+        } catch (_) {
+          // Background catch-up errors must never disrupt foreground UI.
+        }
+      }
+
+      do {
+        _pendingResync = false;
+
+        // Bind / self-heal local MCP listener and refresh LAN IPs immediately
+        // without waiting behind slow remote cloud/FX network timeouts!
+        await safeStep(() async {
+          final service = await ref.read(mcpServerServiceProvider.future);
+          if (_disposed || !mounted) return;
+          _mcpServerService = service;
+          if (passInitial) {
+            await service.syncWithStoredConfig();
+          } else {
+            await service.ensureAliveAndRefreshNetwork();
+          }
+        });
+
+        try {
+          // ① Startup / Resume Cloud Sync & 24h silent cloud backup (`S-05`, `P1-09`):
+          // Runs FIRST (and awaits any in-flight sync settlement) so fresh installs
+          // pull remote cleanly before external ingestion or local due catch-ups!
+          await safeStep(() async {
+            final scheduler = await _ensureBackupSyncScheduler();
+            if (_disposed || !mounted || scheduler == null) return;
+            await scheduler.onAppResumedOrFocused(
+              isInitialStartup: passInitial,
+            );
+          });
+
+          // ② Online FX Auto-Sync with 4s lifecycle timeout guard (`Blind Spot 1`):
+          // Refreshes stale (>24h) exchange rates BEFORE external ingestion and
+          // cross-currency periodic/savings/deposit catch-ups without blocking them,
+          // and bounds network fetch BEFORE DB write so `silentMaintenanceDepth`
+          // never leaks on timeout and late responses never mutate DB unguarded!
+          await safeStep(() async {
+            const stepTimeout = Duration(seconds: 4);
+            final service = await ref
+                .read(currencyServiceProvider.future)
+                .timeout(stepTimeout);
+            if (_disposed || !mounted) return;
+            final settings = await service.getOnlineRateSettings().timeout(
+              stepTimeout,
+            );
+            if (_disposed ||
+                !mounted ||
+                !settings.shouldAutoSync(nowMs: service.db.nowMs())) {
+              return;
+            }
+            final provider = await ref
+                .read(exchangeRateProviderInstanceProvider.future)
+                .timeout(stepTimeout);
+            final backupSvc = await ref
+                .read(tallyBackupServiceProvider.future)
+                .timeout(stepTimeout);
+            if (_disposed || !mounted) return;
+            final synced = await backupSvc.runInSilentMaintenanceScope(
+              () => service.runAutoSyncIfNeeded(
+                provider: _TimeBoundedExchangeRateProvider(
+                  provider,
+                  stepTimeout,
+                ),
+              ),
+            );
+            if (_disposed || !mounted || synced == null) return;
+            ref.invalidate(onlineRateSettingsProvider);
+            if (synced.updatedCount > 0) {
+              ref.invalidate(currenciesProvider);
+            }
+          });
+
+          // ③ External Deep-Link / Share / Notification Capture (`P1-09` + App Lock Gate):
+          // Blocked while App Lock is locked so external URIs cannot silently write
+          // records or jump routes without PIN/biometric unlock!
+          if (!await _isAppLockedNow()) {
+            await _consumeUnlockedExternalInputs(safeStep);
+          }
+
+          // ④ Periodic / Installment / Auto-Savings / Fixed-Deposit Due Catch-ups:
+          await safeStep(() async {
+            final service = await ref.read(periodicServiceProvider.future);
+            if (_disposed || !mounted) return;
+            await service.runCatchUp(force: passInitial);
+          });
+          await safeStep(() async {
+            final service = await ref.read(installmentServiceProvider.future);
+            if (_disposed || !mounted) return;
+            await service.runCatchUp();
+          });
+          await safeStep(() async {
+            final service = await ref.read(savingsServiceProvider.future);
+            if (_disposed || !mounted) return;
+            await service.runAutoSave();
+          });
+          await safeStep(() async {
+            final service = await ref.read(fixedDepositServiceProvider.future);
+            if (_disposed || !mounted) return;
+            await service.settleDueDeposits();
+          });
+        } finally {
+          if (passInitial && !_disposed && mounted) {
+            ref
+                .read(initialStartupSyncPendingProvider.notifier)
+                .setPending(false);
+          }
+        }
+
+        // ⑤ System Reminder Re-sync:
+        await safeStep(() async {
+          final service = await ref.read(reminderServiceProvider.future);
+          if (_disposed || !mounted) return;
+          await service.resyncAll();
+        });
+
+        // ⑥ Platform Widget Snapshot Sync:
+        await safeStep(() async {
+          final service = await ref.read(widgetSnapshotServiceProvider.future);
+          if (_disposed || !mounted) return;
+          await service.syncToPlatform();
+        });
+        await safeStep(() async {
+          final service = await ref.read(mcpServerServiceProvider.future);
+          if (_disposed || !mounted) return;
+          _mcpServerService = service;
+          if (passInitial) {
+            await service.syncWithStoredConfig();
+          } else {
+            await service.ensureAliveAndRefreshNetwork();
+          }
+        });
+
+        passInitial = false;
+      } while (_pendingResync && !_disposed && mounted);
+    } finally {
+      _syncRunning = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    WidgetsBinding.instance.removeObserver(this);
+    _lifecycleListener?.dispose();
+    _lifecycleListener = null;
+    final mcpService = _mcpServerService;
+    _mcpServerService = null;
+    unawaited(mcpService?.stop());
+    unawaited(_backoffStateSub?.cancel());
+    _backoffStateSub = null;
+    unawaited(_dbReplacedSub?.cancel());
+    _dbReplacedSub = null;
+    _subscribedDb = null;
+    final scheduler = _backupSyncScheduler;
+    _backupSyncScheduler = null;
+    _schedulerService = null;
+    unawaited(scheduler?.dispose());
+    unawaited(_launchRouteSub?.cancel());
+    _launchRouteSub = null;
+    unawaited(_deepLinkSub?.cancel());
+    _deepLinkSub = null;
+    unawaited(_capturedEventSub?.cancel());
+    _capturedEventSub = null;
+    unawaited(_sharedPayloadSub?.cancel());
+    _sharedPayloadSub = null;
+    unawaited(_promptActionSub?.cancel());
+    _promptActionSub = null;
+    router.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final currentDb = ref.read(databaseProvider).value;
+    if (currentDb != null) {
+      _attachDatabaseReplaceListenerIfNeeded(currentDb);
+    }
+    ref.listen<AsyncValue<AppDatabase>>(databaseProvider, (prev, next) {
+      next.whenData(_attachDatabaseReplaceListenerIfNeeded);
+    });
+    ref.listen<AppLockSessionState>(appLockSessionProvider, (prev, next) {
+      if ((prev?.isLocked ?? false) && !next.isLocked) {
+        unawaited(_onAppLockUnlocked());
+      }
+    });
+    final settings =
+        ref.watch(appSettingsProvider).value ?? AppSettings.defaults;
+    final desktopOverride = ref.watch(desktopModeOverrideProvider);
+    final seedColor = Color(settings.themeSeedArgb32);
+    final themeMode = switch (settings.themeMode) {
+      AppThemeModePreference.system => ThemeMode.system,
+      AppThemeModePreference.light => ThemeMode.light,
+      AppThemeModePreference.dark => ThemeMode.dark,
+    };
+
+    final lightScheme = ColorScheme.fromSeed(
+      seedColor: seedColor,
+      brightness: Brightness.light,
+    );
+    final darkScheme = ColorScheme.fromSeed(
+      seedColor: seedColor,
+      brightness: Brightness.dark,
+    );
+
+    return MaterialApp.router(
+      debugShowCheckedModeBanner: false,
+      onGenerateTitle: (context) => brandName(Localizations.localeOf(context)),
+      scrollBehavior: _appScrollBehavior,
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      supportedLocales: const [Locale('zh'), Locale('en')],
+      localeResolutionCallback: (locale, supportedLocales) =>
+          locale?.languageCode.toLowerCase() == 'zh'
+          ? const Locale('zh')
+          : const Locale('en'),
+      themeMode: themeMode,
+      theme: ThemeData(
+        colorScheme: lightScheme,
+        inputDecorationTheme: tallyInputDecorationTheme(
+          lightScheme,
+          isDesktop: false,
+        ),
+        chipTheme: tallyChipTheme(lightScheme, isDesktop: false),
+        segmentedButtonTheme: tallySegmentedButtonTheme(
+          lightScheme,
+          isDesktop: false,
+        ),
+        cardTheme: tallyCardTheme(lightScheme),
+        filledButtonTheme: tallyPrimaryButtonTheme(
+          lightScheme,
+          isDesktop: false,
+        ),
+        outlinedButtonTheme: tallySoftOutlinedButtonTheme(
+          lightScheme,
+          isDesktop: false,
+        ),
+        textButtonTheme: tallyTextButtonTheme(lightScheme),
+        floatingActionButtonTheme: tallyFabTheme(lightScheme),
+        useMaterial3: true,
+      ),
+      darkTheme: ThemeData(
+        colorScheme: darkScheme,
+        inputDecorationTheme: tallyInputDecorationTheme(
+          darkScheme,
+          isDesktop: false,
+        ),
+        chipTheme: tallyChipTheme(darkScheme, isDesktop: false),
+        segmentedButtonTheme: tallySegmentedButtonTheme(
+          darkScheme,
+          isDesktop: false,
+        ),
+        cardTheme: tallyCardTheme(darkScheme),
+        filledButtonTheme: tallyPrimaryButtonTheme(
+          darkScheme,
+          isDesktop: false,
+        ),
+        outlinedButtonTheme: tallySoftOutlinedButtonTheme(
+          darkScheme,
+          isDesktop: false,
+        ),
+        textButtonTheme: tallyTextButtonTheme(darkScheme),
+        floatingActionButtonTheme: tallyFabTheme(darkScheme),
+        useMaterial3: true,
+      ),
+      builder: (context, child) {
+        final baseTheme = Theme.of(context);
+        final isDesktop =
+            desktopOverride ?? isDesktopTargetPlatform(baseTheme.platform);
+        final scoped = DesktopAdaptiveScope(
+          isDesktop: isDesktop,
+          child: Builder(
+            builder: (context) {
+              Widget content = child ?? const SizedBox.shrink();
+              if (!DesktopAdaptive.useAdaptiveWorkspace(context) &&
+                  MediaQuery.sizeOf(context).width > 960) {
+                content = ColoredBox(
+                  key: const Key('desktop_widescreen_shell'),
+                  color: baseTheme.colorScheme.surfaceContainerLowest,
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      key: const Key('desktop_widescreen_frame'),
+                      constraints: const BoxConstraints(maxWidth: 960),
+                      child: ClipRect(child: content),
+                    ),
+                  ),
+                );
+              }
+              return AppLockGate(
+                child: DesktopGlobalShortcuts(
+                  router: router,
+                  popupObserver: _popupObserver,
+                  child: content,
+                ),
+              );
+            },
+          ),
+        );
+        if (!isDesktop) {
+          return scoped;
+        }
+        return Theme(data: _buildDesktopTheme(baseTheme), child: scoped);
+      },
+      routerConfig: router,
+    );
+  }
+}
+
+final class _TimeBoundedExchangeRateProvider implements ExchangeRateProvider {
+  const _TimeBoundedExchangeRateProvider(this._inner, this._timeout);
+
+  final ExchangeRateProvider _inner;
+  final Duration _timeout;
+
+  @override
+  Capability get capability => _inner.capability;
+
+  @override
+  Future<FetchedExchangeRates> fetchRatesRelativeToBase({
+    String baseCode = 'CNY',
+  }) => _inner.fetchRatesRelativeToBase(baseCode: baseCode).timeout(_timeout);
+}
