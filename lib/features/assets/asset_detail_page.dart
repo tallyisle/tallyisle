@@ -26,6 +26,8 @@ import '../debt/debt_providers.dart' show debtServiceProvider;
 import '../deposit/fixed_deposit_page.dart';
 import '../installment/installment_page.dart';
 import '../receipt/receipt_diy_providers.dart' show diyToolbarConfigProvider;
+import '../records/desktop_record_editor_dialog.dart'
+    show showDesktopRecordEditorDialog;
 import '../records/record_detail_page.dart';
 import '../records/record_editor_page.dart';
 import '../stats/asset_trend_page.dart';
@@ -62,6 +64,23 @@ Future<void> _pushRouteOrModal(
     maxWidth: maxWidth,
     maxHeight: maxHeight,
     child: modalBuilder(),
+  );
+}
+
+Future<void> _openAssetNewRecord(BuildContext context, int assetId) {
+  if (DesktopAdaptive.useCenteredModalDialog(context) &&
+      Navigator.maybeOf(context) != null) {
+    return showDesktopRecordEditorDialog(
+      context,
+      initialAssetId: assetId,
+    ).then((_) {});
+  }
+  return _pushRouteOrModal(
+    context,
+    '/record/new?asset=$assetId',
+    () => RecordEditorPage(initialAsset: assetId),
+    maxWidth: 900,
+    maxHeight: 740,
   );
 }
 
@@ -220,6 +239,23 @@ class _AssetDetailPageState extends ConsumerState<AssetDetailPage> {
     }
   }
 
+  bool _handleScrollMetrics(ScrollMetricsNotification notification) {
+    if (notification.depth == 0 && notification.metrics.axis == Axis.vertical) {
+      final nextCollapsed =
+          notification.metrics.pixels > _collapseScrollThreshold;
+      if (nextCollapsed != _headerCollapsed) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_scrollController.hasClients) return;
+          final latest = _scrollController.offset > _collapseScrollThreshold;
+          if (latest != _headerCollapsed) {
+            setState(() => _headerCollapsed = latest);
+          }
+        });
+      }
+    }
+    return false;
+  }
+
   @override
   void dispose() {
     _scrollController
@@ -292,44 +328,56 @@ class _AssetDetailPageState extends ConsumerState<AssetDetailPage> {
         ? creditBalanceLabel(asset.balanceMinor)
         : '余额 ${formatMinor(asset.balanceMinor)}';
 
-    return Row(
-      mainAxisSize: isPaneBar ? MainAxisSize.max : MainAxisSize.min,
-      children: [
-        Flexible(
-          child: Text(
-            asset.name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: titleStyle,
-          ),
-        ),
-        const SizedBox(width: 8),
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 148),
-          child: Container(
-            key: const Key('asset-collapsed-balance-pill'),
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.surfaceContainerHighest.withValues(
-                alpha: 0.75,
-              ),
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxPillWidth = constraints.maxWidth.isFinite
+            ? (constraints.maxWidth * 0.58).clamp(0.0, 148.0)
+            : 148.0;
+        return Row(
+          mainAxisSize: isPaneBar ? MainAxisSize.max : MainAxisSize.min,
+          children: [
+            Flexible(
               child: Text(
-                balanceSummary,
+                asset.name,
                 maxLines: 1,
-                softWrap: false,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w600,
+                overflow: TextOverflow.ellipsis,
+                style: titleStyle,
+              ),
+            ),
+            if (maxPillWidth >= 36.0) ...[
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxPillWidth),
+                child: Container(
+                  key: const Key('asset-collapsed-balance-pill'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerHighest.withValues(
+                      alpha: 0.75,
+                    ),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      balanceSummary,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            ),
-          ),
-        ),
-      ],
+            ],
+          ],
+        );
+      },
     );
   }
 
@@ -386,118 +434,123 @@ class _AssetDetailPageState extends ConsumerState<AssetDetailPage> {
           (isCredit && _periodFilter != null) ||
           (!isDebt && _monthFilter != null);
 
-      return CustomScrollView(
-        controller: _scrollController,
-        slivers: [
-          SliverToBoxAdapter(
-            key: const ValueKey('asset-header'),
-            child: _UnifiedAssetHeaderCard(
-              asset: a,
-              isDefaultAccount: isDefaultAccount,
-              totalRecordCount: totalRecordCount,
-              embeddedInPane: embeddedInPane,
-              onCreditRepay: (amount) => _openCreditRepay(context, a, amount),
-            ),
-          ),
-          if (isCredit && pendingBanner != null)
+      return NotificationListener<ScrollMetricsNotification>(
+        onNotification: _handleScrollMetrics,
+        child: CustomScrollView(
+          controller: _scrollController,
+          slivers: [
             SliverToBoxAdapter(
-              key: const ValueKey('asset-credit-pending-banner'),
-              child: CreditPendingBanner(
+              key: const ValueKey('asset-header'),
+              child: _UnifiedAssetHeaderCard(
                 asset: a,
-                banner: pendingBanner,
-                onRepay: (amount) => _openCreditRepay(context, a, amount),
+                isDefaultAccount: isDefaultAccount,
+                totalRecordCount: totalRecordCount,
+                embeddedInPane: embeddedInPane,
+                onCreditRepay: (amount) => _openCreditRepay(context, a, amount),
               ),
             ),
-          SliverPersistentHeader(
-            pinned: true,
-            delegate: _StickyDetailControlBarDelegate(
-              isCredit: isCredit,
-              isDebt: isDebt,
-              activeTab: effectiveTab,
-              totalRecordCount: totalRecordCount,
-              hasPendingRepayment: pendingBanner != null,
-              showBadgeDots: showBadgeDots,
-              reconMode: _reconMode,
-              hasActiveFilter: hasActiveFilter,
-              selectedStatementYear: selectedStatementYear,
-              colorScheme: theme.colorScheme,
-              textTheme: theme.textTheme,
-              onTabChanged: (tab) => setState(() => _activeTab = tab),
-              onReconChanged: (v) => setState(() => _reconMode = v),
-              onOpenPeriodPicker: isDebt
-                  ? null
-                  : () => _openFlowPeriodPicker(context, a),
-              onStatementYearChanged: (year) {
-                if (isCredit) {
-                  ref.read(creditSelectedYearProvider.notifier).setYear(year);
-                } else {
-                  ref.read(fundSelectedYearProvider.notifier).setYear(year);
-                }
-              },
-            ),
-          ),
-          if (isCredit && effectiveTab == 1)
-            SliverToBoxAdapter(
-              key: const ValueKey('asset-credit-section'),
-              child: CreditSection(
-                asset: a,
-                selectedPeriod: _periodFilter,
-                onConfigureTap: () => _openEditAsset(context, a.id),
-                onRepayAmount: (amount) => _openCreditRepay(context, a, amount),
-                onSelectPeriod: (period) {
-                  setState(() {
-                    _periodFilter = period;
-                    _monthFilter = null;
-                    _activeTab = 0;
-                  });
+            if (isCredit && pendingBanner != null)
+              SliverToBoxAdapter(
+                key: const ValueKey('asset-credit-pending-banner'),
+                child: CreditPendingBanner(
+                  asset: a,
+                  banner: pendingBanner,
+                  onRepay: (amount) => _openCreditRepay(context, a, amount),
+                ),
+              ),
+            SliverPersistentHeader(
+              pinned: true,
+              delegate: _StickyDetailControlBarDelegate(
+                isCredit: isCredit,
+                isDebt: isDebt,
+                activeTab: effectiveTab,
+                totalRecordCount: totalRecordCount,
+                hasPendingRepayment: pendingBanner != null,
+                showBadgeDots: showBadgeDots,
+                reconMode: _reconMode,
+                hasActiveFilter: hasActiveFilter,
+                selectedStatementYear: selectedStatementYear,
+                colorScheme: theme.colorScheme,
+                textTheme: theme.textTheme,
+                onTabChanged: (tab) => setState(() => _activeTab = tab),
+                onReconChanged: (v) => setState(() => _reconMode = v),
+                onOpenPeriodPicker: isDebt
+                    ? null
+                    : () => _openFlowPeriodPicker(context, a),
+                onStatementYearChanged: (year) {
+                  if (isCredit) {
+                    ref.read(creditSelectedYearProvider.notifier).setYear(year);
+                  } else {
+                    ref.read(fundSelectedYearProvider.notifier).setYear(year);
+                  }
                 },
               ),
-            )
-          else if (isFund && effectiveTab == 1)
-            SliverToBoxAdapter(
-              key: const ValueKey('asset-fund-monthly-section'),
-              child: FundMonthlySection(
-                asset: a,
-                selectedMonth: _monthFilter,
-                onSelectMonth: (period) {
-                  setState(() {
-                    _monthFilter = period;
-                    _periodFilter = null;
-                    _activeTab = 0;
-                  });
-                },
-              ),
-            )
-          else
-            AssetFlowSection(
-              key: const ValueKey('asset-flow-section'),
-              asset: a,
-              reconMode: _reconMode,
-              periodFilter: isCredit ? _periodFilter : null,
-              monthFilter: isDebt ? null : _monthFilter,
-              onChangePeriodFilter: isCredit
-                  ? (period) => setState(() {
+            ),
+            if (isCredit && effectiveTab == 1)
+              SliverToBoxAdapter(
+                key: const ValueKey('asset-credit-section'),
+                child: CreditSection(
+                  asset: a,
+                  selectedPeriod: _periodFilter,
+                  onConfigureTap: () => _openEditAsset(context, a.id),
+                  onRepayAmount: (amount) =>
+                      _openCreditRepay(context, a, amount),
+                  onSelectPeriod: (period) {
+                    setState(() {
                       _periodFilter = period;
                       _monthFilter = null;
-                    })
-                  : null,
-              onChangeMonthFilter: isDebt
-                  ? null
-                  : (period) => setState(() {
+                      _activeTab = 0;
+                    });
+                  },
+                ),
+              )
+            else if (isFund && effectiveTab == 1)
+              SliverToBoxAdapter(
+                key: const ValueKey('asset-fund-monthly-section'),
+                child: FundMonthlySection(
+                  asset: a,
+                  selectedMonth: _monthFilter,
+                  onSelectMonth: (period) {
+                    setState(() {
                       _monthFilter = period;
                       _periodFilter = null;
-                    }),
-              onClearPeriodFilter: () => setState(() {
-                _periodFilter = null;
-                _monthFilter = null;
-              }),
-              onOpenRecord: (recordId) => _openRecordDetail(context, recordId),
+                      _activeTab = 0;
+                    });
+                  },
+                ),
+              )
+            else
+              AssetFlowSection(
+                key: const ValueKey('asset-flow-section'),
+                asset: a,
+                reconMode: _reconMode,
+                periodFilter: isCredit ? _periodFilter : null,
+                monthFilter: isDebt ? null : _monthFilter,
+                onChangePeriodFilter: isCredit
+                    ? (period) => setState(() {
+                        _periodFilter = period;
+                        _monthFilter = null;
+                      })
+                    : null,
+                onChangeMonthFilter: isDebt
+                    ? null
+                    : (period) => setState(() {
+                        _monthFilter = period;
+                        _periodFilter = null;
+                      }),
+                onClearPeriodFilter: () => setState(() {
+                  _periodFilter = null;
+                  _monthFilter = null;
+                }),
+                onOpenRecord: (recordId) =>
+                    _openRecordDetail(context, recordId),
+              ),
+            SliverToBoxAdapter(
+              key: const ValueKey('asset-bottom-pad'),
+              child: SizedBox(height: embeddedInPane ? 64 : 96),
             ),
-          SliverToBoxAdapter(
-            key: const ValueKey('asset-bottom-pad'),
-            child: SizedBox(height: embeddedInPane ? 64 : 96),
-          ),
-        ],
+          ],
+        ),
       );
     }
 
@@ -505,13 +558,23 @@ class _AssetDetailPageState extends ConsumerState<AssetDetailPage> {
     if (embeddedInPane && currentAsset != null) {
       detailBody = buildScrollableDetail(currentAsset);
     } else {
-      detailBody = asyncBody(asset, (a) {
-        if (a == null) return const Center(child: Text('账户不存在或已删除'));
-        return buildScrollableDetail(a);
-      });
+      detailBody = asset.when(
+        skipLoadingOnReload: true,
+        skipLoadingOnRefresh: true,
+        loading: () => const Loading(),
+        error: (e, _) => ErrorView(e),
+        data: (a) {
+          if (a == null) return const Center(child: Text('账户不存在或已删除'));
+          return buildScrollableDetail(a);
+        },
+      );
     }
 
     if (embeddedInPane) {
+      final showCollapsedNewRecord =
+          _headerCollapsed &&
+          currentAsset != null &&
+          currentAsset.type != AssetType.debt;
       return Material(
         color: theme.colorScheme.surface,
         child: Column(
@@ -530,6 +593,18 @@ class _AssetDetailPageState extends ConsumerState<AssetDetailPage> {
                         isPaneBar: true,
                       ),
                     ),
+                    if (showCollapsedNewRecord) ...[
+                      const SizedBox(width: 8),
+                      TallySoftButton.icon(
+                        key: const Key('asset-collapsed-new-record'),
+                        compact: true,
+                        onPressed: () =>
+                            _openAssetNewRecord(context, currentAsset.id),
+                        icon: const Icon(Icons.edit_note, size: 17),
+                        label: const Text('记一笔'),
+                      ),
+                      const SizedBox(width: 4),
+                    ],
                     if (currentAsset != null)
                       _AssetMenu(
                         asset: currentAsset,
@@ -552,18 +627,46 @@ class _AssetDetailPageState extends ConsumerState<AssetDetailPage> {
         isDesktop &&
         ModalRoute.of(context) is PopupRoute &&
         Navigator.of(context).canPop();
+    final standaloneAsset = asset.value;
+    final showCollapsedNewRecord =
+        _headerCollapsed &&
+        standaloneAsset != null &&
+        standaloneAsset.type != AssetType.debt;
 
     return DesktopModalEscapeScope(
       enabled: isDesktopModal,
       child: Scaffold(
         appBar: AppBar(
           leading: isDesktopModal ? const CloseButton() : null,
-          title: _buildTitleRow(context, asset.value, isPaneBar: false),
+          titleSpacing: isDesktop && showCollapsedNewRecord ? 8 : null,
+          title: _buildTitleRow(context, standaloneAsset, isPaneBar: false),
           actions: [
-            if (asset.value != null)
-              _AssetMenu(asset: asset.value!, key: const Key('asset-menu')),
+            if (isDesktop && showCollapsedNewRecord)
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: TallySoftButton.icon(
+                  key: const Key('asset-collapsed-new-record'),
+                  compact: true,
+                  onPressed: () =>
+                      _openAssetNewRecord(context, standaloneAsset.id),
+                  icon: const Icon(Icons.edit_note, size: 17),
+                  label: const Text('记一笔'),
+                ),
+              ),
+            if (standaloneAsset != null)
+              _AssetMenu(asset: standaloneAsset, key: const Key('asset-menu')),
           ],
         ),
+        floatingActionButton: !isDesktop && showCollapsedNewRecord
+            ? FloatingActionButton.extended(
+                key: const Key('asset-collapsed-new-record'),
+                heroTag: 'fab-asset-detail-${standaloneAsset.id}',
+                onPressed: () =>
+                    _openAssetNewRecord(context, standaloneAsset.id),
+                icon: const Icon(Icons.add),
+                label: const Text('记一笔'),
+              )
+            : null,
         body: isDesktop
             ? Align(
                 alignment: Alignment.topCenter,
@@ -715,13 +818,7 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
             fit: BoxFit.scaleDown,
             child: Text('记一笔', maxLines: 1, softWrap: false),
           ),
-          onPressed: () => _pushRouteOrModal(
-            context,
-            '/record/new?asset=${asset.id}',
-            () => RecordEditorPage(initialAsset: asset.id),
-            maxWidth: 900,
-            maxHeight: 740,
-          ),
+          onPressed: () => _openAssetNewRecord(context, asset.id),
         ),
       if (!credit && !debt)
         TallySoftButton.icon(

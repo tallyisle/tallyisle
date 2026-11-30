@@ -1098,4 +1098,191 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     },
   );
+
+  testWidgets(
+    'Desktop AssetDetailPage reveals top-bar "记一笔" (pre-selecting current account) on scroll in both 1280x800 Master-Detail pane and 900x700 standalone view, and hides on scroll-to-top',
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final reminderScheduler = InMemoryReminderScheduler();
+      final tempRoot = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('desk_p3_collapsed_add_'),
+      ))!;
+
+      await tester.runAsync(() async {
+        final ledger = LedgerService(db);
+        final book = await (db.select(db.accountBooks)..limit(1)).getSingle();
+        final expCat = (await (db.select(
+          db.recordCategories,
+        )..where((t) => t.type.equals(RecordType.expense))).get()).first;
+        final savingsId = await ledger.createAsset(
+          commandId: 'seed-sav-scroll',
+          name: '工行储蓄卡',
+          initial: Money.minor(BigInt.from(200000)),
+        );
+        final baseMs = DateTime.now().millisecondsSinceEpoch;
+        for (var i = 0; i < 18; i++) {
+          await ledger.saveRecord(
+            commandId: 'seed-sav-row-$i',
+            draft: RecordDraft(
+              type: RecordType.expense,
+              money: Money.minor(BigInt.from(500)),
+              bookId: book.id,
+              recordTime: baseMs - i * 60000,
+              categoryId: expCat.id,
+              assetId: savingsId,
+              remark: '对账明细$i',
+            ),
+          );
+        }
+      });
+
+      var closed = false;
+      Future<void> cleanUp() async {
+        if (closed) return;
+        closed = true;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(reminderScheduler.dispose);
+        await tester.runAsync(db.close);
+        await tester.runAsync(() async {
+          if (await tempRoot.exists()) {
+            await tempRoot.delete(recursive: true);
+          }
+        });
+      }
+
+      addTearDown(cleanUp);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            reminderSchedulerProvider.overrideWithValue(reminderScheduler),
+            backupLocalDirectoryOverrideProvider.overrideWithValue(
+              () async => Directory(p.join(tempRoot.path, 'local')),
+            ),
+            backupAttachmentsDirectoryOverrideProvider.overrideWithValue(
+              () async => Directory(p.join(tempRoot.path, 'att')),
+            ),
+          ],
+          child: const TallyIsleApp(),
+        ),
+      );
+      await _settle(tester);
+
+      await tester.tap(find.byKey(const Key('nav-slot-assets')));
+      await _settle(tester);
+
+      final detailPane = find.byKey(const Key('assets-detail-pane'));
+      expect(detailPane, findsOneWidget);
+      expect(
+        find.descendant(
+          of: detailPane,
+          matching: find.byKey(const Key('asset-collapsed-new-record')),
+        ),
+        findsNothing,
+      );
+
+      // Scroll down right detail pane -> top bar reveals compact '记一笔' button (no FAB).
+      await tester.drag(
+        find.descendant(
+          of: detailPane,
+          matching: find.byType(CustomScrollView),
+        ),
+        const Offset(0, -340),
+      );
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(
+        find.descendant(
+          of: detailPane,
+          matching: find.byKey(const Key('asset-collapsed-new-record')),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byType(FloatingActionButton), findsNothing);
+
+      // Tap collapsed '记一笔' -> opens centered desktop record dialog with '工行储蓄卡' pre-selected,
+      // save a 10.00 bill via Enter / button -> balance updates in collapsed pill (1910.00 -> 1900.00)!
+      await tester.tap(
+        find.descendant(
+          of: detailPane,
+          matching: find.byKey(const Key('asset-collapsed-new-record')),
+        ),
+      );
+      await _settle(tester);
+      final dialog = find.byKey(const Key('desktop-record-editor-dialog'));
+      expect(dialog, findsOneWidget);
+      expect(
+        find.descendant(of: dialog, matching: find.text('工行储蓄卡')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('cat-餐饮')));
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit0);
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('desktop-save-button')));
+      await _settle(tester);
+      expect(dialog, findsNothing);
+      final pillTextFinder = find.descendant(
+        of: find.byKey(const Key('asset-collapsed-balance-pill')),
+        matching: find.byType(Text),
+      );
+      expect(pillTextFinder, findsOneWidget);
+      expect(tester.widget<Text>(pillTextFinder).data, '余额 1900.00');
+
+      // Scroll back to top -> collapsed '记一笔' hides automatically!
+      await tester.drag(
+        find.descendant(
+          of: detailPane,
+          matching: find.byType(CustomScrollView),
+        ),
+        const Offset(0, 500),
+      );
+      await _settle(tester);
+      expect(
+        find.descendant(
+          of: detailPane,
+          matching: find.byKey(const Key('asset-collapsed-new-record')),
+        ),
+        findsNothing,
+      );
+
+      // Narrow desktop window (<1080px) standalone AssetDetailPage -> AppBar reveals '记一笔' on scroll!
+      tester.view.physicalSize = const Size(900, 700);
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('asset-工行储蓄卡')));
+      await _settle(tester);
+      expect(find.byType(AssetDetailPage), findsOneWidget);
+      expect(find.byKey(const Key('asset-collapsed-new-record')), findsNothing);
+
+      await tester.drag(
+        find.descendant(
+          of: find.byType(AssetDetailPage),
+          matching: find.byType(CustomScrollView),
+        ),
+        const Offset(0, -340),
+      );
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const Key('asset-collapsed-new-record')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(find.byType(FloatingActionButton), findsNothing);
+
+      await cleanUp();
+    },
+  );
 }

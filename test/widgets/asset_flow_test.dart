@@ -61,6 +61,7 @@ void main() {
         find.byKey(const Key('asset-collapsed-balance-pill')),
         findsNothing,
       );
+      expect(find.byKey(const Key('asset-collapsed-new-record')), findsNothing);
 
       // 3. Record an expense from this account via primary "记一笔" button
       await tester.tap(find.text('记一笔'));
@@ -220,20 +221,77 @@ void main() {
         const Offset(0, -320),
       );
       await settle();
+      await tester.pump(const Duration(milliseconds: 300));
       expect(
         find.byKey(const Key('asset-collapsed-balance-pill')),
         findsOneWidget,
       );
+      // Collapsed "记一笔" FAB appears when header card scrolls off-screen!
+      expect(
+        find.byKey(const Key('asset-collapsed-new-record')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(FloatingActionButton, '记一笔'), findsOneWidget);
       // Sticky control bar and reconciliation switch remain pinned & hit-testable!
       expect(
         find.byKey(const Key('reconciliation-switch')).hitTestable(),
         findsOneWidget,
       );
 
+      // Backfill a missing bill directly from the floating "记一笔" button while scrolled down:
+      // pre-selects current account ("招行储蓄卡") and preserves scroll position + reconMode on return!
+      await tester.tap(find.byKey(const Key('asset-collapsed-new-record')));
+      await settle();
+      await tester.enterText(find.byKey(const Key('amount')), '20');
+      await tester.tap(find.byKey(const Key('cat-餐饮')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('save')));
+      await settle();
+
+      // Still scrolled down in reconciliation mode, with updated balance (1200 - 14 - 20 = 1166.00)!
+      expect(
+        find.byKey(const Key('asset-collapsed-balance-pill')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('asset-collapsed-balance-pill')),
+          matching: find.text('余额 1166.00'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('asset-collapsed-new-record')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Switch>(find.byKey(const Key('reconciliation-switch')))
+            .value,
+        isTrue,
+      );
+
       // Toggle reconciliation mode off while scrolled down!
       await tester.tap(find.byKey(const Key('reconciliation-switch')));
       await settle();
       expect(find.textContaining('余额：'), findsNothing);
+
+      // Scroll back to top -> floating "记一笔" FAB & collapsed pill automatically hide!
+      await tester.drag(
+        find.byType(CustomScrollView).last,
+        const Offset(0, 600),
+      );
+      await settle();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        find.byKey(const Key('asset-collapsed-balance-pill')),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('asset-collapsed-new-record')), findsNothing);
+      expect(
+        find.byKey(const Key('asset-detail-new-record')).hitTestable(),
+        findsOneWidget,
+      );
 
       // Cleanup tree so drift stream queries cancel
       await tester.pumpWidget(const SizedBox());
@@ -525,6 +583,132 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       await settle();
       await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'credit account scrolled-down floating "记一笔" FAB backfills into credit card and auto-hides when filtering shrinks scroll extent',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final service = LedgerService(db);
+      final bookId = await tester.runAsync(
+        () => (db.select(
+          db.accountBooks,
+        )..limit(1)).getSingle().then((b) => b.id),
+      );
+      final expCatId = await tester.runAsync(
+        () =>
+            (db.select(db.recordCategories)
+                  ..where((t) => t.type.equals(RecordType.expense)))
+                .get()
+                .then((l) => l.first.id),
+      );
+      final creditId = await tester.runAsync(
+        () => service.createAsset(
+          commandId: 'cmd-crd-scroll',
+          name: '民生信用卡',
+          type: AssetType.credit,
+          initial: Money.zero(),
+          limit: Money.minor(BigInt.from(2000000)),
+        ),
+      );
+      final now = DateTime.now();
+      final baseMs = DateTime(
+        now.year,
+        now.month,
+        15,
+        12,
+      ).millisecondsSinceEpoch;
+      await tester.runAsync(() async {
+        for (var i = 0; i < 16; i++) {
+          await service.saveRecord(
+            commandId: 'cmd-crd-item-$i',
+            draft: RecordDraft(
+              type: RecordType.expense,
+              money: Money.minor(BigInt.from(1000)),
+              assetId: creditId!,
+              recordTime: baseMs - i * 60000,
+              categoryId: expCatId!,
+              bookId: bookId!,
+              remark: '刷卡明细$i',
+            ),
+          );
+        }
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: const TallyIsleApp(),
+        ),
+      );
+
+      Future<void> settle() async {
+        for (var i = 0; i < 10; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+      }
+
+      await settle();
+      await tester.tap(find.text('资产'));
+      await settle();
+      await tester.tap(find.text('民生信用卡'));
+      await settle();
+
+      expect(find.byKey(const Key('asset-collapsed-new-record')), findsNothing);
+
+      await tester.drag(
+        find.byType(CustomScrollView).last,
+        const Offset(0, -340),
+      );
+      await settle();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        find.byKey(const Key('asset-collapsed-new-record')).hitTestable(),
+        findsOneWidget,
+      );
+
+      // Tap floating "记一笔" on credit card -> backfills onto "民生信用卡" (-160.00 -> -195.00)!
+      await tester.tap(find.byKey(const Key('asset-collapsed-new-record')));
+      await settle();
+      await tester.enterText(find.byKey(const Key('amount')), '35');
+      await tester.tap(find.byKey(const Key('cat-餐饮')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('save')));
+      await settle();
+
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('asset-collapsed-balance-pill')),
+          matching: find.text('欠款 195.00'),
+        ),
+        findsOneWidget,
+      );
+
+      // Filter to an empty historical month (e.g. previous year Jan) while scrolled down:
+      // scroll extent shrinks to 0 and header card comes back on screen -> floating FAB auto-hides!
+      await tester.tap(find.byKey(const Key('asset-flow-period-picker-btn')));
+      await settle();
+      await tester.tap(find.byKey(const Key('ym-picker-prev-year')));
+      await settle();
+      await tester.tap(find.byKey(const Key('ym-picker-month-1')));
+      await settle();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.byKey(const Key('asset-collapsed-new-record')), findsNothing);
+      expect(
+        find.byKey(const Key('asset-collapsed-balance-pill')),
+        findsNothing,
+      );
+
+      await tester.pumpWidget(const SizedBox());
+      await settle();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.runAsync(db.close);
     },
   );
 }

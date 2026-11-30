@@ -287,494 +287,508 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
             ),
         ],
       ),
-      body: asyncBody(assets, (list) {
-        final archivedAssets = list
-            .where((a) => a.status != AssetStatus.active)
-            .toList();
-        final normal = _applyOptimisticOrder(
-          'normal',
-          list
-              .where(
-                (a) =>
-                    a.type != AssetType.credit &&
-                    a.type != AssetType.debt &&
-                    a.status == AssetStatus.active,
-              )
-              .toList(),
-        );
-        final credit = _applyOptimisticOrder(
-          'credit',
-          list
-              .where(
-                (a) =>
-                    a.type == AssetType.credit &&
-                    a.status == AssetStatus.active,
-              )
-              .toList(),
-        );
-        final debts = _applyOptimisticOrder(
-          'debts',
-          list
-              .where(
-                (a) =>
-                    a.type == AssetType.debt && a.status == AssetStatus.active,
-              )
-              .toList(),
-        );
-        final spendable = _applyOptimisticOrder(
-          'spendable',
-          list
-              .where(
-                (a) =>
-                    a.type != AssetType.debt && a.status == AssetStatus.active,
-              )
-              .toList(),
-        );
-        final allVisibleEmpty =
-            normal.isEmpty && credit.isEmpty && debts.isEmpty;
+      body: assets.when(
+        skipLoadingOnReload: true,
+        skipLoadingOnRefresh: true,
+        loading: () => const Loading(),
+        error: (e, _) => ErrorView(e),
+        data: (list) {
+          final archivedAssets = list
+              .where((a) => a.status != AssetStatus.active)
+              .toList();
+          final normal = _applyOptimisticOrder(
+            'normal',
+            list
+                .where(
+                  (a) =>
+                      a.type != AssetType.credit &&
+                      a.type != AssetType.debt &&
+                      a.status == AssetStatus.active,
+                )
+                .toList(),
+          );
+          final credit = _applyOptimisticOrder(
+            'credit',
+            list
+                .where(
+                  (a) =>
+                      a.type == AssetType.credit &&
+                      a.status == AssetStatus.active,
+                )
+                .toList(),
+          );
+          final debts = _applyOptimisticOrder(
+            'debts',
+            list
+                .where(
+                  (a) =>
+                      a.type == AssetType.debt &&
+                      a.status == AssetStatus.active,
+                )
+                .toList(),
+          );
+          final spendable = _applyOptimisticOrder(
+            'spendable',
+            list
+                .where(
+                  (a) =>
+                      a.type != AssetType.debt &&
+                      a.status == AssetStatus.active,
+                )
+                .toList(),
+          );
+          final allVisibleEmpty =
+              normal.isEmpty && credit.isEmpty && debts.isEmpty;
 
-        final selectableAssets = isManagementMode
-            ? spendable
-            : <Asset>[...normal, ...credit];
-        final int? effectiveSelectedAssetId = selectableAssets.isEmpty
-            ? null
-            : (selectableAssets.any((a) => a.id == _selectedAssetId)
-                  ? _selectedAssetId
-                  : selectableAssets.first.id);
+          final selectableAssets = isManagementMode
+              ? spendable
+              : <Asset>[...normal, ...credit];
+          final int? effectiveSelectedAssetId = selectableAssets.isEmpty
+              ? null
+              : (selectableAssets.any((a) => a.id == _selectedAssetId)
+                    ? _selectedAssetId
+                    : selectableAssets.first.id);
 
-        final cardColor = _tonalCardColor(theme);
-        final cardShape = RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-        );
+          final cardColor = _tonalCardColor(theme);
+          final cardShape = RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          );
 
-        Widget header(String text, {String? subtitle}) {
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  text,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelLarge,
-                ),
-                if (subtitle != null && subtitle.isNotEmpty) ...[
-                  const SizedBox(height: 2),
+          Widget header(String text, {String? subtitle}) {
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   Text(
-                    subtitle,
+                    text,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
+                    style: theme.textTheme.labelLarge,
                   ),
-                ],
-              ],
-            ),
-          );
-        }
-
-        Widget buildAccountTile(
-          Asset a, {
-          required int index,
-          bool isDebtSection = false,
-          bool showCreditBadge = false,
-        }) {
-          final isDebt = isDebtSection || a.type == AssetType.debt;
-          final isSelectedInPane =
-              useMasterDetail && !isDebt && effectiveSelectedAssetId == a.id;
-          void openAssetOrDebtDetail() {
-            if (isDebt) {
-              _pushFullPageOrModal(
-                '/debts/${a.id}',
-                () => DebtDetailPage(debtId: a.id),
-                maxWidth: 680,
-                maxHeight: 740,
-              );
-            } else {
-              _pushFullPageOrModal(
-                '/assets/${a.id}',
-                () => AssetDetailPage(assetId: a.id),
-                maxWidth: 680,
-                maxHeight: 740,
-              );
-            }
-          }
-
-          void openOrSelectAccount() {
-            if (useMasterDetail && !isDebt) {
-              setState(() => _selectedAssetId = a.id);
-            } else {
-              openAssetOrDebtDetail();
-            }
-          }
-
-          if (!isDesktop) {
-            return ReorderableDelayedDragStartListener(
-              key: ValueKey('asset-item-${a.id}'),
-              index: index,
-              child: _AssetTile(
-                asset: a,
-                hidden: hidden,
-                selected: isSelectedInPane,
-                isDebtSection: isDebtSection,
-                showCreditBadge: showCreditBadge,
-                onCustomizeIcon: () => _customizeAssetIcon(a),
-                onTap: openOrSelectAccount,
-              ),
-            );
-          }
-          return _DesktopAssetTile(
-            key: ValueKey('asset-item-${a.id}'),
-            index: index,
-            asset: a,
-            hidden: hidden,
-            isDebtSection: isDebt,
-            showCreditBadge: showCreditBadge,
-            standaloneManagement: isManagementMode,
-            selected: isSelectedInPane,
-            onCustomizeIcon: () => _customizeAssetIcon(a),
-            onOpenOrSelect: openOrSelectAccount,
-            onEdit: () => isDebt ? _openEditDebt(a.id) : _openEditAsset(a.id),
-            onOpenTrend: () => _pushFullPageOrModal(
-              '/stats/trend?assetId=${a.id}',
-              () => AssetTrendPage(initialAssetId: a.id),
-            ),
-            onManageDebts: () =>
-                _pushFullPageOrModal('/debts', () => const DebtPage()),
-          );
-        }
-
-        Widget proxyDecorator(
-          Widget child,
-          int index,
-          Animation<double> animation,
-        ) {
-          return Material(
-            elevation: 6,
-            color: theme.colorScheme.surface,
-            borderRadius: BorderRadius.circular(12),
-            clipBehavior: Clip.antiAlias,
-            child: child,
-          );
-        }
-
-        List<Widget> buildReorderableSection(
-          String groupKey,
-          String title,
-          List<Asset> items, {
-          String? subtitle,
-          bool isDebtSection = false,
-          bool showCreditBadge = false,
-        }) {
-          return <Widget>[
-            SliverToBoxAdapter(
-              child: Card(
-                margin: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-                elevation: 0,
-                surfaceTintColor: Colors.transparent,
-                color: cardColor,
-                clipBehavior: Clip.antiAlias,
-                shape: cardShape,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    header(title, subtitle: subtitle),
-                    ReorderableListView.builder(
-                      key: Key('assets-reorder-$groupKey'),
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      buildDefaultDragHandles: false,
-                      padding: const EdgeInsets.only(bottom: 4),
-                      itemCount: items.length,
-                      onReorderStart: (_) {
-                        if (!isDesktop) {
-                          HapticFeedback.selectionClick();
-                        }
-                      },
-                      proxyDecorator: proxyDecorator,
-                      onReorderItem: (oldIndex, newIndex) =>
-                          _reorderGroup(groupKey, items, oldIndex, newIndex),
-                      itemBuilder: (context, index) => buildAccountTile(
-                        items[index],
-                        index: index,
-                        isDebtSection: isDebtSection,
-                        showCreditBadge: showCreditBadge,
+                  if (subtitle != null && subtitle.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
                       ),
                     ),
                   ],
+                ],
+              ),
+            );
+          }
+
+          Widget buildAccountTile(
+            Asset a, {
+            required int index,
+            bool isDebtSection = false,
+            bool showCreditBadge = false,
+          }) {
+            final isDebt = isDebtSection || a.type == AssetType.debt;
+            final isSelectedInPane =
+                useMasterDetail && !isDebt && effectiveSelectedAssetId == a.id;
+            void openAssetOrDebtDetail() {
+              if (isDebt) {
+                _pushFullPageOrModal(
+                  '/debts/${a.id}',
+                  () => DebtDetailPage(debtId: a.id),
+                  maxWidth: 680,
+                  maxHeight: 740,
+                );
+              } else {
+                _pushFullPageOrModal(
+                  '/assets/${a.id}',
+                  () => AssetDetailPage(assetId: a.id),
+                  maxWidth: 680,
+                  maxHeight: 740,
+                );
+              }
+            }
+
+            void openOrSelectAccount() {
+              if (useMasterDetail && !isDebt) {
+                setState(() => _selectedAssetId = a.id);
+              } else {
+                openAssetOrDebtDetail();
+              }
+            }
+
+            if (!isDesktop) {
+              return ReorderableDelayedDragStartListener(
+                key: ValueKey('asset-item-${a.id}'),
+                index: index,
+                child: _AssetTile(
+                  asset: a,
+                  hidden: hidden,
+                  selected: isSelectedInPane,
+                  isDebtSection: isDebtSection,
+                  showCreditBadge: showCreditBadge,
+                  onCustomizeIcon: () => _customizeAssetIcon(a),
+                  onTap: openOrSelectAccount,
+                ),
+              );
+            }
+            return _DesktopAssetTile(
+              key: ValueKey('asset-item-${a.id}'),
+              index: index,
+              asset: a,
+              hidden: hidden,
+              isDebtSection: isDebt,
+              showCreditBadge: showCreditBadge,
+              standaloneManagement: isManagementMode,
+              selected: isSelectedInPane,
+              onCustomizeIcon: () => _customizeAssetIcon(a),
+              onOpenOrSelect: openOrSelectAccount,
+              onEdit: () => isDebt ? _openEditDebt(a.id) : _openEditAsset(a.id),
+              onOpenTrend: () => _pushFullPageOrModal(
+                '/stats/trend?assetId=${a.id}',
+                () => AssetTrendPage(initialAssetId: a.id),
+              ),
+              onManageDebts: () =>
+                  _pushFullPageOrModal('/debts', () => const DebtPage()),
+            );
+          }
+
+          Widget proxyDecorator(
+            Widget child,
+            int index,
+            Animation<double> animation,
+          ) {
+            return Material(
+              elevation: 6,
+              color: theme.colorScheme.surface,
+              borderRadius: BorderRadius.circular(12),
+              clipBehavior: Clip.antiAlias,
+              child: child,
+            );
+          }
+
+          List<Widget> buildReorderableSection(
+            String groupKey,
+            String title,
+            List<Asset> items, {
+            String? subtitle,
+            bool isDebtSection = false,
+            bool showCreditBadge = false,
+          }) {
+            return <Widget>[
+              SliverToBoxAdapter(
+                child: Card(
+                  margin: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+                  elevation: 0,
+                  surfaceTintColor: Colors.transparent,
+                  color: cardColor,
+                  clipBehavior: Clip.antiAlias,
+                  shape: cardShape,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      header(title, subtitle: subtitle),
+                      ReorderableListView.builder(
+                        key: Key('assets-reorder-$groupKey'),
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        buildDefaultDragHandles: false,
+                        padding: const EdgeInsets.only(bottom: 4),
+                        itemCount: items.length,
+                        onReorderStart: (_) {
+                          if (!isDesktop) {
+                            HapticFeedback.selectionClick();
+                          }
+                        },
+                        proxyDecorator: proxyDecorator,
+                        onReorderItem: (oldIndex, newIndex) =>
+                            _reorderGroup(groupKey, items, oldIndex, newIndex),
+                        itemBuilder: (context, index) => buildAccountTile(
+                          items[index],
+                          index: index,
+                          isDebtSection: isDebtSection,
+                          showCreditBadge: showCreditBadge,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ];
-        }
+            ];
+          }
 
-        final accountTreeList = CustomScrollView(
-          slivers: [
-            SliverToBoxAdapter(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Card(
-                    margin: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                    elevation: 0,
-                    surfaceTintColor: Colors.transparent,
-                    color: cardColor,
-                    clipBehavior: Clip.antiAlias,
-                    shape: cardShape,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      child: Column(
-                        children: [
-                          Row(
-                            children: [
-                              cell(
-                                '净资产',
-                                overview?.netAsset,
-                                const Key('net-asset'),
-                              ),
-                              cell(
-                                '总资产',
-                                overview?.totalAsset,
-                                const Key('total-asset'),
-                              ),
-                              cell(
-                                '总负债',
-                                overview?.totalLiabilities,
-                                const Key('total-liabilities'),
-                              ),
-                            ],
-                          ),
-                          if (overview != null &&
-                              overview.missingRates.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 8),
-                              child: Text(
-                                '缺少汇率：${overview.missingRates.join('、')}（暂按 1:1 计算）',
-                                style: TextStyle(
-                                  color: theme.colorScheme.error,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  Card(
-                    key: const Key('assets-quick-bar'),
-                    margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    elevation: 0,
-                    surfaceTintColor: Colors.transparent,
-                    color: cardColor,
-                    clipBehavior: Clip.antiAlias,
-                    shape: cardShape,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        vertical: 10,
-                        horizontal: 6,
-                      ),
-                      child: Row(
-                        children: [
-                          _AssetQuickEntryItem(
-                            itemKey: const Key('assets-quick-debts'),
-                            icon: Icons.swap_horiz_rounded,
-                            label: '借贷管理',
-                            onTap: () => _pushFullPageOrModal(
-                              '/debts',
-                              () => const DebtPage(),
-                            ),
-                          ),
-                          _AssetQuickEntryItem(
-                            itemKey: const Key('assets-quick-installments'),
-                            icon: Icons.calendar_view_month_rounded,
-                            label: '分期管理',
-                            onTap: () => _pushFullPageOrModal(
-                              '/installments',
-                              () => const InstallmentPage(),
-                            ),
-                          ),
-                          _AssetQuickEntryItem(
-                            itemKey: const Key('assets-quick-deposits'),
-                            icon: Icons.lock_clock_rounded,
-                            label: '定期存款',
-                            onTap: () => _pushFullPageOrModal(
-                              '/deposits',
-                              () => const FixedDepositPage(),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  if (allVisibleEmpty)
+          final accountTreeList = CustomScrollView(
+            slivers: [
+              SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
                     Card(
-                      key: const Key('assets-empty-guide-card'),
-                      margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                      margin: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                       elevation: 0,
                       surfaceTintColor: Colors.transparent,
                       color: cardColor,
                       clipBehavior: Clip.antiAlias,
                       shape: cardShape,
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
+                        padding: const EdgeInsets.symmetric(vertical: 16),
                         child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Text(
-                              '还没有资产账户',
-                              textAlign: TextAlign.center,
-                              style: theme.textTheme.titleMedium?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
+                            Row(
+                              children: [
+                                cell(
+                                  '净资产',
+                                  overview?.netAsset,
+                                  const Key('net-asset'),
+                                ),
+                                cell(
+                                  '总资产',
+                                  overview?.totalAsset,
+                                  const Key('total-asset'),
+                                ),
+                                cell(
+                                  '总负债',
+                                  overview?.totalLiabilities,
+                                  const Key('total-liabilities'),
+                                ),
+                              ],
                             ),
-                            const SizedBox(height: 6),
-                            Text(
-                              '添加常用账户后，记账会自动同步余额与信用账期',
-                              textAlign: TextAlign.center,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                                height: 1.4,
-                              ),
-                            ),
-                            const SizedBox(height: 20),
-                            LayoutBuilder(
-                              builder: (context, constraints) {
-                                final normalCard = _EmptyAssetActionCard(
-                                  cardKey: const Key('empty-add-normal-asset'),
-                                  icon: Icons.account_balance_wallet_outlined,
-                                  title: '新建资金账户',
-                                  subtitle: '现金 · 储蓄卡 · 微信 · 支付宝',
-                                  onTap: _openCreateAsset,
-                                );
-                                final creditCard = _EmptyAssetActionCard(
-                                  cardKey: const Key('empty-add-credit-asset'),
-                                  icon: Icons.credit_card_outlined,
-                                  title: '新建信用账户',
-                                  subtitle: '信用卡 · 花呗 · 白条',
-                                  onTap: () => _openCreateAsset(
-                                    initialType: AssetType.credit,
+                            if (overview != null &&
+                                overview.missingRates.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: Text(
+                                  '缺少汇率：${overview.missingRates.join('、')}（暂按 1:1 计算）',
+                                  style: TextStyle(
+                                    color: theme.colorScheme.error,
                                   ),
-                                );
-                                if (constraints.maxWidth >= 500) {
-                                  return Row(
-                                    children: [
-                                      Expanded(child: normalCard),
-                                      const SizedBox(width: 10),
-                                      Expanded(child: creditCard),
-                                    ],
-                                  );
-                                }
-                                return Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    normalCard,
-                                    const SizedBox(height: 10),
-                                    creditCard,
-                                  ],
-                                );
-                              },
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Card(
+                      key: const Key('assets-quick-bar'),
+                      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      elevation: 0,
+                      surfaceTintColor: Colors.transparent,
+                      color: cardColor,
+                      clipBehavior: Clip.antiAlias,
+                      shape: cardShape,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 10,
+                          horizontal: 6,
+                        ),
+                        child: Row(
+                          children: [
+                            _AssetQuickEntryItem(
+                              itemKey: const Key('assets-quick-debts'),
+                              icon: Icons.swap_horiz_rounded,
+                              label: '借贷管理',
+                              onTap: () => _pushFullPageOrModal(
+                                '/debts',
+                                () => const DebtPage(),
+                              ),
+                            ),
+                            _AssetQuickEntryItem(
+                              itemKey: const Key('assets-quick-installments'),
+                              icon: Icons.calendar_view_month_rounded,
+                              label: '分期管理',
+                              onTap: () => _pushFullPageOrModal(
+                                '/installments',
+                                () => const InstallmentPage(),
+                              ),
+                            ),
+                            _AssetQuickEntryItem(
+                              itemKey: const Key('assets-quick-deposits'),
+                              icon: Icons.lock_clock_rounded,
+                              label: '定期存款',
+                              onTap: () => _pushFullPageOrModal(
+                                '/deposits',
+                                () => const FixedDepositPage(),
+                              ),
                             ),
                           ],
                         ),
                       ),
                     ),
-                ],
-              ),
-            ),
-            if (isManagementMode) ...[
-              if (spendable.isNotEmpty)
-                ...buildReorderableSection(
-                  'spendable',
-                  '记账可用账户',
-                  spendable,
-                  subtitle: '可跨资金/信用穿插排序',
-                  showCreditBadge: true,
-                ),
-            ] else ...[
-              if (normal.isNotEmpty)
-                ...buildReorderableSection('normal', '资金账户', normal),
-              if (credit.isNotEmpty)
-                ...buildReorderableSection('credit', '信用账户', credit),
-            ],
-            if (debts.isNotEmpty)
-              ...buildReorderableSection(
-                'debts',
-                '借入 / 借出',
-                debts,
-                isDebtSection: true,
-              ),
-            if (archivedAssets.isNotEmpty)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: Center(
-                    child: TextButton(
-                      key: const Key('toggle-hidden-assets'),
-                      onPressed: () => showArchivedAssetsSheet(
-                        context,
-                        hiddenAmounts: hidden,
+                    if (allVisibleEmpty)
+                      Card(
+                        key: const Key('assets-empty-guide-card'),
+                        margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                        elevation: 0,
+                        surfaceTintColor: Colors.transparent,
+                        color: cardColor,
+                        clipBehavior: Clip.antiAlias,
+                        shape: cardShape,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Text(
+                                '还没有资产账户',
+                                textAlign: TextAlign.center,
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                '添加常用账户后，记账会自动同步余额与信用账期',
+                                textAlign: TextAlign.center,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                  height: 1.4,
+                                ),
+                              ),
+                              const SizedBox(height: 20),
+                              LayoutBuilder(
+                                builder: (context, constraints) {
+                                  final normalCard = _EmptyAssetActionCard(
+                                    cardKey: const Key(
+                                      'empty-add-normal-asset',
+                                    ),
+                                    icon: Icons.account_balance_wallet_outlined,
+                                    title: '新建资金账户',
+                                    subtitle: '现金 · 储蓄卡 · 微信 · 支付宝',
+                                    onTap: _openCreateAsset,
+                                  );
+                                  final creditCard = _EmptyAssetActionCard(
+                                    cardKey: const Key(
+                                      'empty-add-credit-asset',
+                                    ),
+                                    icon: Icons.credit_card_outlined,
+                                    title: '新建信用账户',
+                                    subtitle: '信用卡 · 花呗 · 白条',
+                                    onTap: () => _openCreateAsset(
+                                      initialType: AssetType.credit,
+                                    ),
+                                  );
+                                  if (constraints.maxWidth >= 500) {
+                                    return Row(
+                                      children: [
+                                        Expanded(child: normalCard),
+                                        const SizedBox(width: 10),
+                                        Expanded(child: creditCard),
+                                      ],
+                                    );
+                                  }
+                                  return Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      normalCard,
+                                      const SizedBox(height: 10),
+                                      creditCard,
+                                    ],
+                                  );
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                      child: Text('已归档账户（${archivedAssets.length}） ›'),
+                  ],
+                ),
+              ),
+              if (isManagementMode) ...[
+                if (spendable.isNotEmpty)
+                  ...buildReorderableSection(
+                    'spendable',
+                    '记账可用账户',
+                    spendable,
+                    subtitle: '可跨资金/信用穿插排序',
+                    showCreditBadge: true,
+                  ),
+              ] else ...[
+                if (normal.isNotEmpty)
+                  ...buildReorderableSection('normal', '资金账户', normal),
+                if (credit.isNotEmpty)
+                  ...buildReorderableSection('credit', '信用账户', credit),
+              ],
+              if (debts.isNotEmpty)
+                ...buildReorderableSection(
+                  'debts',
+                  '借入 / 借出',
+                  debts,
+                  isDebtSection: true,
+                ),
+              if (archivedAssets.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Center(
+                      child: TextButton(
+                        key: const Key('toggle-hidden-assets'),
+                        onPressed: () => showArchivedAssetsSheet(
+                          context,
+                          hiddenAmounts: hidden,
+                        ),
+                        child: Text('已归档账户（${archivedAssets.length}） ›'),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            SliverToBoxAdapter(child: SizedBox(height: isDesktop ? 32 : 96)),
-          ],
-        );
-
-        if (!useMasterDetail) {
-          if (!DesktopAdaptive.useSideNavigation(context)) {
-            return accountTreeList;
-          }
-          return Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 820),
-              child: accountTreeList,
-            ),
+              SliverToBoxAdapter(child: SizedBox(height: isDesktop ? 32 : 96)),
+            ],
           );
-        }
 
-        final scheme = theme.colorScheme;
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SizedBox(
-              key: const Key('assets-master-pane'),
-              width: 380,
-              child: accountTreeList,
-            ),
-            VerticalDivider(
-              width: 1,
-              thickness: 1,
-              color: scheme.outlineVariant.withValues(alpha: 0.45),
-            ),
-            Expanded(
-              child: ColoredBox(
-                key: const Key('assets-detail-pane'),
-                color: scheme.surface,
-                child: HeroMode(
-                  enabled: false,
-                  child: effectiveSelectedAssetId == null
-                      ? const _DesktopEmptyAssetDetailGuide()
-                      : AssetDetailPage(
-                          key: ValueKey('pane-asset-$effectiveSelectedAssetId'),
-                          assetId: effectiveSelectedAssetId,
-                          embeddedInPane: true,
-                          onDeleted: () =>
-                              setState(() => _selectedAssetId = null),
-                        ),
+          if (!useMasterDetail) {
+            if (!DesktopAdaptive.useSideNavigation(context)) {
+              return accountTreeList;
+            }
+            return Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 820),
+                child: accountTreeList,
+              ),
+            );
+          }
+
+          final scheme = theme.colorScheme;
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                key: const Key('assets-master-pane'),
+                width: 380,
+                child: accountTreeList,
+              ),
+              VerticalDivider(
+                width: 1,
+                thickness: 1,
+                color: scheme.outlineVariant.withValues(alpha: 0.45),
+              ),
+              Expanded(
+                child: ColoredBox(
+                  key: const Key('assets-detail-pane'),
+                  color: scheme.surface,
+                  child: HeroMode(
+                    enabled: false,
+                    child: effectiveSelectedAssetId == null
+                        ? const _DesktopEmptyAssetDetailGuide()
+                        : AssetDetailPage(
+                            key: ValueKey(
+                              'pane-asset-$effectiveSelectedAssetId',
+                            ),
+                            assetId: effectiveSelectedAssetId,
+                            embeddedInPane: true,
+                            onDeleted: () =>
+                                setState(() => _selectedAssetId = null),
+                          ),
+                  ),
                 ),
               ),
-            ),
-          ],
-        );
-      }),
+            ],
+          );
+        },
+      ),
       floatingActionButton: isDesktop
           ? null
           : FloatingActionButton.extended(
