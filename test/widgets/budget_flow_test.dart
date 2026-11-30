@@ -25,11 +25,11 @@ void main() {
   );
 
   Future<void> settle(WidgetTester tester) async {
-    for (var i = 0; i < 10; i++) {
+    for (var i = 0; i < 12; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 20)),
       );
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 35));
     }
   }
 
@@ -86,7 +86,10 @@ void main() {
       await tester.tap(find.byKey(const Key('set_total_budget_button')));
       await settle(tester);
 
-      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(
+        find.byKey(const Key('total_budget_amount_input')),
+        findsOneWidget,
+      );
       await tester.enterText(
         find.byKey(const Key('total_budget_amount_input')),
         '1800.00',
@@ -101,7 +104,10 @@ void main() {
       await tester.tap(find.byKey(const Key('add_expense_budget_button')));
       await settle(tester);
 
-      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(
+        find.byKey(const Key('category_budget_amount_input')),
+        findsOneWidget,
+      );
       await tester.enterText(
         find.byKey(const Key('category_budget_amount_input')),
         '2100.00',
@@ -350,12 +356,12 @@ void main() {
       for (final w in <double>[320, 360]) {
         tester.view.physicalSize = Size(w, 640);
         tester.view.devicePixelRatio = 1.0;
-        await tester.pumpAndSettle();
+        await settle(tester);
         expect(tester.takeException(), isNull);
       }
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();
-      await tester.pumpAndSettle();
+      await settle(tester);
 
       // Tap '回本月' -> returns immediately to current month, hides reset pill, onTap NOT fired.
       await tester.tap(find.byKey(const Key('budget_card_period_reset')));

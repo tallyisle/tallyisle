@@ -84,12 +84,12 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
 
   Future<void> _confirmDeletePlan(SavingsPlanDetailView detail) async {
     var deleteLinkedTransfers = false;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showTallyAdaptiveSheetOrDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('删除存钱计划'),
-          content: Column(
+        builder: (context, setDialogState) => TallyModalScaffold(
+          title: '删除存钱计划',
+          body: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -109,7 +109,7 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
             ],
           ),
           actions: [
-            TextButton(
+            TallySoftButton(
               onPressed: () => Navigator.of(dialogContext).pop(false),
               child: const Text('取消'),
             ),
@@ -154,27 +154,27 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
     SavingsPlanDetailView detail,
     SavingsScheduleSlot slot,
   ) async {
-    await showDialog<bool>(
+    await showTallyAdaptiveSheetOrDialog<bool>(
       context: context,
       builder: (_) => _SlotCheckInDialog(detail: detail, slot: slot),
     );
   }
 
   Future<void> _showFreePlanCheckInDialog(SavingsPlanDetailView detail) async {
-    await showDialog<bool>(
+    await showTallyAdaptiveSheetOrDialog<bool>(
       context: context,
       builder: (_) => _FreePlanCheckInDialog(detail: detail),
     );
   }
 
   Future<void> _confirmCancelDeposit(MoneySavePlanRecord record) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showTallyAdaptiveSheetOrDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('取消存入'),
-        content: const Text('取消后将扣减已存金额；若关联了未删除的转账流水，将同步删除并回滚账户余额。'),
+      builder: (dialogContext) => TallyModalScaffold(
+        title: '取消存入',
+        body: const Text('取消后将扣减已存金额；若关联了未删除的转账流水，将同步删除并回滚账户余额。'),
         actions: [
-          TextButton(
+          TallySoftButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
             child: const Text('返回'),
           ),
@@ -517,49 +517,40 @@ class _SlotCheckInDialogState extends ConsumerState<_SlotCheckInDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = DesktopAdaptive.isDesktop(context);
-    final body = Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (_error != null) ...[
-          Text(
-            _error!,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
-          const SizedBox(height: 8),
-        ],
-        TextField(
-          key: const Key('slot_checkin_amount_input'),
-          controller: _amountCtrl,
-          enabled: !_submitting,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: InputDecoration(
-            labelText: '存入金额',
-            prefixText: '${widget.detail.currencySymbol} ',
-          ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          key: const Key('slot_checkin_remark_input'),
-          controller: _remarkCtrl,
-          enabled: !_submitting,
-          decoration: const InputDecoration(labelText: '备注（可选）'),
-        ),
-      ],
-    );
-    return AlertDialog(
+    return TallyModalScaffold(
       key: const Key('checkin_slot_dialog'),
-      title: Text(
-        '第 ${widget.slot.periodNumber} 期打卡（${widget.slot.date.dateKey}）',
+      title: '第 ${widget.slot.periodNumber} 期打卡（${widget.slot.date.dateKey}）',
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_error != null) ...[
+            Text(
+              _error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+            const SizedBox(height: 8),
+          ],
+          TextField(
+            key: const Key('slot_checkin_amount_input'),
+            controller: _amountCtrl,
+            enabled: !_submitting,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: InputDecoration(
+              labelText: '存入金额',
+              prefixText: '${widget.detail.currencySymbol} ',
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('slot_checkin_remark_input'),
+            controller: _remarkCtrl,
+            enabled: !_submitting,
+            decoration: const InputDecoration(labelText: '备注（可选）'),
+          ),
+        ],
       ),
-      content: isDesktop
-          ? ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 380, maxWidth: 420),
-              child: SingleChildScrollView(child: body),
-            )
-          : body,
       actions: [
-        TextButton(
+        TallySoftButton(
           onPressed: _submitting
               ? null
               : () => Navigator.of(context).pop(false),
@@ -668,11 +659,12 @@ class _FreePlanCheckInDialogState
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = DesktopAdaptive.isDesktop(context);
     final delta = _previewDelta();
     final symbol = widget.detail.currencySymbol;
-    final scrollBody = SingleChildScrollView(
-      child: Column(
+    return TallyModalScaffold(
+      key: const Key('free_checkin_dialog'),
+      title: '打卡存钱',
+      body: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -763,18 +755,8 @@ class _FreePlanCheckInDialogState
           ),
         ],
       ),
-    );
-    return AlertDialog(
-      key: const Key('free_checkin_dialog'),
-      title: const Text('打卡存钱'),
-      content: isDesktop
-          ? ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 380, maxWidth: 420),
-              child: scrollBody,
-            )
-          : scrollBody,
       actions: [
-        TextButton(
+        TallySoftButton(
           onPressed: _submitting
               ? null
               : () => Navigator.of(context).pop(false),

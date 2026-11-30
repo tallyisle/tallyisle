@@ -389,13 +389,24 @@ void main() {
         expect(find.byKey(Key('theme_preset_${preset.hex}')), findsOneWidget);
       }
 
-      // Toggle showBalanceChangeRecordOnHome ON and showBadgeDots OFF
+      // Toggle showBalanceChangeRecordOnHome ON, showBadgeDots OFF, launchToQuickRecord ON
       final badgeSwitchFinder = find.byKey(
         const Key('setting_show_badge_dots_switch'),
       );
       expect(badgeSwitchFinder, findsOneWidget);
       expect(find.text('显示角标红点'), findsOneWidget);
       expect(tester.widget<SwitchListTile>(badgeSwitchFinder).value, isTrue);
+
+      final quickLaunchSwitchFinder = find.byKey(
+        const Key('setting_launch_quick_record_switch'),
+      );
+      expect(quickLaunchSwitchFinder, findsOneWidget);
+      expect(find.text('启动时直接打开记账页'), findsOneWidget);
+      expect(find.textContaining('默认关闭'), findsNothing);
+      expect(
+        tester.widget<SwitchListTile>(quickLaunchSwitchFinder).value,
+        isFalse,
+      );
 
       await tester.tap(
         find.byKey(const Key('setting_show_balance_change_switch')),
@@ -404,6 +415,13 @@ void main() {
       await tester.tap(badgeSwitchFinder);
       await settle(tester);
       expect(tester.widget<SwitchListTile>(badgeSwitchFinder).value, isFalse);
+
+      await tester.tap(quickLaunchSwitchFinder);
+      await settle(tester);
+      expect(
+        tester.widget<SwitchListTile>(quickLaunchSwitchFinder).value,
+        isTrue,
+      );
 
       // Apply custom theme hex #6A1B9A and verify 38dp live preview updates
       await tester.tap(find.byKey(const Key('theme_custom_hex_chip')));
@@ -430,6 +448,7 @@ void main() {
       final persisted = await tester.runAsync(settingsService.getSettings);
       expect(persisted!.showBalanceChangeRecordOnHome, isTrue);
       expect(persisted.showBadgeDots, isFalse);
+      expect(persisted.launchToQuickRecord, isTrue);
       expect(persisted.themeSeedHex, '6A1B9A');
 
       // Reset defaults on SettingsPage preserves budget hint settings owned by DIY toolbar
@@ -442,12 +461,13 @@ void main() {
       await settle(tester);
       await tester.tap(resetBtn);
       await settle(tester);
-      await tester.tap(find.byKey(const Key('setting_confirm_reset_button')));
+      await tester.tap(find.text('恢复默认'));
       await settle(tester);
 
       final afterReset = await tester.runAsync(settingsService.getSettings);
       expect(afterReset!.showBalanceChangeRecordOnHome, isFalse);
       expect(afterReset.showBadgeDots, isTrue);
+      expect(afterReset.launchToQuickRecord, isFalse);
       expect(afterReset.themeSeedHex, defaultThemeSeedHex);
       expect(afterReset.showRecordBudgetHint, isFalse);
       expect(afterReset.recordBudgetHintMode, RecordBudgetHintMode.yearly);

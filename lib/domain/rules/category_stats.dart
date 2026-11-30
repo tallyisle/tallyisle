@@ -1,7 +1,9 @@
 import '../../core/money.dart';
+import '../ledger/effects.dart' show effectiveReimburseAssetId;
 import '../ledger/record_extra.dart';
 import '../ledger/record_relations.dart';
 import '../model/codes.dart';
+import 'asset_overview.dart' show RateTable, normalizeCurrency;
 import 'billing_period.dart';
 import 'income_expense.dart';
 
@@ -1020,7 +1022,9 @@ CategoryStatsResult aggregateCategoryStats({
   int? growthBp;
 
   if (lastPeriodEntries != null) {
-    final lastPeriodBilling = period.previous(period.start.day);
+    final lastPeriodBilling = rangeKind == StatRangeKind.year
+        ? period.previousYear(period.start.day)
+        : period.previous(period.start.day);
     final lastStats = aggregateCategoryStats(
       entries: lastPeriodEntries,
       categories: categories,
@@ -1057,5 +1061,290 @@ CategoryStatsResult aggregateCategoryStats({
     lastPeriodTotalMinor: lastPeriodTotal,
     growthBasisPoints: growthBp,
     bills: dimensionBills,
+  );
+}
+
+/// A ranked single transaction bill within a statistical period.
+final class RankedPeriodBill {
+  const RankedPeriodBill({
+    required this.rank,
+    required this.bill,
+    required this.ratioBasisPoints,
+  });
+
+  /// 1-based rank index (`1..N`).
+  final int rank;
+  final CategoryBill bill;
+
+  /// Share of the period total in integer basis points (`0..10000`).
+  final int ratioBasisPoints;
+
+  String get ratioText => formatBasisPoints(ratioBasisPoints);
+}
+
+/// Ranks single period bills with strictly positive [CategoryBill.netMinor]
+/// by `(netMinor DESC, recordTime DESC, recordId DESC)`.
+///
+/// Computes each bill's integer basis-point share (`0..10000`) relative to
+/// [headerTotalMinor] (or the sum of all positive retained bills if
+/// [headerTotalMinor] is omitted or `<= 0`). Pure `BigInt` integer math only.
+List<RankedPeriodBill> rankTopPeriodBills(
+  List<CategoryBill> bills, {
+  BigInt? headerTotalMinor,
+  int? limit,
+}) {
+  if (limit != null && limit <= 0) return const <RankedPeriodBill>[];
+  final positive = bills
+      .where((b) => b.netMinor > BigInt.zero)
+      .toList(growable: false);
+  if (positive.isEmpty) return const <RankedPeriodBill>[];
+
+  final sorted = List<CategoryBill>.of(positive)
+    ..sort((a, b) {
+      final cmpAmount = b.netMinor.compareTo(a.netMinor);
+      if (cmpAmount != 0) return cmpAmount;
+      final cmpTime = b.recordTime.compareTo(a.recordTime);
+      if (cmpTime != 0) return cmpTime;
+      return b.recordId.compareTo(a.recordId);
+    });
+
+  final BigInt denominator;
+  if (headerTotalMinor != null && headerTotalMinor > BigInt.zero) {
+    denominator = headerTotalMinor;
+  } else {
+    denominator = sorted.fold(BigInt.zero, (sum, b) => sum + b.netMinor);
+  }
+
+  final count = limit != null && limit < sorted.length ? limit : sorted.length;
+  final result = <RankedPeriodBill>[];
+  for (var i = 0; i < count; i++) {
+    final bill = sorted[i];
+    final bp = denominator > BigInt.zero
+        ? divideRounded(
+            bill.netMinor * BigInt.from(10000),
+            denominator,
+            RoundingMode.halfUp,
+          ).toInt().clamp(0, 10000)
+        : 0;
+    result.add(RankedPeriodBill(rank: i + 1, bill: bill, ratioBasisPoints: bp));
+  }
+  return result;
+}
+
+/// Pure domain metadata of an account for statistics ranking.
+final class AccountStatMeta {
+  const AccountStatMeta({
+    required this.id,
+    required this.name,
+    this.icon = '',
+    this.colorFill,
+    this.type = AssetType.normal,
+    this.subType = 0,
+    this.currency,
+  });
+
+  final int id;
+  final String name;
+  final String icon;
+  final String? colorFill;
+  final int type;
+  final int subType;
+  final String? currency;
+}
+
+/// Single account row in the period account income/expense ranking.
+final class AccountStatRowItem {
+  const AccountStatRowItem({
+    required this.assetId,
+    required this.name,
+    this.icon = '',
+    this.colorFill,
+    this.assetType = AssetType.normal,
+    this.assetSubType = 0,
+    required this.amountMinor,
+    required this.count,
+    required this.ratioBasisPoints,
+    this.isUnlinked = false,
+  });
+
+  /// Account ID (`noRef` / `-1` for unlinked bucket).
+  final int assetId;
+  final String name;
+  final String icon;
+  final String? colorFill;
+  final int assetType;
+  final int assetSubType;
+  final BigInt amountMinor;
+  final int count;
+
+  /// Share in integer basis points (`0..10000`).
+  final int ratioBasisPoints;
+  final bool isUnlinked;
+
+  String get ratioText => formatBasisPoints(ratioBasisPoints);
+}
+
+/// Complete result of account income/expense ranking for a period.
+final class AccountStatsRankingResult {
+  const AccountStatsRankingResult({
+    required this.dimension,
+    required this.totalMinor,
+    required this.totalCount,
+    required this.rows,
+  });
+
+  final StatDimension dimension;
+  final BigInt totalMinor;
+  final int totalCount;
+  final List<AccountStatRowItem> rows;
+}
+
+/// Resolves the primary account ID attributed to a [CategoryStatEntry],
+/// matching `balanceEffects` and `effectiveReimburseAssetId`.
+int resolveStatEntryAccountId(CategoryStatEntry entry) {
+  switch (entry.type) {
+    case RecordType.reimbursable:
+      return effectiveReimburseAssetId(entry.fromAssetId, entry.assetId);
+    case RecordType.fee:
+      return entry.assetId != noRef ? entry.assetId : entry.fromAssetId;
+    case RecordType.debtInterest:
+      if (entry.subType == RecordDirection.expense) {
+        return entry.fromAssetId != noRef ? entry.fromAssetId : entry.assetId;
+      }
+      if (entry.subType == RecordDirection.income) {
+        return entry.toAssetId != noRef ? entry.toAssetId : entry.assetId;
+      }
+      return entry.assetId;
+    case RecordType.borrowIn:
+    case RecordType.collect:
+      return entry.toAssetId != noRef ? entry.toAssetId : entry.assetId;
+    case RecordType.lendOut:
+    case RecordType.repay:
+      return entry.fromAssetId != noRef ? entry.fromAssetId : entry.assetId;
+    default:
+      return entry.assetId;
+  }
+}
+
+bool _hasExactTargetSnapshot(CurrencySnapshot? c, String target) {
+  if (c == null || !c.isValid) return false;
+  final t = normalizeCurrency(target) ?? 'CNY';
+  if (normalizeCurrency(c.sourceCode) == t) return true;
+  if (normalizeCurrency(c.assetCode) == t && c.assetNet != null) return true;
+  if (normalizeCurrency(c.baseCode) == t && c.baseAmount != null) return true;
+  return false;
+}
+
+/// Aggregates net period income or expense per account using the exact same
+/// net口径 as [aggregateIncomeExpense] (`StatScope.home`):
+/// - Regular income/expense nets linked refunds (over-refund crosses axis);
+/// - Fees (`type == 12`) attribute to the fee account;
+/// - Settled reimbursable (`type == 3`) differences attribute to the paying
+///   account (`effectiveReimburseAssetId`);
+/// - Advance income/expense settlement bills attribute to the settlement account;
+/// - Strictly excludes `exclude_ex_in == true`, transfers (`type == 2`),
+///   balance adjustments (`type == 4`), and reimbursement receipts (`type == 15`).
+///
+/// Sorts rows deterministically by `(amountMinor DESC, count DESC, assetId ASC)`.
+/// Pure `BigInt` arithmetic only.
+AccountStatsRankingResult computeAccountStatsRanking({
+  required List<CategoryStatEntry> entries,
+  required StatDimension dimension,
+  required Map<int, AccountStatMeta> assets,
+  String targetCurrency = 'CNY',
+  RateTable? rates,
+  bool includeExcludeBudget = true,
+  bool includeUnlinked = true,
+}) {
+  final normTarget = normalizeCurrency(targetCurrency) ?? 'CNY';
+  final totalsByKey = <int, BigInt>{};
+  final countsByKey = <int, int>{};
+
+  for (final entry in entries) {
+    // Match StatScope.home: exclude balance adjustments.
+    if (entry.type == RecordType.balanceAdjust) continue;
+    final bill = processCategoryEntry(
+      entry,
+      includeExcludeBudget: includeExcludeBudget,
+      targetCurrency: normTarget,
+    );
+    if (bill == null || bill.dimension != dimension) continue;
+
+    final resolvedId = resolveStatEntryAccountId(entry);
+    final meta = (resolvedId != noRef && resolvedId >= 0)
+        ? assets[resolvedId]
+        : null;
+    if (meta == null && !includeUnlinked) continue;
+
+    var amount = bill.netMinor;
+    if (amount != BigInt.zero &&
+        rates != null &&
+        meta != null &&
+        !_hasExactTargetSnapshot(entry.currency, normTarget)) {
+      final acctCurrency = normalizeCurrency(meta.currency);
+      if (acctCurrency != null && acctCurrency != normTarget) {
+        amount = rates.convert(amount, acctCurrency, normTarget);
+      }
+    }
+
+    final key = meta?.id ?? noRef;
+    totalsByKey[key] = (totalsByKey[key] ?? BigInt.zero) + amount;
+    countsByKey[key] = (countsByKey[key] ?? 0) + 1;
+  }
+
+  var positiveTotal = BigInt.zero;
+  var positiveCount = 0;
+  final retainedKeys = <int>[];
+  for (final key in totalsByKey.keys) {
+    final amt = totalsByKey[key]!;
+    if (amt > BigInt.zero) {
+      retainedKeys.add(key);
+      positiveTotal += amt;
+      positiveCount += countsByKey[key] ?? 0;
+    }
+  }
+
+  final rows = <AccountStatRowItem>[];
+  for (final key in retainedKeys) {
+    final amt = totalsByKey[key]!;
+    final cnt = countsByKey[key] ?? 0;
+    final meta = assets[key];
+    final isUnlinked = meta == null;
+    final bp = positiveTotal > BigInt.zero
+        ? divideRounded(
+            amt * BigInt.from(10000),
+            positiveTotal,
+            RoundingMode.halfUp,
+          ).toInt().clamp(0, 10000)
+        : 0;
+    rows.add(
+      AccountStatRowItem(
+        assetId: isUnlinked ? noRef : meta.id,
+        name: isUnlinked ? '未关联账户' : meta.name,
+        icon: isUnlinked ? '' : meta.icon,
+        colorFill: meta?.colorFill,
+        assetType: meta?.type ?? AssetType.normal,
+        assetSubType: meta?.subType ?? 0,
+        amountMinor: amt,
+        count: cnt,
+        ratioBasisPoints: bp,
+        isUnlinked: isUnlinked,
+      ),
+    );
+  }
+
+  rows.sort((a, b) {
+    final cmpAmt = b.amountMinor.compareTo(a.amountMinor);
+    if (cmpAmt != 0) return cmpAmt;
+    final cmpCnt = b.count.compareTo(a.count);
+    if (cmpCnt != 0) return cmpCnt;
+    return a.assetId.compareTo(b.assetId);
+  });
+
+  return AccountStatsRankingResult(
+    dimension: dimension,
+    totalMinor: positiveTotal,
+    totalCount: positiveCount,
+    rows: rows,
   );
 }

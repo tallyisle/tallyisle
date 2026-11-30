@@ -682,40 +682,7 @@ void main() {
         tester.widget<Text>(find.byKey(const Key('asset-detail-balance'))).data,
         '920.00',
       );
-      expect(
-        find.descendant(
-          of: detailPane,
-          matching: find.byKey(const Key('fund-tab-flows')),
-        ),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(
-          of: detailPane,
-          matching: find.byKey(const Key('fund-tab-statements')),
-        ),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(of: detailPane, matching: find.text('累计 1 笔流水')),
-        findsOneWidget,
-      );
-
-      // Switch fund account to '月度账单' tab -> renders 2-column grid + sticky year switcher!
-      await tester.tap(
-        find.descendant(
-          of: detailPane,
-          matching: find.byKey(const Key('fund-tab-statements')),
-        ),
-      );
-      await _settle(tester);
-      expect(
-        find.descendant(
-          of: detailPane,
-          matching: find.byKey(const Key('fund-statements-two-column-grid')),
-        ),
-        findsOneWidget,
-      );
+      final now = DateTime.now();
       expect(
         find.descendant(
           of: detailPane,
@@ -723,14 +690,19 @@ void main() {
         ),
         findsOneWidget,
       );
-      // Switch back to '流水明细' tab before toggling reconMode.
-      await tester.tap(
+      expect(
         find.descendant(
           of: detailPane,
-          matching: find.byKey(const Key('fund-tab-flows')),
+          matching: find.byKey(
+            Key('fund-statement-card-${now.year}-${now.month}'),
+          ),
         ),
+        findsOneWidget,
       );
-      await _settle(tester);
+      expect(
+        find.descendant(of: detailPane, matching: find.text('累计 1 笔流水')),
+        findsOneWidget,
+      );
 
       // Toggle reconciliation mode ON in right pane -> shows running balance '余额：920.00'!
       await tester.tap(
@@ -804,20 +776,10 @@ void main() {
       );
       expect(find.textContaining('欠款 -'), findsNothing);
 
-      // Switch to '账期账单' tab inside 1280x800 right detail pane -> renders 2-column grid!
-      await tester.tap(
-        find.descendant(
-          of: detailPane,
-          matching: find.byKey(const Key('credit-tab-statements')),
-        ),
-      );
-      await _settle(tester);
+      // Credit statements render as annual statement accordions inside 1280x800 right detail pane!
       expect(
-        find.descendant(
-          of: detailPane,
-          matching: find.byKey(const Key('credit-statements-two-column-grid')),
-        ),
-        findsOneWidget,
+        find.descendant(of: detailPane, matching: find.textContaining('期账单')),
+        findsWidgets,
       );
 
       // Switch back to '招行储蓄卡' and adjust balance from right pane's asset-menu -> updates both panes!
@@ -841,8 +803,17 @@ void main() {
         '1500.00',
       );
       expect(
-        find.descendant(of: masterPane, matching: find.text('1500.00')),
+        find.descendant(
+          of: find.byKey(const Key('asset-招行储蓄卡')),
+          matching: find.text('1500.00'),
+        ),
         findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('asset-group-subtotal-normal')))
+            .data,
+        '1500.00',
       );
 
       // Click debt item '朋友借款' in left tree -> pushes /debts/:id route instead of loading in right pane!

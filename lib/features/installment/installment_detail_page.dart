@@ -72,24 +72,22 @@ class _InstallmentDetailPageState extends ConsumerState<InstallmentDetailPage> {
     final feeLine = item.feeMinor == BigInt.zero
         ? ''
         : '\n手续费：$currPrefix${formatMinor(item.feeMinor)}';
-    final ok = await showDialog<bool>(
+    final ok = await showTallyAdaptiveSheetOrDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(
-          isRepost
-              ? '补记第 ${item.period} 期账单？'
-              : item.period == summary.progress.nextPeriod
-              ? '确认本期入账？'
-              : '提前入账第 ${item.period} 期？',
-        ),
-        content: Text(
+      builder: (ctx) => TallyModalScaffold(
+        title: isRepost
+            ? '补记第 ${item.period} 期账单？'
+            : item.period == summary.progress.nextPeriod
+            ? '确认本期入账？'
+            : '提前入账第 ${item.period} 期？',
+        body: Text(
           '分期：${inst.name}（第 ${item.period}/${inst.periods} 期）\n'
           '本金：$currPrefix${formatMinor(item.principalMinor)}'
           '$feeLine\n'
           '入账后将生成对应账单并更新账户余额。',
         ),
         actions: [
-          TextButton(
+          TallySoftButton(
             onPressed: () => Navigator.of(ctx).pop(false),
             child: const Text('取消'),
           ),
@@ -129,7 +127,7 @@ class _InstallmentDetailPageState extends ConsumerState<InstallmentDetailPage> {
         : BigInt.zero;
 
     final currCode = _currencyCodeOf(inst.assetId);
-    final settlementFee = await showDialog<Money>(
+    final settlementFee = await showTallyAdaptiveSheetOrDialog<Money>(
       context: context,
       builder: (_) => _EarlySettleDialog(
         installmentName: inst.name,
@@ -168,14 +166,17 @@ class _InstallmentDetailPageState extends ConsumerState<InstallmentDetailPage> {
     final inst = detail.summary.installment;
     final hasRecords = detail.allRecords.isNotEmpty;
 
-    final decision = await showDialog<({bool confirmed, bool deleteRecords})>(
-      context: context,
-      builder: (_) => _DeleteInstallmentDialog(
-        installmentName: inst.name,
-        liveRecordCount: detail.allRecords.length,
-        hasRecords: hasRecords,
-      ),
-    );
+    final decision =
+        await showTallyAdaptiveSheetOrDialog<
+          ({bool confirmed, bool deleteRecords})
+        >(
+          context: context,
+          builder: (_) => _DeleteInstallmentDialog(
+            installmentName: inst.name,
+            liveRecordCount: detail.allRecords.length,
+            hasRecords: hasRecords,
+          ),
+        );
     if (decision == null || !decision.confirmed || !mounted) return;
 
     final nonce = ++_actionNonce;
@@ -818,12 +819,12 @@ class _EarlySettleDialogState extends State<_EarlySettleDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = DesktopAdaptive.isDesktop(context);
     final currPrefix = widget.currencyCode == baseCurrency
         ? '¥'
         : '${widget.currencyCode} ';
-    final body = SingleChildScrollView(
-      child: Column(
+    return TallyModalScaffold(
+      title: '提前结清分期',
+      body: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -861,17 +862,8 @@ class _EarlySettleDialogState extends State<_EarlySettleDialog> {
           ),
         ],
       ),
-    );
-    return AlertDialog(
-      title: const Text('提前结清分期'),
-      content: isDesktop
-          ? ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 380, maxWidth: 420),
-              child: body,
-            )
-          : body,
       actions: [
-        TextButton(
+        TallySoftButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('取消'),
         ),
@@ -906,34 +898,27 @@ class _DeleteInstallmentDialogState extends State<_DeleteInstallmentDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = DesktopAdaptive.isDesktop(context);
-    final body = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('确定删除“${widget.installmentName}”？信用卡未入账分期负债将同步移除。'),
-        if (widget.hasRecords) ...[
-          const SizedBox(height: 12),
-          CheckboxListTile(
-            key: const Key('delete_records_checkbox'),
-            contentPadding: EdgeInsets.zero,
-            value: _deleteRecords,
-            onChanged: (v) => setState(() => _deleteRecords = v ?? false),
-            title: Text('同时删除已生成的关联账单（共 ${widget.liveRecordCount} 笔）并恢复账户余额'),
-          ),
+    return TallyModalScaffold(
+      title: '删除分期计划？',
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('确定删除“${widget.installmentName}”？信用卡未入账分期负债将同步移除。'),
+          if (widget.hasRecords) ...[
+            const SizedBox(height: 12),
+            CheckboxListTile(
+              key: const Key('delete_records_checkbox'),
+              contentPadding: EdgeInsets.zero,
+              value: _deleteRecords,
+              onChanged: (v) => setState(() => _deleteRecords = v ?? false),
+              title: Text('同时删除已生成的关联账单（共 ${widget.liveRecordCount} 笔）并恢复账户余额'),
+            ),
+          ],
         ],
-      ],
-    );
-    return AlertDialog(
-      title: const Text('删除分期计划？'),
-      content: isDesktop
-          ? ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 380, maxWidth: 420),
-              child: body,
-            )
-          : body,
+      ),
       actions: [
-        TextButton(
+        TallySoftButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('取消'),
         ),

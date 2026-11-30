@@ -127,7 +127,7 @@ class _CurrenciesPageState extends ConsumerState<CurrenciesPage> {
   }
 
   Future<void> _configureCustomSource(OnlineRateSettings current) async {
-    final nextUrl = await showDialog<String>(
+    final nextUrl = await showTallyAdaptiveSheetOrDialog<String>(
       context: context,
       builder: (_) =>
           _CustomRateSourceDialog(initialUrl: current.customEndpointUrl),
@@ -139,7 +139,7 @@ class _CurrenciesPageState extends ConsumerState<CurrenciesPage> {
   }
 
   Future<void> _edit({Currency? existing, required Set<String> used}) async {
-    final saved = await showDialog<bool>(
+    final saved = await showTallyAdaptiveSheetOrDialog<bool>(
       context: context,
       builder: (_) => _CurrencyDialog(existing: existing, used: used),
     );
@@ -466,9 +466,9 @@ class _CustomRateSourceDialogState extends State<_CustomRateSourceDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = DesktopAdaptive.isDesktop(context);
-    final dialogContent = SingleChildScrollView(
-      child: Column(
+    return TallyModalScaffold(
+      title: '自定义汇率源',
+      body: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -488,15 +488,6 @@ class _CustomRateSourceDialogState extends State<_CustomRateSourceDialog> {
           ),
         ],
       ),
-    );
-    return AlertDialog(
-      title: const Text('自定义汇率源'),
-      content: isDesktop
-          ? ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 360, maxWidth: 440),
-              child: dialogContent,
-            )
-          : dialogContent,
       actions: [
         if (_urlController.text.trim().isNotEmpty)
           TextButton(
@@ -504,7 +495,7 @@ class _CustomRateSourceDialogState extends State<_CustomRateSourceDialog> {
             onPressed: () => Navigator.pop(context, ''),
             child: const Text('恢复默认'),
           ),
-        TextButton(
+        TallySoftButton(
           onPressed: () => Navigator.pop(context),
           child: const Text('取消'),
         ),
@@ -1017,13 +1008,13 @@ class _CurrencyDialogState extends ConsumerState<_CurrencyDialog> {
       return;
     }
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showTallyAdaptiveSheetOrDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('自动联网获取汇率？'),
-        content: Text('尚未填写汇率，是否开启联网汇率并自动获取 $normalizedCode 的最新人民币汇率后保存？'),
+      builder: (ctx) => TallyModalScaffold(
+        title: '自动联网获取汇率？',
+        body: Text('尚未填写汇率，是否开启联网汇率并自动获取 $normalizedCode 的最新人民币汇率后保存？'),
         actions: [
-          TextButton(
+          TallySoftButton(
             onPressed: () => Navigator.pop(ctx, false),
             child: const Text('手动填写'),
           ),
@@ -1097,246 +1088,228 @@ class _CurrencyDialogState extends ConsumerState<_CurrencyDialog> {
       vertical: 9,
     );
 
-    return AlertDialog(
-      insetPadding: isDesktop
-          ? const EdgeInsets.symmetric(horizontal: 24, vertical: 16)
-          : const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-      title: Text(editing ? '修改汇率' : '添加币种'),
-      content: SizedBox(
-        width: isDesktop ? 400 : 360,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (!editing) ...[
-                TextField(
-                  key: const Key('currency-search-input'),
-                  controller: _searchController,
-                  enabled: !_saving,
-                  onChanged: (v) => setState(() => _searchQuery = v),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    contentPadding: compactFieldPadding,
-                    prefixIcon: const Icon(Icons.search, size: 18),
-                    prefixIconConstraints: const BoxConstraints(
-                      minWidth: 34,
-                      minHeight: 34,
-                    ),
-                    suffixIcon: _searchQuery.isEmpty
-                        ? null
-                        : IconButton(
-                            key: const Key('currency-search-clear'),
-                            tooltip: '清空搜索',
-                            icon: const Icon(Icons.close, size: 16),
-                            visualDensity: VisualDensity.compact,
-                            onPressed: _saving
-                                ? null
-                                : () => setState(() {
-                                    _searchController.clear();
-                                    _searchQuery = '';
-                                  }),
-                          ),
-                    hintText: '搜索全球 150+ 币种（如：土耳其 / 里拉 / TRY）',
+    return TallyModalScaffold(
+      title: editing ? '修改汇率' : '添加币种',
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!editing) ...[
+            TextField(
+              key: const Key('currency-search-input'),
+              controller: _searchController,
+              enabled: !_saving,
+              onChanged: (v) => setState(() => _searchQuery = v),
+              decoration: InputDecoration(
+                isDense: true,
+                contentPadding: compactFieldPadding,
+                prefixIcon: const Icon(Icons.search, size: 18),
+                prefixIconConstraints: const BoxConstraints(
+                  minWidth: 34,
+                  minHeight: 34,
+                ),
+                suffixIcon: _searchQuery.isEmpty
+                    ? null
+                    : IconButton(
+                        key: const Key('currency-search-clear'),
+                        tooltip: '清空搜索',
+                        icon: const Icon(Icons.close, size: 16),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: _saving
+                            ? null
+                            : () => setState(() {
+                                _searchController.clear();
+                                _searchQuery = '';
+                              }),
+                      ),
+                hintText: '搜索全球 150+ 币种（如：土耳其 / 里拉 / TRY）',
+              ),
+            ),
+            SizedBox(height: fieldGap),
+            if (chipItems.isEmpty && isSearching)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Text(
+                  '未找到匹配的内置币种，可直接在下方填写代码与名称',
+                  key: const Key('currency-search-empty'),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
                   ),
                 ),
-                SizedBox(height: fieldGap),
-                if (chipItems.isEmpty && isSearching)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: Text(
-                      '未找到匹配的内置币种，可直接在下方填写代码与名称',
-                      key: const Key('currency-search-empty'),
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  )
-                else if (chipItems.isNotEmpty) ...[
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxHeight: isSearching ? 110 : 64,
-                    ),
-                    child: SingleChildScrollView(
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          for (final p in chipItems)
-                            ChoiceChip(
-                              key: Key('currency-preset-chip-${p.code}'),
-                              label: Text('${p.name} ${p.code}'),
-                              selected: selectedCode == p.code,
-                              showCheckmark: false,
-                              visualDensity: VisualDensity.compact,
-                              materialTapTargetSize:
-                                  MaterialTapTargetSize.shrinkWrap,
-                              padding: EdgeInsets.symmetric(
-                                horizontal: isDesktop ? 8 : 6,
-                                vertical: isDesktop ? 4 : 0,
-                              ),
-                              labelStyle: theme.textTheme.labelSmall,
-                              onSelected: _saving
-                                  ? null
-                                  : (_) => _selectWorldCurrency(p),
-                            ),
-                        ],
-                      ),
-                    ),
+              )
+            else if (chipItems.isNotEmpty) ...[
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: isSearching ? 96 : 56),
+                child: SingleChildScrollView(
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final p in chipItems)
+                        ChoiceChip(
+                          key: Key('currency-preset-chip-${p.code}'),
+                          label: Text('${p.name} ${p.code}'),
+                          selected: selectedCode == p.code,
+                          showCheckmark: false,
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          padding: EdgeInsets.symmetric(
+                            horizontal: isDesktop ? 8 : 6,
+                            vertical: isDesktop ? 4 : 0,
+                          ),
+                          labelStyle: theme.textTheme.labelSmall,
+                          onSelected: _saving
+                              ? null
+                              : (_) => _selectWorldCurrency(p),
+                        ),
+                    ],
                   ),
-                  SizedBox(height: fieldGap),
-                ],
-                if (orderedUnused.isNotEmpty) ...[
-                  TallySelectField<String>(
-                    key: const Key('currency-preset'),
-                    label: '选择全球预设币种',
-                    hintText: '点击浏览或搜索全球预设币种',
-                    value: orderedUnused.any((p) => p.code == selectedCode)
-                        ? selectedCode
-                        : null,
-                    enabled: !_saving,
-                    searchable: true,
-                    sheetTitle: '选择全球预设币种',
-                    isDense: true,
-                    options: [
-                      for (final p in orderedUnused)
-                        TallySelectOption<String>(
-                          value: p.code,
-                          label: '${p.name}（${p.code}）',
-                          subtitle: p.popular ? '常用币种' : null,
-                          searchKeywords:
-                              '${p.code} ${p.name} ${p.symbol} ${p.keywords}',
-                          leading: CircleAvatar(
-                            radius: 14,
-                            backgroundColor: tallySoftButtonFillColor(
-                              theme.colorScheme,
-                            ),
-                            foregroundColor:
-                                theme.colorScheme.onPrimaryContainer,
-                            child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Padding(
-                                padding: const EdgeInsets.all(2),
-                                child: Text(
-                                  p.symbol.isNotEmpty
-                                      ? p.symbol.characters.first
-                                      : p.code.characters.first,
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
+                ),
+              ),
+              SizedBox(height: fieldGap),
+            ],
+            if (orderedUnused.isNotEmpty) ...[
+              TallySelectField<String>(
+                key: const Key('currency-preset'),
+                label: '选择全球预设币种',
+                hintText: '点击浏览或搜索全球预设币种',
+                value: orderedUnused.any((p) => p.code == selectedCode)
+                    ? selectedCode
+                    : null,
+                enabled: !_saving,
+                searchable: true,
+                sheetTitle: '选择全球预设币种',
+                isDense: true,
+                options: [
+                  for (final p in orderedUnused)
+                    TallySelectOption<String>(
+                      value: p.code,
+                      label: '${p.name}（${p.code}）',
+                      subtitle: p.popular ? '常用币种' : null,
+                      searchKeywords:
+                          '${p.code} ${p.name} ${p.symbol} ${p.keywords}',
+                      leading: CircleAvatar(
+                        radius: 14,
+                        backgroundColor: tallySoftButtonFillColor(
+                          theme.colorScheme,
+                        ),
+                        foregroundColor: theme.colorScheme.onPrimaryContainer,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Padding(
+                            padding: const EdgeInsets.all(2),
+                            child: Text(
+                              p.symbol.isNotEmpty
+                                  ? p.symbol.characters.first
+                                  : p.code.characters.first,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                fontWeight: FontWeight.w600,
                               ),
                             ),
                           ),
                         ),
-                    ],
-                    onChanged: _pickPreset,
-                  ),
-                  SizedBox(height: fieldGap),
-                ],
-              ],
-              Row(
-                children: [
-                  Expanded(
-                    flex: 3,
-                    child: TextField(
-                      key: const Key('currency-code'),
-                      controller: code,
-                      enabled: !editing && !_saving,
-                      textCapitalization: TextCapitalization.characters,
-                      onChanged: _onCodeChanged,
-                      decoration: const InputDecoration(
-                        labelText: '代码（如 USD / TRY）',
-                        isDense: true,
-                        contentPadding: compactFieldPadding,
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    flex: 2,
-                    child: TextField(
-                      key: const Key('currency-symbol'),
-                      controller: symbol,
-                      enabled: !_saving,
-                      onChanged: (v) {
-                        _symbolManuallyEdited = v.trim().isNotEmpty;
-                      },
-                      decoration: const InputDecoration(
-                        labelText: '符号（可选）',
-                        isDense: true,
-                        contentPadding: compactFieldPadding,
-                      ),
-                    ),
-                  ),
                 ],
+                onChanged: _pickPreset,
               ),
               SizedBox(height: fieldGap),
-              TextField(
-                key: const Key('currency-name'),
-                controller: name,
-                enabled: !_saving,
-                onChanged: (v) {
-                  _nameManuallyEdited = v.trim().isNotEmpty;
-                  if (error != null) setState(() => error = null);
-                },
-                decoration: const InputDecoration(
-                  labelText: '名称',
-                  isDense: true,
-                  contentPadding: compactFieldPadding,
+            ],
+          ],
+          Row(
+            children: [
+              Expanded(
+                flex: 3,
+                child: TextField(
+                  key: const Key('currency-code'),
+                  controller: code,
+                  enabled: !editing && !_saving,
+                  textCapitalization: TextCapitalization.characters,
+                  onChanged: _onCodeChanged,
+                  decoration: const InputDecoration(
+                    labelText: '代码（如 USD / TRY）',
+                    isDense: true,
+                    contentPadding: compactFieldPadding,
+                  ),
                 ),
               ),
-              SizedBox(height: fieldGap),
-              TextField(
-                key: const Key('currency-price'),
-                controller: price,
-                enabled: !_saving,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                onChanged: _onPriceChanged,
-                decoration: InputDecoration(
-                  isDense: true,
-                  contentPadding: compactFieldPadding,
-                  labelText: editing ? '汇率' : '汇率（留空或点下方可自动联网获取）',
-                  prefixText: '1 $displayCode = ',
-                  suffixText: 'CNY',
-                  helperText: helperText,
-                  helperMaxLines: 2,
-                  errorText: error,
-                  errorMaxLines: 2,
-                ),
-              ),
-              SizedBox(height: isDesktop ? 10 : 8),
-              TallySoftButton.icon(
-                key: const Key('currency-fetch-online-btn'),
-                compact: !isDesktop,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
-                ),
-                minimumSize: Size(0, isDesktop ? 38 : 34),
-                onPressed: (_fetching || _saving)
-                    ? null
-                    : _onFetchOnlinePressed,
-                icon: _fetching
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.cloud_download_outlined, size: 16),
-                label: const FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text('联网获取', maxLines: 1, softWrap: false),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 2,
+                child: TextField(
+                  key: const Key('currency-symbol'),
+                  controller: symbol,
+                  enabled: !_saving,
+                  onChanged: (v) {
+                    _symbolManuallyEdited = v.trim().isNotEmpty;
+                  },
+                  decoration: const InputDecoration(
+                    labelText: '符号（可选）',
+                    isDense: true,
+                    contentPadding: compactFieldPadding,
+                  ),
                 ),
               ),
             ],
           ),
-        ),
+          SizedBox(height: fieldGap),
+          TextField(
+            key: const Key('currency-name'),
+            controller: name,
+            enabled: !_saving,
+            onChanged: (v) {
+              _nameManuallyEdited = v.trim().isNotEmpty;
+              if (error != null) setState(() => error = null);
+            },
+            decoration: const InputDecoration(
+              labelText: '名称',
+              isDense: true,
+              contentPadding: compactFieldPadding,
+            ),
+          ),
+          SizedBox(height: fieldGap),
+          TextField(
+            key: const Key('currency-price'),
+            controller: price,
+            enabled: !_saving,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            onChanged: _onPriceChanged,
+            decoration: InputDecoration(
+              isDense: true,
+              contentPadding: compactFieldPadding,
+              labelText: editing ? '汇率' : '汇率（留空或点下方可自动联网获取）',
+              prefixText: '1 $displayCode = ',
+              suffixText: 'CNY',
+              helperText: helperText,
+              helperMaxLines: 2,
+              errorText: error,
+              errorMaxLines: 2,
+            ),
+          ),
+          SizedBox(height: isDesktop ? 10 : 8),
+          TallySoftButton.icon(
+            key: const Key('currency-fetch-online-btn'),
+            compact: !isDesktop,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            minimumSize: Size(0, isDesktop ? 38 : 34),
+            onPressed: (_fetching || _saving) ? null : _onFetchOnlinePressed,
+            icon: _fetching
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.cloud_download_outlined, size: 16),
+            label: const FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text('联网获取', maxLines: 1, softWrap: false),
+            ),
+          ),
+        ],
       ),
       actions: [
-        TextButton(
+        TallySoftButton(
           onPressed: _saving ? null : () => Navigator.pop(context),
           child: const Text('取消'),
         ),

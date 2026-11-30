@@ -457,8 +457,8 @@ void main() {
             statementReminder,
             fallbackNowMs: fallbackMs,
             strictness: AutoBillCaptureStrictness.balanced,
-          )?.money.storageMinor,
-          BigInt.from(328050),
+          ),
+          isNull,
         );
         expect(
           parsePaymentText(
@@ -477,6 +477,122 @@ void main() {
             strictness: AutoBillCaptureStrictness.strict,
           )?.money.storageMinor,
           BigInt.from(328050),
+        );
+        const monthlyBillRepayment = '【招商银行】您11月账单已自动还款人民币3,280.50元，还款成功';
+        expect(
+          parsePaymentText(
+            monthlyBillRepayment,
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.balanced,
+          )?.money.storageMinor,
+          BigInt.from(328050),
+        );
+
+        // 3b. Real Alipay payment with trailing loyalty points prompt:
+        //     captured cleanly across all 3 tiers with empty merchant.
+        const alipayPointsExpense = '交易提醒\n你有一笔13.20元的支出，点击领取2个支付宝积分。';
+        for (final tier in AutoBillCaptureStrictness.values) {
+          final parsed = parsePaymentText(
+            alipayPointsExpense,
+            packageOrApp: 'com.eg.android.AlipayGphone',
+            fallbackNowMs: fallbackMs,
+            strictness: tier,
+          )!;
+          expect(parsed.sourceApp, '支付宝');
+          expect(parsed.recordType, RecordType.expense);
+          expect(parsed.money.storageMinor, BigInt.from(1320));
+          expect(parsed.merchant, '');
+        }
+        final alipayPointsIncome = parsePaymentText(
+          '交易提醒\n你有一笔58.80元的收款，点击领取3个支付宝积分！',
+          packageOrApp: 'com.eg.android.AlipayGphone',
+          fallbackNowMs: fallbackMs,
+          strictness: AutoBillCaptureStrictness.strict,
+        )!;
+        expect(alipayPointsIncome.recordType, RecordType.income);
+        expect(alipayPointsIncome.money.storageMinor, BigInt.from(5880));
+        expect(alipayPointsIncome.merchant, '');
+
+        // Pure red-packet / coupon click-to-claim promo still blocked in strict & balanced.
+        const pureRedPacketPromo = '最高可领88元红包，点击领取';
+        expect(
+          parsePaymentText(
+            pureRedPacketPromo,
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.strict,
+          ),
+          isNull,
+        );
+        expect(
+          parsePaymentText(
+            pureRedPacketPromo,
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.balanced,
+          ),
+          isNull,
+        );
+
+        // 3c. Periodic summary digest (e.g. Meituan weekly statement) & credit bills:
+        //     blocked in both strict and balanced, allowed only in relaxed.
+        const meituanWeeklySummary = '美团月付周账单提醒\n您近一周月付消费22.31元，点击查看>>';
+        expect(
+          parsePaymentText(
+            meituanWeeklySummary,
+            packageOrApp: 'com.sankuai.meituan',
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.strict,
+          ),
+          isNull,
+        );
+        expect(
+          parsePaymentText(
+            meituanWeeklySummary,
+            packageOrApp: 'com.sankuai.meituan',
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.balanced,
+          ),
+          isNull,
+        );
+        expect(
+          parsePaymentText(
+            meituanWeeklySummary,
+            packageOrApp: 'com.sankuai.meituan',
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.relaxed,
+          )?.money.storageMinor,
+          BigInt.from(2231),
+        );
+
+        // 3d. Commercial promo SMS with coupon-threshold & unsubscribe tail:
+        //     blocked in strict and balanced.
+        const fliggyPromoSms =
+            '【飞猪】飞猪订酒店真划算，送您15元起优惠券，去杭州寻芳！西湖+龙井>https://a.feizhu.com/46NEzR 拒收请回复R';
+        expect(
+          parsePaymentText(
+            fliggyPromoSms,
+            packageOrApp: 'com.miui.mms',
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.strict,
+          ),
+          isNull,
+        );
+        expect(
+          parsePaymentText(
+            fliggyPromoSms,
+            packageOrApp: 'com.miui.mms',
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.balanced,
+          ),
+          isNull,
+        );
+        expect(
+          parsePaymentText(
+            '【某航司】限时特惠机票来袭，支付199元起飞三亚，回复TD退订',
+            packageOrApp: 'com.oplus.mms',
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.balanced,
+          ),
+          isNull,
         );
 
         // Broad non-standard wording without transaction verb: skipped in strict, parsed in balanced/relaxed.
@@ -738,6 +854,16 @@ void main() {
       expect(friendlyAutoBillAppName('com.icbc'), '工商银行');
       expect(friendlyAutoBillAppName('cmb.pb'), '招商银行');
       expect(friendlyAutoBillAppName('com.ss.android.ugc.aweme'), '抖音');
+      expect(friendlyAutoBillAppName('com.ss.android.ugc.aweme.lite'), '抖音');
+      expect(friendlyAutoBillAppName('com.taobao.taobao'), '淘宝');
+      expect(friendlyAutoBillAppName('com.bankcomm.maidanba'), '交通银行买单吧');
+      expect(friendlyAutoBillAppName('com.citiccard.mobilebank'), '中信银行动卡空间');
+      expect(friendlyAutoBillAppName('com.zabank.app'), '众安银行');
+      expect(friendlyAutoBillAppName('com.miui.mms'), '短信');
+      expect(friendlyAutoBillAppName('com.oplus.mms'), '短信');
+      expect(friendlyAutoBillAppName('com.coloros.mms'), '短信');
+      expect(friendlyAutoBillAppName('com.vivo.message'), '短信');
+      expect(friendlyAutoBillAppName('com.xiaomi.mms'), '短信');
       expect(friendlyAutoBillAppName('com.cgbchina.xpt'), '广发银行发现精彩');
       expect(friendlyAutoBillAppName('com.unknown.app'), 'com.unknown.app');
 

@@ -351,18 +351,18 @@ class _BackupHistoryManagementDialogState
         ? '\n其中包含 $conflictCount 份冲突保护包，删除后不可恢复。'
         : '\n删除后无法恢复。';
     final confirmed =
-        await showDialog<bool>(
+        await showTallyAdaptiveSheetOrDialog<bool>(
           context: context,
-          builder: (ctx) => AlertDialog(
+          builder: (ctx) => TallyModalScaffold(
             key: const Key('backup_history_batch_delete_confirm_dialog'),
-            title: Text(_isCloud ? '批量删除远端备份？' : '批量删除本地备份？'),
-            content: Text(
+            title: _isCloud ? '批量删除远端备份？' : '批量删除本地备份？',
+            body: Text(
               _isCloud
                   ? '确认从$_cloudBackendLabel永久删除已选的 ${targets.length} 份备份文件？$conflictNote'
                   : '确认永久删除已选的 ${targets.length} 份本地备份文件？$conflictNote',
             ),
             actions: [
-              TextButton(
+              TallySoftButton(
                 onPressed: () => Navigator.of(ctx).pop(false),
                 child: const Text('取消'),
               ),

@@ -6,8 +6,11 @@ import '../../data/db/database.dart';
 import '../../domain/ledger/asset_json.dart';
 import '../../domain/rules/credit_cycle.dart';
 import '../common/common.dart';
-import 'asset_detail_page.dart';
+import 'asset_detail_page.dart' show repayRoute;
+import 'asset_flow_providers.dart';
+import 'asset_flow_section.dart';
 import 'credit_providers.dart';
+import 'fund_monthly_section.dart';
 
 String _formatShortDate(DateTime d) => '${two(d.month)}-${two(d.day)}';
 
@@ -118,30 +121,35 @@ class CreditPendingBanner extends StatelessWidget {
   }
 }
 
-/// Credit statement cycles tab content on the account detail page
-/// (F-028 / docs/modules/credit-account.md).
+/// Annual credit statement accordion view on `/assets/:id`
+/// (`docs/modules/credit-account.md`).
 ///
-/// Features:
-/// - Default folding of unstarted future empty periods so active unissued and
-///   latest issued statements appear immediately at the top.
-/// - Adaptive 2-column grid on wide viewports (`>= 540px`) and 1-column stack
-///   on phones / narrow windows.
-/// - Tapping any statement card filters the account's flow list to that cycle.
+/// - When `!info.configured`, displays a gentle configuration prompt card at
+///   the top and falls back to `FundMonthlySection` (natural-month accordion)
+///   so existing transactions are never hidden.
+/// - When `info.configured`, renders single-column statement period cards
+///   (`12..1`, newest-first; unstarted future empty periods folded behind
+///   `Key('credit-toggle-future-periods')`).
+/// - In the current year, defaults to expanding ONLY the active cycle
+///   (`currentCreditPeriodForToday`); past/future years default to all
+///   collapsed. Tapping any header toggles inline `[startMs, endMs]` records.
 class CreditSection extends ConsumerStatefulWidget {
   const CreditSection({
     super.key,
     required this.asset,
-    this.selectedPeriod,
-    this.onSelectPeriod,
+    this.reconMode = false,
+    this.showBadgeDots = true,
     this.onConfigureTap,
     this.onRepayAmount,
+    this.onOpenRecord,
   });
 
   final Asset asset;
-  final CreditStatementPeriod? selectedPeriod;
-  final ValueChanged<CreditStatementPeriod>? onSelectPeriod;
+  final bool reconMode;
+  final bool showBadgeDots;
   final VoidCallback? onConfigureTap;
   final ValueChanged<BigInt>? onRepayAmount;
+  final ValueChanged<String>? onOpenRecord;
 
   @override
   ConsumerState<CreditSection> createState() => _CreditSectionState();
@@ -149,13 +157,46 @@ class CreditSection extends ConsumerStatefulWidget {
 
 class _CreditSectionState extends ConsumerState<CreditSection> {
   bool _showFutureEmpty = false;
+  int? _stateAssetId;
+  int? _stateYear;
+  Set<int> _expandedPeriods = <int>{};
 
-  @override
-  void didUpdateWidget(covariant CreditSection oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.asset.id != widget.asset.id) {
-      _showFutureEmpty = false;
+  void _syncStateIfNeeded({
+    required int assetId,
+    required int selectedYear,
+    required CreditInfo info,
+    required List<CreditStatementItem> statements,
+    required DateTime today,
+  }) {
+    if (_stateAssetId == assetId && _stateYear == selectedYear) return;
+    _stateAssetId = assetId;
+    _stateYear = selectedYear;
+    _showFutureEmpty = false;
+    if (selectedYear == today.year) {
+      final active = currentCreditPeriodForToday(
+        creditInfo: info,
+        today: today,
+      );
+      if (active.year == selectedYear) {
+        _expandedPeriods = <int>{active.periodIndex};
+      } else if (statements.isNotEmpty) {
+        _expandedPeriods = <int>{statements.first.period.periodIndex};
+      } else {
+        _expandedPeriods = <int>{};
+      }
+    } else {
+      _expandedPeriods = <int>{};
     }
+  }
+
+  void _togglePeriod(int periodIndex) {
+    setState(() {
+      final next = Set<int>.of(_expandedPeriods);
+      if (!next.remove(periodIndex)) {
+        next.add(periodIndex);
+      }
+      _expandedPeriods = next;
+    });
   }
 
   @override
@@ -166,47 +207,71 @@ class _CreditSectionState extends ConsumerState<CreditSection> {
     final cardShape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(16),
     );
+    final selectedYear = ref.watch(creditSelectedYearProvider);
     final info = CreditInfo.parse(asset.creditInfo);
+
     if (!info.configured) {
-      return Card(
-        margin: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-        elevation: 0,
-        surfaceTintColor: Colors.transparent,
-        color: cardColor,
-        clipBehavior: Clip.antiAlias,
-        shape: cardShape,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              const Icon(Icons.info_outline),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  '尚未配置账单日与还款日，请编辑卡片补充信息。',
-                  style: theme.textTheme.bodyMedium,
-                ),
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Card(
+            margin: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+            elevation: 0,
+            surfaceTintColor: Colors.transparent,
+            color: cardColor,
+            clipBehavior: Clip.antiAlias,
+            shape: cardShape,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.info_outline_rounded,
+                    size: 20,
+                    color: theme.colorScheme.primary,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '尚未设置账单日，当前按自然月展示流水；补充账单日后可按账期核对账单。',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  TallySoftButton(
+                    key: const Key('credit-configure-btn'),
+                    compact: true,
+                    onPressed:
+                        widget.onConfigureTap ??
+                        () => context.push('/assets/${asset.id}/edit'),
+                    child: const Text('去配置'),
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
-              TallySoftButton(
-                key: const Key('credit-configure-btn'),
-                compact: true,
-                onPressed:
-                    widget.onConfigureTap ??
-                    () => context.push('/assets/${asset.id}/edit'),
-                child: const Text('去配置'),
-              ),
-            ],
+            ),
           ),
-        ),
+          FundMonthlySection(
+            asset: asset,
+            reconMode: widget.reconMode,
+            selectedYearOverride: selectedYear,
+            onOpenRecord: widget.onOpenRecord,
+          ),
+        ],
       );
     }
 
     final statementsAsync = ref.watch(creditStatementsProvider(asset));
+    final allRecords =
+        ref.watch(assetRecordsProvider(asset.id)).value ?? const [];
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
       child: statementsAsync.when(
+        skipLoadingOnReload: true,
+        skipLoadingOnRefresh: true,
         data: (statements) {
           if (statements.isEmpty) {
             return Card(
@@ -223,9 +288,18 @@ class _CreditSectionState extends ConsumerState<CreditSection> {
             );
           }
 
+          final today = DateTime.now();
+          _syncStateIfNeeded(
+            assetId: asset.id,
+            selectedYear: selectedYear,
+            info: info,
+            statements: statements,
+            today: today,
+          );
+
           final filtered = filterVisibleCreditStatements(
             statements: statements,
-            today: DateTime.now(),
+            today: today,
             includeFutureEmpty: _showFutureEmpty,
           );
           final visible = filtered.visible;
@@ -255,92 +329,25 @@ class _CreditSectionState extends ConsumerState<CreditSection> {
                   ),
                 )
               else
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final twoColumn = constraints.maxWidth >= 540;
-                    if (!twoColumn) {
-                      return Column(
-                        children: [
-                          for (final item in visible)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 4),
-                              child: _StatementCard(
-                                asset: asset,
-                                item: item,
-                                selected: _isSamePeriod(
-                                  widget.selectedPeriod,
-                                  item.period,
-                                ),
-                                onTap: widget.onSelectPeriod == null
-                                    ? null
-                                    : () => widget.onSelectPeriod!(item.period),
-                                onRepayAmount: widget.onRepayAmount,
-                              ),
-                            ),
-                        ],
-                      );
-                    }
-
-                    final rows = <Widget>[];
-                    for (var i = 0; i < visible.length; i += 2) {
-                      final leftItem = visible[i];
-                      final rightItem = i + 1 < visible.length
-                          ? visible[i + 1]
-                          : null;
-                      rows.add(
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 5),
-                          child: IntrinsicHeight(
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Expanded(
-                                  child: _StatementCard(
-                                    asset: asset,
-                                    item: leftItem,
-                                    selected: _isSamePeriod(
-                                      widget.selectedPeriod,
-                                      leftItem.period,
-                                    ),
-                                    onTap: widget.onSelectPeriod == null
-                                        ? null
-                                        : () => widget.onSelectPeriod!(
-                                            leftItem.period,
-                                          ),
-                                    onRepayAmount: widget.onRepayAmount,
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: rightItem == null
-                                      ? const SizedBox.shrink()
-                                      : _StatementCard(
-                                          asset: asset,
-                                          item: rightItem,
-                                          selected: _isSamePeriod(
-                                            widget.selectedPeriod,
-                                            rightItem.period,
-                                          ),
-                                          onTap: widget.onSelectPeriod == null
-                                              ? null
-                                              : () => widget.onSelectPeriod!(
-                                                  rightItem.period,
-                                                ),
-                                          onRepayAmount: widget.onRepayAmount,
-                                        ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      );
-                    }
-                    return Column(
-                      key: const Key('credit-statements-two-column-grid'),
-                      children: rows,
-                    );
-                  },
-                ),
+                for (final item in visible)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: _CreditStatementAccordionCard(
+                      asset: asset,
+                      item: item,
+                      expanded: _expandedPeriods.contains(
+                        item.period.periodIndex,
+                      ),
+                      reconMode: widget.reconMode,
+                      showBadgeDots: widget.showBadgeDots,
+                      periodRecords: allRecords
+                          .where((r) => item.period.contains(r.recordTime))
+                          .toList(growable: false),
+                      onToggle: () => _togglePeriod(item.period.periodIndex),
+                      onRepayAmount: widget.onRepayAmount,
+                      onOpenRecord: widget.onOpenRecord,
+                    ),
+                  ),
               if (futureEmptyCount > 0) ...[
                 const SizedBox(height: 6),
                 Center(
@@ -356,8 +363,8 @@ class _CreditSectionState extends ConsumerState<CreditSection> {
                     ),
                     label: Text(
                       _showFutureEmpty
-                          ? '收起 $futureEmptyCount 期未开始空白账单'
-                          : '展开其余 $futureEmptyCount 期未开始账单',
+                          ? '收起 $futureEmptyCount 期未开始账单'
+                          : '查看全年 12 期（已收起 $futureEmptyCount 期未开始）',
                     ),
                   ),
                 ),
@@ -386,174 +393,214 @@ class _CreditSectionState extends ConsumerState<CreditSection> {
       ),
     );
   }
-
-  static bool _isSamePeriod(
-    CreditStatementPeriod? a,
-    CreditStatementPeriod b,
-  ) => a != null && a.year == b.year && a.periodIndex == b.periodIndex;
 }
 
-class _StatementCard extends StatelessWidget {
-  const _StatementCard({
+class _CreditStatementAccordionCard extends StatelessWidget {
+  const _CreditStatementAccordionCard({
     required this.asset,
     required this.item,
-    this.selected = false,
-    this.onTap,
+    required this.expanded,
+    required this.reconMode,
+    required this.showBadgeDots,
+    required this.periodRecords,
+    required this.onToggle,
     this.onRepayAmount,
+    this.onOpenRecord,
   });
 
   final Asset asset;
   final CreditStatementItem item;
-  final bool selected;
-  final VoidCallback? onTap;
+  final bool expanded;
+  final bool reconMode;
+  final bool showBadgeDots;
+  final List<LedgerRecord> periodRecords;
+  final VoidCallback onToggle;
   final ValueChanged<BigInt>? onRepayAmount;
+  final ValueChanged<String>? onOpenRecord;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final p = item.period;
-
-    final baseColor = _tonalCardColor(theme);
-    final fillColor = selected
-        ? Color.lerp(baseColor, scheme.primaryContainer, 0.45)!
-        : baseColor;
+    final hasUnpaidIssued = item.isIssued && item.remainingAmount > BigInt.zero;
 
     return Card(
       key: Key('credit-statement-card-${p.year}-${p.periodIndex}'),
       margin: EdgeInsets.zero,
       elevation: 0,
       surfaceTintColor: Colors.transparent,
-      color: fillColor,
+      color: _tonalCardColor(theme),
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            key: Key('credit-period-toggle-${p.year}-${p.periodIndex}'),
+            onTap: onToggle,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Flexible(
-                    child: Text(
-                      '第 ${p.periodIndex} 期账单',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: item.isIssued
-                          ? scheme.primaryContainer
-                          : scheme.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      item.isIssued ? '已出账' : '未出账',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: item.isIssued
-                            ? scheme.onPrimaryContainer
-                            : scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                  const Spacer(),
-                  if (item.isPaidOff)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.tertiaryContainer,
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(
-                        '已还清',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: scheme.onTertiaryContainer,
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          '第 ${p.periodIndex} 期账单',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
-                    )
-                  else if (item.isIssued && item.remainingAmount > BigInt.zero)
-                    TallySoftButton(
-                      compact: true,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      onPressed: () {
-                        if (onRepayAmount != null) {
-                          onRepayAmount!(item.remainingAmount);
-                        } else {
-                          context.push(repayRoute(asset, item.remainingAmount));
-                        }
-                      },
-                      child: const Text('还款'),
-                    )
-                  else if (onTap != null)
-                    Icon(
-                      Icons.chevron_right_rounded,
-                      size: 18,
-                      color: scheme.outline,
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: item.isIssued
+                              ? scheme.primaryContainer
+                              : scheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              item.isIssued ? '已出账' : '未出账',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: item.isIssued
+                                    ? scheme.onPrimaryContainer
+                                    : scheme.onSurfaceVariant,
+                              ),
+                            ),
+                            if (hasUnpaidIssued && showBadgeDots) ...[
+                              const SizedBox(width: 4),
+                              Container(
+                                key: Key(
+                                  'credit-period-pending-dot-${p.year}-${p.periodIndex}',
+                                ),
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: scheme.error,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const Spacer(),
+                      if (item.isPaidOff)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.tertiaryContainer,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            '已还清',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.onTertiaryContainer,
+                            ),
+                          ),
+                        )
+                      else if (hasUnpaidIssued)
+                        TallySoftButton(
+                          key: Key(
+                            'credit-period-repay-${p.year}-${p.periodIndex}',
+                          ),
+                          compact: true,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          onPressed: () {
+                            if (onRepayAmount != null) {
+                              onRepayAmount!(item.remainingAmount);
+                            } else {
+                              context.push(
+                                repayRoute(asset, item.remainingAmount),
+                              );
+                            }
+                          },
+                          child: const Text('还款'),
+                        ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        expanded
+                            ? Icons.expand_less_rounded
+                            : Icons.expand_more_rounded,
+                        size: 20,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${formatDate(p.start)} 至 ${formatDate(p.end)}'
+                    ' · 出账 ${_formatShortDate(p.statementDate)}'
+                    '${_formatDueSegment(p)}'
+                    '${item.billCount > 0 ? ' · ${item.billCount}笔' : ''}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
                     ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _StatementMetricCell(
+                          label: '账单金额',
+                          value: formatMinor(item.statementAmount),
+                          bold: true,
+                          footnote: item.installmentAmount > BigInt.zero
+                              ? '含分期 ${formatMinor(item.installmentAmount)}'
+                              : null,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: _StatementMetricCell(
+                          label: '已还金额',
+                          value: formatMinor(item.repaidAmount),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: _StatementMetricCell(
+                          label: '剩余待还',
+                          value: formatMinor(item.remainingAmount),
+                          bold: item.remainingAmount > BigInt.zero,
+                          valueColor: item.remainingAmount > BigInt.zero
+                              ? scheme.error
+                              : null,
+                        ),
+                      ),
+                    ],
+                  ),
                 ],
               ),
-              const SizedBox(height: 4),
-              Text(
-                '${formatDate(p.start)} 至 ${formatDate(p.end)}'
-                ' · 出账 ${_formatShortDate(p.statementDate)}'
-                '${_formatDueSegment(p)}'
-                '${item.billCount > 0 ? ' · ${item.billCount}笔' : ''}',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: _StatementMetricCell(
-                      label: '账单金额',
-                      value: formatMinor(item.statementAmount),
-                      bold: true,
-                      footnote: item.installmentAmount > BigInt.zero
-                          ? '含分期 ${formatMinor(item.installmentAmount)}'
-                          : null,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: _StatementMetricCell(
-                      label: '已还金额',
-                      value: formatMinor(item.repaidAmount),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: _StatementMetricCell(
-                      label: '剩余待还',
-                      value: formatMinor(item.remainingAmount),
-                      bold: item.remainingAmount > BigInt.zero,
-                      valueColor: item.remainingAmount > BigInt.zero
-                          ? scheme.error
-                          : null,
-                    ),
-                  ),
-                ],
-              ),
-            ],
+            ),
           ),
-        ),
+          if (expanded)
+            AssetAccordionRecordsList(
+              asset: asset,
+              records: periodRecords,
+              reconMode: reconMode,
+              emptyText: '本期暂无账单明细',
+              onOpenRecord: onOpenRecord,
+            ),
+        ],
       ),
     );
   }
@@ -599,6 +646,7 @@ class _StatementMetricCell extends StatelessWidget {
             style: theme.textTheme.bodyLarge?.copyWith(
               fontWeight: bold ? FontWeight.bold : FontWeight.w500,
               color: valueColor,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ),

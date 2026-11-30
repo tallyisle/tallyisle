@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/ledger/record_relations.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/asset_overview.dart';
 import 'package:tallyisle/domain/rules/billing_period.dart';
 import 'package:tallyisle/domain/rules/category_stats.dart';
 
@@ -765,6 +767,246 @@ void main() {
       expect(res.flattenRows, isEmpty);
       expect(res.flattenDenominatorMinor, BigInt.zero);
       expect(res.uncategorizedRow, isNull);
+    });
+
+    test('14. rankTopPeriodBills: 退款冲减净额排序、过滤非正额、同额确定性排序与整数基点占比', () {
+      final refundedBig = CategoryStatEntry(
+        recordId: 'r_refunded',
+        accountBookId: 1,
+        recordTime: period.startMs + 5000,
+        type: RecordType.expense,
+        moneyMinor: BigInt.from(50000), // 500 元退 350 元 -> 净额 150 元
+        recordCatId: 300,
+        relations: RecordRelations()
+          ..refunds = BillLinks(
+            children: [LinkedBill(billId: 'rf350', amount: BigInt.from(35000))],
+          ),
+      );
+      final fullRefunded = CategoryStatEntry(
+        recordId: 'r_zero',
+        accountBookId: 1,
+        recordTime: period.startMs + 6000,
+        type: RecordType.expense,
+        moneyMinor: BigInt.from(9000), // 全额退款 -> 净额 0 元，应被过滤
+        recordCatId: 100,
+        relations: RecordRelations()
+          ..refunds = BillLinks(
+            children: [LinkedBill(billId: 'rf90', amount: BigInt.from(9000))],
+          ),
+      );
+      final realLargest = CategoryStatEntry(
+        recordId: 'r_top1',
+        accountBookId: 1,
+        recordTime: period.startMs + 1000,
+        type: RecordType.expense,
+        moneyMinor: BigInt.from(30000), // 300 元
+        recordCatId: 400,
+      );
+      // Same net amount (150 元) and same time as tieA -> tie broken by recordId DESC
+      final tieA = CategoryStatEntry(
+        recordId: 'r_tie_a',
+        accountBookId: 1,
+        recordTime: period.startMs + 8000,
+        type: RecordType.expense,
+        moneyMinor: BigInt.from(15000), // 150 元
+        recordCatId: 100,
+      );
+      final tieB = CategoryStatEntry(
+        recordId: 'r_tie_b',
+        accountBookId: 1,
+        recordTime: period.startMs + 8000,
+        type: RecordType.expense,
+        moneyMinor: BigInt.from(15000), // 150 元
+        recordCatId: 100,
+      );
+
+      final stats = aggregateCategoryStats(
+        entries: [refundedBig, fullRefunded, realLargest, tieA, tieB],
+        categories: catMap,
+        period: period,
+        dimension: StatDimension.expense,
+      );
+      // Total = 300 + 150 + 150 + 150 = 750 元 (75000)
+      expect(stats.headerTotalMinor, BigInt.from(75000));
+
+      final ranked = rankTopPeriodBills(
+        stats.bills,
+        headerTotalMinor: stats.headerTotalMinor,
+      );
+      expect(ranked.length, 4);
+      expect(ranked.map((r) => r.bill.recordId).toList(), [
+        'r_top1', // 300
+        'r_tie_b', // 150, time +8000, id 'r_tie_b' > 'r_tie_a'
+        'r_tie_a', // 150, time +8000
+        'r_refunded', // 150, time +5000
+      ]);
+      expect(ranked[0].rank, 1);
+      expect(ranked[0].bill.netMinor, BigInt.from(30000));
+      expect(ranked[0].ratioBasisPoints, 4000); // 300/750 = 40.00%
+      expect(ranked[0].ratioText, '40.00%');
+      expect(ranked[1].ratioBasisPoints, 2000); // 150/750 = 20.00%
+      expect(ranked[3].rank, 4);
+
+      final top2 = rankTopPeriodBills(
+        stats.bills,
+        headerTotalMinor: stats.headerTotalMinor,
+        limit: 2,
+      );
+      expect(top2.length, 2);
+      expect(top2.last.bill.recordId, 'r_tie_b');
+    });
+
+    test('15. computeAccountStatsRanking: 退款冲减、手续费、报销垫付户、排除转账与不计入、外币折算与确定性排序', () {
+      final assets = <int, AccountStatMeta>{
+        1: const AccountStatMeta(id: 1, name: '招商储蓄卡'),
+        2: const AccountStatMeta(id: 2, name: '信用卡', type: AssetType.credit),
+        3: const AccountStatMeta(id: 3, name: '美元账户', currency: 'USD'),
+        4: const AccountStatMeta(id: 4, name: '现金'),
+      };
+      final rates = RateTable({'CNY': '1', 'USD': '0.125'}); // 1 USD = 8 CNY
+
+      final entries = <CategoryStatEntry>[
+        // Account 1: 200 expense with 50 refund -> net 150
+        CategoryStatEntry(
+          recordId: 'a1_exp',
+          accountBookId: 1,
+          recordTime: period.startMs + 1000,
+          type: RecordType.expense,
+          moneyMinor: BigInt.from(20000),
+          assetId: 1,
+          relations: RecordRelations()
+            ..refunds = BillLinks(
+              children: [LinkedBill(billId: 'rf50', amount: BigInt.from(5000))],
+            ),
+        ),
+        // Account 1: fee 10 (type == 12) -> +10 => Account 1 total = 160 (2 bills)
+        CategoryStatEntry(
+          recordId: 'a1_fee',
+          accountBookId: 1,
+          recordTime: period.startMs + 2000,
+          type: RecordType.fee,
+          moneyMinor: BigInt.from(1000),
+          assetId: 1,
+        ),
+        // Account 2: partially reimbursed (type == 3, 200 reimb 120 -> self-borne 80)
+        // Paying account uses effectiveReimburseAssetId(fromAssetId: 2, assetId: -1)
+        CategoryStatEntry(
+          recordId: 'a2_reimb',
+          accountBookId: 1,
+          recordTime: period.startMs + 3000,
+          type: RecordType.reimbursable,
+          moneyMinor: BigInt.from(20000),
+          fromAssetId: 2,
+          assetId: noRef,
+          relations: RecordRelations()
+            ..reimbursements = BillLinks(
+              children: [
+                LinkedBill(billId: 'rm120', amount: BigInt.from(12000)),
+              ],
+            ),
+        ),
+        // Account 2: legacy reimbursable with fromAssetId == -1 falling back to assetId == 2
+        // 100 reimb 20 -> self-borne 80 => Account 2 total = 160 (2 bills)
+        CategoryStatEntry(
+          recordId: 'a2_reimb_legacy',
+          accountBookId: 1,
+          recordTime: period.startMs + 3500,
+          type: RecordType.reimbursable,
+          moneyMinor: BigInt.from(10000),
+          fromAssetId: noRef,
+          assetId: 2,
+          relations: RecordRelations()
+            ..reimbursements = BillLinks(
+              children: [LinkedBill(billId: 'rm20', amount: BigInt.from(2000))],
+            ),
+        ),
+        // Account 3 (USD): $30 without snapshot -> converted via RateTable to ¥240 (1 bill)
+        CategoryStatEntry(
+          recordId: 'a3_usd',
+          accountBookId: 1,
+          recordTime: period.startMs + 4000,
+          type: RecordType.expense,
+          moneyMinor: BigInt.from(3000),
+          assetId: 3,
+        ),
+        // Account 4: excluded transfer (type == 2) & excludeExIn == true -> must NOT count
+        CategoryStatEntry(
+          recordId: 'a4_xfer',
+          accountBookId: 1,
+          recordTime: period.startMs + 4500,
+          type: RecordType.transfer,
+          moneyMinor: BigInt.from(99900),
+          fromAssetId: 4,
+          toAssetId: 1,
+        ),
+        CategoryStatEntry(
+          recordId: 'a4_excl',
+          accountBookId: 1,
+          recordTime: period.startMs + 4600,
+          type: RecordType.expense,
+          moneyMinor: BigInt.from(88800),
+          assetId: 4,
+          excludeExIn: true,
+        ),
+        // Unlinked account (assetId == -1): ¥40 (1 bill)
+        CategoryStatEntry(
+          recordId: 'unlinked_1',
+          accountBookId: 1,
+          recordTime: period.startMs + 5000,
+          type: RecordType.expense,
+          moneyMinor: BigInt.from(4000),
+          assetId: noRef,
+        ),
+        // Multi-currency snapshot entry on Account 4: source USD $10, base CNY ¥70 -> uses snapshot ¥70
+        CategoryStatEntry(
+          recordId: 'a4_snap',
+          accountBookId: 1,
+          recordTime: period.startMs + 5500,
+          type: RecordType.expense,
+          moneyMinor: BigInt.from(1000),
+          assetId: 4,
+          currency: CurrencySnapshot(
+            sourceCode: 'USD',
+            sourceGross: BigInt.from(1000),
+            baseCode: 'CNY',
+            baseAmount: BigInt.from(7000),
+          ),
+        ),
+      ];
+
+      final res = computeAccountStatsRanking(
+        entries: entries,
+        dimension: StatDimension.expense,
+        assets: assets,
+        targetCurrency: 'CNY',
+        rates: rates,
+      );
+
+      // Total = 240 (id 3) + 160 (id 1) + 160 (id 2) + 70 (id 4) + 40 (unlinked) = 670 (67000)
+      expect(res.totalMinor, BigInt.from(67000));
+      expect(res.totalCount, 7);
+      // Tie between id 1 (160, 2 bills) and id 2 (160, 2 bills) broken by assetId ASC -> id 1 before id 2!
+      expect(res.rows.map((r) => r.assetId).toList(), [3, 1, 2, 4, noRef]);
+      expect(res.rows[0].amountMinor, BigInt.from(24000));
+      expect(res.rows[1].amountMinor, BigInt.from(16000));
+      expect(res.rows[1].count, 2);
+      expect(res.rows[2].amountMinor, BigInt.from(16000));
+      expect(res.rows[3].amountMinor, BigInt.from(7000));
+      expect(res.rows[4].isUnlinked, isTrue);
+      expect(res.rows[4].name, '未关联账户');
+      expect(res.rows[4].amountMinor, BigInt.from(4000));
+
+      // Verify includeUnlinked: false omits unlinked bucket
+      final resNoUnlinked = computeAccountStatsRanking(
+        entries: entries,
+        dimension: StatDimension.expense,
+        assets: assets,
+        targetCurrency: 'CNY',
+        rates: rates,
+        includeUnlinked: false,
+      );
+      expect(resNoUnlinked.rows.map((r) => r.assetId).toList(), [3, 1, 2, 4]);
+      expect(resNoUnlinked.totalMinor, BigInt.from(63000));
     });
   });
 }

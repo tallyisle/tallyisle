@@ -207,7 +207,7 @@ class RemarksBodyViewState extends ConsumerState<RemarksBodyView> {
     Remark? existing,
     required List<RecordCategory> categories,
   }) async {
-    final saved = await showDialog<bool>(
+    final saved = await showTallyAdaptiveSheetOrDialog<bool>(
       context: context,
       builder: (context) => _RemarkEditDialog(
         existing: existing,
@@ -624,55 +624,49 @@ class _RemarkEditDialogState extends ConsumerState<_RemarkEditDialog> {
         widget.categories.any((c) => c.id == _categoryId);
     final effectiveCatId = hasSelected ? _categoryId : noRef;
 
-    final isDesktop = DesktopAdaptive.isDesktop(context);
-    final dialogColumn = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TextField(
-          key: const Key('remark_dialog_content_input'),
-          controller: _contentController,
-          enabled: !_busy,
-          autofocus: true,
-          maxLength: 200,
-          decoration: const InputDecoration(labelText: '备注内容'),
-        ),
-        const SizedBox(height: 12),
-        TallySelectField<int>(
-          key: const Key('remark_dialog_category_dropdown'),
-          label: '归属分类',
-          enabled: !_busy,
-          value: effectiveCatId,
-          options: categoryOptions,
-          onChanged: (v) => setState(() => _categoryId = v),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          key: const Key('remark_dialog_used_times_input'),
-          controller: _usedTimesController,
-          enabled: !_busy,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(labelText: '累计使用次数'),
-        ),
-        if (_error != null) ...[
-          const SizedBox(height: 8),
-          Text(
-            _error!,
-            key: const Key('remark_dialog_error'),
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
+    return TallyModalScaffold(
+      title: widget.existing == null ? '新增常用备注' : '编辑常用备注',
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            key: const Key('remark_dialog_content_input'),
+            controller: _contentController,
+            enabled: !_busy,
+            autofocus: true,
+            maxLength: 200,
+            decoration: const InputDecoration(labelText: '备注内容'),
           ),
+          const SizedBox(height: 12),
+          TallySelectField<int>(
+            key: const Key('remark_dialog_category_dropdown'),
+            label: '归属分类',
+            enabled: !_busy,
+            value: effectiveCatId,
+            options: categoryOptions,
+            onChanged: (v) => setState(() => _categoryId = v),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('remark_dialog_used_times_input'),
+            controller: _usedTimesController,
+            enabled: !_busy,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(labelText: '累计使用次数'),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _error!,
+              key: const Key('remark_dialog_error'),
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ],
         ],
-      ],
-    );
-
-    return AlertDialog(
-      title: Text(widget.existing == null ? '新增常用备注' : '编辑常用备注'),
-      content: SizedBox(
-        width: isDesktop ? 380 : double.maxFinite,
-        child: SingleChildScrollView(child: dialogColumn),
       ),
       actions: [
-        TextButton(
+        TallySoftButton(
           key: const Key('remark_dialog_cancel'),
           onPressed: _busy ? null : () => Navigator.of(context).pop(false),
           child: const Text('取消'),

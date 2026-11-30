@@ -433,16 +433,21 @@ void main() {
 
       final debitTileFinder = find.byKey(const Key('asset-招商储蓄卡'));
       final creditTileFinder = find.byKey(const Key('asset-建设信用卡'));
-      expect(tester.widget<ListTile>(debitTileFinder).selected, isTrue);
-      expect(tester.widget<ListTile>(creditTileFinder).selected, isFalse);
+      Color tileBgColor(Finder tile) => tester
+          .widget<Material>(
+            find.ancestor(of: tile, matching: find.byType(Material)).first,
+          )
+          .color!;
+      expect(tileBgColor(debitTileFinder), isNot(Colors.transparent));
+      expect(tileBgColor(creditTileFinder), Colors.transparent);
 
       // Tap second account -> updates right detail pane & selection highlight without route push
       await tester.tap(creditTileFinder);
       await _settle(tester);
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('assets-master-pane')), findsOneWidget);
-      expect(tester.widget<ListTile>(debitTileFinder).selected, isFalse);
-      expect(tester.widget<ListTile>(creditTileFinder).selected, isTrue);
+      expect(tileBgColor(debitTileFinder), Colors.transparent);
+      expect(tileBgColor(creditTileFinder), isNot(Colors.transparent));
       expect(
         find.descendant(
           of: find.byKey(const Key('assets-detail-pane')),

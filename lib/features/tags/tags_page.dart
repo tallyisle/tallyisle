@@ -28,91 +28,36 @@ class _TagsPageState extends ConsumerState<TagsPage> {
   int _reorderSeq = 0;
 
   Future<void> _addTag({String? parentTagId, bool isGroup = false}) async {
-    final nameController = TextEditingController();
-    bool asGroup = isGroup;
-    String? selectedColor;
+    final result =
+        await showTallyAdaptiveSheetOrDialog<
+          ({String name, bool isGroup, String? color})
+        >(
+          context: context,
+          builder: (_) => _TagFormModal(
+            parentTagId: parentTagId,
+            initialAsGroup: isGroup,
+            allowGroupToggle: parentTagId == null,
+            nameKey: const Key('tag-name'),
+            saveKey: const Key('tag-save'),
+            confirmLabel: '创建',
+          ),
+        );
 
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (dialogCtx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          final isDesktop = DesktopAdaptive.isDesktop(ctx);
-          final formScroll = SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  key: const Key('tag-name'),
-                  controller: nameController,
-                  autofocus: true,
-                  decoration: const InputDecoration(labelText: '标签名称'),
-                ),
-                if (parentTagId == null) ...[
-                  const SizedBox(height: 8),
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('作为一级标签组'),
-                    subtitle: const Text('标签组可用于对二级标签进行归类'),
-                    value: asGroup,
-                    onChanged: (val) {
-                      setDialogState(() => asGroup = val ?? false);
-                    },
-                  ),
-                ],
-                const SizedBox(height: 12),
-                _TagColorPicker(
-                  selectedColor: selectedColor,
-                  onChanged: (hex) => setDialogState(() => selectedColor = hex),
-                ),
-              ],
-            ),
-          );
-          return AlertDialog(
-            title: Text(
-              parentTagId != null ? '新建二级标签' : (asGroup ? '新建标签组' : '新建标签'),
-            ),
-            content: isDesktop
-                ? ConstrainedBox(
-                    constraints: const BoxConstraints(
-                      minWidth: 360,
-                      maxWidth: 420,
-                    ),
-                    child: formScroll,
-                  )
-                : formScroll,
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogCtx, false),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                key: const Key('tag-save'),
-                onPressed: () => Navigator.pop(dialogCtx, true),
-                child: const Text('创建'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-
-    if (ok != true || !mounted) return;
+    if (result == null || !mounted) return;
     try {
-      final name = nameController.text.trim();
       final service = await ref.read(catalogServiceProvider.future);
       await service.createTag(
         commandId: _ids.forPayload([
           'add-tag',
-          name,
+          result.name,
           parentTagId,
-          asGroup,
-          selectedColor,
+          result.isGroup,
+          result.color,
         ]),
-        name: name,
+        name: result.name,
         parentTagId: parentTagId,
-        isGroup: asGroup,
-        color: selectedColor,
+        isGroup: result.isGroup,
+        color: result.color,
       );
       if (parentTagId != null &&
           mounted &&
@@ -128,71 +73,38 @@ class _TagsPageState extends ConsumerState<TagsPage> {
   }
 
   Future<void> _editTag(Tag tag) async {
-    final nameController = TextEditingController(text: tag.name);
-    String? selectedColor = (tag.color != null && tag.color!.trim().isNotEmpty)
+    final initialColor = (tag.color != null && tag.color!.trim().isNotEmpty)
         ? tag.color!.trim()
         : null;
+    final result =
+        await showTallyAdaptiveSheetOrDialog<
+          ({String name, bool isGroup, String? color})
+        >(
+          context: context,
+          builder: (_) => _TagFormModal(
+            titleOverride: '编辑标签“${tag.name}”',
+            initialName: tag.name,
+            initialColor: initialColor,
+            allowGroupToggle: false,
+            nameKey: const Key('edit-tag-name'),
+            saveKey: const Key('edit-tag-save'),
+            confirmLabel: '保存',
+          ),
+        );
 
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (dialogCtx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          final isDesktop = DesktopAdaptive.isDesktop(ctx);
-          final formScroll = SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  key: const Key('edit-tag-name'),
-                  controller: nameController,
-                  autofocus: true,
-                  decoration: const InputDecoration(labelText: '标签名称'),
-                ),
-                const SizedBox(height: 12),
-                _TagColorPicker(
-                  selectedColor: selectedColor,
-                  onChanged: (hex) => setDialogState(() => selectedColor = hex),
-                ),
-              ],
-            ),
-          );
-          return AlertDialog(
-            title: Text('编辑标签“${tag.name}”'),
-            content: isDesktop
-                ? ConstrainedBox(
-                    constraints: const BoxConstraints(
-                      minWidth: 360,
-                      maxWidth: 420,
-                    ),
-                    child: formScroll,
-                  )
-                : formScroll,
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogCtx, false),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                key: const Key('edit-tag-save'),
-                onPressed: () => Navigator.pop(dialogCtx, true),
-                child: const Text('保存'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-
-    if (ok != true || !mounted) return;
+    if (result == null || !mounted) return;
     try {
-      final name = nameController.text.trim();
-      final colorValue = selectedColor ?? '';
+      final colorValue = result.color ?? '';
       final service = await ref.read(catalogServiceProvider.future);
       await service.updateTag(
-        commandId: _ids.forPayload(['update-tag', tag.tagId, name, colorValue]),
+        commandId: _ids.forPayload([
+          'update-tag',
+          tag.tagId,
+          result.name,
+          colorValue,
+        ]),
         tagId: tag.tagId,
-        name: name,
+        name: result.name,
         color: colorValue,
       );
     } catch (e) {
@@ -1202,6 +1114,105 @@ class _TagColorPicker extends StatelessWidget {
                 },
               ),
           ],
+        ),
+      ],
+    );
+  }
+}
+
+class _TagFormModal extends StatefulWidget {
+  const _TagFormModal({
+    this.titleOverride,
+    this.parentTagId,
+    this.initialName = '',
+    this.initialAsGroup = false,
+    this.initialColor,
+    required this.allowGroupToggle,
+    required this.nameKey,
+    required this.saveKey,
+    required this.confirmLabel,
+  });
+
+  final String? titleOverride;
+  final String? parentTagId;
+  final String initialName;
+  final bool initialAsGroup;
+  final String? initialColor;
+  final bool allowGroupToggle;
+  final Key nameKey;
+  final Key saveKey;
+  final String confirmLabel;
+
+  @override
+  State<_TagFormModal> createState() => _TagFormModalState();
+}
+
+class _TagFormModalState extends State<_TagFormModal> {
+  late final TextEditingController _nameController;
+  late bool _asGroup;
+  String? _selectedColor;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController(text: widget.initialName);
+    _asGroup = widget.initialAsGroup;
+    _selectedColor = widget.initialColor;
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final title =
+        widget.titleOverride ??
+        (widget.parentTagId != null ? '新建二级标签' : (_asGroup ? '新建标签组' : '新建标签'));
+    return TallyModalScaffold(
+      title: title,
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            key: widget.nameKey,
+            controller: _nameController,
+            autofocus: true,
+            decoration: const InputDecoration(labelText: '标签名称'),
+          ),
+          if (widget.allowGroupToggle) ...[
+            const SizedBox(height: 8),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('作为一级标签组'),
+              subtitle: const Text('标签组可用于对二级标签进行归类'),
+              value: _asGroup,
+              onChanged: (val) => setState(() => _asGroup = val ?? false),
+            ),
+          ],
+          const SizedBox(height: 12),
+          _TagColorPicker(
+            selectedColor: _selectedColor,
+            onChanged: (hex) => setState(() => _selectedColor = hex),
+          ),
+        ],
+      ),
+      actions: [
+        TallySoftButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: widget.saveKey,
+          onPressed: () => Navigator.pop(context, (
+            name: _nameController.text.trim(),
+            isGroup: _asGroup,
+            color: _selectedColor,
+          )),
+          child: Text(widget.confirmLabel),
         ),
       ],
     );

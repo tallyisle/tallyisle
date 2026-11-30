@@ -106,6 +106,7 @@ final class AppSettings {
     this.themeSeedHex = defaultThemeSeedHex,
     this.hideAssetMoney = false,
     this.showBadgeDots = true,
+    this.launchToQuickRecord = false,
   });
 
   static const AppSettings defaults = AppSettings();
@@ -140,6 +141,9 @@ final class AppSettings {
   /// Whether navigation, feature entry, and credit statement pending badge dots are shown.
   final bool showBadgeDots;
 
+  /// Whether cold-starting the app opens the "记一笔" record editor directly.
+  final bool launchToQuickRecord;
+
   /// ARGB 32-bit integer (`0xFFRRGGBB`) ready for `Color(...)`.
   int get themeSeedArgb32 => 0xFF000000 | int.parse(themeSeedHex, radix: 16);
 
@@ -157,6 +161,7 @@ final class AppSettings {
       themeSeedHex: normalizedHex,
       hideAssetMoney: hideAssetMoney,
       showBadgeDots: showBadgeDots,
+      launchToQuickRecord: launchToQuickRecord,
     );
   }
 
@@ -171,6 +176,7 @@ final class AppSettings {
     String? themeSeedHex,
     bool? hideAssetMoney,
     bool? showBadgeDots,
+    bool? launchToQuickRecord,
   }) => AppSettings(
     showBalanceChangeRecordOnHome:
         showBalanceChangeRecordOnHome ?? this.showBalanceChangeRecordOnHome,
@@ -186,6 +192,7 @@ final class AppSettings {
         : this.themeSeedHex,
     hideAssetMoney: hideAssetMoney ?? this.hideAssetMoney,
     showBadgeDots: showBadgeDots ?? this.showBadgeDots,
+    launchToQuickRecord: launchToQuickRecord ?? this.launchToQuickRecord,
   );
 
   Map<String, Object> toJson() => <String, Object>{
@@ -199,6 +206,7 @@ final class AppSettings {
     'themeSeedHex': themeSeedHex,
     'hideAssetMoney': hideAssetMoney,
     'showBadgeDots': showBadgeDots,
+    'launchToQuickRecord': launchToQuickRecord,
   };
 
   String encode() => jsonEncode(toJson());
@@ -223,6 +231,7 @@ final class AppSettings {
     final rawHex = (decoded['themeSeedHex'] as String?) ?? defaultThemeSeedHex;
     final hideAssetMoney = decoded['hideAssetMoney'] ?? false;
     final showBadgeDots = decoded['showBadgeDots'] ?? true;
+    final launchToQuickRecord = decoded['launchToQuickRecord'] ?? false;
 
     if (showBalanceChange is! bool ||
         showAssetBanner is! bool ||
@@ -230,6 +239,7 @@ final class AppSettings {
         showRecordBudgetHint is! bool ||
         hideAssetMoney is! bool ||
         showBadgeDots is! bool ||
+        launchToQuickRecord is! bool ||
         (rawRecordBudgetHintMode != null &&
             rawRecordBudgetHintMode is! String) ||
         defaultType is! int ||
@@ -257,6 +267,7 @@ final class AppSettings {
       themeSeedHex: cleanHex,
       hideAssetMoney: hideAssetMoney,
       showBadgeDots: showBadgeDots,
+      launchToQuickRecord: launchToQuickRecord,
     );
   }
 
@@ -274,7 +285,8 @@ final class AppSettings {
           themeMode == other.themeMode &&
           themeSeedHex == other.themeSeedHex &&
           hideAssetMoney == other.hideAssetMoney &&
-          showBadgeDots == other.showBadgeDots;
+          showBadgeDots == other.showBadgeDots &&
+          launchToQuickRecord == other.launchToQuickRecord;
 
   @override
   int get hashCode => Object.hash(
@@ -288,5 +300,6 @@ final class AppSettings {
     themeSeedHex,
     hideAssetMoney,
     showBadgeDots,
+    launchToQuickRecord,
   );
 }

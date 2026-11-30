@@ -1565,7 +1565,7 @@ void main() {
       );
 
       testWidgets(
-        'transfer discount field: real-time summary hint, pill sync, full-waiver & over-gross guard, desktop Tab focus ring, and edit-mode gross+discount restore',
+        'transfer discount via toolbar pill: zero inline duplicate field, real-time summary hint, pill sync, full-waiver & over-gross guard, desktop Tab focus ring, and edit-mode gross+discount restore',
         variant: TargetPlatformVariant.only(TargetPlatform.linux),
         (tester) async {
           await tester.binding.setSurfaceSize(const Size(1280, 820));
@@ -1614,9 +1614,16 @@ void main() {
           );
           await _settle(tester);
           expect(tester.takeException(), isNull);
-          expect(find.byKey(const Key('transfer-discount')), findsOneWidget);
 
-          // 1. Desktop Tab focus ring: 金额 -> 手续费 -> 优惠 -> 备注 -> 金额 (and Shift+Tab back)
+          // Inline duplicate transfer-discount field is removed; summary occupies 0 height when unset.
+          expect(find.byKey(const Key('transfer-discount')), findsNothing);
+          expect(
+            find.byKey(const Key('transfer-discount-summary')),
+            findsNothing,
+          );
+          expect(find.byKey(const Key('editor-discount-pill')), findsOneWidget);
+
+          // 1. Desktop Tab focus ring: 金额 -> 手续费 -> 备注 -> 金额 (and Shift+Tab back)
           bool isFocused(Key key) =>
               tester.widget<TextField>(find.byKey(key)).focusNode!.hasFocus;
           expect(isFocused(const Key('amount')), isTrue);
@@ -1624,10 +1631,6 @@ void main() {
           await tester.sendKeyEvent(LogicalKeyboardKey.tab);
           await tester.pump();
           expect(isFocused(const Key('fee')), isTrue);
-
-          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-          await tester.pump();
-          expect(isFocused(const Key('transfer-discount')), isTrue);
 
           await tester.sendKeyEvent(LogicalKeyboardKey.tab);
           await tester.pump();
@@ -1644,9 +1647,9 @@ void main() {
           await tester.sendKeyEvent(LogicalKeyboardKey.tab);
           await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
           await tester.pump();
-          expect(isFocused(const Key('transfer-discount')), isTrue);
+          expect(isFocused(const Key('fee')), isTrue);
 
-          // 2. Enter gross 1000.00 and discount 2.00 -> real-time summary & toolbar pill sync
+          // 2. Enter gross 1000.00 and set discount 2.00 via bottom toolbar `editor-discount-pill`
           await tester.tap(find.byKey(const Key('amount-tap-area')));
           await tester.pump();
           for (final key in [
@@ -1659,11 +1662,16 @@ void main() {
           }
           await tester.pump();
 
-          await tester.enterText(
-            find.byKey(const Key('transfer-discount')),
-            '2.00',
-          );
-          await tester.pump();
+          Future<void> setDiscountViaPill(String value) async {
+            await tester.tap(find.byKey(const Key('editor-discount-pill')));
+            await _settle(tester, 4);
+            expect(find.text('设置优惠金额'), findsOneWidget);
+            await tester.enterText(find.byKey(const Key('discount')), value);
+            await tester.tap(find.byKey(const Key('discount-confirm-btn')));
+            await _settle(tester, 4);
+          }
+
+          await setDiscountViaPill('2.00');
           expect(
             find.byKey(const Key('transfer-discount-summary')),
             findsOneWidget,
@@ -1678,30 +1686,50 @@ void main() {
           );
 
           // Full-waiver preview: 1000.00 discount -> 0.00 actualOut, 1000.00 targetIn
-          await tester.enterText(
-            find.byKey(const Key('transfer-discount')),
-            '1000.00',
-          );
-          await tester.pump();
+          await setDiscountViaPill('1000.00');
           expect(find.text('转出实扣 0.00 · 转入到账 1000.00'), findsOneWidget);
 
-          // Over-gross guard: 1001.00 discount -> warning summary & save blocked
-          await tester.enterText(
-            find.byKey(const Key('transfer-discount')),
-            '1001.00',
-          );
+          // Over-gross guard inside discount modal: 1001.00 > 1000.00 blocked in-modal!
+          await tester.tap(find.byKey(const Key('editor-discount-pill')));
+          await _settle(tester, 4);
+          await tester.enterText(find.byKey(const Key('discount')), '1001.00');
+          await tester.tap(find.byKey(const Key('discount-confirm-btn')));
+          await _settle(tester, 3);
+          expect(find.text('优惠金额不能大于原金额'), findsOneWidget);
+          await tester.tap(find.text('取消'));
+          await _settle(tester, 3);
+
+          // Lowering amount below current 1000.00 discount shows red summary & blocks save
+          await tester.tap(find.byKey(const Key('amount-tap-area')));
+          await tester.pump();
+          await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+          for (final key in [
+            LogicalKeyboardKey.digit5,
+            LogicalKeyboardKey.digit0,
+            LogicalKeyboardKey.digit0,
+          ]) {
+            await tester.sendKeyEvent(key);
+          }
           await tester.pump();
           expect(find.text('优惠金额不能大于转账金额'), findsOneWidget);
           await tester.tap(find.byKey(const Key('editor-quick-save-btn')));
           await _settle(tester, 4);
           expect(find.text('优惠金额不能大于原金额'), findsOneWidget);
 
-          // Set discount back to 2.00 and save!
-          await tester.enterText(
-            find.byKey(const Key('transfer-discount')),
-            '2.00',
-          );
+          // Restore gross 1000.00 and set discount 2.00 via pill, then save!
+          await tester.tap(find.byKey(const Key('amount-tap-area')));
           await tester.pump();
+          await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+          for (final key in [
+            LogicalKeyboardKey.digit1,
+            LogicalKeyboardKey.digit0,
+            LogicalKeyboardKey.digit0,
+            LogicalKeyboardKey.digit0,
+          ]) {
+            await tester.sendKeyEvent(key);
+          }
+          await tester.pump();
+          await setDiscountViaPill('2.00');
           await tester.tap(find.byKey(const Key('editor-quick-save-btn')));
           await _settle(tester);
 
@@ -1713,12 +1741,13 @@ void main() {
           expect(savedTx.moneyMinor, BigInt.from(99800));
           expect(savedTx.discountMinor, BigInt.from(200));
 
-          // 3. Re-opening saved transfer in edit mode restores gross 1000.00 and discount 2.00!
+          // 3. Re-opening saved transfer in edit mode restores gross 1000.00, pill '优惠 ¥2.00', and summary!
           activePage.value = RecordEditorPage(
             key: const ValueKey('tx-disc-edit'),
             recordId: savedTx.recordId,
           );
           await _settle(tester);
+          expect(find.byKey(const Key('transfer-discount')), findsNothing);
           expect(
             tester
                 .widget<TextField>(find.byKey(const Key('amount')))
@@ -1727,11 +1756,11 @@ void main() {
             '1000.00',
           );
           expect(
-            tester
-                .widget<TextField>(find.byKey(const Key('transfer-discount')))
-                .controller!
-                .text,
-            '2.00',
+            find.descendant(
+              of: find.byKey(const Key('editor-discount-pill')),
+              matching: find.text('优惠 ¥2.00'),
+            ),
+            findsOneWidget,
           );
           expect(find.text('转出实扣 998.00 · 转入到账 1000.00'), findsOneWidget);
 

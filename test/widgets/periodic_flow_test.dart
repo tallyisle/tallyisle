@@ -127,12 +127,12 @@ void main() {
       await settle(tester);
       expect(find.byKey(const Key('periodic_card_1')), findsOneWidget);
 
-      // 5. Delete rule -> confirm dialog -> rule deleted, historical record & asset balance retained
+      // 5. Delete rule -> confirm bottom sheet -> rule deleted, historical record & asset balance retained
       await tester.tap(find.byKey(const Key('periodic_menu_1')));
       await settle(tester);
       await tester.tap(find.text('删除'));
       await settle(tester);
-      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.byType(BottomSheet), findsOneWidget);
       await tester.tap(find.widgetWithText(FilledButton, '删除'));
       await settle(tester);
 

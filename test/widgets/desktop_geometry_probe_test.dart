@@ -1473,13 +1473,15 @@ void main() {
           'AssetDetailPage(Credit)',
           () => AssetDetailPage(assetId: ids.creditAssetId),
           (scene) async {
-            final stmtTab = find.byKey(const Key('credit-tab-statements'));
-            if (stmtTab.evaluate().isNotEmpty) {
-              await tester.tap(stmtTab);
-              await _settleProbe(tester, violations, '$scene+StatementsTab');
+            final futureToggle = find.byKey(
+              const Key('credit-toggle-future-periods'),
+            );
+            if (futureToggle.evaluate().isNotEmpty) {
+              await tester.tap(futureToggle);
+              await _settleProbe(tester, violations, '$scene+AllPeriods');
               _probeCurrentTree(
                 tester,
-                scene: '$scene+StatementsTab',
+                scene: '$scene+AllPeriods',
                 viewport: const Size(1280, 800),
                 violations: violations,
               );
@@ -2333,12 +2335,7 @@ void main() {
       await _settleProbe(tester, violations, '${platform.name}:RoutedStatsHub');
       await tester.tap(find.byKey(const Key('nav-slot-stats')));
       await _settleProbe(tester, violations, '${platform.name}:RoutedStatsTab');
-      await tester.tap(
-        find.descendant(
-          of: find.byKey(const Key('stats-category-overview-card')),
-          matching: find.text('查看完整分析'),
-        ),
-      );
+      await tester.tap(find.byKey(const Key('stats-category-full-btn')));
       await _settleProbe(
         tester,
         violations,

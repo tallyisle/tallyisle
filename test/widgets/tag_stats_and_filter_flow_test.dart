@@ -335,6 +335,15 @@ void main() {
 
       await tester.tap(find.text('统计'));
       await settle();
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('stats-tag-overview-card')),
+        220,
+        scrollable: find.descendant(
+          of: find.byKey(const Key('stats-hub-list')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await settle();
       expect(find.byKey(const Key('stats-tag-overview-card')), findsOneWidget);
       expect(
         find.byKey(Key('stats-tag-row-${hotelTag.tagId}')),

@@ -7,16 +7,17 @@ import '../model/codes.dart';
 /// User-selectable payment capture & parsing strictness (`F-020`).
 enum AutoBillCaptureStrictness {
   /// Only recognizes notifications with explicit transaction actions and blocks
-  /// promos, unpaid states, verification codes, and credit-card bill reminders.
-  strict('strict', '严格防扰', '仅识别有明确成交动作的动账消息，拦截优惠抽奖、借贷广告及出账提醒；措辞非标的冷门通知可能跳过'),
-
-  /// Blocks verification codes, unpaid states, and marketing/lottery/loan promos
-  /// while keeping broader `元` amount matching; statement reminders may enter drafts.
-  balanced(
-    'balanced',
-    '标准均衡',
-    '过滤优惠抽奖、满减领券、借贷广告与未成交提醒，同时兼容措辞较宽泛的含金额通知；偶有账单提醒进入待确认',
+  /// promos, unpaid states, verification codes, periodic summaries, and bill reminders.
+  strict(
+    'strict',
+    '严格防扰',
+    '仅识别有明确成交动作的动账消息，拦截优惠抽奖、借贷广告、出账及周期汇总提醒；措辞非标的冷门通知可能跳过',
   ),
+
+  /// Blocks verification codes, unpaid states, marketing/lottery/loan promos,
+  /// periodic summary digests, and unpaid bill reminders while keeping broader
+  /// `元` amount matching.
+  balanced('balanced', '标准均衡', '过滤优惠抽奖、满减领券、借贷广告、未成交与周期账单汇总提醒，同时兼容措辞较宽泛的含金额通知'),
 
   /// Captures nearly any notification containing an amount except verification codes.
   relaxed('relaxed', '宽松防漏', '除验证码外尽可能收入所有含金额通知，不易遗漏非标渠道消息，但促销活动或广告可能混入待确认账单');
@@ -480,6 +481,7 @@ const Map<String, String> autoBillKnownAppPackages = {
   'com.cib.cibmb': '兴业银行',
   'com.pingan.paces.ccms': '平安口袋银行',
   'com.cgbchina.xpt': '广发银行发现精彩',
+  'com.zabank.app': '众安银行',
   'com.android.mms': '短信',
   'com.google.android.apps.messaging': '短信',
   'com.samsung.android.messaging': '短信',
@@ -489,6 +491,7 @@ const Map<String, String> autoBillKnownAppPackages = {
   'com.coloros.mms': '短信',
   'com.vivo.message': '短信',
   'com.xiaomi.mms': '短信',
+  'com.miui.mms': '短信',
 };
 
 /// Friendly Chinese app name for known Android payment packages.
@@ -819,19 +822,38 @@ String? detectExplicitPaymentCurrency(String? rawText) {
 
 final RegExp _otpNoisePattern = RegExp(r'验证码|动态码|校验码');
 
+final RegExp _trailingLoyaltyTailPattern = RegExp(
+  r'[，,。；;！!\s]*(?:点击|立即|去|点此)?领取\s*\d*\s*(?:个|份|笔)?(?:支付宝|微信|支付|会员|消费)?(?:积分|能量|奖励金|立减金)(?:吧)?[。！!>》\s]*$',
+);
+
 final RegExp _unpaidOrFailedPattern = RegExp(
   r'待付款|等待付款|等待买家付款|未付款|请尽快支付|请在.{0,12}内(?:完成)?支付|支付失败|付款失败|扣款失败|交易失败|交易关闭|订单已?关闭|订单已?取消|取消支付',
 );
 
 final RegExp _marketingOrLoanPromoPattern = RegExp(
-  r'玩赚中心|活动邀请|任务达标|抽奖|立抽|抽最高|赢最高|最高可?(?:抽|赢|减|领|享|得|借)|瓜分|中奖|点我|点击领取|立即领取|免费领|待领取|快去领取|去使用|立即使用|限时抢|秒杀|拼团|0元购|免单机会|膨胀|神券|领券|送您一张|获得.{0,12}(?:券|红包|机会|资格)|消费满\s*\d|满\s*\d+(?:\.\d+)?\s*(?:元)?\s*[减返赠抽送]|最高可借|可借额度|授信额度|备用金|年化收益|七日年化|体验金|免费保额|赠险',
+  r'玩赚中心|活动邀请|任务达标|抽奖|立抽|抽最高|赢最高|最高可?(?:抽|赢|减|领|享|得|借)|瓜分|中奖|点我|点击领取|立即领取|免费领|待领取|快去领取|去使用|立即使用|限时抢|秒杀|拼团|0元购|免单机会|膨胀|神券|领券|送您一张|获得.{0,12}(?:券|红包|机会|资格)|消费满\s*\d|满\s*\d+(?:\.\d+)?\s*(?:元)?\s*[减返赠抽送]|最高可借|可借额度|授信额度|备用金|年化收益|七日年化|体验金|免费保额|赠险|(?:\d+(?:\.\d+)?\s*元起)\s*(?:优惠券|代金券|消费券|立减券|折扣券|住|订|飞|游|抢|享)|(?:送您|赠送您?|送你|免费送).{0,12}(?:优惠券|代金券|消费券|立减券|折扣券|出行券|酒店券|机票券|红包)|真划算|限时特惠|拒收请?回复|退订请?回|回\s*[A-Za-z0-9]{1,4}\s*退订|回复\s*[A-Za-z0-9]{1,4}\s*(?:退订|拒收)?$',
 );
 
 final RegExp _repaymentCompletedPattern = RegExp(r'还款成功|已自动还款|已还款');
 
-final RegExp _creditBillReminderPattern = RegExp(
-  r'(?:本期|当期|本月|\d{1,2}月)账单.{0,20}(?:应还|最低还款|已出)|最低还款|距离还款日|最后还款日|到期还款日|还款提醒|账单日提醒',
+final RegExp _periodicSummaryDigestPattern = RegExp(
+  r'周账单|月账单|年账单|年度账单|日账单|账单汇总|消费周报|消费月报|收支周报|收支月报|记账周报|记账月报|(?:近|最近|过去)\s*(?:一?周|七天|7天|半个月|一?个月|30天|一年).{0,16}(?:月付|累计|共|总计)?(?:消费|支出|入账|收入|账单)|(?:上周|上月|本周|本月|今年).{0,12}(?:累计|共|合计|总计)(?:消费|支出|收入)',
 );
+
+final RegExp _creditBillReminderPattern = RegExp(
+  r'(?:本期|当期|本月|\d{1,2}月)账单.{0,20}(?:应还|最低还款|已出)|月付.{0,8}账单提醒|花呗.{0,8}账单|白条.{0,8}账单|最低还款|距离还款日|最后还款日|到期还款日|还款提醒|账单日提醒',
+);
+
+String _stripTrailingLoyaltyTail(String text) {
+  final cleanedLines = text
+      .split('\n')
+      .map(
+        (line) => line.replaceAll(_trailingLoyaltyTailPattern, '').trimRight(),
+      )
+      .where((line) => line.trim().isNotEmpty)
+      .toList(growable: false);
+  return cleanedLines.join('\n').trim();
+}
 
 /// Parses WeChat Pay, Alipay, UnionPay, and bank SMS payment texts into a
 /// structured draft candidate (`F-020` R3). Returns `null` when filtered by
@@ -846,19 +868,22 @@ ParsedPaymentNotification? parsePaymentText(
   if (normalized.isEmpty) return null;
 
   if (_otpNoisePattern.hasMatch(normalized)) return null;
+  final sanitized = _stripTrailingLoyaltyTail(normalized);
+  if (sanitized.isEmpty) return null;
+
   if (strictness != AutoBillCaptureStrictness.relaxed) {
-    if (_unpaidOrFailedPattern.hasMatch(normalized) ||
-        _marketingOrLoanPromoPattern.hasMatch(normalized)) {
+    if (_unpaidOrFailedPattern.hasMatch(sanitized) ||
+        _marketingOrLoanPromoPattern.hasMatch(sanitized)) {
+      return null;
+    }
+    if (!_repaymentCompletedPattern.hasMatch(sanitized) &&
+        (_periodicSummaryDigestPattern.hasMatch(sanitized) ||
+            _creditBillReminderPattern.hasMatch(sanitized))) {
       return null;
     }
   }
-  if (strictness == AutoBillCaptureStrictness.strict &&
-      !_repaymentCompletedPattern.hasMatch(normalized) &&
-      _creditBillReminderPattern.hasMatch(normalized)) {
-    return null;
-  }
 
-  final lines = normalized
+  final lines = sanitized
       .split('\n')
       .map((l) => l.trim())
       .where((l) => l.isNotEmpty)
@@ -866,9 +891,9 @@ ParsedPaymentNotification? parsePaymentText(
   if (lines.isEmpty) return null;
 
   final sourceApp = _detectSourceApp(normalized, packageOrApp);
-  final discount = _extractDiscount(normalized);
+  final discount = _extractDiscount(sanitized);
   final extractedAmount = _extractPrimaryAmount(
-    normalized,
+    sanitized,
     lines,
     strictness: strictness,
   );
@@ -877,13 +902,13 @@ ParsedPaymentNotification? parsePaymentText(
   }
 
   final recordType = _detectDirection(
-    normalized,
+    sanitized,
     hasNegativeSign: extractedAmount.$2,
     hasPositiveSign: extractedAmount.$3,
   );
-  final recordTimeMs = _extractDateTimeMs(normalized, fallbackNowMs);
-  final accounts = _extractAccountHints(normalized, lines, sourceApp);
-  final merchant = _extractMerchant(normalized, lines, account1: accounts.$1);
+  final recordTimeMs = _extractDateTimeMs(sanitized, fallbackNowMs);
+  final accounts = _extractAccountHints(sanitized, lines, sourceApp);
+  final merchant = _extractMerchant(sanitized, lines, account1: accounts.$1);
 
   return ParsedPaymentNotification(
     recordType: recordType,
@@ -894,12 +919,12 @@ ParsedPaymentNotification? parsePaymentText(
     merchant: merchant,
     accountHint1: accounts.$1,
     accountHint2: accounts.$2,
-    categoryHint: _inferCategoryKeyword(merchant, normalized),
+    categoryHint: _inferCategoryKeyword(merchant, sanitized),
     rawText: normalized,
-    isRefund: _refundCue.hasMatch(normalized),
+    isRefund: _refundCue.hasMatch(sanitized),
     cardTail: RegExp(
       r'(?:(?:尾号|末四位)(?:为|是)?|账户|卡号)\s*[*＊]*\s*(\d{4})(?!\d)',
-    ).firstMatch(normalized)?.group(1),
+    ).firstMatch(sanitized)?.group(1),
   );
 }
 
@@ -945,7 +970,7 @@ final RegExp _scrubInterferencePattern = RegExp(
 );
 
 final RegExp _scrubSuffixCouponPattern = RegExp(
-  r'[+-]?[¥￥]?\s*\d[\d,]*(?:\.\d+)?\s*元?\s*(?:立减券|优惠券|代金券|消费券)',
+  r'[+-]?[¥￥]?\s*\d[\d,]*(?:\.\d+)?\s*元?(?:起|无门槛|专属|大额)?\s*(?:立减券|优惠券|代金券|消费券|折扣券)',
 );
 
 final RegExp _scrubBalanceOnlyPattern = RegExp(
@@ -954,6 +979,10 @@ final RegExp _scrubBalanceOnlyPattern = RegExp(
 
 final RegExp _explicitActionAmountPattern = RegExp(
   r'(?:(?:付款|实付|消费(?!满|券|金)|支付(?!宝|方式)|扣款|支出|转出|转账|收款|收到|收入|入账|到账|存入|还款|提现|退回|退款)(?:金额|成功|到账)?|订单金额|交易金额|入账金额|支付金额)[：:\s]*(?:人民币|CNY|RMB)?\s*([+-])?\s*[¥￥]?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*元?',
+);
+
+final RegExp _amountBeforeActionPattern = RegExp(
+  r'(?:有一笔|发生一笔|完成一笔|新增一笔)\s*(?:人民币|CNY|RMB)?\s*([+-])?\s*[¥￥]?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*元的?(?:支出|消费|付款|扣款|转出|收款|收入|入账|到账|退款)',
 );
 
 final RegExp _currencySymbolAmountPattern = RegExp(
@@ -980,6 +1009,7 @@ final RegExp _broadYuanAmountPattern = RegExp(
 
   final strictPatterns = <RegExp>[
     _explicitActionAmountPattern,
+    _amountBeforeActionPattern,
     _currencySymbolAmountPattern,
     _signedDecimalAmountPattern,
   ];
@@ -1088,6 +1118,12 @@ int _detectDirection(
   }
   if (_refundCue.hasMatch(text)) {
     return RecordType.income;
+  }
+  if (RegExp(r'元的?(?:收款|收入|入账|到账|退款)').hasMatch(text)) {
+    return RecordType.income;
+  }
+  if (RegExp(r'元的?(?:支出|消费|付款|扣款|转出)').hasMatch(text)) {
+    return RecordType.expense;
   }
   if (RegExp(r'收款|收到|转入|收入|代发工资|工资|奖金|退款到账|收益|红包入账|入账').hasMatch(text)) {
     if (!RegExp(r'收款方[：:]|商户[：:]').hasMatch(text) || hasPositiveSign) {
@@ -1318,7 +1354,14 @@ bool _isGenericTitleOrStatus(String value) {
   return false;
 }
 
+final RegExp _genericTransactionNarrativePattern = RegExp(
+  r'^(?:你|您)?(?:刚)?(?:有一笔|发生一笔|完成一笔|新增一笔).*的?(?:支出|消费|付款|扣款|转出|收款|收入|入账|到账|退款).*$',
+);
+
 bool _isBankCardNarrativeWithoutMerchant(String line) {
+  if (_genericTransactionNarrativePattern.hasMatch(line)) {
+    return true;
+  }
   if (RegExp(
     r'^(?:尊敬的[^，,：:]*[，,：:\s]*)?(?:您的?|本行)?(?:尾号|末四位|账户|卡号|借记卡|储蓄卡|信用卡|银行卡|活期账户|电子账户)',
   ).hasMatch(line)) {
@@ -1329,7 +1372,8 @@ bool _isBankCardNarrativeWithoutMerchant(String line) {
   ).hasMatch(line)) {
     return true;
   }
-  if (_creditBillReminderPattern.hasMatch(line) ||
+  if (_periodicSummaryDigestPattern.hasMatch(line) ||
+      _creditBillReminderPattern.hasMatch(line) ||
       _marketingOrLoanPromoPattern.hasMatch(line)) {
     return true;
   }

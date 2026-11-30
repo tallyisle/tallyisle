@@ -1356,14 +1356,8 @@ void main() {
       await settle(tester);
       await tester.tap(find.byKey(const Key('menu-adjust')));
       await settle(tester);
-      await tester.enterText(
-        find.descendant(
-          of: find.byType(AlertDialog),
-          matching: find.byType(TextField),
-        ),
-        '150.00',
-      );
-      await tester.tap(find.text('保存'));
+      await tester.enterText(find.byKey(const Key('adjust-amount')), '150.00');
+      await tester.tap(find.byKey(const Key('adjust-save')));
       await settle(tester);
       expect(
         widgetBridge.snapshotHistory.length,
@@ -1950,12 +1944,19 @@ void main() {
             .text,
         '1000.00',
       );
+      expect(find.byKey(const Key('transfer-discount')), findsNothing);
       expect(
         tester
-            .widget<TextField>(find.byKey(const Key('transfer-discount')))
-            .controller!
-            .text,
-        '2.00',
+            .widget<Text>(find.byKey(const Key('transfer-discount-summary')))
+            .data,
+        '转出实扣 998.00 · 转入到账 1000.00',
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('editor-discount-pill')),
+          matching: find.text('优惠 ¥2.00'),
+        ),
+        findsOneWidget,
       );
       expect(
         tester.widget<TextField>(find.byKey(const Key('fee'))).controller!.text,

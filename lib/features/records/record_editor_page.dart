@@ -41,7 +41,6 @@ import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import '../receipt/diy_toolbar_settings_page.dart';
 import '../receipt/receipt_diy_providers.dart';
-import '../receipt/record_receipt_dialog.dart' show BillLocationEditorDialog;
 import '../stats/tag_stats_page.dart' show TagColorDot, parseTagColor;
 import '../tags/tags_page.dart';
 import '../templates/template_providers.dart';
@@ -249,10 +248,6 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     debugLabel: 'record-editor-fee',
     onKeyEvent: _handleAuxFieldKeyEvent,
   );
-  late final FocusNode _transferDiscountFocus = FocusNode(
-    debugLabel: 'record-editor-transfer-discount',
-    onKeyEvent: _handleAuxFieldKeyEvent,
-  );
   late final FocusNode _desktopScopeFocus = FocusNode(
     debugLabel: 'record-editor-desktop-scope',
     onKeyEvent: _handleDesktopScopeKeyEvent,
@@ -353,9 +348,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   bool get _canSubmitNow => !busy && !loading && (!editing || original != null);
 
   bool get _hasOsKeyboardFieldFocus =>
-      _remarkFocus.hasFocus ||
-      _feeFocus.hasFocus ||
-      _transferDiscountFocus.hasFocus;
+      _remarkFocus.hasFocus || _feeFocus.hasFocus;
 
   void _setAmountText(String text) {
     amount.value = TextEditingValue(
@@ -367,7 +360,6 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   void _unfocusOsKeyboardFields() {
     if (_remarkFocus.hasFocus) _remarkFocus.unfocus();
     if (_feeFocus.hasFocus) _feeFocus.unfocus();
-    if (_transferDiscountFocus.hasFocus) _transferDiscountFocus.unfocus();
   }
 
   void _ensureInitialDesktopFocusScheduled() {
@@ -582,7 +574,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     if (busy || loading) return;
     final ring = <FocusNode>[
       _amountFocus,
-      if (type == RecordType.transfer) ...[_feeFocus, _transferDiscountFocus],
+      if (type == RecordType.transfer) _feeFocus,
       _remarkFocus,
     ];
     final currentIdx = ring.indexWhere((n) => n.hasFocus);
@@ -600,10 +592,6 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       remark.selection = TextSelection.collapsed(offset: remark.text.length);
     } else if (identical(target, _feeFocus)) {
       fee.selection = TextSelection.collapsed(offset: fee.text.length);
-    } else if (identical(target, _transferDiscountFocus)) {
-      discount.selection = TextSelection.collapsed(
-        offset: discount.text.length,
-      );
     } else if (identical(target, _amountFocus)) {
       amount.selection = TextSelection.collapsed(offset: amount.text.length);
     }
@@ -731,9 +719,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     if (!_isDesktopActive || !_isTopmostRoute) {
       return KeyEventResult.ignored;
     }
-    final activeCtrl = identical(node, _feeFocus)
-        ? fee
-        : (identical(node, _transferDiscountFocus) ? discount : remark);
+    final activeCtrl = identical(node, _feeFocus) ? fee : remark;
     final composing =
         activeCtrl.value.composing.isValid &&
         !activeCtrl.value.composing.isCollapsed;
@@ -1559,12 +1545,16 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
 
   Future<void> _pickLocation() async {
     _unfocusOsKeyboardFields();
-    final res = await showDialog<BillLocationInfo>(
+    final res = await showTallyAdaptiveSheetOrDialog<BillLocationInfo>(
       context: context,
-      builder: (_) => BillLocationEditorDialog(initial: location),
+      maxDialogWidth: 440,
+      builder: (_) => _LocationEditSheetOrDialog(initial: location),
     );
-    if (res == null || !mounted) return;
-    setState(() => location = res.isEmpty ? null : res);
+    if (!mounted) return;
+    if (res != null) {
+      setState(() => location = res.isEmpty ? null : res);
+    }
+    _focusDesktopAmountIfIdle();
   }
 
   Future<void> _openDiscountDialog({
@@ -1584,8 +1574,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         maxGrossMinor = null;
       }
     }
-    final result = await showDialog<String>(
+    final result = await showTallyAdaptiveSheetOrDialog<String>(
       context: context,
+      maxDialogWidth: 420,
       builder: (_) => _DiscountEditDialog(
         initialText: discount.text,
         currencyCode: currencyCode,
@@ -1597,6 +1588,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     if (result != null) {
       setState(() {
         discount.text = result;
+        error = null;
         if (_preservingLoadedConversion) {
           _preservingLoadedConversion = false;
           convertedEdited = false;
@@ -1609,6 +1601,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         _panelMode == _BottomPanelMode.osKeyboard) {
       _activateCustomKeypad();
     }
+    _focusDesktopAmountIfIdle();
   }
 
   Future<void> _openConversionDialog({
@@ -1619,22 +1612,24 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     _unfocusOsKeyboardFields();
     final rates = ref.read(rateTableProvider).value;
     final discMinor = _currentDiscountMinor();
-    final res = await showDialog<({String text, bool edited})>(
-      context: context,
-      builder: (_) => _ConversionEditDialog(
-        initialText: converted.text.trim().isNotEmpty
-            ? converted.text.trim()
-            : _previewConvertedAmount(sc, ac),
-        initialEdited: convertedEdited,
-        isTransfer: type == RecordType.transfer,
-        sourceCurrency: sc,
-        sourceSymbol: _symbolForCurrency(sc, currencies),
-        targetCurrency: ac,
-        amountText: amount.text,
-        discountMinor: discMinor,
-        rates: rates,
-      ),
-    );
+    final res =
+        await showTallyAdaptiveSheetOrDialog<({String text, bool edited})>(
+          context: context,
+          maxDialogWidth: 420,
+          builder: (_) => _ConversionEditDialog(
+            initialText: converted.text.trim().isNotEmpty
+                ? converted.text.trim()
+                : _previewConvertedAmount(sc, ac),
+            initialEdited: convertedEdited,
+            isTransfer: type == RecordType.transfer,
+            sourceCurrency: sc,
+            sourceSymbol: _symbolForCurrency(sc, currencies),
+            targetCurrency: ac,
+            amountText: amount.text,
+            discountMinor: discMinor,
+            rates: rates,
+          ),
+        );
     if (!mounted) return;
     if (res != null) {
       setState(() {
@@ -1651,6 +1646,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         _panelMode == _BottomPanelMode.osKeyboard) {
       _activateCustomKeypad();
     }
+    _focusDesktopAmountIfIdle();
   }
 
   void _onAmountFocusChanged() {
@@ -1669,19 +1665,10 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         _imeWasVisible = true;
       }
       setState(() => _panelMode = _BottomPanelMode.osKeyboard);
-      if ((_feeFocus.hasFocus || _transferDiscountFocus.hasFocus) &&
-          !_isDesktopActive) {
+      if (_feeFocus.hasFocus && !_isDesktopActive) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          final activeFocus = _feeFocus.hasFocus
-              ? _feeFocus
-              : (_transferDiscountFocus.hasFocus
-                    ? _transferDiscountFocus
-                    : null);
-          final focusCtx = activeFocus?.context;
-          if (mounted &&
-              activeFocus != null &&
-              activeFocus.hasFocus &&
-              focusCtx != null) {
+          final focusCtx = _feeFocus.context;
+          if (mounted && _feeFocus.hasFocus && focusCtx != null) {
             unawaited(
               Scrollable.ensureVisible(
                 focusCtx,
@@ -1798,7 +1785,6 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     _amountFocus.addListener(_onAmountFocusChanged);
     _remarkFocus.addListener(_onOsKeyboardFieldFocusChanged);
     _feeFocus.addListener(_onOsKeyboardFieldFocusChanged);
-    _transferDiscountFocus.addListener(_onOsKeyboardFieldFocusChanged);
     final hasCopySource =
         widget.copyFromRecordId != null &&
         widget.copyFromRecordId!.trim().isNotEmpty;
@@ -2406,7 +2392,6 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     _amountFocus.removeListener(_onAmountFocusChanged);
     _remarkFocus.removeListener(_onOsKeyboardFieldFocusChanged);
     _feeFocus.removeListener(_onOsKeyboardFieldFocusChanged);
-    _transferDiscountFocus.removeListener(_onOsKeyboardFieldFocusChanged);
     amount.dispose();
     converted.dispose();
     discount.dispose();
@@ -2415,7 +2400,6 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     _amountFocus.dispose();
     _remarkFocus.dispose();
     _feeFocus.dispose();
-    _transferDiscountFocus.dispose();
     _desktopScopeFocus.dispose();
     super.dispose();
   }
@@ -3422,6 +3406,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         context: context,
         showDragHandle: true,
         isScrollControlled: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
         sheetAnimationStyle: AnimationStyle.noAnimation,
         builder: (sheetCtx) {
           return SafeArea(
@@ -3584,6 +3571,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
       sheetAnimationStyle: AnimationStyle.noAnimation,
       builder: (sheetCtx) {
         return StatefulBuilder(
@@ -3780,6 +3770,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         context: context,
         showDragHandle: true,
         isScrollControlled: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
         sheetAnimationStyle: AnimationStyle.noAnimation,
         builder: (sheetCtx) {
           final cs = Theme.of(sheetCtx).colorScheme;
@@ -4876,7 +4869,6 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     if (busy || editing || type == nextType) return;
     if (nextType != RecordType.transfer) {
       if (_feeFocus.hasFocus) _feeFocus.unfocus();
-      if (_transferDiscountFocus.hasFocus) _transferDiscountFocus.unfocus();
     }
     setState(() {
       type = nextType;
@@ -5572,65 +5564,6 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
               ),
             ),
           ],
-        ),
-        const SizedBox(height: 10),
-        ConstrainedBox(
-          constraints: BoxConstraints(
-            minHeight: isDesktop ? desktopTransferRowHeight : 42,
-          ),
-          child: Listener(
-            behavior: HitTestBehavior.translucent,
-            onPointerDown: (event) {
-              if (_transferDiscountFocus.hasFocus) {
-                _lastBlockedMiddlePointer = event.pointer;
-                _middleSwipeBlockedByChild = true;
-              }
-            },
-            child: TextField(
-              key: const Key('transfer-discount'),
-              controller: discount,
-              focusNode: _transferDiscountFocus,
-              enabled: !busy,
-              enableInteractiveSelection: _transferDiscountFocus.hasFocus,
-              scrollPhysics: _transferDiscountFocus.hasFocus
-                  ? null
-                  : const NeverScrollableScrollPhysics(),
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              textInputAction: TextInputAction.done,
-              onEditingComplete: () {
-                if (!_isDesktopActive) {
-                  _activateCustomKeypad();
-                }
-              },
-              onSubmitted: (_) {
-                if (_isDesktopActive) {
-                  _triggerDesktopEnter();
-                } else {
-                  _activateCustomKeypad();
-                }
-              },
-              onChanged: (_) => setState(() {
-                error = null;
-                _savedAndResetBanner = false;
-              }),
-              inputFormatters: amountInputFormatters,
-              style: const TextStyle(fontSize: 14),
-              decoration: InputDecoration(
-                labelText: '优惠/立减（可选）',
-                prefixText: '${_currencies().$1} ',
-                isDense: !isDesktop,
-                constraints: isDesktop
-                    ? BoxConstraints.tightFor(height: desktopTransferRowHeight)
-                    : null,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-              ),
-            ),
-          ),
         ),
         if (_currentDiscountMinor() > BigInt.zero)
           Builder(
@@ -7347,17 +7280,43 @@ class _DiscountEditDialogState extends State<_DiscountEditDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('设置优惠金额'),
-      content: Column(
+    final theme = Theme.of(context);
+    final isDialog = DesktopAdaptive.useCenteredModalDialog(context);
+    final showClear =
+        widget.initialText.trim().isNotEmpty || _ctrl.text.trim().isNotEmpty;
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(20, isDialog ? 20 : 12, 20, 20),
+      child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '设置优惠金额',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (!isDialog && showClear)
+                TextButton(
+                  key: const Key('discount-clear-btn'),
+                  onPressed: () => Navigator.of(context).pop(''),
+                  child: const Text('清空'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
           Text(
             '记录立减、红包或满减优惠（单位：${widget.currencyCode}）',
-            style: Theme.of(context).textTheme.bodySmall,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           TextField(
             key: const Key('discount'),
             controller: _ctrl,
@@ -7366,7 +7325,9 @@ class _DiscountEditDialogState extends State<_DiscountEditDialog> {
             textInputAction: TextInputAction.done,
             inputFormatters: amountInputFormatters,
             onChanged: (_) {
-              if (_errorText != null) setState(() => _errorText = null);
+              setState(() {
+                _errorText = null;
+              });
             },
             onSubmitted: (_) => _submit(),
             decoration: InputDecoration(
@@ -7376,26 +7337,242 @@ class _DiscountEditDialogState extends State<_DiscountEditDialog> {
               errorText: _errorText,
             ),
           ),
+          const SizedBox(height: 20),
+          if (isDialog)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (showClear) ...[
+                  TextButton(
+                    key: const Key('discount-clear-btn'),
+                    onPressed: () => Navigator.of(context).pop(''),
+                    child: const Text('清空'),
+                  ),
+                  const Spacer(),
+                ],
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('取消'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: const Key('discount-confirm-btn'),
+                  onPressed: _submit,
+                  child: const Text('确定'),
+                ),
+              ],
+            )
+          else
+            Row(
+              children: [
+                Expanded(
+                  child: TallySoftButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('取消'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton(
+                    key: const Key('discount-confirm-btn'),
+                    onPressed: _submit,
+                    child: const Text('确定'),
+                  ),
+                ),
+              ],
+            ),
         ],
       ),
-      actions: [
-        if (widget.initialText.trim().isNotEmpty ||
-            _ctrl.text.trim().isNotEmpty)
-          TextButton(
-            key: const Key('discount-clear-btn'),
-            onPressed: () => Navigator.of(context).pop(''),
-            child: const Text('清空'),
+    );
+  }
+}
+
+class _LocationEditSheetOrDialog extends StatefulWidget {
+  const _LocationEditSheetOrDialog({this.initial});
+
+  final BillLocationInfo? initial;
+
+  @override
+  State<_LocationEditSheetOrDialog> createState() =>
+      _LocationEditSheetOrDialogState();
+}
+
+class _LocationEditSheetOrDialogState
+    extends State<_LocationEditSheetOrDialog> {
+  late final TextEditingController _simpleController;
+  late final TextEditingController _detailController;
+  late final TextEditingController _latController;
+  late final TextEditingController _lngController;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _simpleController = TextEditingController(
+      text: widget.initial?.simpleName ?? '',
+    );
+    _detailController = TextEditingController(text: widget.initial?.name ?? '');
+    _latController = TextEditingController(
+      text: widget.initial?.latitude?.toString() ?? '',
+    );
+    _lngController = TextEditingController(
+      text: widget.initial?.longitude?.toString() ?? '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _simpleController.dispose();
+    _detailController.dispose();
+    _latController.dispose();
+    _lngController.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    try {
+      final latText = _latController.text.trim();
+      final lngText = _lngController.text.trim();
+      final double? lat = latText.isEmpty ? null : double.tryParse(latText);
+      final double? lng = lngText.isEmpty ? null : double.tryParse(lngText);
+      if (latText.isNotEmpty && lat == null) {
+        setState(() => _error = '纬度格式无效');
+        return;
+      }
+      if (lngText.isNotEmpty && lng == null) {
+        setState(() => _error = '经度格式无效');
+        return;
+      }
+      final loc = BillLocationInfo(
+        simpleName: _simpleController.text,
+        name: _detailController.text,
+        latitude: lat,
+        longitude: lng,
+      );
+      Navigator.pop(context, loc);
+    } on Failure catch (e) {
+      setState(() => _error = e.message);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDialog = DesktopAdaptive.useCenteredModalDialog(context);
+    final fieldGap = isDialog ? 12.0 : 10.0;
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(20, isDialog ? 20 : 12, 20, 20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '设置消费地点',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (!isDialog)
+                TextButton(
+                  key: const Key('loc-clear-btn'),
+                  onPressed: () => Navigator.pop(context, BillLocationInfo()),
+                  child: const Text('清除地点'),
+                ),
+            ],
           ),
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          key: const Key('discount-confirm-btn'),
-          onPressed: _submit,
-          child: const Text('确定'),
-        ),
-      ],
+          const SizedBox(height: 14),
+          TextField(
+            key: const Key('loc-simple-name'),
+            controller: _simpleController,
+            decoration: const InputDecoration(labelText: '地点简称（如：人民广场）'),
+          ),
+          SizedBox(height: fieldGap),
+          TextField(
+            key: const Key('loc-detail-name'),
+            controller: _detailController,
+            decoration: const InputDecoration(labelText: '详细地址（选填）'),
+          ),
+          SizedBox(height: fieldGap),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('loc-latitude'),
+                  controller: _latController,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    signed: true,
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(labelText: '纬度（选填）'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  key: const Key('loc-longitude'),
+                  controller: _lngController,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    signed: true,
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(labelText: '经度（选填）'),
+                ),
+              ),
+            ],
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 8),
+            Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+          ],
+          const SizedBox(height: 20),
+          if (isDialog)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  key: const Key('loc-clear-btn'),
+                  onPressed: () => Navigator.pop(context, BillLocationInfo()),
+                  child: const Text('清除地点'),
+                ),
+                const Spacer(),
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('取消'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: const Key('loc-save-btn'),
+                  onPressed: _save,
+                  child: const Text('确定'),
+                ),
+              ],
+            )
+          else
+            Row(
+              children: [
+                Expanded(
+                  child: TallySoftButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('取消'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton(
+                    key: const Key('loc-save-btn'),
+                    onPressed: _save,
+                    child: const Text('确定'),
+                  ),
+                ),
+              ],
+            ),
+        ],
+      ),
     );
   }
 }
@@ -7489,6 +7666,8 @@ class _ConversionEditDialogState extends State<_ConversionEditDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDialog = DesktopAdaptive.useCenteredModalDialog(context);
     final srcDisplay = widget.amountText.trim().isEmpty
         ? '0.00'
         : widget.amountText.trim();
@@ -7496,17 +7675,26 @@ class _ConversionEditDialogState extends State<_ConversionEditDialog> {
         ? '转入金额（${widget.targetCurrency}）'
         : '折合入账（${widget.targetCurrency}）';
 
-    return AlertDialog(
-      title: Text(fieldLabel),
-      content: Column(
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(20, isDialog ? 20 : 12, 20, 20),
+      child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            '原币金额：${widget.sourceCurrency} ${widget.sourceSymbol} $srcDisplay',
-            style: Theme.of(context).textTheme.bodySmall,
+            fieldLabel,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 6),
+          Text(
+            '原币金额：${widget.sourceCurrency} ${widget.sourceSymbol} $srcDisplay',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 14),
           TextField(
             key: const Key('converted'),
             controller: _ctrl,
@@ -7535,19 +7723,44 @@ class _ConversionEditDialogState extends State<_ConversionEditDialog> {
               label: const Text('按汇率算'),
             ),
           ),
+          const SizedBox(height: 14),
+          if (isDialog)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('取消'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: const Key('converted-confirm-btn'),
+                  onPressed: _submit,
+                  child: const Text('确定'),
+                ),
+              ],
+            )
+          else
+            Row(
+              children: [
+                Expanded(
+                  child: TallySoftButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('取消'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton(
+                    key: const Key('converted-confirm-btn'),
+                    onPressed: _submit,
+                    child: const Text('确定'),
+                  ),
+                ),
+              ],
+            ),
         ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          key: const Key('converted-confirm-btn'),
-          onPressed: _submit,
-          child: const Text('确定'),
-        ),
-      ],
     );
   }
 }

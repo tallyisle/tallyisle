@@ -2,10 +2,12 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:drift/native.dart';
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:tallyisle/app/adaptive.dart';
 import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/db/database.dart';
@@ -74,8 +76,10 @@ GoRouter _buildAssetRouter({
     ),
     GoRoute(
       path: '/assets/:id',
-      builder: (_, state) =>
-          AssetDetailPage(assetId: int.parse(state.pathParameters['id']!)),
+      builder: (_, state) => AssetDetailPage(
+        assetId: int.parse(state.pathParameters['id']!),
+        pickCustomImageBytes: pickCustomImageBytes,
+      ),
     ),
     GoRoute(
       path: '/assets/:id/edit',
@@ -228,9 +232,9 @@ void main() {
     );
   });
 
-  group('Custom Asset Visual Picker & AssetsPage end-to-end flows', () {
+  group('Custom Asset Visual Picker & menu/editor end-to-end flows', () {
     testWidgets(
-      'supports expanded presets, cat:<key> general icons, text/Emoji monograms, and custom image upload/reset',
+      'removes list-row pencil badge so full row opens AssetDetailPage, and supports changing icon via AssetEditorPage, AssetDetailPage menu, and desktop context menu',
       (tester) async {
         final db = AppDatabase(NativeDatabase.memory());
         final validPng = (await tester.runAsync(() => _createSyntheticPng()))!;
@@ -274,7 +278,6 @@ void main() {
           find.byKey(const Key('asset-picker-mode-image')),
           findsOneWidget,
         );
-        // Verify new financial preset exists in preset tab
         expect(find.byKey(const Key('visual-icon-unionpay')), findsOneWidget);
 
         // Scroll down in preset tab to '更多通用图标' and pick 'cat:coffee'
@@ -295,14 +298,13 @@ void main() {
         await tester.tap(find.byKey(const Key('asset-save')));
         await _settle(tester);
 
-        // Back on AssetsPage: section header no longer renders '点击自定义图标' text,
-        // while avatar customize badge & tooltip remain visible and interactive.
+        // Back on AssetsPage: list-row permanent pencil badge & tooltip are REMOVED!
         expect(find.text('资金账户'), findsOneWidget);
         expect(find.text('点击自定义图标'), findsNothing);
-        expect(find.byTooltip('点击自定义图标'), findsWidgets);
+        expect(find.byTooltip('点击自定义图标'), findsNothing);
         expect(
           find.byKey(const Key('asset-customize-icon-星巴克储值卡')),
-          findsOneWidget,
+          findsNothing,
         );
         var row = await (db.select(
           db.assets,
@@ -310,13 +312,24 @@ void main() {
         expect(row.icon, 'cat:coffee');
         expect(row.color, '#8D6E63');
 
-        // Tap avatar customize badge directly on AssetsPage -> switch to '文字/Emoji'
-        await tester.tap(find.byKey(const Key('asset-customize-icon-星巴克储值卡')));
+        // Tapping the avatar on AssetsPage is no longer intercepted — opens AssetDetailPage!
+        final tileAvatar = find.descendant(
+          of: find.byKey(const Key('asset-星巴克储值卡')),
+          matching: find.byType(AssetIconAvatar),
+        );
+        await tester.tap(tileAvatar);
+        await _settle(tester);
+        expect(find.byType(AssetDetailPage), findsOneWidget);
+
+        // Open AssetDetailPage '⋮' menu -> '更换图标' -> switch to '文字/Emoji'
+        await tester.tap(find.byKey(const Key('asset-menu')));
+        await _settle(tester);
+        expect(find.byKey(const Key('menu-customize-icon')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('menu-customize-icon')));
         await _settle(tester);
         await tester.tap(find.byKey(const Key('asset-picker-mode-text')));
         await _settle(tester);
 
-        // Auto-derived chip from previewName ('星巴') + common bank/Emoji chips exist
         expect(
           find.byKey(const Key('asset-picker-text-chip-星巴')),
           findsOneWidget,
@@ -364,8 +377,10 @@ void main() {
         expect(row.color, '#E53935');
         expect(find.text('招行'), findsOneWidget);
 
-        // Re-open picker -> starts on '文字/Emoji' mode; switch to '自定义图片'
-        await tester.tap(find.byKey(const Key('asset-customize-icon-星巴克储值卡')));
+        // Re-open picker via menu -> starts on '文字/Emoji' mode; switch to '自定义图片'
+        await tester.tap(find.byKey(const Key('asset-menu')));
+        await _settle(tester);
+        await tester.tap(find.byKey(const Key('menu-customize-icon')));
         await _settle(tester);
         expect(
           find.byKey(const Key('asset-picker-custom-text-input')),
@@ -388,7 +403,7 @@ void main() {
         expect(find.byType(SnackBar), findsOneWidget);
         expect(find.textContaining('无法解析所选图片'), findsOneWidget);
 
-        // 2nd upload attempt returns valid 140x90 PNG -> crops to 96x96 circular PNG
+        // 2nd upload attempt returns valid 140x90 PNG -> crops to circular PNG
         await tester.tap(
           find.byKey(const Key('asset-picker-upload-image-btn')),
         );
@@ -413,11 +428,12 @@ void main() {
           db.assets,
         )..where((a) => a.name.equals('星巴克储值卡'))).getSingle();
         expect(row.icon, startsWith('data:image/png;base64,'));
-        // Balance and metadata untouched
         expect(row.balanceMinor, BigInt.from(30000));
 
         // Re-open picker -> opens in '自定义图片' mode -> tap '恢复预设图标' -> confirm
-        await tester.tap(find.byKey(const Key('asset-customize-icon-星巴克储值卡')));
+        await tester.tap(find.byKey(const Key('asset-menu')));
+        await _settle(tester);
+        await tester.tap(find.byKey(const Key('menu-customize-icon')));
         await _settle(tester);
         expect(
           find.byKey(const Key('asset-picker-reset-icon-btn')),
@@ -442,7 +458,7 @@ void main() {
     );
 
     testWidgets(
-      'renders cleanly at narrow 360dp width across all 3 picker modes with zero overflow',
+      'supports narrow 360dp detail menu picker and desktop right-click 更换图标 with zero overflow',
       (tester) async {
         tester.view.physicalSize = const Size(360, 640);
         tester.view.devicePixelRatio = 1.0;
@@ -472,7 +488,11 @@ void main() {
         await _settle(tester);
         expect(tester.takeException(), isNull);
 
-        await tester.tap(find.byKey(const Key('asset-customize-icon-招商银行工资卡')));
+        await tester.tap(find.byKey(const Key('asset-招商银行工资卡')));
+        await _settle(tester);
+        await tester.tap(find.byKey(const Key('asset-menu')));
+        await _settle(tester);
+        await tester.tap(find.byKey(const Key('menu-customize-icon')));
         await _settle(tester);
         expect(tester.takeException(), isNull);
 
@@ -484,6 +504,34 @@ void main() {
         await _settle(tester);
         expect(tester.takeException(), isNull);
 
+        await tester.tap(find.byKey(const Key('visual-picker-confirm')));
+        await _settle(tester);
+        expect(tester.takeException(), isNull);
+
+        // Desktop right-click context menu on AssetsPage also offers '更换图标'!
+        tester.view.physicalSize = const Size(1280, 800);
+        await tester.pumpWidget(
+          ProviderScope(
+            key: const ValueKey('desk-custom-icon-scope'),
+            retry: (_, _) => null,
+            overrides: [databaseProvider.overrideWith((ref) async => db)],
+            child: DesktopAdaptiveScope(
+              isDesktop: true,
+              child: const MaterialApp(home: AssetsPage()),
+            ),
+          ),
+        );
+        await _settle(tester);
+        final deskTile = find.byKey(const Key('asset-招商银行工资卡'));
+        await tester.tapAt(
+          tester.getCenter(deskTile),
+          buttons: kSecondaryMouseButton,
+        );
+        await _settle(tester);
+        expect(find.text('更换图标'), findsOneWidget);
+        await tester.tap(find.text('更换图标'));
+        await _settle(tester);
+        expect(find.byKey(const Key('visual-picker-confirm')), findsOneWidget);
         await tester.tap(find.byKey(const Key('visual-picker-confirm')));
         await _settle(tester);
         expect(tester.takeException(), isNull);

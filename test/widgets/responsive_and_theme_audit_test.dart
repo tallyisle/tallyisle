@@ -1114,17 +1114,29 @@ void main() {
                 reason: 'Credit usable limit must be visible ($ctx)',
               );
               expect(
-                find.byKey(const Key('credit-tab-statements')),
+                find.byKey(const Key('statement-year-label')),
                 findsOneWidget,
-                reason: 'Credit statements tab must be visible ($ctx)',
+                reason: 'Credit statement year label must be visible ($ctx)',
               );
-              // Switch to statements tab and verify zero overflow at 1.2x scale!
-              await tester.tap(find.byKey(const Key('credit-tab-statements')));
-              await _settleClean(tester, ctx: '$ctx+StatementsTab');
-              expect(find.textContaining('期账单'), findsWidgets);
-              // Switch back to flows tab so scroll audit walks flow rows too.
-              await tester.tap(find.byKey(const Key('credit-tab-flows')));
-              await _settleClean(tester, ctx: '$ctx+BackToFlows');
+              expect(
+                find.byKey(const Key('reconciliation-switch')),
+                findsOneWidget,
+                reason: 'Credit reconciliation switch must be visible ($ctx)',
+              );
+              expect(
+                find.textContaining('期账单'),
+                findsWidgets,
+                reason: 'Credit statement accordion must be visible ($ctx)',
+              );
+              final futureToggle = find.byKey(
+                const Key('credit-toggle-future-periods'),
+              );
+              if (futureToggle.evaluate().isNotEmpty) {
+                await tester.tap(futureToggle);
+                await _settleClean(tester, ctx: '$ctx+AllPeriods');
+                await tester.tap(futureToggle);
+                await _settleClean(tester, ctx: '$ctx+FoldFuturePeriods');
+              }
             }
           },
         );

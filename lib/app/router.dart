@@ -22,7 +22,6 @@ import '../features/bank_cards/bank_cards_page.dart';
 import '../features/batch_edit/batch_edit_page.dart';
 import '../features/books/books_page.dart';
 import '../features/budget/budget_page.dart';
-import '../features/budget/budget_providers.dart' show budgetOffsetProvider;
 import '../features/calendar/calendar_page.dart';
 import '../features/categories/categories_page.dart';
 import '../features/category_transfer/category_transfer_page.dart';
@@ -705,9 +704,6 @@ class _Shell extends ConsumerWidget {
     final selectedIndex = shell.currentIndex;
 
     void goBranch(int index) {
-      if (index == 1) {
-        ref.read(budgetOffsetProvider.notifier).reset();
-      }
       shell.goBranch(index, initialLocation: index == selectedIndex);
     }
 

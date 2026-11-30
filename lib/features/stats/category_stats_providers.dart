@@ -1,10 +1,15 @@
+import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
 import '../../data/db/database.dart';
 import '../../data/repo/category_stats_queries.dart';
+import '../../data/repo/ledger_queries.dart' show statEntryOf;
 import '../../domain/rules/billing_period.dart';
 import '../../domain/rules/category_stats.dart';
+import '../../domain/rules/income_expense.dart';
+import '../../domain/rules/tag_stats.dart';
+import 'tag_stats_providers.dart' show tagStatMetaOf;
 
 /// Database queries for category statistics.
 final categoryStatsQueriesProvider = FutureProvider<CategoryStatsQueries>((
@@ -353,22 +358,108 @@ final categoryStatsResultProvider = Provider<AsyncValue<CategoryStatsResult>>((
 });
 
 // ---------------------------------------------------------------------------
-// Stats Hub (/stats) Category Overview Card providers (anchored to offset = 0)
+// Stats Hub (/stats) Interactive Period & Dimension Providers
 // ---------------------------------------------------------------------------
 
-final _statsHubCurrentMonthPeriodProvider = FutureProvider<BillingPeriod>((
-  ref,
-) async {
+/// Period granularity for the interactive Stats Hub (`month` or `year`).
+final class StatsHubGranularityNotifier extends Notifier<StatRangeKind> {
+  @override
+  StatRangeKind build() => StatRangeKind.month;
+
+  void setGranularity(StatRangeKind kind) {
+    state = kind == StatRangeKind.year
+        ? StatRangeKind.year
+        : StatRangeKind.month;
+  }
+}
+
+final statsHubGranularityProvider =
+    NotifierProvider<StatsHubGranularityNotifier, StatRangeKind>(
+      StatsHubGranularityNotifier.new,
+    );
+
+/// Period offset from the current billing month or year on `StatsPage`.
+final class StatsHubOffsetNotifier extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void previous() => state = state - 1;
+  void next() => state = state + 1;
+  void reset() => state = 0;
+  void setOffset(int offset) => state = offset;
+}
+
+final statsHubOffsetProvider = NotifierProvider<StatsHubOffsetNotifier, int>(
+  StatsHubOffsetNotifier.new,
+);
+
+/// Active dimension (`expense` or `income`) on `StatsPage`.
+final class StatsHubDimensionNotifier extends Notifier<StatDimension> {
+  @override
+  StatDimension build() => StatDimension.expense;
+
+  void setDimension(StatDimension dimension) => state = dimension;
+  void toggle() => state = state == StatDimension.expense
+      ? StatDimension.income
+      : StatDimension.expense;
+}
+
+final statsHubDimensionProvider =
+    NotifierProvider<StatsHubDimensionNotifier, StatDimension>(
+      StatsHubDimensionNotifier.new,
+    );
+
+/// Base currency code for Stats Hub conversions (defaults to `'CNY'`).
+final statsHubBaseCurrencyProvider = Provider<String>((ref) {
+  final currencies = ref.watch(currenciesProvider).value ?? const <Currency>[];
+  for (final c in currencies) {
+    if (c.anchorCode.trim().isNotEmpty) {
+      return c.anchorCode.trim().toUpperCase();
+    }
+  }
+  return 'CNY';
+});
+
+/// Active billing period for `StatsPage` (month or year, respecting `startDay`).
+final statsHubActivePeriodProvider = FutureProvider<BillingPeriod>((ref) async {
   final book = await ref.watch(currentBookProvider.future);
   final startDay = book?.startDay ?? 1;
-  return BillingPeriod.containing(DateTime.now(), startDay);
+  final granularity = ref.watch(statsHubGranularityProvider);
+  final offset = ref.watch(statsHubOffsetProvider);
+  final now = DateTime.now();
+
+  if (granularity == StatRangeKind.year) {
+    final curYear = BillingPeriod.containingYear(now, startDay);
+    return BillingPeriod.year(curYear.year + offset, startDay);
+  }
+  final curMonth = BillingPeriod.containing(now, startDay);
+  return BillingPeriod.starting(
+    curMonth.year,
+    curMonth.month + offset,
+    startDay,
+  );
+});
+
+/// Previous comparable period for `StatsPage` period-over-period comparison.
+final statsHubPreviousPeriodProvider = FutureProvider<BillingPeriod>((
+  ref,
+) async {
+  final period = await ref.watch(statsHubActivePeriodProvider.future);
+  final book = await ref.watch(currentBookProvider.future);
+  final startDay = book?.startDay ?? 1;
+  final granularity = ref.watch(statsHubGranularityProvider);
+  if (granularity == StatRangeKind.year) {
+    return period.previousYear(startDay);
+  }
+  return period.previous(startDay);
 });
 
 final _statsHubCategoryFilterProvider = FutureProvider<AnalyzeFilter>((
   ref,
 ) async {
   final currentBookId = await ref.watch(currentBookIdProvider.future);
-  final period = await ref.watch(_statsHubCurrentMonthPeriodProvider.future);
+  final period = await ref.watch(statsHubActivePeriodProvider.future);
+  final granularity = ref.watch(statsHubGranularityProvider);
 
   return AnalyzeFilter(
     bookIds: [currentBookId],
@@ -376,7 +467,7 @@ final _statsHubCategoryFilterProvider = FutureProvider<AnalyzeFilter>((
     endMs: period.endMs,
     includeExcludeBudget: true,
     dimension: StatDimension.expense,
-    rangeKind: StatRangeKind.month,
+    rangeKind: granularity,
     outlierSmoothing: OutlierSmoothing.none,
   );
 });
@@ -387,6 +478,17 @@ final _statsHubCategoryRecordsProvider = StreamProvider<List<LedgerRecord>>((
   final q = await ref.watch(categoryStatsQueriesProvider.future);
   final filter = await ref.watch(_statsHubCategoryFilterProvider.future);
   yield* q.watchRecords(filter);
+});
+
+final _statsHubPrevRecordsProvider = StreamProvider<List<LedgerRecord>>((
+  ref,
+) async* {
+  final q = await ref.watch(categoryStatsQueriesProvider.future);
+  final filter = await ref.watch(_statsHubCategoryFilterProvider.future);
+  final prevPeriod = await ref.watch(statsHubPreviousPeriodProvider.future);
+  yield* q.watchRecords(
+    filter.copyWith(startMs: prevPeriod.startMs, endMs: prevPeriod.endMs),
+  );
 });
 
 final _statsHubCategoryMetasProvider = StreamProvider<Map<int, CategoryMeta>>((
@@ -403,14 +505,60 @@ final _statsHubCategoryMetasProvider = StreamProvider<Map<int, CategoryMeta>>((
   });
 });
 
-/// Current-month (`offset = 0`) category statistics overview for `StatsPage`,
-/// isolated from subpage period offsets, granularity switches, and drawer filters.
+final _statsHubTagsProvider = StreamProvider<List<Tag>>((ref) async* {
+  final db = await ref.watch(databaseProvider.future);
+  yield* (db.select(db.tags)..orderBy([
+        (t) => OrderingTerm.asc(t.sort),
+        (t) => OrderingTerm.asc(t.name),
+      ]))
+      .watch();
+});
+
+final _statsHubRecordTagIdsProvider = StreamProvider<Map<String, List<String>>>(
+  (ref) async* {
+    final db = await ref.watch(databaseProvider.future);
+    final bookId = await ref.watch(currentBookIdProvider.future);
+    final period = await ref.watch(statsHubActivePeriodProvider.future);
+
+    final joined =
+        db.select(db.tagRecords).join([
+          innerJoin(
+            db.records,
+            db.records.recordId.equalsExp(db.tagRecords.recordId),
+            useColumns: false,
+          ),
+        ])..where(
+          db.records.accountBookId.equals(bookId) &
+              db.records.recordTime.isBetweenValues(
+                period.startMs,
+                period.endMs,
+              ) &
+              db.records.type.equals(15).not(),
+        );
+
+    await for (final rows in joined.watch()) {
+      final map = <String, List<String>>{};
+      for (final row in rows) {
+        final tr = row.readTable(db.tagRecords);
+        map.putIfAbsent(tr.recordId, () => <String>[]).add(tr.tagId);
+      }
+      yield map;
+    }
+  },
+);
+
+/// Interactive category statistics overview for `StatsPage`, reacting to
+/// [statsHubGranularityProvider], [statsHubOffsetProvider], and
+/// [statsHubDimensionProvider] while staying isolated from subpage drawer filters.
 final statsHubCategoryOverviewProvider =
     Provider<AsyncValue<CategoryStatsResult>>((ref) {
       final filterAsync = ref.watch(_statsHubCategoryFilterProvider);
-      final periodAsync = ref.watch(_statsHubCurrentMonthPeriodProvider);
+      final periodAsync = ref.watch(statsHubActivePeriodProvider);
       final recordsAsync = ref.watch(_statsHubCategoryRecordsProvider);
+      final prevRecordsAsync = ref.watch(_statsHubPrevRecordsProvider);
       final categoriesAsync = ref.watch(_statsHubCategoryMetasProvider);
+      final dimension = ref.watch(statsHubDimensionProvider);
+      final targetCurrency = ref.watch(statsHubBaseCurrencyProvider);
 
       if (filterAsync.isLoading ||
           periodAsync.isLoading ||
@@ -438,18 +586,148 @@ final statsHubCategoryOverviewProvider =
       final filter = filterAsync.value!;
       final period = periodAsync.value!;
       final records = recordsAsync.value!;
+      final prevRecords = prevRecordsAsync.value ?? const <LedgerRecord>[];
       final categories = categoriesAsync.value!;
       final entries = records.map((r) => categoryStatEntryOf(r)).toList();
+      final prevEntries = prevRecords
+          .map((r) => categoryStatEntryOf(r))
+          .toList();
 
       final result = aggregateCategoryStats(
         entries: entries,
         categories: categories,
         period: period,
-        dimension: filter.dimension,
-        rangeKind: StatRangeKind.month,
+        dimension: dimension,
+        rangeKind: filter.rangeKind,
         includeExcludeBudget: true,
         outlierSmoothing: OutlierSmoothing.none,
+        targetCurrency: targetCurrency,
+        lastPeriodEntries: prevEntries,
       );
 
       return AsyncValue.data(result);
+    });
+
+/// Full income/expense/balance summary for the active `StatsPage` period.
+final statsHubSummaryProvider = Provider<AsyncValue<IncomeExpense>>((ref) {
+  final recordsAsync = ref.watch(_statsHubCategoryRecordsProvider);
+  final targetCurrency = ref.watch(statsHubBaseCurrencyProvider);
+
+  if (recordsAsync.isLoading) return const AsyncValue.loading();
+  if (recordsAsync.hasError) {
+    return AsyncValue.error(recordsAsync.error!, recordsAsync.stackTrace!);
+  }
+  final records = recordsAsync.value!;
+  return AsyncValue.data(
+    aggregateIncomeExpense(records.map(statEntryOf), target: targetCurrency),
+  );
+});
+
+/// Ranked top single bills (up to 20) for the active `StatsPage` period & dimension.
+final statsHubTopBillsProvider = Provider<AsyncValue<List<RankedPeriodBill>>>((
+  ref,
+) {
+  final catAsync = ref.watch(statsHubCategoryOverviewProvider);
+  return catAsync.whenData(
+    (result) => rankTopPeriodBills(
+      result.bills,
+      headerTotalMinor: result.headerTotalMinor,
+      limit: 20,
+    ),
+  );
+});
+
+/// Account income/expense distribution ranking for the active `StatsPage` period & dimension.
+final statsHubAccountRankingProvider =
+    Provider<AsyncValue<AccountStatsRankingResult>>((ref) {
+      final recordsAsync = ref.watch(_statsHubCategoryRecordsProvider);
+      final assetsAsync = ref.watch(assetsProvider);
+      final ratesAsync = ref.watch(rateTableProvider);
+      final dimension = ref.watch(statsHubDimensionProvider);
+      final targetCurrency = ref.watch(statsHubBaseCurrencyProvider);
+
+      if (recordsAsync.isLoading || assetsAsync.isLoading) {
+        return const AsyncValue.loading();
+      }
+      if (recordsAsync.hasError) {
+        return AsyncValue.error(recordsAsync.error!, recordsAsync.stackTrace!);
+      }
+      if (assetsAsync.hasError) {
+        return AsyncValue.error(assetsAsync.error!, assetsAsync.stackTrace!);
+      }
+
+      final records = recordsAsync.value!;
+      final assets = assetsAsync.value!;
+      final assetMap = <int, AccountStatMeta>{
+        for (final a in assets)
+          a.id: AccountStatMeta(
+            id: a.id,
+            name: a.name,
+            icon: a.icon,
+            colorFill: a.color,
+            type: a.type,
+            subType: a.subType,
+            currency: a.currency,
+          ),
+      };
+      final entries = records.map((r) => categoryStatEntryOf(r)).toList();
+
+      return AsyncValue.data(
+        computeAccountStatsRanking(
+          entries: entries,
+          dimension: dimension,
+          assets: assetMap,
+          targetCurrency: targetCurrency,
+          rates: ratesAsync.value,
+        ),
+      );
+    });
+
+/// Tag rankings linked to the active `StatsPage` month/year period and expense/income dimension.
+final statsHubLinkedTagRankingsProvider =
+    Provider<AsyncValue<TagRankingsResult>>((ref) {
+      final recordsAsync = ref.watch(_statsHubCategoryRecordsProvider);
+      final tagLinksAsync = ref.watch(_statsHubRecordTagIdsProvider);
+      final tagsAsync = ref.watch(_statsHubTagsProvider);
+      final dimension = ref.watch(statsHubDimensionProvider);
+      final targetCurrency = ref.watch(statsHubBaseCurrencyProvider);
+
+      if (recordsAsync.isLoading ||
+          tagLinksAsync.isLoading ||
+          tagsAsync.isLoading) {
+        return const AsyncValue.loading();
+      }
+      if (recordsAsync.hasError) {
+        return AsyncValue.error(recordsAsync.error!, recordsAsync.stackTrace!);
+      }
+      if (tagLinksAsync.hasError) {
+        return AsyncValue.error(
+          tagLinksAsync.error!,
+          tagLinksAsync.stackTrace!,
+        );
+      }
+      if (tagsAsync.hasError) {
+        return AsyncValue.error(tagsAsync.error!, tagsAsync.stackTrace!);
+      }
+
+      final recordTagIds = tagLinksAsync.value!;
+      final tagMetas = tagsAsync.value!.map(tagStatMetaOf).toList();
+      final entries = recordsAsync.value!
+          .map(
+            (r) => categoryStatEntryOf(
+              r,
+              tagIds: recordTagIds[r.recordId] ?? const <String>[],
+            ),
+          )
+          .toList();
+
+      return AsyncValue.data(
+        computeTagRankings(
+          entries: entries,
+          recordTagIds: recordTagIds,
+          tags: tagMetas,
+          bucket: StatBucket.fromStatDimension(dimension),
+          targetCurrency: targetCurrency,
+        ),
+      );
     });

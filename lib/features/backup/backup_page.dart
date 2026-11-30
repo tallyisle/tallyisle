@@ -47,8 +47,9 @@ Future<SyncConflictResolution?> showCloudSyncConflictResolutionDialog(
       cursor?.lastConflictFileName ??
       'conflict_*.tally';
 
-  return showDialog<SyncConflictResolution?>(
+  return showTallyAdaptiveSheetOrDialog<SyncConflictResolution?>(
     context: context,
+    maxDialogWidth: 520,
     builder: (ctx) => _CloudSyncConflictComparisonDialog(
       conflict: conflict,
       backupName: backupName,
@@ -122,114 +123,109 @@ class _CloudSyncConflictComparisonDialogState
               ? '设备「${cmp.remoteDeviceName}」${cmp.remoteUpdatedAtMs != null ? '于 ${formatDateTime(DateTime.fromMillisecondsSinceEpoch(cmp.remoteUpdatedAtMs!))} ' : ''}推送的版本 r${cmp.remoteRevision}（账单 ${cmp.remoteRecordCount} 条）'
               : '云端新版本');
 
-    return AlertDialog(
+    return TallyModalScaffold(
       key: const Key('cloud_sync_conflict_dialog'),
-      title: const Text('检测到多端同步冲突'),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '本机与云端存在无法自动合并的同行或平账冲突，已停止静默覆盖并保留完整快照供您对比选择。',
-                style: theme.textTheme.bodyMedium,
-              ),
-              const SizedBox(height: 12),
-              if (cmp != null) ...[
-                Container(
-                  key: const Key('conflict_comparison_summary_card'),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: tallyNestedSurfaceColor(scheme),
-                    borderRadius: BorderRadius.circular(kTallyNestedRadius),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '本机（${cmp.localDeviceName}）',
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '账单 ${cmp.localRecordCount} 笔 · 账户 ${cmp.localAssetCount} 个 · 便签 ${cmp.localNoteCount} 条'
-                        '${cmp.localOnlyRecordCount > 0 ? ' · 本机独有 +${cmp.localOnlyRecordCount} 笔' : ''}',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                      if (cmp.localSampleBills.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        for (final b in cmp.localSampleBills.take(3))
-                          Text(
-                            '  · ${_formatSampleBill(b)}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                      ],
-                      const SizedBox(height: 12),
-                      Text(
-                        '云端（${cmp.remoteDeviceName}${cmp.remoteRevision > 0 ? ' · r${cmp.remoteRevision}' : ''}）',
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '账单 ${cmp.remoteRecordCount} 笔'
-                        '${cmp.remoteAssetCount > 0 ? ' · 账户 ${cmp.remoteAssetCount} 个 · 便签 ${cmp.remoteNoteCount} 条' : ''}'
-                        '${cmp.remoteOnlyRecordCount > 0 ? ' · 云端独有 +${cmp.remoteOnlyRecordCount} 笔' : ''}'
-                        '${cmp.modifiedRecordCount > 0 ? ' · 同笔改动 ${cmp.modifiedRecordCount} 笔' : ''}',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                      if (cmp.remoteUpdatedAtMs != null) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          '推送时间：${formatDateTime(DateTime.fromMillisecondsSinceEpoch(cmp.remoteUpdatedAtMs!))}',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                      if (cmp.remoteSampleBills.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        for (final b in cmp.remoteSampleBills.take(3))
-                          Text(
-                            '  · ${_formatSampleBill(b)}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 10),
-              ] else ...[
-                Text('• 云端状态：$remoteDesc'),
-                const SizedBox(height: 6),
-              ],
-              Text(
-                '• 冲突自动留档：已自动将本机当前数据归档保存为「${widget.backupName}」，同时留存于本机与云端备份列表。',
-                style: theme.textTheme.bodySmall,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                '请选择如何处理当前同步冲突：',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
+      title: '检测到多端同步冲突',
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '本机与云端存在无法自动合并的同行或平账冲突，已停止静默覆盖并保留完整快照供您对比选择。',
+            style: theme.textTheme.bodyMedium,
           ),
-        ),
+          const SizedBox(height: 12),
+          if (cmp != null) ...[
+            Container(
+              key: const Key('conflict_comparison_summary_card'),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: tallyNestedSurfaceColor(scheme),
+                borderRadius: BorderRadius.circular(kTallyNestedRadius),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '本机（${cmp.localDeviceName}）',
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '账单 ${cmp.localRecordCount} 笔 · 账户 ${cmp.localAssetCount} 个 · 便签 ${cmp.localNoteCount} 条'
+                    '${cmp.localOnlyRecordCount > 0 ? ' · 本机独有 +${cmp.localOnlyRecordCount} 笔' : ''}',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  if (cmp.localSampleBills.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    for (final b in cmp.localSampleBills.take(3))
+                      Text(
+                        '  · ${_formatSampleBill(b)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
+                  const SizedBox(height: 12),
+                  Text(
+                    '云端（${cmp.remoteDeviceName}${cmp.remoteRevision > 0 ? ' · r${cmp.remoteRevision}' : ''}）',
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '账单 ${cmp.remoteRecordCount} 笔'
+                    '${cmp.remoteAssetCount > 0 ? ' · 账户 ${cmp.remoteAssetCount} 个 · 便签 ${cmp.remoteNoteCount} 条' : ''}'
+                    '${cmp.remoteOnlyRecordCount > 0 ? ' · 云端独有 +${cmp.remoteOnlyRecordCount} 笔' : ''}'
+                    '${cmp.modifiedRecordCount > 0 ? ' · 同笔改动 ${cmp.modifiedRecordCount} 笔' : ''}',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  if (cmp.remoteUpdatedAtMs != null) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      '推送时间：${formatDateTime(DateTime.fromMillisecondsSinceEpoch(cmp.remoteUpdatedAtMs!))}',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                  if (cmp.remoteSampleBills.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    for (final b in cmp.remoteSampleBills.take(3))
+                      Text(
+                        '  · ${_formatSampleBill(b)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+          ] else ...[
+            Text('• 云端状态：$remoteDesc'),
+            const SizedBox(height: 6),
+          ],
+          Text(
+            '• 冲突自动留档：已自动将本机当前数据归档保存为「${widget.backupName}」，同时留存于本机与云端备份列表。',
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '请选择如何处理当前同步冲突：',
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
       ),
       actions: [
         TextButton(
@@ -582,7 +578,7 @@ class _BackupPageState extends ConsumerState<BackupPage>
   }
 
   Future<void> _handleRenameSyncDevice(CloudSyncSettings current) async {
-    final nextName = await showDialog<String?>(
+    final nextName = await showTallyAdaptiveSheetOrDialog<String?>(
       context: context,
       builder: (_) => _RenameSyncDeviceDialog(initialName: current.deviceName),
     );
@@ -2658,10 +2654,10 @@ final class _RenameSyncDeviceDialogState
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => TallyModalScaffold(
     key: const Key('rename_sync_device_dialog'),
-    title: const Text('修改本机设备标识'),
-    content: TextField(
+    title: '修改本机设备标识',
+    body: TextField(
       key: const Key('sync_device_name_input'),
       controller: _controller,
       autofocus: true,
@@ -2673,7 +2669,7 @@ final class _RenameSyncDeviceDialogState
       onSubmitted: (v) => Navigator.of(context).pop(v),
     ),
     actions: [
-      TextButton(
+      TallySoftButton(
         onPressed: () => Navigator.of(context).pop(null),
         child: const Text('取消'),
       ),

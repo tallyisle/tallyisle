@@ -21,7 +21,8 @@ import '../features/stats/category_stats_providers.dart'
     show
         CategoryStatsPeriodMode,
         categoryStatsOffsetProvider,
-        categoryStatsPeriodModeProvider;
+        categoryStatsPeriodModeProvider,
+        statsHubOffsetProvider;
 import '../features/stats/tag_stats_providers.dart'
     show TagStatsPeriodMode, tagStatsOffsetProvider, tagStatsPeriodModeProvider;
 import 'adaptive.dart';
@@ -414,9 +415,6 @@ class _DesktopGlobalShortcutsState
           _ => null,
         };
         if (targetBranchRoute != null) {
-          if (targetBranchRoute == '/stats') {
-            ref.read(budgetOffsetProvider.notifier).reset();
-          }
           if (currentPath != targetBranchRoute) {
             widget.router.go(targetBranchRoute);
           }
@@ -425,8 +423,8 @@ class _DesktopGlobalShortcutsState
       }
     }
 
-    // Period switching across `/`, `/calendar`, `/budget`, `/stats/category`,
-    // `/stats/tags` (`/stats/tag/...`), and `/stats/annual`:
+    // Period switching across `/`, `/stats`, `/calendar`, `/budget`,
+    // `/stats/category`, `/stats/tags` (`/stats/tag/...`), and `/stats/annual`:
     // - Alt/⌥ + ArrowLeft / ArrowRight
     // - `[` / `]` / `T` when no text input field is focused
     if (!_isTextInputFocused()) {
@@ -460,6 +458,17 @@ class _DesktopGlobalShortcutsState
   bool _dispatchPeriodShortcut(String currentPath, {required int step}) {
     if (currentPath == '/') {
       final n = ref.read(periodOffsetProvider.notifier);
+      if (step < 0) {
+        n.previous();
+      } else if (step > 0) {
+        n.next();
+      } else {
+        n.reset();
+      }
+      return true;
+    }
+    if (currentPath == '/stats') {
+      final n = ref.read(statsHubOffsetProvider.notifier);
       if (step < 0) {
         n.previous();
       } else if (step > 0) {
@@ -566,9 +575,6 @@ class _DesktopNavigationScaffoldState
   }
 
   void _goBranch(int index) {
-    if (index == 1) {
-      ref.read(budgetOffsetProvider.notifier).reset();
-    }
     widget.shell.goBranch(
       index,
       initialLocation: index == widget.shell.currentIndex,

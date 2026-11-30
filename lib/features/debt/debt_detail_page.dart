@@ -138,7 +138,7 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
     final fundingAccounts = await _loadFundingAccounts();
     if (!mounted) return;
 
-    await showDialog<void>(
+    await showTallyAdaptiveSheetOrDialog<void>(
       context: context,
       builder: (_) => _RepayDialog(
         view: view,
@@ -158,7 +158,7 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
     final fundingAccounts = await _loadFundingAccounts();
     if (!mounted) return;
 
-    await showDialog<void>(
+    await showTallyAdaptiveSheetOrDialog<void>(
       context: context,
       builder: (_) => _AddPrincipalDialog(
         view: view,
@@ -177,7 +177,7 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
     final fundingAccounts = await _loadFundingAccounts();
     if (!mounted) return;
 
-    await showDialog<void>(
+    await showTallyAdaptiveSheetOrDialog<void>(
       context: context,
       builder: (_) => _EditRecordDialog(
         view: view,
@@ -819,7 +819,6 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = DesktopAdaptive.isDesktop(context);
     final debt = widget.view.debt;
     final isBorrow = debt.subType == AssetType.debtBorrow;
     final debtCurr = normalizeCurrency(debt.currency) ?? baseCurrency;
@@ -842,8 +841,9 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
           )
         : null;
 
-    final scrollBody = SingleChildScrollView(
-      child: Column(
+    return TallyModalScaffold(
+      title: widget.pureInterestOnly ? '记录纯利息' : (isBorrow ? '记录还款' : '记录收款'),
+      body: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -990,15 +990,8 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
           ],
         ],
       ),
-    );
-
-    return AlertDialog(
-      title: Text(
-        widget.pureInterestOnly ? '记录纯利息' : (isBorrow ? '记录还款' : '记录收款'),
-      ),
-      content: SizedBox(width: isDesktop ? 400 : 320, child: scrollBody),
       actions: [
-        TextButton(
+        TallySoftButton(
           onPressed: _submitting ? null : () => Navigator.pop(context),
           child: const Text('取消'),
         ),
@@ -1129,13 +1122,13 @@ class _AddPrincipalDialogState extends ConsumerState<_AddPrincipalDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = DesktopAdaptive.isDesktop(context);
     final debt = widget.view.debt;
     final isBorrow = debt.subType == AssetType.debtBorrow;
     final debtCurr = normalizeCurrency(debt.currency) ?? baseCurrency;
 
-    final scrollBody = SingleChildScrollView(
-      child: Column(
+    return TallyModalScaffold(
+      title: isBorrow ? '追加借入' : '追加借出',
+      body: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           TextField(
@@ -1215,13 +1208,8 @@ class _AddPrincipalDialogState extends ConsumerState<_AddPrincipalDialog> {
           ],
         ],
       ),
-    );
-
-    return AlertDialog(
-      title: Text(isBorrow ? '追加借入' : '追加借出'),
-      content: SizedBox(width: isDesktop ? 400 : 320, child: scrollBody),
       actions: [
-        TextButton(
+        TallySoftButton(
           onPressed: _submitting ? null : () => Navigator.pop(context),
           child: const Text('取消'),
         ),
@@ -1343,7 +1331,6 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = DesktopAdaptive.isDesktop(context);
     final debtCurr =
         normalizeCurrency(widget.view.debt.currency) ?? baseCurrency;
     final hasInitialInActive =
@@ -1370,8 +1357,9 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
           )
         : null;
 
-    final scrollBody = SingleChildScrollView(
-      child: Column(
+    return TallyModalScaffold(
+      title: '编辑${widget.recordLabel}',
+      body: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1451,13 +1439,8 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
           ],
         ],
       ),
-    );
-
-    return AlertDialog(
-      title: Text('编辑${widget.recordLabel}'),
-      content: SizedBox(width: isDesktop ? 400 : 320, child: scrollBody),
       actions: [
-        TextButton(
+        TallySoftButton(
           onPressed: _submitting ? null : () => Navigator.pop(context),
           child: const Text('取消'),
         ),

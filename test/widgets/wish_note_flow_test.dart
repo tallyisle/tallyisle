@@ -154,7 +154,7 @@ void main() {
       await settle(tester);
       await tester.tap(
         find.descendant(
-          of: find.byType(AlertDialog),
+          of: find.byType(BottomSheet),
           matching: find.text('删除'),
         ),
       );
@@ -295,7 +295,7 @@ void main() {
       await settle(tester);
       await tester.tap(
         find.descendant(
-          of: find.byType(AlertDialog),
+          of: find.byType(BottomSheet),
           matching: find.text('彻底删除'),
         ),
       );
@@ -308,7 +308,7 @@ void main() {
       await settle(tester);
       await tester.tap(
         find.descendant(
-          of: find.byType(AlertDialog),
+          of: find.byType(BottomSheet),
           matching: find.text('清空'),
         ),
       );

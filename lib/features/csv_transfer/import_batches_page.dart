@@ -533,16 +533,16 @@ Future<bool> _showUndoConfirmDialog(
   required String platformName,
   required int liveBillCount,
 }) async =>
-    await showDialog<bool>(
+    await showTallyAdaptiveSheetOrDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('确认撤销导入批次？'),
-        content: Text(
+      builder: (dialogContext) => TallyModalScaffold(
+        title: '确认撤销导入批次？',
+        body: Text(
           '将删除「$platformName」批次现存的 $liveBillCount 笔账单（含关联手续费）'
           '并对称回退对应账户余额。导入时新建的分类、标签及账本将予以保留。',
         ),
         actions: [
-          TextButton(
+          TallySoftButton(
             onPressed: () => Navigator.pop(dialogContext, false),
             child: const Text('取消'),
           ),

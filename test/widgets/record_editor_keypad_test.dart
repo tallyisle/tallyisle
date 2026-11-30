@@ -1108,13 +1108,19 @@ void main() {
               db.recordCategories,
             )..where((t) => t.accountBookId.equals(defaultBookId))).get();
             final foodCat = cats.firstWhere((c) => c.name == '餐饮');
+            final now = DateTime.now();
             existingId = await ledger.saveRecord(
               commandId: 'seed-existing-bill',
               draft: RecordDraft(
                 type: RecordType.expense,
                 money: Money.parse('25.00'),
                 bookId: defaultBookId,
-                recordTime: DateTime(2026, 11, 13, 9).millisecondsSinceEpoch,
+                recordTime: DateTime(
+                  now.year,
+                  now.month,
+                  now.day,
+                  9,
+                ).millisecondsSinceEpoch,
                 categoryId: foodCat.id,
                 assetId: walletId,
                 remark: '原早餐账单',

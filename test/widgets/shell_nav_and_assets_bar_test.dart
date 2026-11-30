@@ -15,7 +15,7 @@ import 'package:tallyisle/domain/rules/credit_cycle.dart';
 import 'package:tallyisle/features/assets/asset_detail_page.dart';
 import 'package:tallyisle/features/assets/assets_page.dart';
 import 'package:tallyisle/features/assets/credit_providers.dart'
-    show creditPendingBannerProvider;
+    show creditPendingBannerProvider, creditStatementsProvider;
 import 'package:tallyisle/features/automation/automation_providers.dart'
     show autoBillDraftCountProvider;
 import 'package:tallyisle/features/me/me_page.dart';
@@ -655,6 +655,17 @@ void main() {
         isOverdue: false,
       );
 
+      final fakeStatement = CreditStatementItem(
+        period: fakeBanner.period,
+        statementAmount: BigInt.from(35000),
+        installmentAmount: BigInt.zero,
+        normalAmount: BigInt.from(35000),
+        remainingAmount: BigInt.from(35000),
+        repaidAmount: BigInt.zero,
+        billCount: 1,
+        isIssued: true,
+      );
+
       await tester.pumpWidget(
         ProviderScope(
           retry: (_, _) => null,
@@ -663,20 +674,26 @@ void main() {
             creditPendingBannerProvider.overrideWith(
               (ref, card) async => fakeBanner,
             ),
+            creditStatementsProvider.overrideWith(
+              (ref, card) async => [fakeStatement],
+            ),
           ],
           child: MaterialApp(home: AssetDetailPage(assetId: creditId)),
         ),
       );
       await settle(tester);
 
-      // Currently showBadgeDots == false: pending banner shows, but tab red dot is hidden
+      // Currently showBadgeDots == false: pending banner shows, but period red dot is hidden
       expect(
         find.byKey(const ValueKey('asset-credit-pending-banner')),
         findsOneWidget,
       );
-      expect(find.byKey(const Key('credit-tab-pending-dot')), findsNothing);
+      expect(
+        find.byKey(const Key('credit-period-pending-dot-2026-10')),
+        findsNothing,
+      );
 
-      // Re-enable showBadgeDots == true -> tab red dot appears immediately
+      // Re-enable showBadgeDots == true -> period red dot appears immediately
       await tester.runAsync(
         () => settingsService.saveSettings(
           commandId: 'show-badge-dots',
@@ -684,7 +701,10 @@ void main() {
         ),
       );
       await settle(tester);
-      expect(find.byKey(const Key('credit-tab-pending-dot')), findsOneWidget);
+      expect(
+        find.byKey(const Key('credit-period-pending-dot-2026-10')),
+        findsOneWidget,
+      );
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);

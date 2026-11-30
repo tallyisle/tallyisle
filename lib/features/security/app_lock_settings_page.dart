@@ -34,10 +34,11 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
   }
 
   Future<void> _openEnableDialog() async {
-    final result = await showDialog<({String pin, int length})>(
-      context: context,
-      builder: (_) => const _SetNewPinDialog(requireCurrentPin: false),
-    );
+    final result =
+        await showTallyAdaptiveSheetOrDialog<({String pin, int length})>(
+          context: context,
+          builder: (_) => const _SetNewPinDialog(requireCurrentPin: false),
+        );
     if (result == null || !mounted) return;
 
     setState(() => _busy = true);
@@ -58,10 +59,13 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
   }
 
   Future<void> _openChangePinDialog(AppLockConfig config) async {
-    final result = await showDialog<({String currentPin, String newPin})>(
-      context: context,
-      builder: (_) => _ChangePinDialog(currentPinLength: config.pinLength),
-    );
+    final result =
+        await showTallyAdaptiveSheetOrDialog<
+          ({String currentPin, String newPin})
+        >(
+          context: context,
+          builder: (_) => _ChangePinDialog(currentPinLength: config.pinLength),
+        );
     if (result == null || !mounted) return;
 
     setState(() => _busy = true);
@@ -86,7 +90,7 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
   }
 
   Future<void> _openDisableDialog(AppLockConfig config) async {
-    final currentPin = await showDialog<String>(
+    final currentPin = await showTallyAdaptiveSheetOrDialog<String>(
       context: context,
       builder: (_) => _VerifyCurrentPinDialog(
         title: '关闭应用安全锁',
@@ -464,79 +468,69 @@ class _SetNewPinDialogState extends State<_SetNewPinDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = DesktopAdaptive.isDesktop(context);
-    final dialogColumn = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SizedBox(
-          width: double.infinity,
-          child: SegmentedButton<int>(
-            key: const Key('set_pin_length_selector'),
-            showSelectedIcon: false,
-            segments: const [
-              ButtonSegment<int>(
-                value: 4,
-                label: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text('4 位密码', maxLines: 1, softWrap: false),
+    return TallyModalScaffold(
+      title: '设置安全锁密码',
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<int>(
+              key: const Key('set_pin_length_selector'),
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment<int>(
+                  value: 4,
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('4 位密码', maxLines: 1, softWrap: false),
+                  ),
                 ),
-              ),
-              ButtonSegment<int>(
-                value: 6,
-                label: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text('6 位密码', maxLines: 1, softWrap: false),
+                ButtonSegment<int>(
+                  value: 6,
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('6 位密码', maxLines: 1, softWrap: false),
+                  ),
                 ),
-              ),
-            ],
-            selected: <int>{_pinLength},
-            onSelectionChanged: (s) => setState(() {
-              _pinLength = s.first;
-              _pinController.clear();
-              _confirmController.clear();
-              _error = null;
-            }),
+              ],
+              selected: <int>{_pinLength},
+              onSelectionChanged: (s) => setState(() {
+                _pinLength = s.first;
+                _pinController.clear();
+                _confirmController.clear();
+                _error = null;
+              }),
+            ),
           ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          key: const Key('new_pin_input'),
-          controller: _pinController,
-          keyboardType: TextInputType.number,
-          obscureText: true,
-          maxLength: _pinLength,
-          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-          decoration: InputDecoration(labelText: '输入 $_pinLength 位数字密码'),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          key: const Key('confirm_pin_input'),
-          controller: _confirmController,
-          keyboardType: TextInputType.number,
-          obscureText: true,
-          maxLength: _pinLength,
-          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-          decoration: InputDecoration(
-            labelText: '再次确认 $_pinLength 位数字密码',
-            errorText: _error,
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('new_pin_input'),
+            controller: _pinController,
+            keyboardType: TextInputType.number,
+            obscureText: true,
+            maxLength: _pinLength,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            decoration: InputDecoration(labelText: '输入 $_pinLength 位数字密码'),
           ),
-        ),
-      ],
-    );
-
-    return AlertDialog(
-      title: const Text('设置安全锁密码'),
-      content: SingleChildScrollView(
-        child: isDesktop
-            ? ConstrainedBox(
-                constraints: const BoxConstraints(minWidth: 340, maxWidth: 380),
-                child: dialogColumn,
-              )
-            : dialogColumn,
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('confirm_pin_input'),
+            controller: _confirmController,
+            keyboardType: TextInputType.number,
+            obscureText: true,
+            maxLength: _pinLength,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            decoration: InputDecoration(
+              labelText: '再次确认 $_pinLength 位数字密码',
+              errorText: _error,
+            ),
+          ),
+        ],
       ),
       actions: [
-        TextButton(
+        TallySoftButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('取消'),
         ),
@@ -593,90 +587,80 @@ class _ChangePinDialogState extends State<_ChangePinDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = DesktopAdaptive.isDesktop(context);
-    final dialogColumn = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TextField(
-          key: const Key('change_current_pin_input'),
-          controller: _currentController,
-          keyboardType: TextInputType.number,
-          obscureText: true,
-          maxLength: widget.currentPinLength,
-          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-          decoration: InputDecoration(
-            labelText: '当前 ${widget.currentPinLength} 位密码',
+    return TallyModalScaffold(
+      title: '修改数字密码',
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            key: const Key('change_current_pin_input'),
+            controller: _currentController,
+            keyboardType: TextInputType.number,
+            obscureText: true,
+            maxLength: widget.currentPinLength,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            decoration: InputDecoration(
+              labelText: '当前 ${widget.currentPinLength} 位密码',
+            ),
           ),
-        ),
-        const SizedBox(height: 12),
-        SizedBox(
-          width: double.infinity,
-          child: SegmentedButton<int>(
-            showSelectedIcon: false,
-            segments: const [
-              ButtonSegment<int>(
-                value: 4,
-                label: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text('新 4 位', maxLines: 1, softWrap: false),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<int>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment<int>(
+                  value: 4,
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('新 4 位', maxLines: 1, softWrap: false),
+                  ),
                 ),
-              ),
-              ButtonSegment<int>(
-                value: 6,
-                label: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text('新 6 位', maxLines: 1, softWrap: false),
+                ButtonSegment<int>(
+                  value: 6,
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('新 6 位', maxLines: 1, softWrap: false),
+                  ),
                 ),
-              ),
-            ],
-            selected: <int>{_newLength},
-            onSelectionChanged: (s) => setState(() {
-              _newLength = s.first;
-              _newController.clear();
-              _confirmController.clear();
-              _error = null;
-            }),
+              ],
+              selected: <int>{_newLength},
+              onSelectionChanged: (s) => setState(() {
+                _newLength = s.first;
+                _newController.clear();
+                _confirmController.clear();
+                _error = null;
+              }),
+            ),
           ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          key: const Key('change_new_pin_input'),
-          controller: _newController,
-          keyboardType: TextInputType.number,
-          obscureText: true,
-          maxLength: _newLength,
-          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-          decoration: InputDecoration(labelText: '输入新 $_newLength 位密码'),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          key: const Key('change_confirm_pin_input'),
-          controller: _confirmController,
-          keyboardType: TextInputType.number,
-          obscureText: true,
-          maxLength: _newLength,
-          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-          decoration: InputDecoration(
-            labelText: '确认新 $_newLength 位密码',
-            errorText: _error,
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('change_new_pin_input'),
+            controller: _newController,
+            keyboardType: TextInputType.number,
+            obscureText: true,
+            maxLength: _newLength,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            decoration: InputDecoration(labelText: '输入新 $_newLength 位密码'),
           ),
-        ),
-      ],
-    );
-
-    return AlertDialog(
-      title: const Text('修改数字密码'),
-      content: SingleChildScrollView(
-        child: isDesktop
-            ? ConstrainedBox(
-                constraints: const BoxConstraints(minWidth: 340, maxWidth: 380),
-                child: dialogColumn,
-              )
-            : dialogColumn,
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('change_confirm_pin_input'),
+            controller: _confirmController,
+            keyboardType: TextInputType.number,
+            obscureText: true,
+            maxLength: _newLength,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            decoration: InputDecoration(
+              labelText: '确认新 $_newLength 位密码',
+              errorText: _error,
+            ),
+          ),
+        ],
       ),
       actions: [
-        TextButton(
+        TallySoftButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('取消'),
         ),
@@ -723,31 +707,22 @@ class _VerifyCurrentPinDialogState extends State<_VerifyCurrentPinDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = DesktopAdaptive.isDesktop(context);
-    final field = TextField(
-      key: const Key('verify_current_pin_input'),
-      controller: _pinController,
-      keyboardType: TextInputType.number,
-      obscureText: true,
-      maxLength: widget.pinLength,
-      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-      decoration: InputDecoration(
-        labelText: '请输入当前 ${widget.pinLength} 位密码确认',
-        errorText: _error,
-      ),
-    );
-    return AlertDialog(
-      title: Text(widget.title),
-      content: SingleChildScrollView(
-        child: isDesktop
-            ? ConstrainedBox(
-                constraints: const BoxConstraints(minWidth: 340, maxWidth: 380),
-                child: field,
-              )
-            : field,
+    return TallyModalScaffold(
+      title: widget.title,
+      body: TextField(
+        key: const Key('verify_current_pin_input'),
+        controller: _pinController,
+        keyboardType: TextInputType.number,
+        obscureText: true,
+        maxLength: widget.pinLength,
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+        decoration: InputDecoration(
+          labelText: '请输入当前 ${widget.pinLength} 位密码确认',
+          errorText: _error,
+        ),
       ),
       actions: [
-        TextButton(
+        TallySoftButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('取消'),
         ),

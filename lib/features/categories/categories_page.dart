@@ -54,7 +54,9 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
     String? initialColor,
     String? parentName,
   }) {
-    return showDialog<({String name, String icon, String colorHex})>(
+    return showTallyAdaptiveSheetOrDialog<
+      ({String name, String icon, String colorHex})
+    >(
       context: context,
       builder: (dialogCtx) => _CategoryEditorDialog(
         title: title,
@@ -213,59 +215,54 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
         }
 
         int selectedTarget = candidates.first.id;
-        final ok = await showDialog<bool>(
+        final ok = await showTallyAdaptiveSheetOrDialog<bool>(
           context: context,
           builder: (dialogCtx) => StatefulBuilder(
             builder: (ctx, setDialogState) {
-              final isDesktop = DesktopAdaptive.isDesktop(ctx);
-              final migrateBody = Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    count > 0
-                        ? '“${category.name}”下有 $count 笔历史账单。'
-                        : '“${category.name}”下有关联预算、计划、模板或备注。',
-                  ),
-                  const SizedBox(height: 8),
-                  const Text('删除前请选择将关联数据迁移至的目标分类：'),
-                  const SizedBox(height: 12),
-                  TallySelectField<int>(
-                    key: const Key('target-category-dropdown'),
-                    label: '目标分类',
-                    value: selectedTarget,
-                    options: [
-                      for (final cand in candidates)
-                        TallySelectOption<int>(
-                          value: cand.id,
-                          label: cand.name,
-                          leading: Padding(
-                            padding: EdgeInsets.only(
-                              left: cand.parentCatId != -1 ? 12 : 0,
-                            ),
-                            child: CategoryIconAvatar(
-                              iconKey: cand.icon,
-                              colorHex: cand.colorFill,
-                              name: cand.name,
-                              type: cand.type,
-                              size: 22,
+              return TallyModalScaffold(
+                title: '迁移并删除分类',
+                body: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      count > 0
+                          ? '“${category.name}”下有 $count 笔历史账单。'
+                          : '“${category.name}”下有关联预算、计划、模板或备注。',
+                    ),
+                    const SizedBox(height: 8),
+                    const Text('删除前请选择将关联数据迁移至的目标分类：'),
+                    const SizedBox(height: 12),
+                    TallySelectField<int>(
+                      key: const Key('target-category-dropdown'),
+                      label: '目标分类',
+                      value: selectedTarget,
+                      options: [
+                        for (final cand in candidates)
+                          TallySelectOption<int>(
+                            value: cand.id,
+                            label: cand.name,
+                            leading: Padding(
+                              padding: EdgeInsets.only(
+                                left: cand.parentCatId != -1 ? 12 : 0,
+                              ),
+                              child: CategoryIconAvatar(
+                                iconKey: cand.icon,
+                                colorHex: cand.colorFill,
+                                name: cand.name,
+                                type: cand.type,
+                                size: 22,
+                              ),
                             ),
                           ),
-                        ),
-                    ],
-                    onChanged: (val) =>
-                        setDialogState(() => selectedTarget = val),
-                  ),
-                ],
-              );
-              return AlertDialog(
-                title: const Text('迁移并删除分类'),
-                content: SizedBox(
-                  width: isDesktop ? 380 : double.maxFinite,
-                  child: SingleChildScrollView(child: migrateBody),
+                      ],
+                      onChanged: (val) =>
+                          setDialogState(() => selectedTarget = val),
+                    ),
+                  ],
                 ),
                 actions: [
-                  TextButton(
+                  TallySoftButton(
                     onPressed: () => Navigator.pop(dialogCtx, false),
                     child: const Text('取消'),
                   ),
@@ -989,9 +986,9 @@ class _CategoryEditorDialogState extends State<_CategoryEditorDialog> {
       type: widget.type,
     );
 
-    final isDesktop = DesktopAdaptive.isDesktop(context);
-    final editorScroll = SingleChildScrollView(
-      child: Column(
+    return TallyModalScaffold(
+      title: widget.title,
+      body: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1054,18 +1051,8 @@ class _CategoryEditorDialogState extends State<_CategoryEditorDialog> {
           ),
         ],
       ),
-    );
-
-    return AlertDialog(
-      title: Text(widget.title),
-      content: isDesktop
-          ? ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 360, maxWidth: 420),
-              child: editorScroll,
-            )
-          : editorScroll,
       actions: [
-        TextButton(
+        TallySoftButton(
           onPressed: () => Navigator.pop(context),
           child: const Text('取消'),
         ),

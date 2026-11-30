@@ -17,6 +17,7 @@ import '../backup/mobile_sync_backup_quick_sheet.dart';
 import '../bank_cards/bank_cards_page.dart';
 import '../batch_edit/batch_edit_page.dart';
 import '../books/books_page.dart';
+import '../budget/budget_page.dart';
 import '../categories/categories_page.dart';
 import '../csv_transfer/csv_import_page.dart';
 import '../currencies/currencies_page.dart';
@@ -134,6 +135,12 @@ List<_MeSectionData> _buildMeSections({
     title: '计划与提醒',
     accent: _SectionAccent.plan,
     entries: [
+      _MeMenuEntry(
+        key: Key('me-budget'),
+        icon: Icons.account_balance_wallet_outlined,
+        title: '预算管理',
+        route: '/budget',
+      ),
       _MeMenuEntry(
         key: Key('me-reimburse'),
         icon: Icons.request_quote_outlined,
@@ -307,6 +314,7 @@ const Set<String> _supportedEmbeddedRoutes = <String>{
   '/categories',
   '/tags',
   '/currencies',
+  '/budget',
   '/reimburse',
   '/periodic',
   '/installments',
@@ -405,6 +413,7 @@ Widget _buildEmbeddedMePage(
   '/categories' => const CategoriesPage(),
   '/tags' => const TagsPage(),
   '/currencies' => const CurrenciesPage(),
+  '/budget' => const BudgetPage(),
   '/reimburse' => ReimbursePage(
     onRecordTap: (id) => context.push('/record/$id'),
   ),

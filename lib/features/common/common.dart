@@ -8,11 +8,13 @@ import '../../app/providers.dart';
 import '../../core/failure.dart';
 import '../../core/money.dart';
 import 'tally_button.dart';
+import 'tally_sheet_or_dialog.dart';
 
 export 'tally_button.dart';
 export 'tally_card.dart';
 export 'tally_empty_state.dart';
 export 'tally_form_fields.dart';
+export 'tally_sheet_or_dialog.dart';
 
 const _uuid = Uuid();
 
@@ -79,25 +81,12 @@ Future<bool> confirm(
   required String title,
   String? message,
   String ok = '确定',
-}) async =>
-    await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: message == null ? null : Text(message),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(ok),
-          ),
-        ],
-      ),
-    ) ==
-    true;
+}) => showTallyConfirmSheetOrDialog(
+  context,
+  title: title,
+  message: message ?? '',
+  okLabel: ok,
+);
 
 String two(int v) => v.toString().padLeft(2, '0');
 String formatDate(DateTime d) => '${d.year}-${two(d.month)}-${two(d.day)}';

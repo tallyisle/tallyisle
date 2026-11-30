@@ -274,3 +274,276 @@ AssetOverview computeAssetOverview(
     missingRates: missing,
   );
 }
+
+/// `ti_preference` key storing local display & grouping preferences for `/assets`.
+const String prefKeyAssetListDisplayPrefs = 'asset_list_display_prefs';
+
+/// Canonical asset group keys on `/assets`.
+const List<String> kStandardAssetGroupKeys = <String>[
+  'normal',
+  'credit',
+  'debts',
+];
+
+/// Normalizes an arbitrary group key sequence into a deterministic permutation
+/// of [kStandardAssetGroupKeys] (`['normal', 'credit', 'debts']`), filtering
+/// out unknown keys, removing duplicates, and appending any missing standard
+/// groups in canonical order.
+List<String> normalizeAssetGroupOrder(Iterable<Object?>? raw) {
+  final result = <String>[];
+  if (raw != null) {
+    for (final item in raw) {
+      if (item is! String) continue;
+      final key = item.trim();
+      if (kStandardAssetGroupKeys.contains(key) && !result.contains(key)) {
+        result.add(key);
+      }
+    }
+  }
+  for (final std in kStandardAssetGroupKeys) {
+    if (!result.contains(std)) {
+      result.add(std);
+    }
+  }
+  return List<String>.unmodifiable(result);
+}
+
+Set<String> _normalizeCollapsedGroups(Iterable<Object?>? raw) {
+  if (raw == null) return const <String>{};
+  final set = <String>{};
+  for (final item in raw) {
+    if (item is! String) continue;
+    final key = item.trim();
+    if (kStandardAssetGroupKeys.contains(key)) {
+      set.add(key);
+    }
+  }
+  return Set<String>.unmodifiable(set);
+}
+
+Set<int> _normalizeHiddenAssetIds(Iterable<Object?>? raw) {
+  if (raw == null) return const <int>{};
+  final set = <int>{};
+  for (final item in raw) {
+    final id = switch (item) {
+      final int v => v,
+      final String s => int.tryParse(s.trim()),
+      _ => null,
+    };
+    if (id != null && id > 0) {
+      set.add(id);
+    }
+  }
+  return Set<int>.unmodifiable(set);
+}
+
+/// Local display preferences for the Assets overview page (`/assets`), stored
+/// as JSON under [prefKeyAssetListDisplayPrefs] in `ti_preference`.
+final class AssetListDisplayPrefs {
+  factory AssetListDisplayPrefs({
+    Iterable<String>? groupOrder,
+    Iterable<String>? collapsedGroups,
+    Iterable<int>? hiddenAmountAssetIds,
+    bool hideOverviewHeader = false,
+  }) {
+    return AssetListDisplayPrefs._(
+      groupOrder: normalizeAssetGroupOrder(groupOrder),
+      collapsedGroups: _normalizeCollapsedGroups(collapsedGroups),
+      hiddenAmountAssetIds: _normalizeHiddenAssetIds(hiddenAmountAssetIds),
+      hideOverviewHeader: hideOverviewHeader,
+    );
+  }
+
+  const AssetListDisplayPrefs._({
+    required this.groupOrder,
+    required this.collapsedGroups,
+    required this.hiddenAmountAssetIds,
+    required this.hideOverviewHeader,
+  });
+
+  static const AssetListDisplayPrefs defaults = AssetListDisplayPrefs._(
+    groupOrder: kStandardAssetGroupKeys,
+    collapsedGroups: <String>{},
+    hiddenAmountAssetIds: <int>{},
+    hideOverviewHeader: false,
+  );
+
+  final List<String> groupOrder;
+  final Set<String> collapsedGroups;
+  final Set<int> hiddenAmountAssetIds;
+  final bool hideOverviewHeader;
+
+  bool get hasCustomHiddenAmounts =>
+      hideOverviewHeader || hiddenAmountAssetIds.isNotEmpty;
+
+  bool isGroupCollapsed(String groupKey) => collapsedGroups.contains(groupKey);
+
+  bool isOverviewHeaderHidden({required bool globalHideAssetMoney}) =>
+      globalHideAssetMoney || hideOverviewHeader;
+
+  bool isAssetAmountHidden(int assetId, {required bool globalHideAssetMoney}) =>
+      globalHideAssetMoney || hiddenAmountAssetIds.contains(assetId);
+
+  static AssetListDisplayPrefs parse(String? rawJson) {
+    if (rawJson == null || rawJson.trim().isEmpty) {
+      return defaults;
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(rawJson);
+    } on FormatException {
+      return defaults;
+    }
+    if (decoded is! Map) return defaults;
+
+    final rawOrder = decoded['groupOrder'];
+    final rawCollapsed = decoded['collapsedGroups'];
+    final rawHiddenIds = decoded['hiddenAmountAssetIds'];
+    final rawHideHeader = decoded['hideOverviewHeader'];
+
+    final hideHeader = switch (rawHideHeader) {
+      final bool b => b,
+      final int n => n != 0,
+      _ => false,
+    };
+
+    return AssetListDisplayPrefs._(
+      groupOrder: normalizeAssetGroupOrder(
+        rawOrder is Iterable ? rawOrder : null,
+      ),
+      collapsedGroups: _normalizeCollapsedGroups(
+        rawCollapsed is Iterable ? rawCollapsed : null,
+      ),
+      hiddenAmountAssetIds: _normalizeHiddenAssetIds(
+        rawHiddenIds is Iterable ? rawHiddenIds : null,
+      ),
+      hideOverviewHeader: hideHeader,
+    );
+  }
+
+  AssetListDisplayPrefs copyWith({
+    Iterable<String>? groupOrder,
+    Iterable<String>? collapsedGroups,
+    Iterable<int>? hiddenAmountAssetIds,
+    bool? hideOverviewHeader,
+  }) {
+    return AssetListDisplayPrefs(
+      groupOrder: groupOrder ?? this.groupOrder,
+      collapsedGroups: collapsedGroups ?? this.collapsedGroups,
+      hiddenAmountAssetIds: hiddenAmountAssetIds ?? this.hiddenAmountAssetIds,
+      hideOverviewHeader: hideOverviewHeader ?? this.hideOverviewHeader,
+    );
+  }
+
+  AssetListDisplayPrefs toggleGroupCollapsed(String groupKey) {
+    if (!kStandardAssetGroupKeys.contains(groupKey)) return this;
+    final next = Set<String>.of(collapsedGroups);
+    if (!next.remove(groupKey)) {
+      next.add(groupKey);
+    }
+    return copyWith(collapsedGroups: next);
+  }
+
+  AssetListDisplayPrefs toggleAssetHidden(int assetId) {
+    if (assetId <= 0) return this;
+    final next = Set<int>.of(hiddenAmountAssetIds);
+    if (!next.remove(assetId)) {
+      next.add(assetId);
+    }
+    return copyWith(hiddenAmountAssetIds: next);
+  }
+
+  AssetListDisplayPrefs showAllAmounts() =>
+      copyWith(hideOverviewHeader: false, hiddenAmountAssetIds: const <int>{});
+
+  Map<String, Object?> toJson() {
+    final sortedCollapsed = collapsedGroups.toList()..sort();
+    final sortedHiddenIds = hiddenAmountAssetIds.toList()..sort();
+    return <String, Object?>{
+      'groupOrder': groupOrder,
+      'collapsedGroups': sortedCollapsed,
+      'hiddenAmountAssetIds': sortedHiddenIds,
+      'hideOverviewHeader': hideOverviewHeader,
+    };
+  }
+
+  String encode() => jsonEncode(toJson());
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! AssetListDisplayPrefs) return false;
+    if (hideOverviewHeader != other.hideOverviewHeader ||
+        groupOrder.length != other.groupOrder.length ||
+        collapsedGroups.length != other.collapsedGroups.length ||
+        hiddenAmountAssetIds.length != other.hiddenAmountAssetIds.length) {
+      return false;
+    }
+    for (var i = 0; i < groupOrder.length; i++) {
+      if (groupOrder[i] != other.groupOrder[i]) return false;
+    }
+    return collapsedGroups.containsAll(other.collapsedGroups) &&
+        hiddenAmountAssetIds.containsAll(other.hiddenAmountAssetIds);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    Object.hashAll(groupOrder),
+    Object.hashAll(collapsedGroups.toList()..sort()),
+    Object.hashAll(hiddenAmountAssetIds.toList()..sort()),
+    hideOverviewHeader,
+  );
+}
+
+/// Returns `true` when a group header subtotal must be masked as `'***'`.
+///
+/// Anti-deduction rule (`docs/modules/asset-overview.md` R6):
+/// Masked whenever global [hideAssetMoney] is enabled OR **any** active account
+/// in the group has its ID in [hiddenAmountAssetIds] (preventing subtraction
+/// from revealing the hidden account's balance).
+bool shouldMaskAssetGroupSubtotal({
+  required Iterable<int> activeGroupAssetIds,
+  required bool hideAssetMoney,
+  required Set<int> hiddenAmountAssetIds,
+}) {
+  if (hideAssetMoney) return true;
+  if (hiddenAmountAssetIds.isEmpty) return false;
+  for (final id in activeGroupAssetIds) {
+    if (hiddenAmountAssetIds.contains(id)) return true;
+  }
+  return false;
+}
+
+/// Computes the base-currency net subtotal (in integer minor units, `BigInt`)
+/// for an asset group using [RateTable.convert] (`HALF_UP`, zero `double`).
+///
+/// Reuses [computeAssetOverview] per-account net-worth rules so the sum of all
+/// three active group subtotals (`normal + credit + debts`) equals `netAsset`.
+BigInt computeAssetGroupSubtotalMinor(
+  Iterable<OverviewAccount> groupAccounts,
+  RateTable rates,
+) {
+  return computeAssetOverview(groupAccounts, rates).netAsset;
+}
+
+/// Formats an asset group's base-currency net subtotal, returning `'***'` when
+/// [shouldMaskAssetGroupSubtotal] applies, or 2-decimal `Money` string otherwise.
+String formatAssetGroupSubtotal({
+  required Iterable<OverviewAccount> groupAccounts,
+  required RateTable rates,
+  required bool hideAssetMoney,
+  required Set<int> hiddenAmountAssetIds,
+}) {
+  final active = groupAccounts
+      .where((a) => a.status == AssetStatus.active)
+      .toList(growable: false);
+  if (shouldMaskAssetGroupSubtotal(
+    activeGroupAssetIds: active.map((a) => a.id),
+    hideAssetMoney: hideAssetMoney,
+    hiddenAmountAssetIds: hiddenAmountAssetIds,
+  )) {
+    return '***';
+  }
+  final subtotalMinor = computeAssetGroupSubtotalMinor(active, rates);
+  return Money.minor(subtotalMinor).decimal;
+}

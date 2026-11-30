@@ -59,7 +59,7 @@ class _ReminderPageState extends ConsumerState<ReminderPage>
   }
 
   Future<void> _openEditor({ReminderItem? existing}) async {
-    await showDialog<bool>(
+    await showTallyAdaptiveSheetOrDialog<bool>(
       context: context,
       builder: (_) => _ReminderEditorDialog(existing: existing),
     );
@@ -426,8 +426,9 @@ class _ReminderEditorDialogState extends ConsumerState<_ReminderEditorDialog> {
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final isEdit = widget.existing != null;
-    final scrollContent = SingleChildScrollView(
-      child: Column(
+    return TallyModalScaffold(
+      title: isEdit ? '编辑记账提醒' : '新建记账提醒',
+      body: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -551,18 +552,8 @@ class _ReminderEditorDialogState extends ConsumerState<_ReminderEditorDialog> {
           ],
         ],
       ),
-    );
-
-    return AlertDialog(
-      title: Text(isEdit ? '编辑记账提醒' : '新建记账提醒'),
-      content: isDesktop
-          ? ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 380, maxWidth: 420),
-              child: scrollContent,
-            )
-          : scrollContent,
       actions: [
-        TextButton(
+        TallySoftButton(
           key: const Key('cancel_reminder_button'),
           onPressed: _submitting ? null : () => Navigator.pop(context, false),
           child: const Text('取消'),

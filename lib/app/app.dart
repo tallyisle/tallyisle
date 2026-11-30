@@ -4,6 +4,7 @@ import 'dart:ui' show AppExitResponse, PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart' show ImperativeRouteMatch;
 
 import '../core/app_version.dart';
 import '../data/automation/mcp_server_service.dart';
@@ -12,6 +13,7 @@ import '../data/backup/tally_backup_service.dart';
 import '../data/catalog/exchange_rate_provider.dart';
 import '../data/db/database.dart';
 import '../domain/model/codes.dart';
+import '../domain/rules/app_lock_rules.dart';
 import '../domain/rules/app_settings_rules.dart';
 import '../domain/rules/cloud_sync_rules.dart';
 import '../domain/rules/url_scheme_rules.dart' show autoBillDraftsRoute;
@@ -249,6 +251,10 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   bool _disposed = false;
   bool _syncRunning = false;
   bool _pendingResync = false;
+  bool _didEvaluateStartupQuickRecord = false;
+  bool _startupQuickRecordEvaluating = false;
+  bool _autoOpenedStartupRecordEditor = false;
+  bool _didHandleStartupExternalLaunch = false;
 
   bool get _isBackgroundedLifecycle {
     final state = _lifecycleState ?? WidgetsBinding.instance.lifecycleState;
@@ -268,6 +274,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       ref.read(initialStartupSyncPendingProvider.notifier).setPending(true);
       _attachDatabaseReplaceListenerIfNeeded(ref.read(databaseProvider).value);
       _attachLaunchRouteListener();
+      _scheduleStartupQuickRecordEvaluation();
       unawaited(_runLifecycleSync(isInitial: true));
     });
   }
@@ -741,6 +748,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       }
       return;
     }
+    _didHandleStartupExternalLaunch = true;
     switch (payload.kind) {
       case AutoBillSharedPayloadKind.shortcut:
         final target = switch (payload.shortcutAction) {
@@ -769,6 +777,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       }
       return;
     }
+    _didHandleStartupExternalLaunch = true;
     try {
       final service = await ref.read(autoBillServiceProvider.future);
       if (_disposed || !mounted) return;
@@ -783,10 +792,33 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     }
   }
 
+  Uri get _currentTopRouteUri {
+    final config = router.routerDelegate.currentConfiguration;
+    if (config.isNotEmpty) {
+      final top = config.last;
+      if (top is ImperativeRouteMatch) {
+        return top.matches.uri;
+      }
+      return config.uri;
+    }
+    return router.routeInformationProvider.value.uri;
+  }
+
   void _handleLaunchRoute(String? route) {
     if (_disposed || !mounted || route == null || route.isEmpty) return;
-    final current = router.routeInformationProvider.value.uri.toString();
-    if (current == route) return;
+    _didHandleStartupExternalLaunch = true;
+    final currentUri = _currentTopRouteUri;
+    final current = currentUri.toString();
+    final replaceAutoOpenedEditor =
+        _autoOpenedStartupRecordEditor &&
+        currentUri.path == '/record/new' &&
+        router.canPop();
+    if (replaceAutoOpenedEditor) {
+      _autoOpenedStartupRecordEditor = false;
+      if (current == route) return;
+    } else if (current == route) {
+      return;
+    }
     if (route == '/' ||
         route == '/stats' ||
         route.startsWith('/stats?') ||
@@ -794,6 +826,10 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
         route == '/me' ||
         route.startsWith('/me?')) {
       router.go(route);
+      return;
+    }
+    if (replaceAutoOpenedEditor) {
+      unawaited(router.pushReplacement(route));
       return;
     }
     unawaited(router.push(route));
@@ -807,6 +843,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       }
       return;
     }
+    _didHandleStartupExternalLaunch = true;
     try {
       final service = await ref.read(urlSchemeServiceProvider.future);
       if (_disposed || !mounted) return;
@@ -882,6 +919,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       if (_disposed || !mounted || await _isAppLockedNow()) return;
       final res = await service.consumeAndExecutePendingDeepLink();
       if (_disposed || !mounted || res == null) return;
+      _didHandleStartupExternalLaunch = true;
       if (res.targetRoute != null) {
         _handleLaunchRoute(res.targetRoute);
       }
@@ -920,6 +958,9 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       final actionResults = await service
           .consumeAndExecutePendingPromptActions();
       if (_disposed || !mounted) return;
+      if (actionResults.isNotEmpty) {
+        _didHandleStartupExternalLaunch = true;
+      }
       for (final r in actionResults) {
         if (r.targetRoute != null) {
           _handleLaunchRoute(r.targetRoute);
@@ -957,6 +998,163 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     });
   }
 
+  void _scheduleStartupQuickRecordEvaluation() {
+    if (_disposed || !mounted || _didEvaluateStartupQuickRecord) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_disposed || !mounted || _didEvaluateStartupQuickRecord) return;
+      unawaited(_evaluateStartupQuickRecordIfNeeded());
+    });
+  }
+
+  Future<bool> _consumePendingExternalLaunchTargets() async {
+    var handledExternal = false;
+    Future<void> safeStep(Future<void> Function() action) async {
+      if (_disposed || !mounted) return;
+      try {
+        await action();
+      } catch (_) {}
+    }
+
+    await safeStep(() async {
+      if (await _isAppLockedNow()) return;
+      final scheduler = ref.read(reminderSchedulerProvider);
+      final pending = await scheduler.consumePendingLaunchRoute();
+      if (pending != null && pending.isNotEmpty) {
+        handledExternal = true;
+        _didHandleStartupExternalLaunch = true;
+        _handleLaunchRoute(pending);
+      }
+    });
+    await safeStep(() async {
+      if (await _isAppLockedNow()) return;
+      if (_deferredDeepLinks.isNotEmpty) {
+        handledExternal = true;
+        _didHandleStartupExternalLaunch = true;
+        final queued = List<String>.of(_deferredDeepLinks);
+        _deferredDeepLinks.clear();
+        for (final uri in queued) {
+          await _handleDeepLink(uri);
+        }
+      }
+      if (await _isAppLockedNow()) return;
+      final service = await ref.read(urlSchemeServiceProvider.future);
+      if (_disposed || !mounted || await _isAppLockedNow()) return;
+      final res = await service.consumeAndExecutePendingDeepLink();
+      if (_disposed || !mounted || res == null) return;
+      handledExternal = true;
+      _didHandleStartupExternalLaunch = true;
+      if (res.targetRoute != null) {
+        _handleLaunchRoute(res.targetRoute);
+      }
+    });
+    await safeStep(() async {
+      if (await _isAppLockedNow()) return;
+      if (_deferredSharedPayloads.isNotEmpty) {
+        handledExternal = true;
+        _didHandleStartupExternalLaunch = true;
+        final queued = List<AutoBillSharedPayload>.of(_deferredSharedPayloads);
+        _deferredSharedPayloads.clear();
+        for (final payload in queued) {
+          await _handleSharedPayload(payload);
+        }
+      }
+      if (await _isAppLockedNow()) return;
+      final autoBridge = ref.read(autoBillBridgeProvider);
+      final shared = await autoBridge.consumePendingSharedPayloads();
+      if (_disposed || !mounted) return;
+      if (shared.isNotEmpty) {
+        handledExternal = true;
+        _didHandleStartupExternalLaunch = true;
+      }
+      for (final payload in shared) {
+        await _handleSharedPayload(payload);
+      }
+    });
+    await safeStep(() async {
+      if (await _isAppLockedNow()) return;
+      if (_deferredPromptActions.isNotEmpty) {
+        handledExternal = true;
+        _didHandleStartupExternalLaunch = true;
+        final queued = List<AutoBillPromptActionEvent>.of(
+          _deferredPromptActions,
+        );
+        _deferredPromptActions.clear();
+        for (final act in queued) {
+          await _handlePromptAction(act);
+        }
+      }
+      if (await _isAppLockedNow()) return;
+      final service = await ref.read(autoBillServiceProvider.future);
+      if (_disposed || !mounted || await _isAppLockedNow()) return;
+      final actionResults = await service
+          .consumeAndExecutePendingPromptActions();
+      if (_disposed || !mounted) return;
+      if (actionResults.isNotEmpty) {
+        handledExternal = true;
+        _didHandleStartupExternalLaunch = true;
+      }
+      for (final r in actionResults) {
+        if (r.targetRoute != null) {
+          _handleLaunchRoute(r.targetRoute);
+        }
+      }
+    });
+    return handledExternal;
+  }
+
+  Future<void> _evaluateStartupQuickRecordIfNeeded() async {
+    if (_disposed || !mounted) return;
+    if (_didEvaluateStartupQuickRecord || _startupQuickRecordEvaluating) {
+      return;
+    }
+    final settingsAsync = ref.read(appSettingsProvider);
+    final lockConfigAsync = ref.read(appLockConfigProvider);
+    final lockSession = ref.read(appLockSessionProvider);
+    if (!settingsAsync.hasValue || settingsAsync.hasError) return;
+    if (!lockConfigAsync.hasValue || lockConfigAsync.hasError) return;
+    if (!lockSession.initializedColdStart) return;
+    if (lockConfigAsync.value!.isConfigured && lockSession.isLocked) return;
+
+    _startupQuickRecordEvaluating = true;
+    try {
+      if (await _isAppLockedNow()) return;
+      if (_disposed || !mounted || _didEvaluateStartupQuickRecord) return;
+
+      final settings =
+          ref.read(appSettingsProvider).value ?? settingsAsync.value!;
+      if (!settings.launchToQuickRecord) {
+        _didEvaluateStartupQuickRecord = true;
+        return;
+      }
+
+      final handledExternal = await _consumePendingExternalLaunchTargets();
+      if (_disposed || !mounted || _didEvaluateStartupQuickRecord) return;
+      if (await _isAppLockedNow()) return;
+
+      _didEvaluateStartupQuickRecord = true;
+      if (handledExternal || _didHandleStartupExternalLaunch) return;
+
+      final currentUri = _currentTopRouteUri;
+      final isAtRootHome =
+          currentUri.path == '/' && currentUri.queryParameters.isEmpty;
+      if (!isAtRootHome || _popupObserver.hasActivePopup) return;
+
+      final defaultType = settings.defaultRecordType;
+      final targetRoute = defaultType == RecordType.expense
+          ? '/record/new'
+          : '/record/new?type=$defaultType';
+      _autoOpenedStartupRecordEditor = true;
+      final pushFuture = router.push<Object?>(targetRoute);
+      unawaited(
+        pushFuture.whenComplete(() {
+          _autoOpenedStartupRecordEditor = false;
+        }),
+      );
+    } finally {
+      _startupQuickRecordEvaluating = false;
+    }
+  }
+
   Future<void> _onAppLockUnlocked() async {
     if (_disposed || !mounted) return;
     Future<void> safeStep(Future<void> Function() action) async {
@@ -967,6 +1165,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     }
 
     await _consumeUnlockedExternalInputs(safeStep);
+    await _evaluateStartupQuickRecordIfNeeded();
     await _refreshWidgetSnapshotBestEffort();
   }
 
@@ -1165,9 +1364,23 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     ref.listen<AsyncValue<AppDatabase>>(databaseProvider, (prev, next) {
       next.whenData(_attachDatabaseReplaceListenerIfNeeded);
     });
+    ref.listen<AsyncValue<AppSettings>>(appSettingsProvider, (prev, next) {
+      if (!_didEvaluateStartupQuickRecord && next.hasValue) {
+        _scheduleStartupQuickRecordEvaluation();
+      }
+    });
+    ref.listen<AsyncValue<AppLockConfig>>(appLockConfigProvider, (prev, next) {
+      if (!_didEvaluateStartupQuickRecord && next.hasValue) {
+        _scheduleStartupQuickRecordEvaluation();
+      }
+    });
     ref.listen<AppLockSessionState>(appLockSessionProvider, (prev, next) {
       if ((prev?.isLocked ?? false) && !next.isLocked) {
         unawaited(_onAppLockUnlocked());
+      } else if (!_didEvaluateStartupQuickRecord &&
+          next.initializedColdStart &&
+          !next.isLocked) {
+        _scheduleStartupQuickRecordEvaluation();
       }
     });
     final settings =

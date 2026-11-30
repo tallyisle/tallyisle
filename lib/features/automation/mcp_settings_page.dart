@@ -107,7 +107,7 @@ class _McpSettingsPageState extends ConsumerState<McpSettingsPage> {
   }
 
   Future<void> _openPortDialog(McpServerConfig config) async {
-    final nextPort = await showDialog<int>(
+    final nextPort = await showTallyAdaptiveSheetOrDialog<int>(
       context: context,
       builder: (_) => _McpPortEditDialog(initialPort: config.port),
     );
@@ -120,14 +120,14 @@ class _McpSettingsPageState extends ConsumerState<McpSettingsPage> {
 
   Future<void> _confirmRegenerateToken() async {
     final confirmed =
-        await showDialog<bool>(
+        await showTallyAdaptiveSheetOrDialog<bool>(
           context: context,
-          builder: (dialogContext) => AlertDialog(
+          builder: (dialogContext) => TallyModalScaffold(
             key: const Key('mcp_token_regenerate_dialog'),
-            title: const Text('重置访问令牌？'),
-            content: const Text('重置后原令牌立即失效，已配置的客户端需更新为新令牌后才能继续连接。'),
+            title: '重置访问令牌？',
+            body: const Text('重置后原令牌立即失效，已配置的客户端需更新为新令牌后才能继续连接。'),
             actions: [
-              TextButton(
+              TallySoftButton(
                 onPressed: () => Navigator.pop(dialogContext, false),
                 child: const Text('取消'),
               ),
@@ -958,31 +958,23 @@ class _McpPortEditDialogState extends State<_McpPortEditDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => TallyModalScaffold(
     key: const Key('mcp_port_dialog'),
-    title: const Text('设置 MCP 监听端口'),
-    content: SizedBox(
-      width: 360,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextField(
-            key: const Key('mcp_port_input'),
-            controller: _controller,
-            keyboardType: TextInputType.number,
-            autofocus: true,
-            onSubmitted: (_) => _submit(),
-            decoration: InputDecoration(
-              labelText: '端口号，范围 1024–65535',
-              hintText: '$defaultMcpPort',
-              errorText: _error,
-            ),
-          ),
-        ],
+    title: '设置 MCP 监听端口',
+    body: TextField(
+      key: const Key('mcp_port_input'),
+      controller: _controller,
+      keyboardType: TextInputType.number,
+      autofocus: true,
+      onSubmitted: (_) => _submit(),
+      decoration: InputDecoration(
+        labelText: '端口号，范围 1024–65535',
+        hintText: '$defaultMcpPort',
+        errorText: _error,
       ),
     ),
     actions: [
-      TextButton(
+      TallySoftButton(
         onPressed: () => Navigator.pop(context),
         child: const Text('取消'),
       ),

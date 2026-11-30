@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../app/adaptive.dart';
+import '../common/tally_sheet_or_dialog.dart';
 
 /// Result returned when confirming [RecordDateTimeDialog].
 final class RecordDateTimeDialogResult {
@@ -21,7 +22,9 @@ final class RecordDateTimeDialogResult {
 }
 
 /// Shows the unified thumb-friendly dual-mode (Date ⇄ Time) and dual-style
-/// (Calendar ⇄ 3-Col Wheel, 2-Col Wheel ⇄ 24h Clock Dial) date-time dialog.
+/// (Calendar ⇄ 3-Col Wheel, 2-Col Wheel ⇄ 24h Clock Dial) date-time picker:
+/// - Desktop & large tablet: borderless centered `20dp` dialog (`maxWidth: 348`).
+/// - Mobile phone: `20dp` top-rounded modal bottom sheet with drag handle.
 Future<RecordDateTimeDialogResult?> showRecordDateTimeDialog({
   required BuildContext context,
   required DateTime initialDateTime,
@@ -31,15 +34,18 @@ Future<RecordDateTimeDialogResult?> showRecordDateTimeDialog({
   bool initialTimeDialStyle = false,
   void Function({required bool dateWheelStyle, required bool timeDialStyle})?
   onStyleChanged,
-}) => showDialog<RecordDateTimeDialogResult>(
+}) => showTallyAdaptiveSheetOrDialog<RecordDateTimeDialogResult>(
   context: context,
-  builder: (_) => RecordDateTimeDialog(
+  maxDialogWidth: 348,
+  builder: (modalCtx) => RecordDateTimePickerBody(
     initialDateTime: initialDateTime,
     firstDate: firstDate,
     lastDate: lastDate,
     initialDateWheelStyle: initialDateWheelStyle,
     initialTimeDialStyle: initialTimeDialStyle,
     onStyleChanged: onStyleChanged,
+    onCancel: () => Navigator.of(modalCtx).pop(),
+    onConfirm: (result) => Navigator.of(modalCtx).pop(result),
   ),
 );
 
@@ -71,7 +77,7 @@ const List<String> _weekdayFullLabels = <String>[
 
 /// Borderless Material 3 date-time dialog with bottom-right thumb-zone
 /// Date ⇄ Time switching and user-toggleable styles for both Date and Time.
-class RecordDateTimeDialog extends StatefulWidget {
+class RecordDateTimeDialog extends StatelessWidget {
   const RecordDateTimeDialog({
     super.key,
     required this.initialDateTime,
@@ -94,10 +100,128 @@ class RecordDateTimeDialog extends StatefulWidget {
   onStyleChanged;
 
   @override
-  State<RecordDateTimeDialog> createState() => _RecordDateTimeDialogState();
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final surfaceColor = isDark ? cs.surfaceContainer : cs.surface;
+
+    return Dialog(
+      backgroundColor: surfaceColor,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide.none,
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 348),
+        child: RecordDateTimePickerBody(
+          initialDateTime: initialDateTime,
+          firstDate: firstDate,
+          lastDate: lastDate,
+          initialDateWheelStyle: initialDateWheelStyle,
+          initialTimeDialStyle: initialTimeDialStyle,
+          onStyleChanged: onStyleChanged,
+          onCancel: () => Navigator.of(context).pop(),
+          onConfirm: (result) => Navigator.of(context).pop(result),
+        ),
+      ),
+    );
+  }
 }
 
-class _RecordDateTimeDialogState extends State<RecordDateTimeDialog> {
+/// Inline embeddable date-time picker meant for single-layer adaptive panels
+/// (such as refund/reimbursement or advance-settlement forms) so users can
+/// switch to time selection inside the same container without stacking a second
+/// modal dialog.
+class EmbeddedRecordDateTimePicker extends StatelessWidget {
+  const EmbeddedRecordDateTimePicker({
+    super.key,
+    required this.initialDateTime,
+    required this.onConfirm,
+    required this.onBack,
+    this.title = '选择日期时间',
+    this.firstDate,
+    this.lastDate,
+    this.initialDateWheelStyle = false,
+    this.initialTimeDialStyle = false,
+    this.onStyleChanged,
+  });
+
+  final DateTime initialDateTime;
+  final ValueChanged<RecordDateTimeDialogResult> onConfirm;
+  final VoidCallback onBack;
+  final String title;
+  final DateTime? firstDate;
+  final DateTime? lastDate;
+  final bool initialDateWheelStyle;
+  final bool initialTimeDialStyle;
+  final void Function({
+    required bool dateWheelStyle,
+    required bool timeDialStyle,
+  })?
+  onStyleChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return RecordDateTimePickerBody(
+      initialDateTime: initialDateTime,
+      firstDate: firstDate,
+      lastDate: lastDate,
+      initialDateWheelStyle: initialDateWheelStyle,
+      initialTimeDialStyle: initialTimeDialStyle,
+      onStyleChanged: onStyleChanged,
+      embeddedTitle: title,
+      onBack: onBack,
+      onCancel: onBack,
+      onConfirm: onConfirm,
+    );
+  }
+}
+
+/// Shared body for [RecordDateTimeDialog], [showRecordDateTimeDialog], and
+/// [EmbeddedRecordDateTimePicker] with fixed-height upper viewport (`344dp`) so
+/// switching between Date/Time modes or styles causes zero height jump.
+class RecordDateTimePickerBody extends StatefulWidget {
+  const RecordDateTimePickerBody({
+    super.key,
+    required this.initialDateTime,
+    required this.onCancel,
+    required this.onConfirm,
+    this.firstDate,
+    this.lastDate,
+    this.initialDateWheelStyle = false,
+    this.initialTimeDialStyle = false,
+    this.onStyleChanged,
+    this.embeddedTitle,
+    this.onBack,
+  });
+
+  static const double upperContentHeight = 344.0;
+
+  final DateTime initialDateTime;
+  final VoidCallback onCancel;
+  final ValueChanged<RecordDateTimeDialogResult> onConfirm;
+  final DateTime? firstDate;
+  final DateTime? lastDate;
+  final bool initialDateWheelStyle;
+  final bool initialTimeDialStyle;
+  final void Function({
+    required bool dateWheelStyle,
+    required bool timeDialStyle,
+  })?
+  onStyleChanged;
+  final String? embeddedTitle;
+  final VoidCallback? onBack;
+
+  @override
+  State<RecordDateTimePickerBody> createState() =>
+      _RecordDateTimePickerBodyState();
+}
+
+class _RecordDateTimePickerBodyState extends State<RecordDateTimePickerBody> {
   static const double _wheelItemExtent = 40.0;
   static const double _wheelViewportHeight = 200.0;
 
@@ -406,7 +530,7 @@ class _RecordDateTimeDialogState extends State<RecordDateTimeDialog> {
     if (_mode == _PickerMode.time && _timeDialStyle && _dialKeyboardInput) {
       _commitKeyboardInputs(formatFields: false);
     }
-    Navigator.of(context).pop(
+    widget.onConfirm(
       RecordDateTimeDialogResult(
         dateTime: DateTime(_year, _month, _day, _hour, _minute),
         dateWheelStyle: _dateWheelStyle,
@@ -1394,7 +1518,8 @@ class _RecordDateTimeDialogState extends State<RecordDateTimeDialog> {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
-    final surfaceColor = isDark ? cs.surfaceContainer : cs.surface;
+    final isDialog = DesktopAdaptive.useCenteredModalDialog(context);
+    final isEmbedded = widget.onBack != null;
 
     final Widget upperContent;
     if (_mode == _PickerMode.date) {
@@ -1415,128 +1540,167 @@ class _RecordDateTimeDialogState extends State<RecordDateTimeDialog> {
         : Icons.calendar_today_rounded;
     final switchCapsuleIconSize = _mode == _PickerMode.date ? 15.0 : 14.0;
 
-    return Dialog(
-      backgroundColor: surfaceColor,
-      surfaceTintColor: Colors.transparent,
-      elevation: 0,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-        side: BorderSide.none,
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 336),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              upperContent,
-              const SizedBox(height: 10),
-              // Lower Control Row (Thumb Zone, right above Cancel/Confirm)
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  TextButton(
-                    key: const Key('datetime-toggle-style-btn'),
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      minimumSize: const Size(0, 36),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      side: BorderSide.none,
+    final EdgeInsetsGeometry bodyPadding;
+    if (isEmbedded) {
+      bodyPadding = EdgeInsets.fromLTRB(16, isDialog ? 12 : 4, 16, 16);
+    } else if (isDialog) {
+      bodyPadding = const EdgeInsets.fromLTRB(16, 16, 16, 12);
+    } else {
+      bodyPadding = const EdgeInsets.fromLTRB(16, 8, 16, 16);
+    }
+
+    return SingleChildScrollView(
+      key: const Key('record-datetime-picker-body'),
+      padding: bodyPadding,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (isEmbedded) ...[
+            Row(
+              children: [
+                TextButton.icon(
+                  key: const Key('datetime-back-btn'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 4,
                     ),
-                    onPressed: _toggleStyle,
-                    child: const Text(
-                      '切换样式',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                      ),
+                    minimumSize: const Size(0, 36),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    side: BorderSide.none,
+                  ),
+                  onPressed: widget.onBack,
+                  icon: const Icon(Icons.chevron_left_rounded, size: 20),
+                  label: const Text(
+                    '返回',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    widget.embeddedTitle ?? '选择日期时间',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                  Material(
-                    color: isDark
-                        ? cs.secondaryContainer.withAlpha(175)
-                        : cs.secondaryContainer,
-                    shape: const StadiumBorder(side: BorderSide.none),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      key: const Key('datetime-switch-mode-btn'),
-                      onTap: _toggleMode,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              switchCapsuleIcon,
-                              size: switchCapsuleIconSize,
-                              color: cs.onSecondaryContainer,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              switchCapsuleText,
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w600,
-                                color: cs.onSecondaryContainer,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+          ],
+          SizedBox(
+            key: const Key('datetime-upper-container'),
+            height: RecordDateTimePickerBody.upperContentHeight,
+            child: Align(
+              alignment: Alignment.center,
+              child: SingleChildScrollView(
+                primary: false,
+                physics: const ClampingScrollPhysics(),
+                child: upperContent,
               ),
-              const SizedBox(height: 6),
-              // Bottom-Right Action Row
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    key: const Key('datetime-cancel-btn'),
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size(0, 38),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      side: BorderSide.none,
-                    ),
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('取消'),
+            ),
+          ),
+          const SizedBox(height: 10),
+          // Lower Control Row (Thumb Zone, right above Cancel/Confirm)
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              TextButton(
+                key: const Key('datetime-toggle-style-btn'),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
                   ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    key: const Key('datetime-confirm-btn'),
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(0, 38),
-                      padding: const EdgeInsets.symmetric(horizontal: 18),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      side: BorderSide.none,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                  minimumSize: const Size(0, 36),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  side: BorderSide.none,
+                ),
+                onPressed: _toggleStyle,
+                child: const Text(
+                  '切换样式',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                ),
+              ),
+              Material(
+                color: isDark
+                    ? cs.secondaryContainer.withAlpha(175)
+                    : cs.secondaryContainer,
+                shape: const StadiumBorder(side: BorderSide.none),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  key: const Key('datetime-switch-mode-btn'),
+                  onTap: _toggleMode,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
                     ),
-                    onPressed: _confirm,
-                    child: const Text(
-                      '完成',
-                      style: TextStyle(fontWeight: FontWeight.w600),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          switchCapsuleIcon,
+                          size: switchCapsuleIconSize,
+                          color: cs.onSecondaryContainer,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          switchCapsuleText,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onSecondaryContainer,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
+                ),
               ),
             ],
           ),
-        ),
+          const SizedBox(height: 6),
+          // Bottom-Right Action Row
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton(
+                key: const Key('datetime-cancel-btn'),
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 38),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  side: BorderSide.none,
+                ),
+                onPressed: widget.onCancel,
+                child: const Text('取消'),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(
+                key: const Key('datetime-confirm-btn'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, 38),
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  side: BorderSide.none,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                onPressed: _confirm,
+                child: const Text(
+                  '完成',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -1598,13 +1762,31 @@ class _ClockDial24h extends StatelessWidget {
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
 
-    return GestureDetector(
+    return RawGestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTapDown: (d) => _handlePointer(d.localPosition, advanceIfHour: false),
-      onTapUp: (d) => _handlePointer(d.localPosition, advanceIfHour: true),
-      onPanStart: (d) => _handlePointer(d.localPosition, advanceIfHour: false),
-      onPanUpdate: (d) => _handlePointer(d.localPosition, advanceIfHour: false),
-      onPanEnd: (_) => onHourDragEnd(),
+      gestures: <Type, GestureRecognizerFactory>{
+        _DialPointerRecognizer:
+            GestureRecognizerFactoryWithHandlers<_DialPointerRecognizer>(
+              () => _DialPointerRecognizer(
+                onDown: (pos) => _handlePointer(pos, advanceIfHour: false),
+                onMove: (pos) => _handlePointer(pos, advanceIfHour: false),
+                onUp: (pos) {
+                  _handlePointer(pos, advanceIfHour: true);
+                  onHourDragEnd();
+                },
+              ),
+              (_DialPointerRecognizer instance) {
+                instance.onDown = (pos) =>
+                    _handlePointer(pos, advanceIfHour: false);
+                instance.onMove = (pos) =>
+                    _handlePointer(pos, advanceIfHour: false);
+                instance.onUp = (pos) {
+                  _handlePointer(pos, advanceIfHour: true);
+                  onHourDragEnd();
+                };
+              },
+            ),
+      },
       child: SizedBox(
         width: size,
         height: size,
@@ -1624,6 +1806,56 @@ class _ClockDial24h extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// Claims pointer down immediately inside [_ClockDial24h] so dragging the clock
+/// hand downward inside a draggable mobile [BottomSheet] never pulls down or
+/// dismisses the sheet.
+class _DialPointerRecognizer extends OneSequenceGestureRecognizer {
+  _DialPointerRecognizer({
+    required this.onDown,
+    required this.onMove,
+    required this.onUp,
+  });
+
+  ValueChanged<Offset> onDown;
+  ValueChanged<Offset> onMove;
+  ValueChanged<Offset> onUp;
+
+  int? _activePointer;
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    if (_activePointer != null) return;
+    _activePointer = event.pointer;
+    startTrackingPointer(event.pointer, event.transform);
+    resolve(GestureDisposition.accepted);
+    onDown(event.localPosition);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event.pointer != _activePointer) return;
+    if (event is PointerMoveEvent) {
+      onMove(event.localPosition);
+    } else if (event is PointerUpEvent) {
+      final pos = event.localPosition;
+      stopTrackingPointer(event.pointer);
+      _activePointer = null;
+      onUp(pos);
+    } else if (event is PointerCancelEvent) {
+      stopTrackingPointer(event.pointer);
+      _activePointer = null;
+    }
+  }
+
+  @override
+  String get debugDescription => 'clock dial pointer';
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {
+    _activePointer = null;
   }
 }
 

@@ -146,7 +146,10 @@ void main() {
       // Total expense: 30 + 120 + 8 = 158.00
       expect(find.text('分类统计'), findsOneWidget);
       expect(find.byKey(const Key('header-total-amount')), findsOneWidget);
-      expect(find.text('¥158.00'), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('header-total-amount'))).data,
+        '¥158.00',
+      );
       expect(find.text('3 笔'), findsOneWidget);
 
       // Verify First-level rollup: 餐饮 row exists
@@ -220,7 +223,17 @@ void main() {
 
       // Income total: 1000.00 (both header and category row display ¥1000.00)
       expect(find.byKey(const Key('header-total-amount')), findsOneWidget);
-      expect(find.text('¥1000.00'), findsNWidgets(2));
+      expect(
+        tester.widget<Text>(find.byKey(const Key('header-total-amount'))).data,
+        '¥1000.00',
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(Key('category-row-$salaryCat')),
+          matching: find.text('¥1000.00'),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('1 笔'), findsNWidgets(2));
       expect(find.text('工资'), findsOneWidget);
 

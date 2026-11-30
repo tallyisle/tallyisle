@@ -6,7 +6,7 @@ import 'package:tallyisle/domain/rules/asset_overview.dart';
 
 BigInt y(num yuan) => BigInt.from((yuan * 100).round());
 
-/// Vectors: docs/modules/asset-overview.md §4 (02zu + 03zi).
+/// Vectors: docs/modules/asset-overview.md §4 (02zu + 03zi) + R6 display prefs.
 void main() {
   final rates = RateTable({
     'CNY': '1',
@@ -21,6 +21,7 @@ void main() {
     int type = AssetType.normal,
     int sub = -1,
     int? eff,
+    int status = AssetStatus.active,
     String? currency = 'CNY',
     Object? credit,
   }) => OverviewAccount(
@@ -29,6 +30,7 @@ void main() {
     subType: sub,
     balanceMinor: y(balance),
     isEffectiveAsset: eff ?? (type == AssetType.debt ? 0 : 1),
+    status: status,
     currency: currency,
     creditInfo: credit == null ? null : jsonEncode(credit),
   );
@@ -131,5 +133,169 @@ void main() {
       status: AssetStatus.hidden,
     );
     expect(computeAssetOverview([hidden], rates).totalAsset, BigInt.zero);
+  });
+
+  group('AssetListDisplayPrefs & group subtotal anti-deduction (R6)', () {
+    test('preference key and defaults are deterministic and backward-safe', () {
+      expect(prefKeyAssetListDisplayPrefs, 'asset_list_display_prefs');
+      expect(AssetListDisplayPrefs.parse(null), AssetListDisplayPrefs.defaults);
+      expect(AssetListDisplayPrefs.parse(''), AssetListDisplayPrefs.defaults);
+      expect(
+        AssetListDisplayPrefs.parse('!!!corrupt-json'),
+        AssetListDisplayPrefs.defaults,
+      );
+      expect(AssetListDisplayPrefs.parse('[]'), AssetListDisplayPrefs.defaults);
+
+      expect(AssetListDisplayPrefs.defaults.groupOrder, <String>[
+        'normal',
+        'credit',
+        'debts',
+      ]);
+      expect(AssetListDisplayPrefs.defaults.collapsedGroups, isEmpty);
+      expect(AssetListDisplayPrefs.defaults.hiddenAmountAssetIds, isEmpty);
+      expect(AssetListDisplayPrefs.defaults.hideOverviewHeader, isFalse);
+    });
+
+    test(
+      'filters invalid group keys, deduplicates, fills missing standard groups, and round-trips idempotently',
+      () {
+        final parsed = AssetListDisplayPrefs.parse(
+          jsonEncode({
+            'groupOrder': ['debts', 'invalid_group', 'debts', '  credit  '],
+            'collapsedGroups': ['credit', 'bogus'],
+            'hiddenAmountAssetIds': [12, '5', -3, 0, 'bad'],
+            'hideOverviewHeader': true,
+          }),
+        );
+
+        expect(parsed.groupOrder, <String>['debts', 'credit', 'normal']);
+        expect(parsed.collapsedGroups, <String>{'credit'});
+        expect(parsed.hiddenAmountAssetIds, <int>{5, 12});
+        expect(parsed.hideOverviewHeader, isTrue);
+        expect(parsed.hasCustomHiddenAmounts, isTrue);
+
+        // Idempotent encode -> parse round-trip
+        final roundTripped = AssetListDisplayPrefs.parse(parsed.encode());
+        expect(roundTripped, parsed);
+        expect(roundTripped.hashCode, parsed.hashCode);
+
+        // Toggle helpers & showAllAmounts reset
+        final toggled = roundTripped
+            .toggleGroupCollapsed('normal')
+            .toggleGroupCollapsed('credit')
+            .toggleAssetHidden(5)
+            .toggleAssetHidden(99);
+        expect(toggled.collapsedGroups, <String>{'normal'});
+        expect(toggled.hiddenAmountAssetIds, <int>{12, 99});
+
+        final cleared = toggled.showAllAmounts();
+        expect(cleared.hideOverviewHeader, isFalse);
+        expect(cleared.hiddenAmountAssetIds, isEmpty);
+        expect(cleared.hasCustomHiddenAmounts, isFalse);
+        // Preserves groupOrder and collapsedGroups when showing all amounts!
+        expect(cleared.groupOrder, <String>['debts', 'credit', 'normal']);
+        expect(cleared.collapsedGroups, <String>{'normal'});
+      },
+    );
+
+    test(
+      'group subtotals conserve netAsset across all 3 groups and mask to *** when any active account in group is hidden',
+      () {
+        final all = book101.values.toList();
+        final normalGroup = all
+            .where(
+              (a) => a.type != AssetType.credit && a.type != AssetType.debt,
+            )
+            .toList();
+        final creditGroup = all
+            .where((a) => a.type == AssetType.credit)
+            .toList();
+        final debtsGroup = all.where((a) => a.type == AssetType.debt).toList();
+
+        final normalSub = computeAssetGroupSubtotalMinor(normalGroup, rates);
+        final creditSub = computeAssetGroupSubtotalMinor(creditGroup, rates);
+        final debtsSub = computeAssetGroupSubtotalMinor(debtsGroup, rates);
+        final totalOverview = computeAssetOverview(all, rates);
+
+        // Exact BigInt cent conservation across all 3 groups (HALF_UP, zero double)
+        expect(normalSub + creditSub + debtsSub, totalOverview.netAsset);
+
+        // No hidden accounts -> formatted 2-decimal Money strings
+        expect(
+          formatAssetGroupSubtotal(
+            groupAccounts: normalGroup,
+            rates: rates,
+            hideAssetMoney: false,
+            hiddenAmountAssetIds: const <int>{},
+          ),
+          '2983.84',
+        );
+        expect(
+          formatAssetGroupSubtotal(
+            groupAccounts: creditGroup,
+            rates: rates,
+            hideAssetMoney: false,
+            hiddenAmountAssetIds: const <int>{},
+          ),
+          '-1855.00',
+        );
+        expect(
+          formatAssetGroupSubtotal(
+            groupAccounts: debtsGroup,
+            rates: rates,
+            hideAssetMoney: false,
+            hiddenAmountAssetIds: const <int>{},
+          ),
+          '-160.00',
+        );
+
+        // Hide ONE normal account (id=1) -> normal group subtotal masks to '***'
+        // to prevent subtraction deduction, while credit & debts stay visible!
+        expect(
+          formatAssetGroupSubtotal(
+            groupAccounts: normalGroup,
+            rates: rates,
+            hideAssetMoney: false,
+            hiddenAmountAssetIds: const <int>{1},
+          ),
+          '***',
+        );
+        expect(
+          formatAssetGroupSubtotal(
+            groupAccounts: creditGroup,
+            rates: rates,
+            hideAssetMoney: false,
+            hiddenAmountAssetIds: const <int>{1},
+          ),
+          '-1855.00',
+        );
+
+        // Archived account ID in hiddenAmountAssetIds does NOT mask active group!
+        final normalWithArchived = <OverviewAccount>[
+          ...normalGroup,
+          acc(999, 500, status: AssetStatus.hidden),
+        ];
+        expect(
+          formatAssetGroupSubtotal(
+            groupAccounts: normalWithArchived,
+            rates: rates,
+            hideAssetMoney: false,
+            hiddenAmountAssetIds: const <int>{999},
+          ),
+          '2983.84',
+        );
+
+        // Global hideAssetMoney == true -> masks all groups regardless of custom IDs
+        expect(
+          formatAssetGroupSubtotal(
+            groupAccounts: creditGroup,
+            rates: rates,
+            hideAssetMoney: true,
+            hiddenAmountAssetIds: const <int>{},
+          ),
+          '***',
+        );
+      },
+    );
   });
 }

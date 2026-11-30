@@ -6,6 +6,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/gestures.dart'
     show kLongPressTimeout, kSecondaryMouseButton;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -20,7 +21,9 @@ import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/data/periodic/periodic_service.dart';
 import 'package:tallyisle/data/savings/savings_service.dart';
 import 'package:tallyisle/data/tools/bill_attachment_service.dart';
+import 'package:tallyisle/domain/ledger/asset_json.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/asset_overview.dart';
 import 'package:tallyisle/domain/rules/periodic_records.dart';
 import 'package:tallyisle/domain/rules/savings_plan.dart';
 import 'package:tallyisle/features/assets/archived_assets_sheet.dart';
@@ -1047,6 +1050,344 @@ void main() {
         expect(seenHeroTags.add(fab.heroTag!), isTrue);
       }
       expect(seenHeroTags, hasLength(7));
+
+      await closeCleanly();
+    },
+  );
+
+  testWidgets(
+    '6) 360x800 narrow single-line 中国银行储蓄卡(2700) + -4654.04, group collapse & drag order persistence, credit 2-line due/limit/pending info, and custom *** anti-deduction group subtotals',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final (db, closeCleanly) = await _openTestDb(tester);
+      final ledger = LedgerService(db);
+      final debtSvc = DebtService(db);
+
+      late int bocId;
+      late int icbcId;
+      late int creditId;
+      late int subCreditId;
+      final now = DateTime.now();
+
+      await tester.runAsync(() async {
+        final expCat = (await (db.select(
+          db.recordCategories,
+        )..where((t) => t.type.equals(RecordType.expense))).get()).first;
+
+        bocId = await ledger.createAsset(
+          commandId: 'v102-boc',
+          name: '中国银行储蓄卡(2700)',
+          initial: -Money.parse('4654.04'),
+        );
+        icbcId = await ledger.createAsset(
+          commandId: 'v102-icbc',
+          name: '工商银行工资卡',
+          initial: Money.parse('6000.00'),
+        );
+
+        // Credit card with billDay = 10, repaymentDay = 25 -> create an issued unpaid
+        // bill (200.00) in an earlier period + an unissued recent bill (120.00)
+        // so issuedRemainingAmount (200.00) != total debt (320.00)!
+        final info = CreditInfo()
+          ..billDay = 10
+          ..repaymentDay = 25
+          ..billDayCounted = true;
+        creditId = await ledger.createAsset(
+          commandId: 'v102-crd-main',
+          name: '招行经典白金卡',
+          type: AssetType.credit,
+          initial: Money.zero(),
+          limit: Money.parse('20000.00'),
+          creditInfo: info.encode(),
+        );
+        final subInfo = CreditInfo()
+          ..billDay = 10
+          ..repaymentDay = 25
+          ..sharedLimitAssetId = creditId;
+        subCreditId = await ledger.createAsset(
+          commandId: 'v102-crd-sub',
+          name: '招行附属卡',
+          type: AssetType.credit,
+          initial: -Money.parse('80.00'),
+          limit: Money.parse('5000.00'),
+          creditInfo: subInfo.encode(),
+        );
+
+        final issuedRecordDate = now.day >= 11
+            ? DateTime(now.year, now.month, 5, 12)
+            : DateTime(
+                now.month == 1 ? now.year - 1 : now.year,
+                now.month == 1 ? 12 : now.month - 1,
+                5,
+                12,
+              );
+        await ledger.saveRecord(
+          commandId: 'v102-crd-issued-bill',
+          draft: RecordDraft(
+            bookId: 1,
+            type: RecordType.expense,
+            money: Money.parse('200.00'),
+            assetId: creditId,
+            recordTime: issuedRecordDate.millisecondsSinceEpoch,
+            categoryId: expCat.id,
+            remark: '上期已出账消费',
+          ),
+        );
+        await ledger.saveRecord(
+          commandId: 'v102-crd-unissued-bill',
+          draft: RecordDraft(
+            bookId: 1,
+            type: RecordType.expense,
+            money: Money.parse('120.00'),
+            assetId: creditId,
+            recordTime: DateTime(
+              now.year,
+              now.month,
+              now.day,
+              12,
+            ).millisecondsSinceEpoch,
+            categoryId: expCat.id,
+            remark: '本期未出账消费',
+          ),
+        );
+
+        await debtSvc.createDebt(
+          commandId: 'v102-debt',
+          subType: AssetType.debtLend,
+          name: '同事周转',
+          principal: Money.parse('500.00'),
+          bookId: 1,
+          startDate: DateTime(now.year, 1, 10).millisecondsSinceEpoch,
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: DesktopAdaptiveScope(
+            isDesktop: false,
+            child: const MaterialApp(home: AssetsPage()),
+          ),
+        ),
+      );
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(icbcId, greaterThan(0));
+      expect(subCreditId, greaterThan(0));
+
+      // A) 360x800 narrow phone: '中国银行储蓄卡(2700)' + '-4654.04' stays on 1 single line (never wraps to 2 lines)!
+      final bocNameFinder = find.text('中国银行储蓄卡(2700)');
+      expect(bocNameFinder, findsOneWidget);
+      expect(find.text('-4654.04'), findsOneWidget);
+      final bocParagraph = tester.renderObject<RenderParagraph>(bocNameFinder);
+      expect(bocParagraph.text.style?.fontSize, 15.0);
+      expect(bocParagraph.maxLines, 1);
+      expect(bocParagraph.overflow, TextOverflow.ellipsis);
+      expect(bocParagraph.size.height, lessThan(24.0));
+      final bocTileHeight = tester
+          .getSize(find.byKey(const Key('asset-中国银行储蓄卡(2700)')))
+          .height;
+      expect(bocTileHeight, lessThanOrEqualTo(68.0));
+
+      // Verify realistic CJK + proportional ASCII metrics via TextPainter inside the exact rendered name width
+      final realMetricsPainter = TextPainter(
+        text: const TextSpan(
+          children: [
+            TextSpan(
+              text: '中国银行储蓄卡',
+              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+            ),
+            // Proportional ASCII width (~0.56em in Roboto/PingFang vs 1.0em Ahem square)
+            TextSpan(
+              text: '(2700)',
+              style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w500),
+            ),
+          ],
+        ),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+      )..layout(maxWidth: bocParagraph.size.width + 48);
+      expect(realMetricsPainter.didExceedMaxLines, isFalse);
+      expect(realMetricsPainter.computeLineMetrics(), hasLength(1));
+      realMetricsPainter.dispose();
+
+      // B) Credit account 2-line info: shared remaining limit + due/overdue prompt + 2nd-line '待还 200.00'!
+      // Shared group total limit = 20000.00, occupied = 320.00 + 80.00 = 400.00 -> 共享剩余 19600.00!
+      expect(find.textContaining('共享剩余 19600.00'), findsWidgets);
+      expect(find.text('欠款 320.00'), findsOneWidget);
+      expect(find.text('待还 200.00'), findsOneWidget);
+      expect(
+        find.textContaining('还款').evaluate().isNotEmpty ||
+            find.textContaining('已逾期').evaluate().isNotEmpty,
+        isTrue,
+      );
+
+      // C) Group headers show exact subtotals initially; tapping collapses/expands and persists!
+      // normal subtotal = 6000.00 - 4654.04 = 1345.96; credit = -400.00; debts = 500.00
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('asset-group-subtotal-normal')))
+            .data,
+        '1345.96',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('asset-group-subtotal-credit')))
+            .data,
+        '-400.00',
+      );
+
+      expect(find.byKey(const Key('assets-reorder-normal')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('asset-group-header-normal')));
+      await _settle(tester, 6);
+      expect(find.byKey(const Key('assets-reorder-normal')), findsNothing);
+
+      final savedCollapsedPref = await tester.runAsync(
+        () =>
+            (db.select(db.preferences)
+                  ..where((t) => t.key.equals(prefKeyAssetListDisplayPrefs)))
+                .getSingle(),
+      );
+      expect(
+        AssetListDisplayPrefs.parse(savedCollapsedPref!.value).collapsedGroups,
+        contains('normal'),
+      );
+
+      // Re-expand normal group
+      await tester.tap(find.byKey(const Key('asset-group-header-normal')));
+      await _settle(tester, 6);
+      expect(find.byKey(const Key('assets-reorder-normal')), findsOneWidget);
+
+      // D) Open '资产显示与分组设置' sheet: reorder groups, hide header, hide 1 account -> anti-deduction!
+      await tester.tap(find.byKey(const Key('assets-display-settings-btn')));
+      await _settle(tester, 8);
+      expect(find.text('资产显示与分组设置'), findsOneWidget);
+
+      // Drag 'credit' above 'normal' in the settings sheet
+      final dragCredit = find.byKey(const Key('group-order-drag-credit'));
+      final itemNormal = find.byKey(const ValueKey('group-order-item-normal'));
+      await _mouseDrag(
+        tester,
+        dragCredit,
+        Offset(
+          0,
+          tester.getCenter(itemNormal).dy -
+              tester.getCenter(dragCredit).dy -
+              20,
+        ),
+      );
+
+      // Toggle hide overview header & hide single account (bocId)
+      await tester.tap(find.byKey(const Key('toggle-hide-asset-header')));
+      await _settle(tester, 4);
+      final toggleBoc = find.byKey(Key('toggle-hide-asset-$bocId'));
+      await tester.ensureVisible(toggleBoc);
+      await _settle(tester, 4);
+      await tester.tap(toggleBoc);
+      await _settle(tester, 6);
+
+      // Close sheet
+      Navigator.of(tester.element(find.text('资产显示与分组设置'))).pop();
+      await _settle(tester, 6);
+
+      // Verify credit group now renders ABOVE normal group, and order persisted!
+      expect(
+        tester
+            .getTopLeft(find.byKey(const Key('asset-group-header-credit')))
+            .dy,
+        lessThan(
+          tester
+              .getTopLeft(find.byKey(const Key('asset-group-header-normal')))
+              .dy,
+        ),
+      );
+      final savedOrderPref = await tester.runAsync(
+        () =>
+            (db.select(db.preferences)
+                  ..where((t) => t.key.equals(prefKeyAssetListDisplayPrefs)))
+                .getSingle(),
+      );
+      expect(
+        AssetListDisplayPrefs.parse(savedOrderPref!.value).groupOrder.first,
+        'credit',
+      );
+
+      // Verify overview header is '***', BOC account is '***', AND normal group subtotal
+      // automatically masked to '***' (anti-deduction!), while ICBC (6000.00) & credit (-400.00) remain visible!
+      expect(
+        tester.widget<Text>(find.byKey(const Key('net-asset'))).data,
+        '***',
+      );
+      expect(find.text('-4654.04'), findsNothing);
+      expect(find.text('6000.00'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('asset-group-subtotal-normal')))
+            .data,
+        '***',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('asset-group-subtotal-credit')))
+            .data,
+        '-400.00',
+      );
+
+      // E) Toggle global eye ON -> masks credit group, remaining limit ('共享剩余 ***') & pending ('待还 ***');
+      //    toggle global eye OFF -> restores user's custom hidden states!
+      await tester.tap(find.byTooltip('隐藏金额'));
+      await _settle(tester, 6);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('asset-group-subtotal-credit')))
+            .data,
+        '***',
+      );
+      expect(find.textContaining('共享剩余 ***'), findsWidgets);
+      expect(find.text('待还 ***'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('显示金额'));
+      await _settle(tester, 6);
+      // Custom masks preserved after turning global eye off!
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('asset-group-subtotal-normal')))
+            .data,
+        '***',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('asset-group-subtotal-credit')))
+            .data,
+        '-400.00',
+      );
+
+      // F) Open settings sheet -> tap '全部显示' -> clears both header and single-account masks!
+      await tester.tap(find.byKey(const Key('assets-display-settings-btn')));
+      await _settle(tester, 6);
+      await tester.tap(find.byKey(const Key('reset-show-all-assets-btn')));
+      await _settle(tester, 6);
+      Navigator.of(tester.element(find.text('资产显示与分组设置'))).pop();
+      await _settle(tester, 6);
+
+      expect(find.text('-4654.04'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('asset-group-subtotal-normal')))
+            .data,
+        '1345.96',
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const Key('net-asset'))).data,
+        isNot('***'),
+      );
 
       await closeCleanly();
     },

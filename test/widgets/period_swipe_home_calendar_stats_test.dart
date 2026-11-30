@@ -233,19 +233,8 @@ void main() {
       expect(find.text('日历视图'), findsNothing);
       expect(find.byKey(const Key('home-desktop-overview')), findsOneWidget);
 
-      // 4. B-24b: Navigate to `/stats`, step budget card to -1, re-tap active `nav-slot-stats` -> resets to 0!
-      await tester.tap(find.byKey(const Key('nav-slot-stats')));
-      await _settle(tester);
-      await tester.tap(find.byKey(const Key('budget_card_period_prev')));
-      await _settle(tester);
-      expect(container.read(budgetOffsetProvider), -1);
-
-      await tester.tap(find.byKey(const Key('nav-slot-stats')));
-      await _settle(tester);
-      expect(container.read(budgetOffsetProvider), 0);
-
-      // 5. B-11: Period shortcuts on `/budget`, `/stats/category`, `/stats/tags`, `/stats/tag/:id`, `/stats/annual`
-      await tester.tap(find.byKey(const Key('stats-budget-action')));
+      // 4. B-11: Open `/budget` from Home budget card -> period shortcuts `[` / `T`, plus `Ctrl+2` returns to `/stats`!
+      await tester.tap(find.byKey(const Key('budget_summary_card')));
       await _settle(tester);
       expect(find.byKey(const Key('budget_page')), findsOneWidget);
       await tester.sendKeyEvent(LogicalKeyboardKey.bracketLeft);
@@ -255,7 +244,7 @@ void main() {
       await _settle(tester);
       expect(container.read(budgetOffsetProvider), 0);
 
-      // Ctrl+2 from pushed `/budget` returns to `/stats`!
+      // Ctrl+2 from pushed `/budget` switches to `/stats`!
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.digit2);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
@@ -263,8 +252,16 @@ void main() {
       expect(find.byKey(const Key('budget_page')), findsNothing);
       expect(find.byKey(const Key('stats-hub-page')), findsOneWidget);
 
+      // 5. B-11: Period shortcuts on `/stats`, `/stats/category`, `/stats/tags`, `/stats/tag/:id`, `/stats/annual`
+      await tester.sendKeyEvent(LogicalKeyboardKey.bracketLeft);
+      await _settle(tester);
+      expect(container.read(statsHubOffsetProvider), -1);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
+      await _settle(tester);
+      expect(container.read(statsHubOffsetProvider), 0);
+
       // `/stats/category` shortcuts (active in month/year, blocked in custom)
-      await tester.tap(find.text('查看完整分析'));
+      await tester.tap(find.byKey(const Key('stats-category-full-btn')));
       await _settle(tester);
       await tester.sendKeyEvent(LogicalKeyboardKey.bracketLeft);
       await _settle(tester);
@@ -283,25 +280,28 @@ void main() {
       await tester.tap(find.byType(BackButton));
       await _settle(tester);
 
-      // `/stats/tags` & `/stats/tag/:id` shortcuts (blocked in `all`, active in `month`)
+      // `/stats/tags` & `/stats/tag/:id` shortcuts (active in synced `month`, blocked in `all`)
       await tester.tap(find.byKey(const Key('stats-tag-all-rankings-btn')));
       await _settle(tester);
       expect(
         container.read(tagStatsPeriodModeProvider),
-        TagStatsPeriodMode.all,
+        TagStatsPeriodMode.month,
       );
-      await tester.sendKeyEvent(LogicalKeyboardKey.bracketLeft);
-      await _settle(tester);
-      expect(container.read(tagStatsOffsetProvider), 0);
-
-      await tester.tap(find.byKey(const Key('tag-rankings-mode-month')));
-      await _settle(tester);
       await tester.sendKeyEvent(LogicalKeyboardKey.bracketLeft);
       await _settle(tester);
       expect(container.read(tagStatsOffsetProvider), -1);
       await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
       await _settle(tester);
       expect(container.read(tagStatsOffsetProvider), 0);
+
+      await tester.tap(find.byKey(const Key('tag-rankings-mode-all')));
+      await _settle(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.bracketLeft);
+      await _settle(tester);
+      expect(container.read(tagStatsOffsetProvider), 0);
+
+      await tester.tap(find.byKey(const Key('tag-rankings-mode-month')));
+      await _settle(tester);
 
       await tester.tap(find.byKey(Key('tag-ranking-row-$tagId')));
       await _settle(tester);
@@ -569,18 +569,20 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('home-reset-period-btn')), findsNothing);
 
-      // Swipe right on HomePage body -> steps to previous period (-1) & shows `回本月` with zero overflow!
+      // Swipe right on HomePage body -> steps to previous period (-1); mobile picker BottomSheet offers `回到本月`!
       await tester.drag(find.byType(CustomScrollView), const Offset(180, 0));
       await _settle(tester);
       expect(tester.takeException(), isNull);
       expect(container.read(periodOffsetProvider), -1);
-      expect(find.byKey(const Key('home-reset-period-btn')), findsOneWidget);
 
-      // Tap `回本月` pill -> resets to 0 and hides pill!
-      await tester.tap(find.byKey(const Key('home-reset-period-btn')));
+      await tester.tap(find.byKey(const Key('home-period-picker-trigger')));
+      await _settle(tester);
+      expect(find.byType(BottomSheet), findsOneWidget);
+      expect(find.byKey(const Key('picker-reset-current-btn')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('picker-reset-current-btn')));
       await _settle(tester);
       expect(container.read(periodOffsetProvider), 0);
-      expect(find.byKey(const Key('home-reset-period-btn')), findsNothing);
+      expect(find.byType(BottomSheet), findsNothing);
 
       // Swipe left -> steps to next period (+1); tap period title -> opens Year-Month picker!
       await tester.drag(find.byType(CustomScrollView), const Offset(-180, 0));
@@ -610,9 +612,10 @@ void main() {
         (targetYear - nowPeriod.year) * 12 + (3 - nowPeriod.month),
       );
       expect(find.text('$targetYear年3月'), findsOneWidget);
-      expect(find.byKey(const Key('home-reset-period-btn')), findsOneWidget);
       expect(tester.takeException(), isNull);
-      await tester.tap(find.byKey(const Key('home-reset-period-btn')));
+      await tester.tap(find.byKey(const Key('home-period-picker-trigger')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('picker-reset-current-btn')));
       await _settle(tester);
       expect(container.read(periodOffsetProvider), 0);
 
@@ -660,13 +663,15 @@ void main() {
       await _settle(tester);
       expect(find.byKey(const Key('home-record-detail-pane')), findsNothing);
 
-      // Desktop medium (900x700) also renders `回本月` cleanly when offset != 0
+      // Desktop medium (900x700) uses compact AppBar pill + centered Dialog reset when offset != 0
       tester.view.physicalSize = const Size(900, 700);
       container.read(periodOffsetProvider.notifier).previous();
       await _settle(tester);
       expect(tester.takeException(), isNull);
-      expect(find.byKey(const Key('home-reset-period-btn')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('home-reset-period-btn')));
+      await tester.tap(find.byKey(const Key('home-period-picker-trigger')));
+      await _settle(tester);
+      expect(find.byType(Dialog), findsOneWidget);
+      await tester.tap(find.byKey(const Key('picker-reset-current-btn')));
       await _settle(tester);
       expect(container.read(periodOffsetProvider), 0);
 
@@ -1251,40 +1256,29 @@ void main() {
         findsNothing,
       );
 
-      // Scroll to inline budget card on StatsPage, step to -1, push `/record/new`, pop -> MUST stay at -1!
-      await tester.scrollUntilVisible(
-        find.byKey(const Key('budget_summary_card')),
-        200,
-        scrollable: find.descendant(
-          of: find.byKey(const Key('stats-hub-list')),
-          matching: find.byType(Scrollable),
-        ),
-      );
+      // Step sticky period control bar on StatsPage to -1, push `/record/new` & `/stats/annual`, pop -> MUST stay at -1!
+      await tester.tap(find.byKey(const Key('stats-period-prev')));
       await _settle(tester);
-      await tester.tap(find.byKey(const Key('budget_card_period_prev')));
-      await _settle(tester);
-      expect(container.read(budgetOffsetProvider), -1);
+      expect(container.read(statsHubOffsetProvider), -1);
 
       // Push `/record/new` on top of `/stats` and pop back -> MUST stay at -1!
       await tester.tap(find.byKey(const Key('add-record')));
       await _settle(tester);
       await tester.tap(find.byType(BackButton));
       await _settle(tester);
-      expect(container.read(budgetOffsetProvider), -1);
+      expect(container.read(statsHubOffsetProvider), -1);
 
       // Push child route `/stats/annual` on top of `/stats` and pop back -> MUST also stay at -1!
       await tester.tap(find.byKey(const Key('stats-annual-action')));
       await _settle(tester);
       await tester.tap(find.byType(BackButton));
       await _settle(tester);
-      expect(container.read(budgetOffsetProvider), -1);
+      expect(container.read(statsHubOffsetProvider), -1);
 
-      // Switch away to `明细` branch and back to `统计` -> resets to 0!
-      await tester.tap(find.text('明细'));
+      // Tap `回本月` pill on StatsPage sticky control bar -> resets to 0!
+      await tester.tap(find.byKey(const Key('stats-period-reset')));
       await _settle(tester);
-      await tester.tap(find.text('统计'));
-      await _settle(tester);
-      expect(container.read(budgetOffsetProvider), 0);
+      expect(container.read(statsHubOffsetProvider), 0);
 
       await cleanUp();
     },
@@ -1430,12 +1424,12 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byType(Divider), findsNothing);
 
-      final pinnedFinder = find.byKey(const Key('home-pinned-period-header'));
-      expect(pinnedFinder, findsOneWidget);
-      final mobileInitialHeaderRect = tester.getRect(pinnedFinder);
-      expect(mobileInitialHeaderRect.height, 48.0);
+      expect(find.byKey(const Key('home-pinned-period-header')), findsNothing);
+      final appBarFinder = find.byType(AppBar);
+      expect(appBarFinder, findsOneWidget);
+      final mobileInitialHeaderRect = tester.getRect(appBarFinder);
 
-      // Scroll down deeply -> pinned header stays fixed at top & hit-testable.
+      // Scroll down deeply -> single-row AppBar stays fixed at top & hit-testable.
       await tester.drag(
         find.byType(CustomScrollView).first,
         const Offset(0, -600),
@@ -1444,7 +1438,7 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(homeScrollOffset(), greaterThan(250.0));
       expect(
-        (tester.getRect(pinnedFinder).top - mobileInitialHeaderRect.top).abs(),
+        (tester.getRect(appBarFinder).top - mobileInitialHeaderRect.top).abs(),
         lessThan(0.5),
       );
       expect(
@@ -1452,21 +1446,34 @@ void main() {
         findsOneWidget,
       );
 
-      // Tap `上一期` on pinned header while scrolled down -> switches period & jumps scroll to 0!
-      await tester.tap(find.byTooltip('上一期'));
+      // Switch to previous period via BottomSheet picker while scrolled down -> jumps scroll to 0!
+      final curPeriod = BillingPeriod.containing(DateTime.now(), 1);
+      await tester.tap(find.byKey(const Key('home-period-picker-trigger')));
+      await _settle(tester);
+      expect(find.byType(BottomSheet), findsOneWidget);
+      if (curPeriod.month == 1) {
+        await tester.tap(find.byKey(const Key('ym-picker-prev-year')));
+        await _settle(tester);
+        await tester.tap(find.byKey(const Key('ym-picker-month-12')));
+      } else {
+        await tester.tap(
+          find.byKey(Key('ym-picker-month-${curPeriod.month - 1}')),
+        );
+      }
       await _settle(tester);
       expect(container.read(periodOffsetProvider), -1);
       expect(homeScrollOffset(), 0.0);
-      expect(find.byKey(const Key('home-reset-period-btn')), findsOneWidget);
 
-      // Scroll down again on previous month, then tap `回本月` -> resets period & jumps scroll to 0!
+      // Scroll down again on previous month, then tap `回到本月` in BottomSheet -> resets period & jumps scroll to 0!
       await tester.drag(
         find.byType(CustomScrollView).first,
         const Offset(0, -600),
       );
       await _settle(tester);
       expect(homeScrollOffset(), greaterThan(250.0));
-      await tester.tap(find.byKey(const Key('home-reset-period-btn')));
+      await tester.tap(find.byKey(const Key('home-period-picker-trigger')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('picker-reset-current-btn')));
       await _settle(tester);
       expect(container.read(periodOffsetProvider), 0);
       expect(homeScrollOffset(), 0.0);
@@ -1498,25 +1505,25 @@ void main() {
       });
       await _settle(tester);
 
-      // 2. Desktop expanded 1280x800 (pane width >= 560 -> asset pill shares 48dp pinned row)
+      // 2. Desktop expanded 1280x800 (single-row AppBar hosts period strip + asset summary pill)
       tester.platformDispatcher.clearTextScaleFactorTestValue();
       tester.view.physicalSize = const Size(1280, 800);
       setMode(() => forceDesktop = true);
       await _settle(tester);
       expect(tester.takeException(), isNull);
       expect(find.byType(Divider), findsNothing);
+      expect(find.byKey(const Key('home-pinned-period-header')), findsNothing);
 
-      final desktopInitialHeaderRect = tester.getRect(pinnedFinder);
-      expect(desktopInitialHeaderRect.height, 48.0);
+      final desktopInitialHeaderRect = tester.getRect(appBarFinder);
       expect(
         find.descendant(
-          of: pinnedFinder,
+          of: appBarFinder,
           matching: find.byKey(const Key('home-asset-summary-banner')),
         ),
         findsOneWidget,
       );
 
-      // Scroll down on desktop -> pinned header stays fixed; tap `上一期` -> jumps scroll to 0!
+      // Scroll down on desktop -> AppBar stays fixed; tap `上一期` -> jumps scroll to 0!
       await tester.drag(
         find.byType(CustomScrollView).first,
         const Offset(0, -600),
@@ -1524,7 +1531,7 @@ void main() {
       await _settle(tester);
       expect(homeScrollOffset(), greaterThan(250.0));
       expect(
-        (tester.getRect(pinnedFinder).top - desktopInitialHeaderRect.top).abs(),
+        (tester.getRect(appBarFinder).top - desktopInitialHeaderRect.top).abs(),
         lessThan(0.5),
       );
       await tester.tap(find.byTooltip('上一期'));
@@ -1534,31 +1541,23 @@ void main() {
       await tester.tap(find.byKey(const Key('home-reset-period-btn')));
       await _settle(tester);
 
-      // 3. Expanded desktop 1080x600 with detail pane open (master pane 479px < 560px):
-      // pinned header keeps single-row periodStrip, asset pill moves below into overview without overflow!
+      // 3. Expanded desktop 1080x600 with detail pane open:
+      // single-row AppBar keeps period strip + asset pill without overflow!
       await tester.tap(find.byKey(Key('record-$firstCurrentBillId')));
       await _settle(tester);
       expect(find.byKey(const Key('home-record-detail-pane')), findsOneWidget);
       tester.view.physicalSize = const Size(1080, 600);
       await _settle(tester);
       expect(tester.takeException(), isNull);
-      expect(tester.getRect(pinnedFinder).height, 48.0);
       expect(
         find.descendant(
-          of: pinnedFinder,
-          matching: find.byKey(const Key('home-asset-summary-banner')),
-        ),
-        findsNothing,
-      );
-      expect(
-        find.descendant(
-          of: find.byKey(const Key('home-desktop-overview')),
+          of: appBarFinder,
           matching: find.byKey(const Key('home-asset-summary-banner')),
         ),
         findsOneWidget,
       );
 
-      // 4. Medium desktop 900x700 (< 1080px): pinned header stays pinned & hideAssetMoney masks banner!
+      // 4. Medium desktop 900x700 (< 1080px): body asset banner respects hideAssetMoney & period switch jumps scroll to 0!
       await tester.runAsync(() async {
         final settingsSvc = await container.read(
           appSettingsServiceProvider.future,
@@ -1571,7 +1570,6 @@ void main() {
       tester.view.physicalSize = const Size(900, 700);
       await _settle(tester);
       expect(tester.takeException(), isNull);
-      expect(tester.getRect(pinnedFinder).height, 48.0);
       expect(find.text('净资产 ***'), findsOneWidget);
       expect(find.text('资产 *** · 负债 ***'), findsOneWidget);
 
@@ -1581,7 +1579,7 @@ void main() {
       );
       await _settle(tester);
       expect(homeScrollOffset(), greaterThan(250.0));
-      await tester.tap(find.byTooltip('上一期'));
+      await tester.sendKeyEvent(LogicalKeyboardKey.bracketLeft);
       await _settle(tester);
       expect(container.read(periodOffsetProvider), -1);
       expect(homeScrollOffset(), 0.0);

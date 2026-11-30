@@ -370,64 +370,62 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
     var selectedMonth = 1;
     var selectedDay = 1;
 
-    final added = await showDialog<String>(
+    final added = await showTallyAdaptiveSheetOrDialog<String>(
       context: context,
       builder: (dialogCtx) => StatefulBuilder(
         builder: (context, setDialogState) {
-          final isDesktop = DesktopAdaptive.isDesktop(context);
           final maxDay = daysInMonth(2024, selectedMonth);
           if (selectedDay > maxDay) selectedDay = maxDay;
-          final row = Row(
-            children: [
-              Expanded(
-                child: TallySelectField<int>(
-                  key: const Key('yearly_month_picker'),
-                  label: '月份',
-                  value: selectedMonth,
-                  isDense: true,
-                  options: [
-                    for (var m = 1; m <= 12; m++)
-                      TallySelectOption(value: m, label: '$m 月'),
-                  ],
-                  onChanged: (val) {
-                    setDialogState(() {
-                      selectedMonth = val;
-                      final nextMax = daysInMonth(2024, selectedMonth);
-                      if (selectedDay > nextMax) {
-                        selectedDay = nextMax;
-                      }
-                    });
-                  },
+          return TallyModalScaffold(
+            title: '添加每年记账月日',
+            body: Row(
+              children: [
+                Expanded(
+                  child: TallySelectField<int>(
+                    key: const Key('yearly_month_picker'),
+                    label: '月份',
+                    value: selectedMonth,
+                    isDense: true,
+                    options: [
+                      for (var m = 1; m <= 12; m++)
+                        TallySelectOption(value: m, label: '$m 月'),
+                    ],
+                    onChanged: (val) {
+                      setDialogState(() {
+                        selectedMonth = val;
+                        final nextMax = daysInMonth(2024, selectedMonth);
+                        if (selectedDay > nextMax) {
+                          selectedDay = nextMax;
+                        }
+                      });
+                    },
+                  ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: TallySelectField<int>(
-                  key: const Key('yearly_day_picker'),
-                  label: '日期',
-                  value: selectedDay,
-                  isDense: true,
-                  options: [
-                    for (var d = 1; d <= maxDay; d++)
-                      TallySelectOption(
-                        value: d,
-                        label: selectedMonth == 2 && d == 29
-                            ? '29 日(闰)'
-                            : '$d 日',
-                      ),
-                  ],
-                  onChanged: (val) {
-                    setDialogState(() => selectedDay = val);
-                  },
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TallySelectField<int>(
+                    key: const Key('yearly_day_picker'),
+                    label: '日期',
+                    value: selectedDay,
+                    isDense: true,
+                    options: [
+                      for (var d = 1; d <= maxDay; d++)
+                        TallySelectOption(
+                          value: d,
+                          label: selectedMonth == 2 && d == 29
+                              ? '29 日(闰)'
+                              : '$d 日',
+                        ),
+                    ],
+                    onChanged: (val) {
+                      setDialogState(() => selectedDay = val);
+                    },
+                  ),
                 ),
-              ),
-            ],
-          );
-          return AlertDialog(
-            title: const Text('添加每年记账月日'),
-            content: SizedBox(width: isDesktop ? 400 : 300, child: row),
+              ],
+            ),
             actions: [
-              TextButton(
+              TallySoftButton(
                 onPressed: () => Navigator.pop(dialogCtx),
                 child: const Text('取消'),
               ),

@@ -70,8 +70,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   }
 
   Future<void> _openCustomHexDialog(AppSettings current) async {
-    final hex = await showDialog<String>(
+    final hex = await showTallyAdaptiveSheetOrDialog<String>(
       context: context,
+      maxDialogWidth: 420,
       builder: (_) => _CustomThemeHexDialog(initialHex: current.themeSeedHex),
     );
     if (hex == null || !mounted) return;
@@ -87,25 +88,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   }
 
   Future<void> _confirmResetDefaults() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('恢复默认设置'),
-        content: const Text('将首页展示开关、默认记账类型与外观主题恢复为初始状态（不会影响账本数据或应用安全锁）。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            key: const Key('setting_confirm_reset_button'),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('恢复默认'),
-          ),
-        ],
-      ),
+    final confirmed = await showTallyConfirmSheetOrDialog(
+      context,
+      title: '恢复默认设置',
+      message: '将首页展示开关、默认记账类型与外观主题恢复为初始状态（不会影响账本数据或应用安全锁）。',
+      okLabel: '恢复默认',
     );
-    if (confirmed != true || !mounted) return;
+    if (!confirmed || !mounted) return;
     setState(() => _busy = true);
     try {
       final svc = await ref.read(appSettingsServiceProvider.future);
@@ -205,6 +194,17 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                           ? null
                           : (val) => _updateSettings(
                               settings.copyWith(showBadgeDots: val),
+                            ),
+                    ),
+                    SwitchListTile(
+                      key: const Key('setting_launch_quick_record_switch'),
+                      title: const Text('启动时直接打开记账页'),
+                      subtitle: const Text('每次重新打开应用时自动进入「记一笔」，保存或返回后回到明细首页'),
+                      value: settings.launchToQuickRecord,
+                      onChanged: _busy
+                          ? null
+                          : (val) => _updateSettings(
+                              settings.copyWith(launchToQuickRecord: val),
                             ),
                     ),
                     Padding(
@@ -767,7 +767,8 @@ class _CustomThemeHexDialogState extends State<_CustomThemeHexDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = DesktopAdaptive.isDesktop(context);
+    final theme = Theme.of(context);
+    final isDialog = DesktopAdaptive.useCenteredModalDialog(context);
     final field = TextField(
       key: const Key('theme_custom_hex_input'),
       controller: _hexCtrl,
@@ -783,7 +784,7 @@ class _CustomThemeHexDialogState extends State<_CustomThemeHexDialog> {
       }),
       onSubmitted: (_) => _submit(),
     );
-    final scheme = Theme.of(context).colorScheme;
+    final scheme = theme.colorScheme;
     final preview = Container(
       key: const Key('theme_custom_hex_preview'),
       width: 38,
@@ -808,27 +809,50 @@ class _CustomThemeHexDialogState extends State<_CustomThemeHexDialog> {
         Expanded(child: field),
       ],
     );
-    return AlertDialog(
-      title: const Text('自定义主题色'),
-      content: SingleChildScrollView(
-        child: isDesktop
-            ? ConstrainedBox(
-                constraints: const BoxConstraints(minWidth: 320, maxWidth: 380),
-                child: fieldRow,
-              )
-            : fieldRow,
+    final cancelButton = TallySoftButton(
+      onPressed: () => Navigator.of(context).pop(),
+      child: const Text('取消'),
+    );
+    final confirmButton = FilledButton(
+      key: const Key('theme_custom_hex_confirm_button'),
+      onPressed: _submit,
+      child: const Text('应用'),
+    );
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, isDialog ? 22 : 12, 20, 20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '自定义主题色',
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 16),
+          Flexible(child: SingleChildScrollView(child: fieldRow)),
+          const SizedBox(height: 16),
+          if (isDialog)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                cancelButton,
+                const SizedBox(width: 10),
+                confirmButton,
+              ],
+            )
+          else
+            Row(
+              children: [
+                Expanded(child: cancelButton),
+                const SizedBox(width: 12),
+                Expanded(child: confirmButton),
+              ],
+            ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          key: const Key('theme_custom_hex_confirm_button'),
-          onPressed: _submit,
-          child: const Text('应用'),
-        ),
-      ],
     );
   }
 }

@@ -46,7 +46,13 @@ ReconRecord reconRecordOf(LedgerRecord r) => ReconRecord(
 /// from the current asset balance.
 final reconciliationBalancesProvider =
     Provider.family<Map<String, BigInt>, int>((ref, assetId) {
-      final asset = ref.watch(assetProvider(assetId)).value;
+      final asset =
+          ref.watch(assetProvider(assetId)).value ??
+          ref
+              .watch(assetsProvider)
+              .value
+              ?.where((x) => x.id == assetId)
+              .firstOrNull;
       final records =
           ref.watch(assetRecordsProvider(assetId)).value ?? const [];
       if (asset == null) return const {};
@@ -61,7 +67,13 @@ final reconciliationBalancesProvider =
 /// Records for [assetId] grouped by calendar month with inflow/outflow totals.
 final assetMonthGroupsProvider =
     Provider.family<List<MonthFlowGroup<LedgerRecord>>, int>((ref, assetId) {
-      final asset = ref.watch(assetProvider(assetId)).value;
+      final asset =
+          ref.watch(assetProvider(assetId)).value ??
+          ref
+              .watch(assetsProvider)
+              .value
+              ?.where((x) => x.id == assetId)
+              .firstOrNull;
       final records =
           ref.watch(assetRecordsProvider(assetId)).value ?? const [];
       if (asset == null) return const [];

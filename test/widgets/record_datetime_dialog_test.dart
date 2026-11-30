@@ -534,21 +534,25 @@ void main() {
     );
 
     testWidgets(
-      'renders borderlessly with zero overflow across all 4 styles + keyboard input on 360x640 and 800x600 in light & dark themes',
+      'keeps exact zero height jump across all 4 styles + keyboard input, uses BottomSheet on phone and centered Dialog on tablet/desktop, with zero overflow in light & dark themes',
       (tester) async {
         addTearDown(() async {
           tester.view.reset();
           await tester.binding.setSurfaceSize(null);
         });
 
-        const viewports = <Size>[Size(360, 640), Size(800, 600)];
+        const cases = <({Size size, bool expectDialog})>[
+          (size: Size(360, 640), expectDialog: false),
+          (size: Size(800, 600), expectDialog: false),
+          (size: Size(1024, 768), expectDialog: true),
+        ];
         const themes = <ThemeMode>[ThemeMode.light, ThemeMode.dark];
 
-        for (final size in viewports) {
+        for (final c in cases) {
           for (final themeMode in themes) {
             tester.view.devicePixelRatio = 1.0;
-            tester.view.physicalSize = size;
-            await tester.binding.setSurfaceSize(size);
+            tester.view.physicalSize = c.size;
+            await tester.binding.setSurfaceSize(c.size);
 
             await tester.pumpWidget(
               _buildTestHost(
@@ -563,22 +567,37 @@ void main() {
             expect(
               tester.takeException(),
               isNull,
-              reason: 'Calendar overflow on $size / $themeMode',
+              reason: 'Calendar overflow on ${c.size} / $themeMode',
             );
 
-            // Borderless check: zero Divider / VerticalDivider and Dialog shape has BorderSide.none
-            final dialog = tester.widget<Dialog>(find.byType(Dialog));
-            final shape = dialog.shape! as RoundedRectangleBorder;
-            expect(shape.side, BorderSide.none);
+            final Finder surfaceFinder;
+            if (c.expectDialog) {
+              expect(find.byType(Dialog), findsOneWidget);
+              expect(find.byType(BottomSheet), findsNothing);
+              final dialog = tester.widget<Dialog>(find.byType(Dialog));
+              final shape = dialog.shape! as RoundedRectangleBorder;
+              expect(shape.side, BorderSide.none);
+              surfaceFinder = find.byType(Dialog);
+            } else {
+              expect(find.byType(BottomSheet), findsOneWidget);
+              expect(find.byType(Dialog), findsNothing);
+              surfaceFinder = find.byType(BottomSheet);
+            }
             expect(
               find.descendant(
-                of: find.byType(Dialog),
+                of: surfaceFinder,
                 matching: find.byType(Divider),
               ),
               findsNothing,
             );
 
-            // Style 2: Date 3-Col Wheel
+            final bodyFinder = find.byKey(
+              const Key('record-datetime-picker-body'),
+            );
+            final initialBodyHeight = tester.getSize(bodyFinder).height;
+            final initialSurfaceHeight = tester.getSize(surfaceFinder).height;
+
+            // Style 2: Date 3-Col Wheel -> 0px height jump!
             await tester.tap(
               find.byKey(const Key('datetime-toggle-style-btn')),
             );
@@ -586,19 +605,37 @@ void main() {
             expect(
               tester.takeException(),
               isNull,
-              reason: 'Date wheel overflow on $size / $themeMode',
+              reason: 'Date wheel overflow on ${c.size} / $themeMode',
+            );
+            expect(
+              tester.getSize(bodyFinder).height,
+              closeTo(initialBodyHeight, 0.1),
+              reason: 'Date wheel height jump on ${c.size} / $themeMode',
+            );
+            expect(
+              tester.getSize(surfaceFinder).height,
+              closeTo(initialSurfaceHeight, 0.1),
             );
 
-            // Style 3: Time 2-Col Wheel
+            // Style 3: Time 2-Col Wheel -> 0px height jump!
             await tester.tap(find.byKey(const Key('datetime-switch-mode-btn')));
             await tester.pumpAndSettle();
             expect(
               tester.takeException(),
               isNull,
-              reason: 'Time wheel overflow on $size / $themeMode',
+              reason: 'Time wheel overflow on ${c.size} / $themeMode',
+            );
+            expect(
+              tester.getSize(bodyFinder).height,
+              closeTo(initialBodyHeight, 0.1),
+              reason: 'Time wheel height jump on ${c.size} / $themeMode',
+            );
+            expect(
+              tester.getSize(surfaceFinder).height,
+              closeTo(initialSurfaceHeight, 0.1),
             );
 
-            // Style 4a: Time 24h Clock Dial
+            // Style 4a: Time 24h Clock Dial -> 0px height jump!
             await tester.tap(
               find.byKey(const Key('datetime-toggle-style-btn')),
             );
@@ -606,12 +643,27 @@ void main() {
             expect(
               tester.takeException(),
               isNull,
-              reason: 'Clock dial overflow on $size / $themeMode',
+              reason: 'Clock dial overflow on ${c.size} / $themeMode',
+            );
+            expect(
+              tester.getSize(bodyFinder).height,
+              closeTo(initialBodyHeight, 0.1),
+              reason: 'Clock dial height jump on ${c.size} / $themeMode',
+            );
+            expect(
+              tester.getSize(surfaceFinder).height,
+              closeTo(initialSurfaceHeight, 0.1),
             );
 
-            // Style 4b: Time Inline Keyboard Input with simulated OS keyboard inset
+            // Style 4b: Time Inline Keyboard Input -> 0px height jump without IME, zero overflow with IME!
             await tester.tap(
               find.byKey(const Key('datetime-dial-input-toggle')),
+            );
+            await tester.pumpAndSettle();
+            expect(
+              tester.getSize(bodyFinder).height,
+              closeTo(initialBodyHeight, 0.1),
+              reason: 'Dial keyboard height jump on ${c.size} / $themeMode',
             );
             tester.view.viewInsets = const FakeViewPadding(
               left: 0,
@@ -623,7 +675,7 @@ void main() {
             expect(
               tester.takeException(),
               isNull,
-              reason: 'Dial keyboard input overflow on $size / $themeMode',
+              reason: 'Dial keyboard input overflow on ${c.size} / $themeMode',
             );
             tester.view.viewInsets = FakeViewPadding.zero;
             await tester.pumpAndSettle();

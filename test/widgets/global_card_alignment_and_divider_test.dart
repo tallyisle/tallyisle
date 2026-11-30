@@ -670,11 +670,20 @@ void main() {
           reason: 'Desktop daily card right edge must inset 16px from 1280px',
         );
 
+        final deskTitleRect = tester.getRect(
+          find.descendant(of: find.byType(AppBar), matching: find.text('账单明细')),
+        );
         expect(
-          (deskPeriodStripRect.left - deskDay2Rect.left).abs(),
+          (deskTitleRect.left - deskDay2Rect.left).abs(),
           lessThan(0.5),
           reason:
-              'Desktop period strip left (${deskPeriodStripRect.left}) vs daily card left (${deskDay2Rect.left})',
+              'Desktop AppBar title left (${deskTitleRect.left}) vs daily card left (${deskDay2Rect.left})',
+        );
+        expect(
+          (deskPeriodStripRect.left - (deskTitleRect.right + 12.0)).abs(),
+          lessThan(0.5),
+          reason:
+              'Desktop period strip left (${deskPeriodStripRect.left}) vs title right + 12 (${deskTitleRect.right + 12.0})',
         );
         expect(
           (deskAssetRect.right - deskDay2Rect.right).abs(),

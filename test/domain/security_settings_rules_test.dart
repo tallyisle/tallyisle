@@ -587,6 +587,7 @@ void main() {
       );
 
       expect(AppSettings.defaults.showBadgeDots, isTrue);
+      expect(AppSettings.defaults.launchToQuickRecord, isFalse);
 
       const custom = AppSettings(
         showBalanceChangeRecordOnHome: true,
@@ -596,23 +597,34 @@ void main() {
         themeMode: AppThemeModePreference.dark,
         themeSeedHex: '2E7D32',
         showBadgeDots: false,
+        launchToQuickRecord: true,
       );
       expect(custom.toJson()['showBadgeDots'], isFalse);
+      expect(custom.toJson()['launchToQuickRecord'], isTrue);
       expect(custom.validated(), custom);
       expect(AppSettings.parse(custom.encode()), custom);
       expect(custom.copyWith(showBadgeDots: true), isNot(equals(custom)));
       expect(custom.copyWith(showBadgeDots: true).showBadgeDots, isTrue);
+      expect(
+        custom.copyWith(launchToQuickRecord: false),
+        isNot(equals(custom)),
+      );
+      expect(
+        custom.copyWith(launchToQuickRecord: false).launchToQuickRecord,
+        isFalse,
+      );
       expect(AppSettings.parse(null), AppSettings.defaults);
 
-      // Legacy 9-field JSON without `showBadgeDots` falls back seamlessly to `true`.
+      // Legacy JSON without `showBadgeDots` or `launchToQuickRecord` falls back seamlessly.
       const legacyJson =
           '{"showBalanceChangeRecordOnHome":true,"showHomeAssetSummaryBanner":false,"showHomeBudgetCard":true,"showRecordBudgetHint":true,"recordBudgetHintMode":"auto","defaultRecordType":0,"themeMode":"system","themeSeedHex":"138EAA","hideAssetMoney":false}';
       final parsedLegacy = AppSettings.parse(legacyJson);
       expect(parsedLegacy.showBadgeDots, isTrue);
+      expect(parsedLegacy.launchToQuickRecord, isFalse);
       expect(parsedLegacy.showBalanceChangeRecordOnHome, isTrue);
       expect(parsedLegacy.showHomeAssetSummaryBanner, isFalse);
 
-      // Non-boolean `showBadgeDots` throws corruptData failure.
+      // Non-boolean `showBadgeDots` or `launchToQuickRecord` throws corruptData failure.
       expect(
         () => AppSettings.parse('{"showBadgeDots":"yes"}'),
         throwsA(
@@ -621,6 +633,18 @@ void main() {
       );
       expect(
         () => AppSettings.parse('{"showBadgeDots":1}'),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.corruptData),
+        ),
+      );
+      expect(
+        () => AppSettings.parse('{"launchToQuickRecord":"yes"}'),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.corruptData),
+        ),
+      );
+      expect(
+        () => AppSettings.parse('{"launchToQuickRecord":1}'),
         throwsA(
           isA<Failure>().having((f) => f.code, 'code', FailureCode.corruptData),
         ),

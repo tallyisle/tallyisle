@@ -7,16 +7,20 @@ import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
+import 'package:tallyisle/data/settings/app_settings_service.dart';
 import 'package:tallyisle/domain/ledger/asset_json.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/app_settings_rules.dart';
+import 'package:tallyisle/domain/rules/credit_cycle.dart';
 import 'package:tallyisle/features/assets/asset_detail_page.dart';
 import 'package:tallyisle/features/assets/asset_editor_page.dart';
+import 'package:tallyisle/features/assets/credit_providers.dart';
 import 'package:tallyisle/features/common/catalog_icons.dart';
 import 'package:tallyisle/features/common/tally_form_fields.dart';
 
 void main() {
   testWidgets(
-    'credit account detail defaults to first-screen flows, supports statement tab folding, and filters flows on statement card tap',
+    'credit account annual accordion defaults to expanding active cycle only, toggles other cycles in-place, folds future empty periods, and preserves exact recon balances',
     (tester) async {
       final db = AppDatabase(NativeDatabase.memory());
       final container = ProviderContainer(
@@ -24,8 +28,6 @@ void main() {
       );
 
       final ledger = await container.read(ledgerServiceProvider.future);
-      // Pin deterministic dates inside current year so both an active/recent
-      // bill and an older cycle bill exist.
       final now = DateTime.now();
       final info = CreditInfo()
         ..billDay = 10
@@ -41,33 +43,32 @@ void main() {
         creditInfo: info.encode(),
       );
 
+      final activePeriod = currentCreditPeriodForToday(
+        creditInfo: info,
+        today: now,
+      );
+      final prevPeriod = adjacentCreditPeriod(
+        current: activePeriod,
+        creditInfo: info,
+        delta: -1,
+      );
+
       final recentTime = DateTime(
-        now.year,
-        now.month,
-        now.day,
+        activePeriod.start.year,
+        activePeriod.start.month,
+        activePeriod.start.day,
         12,
       ).millisecondsSinceEpoch;
-      final prevMonthYear = now.month == 1 ? now.year - 1 : now.year;
-      final prevMonth = now.month == 1 ? 12 : now.month - 1;
       final olderTime = DateTime(
-        prevMonthYear,
-        prevMonth,
-        5,
+        prevPeriod.start.year,
+        prevPeriod.start.month,
+        prevPeriod.start.day,
         10,
       ).millisecondsSinceEpoch;
 
-      await ledger.saveRecord(
-        commandId: 'cmd-expense-recent',
-        draft: RecordDraft(
-          bookId: 1,
-          type: RecordType.expense,
-          money: Money.parse('400.00'),
-          assetId: cardId,
-          recordTime: recentTime,
-          categoryId: 1,
-          remark: '测试消费',
-        ),
-      );
+      // Save older record (-180.00) and active-period record (-400.00).
+      // Final card balance = -1500 - 180 - 400 = -2080.00.
+      // After older record = -1680.00; after recent record = -2080.00.
       await ledger.saveRecord(
         commandId: 'cmd-expense-older',
         draft: RecordDraft(
@@ -78,6 +79,18 @@ void main() {
           recordTime: olderTime,
           categoryId: 1,
           remark: '上期聚餐',
+        ),
+      );
+      await ledger.saveRecord(
+        commandId: 'cmd-expense-recent',
+        draft: RecordDraft(
+          bookId: 1,
+          type: RecordType.expense,
+          money: Money.parse('400.00'),
+          assetId: cardId,
+          recordTime: recentTime,
+          categoryId: 1,
+          remark: '测试消费',
         ),
       );
 
@@ -107,41 +120,80 @@ void main() {
       await tester.tap(find.text('招行经典白'));
       await settle();
 
-      // 1. Unified dual-metric header + sticky bar + flows are immediately visible
-      //    on the first screen WITHOUT scrolling!
+      // 1. Unified dual-metric header + permanent sticky year switcher + recon switch (no dual tabs!)
       expect(find.text('信用账户'), findsOneWidget);
       expect(find.byKey(const Key('credit-current-debt')), findsOneWidget);
       expect(find.byKey(const Key('credit-usable-limit')), findsOneWidget);
       expect(find.byKey(const Key('asset-sticky-control-bar')), findsOneWidget);
-      expect(find.byKey(const Key('reconciliation-switch')), findsOneWidget);
-      expect(find.text('-400.00'), findsOneWidget);
-      expect(find.textContaining('测试消费'), findsOneWidget);
-      expect(find.byType(RecordTypeIconAvatar), findsWidgets);
-      // Redundant self-account name is omitted from single-account expense subtitle.
-      expect(find.textContaining('招行经典白 · 测试消费'), findsNothing);
-
-      // 2. Switch to "账期账单" tab.
-      await tester.tap(find.byKey(const Key('credit-tab-statements')));
-      await settle();
-
       expect(find.byKey(const Key('statement-year-label')), findsOneWidget);
-      expect(find.text('${now.year}年'), findsOneWidget);
-      expect(find.byIcon(Icons.arrow_drop_down), findsNothing);
-      expect(find.textContaining('期账单'), findsWidgets);
+      expect(find.byKey(const Key('reconciliation-switch')), findsOneWidget);
+      expect(find.byKey(const Key('credit-tab-flows')), findsNothing);
+      expect(find.byKey(const Key('credit-tab-statements')), findsNothing);
 
-      // Test StickyStatementYearSwitcher prev/reset + year-only picker dialog.
-      await tester.tap(find.byKey(const Key('statement-year-prev')));
-      await settle();
-      expect(find.text('${now.year - 1}年'), findsOneWidget);
-      expect(find.byKey(const Key('statement-year-reset')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('statement-year-reset')));
-      await settle();
-      expect(find.text('${now.year}年'), findsOneWidget);
+      // If activePeriod belongs to next calendar year (e.g. late Dec), step year if needed
+      if (activePeriod.year != now.year) {
+        await tester.tap(find.byKey(const Key('statement-year-next')));
+        await settle();
+      } else {
+        expect(find.text('${now.year}年'), findsOneWidget);
+        // Active period is expanded by default ('测试消费' visible), while older period is collapsed ('上期聚餐' hidden)!
+        expect(find.textContaining('测试消费'), findsOneWidget);
+        expect(find.byType(RecordTypeIconAvatar), findsWidgets);
+        expect(find.textContaining('招行经典白 · 测试消费'), findsNothing);
+        expect(find.textContaining('上期聚餐'), findsNothing);
+      }
 
+      // 2. Enable reconciliation mode -> active period record shows '欠款 2080.00'
+      await tester.tap(find.byKey(const Key('reconciliation-switch')));
+      await settle();
+      if (activePeriod.year == now.year) {
+        expect(find.text('欠款 2080.00'), findsWidgets);
+      }
+
+      // 3. Expand previous period header in-place -> reveals '上期聚餐' and exact '欠款 1680.00'!
+      if (prevPeriod.year != container.read(creditSelectedYearProvider)) {
+        await tester.tap(find.byKey(const Key('statement-year-prev')));
+        await settle();
+      }
+      final prevToggle = find.byKey(
+        Key(
+          'credit-period-toggle-${prevPeriod.year}-${prevPeriod.periodIndex}',
+        ),
+      );
+      await tester.ensureVisible(prevToggle);
+      await settle();
+      await tester.tap(prevToggle);
+      await settle();
+      expect(find.textContaining('上期聚餐'), findsOneWidget);
+      expect(find.text('欠款 1680.00'), findsOneWidget);
+
+      // Issued unpaid period capsule shows soft dot when showBadgeDots == true, hides when false!
+      final dotKey = Key(
+        'credit-period-pending-dot-${prevPeriod.year}-${prevPeriod.periodIndex}',
+      );
+      expect(find.byKey(dotKey), findsOneWidget);
+      await AppSettingsService(db).saveSettings(
+        commandId: 'hide-crd-dots',
+        settings: AppSettings.defaults.copyWith(showBadgeDots: false),
+      );
+      await settle();
+      expect(find.byKey(dotKey), findsNothing);
+
+      // Tap prevToggle again -> collapses previous period in-place!
+      await tester.tap(prevToggle);
+      await settle();
+      expect(find.textContaining('上期聚餐'), findsNothing);
+
+      // 4. Future unstarted empty periods are folded behind '查看全年 12 期' button
+      if (container.read(creditSelectedYearProvider) != now.year) {
+        await tester.tap(find.byKey(const Key('statement-year-reset')));
+        await settle();
+      }
       final futureToggle = find.byKey(
         const Key('credit-toggle-future-periods'),
       );
       if (futureToggle.evaluate().isNotEmpty) {
+        expect(find.textContaining('查看全年 12 期'), findsOneWidget);
         final foldedCount = find.textContaining('期账单').evaluate().length;
         expect(foldedCount, lessThan(12));
         await tester.ensureVisible(futureToggle);
@@ -154,66 +206,14 @@ void main() {
         );
       }
 
-      // 3. Tap the topmost visible statement card with a bill to filter flows to that cycle.
-      final targetCard = find.widgetWithText(Card, '1笔').evaluate().isNotEmpty
-          ? find.widgetWithText(Card, '1笔').first
-          : find.byWidgetPredicate((w) {
-              final k = w.key;
-              return k is ValueKey<String> &&
-                  k.value.startsWith('credit-statement-card-');
-            }).first;
-      await tester.ensureVisible(targetCard);
+      // 5. Switch to previous year -> all periods collapsed by default + reset pill appears
+      await tester.tap(find.byKey(const Key('statement-year-prev')));
       await settle();
-      await tester.tap(targetCard);
+      expect(find.text('${now.year - 1}年'), findsOneWidget);
+      expect(find.byKey(const Key('statement-year-reset')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('statement-year-reset')));
       await settle();
-
-      // Automatically switched back to "流水明细" with continuous period filter bar!
-      expect(find.byKey(const Key('credit-period-filter-bar')), findsOneWidget);
-      expect(find.byKey(const Key('flow-filter-prev')), findsOneWidget);
-      expect(find.byKey(const Key('flow-filter-next')), findsOneWidget);
-      expect(find.byKey(const Key('flow-filter-pick')), findsOneWidget);
-      expect(
-        find.byKey(const Key('clear-credit-period-filter')),
-        findsOneWidget,
-      );
-
-      // Step to previous period via continuous nav button & verify no crash/overflow.
-      await tester.tap(find.byKey(const Key('flow-filter-prev')));
-      await settle();
-      expect(find.byKey(const Key('credit-period-filter-bar')), findsOneWidget);
-
-      // Tap period picker trigger on filter bar -> opens 3x4 credit period picker!
-      await tester.tap(find.byKey(const Key('flow-filter-pick')));
-      await settle();
-      expect(find.byKey(const Key('cp-picker-period-1')), findsOneWidget);
-      expect(find.byKey(const Key('cp-picker-period-12')), findsOneWidget);
-      expect(find.byIcon(Icons.arrow_drop_down), findsNothing);
-      await tester.tap(find.byKey(const Key('cp-picker-period-4')));
-      await settle();
-      expect(find.textContaining('第4期'), findsWidgets);
-
-      // Clear period filter -> restores unfiltered flow view.
-      await tester.tap(find.byKey(const Key('clear-credit-period-filter')));
-      await settle();
-      expect(find.byKey(const Key('credit-period-filter-bar')), findsNothing);
-      expect(find.text('-400.00'), findsOneWidget);
-      expect(find.text('-180.00'), findsOneWidget);
-
-      // Tap calendar quick-jump button on sticky bar -> opens credit period picker!
-      await tester.tap(find.byKey(const Key('asset-flow-period-picker-btn')));
-      await settle();
-      expect(
-        find.byKey(const Key('cp-picker-toggle-year-grid')),
-        findsOneWidget,
-      );
-      await tester.tap(find.byKey(const Key('cp-picker-toggle-year-grid')));
-      await settle();
-      expect(find.byKey(Key('cp-picker-year-${now.year}')), findsOneWidget);
-      await tester.tap(find.byKey(Key('cp-picker-year-${now.year}')));
-      await settle();
-      await tester.tap(find.byKey(const Key('cp-picker-period-1')));
-      await settle();
-      expect(find.byKey(const Key('credit-period-filter-bar')), findsOneWidget);
+      expect(find.text('${now.year}年'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox());
       await settle();
@@ -222,7 +222,7 @@ void main() {
   );
 
   testWidgets(
-    '360x640 @ 1.2x text scale: zero overflow on Fund & Credit sticky year switcher (with reset pill), filter bars, and 3x4 credit period picker dialog',
+    '360x640 @ 1.2x text scale: zero overflow on Fund & Credit annual accordions, sticky year switcher (with reset pill), and reconciliation mode',
     (tester) async {
       tester.view.physicalSize = const Size(360, 640);
       tester.view.devicePixelRatio = 1.0;
@@ -282,7 +282,7 @@ void main() {
           recordTime: DateTime(
             now.year,
             now.month,
-            5,
+            now.day,
             12,
           ).millisecondsSinceEpoch,
           categoryId: 1,
@@ -315,16 +315,15 @@ void main() {
         ),
       );
 
-      // 1. Fund account @ 360x640 1.2x
+      // 1. Fund account @ 360x640 1.2x (sticky year + reset pill + recon switch!)
       await tester.pumpWidget(wrap(AssetDetailPage(assetId: fundId)));
       await settle();
       expect(tester.takeException(), isNull);
 
-      await tester.tap(find.byKey(const Key('fund-tab-statements')));
+      await tester.tap(find.byKey(const Key('reconciliation-switch')));
       await settle();
       expect(tester.takeException(), isNull);
 
-      // Trigger reset pill next to year switcher on narrow 360dp @ 1.2x!
       await tester.tap(find.byKey(const Key('statement-year-prev')));
       await settle();
       expect(tester.takeException(), isNull);
@@ -333,19 +332,14 @@ void main() {
 
       await tester.tap(find.byKey(const Key('statement-year-reset')));
       await settle();
-      await tester.tap(
-        find.byKey(Key('fund-statement-card-${now.year}-${now.month}')),
-      );
-      await settle();
       expect(tester.takeException(), isNull);
-      expect(find.byKey(const Key('fund-month-filter-bar')), findsOneWidget);
 
-      // 2. Credit account @ 360x640 1.2x
+      // 2. Credit account @ 360x640 1.2x (sticky year + reset pill + recon switch!)
       await tester.pumpWidget(wrap(AssetDetailPage(assetId: creditId)));
       await settle();
       expect(tester.takeException(), isNull);
 
-      await tester.tap(find.byKey(const Key('credit-tab-statements')));
+      await tester.tap(find.byKey(const Key('reconciliation-switch')));
       await settle();
       expect(tester.takeException(), isNull);
 
@@ -354,20 +348,12 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('statement-year-reset')), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('credit-tab-flows')));
+      await tester.tap(find.byKey(const Key('statement-year-label')));
       await settle();
       expect(tester.takeException(), isNull);
-
-      // Open 3x4 credit period picker dialog @ 360x640 1.2x!
-      await tester.tap(find.byKey(const Key('asset-flow-period-picker-btn')));
+      await tester.tap(find.byKey(Key('y-picker-year-${now.year}')));
       await settle();
       expect(tester.takeException(), isNull);
-      expect(find.byKey(const Key('cp-picker-period-12')), findsOneWidget);
-
-      await tester.tap(find.byKey(const Key('cp-picker-period-4')));
-      await settle();
-      expect(tester.takeException(), isNull);
-      expect(find.byKey(const Key('credit-period-filter-bar')), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox());
       await settle();
@@ -426,7 +412,6 @@ void main() {
       await tester.enterText(find.byKey(const Key('asset-name')), '测试范围卡');
       await settle();
 
-      // Open bill-day picker: verify 29 & 30 are present and pick 30
       final billDayField = find.byKey(const Key('bill-day'));
       await tester.ensureVisible(billDayField);
       await settle();
@@ -442,7 +427,6 @@ void main() {
         '每月 30 日',
       );
 
-      // Switch repayment mode to fixedRange (defaults 20..23)
       final modeField = find.byKey(const Key('repay-mode'));
       await tester.ensureVisible(modeField);
       await settle();
@@ -455,7 +439,6 @@ void main() {
       expect(find.byKey(const Key('repay-day-end')), findsOneWidget);
       expect(find.textContaining('每月 20～23 日'), findsOneWidget);
 
-      // Verify afterBillRange validation rejects end < start
       await tester.tap(modeField);
       await settle();
       await tester.tap(find.byKey(const Key('repay-mode-afterBillRange')));
@@ -474,7 +457,6 @@ void main() {
       expect(find.byKey(const Key('asset-error')), findsOneWidget);
       expect(find.textContaining('结束天数不能小于起始天数'), findsOneWidget);
 
-      // Switch back to fixedRange and save cleanly
       await tester.drag(find.byType(ListView), const Offset(0, 350));
       await settle();
       await tester.ensureVisible(modeField);
@@ -496,17 +478,13 @@ void main() {
       expect(savedInfo.repaymentDayEnd, 23);
       expect(savedInfo.repaymentMode, CreditRepaymentMode.fixedRange);
 
-      // 2. Render AssetDetailPage & CreditSection for fixedRange card
+      // 2. Render AssetDetailPage & CreditSection accordion directly on first screen!
       await tester.pumpWidget(wrap(AssetDetailPage(assetId: rangeCard.id)));
       await settle();
       expect(tester.takeException(), isNull);
       expect(find.textContaining('每月 30 日'), findsOneWidget);
       expect(find.textContaining('每月 20～23 日'), findsOneWidget);
       expect(find.textContaining('天免息期'), findsOneWidget);
-
-      await tester.tap(find.byKey(const Key('credit-tab-statements')));
-      await settle();
-      expect(tester.takeException(), isNull);
       expect(find.textContaining('还款 '), findsWidgets);
       expect(find.textContaining('~'), findsWidgets);
 
@@ -531,10 +509,6 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.textContaining('还款日 未设置'), findsOneWidget);
       expect(find.textContaining('天免息期'), findsNothing);
-
-      await tester.tap(find.byKey(const Key('credit-tab-statements')));
-      await settle();
-      expect(tester.takeException(), isNull);
       expect(find.textContaining('· 还款 '), findsNothing);
 
       // 4. Reload fixedRange card in AssetEditorPage -> restores fixedRange mode & fields

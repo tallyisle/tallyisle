@@ -507,59 +507,51 @@ class _BillImagesPageState extends ConsumerState<BillImagesPage> {
   }
 
   Future<void> _openEntryDetail(_GalleryEntry entry) async {
-    final remove = await showDialog<bool>(
+    final remove = await showTallyAdaptiveSheetOrDialog<bool>(
       context: context,
+      maxDialogWidth: 720,
+      maxDialogHeight: 620,
       builder: (ctx) {
         final dt = DateTime.fromMillisecondsSinceEpoch(entry.record.recordTime);
         final isDesktop = DesktopAdaptive.isDesktop(ctx);
         final mq = MediaQuery.sizeOf(ctx);
-        final boxW = (mq.width - 112).clamp(260.0, 680.0);
-        final boxH = (mq.height - 240).clamp(180.0, 460.0);
-        final detailBody = Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              width: isDesktop ? boxW : 280,
-              height: isDesktop ? boxH : 220,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: isDesktop
-                    ? InteractiveViewer(
-                        minScale: 0.5,
-                        maxScale: 4.0,
-                        child: _AttachmentImageBox(
+        final boxW = (mq.width - 112).clamp(260.0, 660.0);
+        final boxH = (mq.height - 280).clamp(180.0, 420.0);
+        return TallyModalScaffold(
+          title:
+              '${RecordType.names[entry.record.type] ?? '账单'} · ${formatMinor(entry.record.moneyMinor.abs())}',
+          body: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: isDesktop ? boxW : double.infinity,
+                height: isDesktop ? boxH : 220,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: isDesktop
+                      ? InteractiveViewer(
+                          minScale: 0.5,
+                          maxScale: 4.0,
+                          child: _AttachmentImageBox(
+                            fileName: entry.fileName,
+                            fit: BoxFit.contain,
+                          ),
+                        )
+                      : _AttachmentImageBox(
                           fileName: entry.fileName,
                           fit: BoxFit.contain,
                         ),
-                      )
-                    : _AttachmentImageBox(
-                        fileName: entry.fileName,
-                        fit: BoxFit.contain,
-                      ),
+                ),
               ),
-            ),
-            const SizedBox(height: 12),
-            Text('时间：${formatDateTime(dt)}'),
-            if (entry.record.remark.isNotEmpty)
-              Text('备注：${entry.record.remark}'),
-          ],
-        );
-        return AlertDialog(
-          title: Text(
-            '${RecordType.names[entry.record.type] ?? '账单'} · ${formatMinor(entry.record.moneyMinor.abs())}',
+              const SizedBox(height: 12),
+              Text('时间：${formatDateTime(dt)}'),
+              if (entry.record.remark.isNotEmpty)
+                Text('备注：${entry.record.remark}'),
+            ],
           ),
-          content: isDesktop
-              ? ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    maxWidth: 720,
-                    maxHeight: 560,
-                  ),
-                  child: SingleChildScrollView(child: detailBody),
-                )
-              : detailBody,
           actions: [
-            TextButton(
+            TallySoftButton(
               key: const Key('gallery-remove-image-btn'),
               onPressed: () => Navigator.pop(ctx, true),
               child: Text(

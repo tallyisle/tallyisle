@@ -99,13 +99,14 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
     var autoCopy = extra?.autoCopy ?? false;
     var forward = extra?.forward ?? false;
 
-    showDialog<void>(
+    final pageContext = context;
+    showTallyAdaptiveSheetOrDialog<void>(
       context: context,
       builder: (dialogCtx) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          final isDesktop = DesktopAdaptive.isDesktop(context);
-          final dialogContent = SingleChildScrollView(
-            child: Column(
+        builder: (ctx, setDialogState) {
+          return TallyModalScaffold(
+            title: existing == null ? '设置总预算' : '修改总预算',
+            body: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -140,29 +141,18 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                 ),
               ],
             ),
-          );
-          return AlertDialog(
-            title: Text(existing == null ? '设置总预算' : '修改总预算'),
-            content: isDesktop
-                ? ConstrainedBox(
-                    constraints: const BoxConstraints(
-                      minWidth: 360,
-                      maxWidth: 420,
-                    ),
-                    child: dialogContent,
-                  )
-                : dialogContent,
             actions: [
               if (existing != null)
                 TextButton(
                   key: const Key('delete_total_budget_button'),
                   style: TextButton.styleFrom(
-                    foregroundColor: Theme.of(context).colorScheme.error,
+                    foregroundColor: Theme.of(ctx).colorScheme.error,
                   ),
                   onPressed: () async {
                     Navigator.pop(dialogCtx);
+                    if (!pageContext.mounted) return;
                     final confirmed = await confirm(
-                      context,
+                      pageContext,
                       title: '删除总预算',
                       message: '确定要删除当期总预算吗？',
                     );
@@ -183,7 +173,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                   },
                   child: const Text('删除'),
                 ),
-              TextButton(
+              TallySoftButton(
                 onPressed: () => Navigator.pop(dialogCtx),
                 child: const Text('取消'),
               ),
@@ -221,8 +211,8 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
 
                     if (dialogCtx.mounted) Navigator.pop(dialogCtx);
                   } catch (e) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
+                    if (pageContext.mounted) {
+                      ScaffoldMessenger.of(pageContext).showSnackBar(
                         SnackBar(content: Text('保存失败: ${safeMessage(e)}')),
                       );
                     }
@@ -234,7 +224,9 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
+    });
   }
 
   void _showCategoryBudgetDialog(
@@ -264,13 +256,14 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
         ? (isExpense ? '添加支出分类预算' : '添加储蓄预算')
         : (isExpense ? '修改支出分类预算' : '修改储蓄预算');
 
-    showDialog<void>(
+    final pageContext = context;
+    showTallyAdaptiveSheetOrDialog<void>(
       context: context,
       builder: (dialogCtx) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          final isDesktop = DesktopAdaptive.isDesktop(context);
-          final dialogContent = SingleChildScrollView(
-            child: Column(
+        builder: (ctx, setDialogState) {
+          return TallyModalScaffold(
+            title: title,
+            body: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -320,24 +313,18 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                 ),
               ],
             ),
-          );
-          return AlertDialog(
-            title: Text(title),
-            content: SizedBox(
-              width: isDesktop ? 380 : double.maxFinite,
-              child: dialogContent,
-            ),
             actions: [
               if (existing != null)
                 TextButton(
                   key: const Key('delete_category_budget_button'),
                   style: TextButton.styleFrom(
-                    foregroundColor: Theme.of(context).colorScheme.error,
+                    foregroundColor: Theme.of(ctx).colorScheme.error,
                   ),
                   onPressed: () async {
                     Navigator.pop(dialogCtx);
+                    if (!pageContext.mounted) return;
                     final confirmed = await confirm(
-                      context,
+                      pageContext,
                       title: '删除分类预算',
                       message: '确定要删除此分类预算吗？',
                     );
@@ -358,7 +345,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                   },
                   child: const Text('删除'),
                 ),
-              TextButton(
+              TallySoftButton(
                 onPressed: () => Navigator.pop(dialogCtx),
                 child: const Text('取消'),
               ),
@@ -400,8 +387,8 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
 
                     if (dialogCtx.mounted) Navigator.pop(dialogCtx);
                   } catch (e) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
+                    if (pageContext.mounted) {
+                      ScaffoldMessenger.of(pageContext).showSnackBar(
                         SnackBar(content: Text('保存失败: ${safeMessage(e)}')),
                       );
                     }
@@ -413,7 +400,9 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
+    });
   }
 
   void _openDrilldown(

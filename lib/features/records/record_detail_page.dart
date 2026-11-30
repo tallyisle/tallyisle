@@ -550,8 +550,9 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
         )
         .toList();
     final currencySymbol = _symbolForCurrency(originCurrency);
-    final input = await showDialog<_LinkDialogResult>(
+    final input = await showTallyAdaptiveSheetOrDialog<_LinkDialogResult>(
       context: context,
+      maxDialogWidth: 440,
       builder: (_) => _LinkDialog(
         title: refund ? '添加退款' : '登记报销款',
         assets: sameCurrencyAssets,
@@ -621,16 +622,18 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
         )
         .toList();
     final currencySymbol = _symbolForCurrency(originCurrency);
-    final input = await showDialog<_SettleAdvanceDialogResult>(
-      context: context,
-      builder: (_) => _SettleAdvanceDialog(
-        isIncome: r.type == RecordType.advanceIncome,
-        defaultAmount: formatMinor(r.moneyMinor),
-        assets: sameCurrencyAssets,
-        initialAsset: r.assetId,
-        currencySymbol: currencySymbol,
-      ),
-    );
+    final input =
+        await showTallyAdaptiveSheetOrDialog<_SettleAdvanceDialogResult>(
+          context: context,
+          maxDialogWidth: 440,
+          builder: (_) => _SettleAdvanceDialog(
+            isIncome: r.type == RecordType.advanceIncome,
+            defaultAmount: formatMinor(r.moneyMinor),
+            assets: sameCurrencyAssets,
+            initialAsset: r.assetId,
+            currencySymbol: currencySymbol,
+          ),
+        );
     if (input == null || !mounted) return;
     setState(() {
       busy = true;
@@ -1569,78 +1572,40 @@ typedef _SettleAdvanceDialogResult = ({
   String remark,
 });
 
-Future<DateTime?> _pickDialogDateTime({
-  required BuildContext context,
+void _persistDetailDateTimeStyles({
   required WidgetRef ref,
-  required DateTime current,
   required CommandIds styleIds,
   required int Function() nextSeq,
-  RecordDatePickerStyle? localDateStyle,
-  RecordTimePickerStyle? localTimeStyle,
-  required void Function(
-    RecordDatePickerStyle dateStyle,
-    RecordTimePickerStyle timeStyle,
-  )
-  onLocalStylesUpdated,
-}) async {
-  var diyConfig = ref.read(diyToolbarConfigProvider).value;
-  if (diyConfig == null && ref.exists(databaseProvider)) {
+  required RecordDatePickerStyle nextDate,
+  required RecordTimePickerStyle nextTime,
+}) {
+  if (!ref.exists(databaseProvider)) return;
+  final providerSnapshot = ref.read(diyToolbarConfigProvider).value;
+  final serviceFuture = ref.read(billAttachmentServiceProvider.future);
+  final seq = nextSeq();
+  unawaited(() async {
     try {
-      final service = await ref.read(billAttachmentServiceProvider.future);
-      diyConfig = await service.getDiyToolbarConfig();
-    } catch (_) {
-      diyConfig = DiyToolbarConfig.defaults();
-    }
-  }
-  diyConfig ??= DiyToolbarConfig.defaults();
-  if (!context.mounted) return null;
-  final effectiveDateStyle = localDateStyle ?? diyConfig.datePickerStyle;
-  final effectiveTimeStyle = localTimeStyle ?? diyConfig.timePickerStyle;
-  final res = await showRecordDateTimeDialog(
-    context: context,
-    initialDateTime: current,
-    firstDate: DateTime(2000),
-    lastDate: DateTime(2100, 12, 31),
-    initialDateWheelStyle: effectiveDateStyle == RecordDatePickerStyle.wheel,
-    initialTimeDialStyle: effectiveTimeStyle == RecordTimePickerStyle.dial,
-    onStyleChanged: ({required dateWheelStyle, required timeDialStyle}) {
-      final nextDate = dateWheelStyle
-          ? RecordDatePickerStyle.wheel
-          : RecordDatePickerStyle.calendar;
-      final nextTime = timeDialStyle
-          ? RecordTimePickerStyle.dial
-          : RecordTimePickerStyle.wheel;
-      onLocalStylesUpdated(nextDate, nextTime);
-      if (!ref.exists(databaseProvider)) return;
-      final providerSnapshot = ref.read(diyToolbarConfigProvider).value;
-      final serviceFuture = ref.read(billAttachmentServiceProvider.future);
-      final seq = nextSeq();
-      unawaited(() async {
-        try {
-          final service = await serviceFuture;
-          DiyToolbarConfig base;
-          try {
-            base = await service.getDiyToolbarConfig();
-          } catch (_) {
-            base = providerSnapshot ?? DiyToolbarConfig.defaults();
-          }
-          final updated = base.copyWithStyles(
-            datePickerStyle: nextDate,
-            timePickerStyle: nextTime,
-          );
-          await service.saveDiyToolbarConfig(
-            commandId: styleIds.forPayload([
-              'detail-dialog-dt-style',
-              seq,
-              updated.toJson(),
-            ]),
-            config: updated,
-          );
-        } catch (_) {}
-      }());
-    },
-  );
-  return res?.dateTime;
+      final service = await serviceFuture;
+      DiyToolbarConfig base;
+      try {
+        base = await service.getDiyToolbarConfig();
+      } catch (_) {
+        base = providerSnapshot ?? DiyToolbarConfig.defaults();
+      }
+      final updated = base.copyWithStyles(
+        datePickerStyle: nextDate,
+        timePickerStyle: nextTime,
+      );
+      await service.saveDiyToolbarConfig(
+        commandId: styleIds.forPayload([
+          'detail-dialog-dt-style',
+          seq,
+          updated.toJson(),
+        ]),
+        config: updated,
+      );
+    } catch (_) {}
+  }());
 }
 
 class _LinkDialog extends ConsumerStatefulWidget {
@@ -1666,6 +1631,8 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
   DateTime selectedTime = DateTime.now();
   RecordDatePickerStyle? _localDateStyle;
   RecordTimePickerStyle? _localTimeStyle;
+  bool _pickingDateTime = false;
+  bool _hasOpenedTimePicker = false;
   late int assetId = widget.assets.any((a) => a.id == widget.initialAsset)
       ? widget.initialAsset
       : noRef;
@@ -1678,108 +1645,180 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
     super.dispose();
   }
 
-  Future<void> _pickTime() async {
-    final picked = await _pickDialogDateTime(
-      context: context,
-      ref: ref,
-      current: selectedTime,
-      styleIds: styleIds,
-      nextSeq: () => _styleSeq++,
-      localDateStyle: _localDateStyle,
-      localTimeStyle: _localTimeStyle,
-      onLocalStylesUpdated: (d, t) {
-        _localDateStyle = d;
-        _localTimeStyle = t;
-      },
-    );
-    if (picked != null && mounted) {
-      setState(() => selectedTime = picked);
+  void _enterTimePicker() {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _hasOpenedTimePicker = true;
+      _pickingDateTime = true;
+    });
+  }
+
+  void _submit() {
+    try {
+      final money = _parseAmount(amount.text);
+      if (money.units <= BigInt.zero) {
+        setState(() => error = '金额须大于 0');
+        return;
+      }
+      Navigator.pop<_LinkDialogResult>(context, (
+        amount: money,
+        assetId: assetId,
+        recordTime: selectedTime,
+        remark: remark.text.trim(),
+      ));
+    } catch (e) {
+      setState(() => error = safeMessage(e));
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = DesktopAdaptive.isDesktop(context);
-    Widget content = Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        TextField(
-          key: const Key('link-amount'),
-          controller: amount,
-          autofocus: true,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          inputFormatters: _amountInputFormatters,
-          decoration: InputDecoration(
-            labelText: '金额',
-            prefixText: '${widget.currencySymbol} ',
-            errorText: error,
-          ),
-        ),
-        const SizedBox(height: 12),
-        TallySelectField<int>(
-          label: '入账账户',
-          value: assetId,
-          options: [
-            const TallySelectOption<int>(value: noRef, label: '不选账户'),
-            for (final a in widget.assets)
-              TallySelectOption<int>(value: a.id, label: a.name),
-          ],
-          onChanged: (v) => setState(() => assetId = v),
-        ),
-        const SizedBox(height: 12),
-        TallyFormTile(
-          tileKey: const Key('link-datetime-tile'),
-          leading: const Icon(Icons.schedule_rounded, size: 20),
-          title: '日期时间',
-          trailing: Text(formatDateTime(selectedTime)),
-          onTap: _pickTime,
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          key: const Key('link-remark'),
-          controller: remark,
-          maxLength: 200,
-          decoration: const InputDecoration(
-            labelText: '备注（可选）',
-            counterText: '',
-          ),
-        ),
-      ],
-    );
-    content = SizedBox(
-      width: isDesktop ? 380 : double.maxFinite,
-      child: SingleChildScrollView(child: content),
-    );
-    return AlertDialog(
-      title: Text(widget.title),
-      content: content,
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          key: const Key('link-save'),
-          onPressed: () {
-            try {
-              final money = _parseAmount(amount.text);
-              if (money.units <= BigInt.zero) {
-                setState(() => error = '金额须大于 0');
-                return;
-              }
-              Navigator.pop<_LinkDialogResult>(context, (
-                amount: money,
-                assetId: assetId,
-                recordTime: selectedTime,
-                remark: remark.text.trim(),
-              ));
-            } catch (e) {
-              setState(() => error = safeMessage(e));
-            }
-          },
-          child: const Text('保存'),
-        ),
-      ],
+    final theme = Theme.of(context);
+    final isDialog = DesktopAdaptive.useCenteredModalDialog(context);
+    final diyConfig =
+        ref.watch(diyToolbarConfigProvider).value ??
+        DiyToolbarConfig.defaults();
+    final effectiveDateStyle = _localDateStyle ?? diyConfig.datePickerStyle;
+    final effectiveTimeStyle = _localTimeStyle ?? diyConfig.timePickerStyle;
+
+    return SizedBox(
+      key: const Key('link-adaptive-panel'),
+      width: double.infinity,
+      child: _pickingDateTime
+          ? EmbeddedRecordDateTimePicker(
+              title: '选择日期时间',
+              initialDateTime: selectedTime,
+              firstDate: DateTime(2000),
+              lastDate: DateTime(2100, 12, 31),
+              initialDateWheelStyle:
+                  effectiveDateStyle == RecordDatePickerStyle.wheel,
+              initialTimeDialStyle:
+                  effectiveTimeStyle == RecordTimePickerStyle.dial,
+              onStyleChanged:
+                  ({required dateWheelStyle, required timeDialStyle}) {
+                    final nextDate = dateWheelStyle
+                        ? RecordDatePickerStyle.wheel
+                        : RecordDatePickerStyle.calendar;
+                    final nextTime = timeDialStyle
+                        ? RecordTimePickerStyle.dial
+                        : RecordTimePickerStyle.wheel;
+                    _localDateStyle = nextDate;
+                    _localTimeStyle = nextTime;
+                    _persistDetailDateTimeStyles(
+                      ref: ref,
+                      styleIds: styleIds,
+                      nextSeq: () => _styleSeq++,
+                      nextDate: nextDate,
+                      nextTime: nextTime,
+                    );
+                  },
+              onBack: () => setState(() => _pickingDateTime = false),
+              onConfirm: (res) => setState(() {
+                selectedTime = res.dateTime;
+                _localDateStyle = res.dateWheelStyle
+                    ? RecordDatePickerStyle.wheel
+                    : RecordDatePickerStyle.calendar;
+                _localTimeStyle = res.timeDialStyle
+                    ? RecordTimePickerStyle.dial
+                    : RecordTimePickerStyle.wheel;
+                _pickingDateTime = false;
+              }),
+            )
+          : SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(20, isDialog ? 20 : 12, 20, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    widget.title,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    key: const Key('link-amount'),
+                    controller: amount,
+                    autofocus: !_hasOpenedTimePicker,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    inputFormatters: _amountInputFormatters,
+                    decoration: InputDecoration(
+                      labelText: '金额',
+                      prefixText: '${widget.currencySymbol} ',
+                      errorText: error,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TallySelectField<int>(
+                    label: '入账账户',
+                    value: assetId,
+                    options: [
+                      const TallySelectOption<int>(value: noRef, label: '不选账户'),
+                      for (final a in widget.assets)
+                        TallySelectOption<int>(value: a.id, label: a.name),
+                    ],
+                    onChanged: (v) => setState(() => assetId = v),
+                  ),
+                  const SizedBox(height: 12),
+                  TallyFormTile(
+                    tileKey: const Key('link-datetime-tile'),
+                    leading: const Icon(Icons.schedule_rounded, size: 20),
+                    title: '日期时间',
+                    trailing: Text(formatDateTime(selectedTime)),
+                    onTap: _enterTimePicker,
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const Key('link-remark'),
+                    controller: remark,
+                    maxLength: 200,
+                    decoration: const InputDecoration(
+                      labelText: '备注（可选）',
+                      counterText: '',
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  if (isDialog)
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(context),
+                          child: const Text('取消'),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          key: const Key('link-save'),
+                          onPressed: _submit,
+                          child: const Text('保存'),
+                        ),
+                      ],
+                    )
+                  else
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TallySoftButton(
+                            onPressed: () => Navigator.pop(context),
+                            child: const Text('取消'),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: FilledButton(
+                            key: const Key('link-save'),
+                            onPressed: _submit,
+                            child: const Text('保存'),
+                          ),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
     );
   }
 }
@@ -1810,6 +1849,8 @@ class _SettleAdvanceDialogState extends ConsumerState<_SettleAdvanceDialog> {
   DateTime selectedTime = DateTime.now();
   RecordDatePickerStyle? _localDateStyle;
   RecordTimePickerStyle? _localTimeStyle;
+  bool _pickingDateTime = false;
+  bool _hasOpenedTimePicker = false;
   late int assetId = widget.assets.any((a) => a.id == widget.initialAsset)
       ? widget.initialAsset
       : noRef;
@@ -1823,117 +1864,189 @@ class _SettleAdvanceDialogState extends ConsumerState<_SettleAdvanceDialog> {
     super.dispose();
   }
 
-  Future<void> _pickTime() async {
-    final picked = await _pickDialogDateTime(
-      context: context,
-      ref: ref,
-      current: selectedTime,
-      styleIds: styleIds,
-      nextSeq: () => _styleSeq++,
-      localDateStyle: _localDateStyle,
-      localTimeStyle: _localTimeStyle,
-      onLocalStylesUpdated: (d, t) {
-        _localDateStyle = d;
-        _localTimeStyle = t;
-      },
-    );
-    if (picked != null && mounted) {
-      setState(() => selectedTime = picked);
+  void _enterTimePicker() {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _hasOpenedTimePicker = true;
+      _pickingDateTime = true;
+    });
+  }
+
+  void _submit() {
+    try {
+      final money = _parseAmount(amount.text);
+      if (money.units <= BigInt.zero) {
+        setState(() => error = '结算金额须大于 0');
+        return;
+      }
+      Navigator.pop<_SettleAdvanceDialogResult>(context, (
+        amount: money,
+        assetId: assetId,
+        finish: finish,
+        recordTime: selectedTime,
+        remark: remark.text.trim(),
+      ));
+    } catch (e) {
+      setState(() => error = safeMessage(e));
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = DesktopAdaptive.isDesktop(context);
-    Widget content = Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        TextField(
-          key: const Key('settle-amount'),
-          controller: amount,
-          autofocus: true,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          inputFormatters: _amountInputFormatters,
-          decoration: InputDecoration(
-            labelText: '实际结算金额',
-            prefixText: '${widget.currencySymbol} ',
-            errorText: error,
-          ),
-        ),
-        const SizedBox(height: 12),
-        TallySelectField<int>(
-          label: widget.isIncome ? '收款账户' : '扣款账户',
-          value: assetId,
-          options: [
-            const TallySelectOption<int>(value: noRef, label: '不选账户'),
-            for (final a in widget.assets)
-              TallySelectOption<int>(value: a.id, label: a.name),
-          ],
-          onChanged: (v) => setState(() => assetId = v),
-        ),
-        const SizedBox(height: 12),
-        TallyFormTile(
-          tileKey: const Key('settle-datetime-tile'),
-          leading: const Icon(Icons.schedule_rounded, size: 20),
-          title: '结算时间',
-          trailing: Text(formatDateTime(selectedTime)),
-          onTap: _pickTime,
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          key: const Key('settle-remark'),
-          controller: remark,
-          maxLength: 200,
-          decoration: const InputDecoration(
-            labelText: '备注（可选，留空沿用原备注）',
-            counterText: '',
-          ),
-        ),
-        if (isDesktop) const SizedBox(height: 6),
-        CheckboxListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('结清本笔预收/预支'),
-          subtitle: const Text('取消勾选则按部分结算保留剩余待结金额'),
-          value: finish,
-          onChanged: (v) => setState(() => finish = v ?? true),
-        ),
-      ],
-    );
-    content = SizedBox(
-      width: isDesktop ? 380 : double.maxFinite,
-      child: SingleChildScrollView(child: content),
-    );
-    return AlertDialog(
-      title: Text(widget.isIncome ? '结算预收款' : '结算预支款'),
-      content: content,
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          key: const Key('settle-save'),
-          onPressed: () {
-            try {
-              final money = _parseAmount(amount.text);
-              if (money.units <= BigInt.zero) {
-                setState(() => error = '结算金额须大于 0');
-                return;
-              }
-              Navigator.pop<_SettleAdvanceDialogResult>(context, (
-                amount: money,
-                assetId: assetId,
-                finish: finish,
-                recordTime: selectedTime,
-                remark: remark.text.trim(),
-              ));
-            } catch (e) {
-              setState(() => error = safeMessage(e));
-            }
-          },
-          child: const Text('确认结算'),
-        ),
-      ],
+    final theme = Theme.of(context);
+    final isDialog = DesktopAdaptive.useCenteredModalDialog(context);
+    final diyConfig =
+        ref.watch(diyToolbarConfigProvider).value ??
+        DiyToolbarConfig.defaults();
+    final effectiveDateStyle = _localDateStyle ?? diyConfig.datePickerStyle;
+    final effectiveTimeStyle = _localTimeStyle ?? diyConfig.timePickerStyle;
+
+    return SizedBox(
+      key: const Key('settle-adaptive-panel'),
+      width: double.infinity,
+      child: _pickingDateTime
+          ? EmbeddedRecordDateTimePicker(
+              title: '选择结算时间',
+              initialDateTime: selectedTime,
+              firstDate: DateTime(2000),
+              lastDate: DateTime(2100, 12, 31),
+              initialDateWheelStyle:
+                  effectiveDateStyle == RecordDatePickerStyle.wheel,
+              initialTimeDialStyle:
+                  effectiveTimeStyle == RecordTimePickerStyle.dial,
+              onStyleChanged:
+                  ({required dateWheelStyle, required timeDialStyle}) {
+                    final nextDate = dateWheelStyle
+                        ? RecordDatePickerStyle.wheel
+                        : RecordDatePickerStyle.calendar;
+                    final nextTime = timeDialStyle
+                        ? RecordTimePickerStyle.dial
+                        : RecordTimePickerStyle.wheel;
+                    _localDateStyle = nextDate;
+                    _localTimeStyle = nextTime;
+                    _persistDetailDateTimeStyles(
+                      ref: ref,
+                      styleIds: styleIds,
+                      nextSeq: () => _styleSeq++,
+                      nextDate: nextDate,
+                      nextTime: nextTime,
+                    );
+                  },
+              onBack: () => setState(() => _pickingDateTime = false),
+              onConfirm: (res) => setState(() {
+                selectedTime = res.dateTime;
+                _localDateStyle = res.dateWheelStyle
+                    ? RecordDatePickerStyle.wheel
+                    : RecordDatePickerStyle.calendar;
+                _localTimeStyle = res.timeDialStyle
+                    ? RecordTimePickerStyle.dial
+                    : RecordTimePickerStyle.wheel;
+                _pickingDateTime = false;
+              }),
+            )
+          : SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(20, isDialog ? 20 : 12, 20, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    widget.isIncome ? '结算预收款' : '结算预支款',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    key: const Key('settle-amount'),
+                    controller: amount,
+                    autofocus: !_hasOpenedTimePicker,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    inputFormatters: _amountInputFormatters,
+                    decoration: InputDecoration(
+                      labelText: '实际结算金额',
+                      prefixText: '${widget.currencySymbol} ',
+                      errorText: error,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TallySelectField<int>(
+                    label: widget.isIncome ? '收款账户' : '扣款账户',
+                    value: assetId,
+                    options: [
+                      const TallySelectOption<int>(value: noRef, label: '不选账户'),
+                      for (final a in widget.assets)
+                        TallySelectOption<int>(value: a.id, label: a.name),
+                    ],
+                    onChanged: (v) => setState(() => assetId = v),
+                  ),
+                  const SizedBox(height: 12),
+                  TallyFormTile(
+                    tileKey: const Key('settle-datetime-tile'),
+                    leading: const Icon(Icons.schedule_rounded, size: 20),
+                    title: '结算时间',
+                    trailing: Text(formatDateTime(selectedTime)),
+                    onTap: _enterTimePicker,
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const Key('settle-remark'),
+                    controller: remark,
+                    maxLength: 200,
+                    decoration: const InputDecoration(
+                      labelText: '备注（可选，留空沿用原备注）',
+                      counterText: '',
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('结清本笔预收/预支'),
+                    subtitle: const Text('取消勾选则按部分结算保留剩余待结金额'),
+                    value: finish,
+                    onChanged: (v) => setState(() => finish = v ?? true),
+                  ),
+                  const SizedBox(height: 16),
+                  if (isDialog)
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(context),
+                          child: const Text('取消'),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          key: const Key('settle-save'),
+                          onPressed: _submit,
+                          child: const Text('确认结算'),
+                        ),
+                      ],
+                    )
+                  else
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TallySoftButton(
+                            onPressed: () => Navigator.pop(context),
+                            child: const Text('取消'),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: FilledButton(
+                            key: const Key('settle-save'),
+                            onPressed: _submit,
+                            child: const Text('确认结算'),
+                          ),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
     );
   }
 }

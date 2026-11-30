@@ -4,11 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/adaptive.dart';
+import '../../app/providers.dart' show appSettingsProvider, databaseProvider;
 import '../../core/money.dart';
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart' show normalizeCurrency;
 import '../../domain/rules/asset_trend.dart';
 import '../budget/budget_widgets.dart' show tonalCardColor, tonalNestedColor;
+import '../common/tally_sheet_or_dialog.dart';
 import 'asset_trend_providers.dart';
 
 /// Asset trend analysis page (F-030 / docs/modules/asset-trend.md).
@@ -920,22 +922,9 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
       final sheetIsDark = sheetTheme.brightness == Brightness.dark;
       return ListView(
         controller: scrollController,
-        shrinkWrap: !showHandle,
+        shrinkWrap: true,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         children: [
-          if (showHandle) ...[
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: sheetTheme.colorScheme.outlineVariant,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-          ],
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -1104,38 +1093,17 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
       );
     }
 
-    if (DesktopAdaptive.isDesktop(context)) {
-      showDialog<void>(
-        context: context,
-        builder: (dialogContext) => Dialog(
-          key: const Key('trend-scope-picker-dialog'),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 460, maxHeight: 620),
-            child: buildPickerList(dialogContext, showHandle: false),
-          ),
-        ),
-      );
-      return;
-    }
-
-    showModalBottomSheet<void>(
+    showTallyAdaptiveSheetOrDialog<void>(
       context: context,
-      isScrollControlled: true,
-      builder: (sheetContext) {
-        return DraggableScrollableSheet(
-          expand: false,
-          initialChildSize: 0.6,
-          maxChildSize: 0.9,
-          minChildSize: 0.4,
-          builder: (innerContext, scrollController) => buildPickerList(
-            innerContext,
-            scrollController: scrollController,
-            showHandle: true,
-          ),
+      maxDialogWidth: 460,
+      maxDialogHeight: 620,
+      builder: (modalContext) {
+        final isCenteredDialog = DesktopAdaptive.useCenteredModalDialog(
+          modalContext,
+        );
+        return KeyedSubtree(
+          key: const Key('trend-scope-picker-dialog'),
+          child: buildPickerList(modalContext, showHandle: !isCenteredDialog),
         );
       },
     );
@@ -1502,6 +1470,14 @@ class AssetTrendOverviewCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final dist = ref.watch(assetDistributionProvider);
+    final hideMoney =
+        (ref.exists(databaseProvider) || ref.exists(appSettingsProvider))
+        ? ref.watch(
+            appSettingsProvider.select(
+              (asyncVal) => asyncVal.value?.hideAssetMoney ?? false,
+            ),
+          )
+        : false;
 
     final netWorth = dist?.netAssetMinor ?? BigInt.zero;
     final totalAsset = dist?.positiveTotalMinor ?? BigInt.zero;
@@ -1544,7 +1520,7 @@ class AssetTrendOverviewCard extends ConsumerWidget {
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
                       child: Text(
-                        '¥${Money.minor(netWorth).decimal}',
+                        hideMoney ? '***' : '¥${Money.minor(netWorth).decimal}',
                         maxLines: 1,
                         style: theme.textTheme.headlineSmall?.copyWith(
                           fontWeight: FontWeight.bold,
@@ -1559,14 +1535,18 @@ class AssetTrendOverviewCard extends ConsumerWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
-                            '总资产 ¥${Money.minor(totalAsset).decimal}',
+                            hideMoney
+                                ? '总资产 ***'
+                                : '总资产 ¥${Money.minor(totalAsset).decimal}',
                             maxLines: 1,
                             style: theme.textTheme.bodySmall,
                           ),
                           if (totalLiability > BigInt.zero) ...[
                             const SizedBox(width: 12),
                             Text(
-                              '总负债 ¥${Money.minor(totalLiability).decimal}',
+                              hideMoney
+                                  ? '总负债 ***'
+                                  : '总负债 ¥${Money.minor(totalLiability).decimal}',
                               maxLines: 1,
                               style: theme.textTheme.bodySmall?.copyWith(
                                 color: theme.colorScheme.error,

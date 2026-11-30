@@ -5,15 +5,46 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/app/app.dart';
 import 'package:tallyisle/app/providers.dart';
+import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/db/database.dart';
+import 'package:tallyisle/data/ledger/ledger_service.dart';
+import 'package:tallyisle/data/settings/app_settings_service.dart';
+import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/app_settings_rules.dart';
+import 'package:tallyisle/domain/rules/billing_period.dart';
+
+Future<void> _settle(WidgetTester tester) async {
+  for (var i = 0; i < 12; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump(const Duration(milliseconds: 30));
+  }
+}
+
+Finder _statsScrollable() => find.descendant(
+  of: find.byKey(const Key('stats-hub-list')),
+  matching: find.byType(Scrollable),
+);
 
 void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
 
   testWidgets(
-    'M3 end-to-end integration: Stats hub, budget setup, Home card, RecordEditor hint, Category/Annual/Trend navigation & AssetDetail trend menu',
+    'Stats hub decoupled from budget, Me->Budget mobile flow, interactive dimension/top-bills/category/monthly-table/account/trend navigation',
     (tester) async {
       final db = AppDatabase(NativeDatabase.memory());
+      final cashAssetId = await db
+          .into(db.assets)
+          .insert(
+            AssetsCompanion.insert(
+              name: '现金',
+              type: AssetType.normal,
+              balanceMinor: BigInt.from(100000),
+              initMoneyMinor: BigInt.from(100000),
+              createDate: DateTime.now().millisecondsSinceEpoch,
+            ),
+          );
       await tester.pumpWidget(
         ProviderScope(
           retry: (_, _) => null,
@@ -21,155 +52,262 @@ void main() {
           child: const TallyIsleApp(),
         ),
       );
+      await _settle(tester);
 
-      Future<void> settle() async {
-        for (var i = 0; i < 12; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
-          );
-          await tester.pump();
-        }
-      }
-
-      await settle();
-
-      // 1. Add a cash account first
-      await tester.tap(find.text('资产'));
-      await settle();
-      await tester.tap(find.byKey(const Key('add-asset')));
-      await settle();
-      await tester.enterText(find.byKey(const Key('asset-name')), '现金');
-      await tester.enterText(find.byKey(const Key('asset-balance')), '1000');
-      await tester.tap(find.byKey(const Key('asset-save')));
-      await settle();
-
-      // 2. Open bottom "统计" Tab and verify hub cards
+      // 1. Open bottom "统计" Tab: verify budget button & card are GONE, new hub cards present
       await tester.tap(find.text('统计'));
-      await settle();
+      await _settle(tester);
       expect(find.byKey(const Key('stats-hub-page')), findsOneWidget);
+      expect(find.byKey(const Key('stats-sticky-control-bar')), findsOneWidget);
+      expect(find.byKey(const Key('stats-budget-action')), findsNothing);
+      expect(find.byKey(const Key('budget_summary_card')), findsNothing);
+      expect(find.byKey(const Key('stats-annual-action')), findsOneWidget);
+      expect(find.byKey(const Key('stats-trend-action')), findsOneWidget);
       expect(
-        find.byKey(const Key('annual-report-overview-card')),
+        find.byKey(const Key('stats-overview-trend-card')),
         findsOneWidget,
       );
       expect(
         find.byKey(const Key('stats-category-overview-card')),
         findsOneWidget,
       );
-      expect(find.byKey(const Key('budget_summary_card')), findsOneWidget);
 
-      // 3. Navigate to BudgetPage (/budget) from Stats hub & configure 2000.00 total budget
-      await tester.tap(find.text('去设置'));
-      await settle();
+      // 3. Navigate to BudgetPage (/budget) from "更多 → 计划与提醒 → 预算管理"
+      await tester.tap(find.text('更多'));
+      await _settle(tester);
+      expect(find.byKey(const Key('me-budget')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('me-budget')));
+      await _settle(tester);
       expect(find.byKey(const Key('budget_page')), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('set_total_budget_button')));
-      await settle();
+      await _settle(tester);
       await tester.enterText(
         find.byKey(const Key('total_budget_amount_input')),
         '2000',
       );
       await tester.tap(find.byKey(const Key('save_total_budget_button')));
-      await settle();
+      await _settle(tester);
       expect(find.text('¥2000.00'), findsOneWidget);
 
-      // Pop back to Stats hub
       await tester.tap(find.byType(BackButton));
-      await settle();
-      expect(find.byKey(const Key('stats-hub-page')), findsOneWidget);
+      await _settle(tester);
 
-      // 4. Switch to Home ("明细") Tab: BudgetSummaryCard is now visible on Home!
+      // 4. Switch to Home ("明细") Tab: BudgetSummaryCard shows ¥2000.00
       await tester.tap(find.text('明细'));
-      await settle();
+      await _settle(tester);
       expect(find.text('¥2000.00'), findsOneWidget);
 
-      // 5. Open RecordEditorPage ("记一笔"), select "餐饮", verify live RecordBudgetHintBar!
-      await tester.tap(find.byKey(const Key('add-record')));
-      await settle();
-      await tester.enterText(find.byKey(const Key('amount')), '120');
-      await tester.tap(find.byKey(const Key('cat-餐饮')));
-      await settle();
-      expect(find.byKey(const Key('record_budget_hint_bar')), findsOneWidget);
-      expect(find.textContaining('总预算: 剩余 ¥2000.00'), findsOneWidget);
+      // 5. Seed expense (餐饮 ¥120 团队聚餐) & income (工资 ¥5000 本月工资) via LedgerService
+      final ledger = LedgerService(db);
+      final cats = await (db.select(
+        db.recordCategories,
+      )..where((c) => c.accountBookId.equals(1))).get();
+      final diningCat = cats.firstWhere((c) => c.name == '餐饮');
+      final salaryCat = cats.firstWhere((c) => c.type == RecordType.income);
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
 
-      await tester.tap(find.byKey(const Key('asset')));
-      await settle();
-      await tester.tap(find.text('现金').last);
-      await settle();
-      await tester.tap(find.byKey(const Key('save')));
-      await settle();
+      final expId = await ledger.saveRecord(
+        commandId: 'hub-seed-exp',
+        draft: RecordDraft(
+          type: RecordType.expense,
+          money: Money.parse('120.00'),
+          bookId: 1,
+          recordTime: nowMs,
+          categoryId: diningCat.id,
+          assetId: cashAssetId,
+          remark: '团队聚餐',
+        ),
+      );
+      final incId = await ledger.saveRecord(
+        commandId: 'hub-seed-inc',
+        draft: RecordDraft(
+          type: RecordType.income,
+          money: Money.parse('5000.00'),
+          bookId: 1,
+          recordTime: nowMs - 1000,
+          categoryId: salaryCat.id,
+          assetId: cashAssetId,
+          remark: '本月工资',
+        ),
+      );
+      await _settle(tester);
 
       // Home budget card reflects 120.00 used, 1880.00 remaining
       expect(find.text('已用: ¥120.00'), findsOneWidget);
       expect(find.text('剩余: ¥1880.00'), findsOneWidget);
 
-      // 6. Switch back to "统计" Tab and verify CategoryStats, AnnualReport & AssetTrend routes
+      // 6. Switch to "统计" Tab and verify interactive cards
       await tester.tap(find.text('统计'));
-      await settle();
+      await _settle(tester);
+      expect(find.text('¥120.00'), findsWidgets);
+      expect(find.text('¥5000.00'), findsWidgets);
+      expect(find.text('支出分类排行'), findsOneWidget);
 
-      // Open CategoryStatsPage via "查看完整分析"
-      await tester.tap(find.text('查看完整分析'));
-      await settle();
-      expect(find.text('分类统计'), findsOneWidget);
-      await tester.drag(find.byType(ListView).last, const Offset(0, -350));
-      await settle();
-      expect(find.text('餐饮'), findsWidgets);
+      // Scroll to top single bills card and tap the expense bill -> opens RecordDetailPage
+      await tester.scrollUntilVisible(
+        find.byKey(Key('stats-top-bill-$expId')),
+        220,
+        scrollable: _statsScrollable(),
+      );
+      await _settle(tester);
+      expect(find.text('当期单笔支出排行'), findsOneWidget);
+      expect(find.text('团队聚餐'), findsOneWidget);
+      await tester.tap(find.byKey(Key('stats-top-bill-$expId')));
+      await _settle(tester);
+      expect(find.text('团队聚餐'), findsWidgets);
       await tester.tap(find.byType(BackButton));
-      await settle();
+      await _settle(tester);
 
-      // Open CategoryRouteDrilldownPage (/stats/category/:id) by tapping category row on Stats hub
-      await tester.tap(find.text('餐饮').first);
-      await settle();
+      // Switch sticky control bar to 收入 dimension -> updates category & top bills
+      await tester.tap(find.byKey(const Key('stats-dim-income')));
+      await _settle(tester);
+      expect(find.text('当期单笔收入排行'), findsOneWidget);
+      expect(find.byKey(Key('stats-top-bill-$incId')), findsOneWidget);
+      expect(find.text('本月工资'), findsOneWidget);
+
+      // Switch back to 支出
+      await tester.tap(find.byKey(const Key('stats-dim-expense')));
+      await _settle(tester);
+
+      // Scroll up to category card -> tap 完整分析 -> opens /stats/category
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('stats-category-full-btn')),
+        -220,
+        scrollable: _statsScrollable(),
+      );
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('stats-category-full-btn')));
+      await _settle(tester);
+      expect(find.text('分类统计'), findsOneWidget);
+      await tester.tap(find.byType(BackButton));
+      await _settle(tester);
+
+      // Tap category row -> opens /stats/category/:id
+      await tester.tap(find.byKey(Key('stats-cat-row-${diningCat.id}')));
+      await _settle(tester);
       expect(find.text('该分类总额'), findsOneWidget);
       await tester.tap(find.byType(BackButton));
-      await settle();
+      await _settle(tester);
 
-      // Open AnnualReportPage (/stats/annual)
-      await tester.tap(find.byKey(const Key('annual-report-overview-card')));
-      await settle();
+      // Scroll to Monthly Bills card -> tap 年度报告 -> opens /stats/annual
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('stats-monthly-annual-btn')),
+        240,
+        scrollable: _statsScrollable(),
+      );
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('stats-monthly-annual-btn')));
+      await _settle(tester);
       expect(find.text('年度统计'), findsOneWidget);
       await tester.tap(find.byType(BackButton));
-      await settle();
+      await _settle(tester);
 
-      // Scroll down to AssetTrendOverviewCard on Stats hub and open /stats/trend
-      await tester.drag(
-        find.byKey(const Key('stats-hub-list')),
-        const Offset(0, -300),
+      // Scroll to Account Ranking card -> tap 现金 -> opens AssetDetailPage
+      await tester.scrollUntilVisible(
+        find.byKey(Key('stats-account-row-$cashAssetId')),
+        240,
+        scrollable: _statsScrollable(),
       );
-      await settle();
-      await tester.tap(find.byKey(const Key('trend-overview-card')));
-      await settle();
+      await _settle(tester);
+      await tester.tap(find.byKey(Key('stats-account-row-$cashAssetId')));
+      await _settle(tester);
+      expect(find.text('现金'), findsWidgets);
+      await tester.tap(find.byType(BackButton));
+      await _settle(tester);
+
+      // Tap AppBar trend button -> opens /stats/trend
+      await tester.tap(find.byKey(const Key('stats-trend-action')));
+      await _settle(tester);
       expect(find.text('资产趋势'), findsOneWidget);
       await tester.tap(find.byType(BackButton));
-      await settle();
+      await _settle(tester);
 
-      // 7. Open AssetDetailPage -> menu -> "资产趋势" (/stats/trend?assetId=...)
-      await tester.tap(find.text('资产'));
-      await settle();
-      await tester.tap(find.byKey(const Key('asset-现金')));
-      await settle();
-      await tester.tap(find.byKey(const Key('asset-menu')));
-      await settle();
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.byKey(const Key('menu-trend')));
-      await settle();
-      expect(find.text('现金 趋势'), findsOneWidget);
+      expect(tester.takeException(), isNull);
 
-      // Cleanup drift streams
       await tester.pumpWidget(const SizedBox());
-      await settle();
+      await _settle(tester);
       await tester.pump(const Duration(seconds: 1));
+      await tester.runAsync(db.close);
     },
   );
 
   testWidgets(
-    'Stats hub inline budget month switching, BudgetPage sync, Home fixedOffset isolation, and MePage narrow-screen zero-overflow',
+    'Stats hub period switching (month/year/monthly table jump), hideAssetMoney masking, 360x800 zero-overflow & 1280x800 desktop Me->Budget embedded pane',
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
     (tester) async {
       addTearDown(() {
         tester.view.resetPhysicalSize();
         tester.view.resetDevicePixelRatio();
+        tester.platformDispatcher.clearTextScaleFactorTestValue();
       });
 
       final db = AppDatabase(NativeDatabase.memory());
+      final ledger = LedgerService(db);
+      final settingsSvc = AppSettingsService(db);
+
+      final assetId = await db
+          .into(db.assets)
+          .insert(
+            AssetsCompanion.insert(
+              name: '招商储蓄',
+              type: AssetType.normal,
+              balanceMinor: BigInt.from(888800),
+              initMoneyMinor: BigInt.from(888800),
+              createDate: DateTime.now().millisecondsSinceEpoch,
+            ),
+          );
+      final cats = await (db.select(
+        db.recordCategories,
+      )..where((c) => c.accountBookId.equals(1))).get();
+      final diningCat = cats.firstWhere((c) => c.name == '餐饮');
+      final trafficCat = cats.firstWhere((c) => c.name == '交通');
+
+      final now = DateTime.now();
+      final curMonth = BillingPeriod.containing(now, 1);
+      final prevMonth = BillingPeriod.starting(
+        curMonth.year,
+        curMonth.month - 1,
+        1,
+      );
+
+      await ledger.saveRecord(
+        commandId: 'hub-cur-month-rec',
+        draft: RecordDraft(
+          type: RecordType.expense,
+          money: Money.parse('260.00'),
+          bookId: 1,
+          recordTime: DateTime(
+            now.year,
+            now.month,
+            now.day,
+            10,
+          ).millisecondsSinceEpoch,
+          categoryId: diningCat.id,
+          assetId: assetId,
+          remark: '当月火锅',
+        ),
+      );
+      await ledger.saveRecord(
+        commandId: 'hub-prev-month-rec',
+        draft: RecordDraft(
+          type: RecordType.expense,
+          money: Money.parse('450.00'),
+          bookId: 1,
+          recordTime: prevMonth.start
+              .add(const Duration(days: 2, hours: 10))
+              .millisecondsSinceEpoch,
+          categoryId: trafficCat.id,
+          assetId: assetId,
+          remark: '上月差旅',
+        ),
+      );
+
+      // Start at 360x800 narrow phone viewport @ 1.2x text scale
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.2;
+
       await tester.pumpWidget(
         ProviderScope(
           retry: (_, _) => null,
@@ -177,121 +315,100 @@ void main() {
           child: const TallyIsleApp(),
         ),
       );
+      await _settle(tester);
 
-      Future<void> settle() async {
-        for (var i = 0; i < 12; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
-          );
-          await tester.pump();
-        }
-      }
-
-      Finder statsScrollable() => find.descendant(
-        of: find.byKey(const Key('stats-hub-list')),
-        matching: find.byType(Scrollable),
-      );
-
-      await settle();
-
-      // 1. Open "统计" Tab, scroll to BudgetSummaryCard, set current-month total budget = 2000
       await tester.tap(find.text('统计'));
-      await settle();
-      await tester.scrollUntilVisible(
-        find.byKey(const Key('budget_summary_card')),
-        200,
-        scrollable: statsScrollable(),
-      );
-      await settle();
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.text('${curMonth.year}年${curMonth.month}月'), findsOneWidget);
+      expect(find.text('¥260.00'), findsWidgets);
 
-      await tester.tap(find.text('去设置'));
-      await settle();
-      expect(find.byKey(const Key('budget_page')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('set_total_budget_button')));
-      await settle();
-      await tester.enterText(
-        find.byKey(const Key('total_budget_amount_input')),
-        '2000',
-      );
-      await tester.tap(find.byKey(const Key('save_total_budget_button')));
-      await settle();
-      expect(find.text('¥2000.00'), findsOneWidget);
-      await tester.tap(find.byType(BackButton));
-      await settle();
-
-      // 2. Step to previous month directly on StatsPage without entering BudgetPage
-      expect(find.byKey(const Key('budget_card_period_reset')), findsNothing);
-      await tester.tap(find.byKey(const Key('budget_card_period_prev')));
-      await settle();
-      expect(find.byKey(const Key('stats-hub-page')), findsOneWidget);
-      expect(find.byKey(const Key('budget_card_period_reset')), findsOneWidget);
+      // Step to previous month -> shows 回本月 pill and 上月差旅 (¥450.00) with zero overflow at 360x800
+      await tester.tap(find.byKey(const Key('stats-period-prev')));
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('stats-period-reset')), findsOneWidget);
       expect(find.text('回本月'), findsOneWidget);
-      expect(find.text('该期未设置预算'), findsOneWidget);
+      expect(find.text('¥450.00'), findsWidgets);
+
+      // Reset to current month
+      await tester.tap(find.byKey(const Key('stats-period-reset')));
+      await _settle(tester);
+      expect(find.byKey(const Key('stats-period-reset')), findsNothing);
+      expect(find.text('¥260.00'), findsWidgets);
+
+      // Switch to Year mode -> shows year label; tapping prevMonth row in monthly table (if same year) jumps to month mode
+      await tester.tap(find.byKey(const Key('stats-granularity-year')));
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.text('${curMonth.year}年'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.byKey(Key('stats-monthly-row-${curMonth.month}')),
+        220,
+        scrollable: _statsScrollable(),
+      );
+      await _settle(tester);
+      await tester.tap(find.byKey(Key('stats-monthly-row-${curMonth.month}')));
+      await _settle(tester);
+      expect(find.text('${curMonth.year}年${curMonth.month}月'), findsOneWidget);
+
+      // Enable hideAssetMoney -> AssetTrendOverviewCard masks values with '***'
+      await settingsSvc.saveSettings(
+        commandId: 'hub-hide-money',
+        settings: const AppSettings(hideAssetMoney: true),
+      );
+      await _settle(tester);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('trend-overview-card')),
+        260,
+        scrollable: _statsScrollable(),
+      );
+      await _settle(tester);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('trend-overview-card')),
+          matching: find.text('***'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('trend-overview-card')),
+          matching: find.text('总资产 ***'),
+        ),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
 
-      // Verify MePage renders with zero overflow even at 320x640 and 360x640 without duplicate brand header card
-      await tester.tap(find.text('更多'));
-      await settle();
-      expect(find.byKey(const Key('me-brand-card')), findsNothing);
-      expect(find.text('帮助与关于'), findsOneWidget);
-      for (final w in <double>[320, 360]) {
-        tester.view.physicalSize = Size(w, 640);
-        tester.view.devicePixelRatio = 1.0;
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
-      }
-      tester.view.resetPhysicalSize();
-      tester.view.resetDevicePixelRatio();
-      await tester.pumpAndSettle();
+      // Switch to Desktop widescreen (1280x800 @ 1.0x)
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.0;
+      await _settle(tester);
+      expect(find.byKey(const Key('stats-desktop-grid')), findsOneWidget);
+      expect(find.byKey(const Key('budget_summary_card')), findsNothing);
+      expect(tester.takeException(), isNull);
 
-      // 3. Switch to "明细" (HomePage): Home budget card MUST stay anchored to current month (¥2000.00)!
-      await tester.tap(find.text('明细'));
-      await settle();
-      expect(find.byKey(const Key('budget_summary_card')), findsOneWidget);
-      expect(find.text('¥2000.00'), findsOneWidget);
-      expect(find.byKey(const Key('budget_card_period_prev')), findsNothing);
-
-      // 4. Switch back to "统计" Tab: auto-resets budget card to current month (¥2000.00)!
-      await tester.tap(find.text('统计'));
-      await settle();
-      await tester.scrollUntilVisible(
-        find.byKey(const Key('budget_summary_card')),
-        200,
-        scrollable: statsScrollable(),
+      // Desktop MePage two-column embedded BudgetPage
+      await tester.tap(find.byKey(const Key('nav-slot-more')));
+      await _settle(tester);
+      expect(find.byKey(const Key('me-desktop-directory')), findsOneWidget);
+      expect(find.byKey(const Key('me-budget')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('me-budget')));
+      await _settle(tester);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('me-desktop-content-pane')),
+          matching: find.byKey(const Key('budget_page')),
+        ),
+        findsOneWidget,
       );
-      await settle();
-      expect(find.byKey(const Key('budget_card_period_reset')), findsNothing);
-      expect(find.text('¥2000.00'), findsOneWidget);
+      expect(tester.takeException(), isNull);
 
-      // 5. Step to previous month on StatsPage + tap '去设置' -> opens BudgetPage on previous month
-      await tester.tap(find.byKey(const Key('budget_card_period_prev')));
-      await settle();
-      expect(find.text('回本月'), findsOneWidget);
-      expect(find.text('该期未设置预算'), findsOneWidget);
-      await tester.tap(find.text('去设置'));
-      await settle();
-      expect(find.byKey(const Key('budget_page')), findsOneWidget);
-      expect(find.text('未设置当期预算'), findsOneWidget);
-
-      // Pop back to StatsPage -> auto-resets StatsPage budget card to current month (¥2000.00)!
-      await tester.tap(find.byType(BackButton));
-      await settle();
-      expect(find.byKey(const Key('budget_card_period_reset')), findsNothing);
-      expect(find.text('¥2000.00'), findsOneWidget);
-
-      // 6. Step to previous month again and tap '回本月' inline -> restores current month ¥2000.00!
-      await tester.tap(find.byKey(const Key('budget_card_period_prev')));
-      await settle();
-      expect(find.byKey(const Key('budget_card_period_reset')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('budget_card_period_reset')));
-      await settle();
-      expect(find.byKey(const Key('budget_card_period_reset')), findsNothing);
-      expect(find.text('¥2000.00'), findsOneWidget);
-
-      // Cleanup drift streams
       await tester.pumpWidget(const SizedBox());
-      await settle();
+      await _settle(tester);
       await tester.pump(const Duration(seconds: 1));
+      await tester.runAsync(db.close);
     },
   );
 }

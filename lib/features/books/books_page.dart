@@ -20,69 +20,25 @@ class _BooksPageState extends ConsumerState<BooksPage> {
   final _ids = CommandIds();
 
   Future<void> _addBook() async {
-    final nameController = TextEditingController();
-    final dayController = TextEditingController(text: '1');
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (dialogCtx) {
-        final isDesktop = DesktopAdaptive.isDesktop(dialogCtx);
-        final formFields = Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              key: const Key('book-name'),
-              controller: nameController,
-              autofocus: true,
-              decoration: const InputDecoration(labelText: '账本名称'),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const Key('book-start-day'),
-              controller: dayController,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: const InputDecoration(
-                labelText: '月起始日 (1-28)',
-                helperText: '账期统计从每月该日开始',
-              ),
-            ),
-          ],
+    final result =
+        await showTallyAdaptiveSheetOrDialog<({String name, int startDay})>(
+          context: context,
+          builder: (_) => const _BookEditorModal(
+            title: '新建账本',
+            confirmLabel: '创建',
+            nameKey: Key('book-name'),
+            dayKey: Key('book-start-day'),
+            saveKey: Key('book-save'),
+          ),
         );
-        return AlertDialog(
-          title: const Text('新建账本'),
-          content: isDesktop
-              ? ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    minWidth: 360,
-                    maxWidth: 420,
-                  ),
-                  child: formFields,
-                )
-              : formFields,
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogCtx, false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              key: const Key('book-save'),
-              onPressed: () => Navigator.pop(dialogCtx, true),
-              child: const Text('创建'),
-            ),
-          ],
-        );
-      },
-    );
 
-    if (ok != true || !mounted) return;
+    if (result == null || !mounted) return;
     try {
-      final name = nameController.text.trim();
-      final day = int.tryParse(dayController.text) ?? 1;
       final service = await ref.read(catalogServiceProvider.future);
       await service.createBook(
-        commandId: _ids.forPayload(['add-book', name, day]),
-        name: name,
-        startDay: day,
+        commandId: _ids.forPayload(['add-book', result.name, result.startDay]),
+        name: result.name,
+        startDay: result.startDay,
       );
     } catch (e) {
       if (!mounted) return;
@@ -93,70 +49,33 @@ class _BooksPageState extends ConsumerState<BooksPage> {
   }
 
   Future<void> _editBook(AccountBook book) async {
-    final nameController = TextEditingController(text: book.name);
-    final dayController = TextEditingController(text: '${book.startDay}');
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (dialogCtx) {
-        final isDesktop = DesktopAdaptive.isDesktop(dialogCtx);
-        final formFields = Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              key: const Key('edit-book-name'),
-              controller: nameController,
-              autofocus: true,
-              decoration: const InputDecoration(labelText: '账本名称'),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const Key('edit-book-start-day'),
-              controller: dayController,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: const InputDecoration(
-                labelText: '月起始日 (1-28)',
-                helperText: '账期统计从每月该日开始',
-              ),
-            ),
-          ],
+    final result =
+        await showTallyAdaptiveSheetOrDialog<({String name, int startDay})>(
+          context: context,
+          builder: (_) => _BookEditorModal(
+            title: '编辑“${book.name}”',
+            confirmLabel: '保存',
+            initialName: book.name,
+            initialStartDay: book.startDay,
+            nameKey: const Key('edit-book-name'),
+            dayKey: const Key('edit-book-start-day'),
+            saveKey: const Key('edit-book-save'),
+          ),
         );
-        return AlertDialog(
-          title: Text('编辑“${book.name}”'),
-          content: isDesktop
-              ? ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    minWidth: 360,
-                    maxWidth: 420,
-                  ),
-                  child: formFields,
-                )
-              : formFields,
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogCtx, false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              key: const Key('edit-book-save'),
-              onPressed: () => Navigator.pop(dialogCtx, true),
-              child: const Text('保存'),
-            ),
-          ],
-        );
-      },
-    );
 
-    if (ok != true || !mounted) return;
+    if (result == null || !mounted) return;
     try {
-      final name = nameController.text.trim();
-      final day = int.tryParse(dayController.text) ?? 1;
       final service = await ref.read(catalogServiceProvider.future);
       await service.updateBook(
-        commandId: _ids.forPayload(['update-book', book.id, name, day]),
+        commandId: _ids.forPayload([
+          'update-book',
+          book.id,
+          result.name,
+          result.startDay,
+        ]),
         bookId: book.id,
-        name: name,
-        startDay: day,
+        name: result.name,
+        startDay: result.startDay,
       );
       await syncDesktopWidgetsBestEffort(ref);
     } catch (e) {
@@ -398,6 +317,91 @@ class _BooksPageState extends ConsumerState<BooksPage> {
               icon: const Icon(Icons.add),
               label: const Text('新建账本'),
             ),
+    );
+  }
+}
+
+class _BookEditorModal extends StatefulWidget {
+  const _BookEditorModal({
+    required this.title,
+    required this.confirmLabel,
+    required this.nameKey,
+    required this.dayKey,
+    required this.saveKey,
+    this.initialName = '',
+    this.initialStartDay = 1,
+  });
+
+  final String title;
+  final String confirmLabel;
+  final Key nameKey;
+  final Key dayKey;
+  final Key saveKey;
+  final String initialName;
+  final int initialStartDay;
+
+  @override
+  State<_BookEditorModal> createState() => _BookEditorModalState();
+}
+
+class _BookEditorModalState extends State<_BookEditorModal> {
+  late final TextEditingController _nameController;
+  late final TextEditingController _dayController;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController(text: widget.initialName);
+    _dayController = TextEditingController(text: '${widget.initialStartDay}');
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _dayController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return TallyModalScaffold(
+      title: widget.title,
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            key: widget.nameKey,
+            controller: _nameController,
+            autofocus: true,
+            decoration: const InputDecoration(labelText: '账本名称'),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: widget.dayKey,
+            controller: _dayController,
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            decoration: const InputDecoration(
+              labelText: '月起始日 (1-28)',
+              helperText: '账期统计从每月该日开始',
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TallySoftButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: widget.saveKey,
+          onPressed: () => Navigator.pop(context, (
+            name: _nameController.text.trim(),
+            startDay: int.tryParse(_dayController.text) ?? 1,
+          )),
+          child: Text(widget.confirmLabel),
+        ),
+      ],
     );
   }
 }

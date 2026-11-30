@@ -37,40 +37,33 @@ class _DataHealthPageState extends ConsumerState<DataHealthPage> {
   }
 
   Future<void> _confirmAndRepair(DataHealthReport report) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showTallyAdaptiveSheetOrDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('确认执行一键校准修复'),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 440),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('将严格依据现有真实账单流水，在单个数据库事务内完成以下安全修复：'),
-                const SizedBox(height: 12),
-                if (report.ordinaryRepairs.isNotEmpty)
-                  Text('• 普通/储蓄/投资账户缓存余额校准：${report.ordinaryRepairs.length} 项'),
-                if (report.debtRepairs.isNotEmpty)
-                  Text('• 借贷账户剩余本金与结清状态重算：${report.debtRepairs.length} 项'),
-                if (report.orphanTagRepairs.isNotEmpty)
-                  Text(
-                    '• 清理指向缺失记录或标签的孤立关联：${report.orphanTagRepairs.length} 项',
-                  ),
-                const SizedBox(height: 12),
-                Text(
-                  '说明：不会修改或删除任何账单流水记录，也不会改动信用账户余额或授信额度。',
-                  style: Theme.of(dialogContext).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
+      builder: (dialogContext) => TallyModalScaffold(
+        title: '确认执行一键校准修复',
+        body: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('将严格依据现有真实账单流水，在单个数据库事务内完成以下安全修复：'),
+            const SizedBox(height: 12),
+            if (report.ordinaryRepairs.isNotEmpty)
+              Text('• 普通/储蓄/投资账户缓存余额校准：${report.ordinaryRepairs.length} 项'),
+            if (report.debtRepairs.isNotEmpty)
+              Text('• 借贷账户剩余本金与结清状态重算：${report.debtRepairs.length} 项'),
+            if (report.orphanTagRepairs.isNotEmpty)
+              Text('• 清理指向缺失记录或标签的孤立关联：${report.orphanTagRepairs.length} 项'),
+            const SizedBox(height: 12),
+            Text(
+              '说明：不会修改或删除任何账单流水记录，也不会改动信用账户余额或授信额度。',
+              style: Theme.of(dialogContext).textTheme.bodySmall?.copyWith(
+                color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
+              ),
             ),
-          ),
+          ],
         ),
         actions: [
-          TextButton(
+          TallySoftButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
             child: const Text('取消'),
           ),

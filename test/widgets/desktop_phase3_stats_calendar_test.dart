@@ -414,31 +414,39 @@ void main() {
           // 1. StatsPage: 2-column grid (`stats-desktop-grid`, maxWidth 1360)
           // -----------------------------------------------------------------
           expect(find.byKey(const Key('stats-desktop-grid')), findsOneWidget);
-          final annualRect = tester.getRect(
-            find.byKey(const Key('annual-report-overview-card')),
+          expect(
+            find.byKey(const Key('stats-overview-trend-card')),
+            findsOneWidget,
           );
-          final budgetRect = tester.getRect(
-            find.byKey(const Key('budget_summary_card')),
-          );
-          // Row 1: side-by-side and top-aligned (CrossAxisAlignment.start)
-          expect(annualRect.left, lessThan(budgetRect.left));
-          expect((annualRect.top - budgetRect.top).abs(), lessThan(2.0));
-
           final catCardRect = tester.getRect(
             find.byKey(const Key('stats-category-overview-card')),
+          );
+          final topBillsRect = tester.getRect(
+            find.byKey(const Key('stats-top-bills-card')),
+          );
+          // Row 1: side-by-side and top-aligned (CrossAxisAlignment.start)
+          expect(catCardRect.left, lessThan(topBillsRect.left));
+          expect((catCardRect.top - topBillsRect.top).abs(), lessThan(2.0));
+
+          final monthlyRect = tester.getRect(
+            find.byKey(const Key('stats-monthly-bills-card')),
           );
           final tagCardRect = tester.getRect(
             find.byKey(const Key('stats-tag-overview-card')),
           );
           // Row 2: side-by-side
-          expect(catCardRect.left, lessThan(tagCardRect.left));
-          expect((catCardRect.top - tagCardRect.top).abs(), lessThan(2.0));
+          expect(monthlyRect.left, lessThan(tagCardRect.left));
+          expect((monthlyRect.top - tagCardRect.top).abs(), lessThan(2.0));
+          expect(
+            find.byKey(const Key('stats-account-ranking-card')),
+            findsOneWidget,
+          );
           expect(find.byKey(const Key('trend-overview-card')), findsOneWidget);
 
           // -----------------------------------------------------------------
           // 2. CategoryStatsPage & CategoryDrilldownPage
           // -----------------------------------------------------------------
-          await tester.tap(find.text('查看完整分析'));
+          await tester.tap(find.byKey(const Key('stats-category-full-btn')));
           await _settle(tester);
           expect(tester.takeException(), isNull);
           expect(
@@ -492,6 +500,10 @@ void main() {
           // -----------------------------------------------------------------
           // 3. TagRankingsPage & TagDetailStatsPage
           // -----------------------------------------------------------------
+          await tester.ensureVisible(
+            find.byKey(const Key('stats-tag-all-rankings-btn')),
+          );
+          await _settle(tester);
           await tester.tap(find.byKey(const Key('stats-tag-all-rankings-btn')));
           await _settle(tester);
           expect(tester.takeException(), isNull);

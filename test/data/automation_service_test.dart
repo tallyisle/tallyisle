@@ -1035,9 +1035,10 @@ void main() {
         const promoTask = '玩赚中心：任务达标提醒\n恭喜您获得1次抽奖机会，抽最高620元立减券，点我抽奖~';
         const statementReminder = '【招商银行】您11月账单已出，本期账单应还3,280.50元，最后还款日12月05日';
         const otpNotice = '【云闪付】验证码 918273，正在支付 50.00 元';
+        const broadYuanNotice = '【云闪付】尾号2700账户变动通知：本次发生额88.50元';
         const realUnionPay = '支付助手：付款成功\n您尾号为2700的银行卡于30日09时46分消费1.00元';
 
-        // 1. Default `strict`: blocks promos, statement reminder, and OTP; queues real bill cleanly.
+        // 1. Default `strict`: blocks promos, statement reminder, OTP, and non-action broad `元`; queues real bill cleanly.
         expect(
           (await service.getSettings()).captureStrictness,
           AutoBillCaptureStrictness.strict,
@@ -1047,6 +1048,7 @@ void main() {
           promoTask,
           statementReminder,
           otpNotice,
+          broadYuanNotice,
           realUnionPay,
         ].indexed) {
           bridge.simulateCapturedEvent(
@@ -1064,6 +1066,7 @@ void main() {
           AutoBillIngestKind.skipped,
           AutoBillIngestKind.skipped,
           AutoBillIngestKind.skipped,
+          AutoBillIngestKind.skipped,
           AutoBillIngestKind.draftQueued,
         ]);
         final strictDraft = (await service.listDrafts()).single;
@@ -1073,8 +1076,8 @@ void main() {
         expect(strictDraft.assetId, unionCardId);
         await service.clearDrafts(commandId: cmd());
 
-        // 2. Switch to `balanced`: syncs `'balanced'` to native, still blocks promos & OTP,
-        //    allows statement reminder into drafts.
+        // 2. Switch to `balanced`: syncs `'balanced'` to native, blocks promos, unpaid bill reminders & OTP,
+        //    while allowing broader `元` amount notifications into drafts.
         await service.saveSettings(
           commandId: cmd(),
           settings: const AutoBillSettings(
@@ -1091,6 +1094,7 @@ void main() {
           promoTask,
           statementReminder,
           otpNotice,
+          broadYuanNotice,
         ].indexed) {
           bridge.simulateCapturedEvent(
             CapturedPaymentEvent(
@@ -1106,17 +1110,18 @@ void main() {
         expect(balancedOutcomes.map((o) => o.kind).toList(), [
           AutoBillIngestKind.skipped,
           AutoBillIngestKind.skipped,
-          AutoBillIngestKind.draftQueued,
           AutoBillIngestKind.skipped,
+          AutoBillIngestKind.skipped,
+          AutoBillIngestKind.draftQueued,
         ]);
         expect(
           (await service.listDrafts()).single.money.storageMinor,
-          BigInt.from(328050),
+          BigInt.from(8850),
         );
         await service.clearDrafts(commandId: cmd());
 
         // 3. Switch to `relaxed`: syncs `'relaxed'` to native, still blocks OTP,
-        //    captures promos into drafts.
+        //    captures promos and statement reminders into drafts.
         await service.saveSettings(
           commandId: cmd(),
           settings: const AutoBillSettings(
@@ -1124,7 +1129,12 @@ void main() {
           ),
         );
         expect(bridge.lastSyncedConfig!.captureStrictness, 'relaxed');
-        for (final (idx, raw) in [promoInvite, promoTask, otpNotice].indexed) {
+        for (final (idx, raw) in [
+          promoInvite,
+          promoTask,
+          statementReminder,
+          otpNotice,
+        ].indexed) {
           bridge.simulateCapturedEvent(
             CapturedPaymentEvent(
               packageName: 'com.unionpay',
@@ -1139,9 +1149,10 @@ void main() {
         expect(relaxedOutcomes.map((o) => o.kind).toList(), [
           AutoBillIngestKind.draftQueued,
           AutoBillIngestKind.draftQueued,
+          AutoBillIngestKind.draftQueued,
           AutoBillIngestKind.skipped,
         ]);
-        expect(await service.listDrafts(), hasLength(2));
+        expect(await service.listDrafts(), hasLength(3));
       },
     );
 
