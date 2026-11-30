@@ -561,11 +561,6 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
   void _applySingleDraft(_SingleReviewDraft draft, {String? info}) {
     if (!mounted) return;
     final cleanKeyword = draft.merchantKeyword.trim();
-    final canDefaultLearn =
-        cleanKeyword.isNotEmpty &&
-        cleanKeyword != '账单识别' &&
-        cleanKeyword != '小票识别' &&
-        isAutoMapRuleKey(cleanKeyword);
     setState(() {
       _multiCandidates = const [];
       _hasSingleCandidate = true;
@@ -576,7 +571,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
       _singleTimeMs = draft.recordTimeMs;
       _merchantKeyword = cleanKeyword;
       _sourceLabel = draft.sourceLabel;
-      _learnRule = canDefaultLearn;
+      _learnRule = false;
       _amountController.text = draft.money.decimal;
       _discountController.text =
           draft.discount != null && !draft.discount!.isZero
@@ -656,10 +651,12 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
       final assetNames = [for (final a in fundingAssets) a.name];
 
       // 2. Payment notification / SMS parser
+      final settings = await autoService.getSettings();
       final payment = parsePaymentText(
         raw,
         packageOrApp: sourceOverride ?? widget.sourceApp,
         fallbackNowMs: nowMs,
+        strictness: settings.captureStrictness,
       );
       if (payment != null) {
         final draft = _enrichParsedSingle(
@@ -880,7 +877,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
           .firstOrNull
           ?.id;
     }
-    resolvedAssetId ??= matchFundingAssetByHint(
+    resolvedAssetId ??= _matchAssetByHintOrTail(
       assets: fundingAssets,
       links: links,
       bookId: bookId,
@@ -895,7 +892,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
             .firstOrNull
             ?.id;
       }
-      resolvedToAssetId ??= matchFundingAssetByHint(
+      resolvedToAssetId ??= _matchAssetByHintOrTail(
         assets: fundingAssets,
         links: links,
         bookId: bookId,
@@ -924,6 +921,26 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
           : effectiveRemark,
       sourceLabel: friendlyAutoBillAppName(sourceApp),
     );
+  }
+
+  Asset? _matchAssetByHintOrTail({
+    required List<Asset> assets,
+    required List<AssetBook> links,
+    required int bookId,
+    required String? rawHint,
+  }) {
+    final direct = matchFundingAssetByHint(
+      assets: assets,
+      links: links,
+      bookId: bookId,
+      rawHint: rawHint,
+    );
+    if (direct != null || rawHint == null) return direct;
+    final tail = RegExp(
+      r'(?:(?:尾号|末四位)(?:为|是)?|\()\s*[*＊]*\s*(\d{4})(?!\d)',
+    ).firstMatch(rawHint)?.group(1);
+    if (tail == null) return null;
+    return assets.where((a) => a.name.contains(tail)).firstOrNull;
   }
 
   Future<void> _pickDateTime() async {

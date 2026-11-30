@@ -3,13 +3,18 @@ import 'dart:math' as math;
 
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:tallyisle/app/adaptive.dart';
+import 'package:tallyisle/app/app.dart';
 import 'package:tallyisle/app/providers.dart';
+import 'package:tallyisle/features/common/tally_button.dart';
 import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/budget/budget_service.dart';
 import 'package:tallyisle/data/catalog/catalog_service.dart';
@@ -1125,6 +1130,235 @@ void main() {
         );
       } finally {
         await harness.dispose(tester);
+      }
+    },
+  );
+
+  testWidgets(
+    'Windows desktop theme preserves Simplified Chinese fontFamilyFallback (Microsoft YaHei first) on TextButton, FilledButton, OutlinedButton, TallySoftButton and desktop theme components',
+    (tester) async {
+      final yaHeiIdx = desktopCjkFontFallback.indexOf('Microsoft YaHei');
+      final yaHeiUiIdx = desktopCjkFontFallback.indexOf('Microsoft YaHei UI');
+      expect(yaHeiIdx, greaterThanOrEqualTo(0));
+      expect(yaHeiUiIdx, greaterThan(yaHeiIdx));
+
+      // Mobile button styles keep fontFamilyFallback null so mobile defaults stay untouched.
+      final mobileScheme = ColorScheme.fromSeed(
+        seedColor: Color(AppSettings.defaults.themeSeedArgb32),
+      );
+      expect(
+        tallyPrimaryButtonTheme(
+          mobileScheme,
+          isDesktop: false,
+        ).style?.textStyle?.resolve(const <WidgetState>{})?.fontFamilyFallback,
+        isNull,
+      );
+      expect(
+        tallySoftOutlinedButtonTheme(
+          mobileScheme,
+          isDesktop: false,
+        ).style?.textStyle?.resolve(const <WidgetState>{})?.fontFamilyFallback,
+        isNull,
+      );
+      expect(
+        tallyTextButtonTheme(
+          mobileScheme,
+          isDesktop: false,
+        ).style?.textStyle?.resolve(const <WidgetState>{})?.fontFamilyFallback,
+        isNull,
+      );
+      expect(
+        tallySoftButtonStyle(
+          mobileScheme,
+          isDesktop: false,
+        ).textStyle?.resolve(const <WidgetState>{})?.fontFamilyFallback,
+        isNull,
+      );
+
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      try {
+        for (final brightness in _auditBrightnesses) {
+          final scheme = ColorScheme.fromSeed(
+            seedColor: Color(AppSettings.defaults.themeSeedArgb32),
+            brightness: brightness,
+          );
+          final baseTheme = ThemeData(
+            platform: TargetPlatform.windows,
+            colorScheme: scheme,
+            useMaterial3: true,
+          );
+          final desktopTheme = buildDesktopTheme(baseTheme);
+
+          // Component themes must also preserve desktop CJK fallback chain.
+          expect(
+            desktopTheme.appBarTheme.titleTextStyle?.fontFamilyFallback,
+            contains('Microsoft YaHei'),
+          );
+          expect(
+            desktopTheme.appBarTheme.toolbarTextStyle?.fontFamilyFallback,
+            contains('Microsoft YaHei'),
+          );
+          expect(
+            desktopTheme.tabBarTheme.labelStyle?.fontFamilyFallback,
+            contains('Microsoft YaHei'),
+          );
+          expect(
+            desktopTheme.tabBarTheme.unselectedLabelStyle?.fontFamilyFallback,
+            contains('Microsoft YaHei'),
+          );
+          expect(
+            desktopTheme.dialogTheme.titleTextStyle?.fontFamilyFallback,
+            contains('Microsoft YaHei'),
+          );
+          expect(
+            desktopTheme.dialogTheme.contentTextStyle?.fontFamilyFallback,
+            contains('Microsoft YaHei'),
+          );
+          expect(
+            desktopTheme.popupMenuTheme.textStyle?.fontFamilyFallback,
+            contains('Microsoft YaHei'),
+          );
+          expect(
+            desktopTheme.popupMenuTheme.labelTextStyle
+                ?.resolve(const <WidgetState>{})
+                ?.fontFamilyFallback,
+            contains('Microsoft YaHei'),
+          );
+          expect(
+            desktopTheme.snackBarTheme.contentTextStyle?.fontFamilyFallback,
+            contains('Microsoft YaHei'),
+          );
+          expect(
+            desktopTheme.tooltipTheme.textStyle?.fontFamilyFallback,
+            contains('Microsoft YaHei'),
+          );
+          expect(
+            desktopTheme.badgeTheme.textStyle?.fontFamilyFallback,
+            contains('Microsoft YaHei'),
+          );
+          expect(
+            desktopTheme.chipTheme.labelStyle?.fontFamilyFallback,
+            contains('Microsoft YaHei'),
+          );
+
+          await tester.pumpWidget(
+            DesktopAdaptiveScope(
+              isDesktop: true,
+              child: MaterialApp(
+                key: ValueKey<String>('win-fonts-${brightness.name}'),
+                locale: const Locale('zh'),
+                supportedLocales: const <Locale>[Locale('zh'), Locale('en')],
+                localizationsDelegates: GlobalMaterialLocalizations.delegates,
+                theme: desktopTheme,
+                home: Scaffold(
+                  appBar: AppBar(title: const Text('待确认账单')),
+                  body: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      TextButton(onPressed: () {}, child: const Text('忽略')),
+                      TextButton(onPressed: () {}, child: const Text('编辑入账')),
+                      TextButton(onPressed: () {}, child: const Text('清空全部')),
+                      FilledButton(onPressed: () {}, child: const Text('确认入账')),
+                      OutlinedButton(
+                        onPressed: () {},
+                        child: const Text('取消编辑'),
+                      ),
+                      TallySoftButton(
+                        onPressed: () {},
+                        child: const Text('保存账单'),
+                      ),
+                      TallySoftButton.icon(
+                        onPressed: () {},
+                        icon: const Icon(Icons.edit),
+                        label: const Text('编辑明细'),
+                      ),
+                      ChoiceChip(
+                        label: const Text('按月'),
+                        selected: true,
+                        onSelected: (_) {},
+                      ),
+                      SegmentedButton<int>(
+                        showSelectedIcon: false,
+                        segments: const [
+                          ButtonSegment<int>(value: 0, label: Text('支出')),
+                          ButtonSegment<int>(value: 1, label: Text('收入')),
+                        ],
+                        selected: const <int>{0},
+                        onSelectionChanged: (_) {},
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+
+          void expectCjkFallbackOnText(
+            String label, {
+            bool expectButtonMetrics = false,
+          }) {
+            final textFinder = find.text(label);
+            expect(
+              textFinder,
+              findsOneWidget,
+              reason: 'Missing "$label" (${brightness.name})',
+            );
+            final textElement = textFinder.evaluate().single;
+            final defaultStyle = DefaultTextStyle.of(textElement).style;
+            final richText = tester.widget<RichText>(
+              find.descendant(of: textFinder, matching: find.byType(RichText)),
+            );
+            final effectiveStyle = richText.text.style;
+
+            expect(
+              defaultStyle.fontFamilyFallback,
+              contains('Microsoft YaHei'),
+              reason:
+                  'DefaultTextStyle for "$label" must contain Microsoft YaHei (${brightness.name})',
+            );
+            expect(
+              effectiveStyle?.fontFamilyFallback,
+              contains('Microsoft YaHei'),
+              reason:
+                  'Rendered RichText for "$label" must contain Microsoft YaHei (${brightness.name})',
+            );
+            if (expectButtonMetrics) {
+              expect(
+                effectiveStyle?.fontSize,
+                equals(14),
+                reason:
+                    'Button "$label" must preserve M3 labelLarge fontSize 14 (${brightness.name})',
+              );
+              expect(
+                effectiveStyle?.fontWeight,
+                equals(FontWeight.w600),
+                reason:
+                    'Button "$label" must preserve w600 fontWeight (${brightness.name})',
+              );
+            }
+          }
+
+          for (final btnLabel in const <String>[
+            '忽略',
+            '编辑入账',
+            '清空全部',
+            '确认入账',
+            '取消编辑',
+            '保存账单',
+            '编辑明细',
+          ]) {
+            expectCjkFallbackOnText(btnLabel, expectButtonMetrics: true);
+          }
+          expectCjkFallbackOnText('待确认账单');
+          expectCjkFallbackOnText('按月');
+          expectCjkFallbackOnText('支出');
+          expectCjkFallbackOnText('收入');
+        }
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
       }
     },
   );

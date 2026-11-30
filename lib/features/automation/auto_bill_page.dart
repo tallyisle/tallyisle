@@ -1273,6 +1273,44 @@ class _AutoBillStrategySettingsCard extends StatelessWidget {
               ],
               const SizedBox(height: 4),
             ],
+            const SizedBox(height: 8),
+            Text(
+              '识别过滤强度',
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 6),
+            SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<AutoBillCaptureStrictness>(
+                key: const Key('auto_bill_strictness_segment'),
+                showSelectedIcon: false,
+                segments: [
+                  for (final mode in AutoBillCaptureStrictness.values)
+                    ButtonSegment<AutoBillCaptureStrictness>(
+                      value: mode,
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(mode.label, maxLines: 1, softWrap: false),
+                      ),
+                    ),
+                ],
+                selected: {settings.captureStrictness},
+                onSelectionChanged: (s) => onSaveSettings(
+                  settings.copyWith(captureStrictness: s.first),
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              settings.captureStrictness.impactDescription,
+              key: const Key('auto_bill_strictness_description'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 4),
             SwitchListTile(
               key: const Key('auto_bill_auto_confirm_switch'),
               contentPadding: EdgeInsets.zero,
@@ -1751,7 +1789,7 @@ class _ConfirmDraftPanelState extends ConsumerState<_ConfirmDraftPanel> {
     _amountController = TextEditingController(text: widget.draft.money.decimal);
     _remarkController = TextEditingController(text: initialRemark);
     _ruleKeywordController = TextEditingController(text: initialRemark);
-    _learnRule = initialRemark.isNotEmpty && isAutoMapRuleKey(initialRemark);
+    _learnRule = false;
   }
 
   @override
@@ -2066,7 +2104,16 @@ class _ConfirmDraftPanelState extends ConsumerState<_ConfirmDraftPanel> {
             value: _learnRule,
             onChanged: _saving
                 ? null
-                : (v) => setState(() => _learnRule = v ?? false),
+                : (v) => setState(() {
+                    final next = v ?? false;
+                    if (next &&
+                        _ruleKeywordController.text.trim().isEmpty &&
+                        _remarkController.text.trim().isNotEmpty) {
+                      _ruleKeywordController.text = _remarkController.text
+                          .trim();
+                    }
+                    _learnRule = next;
+                  }),
             title: Text(
               keywordPreview.isNotEmpty
                   ? '记住「$keywordPreview」下次自动匹配'

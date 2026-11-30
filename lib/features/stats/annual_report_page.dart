@@ -1650,7 +1650,11 @@ class _AnnualTrendBarChartPainter extends CustomPainter {
       // Month label below
       textPainter.text = TextSpan(
         text: '${m.month}',
-        style: TextStyle(color: labelColor, fontSize: 10),
+        style: TextStyle(
+          color: labelColor,
+          fontSize: 10,
+          fontFamilyFallback: desktopCjkFontFallback,
+        ),
       );
       textPainter.layout();
       textPainter.paint(

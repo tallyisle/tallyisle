@@ -462,6 +462,7 @@ final class AutoBillNativeConfig {
     required this.enableNotificationCapture,
     required this.enableAccessibilityCapture,
     required this.promptMode,
+    this.captureStrictness = 'strict',
     this.categories = const [],
     this.assets = const [],
   });
@@ -469,6 +470,7 @@ final class AutoBillNativeConfig {
   final bool enableNotificationCapture;
   final bool enableAccessibilityCapture;
   final String promptMode;
+  final String captureStrictness;
   final List<Map<String, Object>> categories;
   final List<Map<String, Object>> assets;
 
@@ -476,6 +478,7 @@ final class AutoBillNativeConfig {
     'enableNotificationCapture': enableNotificationCapture,
     'enableAccessibilityCapture': enableAccessibilityCapture,
     'promptMode': promptMode,
+    'captureStrictness': captureStrictness,
     'categories': categories,
     'assets': assets,
   };

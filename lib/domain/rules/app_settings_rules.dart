@@ -105,6 +105,7 @@ final class AppSettings {
     this.themeMode = AppThemeModePreference.system,
     this.themeSeedHex = defaultThemeSeedHex,
     this.hideAssetMoney = false,
+    this.showBadgeDots = true,
   });
 
   static const AppSettings defaults = AppSettings();
@@ -136,6 +137,9 @@ final class AppSettings {
   /// `asset-overview.md` R6: whether net-worth and account figures are masked as `***`.
   final bool hideAssetMoney;
 
+  /// Whether navigation, feature entry, and credit statement pending badge dots are shown.
+  final bool showBadgeDots;
+
   /// ARGB 32-bit integer (`0xFFRRGGBB`) ready for `Color(...)`.
   int get themeSeedArgb32 => 0xFF000000 | int.parse(themeSeedHex, radix: 16);
 
@@ -152,6 +156,7 @@ final class AppSettings {
       themeMode: themeMode,
       themeSeedHex: normalizedHex,
       hideAssetMoney: hideAssetMoney,
+      showBadgeDots: showBadgeDots,
     );
   }
 
@@ -165,6 +170,7 @@ final class AppSettings {
     AppThemeModePreference? themeMode,
     String? themeSeedHex,
     bool? hideAssetMoney,
+    bool? showBadgeDots,
   }) => AppSettings(
     showBalanceChangeRecordOnHome:
         showBalanceChangeRecordOnHome ?? this.showBalanceChangeRecordOnHome,
@@ -179,6 +185,7 @@ final class AppSettings {
         ? normalizeThemeSeedHex(themeSeedHex)
         : this.themeSeedHex,
     hideAssetMoney: hideAssetMoney ?? this.hideAssetMoney,
+    showBadgeDots: showBadgeDots ?? this.showBadgeDots,
   );
 
   Map<String, Object> toJson() => <String, Object>{
@@ -191,6 +198,7 @@ final class AppSettings {
     'themeMode': themeMode.code,
     'themeSeedHex': themeSeedHex,
     'hideAssetMoney': hideAssetMoney,
+    'showBadgeDots': showBadgeDots,
   };
 
   String encode() => jsonEncode(toJson());
@@ -214,12 +222,14 @@ final class AppSettings {
     final rawMode = decoded['themeMode'] as String?;
     final rawHex = (decoded['themeSeedHex'] as String?) ?? defaultThemeSeedHex;
     final hideAssetMoney = decoded['hideAssetMoney'] ?? false;
+    final showBadgeDots = decoded['showBadgeDots'] ?? true;
 
     if (showBalanceChange is! bool ||
         showAssetBanner is! bool ||
         showBudgetCard is! bool ||
         showRecordBudgetHint is! bool ||
         hideAssetMoney is! bool ||
+        showBadgeDots is! bool ||
         (rawRecordBudgetHintMode != null &&
             rawRecordBudgetHintMode is! String) ||
         defaultType is! int ||
@@ -246,6 +256,7 @@ final class AppSettings {
       themeMode: AppThemeModePreference.fromCode(rawMode),
       themeSeedHex: cleanHex,
       hideAssetMoney: hideAssetMoney,
+      showBadgeDots: showBadgeDots,
     );
   }
 
@@ -262,7 +273,8 @@ final class AppSettings {
           defaultRecordType == other.defaultRecordType &&
           themeMode == other.themeMode &&
           themeSeedHex == other.themeSeedHex &&
-          hideAssetMoney == other.hideAssetMoney;
+          hideAssetMoney == other.hideAssetMoney &&
+          showBadgeDots == other.showBadgeDots;
 
   @override
   int get hashCode => Object.hash(
@@ -275,5 +287,6 @@ final class AppSettings {
     themeMode,
     themeSeedHex,
     hideAssetMoney,
+    showBadgeDots,
   );
 }

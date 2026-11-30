@@ -4,6 +4,7 @@ import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/auto_map_rules.dart';
 import 'package:tallyisle/domain/rules/ocr_bill_rules.dart';
+import 'package:tallyisle/domain/rules/smart_bill_nlp_rules.dart';
 import 'package:tallyisle/domain/rules/url_scheme_rules.dart';
 
 void main() {
@@ -292,6 +293,261 @@ void main() {
           parsePaymentText('今天天气不错，没有任何收支信息', fallbackNowMs: 1762840000000),
           isNull,
         );
+      },
+    );
+
+    test(
+      'AutoBillDraft.parse reports 待确认账单 corruptData messages consistently',
+      () {
+        expect(
+          () => AutoBillDraft.parse('', fallbackNowMs: 1700000000000),
+          throwsA(
+            isA<Failure>()
+                .having((f) => f.code, 'code', FailureCode.corruptData)
+                .having((f) => f.message, 'message', '自动记账待确认账单为空'),
+          ),
+        );
+        expect(
+          () => AutoBillDraft.parse('{bad', fallbackNowMs: 1700000000000),
+          throwsA(
+            isA<Failure>()
+                .having((f) => f.code, 'code', FailureCode.corruptData)
+                .having((f) => f.message, 'message', '自动记账待确认账单 JSON 格式损坏'),
+          ),
+        );
+        expect(
+          () => AutoBillDraft.parse('[1,2]', fallbackNowMs: 1700000000000),
+          throwsA(
+            isA<Failure>()
+                .having((f) => f.code, 'code', FailureCode.corruptData)
+                .having((f) => f.message, 'message', '自动记账待确认账单结构无效'),
+          ),
+        );
+        expect(
+          () => AutoBillDraft.parse(
+            '{"bt":0,"moneyMinor":"not-an-int"}',
+            fallbackNowMs: 1700000000000,
+          ),
+          throwsA(
+            isA<Failure>()
+                .having((f) => f.code, 'code', FailureCode.corruptData)
+                .having((f) => f.message, 'message', '待确认账单金额数据损坏'),
+          ),
+        );
+      },
+    );
+
+    test(
+      'AutoBillCaptureStrictness & AutoBillSettings.captureStrictness codecs and 3-tier filtering',
+      () {
+        expect(
+          AutoBillCaptureStrictness.fromWireKey(null),
+          AutoBillCaptureStrictness.strict,
+        );
+        expect(
+          AutoBillCaptureStrictness.fromWireKey('unknown'),
+          AutoBillCaptureStrictness.strict,
+        );
+        expect(
+          AutoBillCaptureStrictness.fromWireKey(' BALANCED '),
+          AutoBillCaptureStrictness.balanced,
+        );
+        expect(
+          AutoBillCaptureStrictness.fromWireKey('relaxed'),
+          AutoBillCaptureStrictness.relaxed,
+        );
+        expect(AutoBillCaptureStrictness.strict.label, '严格防扰');
+        expect(AutoBillCaptureStrictness.balanced.label, '标准均衡');
+        expect(AutoBillCaptureStrictness.relaxed.label, '宽松防漏');
+
+        const defaultSettings = AutoBillSettings();
+        expect(
+          defaultSettings.captureStrictness,
+          AutoBillCaptureStrictness.strict,
+        );
+        expect(
+          AutoBillSettings.parse(
+            '{"v":1,"enableNotificationCapture":true}',
+          ).captureStrictness,
+          AutoBillCaptureStrictness.strict,
+        );
+        final balancedSettings = defaultSettings.copyWith(
+          captureStrictness: AutoBillCaptureStrictness.balanced,
+        );
+        expect(
+          AutoBillSettings.parse(balancedSettings.encode()),
+          balancedSettings,
+        );
+
+        final fallbackMs = DateTime(2026, 11, 15, 12, 0).millisecondsSinceEpoch;
+
+        // 1. Verification codes are blocked in ALL 3 strictness tiers.
+        const otpText = '【云闪付】验证码 628491，您正在支付 100.00 元，切勿泄露动态码';
+        for (final tier in AutoBillCaptureStrictness.values) {
+          expect(
+            parsePaymentText(
+              otpText,
+              packageOrApp: 'com.unionpay',
+              fallbackNowMs: fallbackMs,
+              strictness: tier,
+            ),
+            isNull,
+            reason: 'OTP must be rejected under ${tier.wireKey}',
+          );
+        }
+
+        // 2. UnionPay lottery / full-reduction / loan / unpaid messages:
+        //    blocked in strict & balanced, allowed in relaxed.
+        const unionPayLotteryInvite = '玩赚中心：活动邀请\n消费满0.62元，立抽620元！';
+        const unionPayTaskLottery = '玩赚中心：任务达标提醒\n恭喜您获得1次抽奖机会，抽最高620元立减券，点我抽奖~';
+        const loanPromo = '微粒贷授信额度提醒：您最高可借 120,000 元，点击领取备用金';
+        const unpaidReminder = '订单待付款 88.00 元，请在15分钟内完成支付';
+
+        for (final promo in [
+          unionPayLotteryInvite,
+          unionPayTaskLottery,
+          loanPromo,
+          unpaidReminder,
+        ]) {
+          expect(
+            parsePaymentText(
+              promo,
+              packageOrApp: 'com.unionpay',
+              fallbackNowMs: fallbackMs,
+              strictness: AutoBillCaptureStrictness.strict,
+            ),
+            isNull,
+            reason: 'strict must block: $promo',
+          );
+          expect(
+            parsePaymentText(
+              promo,
+              packageOrApp: 'com.unionpay',
+              fallbackNowMs: fallbackMs,
+              strictness: AutoBillCaptureStrictness.balanced,
+            ),
+            isNull,
+            reason: 'balanced must block: $promo',
+          );
+          expect(
+            parsePaymentText(
+              promo,
+              packageOrApp: 'com.unionpay',
+              fallbackNowMs: fallbackMs,
+              strictness: AutoBillCaptureStrictness.relaxed,
+            ),
+            isNotNull,
+            reason: 'relaxed should capture: $promo',
+          );
+        }
+
+        // 3. Credit card statement reminder (unpaid) vs actual repayment:
+        const statementReminder =
+            '【招商银行】您11月账单已出，本期账单应还3,280.50元，最低还款328.05元，最后还款日12月05日';
+        expect(
+          parsePaymentText(
+            statementReminder,
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.strict,
+          ),
+          isNull,
+        );
+        expect(
+          parsePaymentText(
+            statementReminder,
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.balanced,
+          )?.money.storageMinor,
+          BigInt.from(328050),
+        );
+        expect(
+          parsePaymentText(
+            statementReminder,
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.relaxed,
+          )?.money.storageMinor,
+          BigInt.from(328050),
+        );
+
+        const repaymentSuccess = '【招商银行】您本期账单已自动还款人民币3,280.50元，还款成功';
+        expect(
+          parsePaymentText(
+            repaymentSuccess,
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.strict,
+          )?.money.storageMinor,
+          BigInt.from(328050),
+        );
+
+        // Broad non-standard wording without transaction verb: skipped in strict, parsed in balanced/relaxed.
+        const vagueNotice = '【某地方农信】账户2700变动 56.00 元';
+        expect(
+          parsePaymentText(
+            vagueNotice,
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.strict,
+          ),
+          isNull,
+        );
+        expect(
+          parsePaymentText(
+            vagueNotice,
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.balanced,
+          )?.money.storageMinor,
+          BigInt.from(5600),
+        );
+
+        // 4. Real UnionPay card expense with generic header & pure card narrative:
+        //    cleans merchant to '', extracts cardTail/accountHint1 & day+hour+minute time.
+        const unionPayReal = '支付助手：付款成功\n您尾号为2700的银行卡于30日09时46分消费1.00元';
+        for (final tier in AutoBillCaptureStrictness.values) {
+          final parsed = parsePaymentText(
+            unionPayReal,
+            packageOrApp: 'com.unionpay',
+            fallbackNowMs: fallbackMs,
+            strictness: tier,
+          )!;
+          expect(parsed.sourceApp, '云闪付');
+          expect(parsed.recordType, RecordType.expense);
+          expect(parsed.money.storageMinor, BigInt.from(100));
+          expect(parsed.merchant, '');
+          expect(parsed.cardTail, '2700');
+          expect(parsed.accountHint1, '尾号2700');
+          expect(
+            parsed.recordTimeMs,
+            DateTime(2026, 11, 30, 9, 46).millisecondsSinceEpoch,
+          );
+        }
+
+        // Generic module/status headers & card narratives without merchant yield ''.
+        final cardNarrative = parsePaymentText(
+          '动账通知: 扣款成功\n您的借记卡账户8888于11月12日08:15消费25.00元',
+          fallbackNowMs: fallbackMs,
+        )!;
+        expect(cardNarrative.merchant, '');
+        expect(cardNarrative.cardTail, '8888');
+
+        // 5. Real bills carrying discounts (`优惠`/`随机立减`/`红包抵扣`) are never false-blocked.
+        final discounted = parsePaymentText(
+          '云闪付\n商户：瑞幸咖啡\n消费 18.00元，随机立减0.50元，可用余额 500.00元',
+          packageOrApp: 'com.unionpay',
+          fallbackNowMs: fallbackMs,
+          strictness: AutoBillCaptureStrictness.strict,
+        )!;
+        expect(discounted.money.storageMinor, BigInt.from(1800));
+        expect(discounted.discount?.storageMinor, BigInt.from(50));
+        expect(discounted.merchant, '瑞幸咖啡');
+
+        final redPacketDisc = parsePaymentText(
+          '支付宝\n收款方：全家便利店\n付款 ¥12.00\n红包抵扣1.00元，优惠2.00元',
+          packageOrApp: 'com.eg.android.AlipayGphone',
+          fallbackNowMs: fallbackMs,
+          strictness: AutoBillCaptureStrictness.strict,
+        )!;
+        expect(redPacketDisc.money.storageMinor, BigInt.from(1200));
+        expect(redPacketDisc.discount?.storageMinor, BigInt.from(100));
+        expect(redPacketDisc.merchant, '全家便利店');
       },
     );
   });

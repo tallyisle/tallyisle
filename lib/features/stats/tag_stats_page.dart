@@ -1945,6 +1945,7 @@ class _TagDonutPainter extends CustomPainter {
             style: TextStyle(
               color: textColor.withValues(alpha: 0.7),
               fontSize: 11,
+              fontFamilyFallback: desktopCjkFontFallback,
             ),
           ),
           TextSpan(
@@ -1953,6 +1954,7 @@ class _TagDonutPainter extends CustomPainter {
               color: textColor,
               fontSize: 13,
               fontWeight: FontWeight.bold,
+              fontFamilyFallback: desktopCjkFontFallback,
             ),
           ),
         ],

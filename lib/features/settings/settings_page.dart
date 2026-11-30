@@ -196,6 +196,17 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                               settings.copyWith(showHomeBudgetCard: val),
                             ),
                     ),
+                    SwitchListTile(
+                      key: const Key('setting_show_badge_dots_switch'),
+                      title: const Text('显示角标红点'),
+                      subtitle: const Text('在导航栏「更多」、功能入口及信用账单页签展示待处理角标红点'),
+                      value: settings.showBadgeDots,
+                      onChanged: _busy
+                          ? null
+                          : (val) => _updateSettings(
+                              settings.copyWith(showBadgeDots: val),
+                            ),
+                    ),
                     Padding(
                       padding: const EdgeInsets.all(16),
                       child: Column(

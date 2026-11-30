@@ -1024,6 +1024,128 @@ void main() {
     );
 
     test(
+      'captureStrictness syncs to native bridge and governs 3-tier background ingestion',
+      () async {
+        final unionCardId = await ledger.createAsset(
+          commandId: cmd(),
+          name: '工商储蓄卡(2700)',
+          initial: Money.minor(BigInt.from(100000)),
+        );
+        const promoInvite = '玩赚中心：活动邀请\n消费满0.62元，立抽620元！';
+        const promoTask = '玩赚中心：任务达标提醒\n恭喜您获得1次抽奖机会，抽最高620元立减券，点我抽奖~';
+        const statementReminder = '【招商银行】您11月账单已出，本期账单应还3,280.50元，最后还款日12月05日';
+        const otpNotice = '【云闪付】验证码 918273，正在支付 50.00 元';
+        const realUnionPay = '支付助手：付款成功\n您尾号为2700的银行卡于30日09时46分消费1.00元';
+
+        // 1. Default `strict`: blocks promos, statement reminder, and OTP; queues real bill cleanly.
+        expect(
+          (await service.getSettings()).captureStrictness,
+          AutoBillCaptureStrictness.strict,
+        );
+        for (final (idx, raw) in [
+          promoInvite,
+          promoTask,
+          statementReminder,
+          otpNotice,
+          realUnionPay,
+        ].indexed) {
+          bridge.simulateCapturedEvent(
+            CapturedPaymentEvent(
+              packageName: 'com.unionpay',
+              rawText: raw,
+              capturedAtMs: 1762850000000 + idx * 1000,
+              channel: 'notification',
+            ),
+          );
+        }
+        final strictOutcomes = await service.ingestCapturedEventsWithOutcomes();
+        expect(strictOutcomes.map((o) => o.kind).toList(), [
+          AutoBillIngestKind.skipped,
+          AutoBillIngestKind.skipped,
+          AutoBillIngestKind.skipped,
+          AutoBillIngestKind.skipped,
+          AutoBillIngestKind.draftQueued,
+        ]);
+        final strictDraft = (await service.listDrafts()).single;
+        expect(strictDraft.money.storageMinor, BigInt.from(100));
+        expect(strictDraft.primaryRemark, '');
+        expect(strictDraft.accountHint1, '尾号2700');
+        expect(strictDraft.assetId, unionCardId);
+        await service.clearDrafts(commandId: cmd());
+
+        // 2. Switch to `balanced`: syncs `'balanced'` to native, still blocks promos & OTP,
+        //    allows statement reminder into drafts.
+        await service.saveSettings(
+          commandId: cmd(),
+          settings: const AutoBillSettings(
+            captureStrictness: AutoBillCaptureStrictness.balanced,
+          ),
+        );
+        expect(bridge.lastSyncedConfig!.captureStrictness, 'balanced');
+        expect(
+          bridge.lastSyncedConfig!.toMap()['captureStrictness'],
+          'balanced',
+        );
+        for (final (idx, raw) in [
+          promoInvite,
+          promoTask,
+          statementReminder,
+          otpNotice,
+        ].indexed) {
+          bridge.simulateCapturedEvent(
+            CapturedPaymentEvent(
+              packageName: 'com.unionpay',
+              rawText: raw,
+              capturedAtMs: 1762860000000 + idx * 1000,
+              channel: 'notification',
+            ),
+          );
+        }
+        final balancedOutcomes = await service
+            .ingestCapturedEventsWithOutcomes();
+        expect(balancedOutcomes.map((o) => o.kind).toList(), [
+          AutoBillIngestKind.skipped,
+          AutoBillIngestKind.skipped,
+          AutoBillIngestKind.draftQueued,
+          AutoBillIngestKind.skipped,
+        ]);
+        expect(
+          (await service.listDrafts()).single.money.storageMinor,
+          BigInt.from(328050),
+        );
+        await service.clearDrafts(commandId: cmd());
+
+        // 3. Switch to `relaxed`: syncs `'relaxed'` to native, still blocks OTP,
+        //    captures promos into drafts.
+        await service.saveSettings(
+          commandId: cmd(),
+          settings: const AutoBillSettings(
+            captureStrictness: AutoBillCaptureStrictness.relaxed,
+          ),
+        );
+        expect(bridge.lastSyncedConfig!.captureStrictness, 'relaxed');
+        for (final (idx, raw) in [promoInvite, promoTask, otpNotice].indexed) {
+          bridge.simulateCapturedEvent(
+            CapturedPaymentEvent(
+              packageName: 'com.unionpay',
+              rawText: raw,
+              capturedAtMs: 1762870000000 + idx * 1000,
+              channel: 'notification',
+            ),
+          );
+        }
+        final relaxedOutcomes = await service
+            .ingestCapturedEventsWithOutcomes();
+        expect(relaxedOutcomes.map((o) => o.kind).toList(), [
+          AutoBillIngestKind.draftQueued,
+          AutoBillIngestKind.draftQueued,
+          AutoBillIngestKind.skipped,
+        ]);
+        expect(await service.listDrafts(), hasLength(2));
+      },
+    );
+
+    test(
       'UrlSchemeService executes smartbill auto/draft/confirm and drafts/ocr routes',
       () async {
         final url = UrlSchemeService(
@@ -1386,10 +1508,12 @@ void main() {
           'enableNotificationCapture',
           'enableAccessibilityCapture',
           'promptMode',
+          'captureStrictness',
           'categories',
           'assets',
         ]),
       );
+      expect(syncArgs['captureStrictness'], 'strict');
       expect(
         await bridge.showAutoBillPrompt(
           const AutoBillPromptRequest(

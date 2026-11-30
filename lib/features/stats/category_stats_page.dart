@@ -1054,6 +1054,7 @@ class _CategoryDonutPainter extends CustomPainter {
             style: TextStyle(
               color: textColor.withValues(alpha: 0.7),
               fontSize: 11,
+              fontFamilyFallback: desktopCjkFontFallback,
             ),
           ),
           TextSpan(
@@ -1062,6 +1063,7 @@ class _CategoryDonutPainter extends CustomPainter {
               color: textColor,
               fontSize: 13,
               fontWeight: FontWeight.bold,
+              fontFamilyFallback: desktopCjkFontFallback,
             ),
           ),
         ],
@@ -1373,6 +1375,7 @@ class _TrendChartPainter extends CustomPainter {
             style: theme.textTheme.labelSmall?.copyWith(
               color: Colors.white,
               fontWeight: FontWeight.normal,
+              fontFamilyFallback: desktopCjkFontFallback,
             ),
           ),
           TextSpan(
@@ -1380,12 +1383,17 @@ class _TrendChartPainter extends CustomPainter {
             style: theme.textTheme.labelMedium?.copyWith(
               color: Colors.white,
               fontWeight: FontWeight.bold,
+              fontFamilyFallback: desktopCjkFontFallback,
             ),
           ),
           if (bucket.isOutlier)
             const TextSpan(
               text: ' (已截顶)',
-              style: TextStyle(color: Colors.amberAccent, fontSize: 10),
+              style: TextStyle(
+                color: Colors.amberAccent,
+                fontSize: 10,
+                fontFamilyFallback: desktopCjkFontFallback,
+              ),
             ),
         ],
       );

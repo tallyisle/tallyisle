@@ -1206,6 +1206,7 @@ class _DonutChartPainter extends CustomPainter {
             style: TextStyle(
               color: textColor.withValues(alpha: 0.7),
               fontSize: 13,
+              fontFamilyFallback: desktopCjkFontFallback,
             ),
           ),
           TextSpan(
@@ -1214,6 +1215,7 @@ class _DonutChartPainter extends CustomPainter {
               color: textColor,
               fontSize: 16,
               fontWeight: FontWeight.bold,
+              fontFamilyFallback: desktopCjkFontFallback,
             ),
           ),
         ],
@@ -1316,6 +1318,7 @@ class _LineChartPainter extends CustomPainter {
           style: TextStyle(
             color: textColor.withValues(alpha: 0.6),
             fontSize: 10,
+            fontFamilyFallback: desktopCjkFontFallback,
           ),
         ),
         textDirection: TextDirection.ltr,
@@ -1393,7 +1396,11 @@ class _LineChartPainter extends CustomPainter {
       final xPainter = TextPainter(
         text: TextSpan(
           text: label,
-          style: TextStyle(color: textColor, fontSize: 10),
+          style: TextStyle(
+            color: textColor,
+            fontSize: 10,
+            fontFamilyFallback: desktopCjkFontFallback,
+          ),
         ),
         textDirection: TextDirection.ltr,
       )..layout();
@@ -1442,6 +1449,7 @@ class _LineChartPainter extends CustomPainter {
           color: Colors.white,
           fontSize: 11,
           fontWeight: FontWeight.bold,
+          fontFamilyFallback: desktopCjkFontFallback,
         ),
       );
       final tipPainter = TextPainter(

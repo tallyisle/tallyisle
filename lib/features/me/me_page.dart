@@ -676,6 +676,14 @@ class _MePageState extends ConsumerState<MePage> {
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final draftCount = ref.watch(autoBillDraftCountProvider);
+    final showBadgeDots =
+        (ref.exists(databaseProvider) || ref.exists(appSettingsProvider))
+        ? ref.watch(
+            appSettingsProvider.select(
+              (asyncVal) => asyncVal.value?.showBadgeDots ?? true,
+            ),
+          )
+        : true;
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final showAndroidWidgets = DesktopAdaptive.supportsMobileHomeWidgets(
       context,
@@ -697,7 +705,7 @@ class _MePageState extends ConsumerState<MePage> {
     }
     final sections = _buildMeSections(
       showAndroidWidgets: showAndroidWidgets,
-      draftCount: draftCount,
+      draftCount: showBadgeDots ? draftCount : 0,
     );
 
     if (DesktopAdaptive.isExpandedDesktop(context)) {

@@ -45,39 +45,144 @@ import 'router.dart';
 /// User-facing version shown in 「更多」 and 「帮助与关于」 (ADR-019).
 const String appDisplayVersion = appVersionName;
 
-const List<String> _desktopCjkFontFallback = <String>[
-  'PingFang SC',
-  'Hiragino Sans GB',
-  'Microsoft YaHei UI',
-  'Microsoft YaHei',
-  'Noto Sans CJK SC',
-  'Source Han Sans SC',
-  'sans-serif',
-];
+TextStyle _withDesktopFontFallback(TextStyle? style, TextStyle? fallbackBase) {
+  final effective = style ?? fallbackBase;
+  if (effective == null) {
+    return const TextStyle(fontFamilyFallback: desktopCjkFontFallback);
+  }
+  return effective.copyWith(fontFamilyFallback: desktopCjkFontFallback);
+}
 
-ThemeData _buildDesktopTheme(ThemeData base) => base.copyWith(
-  textTheme: base.textTheme.apply(fontFamilyFallback: _desktopCjkFontFallback),
-  primaryTextTheme: base.primaryTextTheme.apply(
-    fontFamilyFallback: _desktopCjkFontFallback,
-  ),
-  inputDecorationTheme: tallyInputDecorationTheme(
-    base.colorScheme,
-    isDesktop: true,
-  ),
-  cardTheme: tallyCardTheme(base.colorScheme),
-  chipTheme: tallyChipTheme(base.colorScheme, isDesktop: true),
-  filledButtonTheme: tallyPrimaryButtonTheme(base.colorScheme, isDesktop: true),
-  outlinedButtonTheme: tallySoftOutlinedButtonTheme(
-    base.colorScheme,
-    isDesktop: true,
-  ),
-  textButtonTheme: tallyTextButtonTheme(base.colorScheme, isDesktop: true),
-  floatingActionButtonTheme: tallyFabTheme(base.colorScheme),
-  segmentedButtonTheme: tallySegmentedButtonTheme(
-    base.colorScheme,
-    isDesktop: true,
-  ),
-);
+@visibleForTesting
+ThemeData buildDesktopTheme(ThemeData base) => _buildDesktopTheme(base);
+
+ThemeData _buildDesktopTheme(ThemeData base) {
+  final scheme = base.colorScheme;
+  final textTheme = base.textTheme.apply(
+    fontFamilyFallback: desktopCjkFontFallback,
+  );
+  final primaryTextTheme = base.primaryTextTheme.apply(
+    fontFamilyFallback: desktopCjkFontFallback,
+  );
+  final baseChipTheme = tallyChipTheme(scheme, isDesktop: true);
+  final baseSegmentedTheme = tallySegmentedButtonTheme(scheme, isDesktop: true);
+
+  return base.copyWith(
+    textTheme: textTheme,
+    primaryTextTheme: primaryTextTheme,
+    appBarTheme: base.appBarTheme.copyWith(
+      titleTextStyle: _withDesktopFontFallback(
+        base.appBarTheme.titleTextStyle,
+        textTheme.titleLarge?.copyWith(color: scheme.onSurface),
+      ),
+      toolbarTextStyle: _withDesktopFontFallback(
+        base.appBarTheme.toolbarTextStyle,
+        textTheme.bodyMedium?.copyWith(color: scheme.onSurface),
+      ),
+    ),
+    tabBarTheme: base.tabBarTheme.copyWith(
+      labelStyle: _withDesktopFontFallback(
+        base.tabBarTheme.labelStyle,
+        const TextStyle(),
+      ),
+      unselectedLabelStyle: _withDesktopFontFallback(
+        base.tabBarTheme.unselectedLabelStyle,
+        const TextStyle(),
+      ),
+    ),
+    dialogTheme: base.dialogTheme.copyWith(
+      titleTextStyle: _withDesktopFontFallback(
+        base.dialogTheme.titleTextStyle,
+        textTheme.headlineSmall,
+      ),
+      contentTextStyle: _withDesktopFontFallback(
+        base.dialogTheme.contentTextStyle,
+        textTheme.bodyMedium,
+      ),
+    ),
+    popupMenuTheme: base.popupMenuTheme.copyWith(
+      textStyle: _withDesktopFontFallback(
+        base.popupMenuTheme.textStyle,
+        textTheme.titleMedium,
+      ),
+      labelTextStyle: base.popupMenuTheme.labelTextStyle != null
+          ? WidgetStateProperty.resolveWith<TextStyle?>((states) {
+              return _withDesktopFontFallback(
+                base.popupMenuTheme.labelTextStyle?.resolve(states),
+                textTheme.labelLarge,
+              );
+            })
+          : WidgetStateProperty.resolveWith<TextStyle?>((states) {
+              final color = states.contains(WidgetState.disabled)
+                  ? scheme.onSurface.withValues(alpha: 0.38)
+                  : scheme.onSurface;
+              return _withDesktopFontFallback(
+                textTheme.labelLarge?.copyWith(color: color),
+                textTheme.labelLarge,
+              );
+            }),
+    ),
+    snackBarTheme: base.snackBarTheme.copyWith(
+      contentTextStyle: _withDesktopFontFallback(
+        base.snackBarTheme.contentTextStyle,
+        textTheme.bodyMedium?.copyWith(color: scheme.onInverseSurface),
+      ),
+    ),
+    tooltipTheme: base.tooltipTheme.copyWith(
+      textStyle: _withDesktopFontFallback(
+        base.tooltipTheme.textStyle,
+        textTheme.bodyMedium?.copyWith(
+          color: base.brightness == Brightness.dark
+              ? Colors.black
+              : Colors.white,
+          fontSize: 12,
+        ),
+      ),
+    ),
+    badgeTheme: base.badgeTheme.copyWith(
+      textStyle: _withDesktopFontFallback(
+        base.badgeTheme.textStyle,
+        textTheme.labelSmall,
+      ),
+    ),
+    inputDecorationTheme: tallyInputDecorationTheme(scheme, isDesktop: true),
+    cardTheme: tallyCardTheme(scheme),
+    chipTheme: baseChipTheme.copyWith(
+      labelStyle: _withDesktopFontFallback(
+        baseChipTheme.labelStyle,
+        textTheme.labelLarge?.copyWith(
+          color: WidgetStateColor.resolveWith((states) {
+            if (states.contains(WidgetState.disabled)) {
+              return scheme.onSurface;
+            }
+            if (states.contains(WidgetState.selected)) {
+              return scheme.onSecondaryContainer;
+            }
+            return scheme.onSurfaceVariant;
+          }),
+        ),
+      ),
+      secondaryLabelStyle: _withDesktopFontFallback(
+        baseChipTheme.secondaryLabelStyle,
+        textTheme.labelLarge?.copyWith(color: scheme.onSecondaryContainer),
+      ),
+    ),
+    filledButtonTheme: tallyPrimaryButtonTheme(scheme, isDesktop: true),
+    outlinedButtonTheme: tallySoftOutlinedButtonTheme(scheme, isDesktop: true),
+    textButtonTheme: tallyTextButtonTheme(scheme, isDesktop: true),
+    floatingActionButtonTheme: tallyFabTheme(scheme),
+    segmentedButtonTheme: SegmentedButtonThemeData(
+      style: baseSegmentedTheme.style?.copyWith(
+        textStyle: WidgetStatePropertyAll<TextStyle?>(
+          _withDesktopFontFallback(
+            baseSegmentedTheme.style?.textStyle?.resolve(const <WidgetState>{}),
+            textTheme.labelLarge,
+          ),
+        ),
+      ),
+    ),
+  );
+}
 
 String brandName(Locale locale) =>
     locale.languageCode.toLowerCase() == 'zh' ? '帐屿' : 'TallyIsle';

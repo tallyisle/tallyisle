@@ -5,6 +5,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../app/adaptive.dart';
+
 /// Result returned when confirming [RecordDateTimeDialog].
 final class RecordDateTimeDialogResult {
   const RecordDateTimeDialogResult({
@@ -1754,6 +1756,7 @@ class _ClockDial24hPainter extends CustomPainter {
           color: color,
           height: 1.0,
           fontFeatures: const [FontFeature.tabularFigures()],
+          fontFamilyFallback: desktopCjkFontFallback,
         ),
       ),
       textDirection: TextDirection.ltr,

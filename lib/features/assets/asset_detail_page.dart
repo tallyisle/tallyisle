@@ -350,6 +350,14 @@ class _AssetDetailPageState extends ConsumerState<AssetDetailPage> {
         ref.exists(databaseProvider) || ref.exists(diyToolbarConfigProvider)
         ? ref.watch(diyToolbarConfigProvider).value
         : null;
+    final showBadgeDots =
+        (ref.exists(databaseProvider) || ref.exists(appSettingsProvider))
+        ? ref.watch(
+            appSettingsProvider.select(
+              (asyncVal) => asyncVal.value?.showBadgeDots ?? true,
+            ),
+          )
+        : true;
     final theme = Theme.of(context);
 
     Widget buildScrollableDetail(Asset a) {
@@ -408,6 +416,7 @@ class _AssetDetailPageState extends ConsumerState<AssetDetailPage> {
               activeTab: effectiveTab,
               totalRecordCount: totalRecordCount,
               hasPendingRepayment: pendingBanner != null,
+              showBadgeDots: showBadgeDots,
               reconMode: _reconMode,
               hasActiveFilter: hasActiveFilter,
               selectedStatementYear: selectedStatementYear,
@@ -1134,6 +1143,7 @@ class _StickyDetailControlBarDelegate extends SliverPersistentHeaderDelegate {
     required this.activeTab,
     required this.totalRecordCount,
     required this.hasPendingRepayment,
+    required this.showBadgeDots,
     required this.reconMode,
     required this.hasActiveFilter,
     required this.selectedStatementYear,
@@ -1150,6 +1160,7 @@ class _StickyDetailControlBarDelegate extends SliverPersistentHeaderDelegate {
   final int activeTab;
   final int totalRecordCount;
   final bool hasPendingRepayment;
+  final bool showBadgeDots;
   final bool reconMode;
   final bool hasActiveFilter;
   final int selectedStatementYear;
@@ -1208,6 +1219,7 @@ class _StickyDetailControlBarDelegate extends SliverPersistentHeaderDelegate {
                           statementsLabel: isCredit ? '账期账单' : '月度账单',
                           activeTab: activeTab,
                           hasPendingRepayment: isCredit && hasPendingRepayment,
+                          showBadgeDots: showBadgeDots,
                           compact: compact,
                           onTabChanged: onTabChanged,
                         )
@@ -1329,6 +1341,7 @@ class _StickyDetailControlBarDelegate extends SliverPersistentHeaderDelegate {
         activeTab != oldDelegate.activeTab ||
         totalRecordCount != oldDelegate.totalRecordCount ||
         hasPendingRepayment != oldDelegate.hasPendingRepayment ||
+        showBadgeDots != oldDelegate.showBadgeDots ||
         reconMode != oldDelegate.reconMode ||
         hasActiveFilter != oldDelegate.hasActiveFilter ||
         selectedStatementYear != oldDelegate.selectedStatementYear ||
@@ -1344,6 +1357,7 @@ class _SectionTabs extends StatelessWidget {
     required this.statementsLabel,
     required this.activeTab,
     required this.hasPendingRepayment,
+    this.showBadgeDots = true,
     required this.compact,
     required this.onTabChanged,
   });
@@ -1353,6 +1367,7 @@ class _SectionTabs extends StatelessWidget {
   final String statementsLabel;
   final int activeTab;
   final bool hasPendingRepayment;
+  final bool showBadgeDots;
   final bool compact;
   final ValueChanged<int> onTabChanged;
 
@@ -1443,7 +1458,7 @@ class _SectionTabs extends StatelessWidget {
             key: statementsKey,
             index: 1,
             label: statementsLabel,
-            showBadgeDot: hasPendingRepayment,
+            showBadgeDot: showBadgeDots && hasPendingRepayment,
           ),
         ],
       ),

@@ -389,11 +389,21 @@ void main() {
         expect(find.byKey(Key('theme_preset_${preset.hex}')), findsOneWidget);
       }
 
-      // Toggle showBalanceChangeRecordOnHome ON
+      // Toggle showBalanceChangeRecordOnHome ON and showBadgeDots OFF
+      final badgeSwitchFinder = find.byKey(
+        const Key('setting_show_badge_dots_switch'),
+      );
+      expect(badgeSwitchFinder, findsOneWidget);
+      expect(find.text('显示角标红点'), findsOneWidget);
+      expect(tester.widget<SwitchListTile>(badgeSwitchFinder).value, isTrue);
+
       await tester.tap(
         find.byKey(const Key('setting_show_balance_change_switch')),
       );
       await settle(tester);
+      await tester.tap(badgeSwitchFinder);
+      await settle(tester);
+      expect(tester.widget<SwitchListTile>(badgeSwitchFinder).value, isFalse);
 
       // Apply custom theme hex #6A1B9A and verify 38dp live preview updates
       await tester.tap(find.byKey(const Key('theme_custom_hex_chip')));
@@ -419,6 +429,7 @@ void main() {
 
       final persisted = await tester.runAsync(settingsService.getSettings);
       expect(persisted!.showBalanceChangeRecordOnHome, isTrue);
+      expect(persisted.showBadgeDots, isFalse);
       expect(persisted.themeSeedHex, '6A1B9A');
 
       // Reset defaults on SettingsPage preserves budget hint settings owned by DIY toolbar
@@ -436,6 +447,7 @@ void main() {
 
       final afterReset = await tester.runAsync(settingsService.getSettings);
       expect(afterReset!.showBalanceChangeRecordOnHome, isFalse);
+      expect(afterReset.showBadgeDots, isTrue);
       expect(afterReset.themeSeedHex, defaultThemeSeedHex);
       expect(afterReset.showRecordBudgetHint, isFalse);
       expect(afterReset.recordBudgetHintMode, RecordBudgetHintMode.yearly);

@@ -38,6 +38,7 @@ data class AutoBillNativeConfig(
     val promptMode: String,
     val categories: List<PromptOption>,
     val assets: List<PromptOption>,
+    val captureStrictness: String = AutoBillNativeInbox.STRICTNESS_STRICT,
 )
 
 /**
@@ -58,6 +59,9 @@ object AutoBillNativeInbox {
     const val PROMPT_MODE_NOTIFICATION = "notification"
     const val PROMPT_MODE_OVERLAY = "overlay"
     const val PROMPT_MODE_SILENT = "silent"
+    const val STRICTNESS_STRICT = "strict"
+    const val STRICTNESS_BALANCED = "balanced"
+    const val STRICTNESS_RELAXED = "relaxed"
     const val DEDUP_WINDOW_MS = 15_000L
 
     private const val KEY_CAPTURED_EVENTS = "captured_events_json"
@@ -66,6 +70,7 @@ object AutoBillNativeInbox {
     private const val KEY_ENABLE_NOTIFICATION = "enable_notification_capture"
     private const val KEY_ENABLE_ACCESSIBILITY = "enable_accessibility_capture"
     private const val KEY_PROMPT_MODE = "prompt_mode"
+    private const val KEY_CAPTURE_STRICTNESS = "capture_strictness"
     private const val KEY_CATEGORIES = "categories_json"
     private const val KEY_ASSETS = "assets_json"
     private const val MAX_QUEUED = 50
@@ -114,12 +119,43 @@ object AutoBillNativeInbox {
     val ALL_SUPPORTED_PACKAGES: Set<String> =
         PAYMENT_APP_PACKAGES + BANK_APP_PACKAGES + SMS_APP_PACKAGES
 
-    private val PAYMENT_CUE_KEYWORDS = listOf(
-        "¥", "￥", "元", "支付", "付款", "消费", "收款", "转账", "扣款", "入账", "还款", "退款",
+    private val OTP_NOISE_REGEX = Regex("""验证码|动态码|校验码""")
+    private val UNPAID_OR_FAILED_REGEX = Regex(
+        """待付款|等待付款|等待买家付款|未付款|请尽快支付|请在.{0,12}内(?:完成)?支付|支付失败|付款失败|扣款失败|交易失败|交易关闭|订单已?关闭|订单已?取消|取消支付""",
+    )
+    private val MARKETING_PROMO_REGEX = Regex(
+        """玩赚中心|活动邀请|任务达标|抽奖|立抽|抽最高|赢最高|最高可?(?:抽|赢|减|领|享|得|借)|瓜分|中奖|点我|点击领取|立即领取|免费领|待领取|快去领取|去使用|立即使用|限时抢|秒杀|拼团|0元购|免单机会|膨胀|神券|领券|送您一张|获得.{0,12}(?:券|红包|机会|资格)|消费满\s*\d|满\s*\d+(?:\.\d+)?\s*(?:元)?\s*[减返赠抽送]|最高可借|可借额度|授信额度|备用金|年化收益|七日年化|体验金|免费保额|赠险""",
+    )
+    private val REPAYMENT_COMPLETED_REGEX = Regex("""还款成功|已自动还款|已还款""")
+    private val CREDIT_BILL_REMINDER_REGEX = Regex(
+        """(?:本期|当期|本月|\d{1,2}月)账单.{0,20}(?:应还|最低还款|已出)|最低还款|距离还款日|最后还款日|到期还款日|还款提醒|账单日提醒""",
+    )
+    private val SCRUB_INTERFERENCE_REGEX = Regex(
+        """(?:可用余额|账户余额|当前余额|余额|可用额度|信用额度|总额度|额度|最低还款额|最低还款金额|最低还款|立减券|优惠券|代金券|消费券|随机立减|红包抵扣|立减|优惠|消费满|满减|立抽|抽最高|手续费)[：:\s]*(?:人民币|CNY|RMB)?\s*[+-]?[¥￥]?\s*\d[\d,]*(?:\.\d+)?\s*元?""",
+    )
+    private val SCRUB_SUFFIX_COUPON_REGEX = Regex(
+        """[+-]?[¥￥]?\s*\d[\d,]*(?:\.\d+)?\s*元?\s*(?:立减券|优惠券|代金券|消费券)""",
+    )
+    private val SCRUB_BALANCE_ONLY_REGEX = Regex(
+        """(?:可用余额|账户余额|当前余额|余额)[：:\s]*(?:人民币|CNY|RMB)?\s*[+-]?[¥￥]?\s*\d[\d,]*(?:\.\d+)?\s*元?""",
+    )
+    private val EXPLICIT_ACTION_AMOUNT_REGEX = Regex(
+        """(?:(?:付款|实付|消费(?!满|券|金)|支付(?!宝|方式)|扣款|支出|转出|转账|收款|收到|收入|入账|到账|存入|还款|提现|退回|退款)(?:金额|成功|到账)?|订单金额|交易金额|入账金额|支付金额)[：:\s]*(?:人民币|CNY|RMB)?\s*[+-]?\s*[¥￥]?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*元?""",
+    )
+    private val AMOUNT_AFTER_SYMBOL = Regex(
+        """[+-]?\s*[¥￥]\s*[+-]?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)""",
+    )
+    private val SIGNED_DECIMAL_AMOUNT_REGEX = Regex("""[+-]\s*(\d{1,3}(?:,\d{3})*\.\d{2}|\d+\.\d{2})(?!\d)""")
+    private val AMOUNT_BEFORE_YUAN = Regex("""(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*元""")
+    private val STRICT_STANDALONE_LINE_REGEX = Regex(
+        """^(?:[+-]\s*[¥￥]?|[+-]?\s*[¥￥])\s*(\d{1,3}(?:,\d{3})*\.\d{1,2}|\d+\.\d{1,2})$""",
+    )
+    private val RELAXED_STANDALONE_LINE_REGEX = Regex(
+        """^[+-]?\s*[¥￥]?\s*(\d{1,3}(?:,\d{3})*\.\d{1,2}|\d+\.\d{1,2})$""",
     )
 
-    private val AMOUNT_AFTER_SYMBOL = Regex("""[¥￥]\s*-?(\d[\d,]*(?:\.\d{1,2})?)""")
-    private val AMOUNT_BEFORE_YUAN = Regex("""(\d[\d,]*(?:\.\d{1,2})?)\s*元""")
+    @Volatile
+    private var lastKnownStrictness: String = STRICTNESS_STRICT
 
     /** Live delivery hooks, non-null only while a Flutter engine is attached. */
     @Volatile
@@ -148,6 +184,12 @@ object AutoBillNativeInbox {
 
     // ---------------------------------------------------------------- config
 
+    private fun normalizeStrictness(raw: String?): String = when (raw?.trim()?.lowercase()) {
+        STRICTNESS_BALANCED -> STRICTNESS_BALANCED
+        STRICTNESS_RELAXED -> STRICTNESS_RELAXED
+        else -> STRICTNESS_STRICT
+    }
+
     fun saveConfig(
         context: Context,
         enableNotificationCapture: Boolean,
@@ -155,16 +197,20 @@ object AutoBillNativeInbox {
         promptMode: String,
         categories: List<Map<*, *>>,
         assets: List<Map<*, *>>,
+        captureStrictness: String = STRICTNESS_STRICT,
     ) {
         val mode = when (promptMode) {
             PROMPT_MODE_OVERLAY, PROMPT_MODE_SILENT -> promptMode
             else -> PROMPT_MODE_NOTIFICATION
         }
+        val normalizedStrictness = normalizeStrictness(captureStrictness)
+        lastKnownStrictness = normalizedStrictness
         synchronized(lock) {
             prefs(context).edit()
                 .putBoolean(KEY_ENABLE_NOTIFICATION, enableNotificationCapture)
                 .putBoolean(KEY_ENABLE_ACCESSIBILITY, enableAccessibilityCapture)
                 .putString(KEY_PROMPT_MODE, mode)
+                .putString(KEY_CAPTURE_STRICTNESS, normalizedStrictness)
                 .putString(KEY_CATEGORIES, optionsToJson(categories).toString())
                 .putString(KEY_ASSETS, optionsToJson(assets).toString())
                 .commit()
@@ -173,6 +219,10 @@ object AutoBillNativeInbox {
 
     fun loadConfig(context: Context): AutoBillNativeConfig {
         val p = prefs(context)
+        val strictness = normalizeStrictness(
+            p.getString(KEY_CAPTURE_STRICTNESS, STRICTNESS_STRICT),
+        )
+        lastKnownStrictness = strictness
         return AutoBillNativeConfig(
             enableNotificationCapture = p.getBoolean(KEY_ENABLE_NOTIFICATION, true),
             enableAccessibilityCapture = p.getBoolean(KEY_ENABLE_ACCESSIBILITY, true),
@@ -180,6 +230,7 @@ object AutoBillNativeInbox {
                 ?: PROMPT_MODE_NOTIFICATION,
             categories = optionsFromJson(p.getString(KEY_CATEGORIES, null)),
             assets = optionsFromJson(p.getString(KEY_ASSETS, null)),
+            captureStrictness = strictness,
         )
     }
 
@@ -225,9 +276,76 @@ object AutoBillNativeInbox {
 
     // ------------------------------------------------------- captured events
 
-    internal fun looksLikePaymentText(text: String): Boolean {
-        if (text.none { it in '0'..'9' }) return false
-        return PAYMENT_CUE_KEYWORDS.any { cue -> text.contains(cue) }
+    private fun hasPositiveGroup1(regex: Regex, input: String): Boolean {
+        for (match in regex.findAll(input)) {
+            val digits = match.groupValues.getOrNull(1)?.replace(",", "")?.trim().orEmpty()
+            if (digits.isEmpty()) continue
+            try {
+                if (BigDecimal(digits) > BigDecimal.ZERO) return true
+            } catch (_: NumberFormatException) {
+                // Ignore malformed numerals.
+            }
+        }
+        return false
+    }
+
+    internal fun looksLikePaymentText(
+        text: String,
+        strictness: String = lastKnownStrictness,
+    ): Boolean {
+        val normalized = text.replace("\r\n", "\n").trim()
+        if (normalized.isEmpty() || normalized.none { it in '0'..'9' }) return false
+
+        val mode = normalizeStrictness(strictness)
+        if (OTP_NOISE_REGEX.containsMatchIn(normalized)) return false
+        if (mode != STRICTNESS_RELAXED) {
+            if (UNPAID_OR_FAILED_REGEX.containsMatchIn(normalized) ||
+                MARKETING_PROMO_REGEX.containsMatchIn(normalized)
+            ) {
+                return false
+            }
+        }
+        if (mode == STRICTNESS_STRICT &&
+            !REPAYMENT_COMPLETED_REGEX.containsMatchIn(normalized) &&
+            CREDIT_BILL_REMINDER_REGEX.containsMatchIn(normalized)
+        ) {
+            return false
+        }
+
+        val scrubbed = normalized
+            .replace(SCRUB_INTERFERENCE_REGEX, " ")
+            .replace(SCRUB_SUFFIX_COUPON_REGEX, " ")
+
+        if (hasPositiveGroup1(EXPLICIT_ACTION_AMOUNT_REGEX, scrubbed) ||
+            hasPositiveGroup1(AMOUNT_AFTER_SYMBOL, scrubbed) ||
+            hasPositiveGroup1(SIGNED_DECIMAL_AMOUNT_REGEX, scrubbed)
+        ) {
+            return true
+        }
+
+        if (mode != STRICTNESS_STRICT && hasPositiveGroup1(AMOUNT_BEFORE_YUAN, scrubbed)) {
+            return true
+        }
+
+        val lineRegex = if (mode == STRICTNESS_STRICT) {
+            STRICT_STANDALONE_LINE_REGEX
+        } else {
+            RELAXED_STANDALONE_LINE_REGEX
+        }
+        for (rawLine in normalized.split('\n')) {
+            val line = rawLine.trim()
+            if (line.isNotEmpty() && hasPositiveGroup1(lineRegex, line)) return true
+        }
+
+        if (mode == STRICTNESS_RELAXED) {
+            val balanceScrubbed = normalized.replace(SCRUB_BALANCE_ONLY_REGEX, " ")
+            if (hasPositiveGroup1(AMOUNT_AFTER_SYMBOL, balanceScrubbed) ||
+                hasPositiveGroup1(AMOUNT_BEFORE_YUAN, balanceScrubbed)
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     /**
@@ -244,7 +362,7 @@ object AutoBillNativeInbox {
             else -> true
         }
         if (!allowed) return false
-        if (!looksLikePaymentText(event.rawText)) return false
+        if (!looksLikePaymentText(event.rawText, config.captureStrictness)) return false
         if (isDuplicate(event)) return false
 
         val listener = eventListener

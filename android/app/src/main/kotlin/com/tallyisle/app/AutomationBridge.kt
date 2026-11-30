@@ -287,6 +287,8 @@ class AutomationBridge(
                         ?: AutoBillNativeInbox.PROMPT_MODE_NOTIFICATION,
                     categories = categories,
                     assets = assets,
+                    captureStrictness = call.argument<String>("captureStrictness")
+                        ?: AutoBillNativeInbox.STRICTNESS_STRICT,
                 )
                 result.success(true)
             }

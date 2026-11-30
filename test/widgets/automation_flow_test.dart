@@ -372,6 +372,45 @@ void main() {
       await settle(tester);
       expect(autoBridge.openOverlaySettingsCount, 1);
 
+      // Capture strictness segmented button defaults to strict and updates description + native config
+      expect(
+        find.byKey(const Key('auto_bill_strictness_segment')),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('auto_bill_strictness_description')),
+            )
+            .data,
+        AutoBillCaptureStrictness.strict.impactDescription,
+      );
+      await tester.tap(find.text('标准均衡'));
+      await settle(tester);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('auto_bill_strictness_description')),
+            )
+            .data,
+        AutoBillCaptureStrictness.balanced.impactDescription,
+      );
+      expect(autoBridge.lastSyncedConfig?.captureStrictness, 'balanced');
+      await tester.tap(find.text('宽松防漏'));
+      await settle(tester);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('auto_bill_strictness_description')),
+            )
+            .data,
+        AutoBillCaptureStrictness.relaxed.impactDescription,
+      );
+      expect(autoBridge.lastSyncedConfig?.captureStrictness, 'relaxed');
+      await tester.tap(find.text('严格防扰'));
+      await settle(tester);
+      expect(autoBridge.lastSyncedConfig?.captureStrictness, 'strict');
+
       // Switch to rules tab and add a keyword rule mapping "瑞幸咖啡" -> 招商卡
       await tester.tap(find.byKey(const Key('auto_bill_tab_rules')));
       await settle(tester);
@@ -435,6 +474,75 @@ void main() {
         )..where((t) => t.id.equals(assetId!))).getSingle(),
       );
       expect(updatedCard!.balanceMinor, BigInt.from(48150)); // 500.00 - 18.50
+
+      // ConfirmDraftPanel learn-rule checkbox defaults to false (unchecked),
+      // and manually checking it pre-fills the merchant keyword and saves the rule.
+      autoBridge.simulateCapturedEvent(
+        const CapturedPaymentEvent(
+          packageName: 'com.unionpay',
+          rawText: '支付助手：付款成功\n您尾号为2700的银行卡于30日09时46分消费1.00元',
+          capturedAtMs: 1762860700000,
+        ),
+      );
+      autoBridge.simulateCapturedEvent(
+        const CapturedPaymentEvent(
+          packageName: 'com.tencent.mm',
+          rawText: '微信支付\n全家便利店\n-¥12.00',
+          capturedAtMs: 1762860800000,
+        ),
+      );
+      await settle(tester);
+      final pendingDrafts = await tester.runAsync(
+        () => AutoBillService(db, bridge: autoBridge).listDrafts(),
+      );
+      expect(pendingDrafts, hasLength(2));
+      final familyDraft = pendingDrafts!.firstWhere(
+        (d) => d.primaryRemark == '全家便利店',
+      );
+      final unionDraft = pendingDrafts.firstWhere(
+        (d) => d.accountHint1 == '尾号2700',
+      );
+      expect(unionDraft.primaryRemark, '');
+
+      // Open edit-confirm dialog for FamilyMart draft: checkbox defaults to false
+      final editFamilyBtn = find.byKey(
+        Key('auto_bill_edit_confirm_${familyDraft.id}'),
+      );
+      await tester.ensureVisible(editFamilyBtn);
+      await settle(tester);
+      await tester.tap(editFamilyBtn);
+      await settle(tester);
+      final draftLearnCheckbox = find.byKey(
+        const Key('confirm_draft_learn_rule_checkbox'),
+      );
+      expect(
+        tester.widget<CheckboxListTile>(draftLearnCheckbox).value,
+        isFalse,
+      );
+      expect(
+        find.byKey(const Key('confirm_draft_rule_keyword_input')),
+        findsNothing,
+      );
+      // Manually check -> reveals keyword input pre-filled with '全家便利店'
+      await tester.tap(draftLearnCheckbox);
+      await settle(tester);
+      expect(tester.widget<CheckboxListTile>(draftLearnCheckbox).value, isTrue);
+      expect(
+        tester
+            .widget<TextField>(
+              find.byKey(const Key('confirm_draft_rule_keyword_input')),
+            )
+            .controller
+            ?.text,
+        '全家便利店',
+      );
+      await tester.tap(find.byKey(const Key('confirm_draft_submit_button')));
+      await settle(tester);
+
+      final allRules = await tester.runAsync(
+        () => AutoBillService(db, bridge: autoBridge).listRules(),
+      );
+      expect(allRules!.map((r) => r.key), containsAll(['瑞幸咖啡', '全家便利店']));
 
       await tearDownWidgetDb(
         tester,
@@ -638,13 +746,17 @@ void main() {
       final learnCheck = tester.widget<CheckboxListTile>(
         find.byKey(const Key('smart_quick_learn_rule_toggle')),
       );
-      expect(learnCheck.value, isTrue);
+      expect(learnCheck.value, isFalse);
 
       final confirmBtn = find.byKey(const Key('smart_quick_confirm_button'));
       await tester.ensureVisible(confirmBtn);
       await settle(tester);
       await tester.tap(confirmBtn);
       await settle(tester);
+
+      // Default unchecked -> no auto_map rule was created involuntarily
+      final autoSvc = AutoBillService(db, bridge: autoBridge);
+      expect(await tester.runAsync(autoSvc.listRules), isEmpty);
 
       // Sheet closed, RecordEditorPage populated in-place with 9.50 & 买煎饼 & 微信零钱
       expect(find.byKey(const Key('smart_quick_sheet')), findsNothing);
@@ -662,7 +774,8 @@ void main() {
       expect(savedRecords.single.assetId, wechatId);
       expect(savedRecords.single.remark, contains('煎饼'));
 
-      // Verify explicit paste button reads clipboard once when tapped
+      // Verify explicit paste button reads clipboard once, learn toggle defaults to false,
+      // and manually checking it persists the learned mapping rule on confirm.
       await tester.tap(smartBtn);
       await settle(tester);
       expect(clipboardReadCalls, 0);
@@ -670,6 +783,26 @@ void main() {
       await settle(tester);
       expect(clipboardReadCalls, 1);
       expect(find.text('22.00'), findsWidgets);
+      final pasteLearnCheck = tester.widget<CheckboxListTile>(
+        find.byKey(const Key('smart_quick_learn_rule_toggle')),
+      );
+      expect(pasteLearnCheck.value, isFalse);
+      final learnToggleFinder = find.byKey(
+        const Key('smart_quick_learn_rule_toggle'),
+      );
+      await tester.ensureVisible(learnToggleFinder);
+      await settle(tester);
+      await tester.tap(learnToggleFinder);
+      await settle(tester);
+      expect(tester.widget<CheckboxListTile>(learnToggleFinder).value, isTrue);
+      final confirmBtn2 = find.byKey(const Key('smart_quick_confirm_button'));
+      await tester.ensureVisible(confirmBtn2);
+      await settle(tester);
+      await tester.tap(confirmBtn2);
+      await settle(tester);
+      final learnedRules = await tester.runAsync(autoSvc.listRules);
+      expect(learnedRules, hasLength(1));
+      expect(learnedRules!.single.key, contains('牛肉面'));
 
       await tearDownWidgetDb(
         tester,

@@ -316,6 +316,7 @@ final class AutoBillService {
           enableNotificationCapture: effective.enableNotificationCapture,
           enableAccessibilityCapture: effective.enableAccessibilityCapture,
           promptMode: effective.promptMode.wireKey,
+          captureStrictness: effective.captureStrictness.wireKey,
           categories: [
             for (final c in cats)
               if (!c.isHide &&
@@ -440,6 +441,7 @@ final class AutoBillService {
     final normalizedChannel = channel?.trim().isEmpty ?? true
         ? null
         : channel!.trim();
+    final settings = await getSettings();
     final payload = <Object?>[
       'auto-bill-ingest-v2',
       rawText,
@@ -448,6 +450,7 @@ final class AutoBillService {
       allowNonPaymentSkip,
       normalizedChannel,
       allowAutoConfirm,
+      settings.captureStrictness.wireKey,
     ];
     final replay = await _replayIfCommitted(commandId, payload);
     if (replay != null) return AutoBillIngestOutcome.decode(replay);
@@ -458,6 +461,7 @@ final class AutoBillService {
       packageName: packageName,
       fallbackMs: fallbackMs,
       allowFallbacks: !allowNonPaymentSkip,
+      strictness: settings.captureStrictness,
     );
 
     var executed = false;
@@ -547,11 +551,13 @@ final class AutoBillService {
     required String? packageName,
     required int fallbackMs,
     required bool allowFallbacks,
+    required AutoBillCaptureStrictness strictness,
   }) async {
     final parsed = parsePaymentText(
       rawText,
       packageOrApp: packageName,
       fallbackNowMs: fallbackMs,
+      strictness: strictness,
     );
     if (parsed != null) return _IngestCandidate.fromPayment(parsed);
     if (!allowFallbacks) return null;
@@ -688,7 +694,7 @@ final class AutoBillService {
           bookId: book.id,
           id: matched.assetId,
         ) ??
-        matchFundingAssetByHint(
+        _matchFundingAssetByHintOrTail(
           assets: assets,
           links: links,
           bookId: book.id,
@@ -701,7 +707,7 @@ final class AutoBillService {
           bookId: book.id,
           id: matched.toAssetId,
         ) ??
-        matchFundingAssetByHint(
+        _matchFundingAssetByHintOrTail(
           assets: assets,
           links: links,
           bookId: book.id,
@@ -1036,7 +1042,7 @@ final class AutoBillService {
     final cmdHash = sha256
         .convert(
           utf8.encode(
-            '${ev.packageName}|${ev.capturedAtMs}|${ev.rawText}|$index',
+            '${ev.packageName}|${ev.capturedAtMs}|${ev.rawText}|$index|${effective.captureStrictness.wireKey}',
           ),
         )
         .toString()
@@ -1788,12 +1794,45 @@ final class AutoBillService {
           .firstOrNull;
       if (byFallback != null) return byFallback;
     }
-    return matchFundingAssetByHint(
+    return _matchFundingAssetByHintOrTail(
       assets: assets,
       links: links,
       bookId: bookId,
       rawHint: hint,
     );
+  }
+
+  Asset? _matchFundingAssetByHintOrTail({
+    required List<Asset> assets,
+    required List<AssetBook> links,
+    required int bookId,
+    required String? rawHint,
+  }) {
+    final direct = matchFundingAssetByHint(
+      assets: assets,
+      links: links,
+      bookId: bookId,
+      rawHint: rawHint,
+    );
+    if (direct != null || rawHint == null) return direct;
+    final tail = RegExp(
+      r'(?:(?:尾号|末四位)(?:为|是)?|\()\s*[*＊]*\s*(\d{4})(?!\d)',
+    ).firstMatch(rawHint)?.group(1);
+    if (tail == null) return null;
+    final boundBooks = <int, Set<int>>{};
+    for (final l in links) {
+      boundBooks.putIfAbsent(l.assetId, () => <int>{}).add(l.bookId);
+    }
+    return assets
+        .where(
+          (a) =>
+              a.type != AssetType.debt &&
+              a.status == AssetStatus.active &&
+              (boundBooks[a.id] == null ||
+                  boundBooks[a.id]!.contains(bookId)) &&
+              a.name.contains(tail),
+        )
+        .firstOrNull;
   }
 
   Future<(Money, RecordExtra)> _buildCurrencyExtra({

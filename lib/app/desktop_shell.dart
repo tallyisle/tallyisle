@@ -586,7 +586,13 @@ class _DesktopNavigationScaffoldState
         : 'TallyIsle';
     final bookName =
         ref.watch(currentBookProvider).value?.name ?? fallbackBrand;
+    final showBadgeDots = ref.watch(
+      appSettingsProvider.select(
+        (asyncVal) => asyncVal.value?.showBadgeDots ?? true,
+      ),
+    );
     final draftCount = ref.watch(autoBillDraftCountProvider);
+    final visibleDraftCount = showBadgeDots ? draftCount : 0;
     final syncSettings = ref.watch(cloudSyncSettingsProvider).value;
     final rawSyncCursor = ref.watch(cloudSyncCursorProvider).value;
     final davConfig = ref.watch(webDavConfigProvider).value;
@@ -629,7 +635,7 @@ class _DesktopNavigationScaffoldState
                     ? _ExpandedDesktopSidebar(
                         bookName: bookName,
                         selectedIndex: selectedIndex,
-                        draftCount: draftCount,
+                        draftCount: visibleDraftCount,
                         modLabel: modLabel,
                         showShortcutHints: showShortcutHints,
                         syncSettings: syncSettings,
@@ -644,7 +650,7 @@ class _DesktopNavigationScaffoldState
                     : _CompactDesktopRail(
                         bookName: bookName,
                         selectedIndex: selectedIndex,
-                        draftCount: draftCount,
+                        draftCount: visibleDraftCount,
                         modLabel: modLabel,
                         showShortcutHints: showShortcutHints,
                         syncSettings: syncSettings,
@@ -795,12 +801,15 @@ class _ExpandedDesktopSidebar extends StatelessWidget {
                     children: [
                       const Icon(Icons.add_rounded, size: 20),
                       const SizedBox(width: 6),
-                      const Expanded(
+                      Expanded(
                         child: Text(
                           '记一笔',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontWeight: FontWeight.w600),
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: scheme.onPrimary,
+                          ),
                         ),
                       ),
                       if (showShortcutHints)

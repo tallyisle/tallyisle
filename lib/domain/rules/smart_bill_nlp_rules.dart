@@ -3,7 +3,10 @@ import 'dart:convert';
 import '../../core/failure.dart';
 import '../../core/money.dart';
 import '../model/codes.dart';
+import 'auto_map_rules.dart' show AutoBillCaptureStrictness;
 import 'url_scheme_rules.dart' show parseUrlDateTimeMs, parseUrlMoney;
+
+export 'auto_map_rules.dart' show AutoBillCaptureStrictness;
 
 /// `ti_preference` key storing [AutoBillSettings] JSON (zero DDL, `ADR-013`).
 const String autoBillSettingsPreferenceKey = 'auto_bill_settings';
@@ -47,6 +50,7 @@ final class AutoBillSettings {
     this.enableNotificationCapture = true,
     this.enableAccessibilityCapture = true,
     this.promptMode = AutoBillPromptMode.notification,
+    this.captureStrictness = AutoBillCaptureStrictness.strict,
     this.autoConfirmMatchedRules = false,
     this.showHomeDraftBanner = true,
   });
@@ -59,6 +63,9 @@ final class AutoBillSettings {
 
   /// Android prompt style (`notification` | `overlay` | `silent`).
   final AutoBillPromptMode promptMode;
+
+  /// Notification & text capture strictness (`strict` | `balanced` | `relaxed`).
+  final AutoBillCaptureStrictness captureStrictness;
 
   /// Global switch: auto-confirm bills that pass the “rule category + account”
   /// gate (`AutoMapMatchResult.canAutoConfirm`). Defaults to `false`.
@@ -97,6 +104,9 @@ final class AutoBillSettings {
       promptMode: AutoBillPromptMode.fromWireKey(
         map['androidPromptMode'] ?? map['promptMode'],
       ),
+      captureStrictness: AutoBillCaptureStrictness.fromWireKey(
+        map['captureStrictness'],
+      ),
       autoConfirmMatchedRules: flag('autoConfirmMatchedRules', false),
       showHomeDraftBanner: flag('showHomeDraftBanner', true),
     );
@@ -107,6 +117,7 @@ final class AutoBillSettings {
     'enableNotificationCapture': enableNotificationCapture,
     'enableAccessibilityCapture': enableAccessibilityCapture,
     'androidPromptMode': promptMode.wireKey,
+    'captureStrictness': captureStrictness.wireKey,
     'autoConfirmMatchedRules': autoConfirmMatchedRules,
     'showHomeDraftBanner': showHomeDraftBanner,
   });
@@ -115,6 +126,7 @@ final class AutoBillSettings {
     bool? enableNotificationCapture,
     bool? enableAccessibilityCapture,
     AutoBillPromptMode? promptMode,
+    AutoBillCaptureStrictness? captureStrictness,
     bool? autoConfirmMatchedRules,
     bool? showHomeDraftBanner,
   }) => AutoBillSettings(
@@ -123,6 +135,7 @@ final class AutoBillSettings {
     enableAccessibilityCapture:
         enableAccessibilityCapture ?? this.enableAccessibilityCapture,
     promptMode: promptMode ?? this.promptMode,
+    captureStrictness: captureStrictness ?? this.captureStrictness,
     autoConfirmMatchedRules:
         autoConfirmMatchedRules ?? this.autoConfirmMatchedRules,
     showHomeDraftBanner: showHomeDraftBanner ?? this.showHomeDraftBanner,
@@ -135,6 +148,7 @@ final class AutoBillSettings {
           enableNotificationCapture == other.enableNotificationCapture &&
           enableAccessibilityCapture == other.enableAccessibilityCapture &&
           promptMode == other.promptMode &&
+          captureStrictness == other.captureStrictness &&
           autoConfirmMatchedRules == other.autoConfirmMatchedRules &&
           showHomeDraftBanner == other.showHomeDraftBanner;
 
@@ -143,6 +157,7 @@ final class AutoBillSettings {
     enableNotificationCapture,
     enableAccessibilityCapture,
     promptMode,
+    captureStrictness,
     autoConfirmMatchedRules,
     showHomeDraftBanner,
   );

@@ -7,6 +7,8 @@ import '../features/assets/asset_editor_page.dart';
 import '../features/assets/assets_page.dart';
 import '../features/attachments/bill_images_page.dart';
 import '../features/automation/auto_bill_page.dart';
+import '../features/automation/automation_providers.dart'
+    show autoBillDraftCountProvider;
 import '../features/automation/desktop_widgets_page.dart';
 import '../features/automation/mcp_settings_page.dart';
 import '../features/automation/ocr_ai_settings_page.dart';
@@ -687,6 +689,12 @@ class _Shell extends ConsumerWidget {
       return DesktopNavigationScaffold(shell: shell);
     }
 
+    final showBadgeDots = ref.watch(
+      appSettingsProvider.select(
+        (asyncVal) => asyncVal.value?.showBadgeDots ?? true,
+      ),
+    );
+    final draftCount = ref.watch(autoBillDraftCountProvider);
     final scheme = Theme.of(context).colorScheme;
     final selectedIndex = shell.currentIndex;
 
@@ -749,6 +757,7 @@ class _Shell extends ConsumerWidget {
                   icon: Icons.grid_view_outlined,
                   selectedIcon: Icons.grid_view_rounded,
                   label: '更多',
+                  badgeCount: showBadgeDots ? draftCount : 0,
                   selected: selectedIndex == 3,
                   onTap: () => goBranch(3),
                 ),
@@ -839,6 +848,7 @@ class _ShellNavSlot extends StatefulWidget {
     required this.label,
     required this.selected,
     required this.onTap,
+    this.badgeCount = 0,
   });
 
   final Key slotKey;
@@ -847,6 +857,7 @@ class _ShellNavSlot extends StatefulWidget {
   final String label;
   final bool selected;
   final VoidCallback onTap;
+  final int badgeCount;
 
   @override
   State<_ShellNavSlot> createState() => _ShellNavSlotState();
@@ -888,6 +899,18 @@ class _ShellNavSlotState extends State<_ShellNavSlot> {
         ? activeForeground
         : (_pressed ? scheme.onSurface : scheme.onSurfaceVariant);
 
+    Widget iconWidget = Icon(
+      widget.selected ? widget.selectedIcon : widget.icon,
+      size: 22,
+      color: foregroundColor,
+    );
+    if (widget.badgeCount > 0) {
+      iconWidget = Badge(
+        label: Text('${widget.badgeCount}'),
+        child: iconWidget,
+      );
+    }
+
     return Expanded(
       child: Semantics(
         selected: widget.selected,
@@ -925,11 +948,7 @@ class _ShellNavSlotState extends State<_ShellNavSlot> {
                       borderRadius: BorderRadius.circular(14),
                     ),
                     alignment: Alignment.center,
-                    child: Icon(
-                      widget.selected ? widget.selectedIcon : widget.icon,
-                      size: 22,
-                      color: foregroundColor,
-                    ),
+                    child: iconWidget,
                   ),
                   const SizedBox(height: 3),
                   Text(

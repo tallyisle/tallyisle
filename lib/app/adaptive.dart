@@ -1,6 +1,23 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+/// Preferred Simplified Chinese (CJK) font fallback chain for desktop targets
+/// (`macOS` / `Windows` / `Linux`) and direct [TextPainter] rendering.
+///
+/// `'Microsoft YaHei'` is placed ahead of `'Microsoft YaHei UI'` so Windows
+/// DirectWrite renders crisp, standard Simplified Chinese glyphs at small sizes
+/// and `FontWeight.w600` button weights instead of falling back to Japanese
+/// system fonts.
+const List<String> desktopCjkFontFallback = <String>[
+  'PingFang SC',
+  'Hiragino Sans GB',
+  'Microsoft YaHei',
+  'Microsoft YaHei UI',
+  'Noto Sans CJK SC',
+  'Source Han Sans SC',
+  'sans-serif',
+];
+
 /// Desktop window width breakpoint where bottom navigation switches to a
 /// compact `76px` left navigation rail.
 const double kDesktopMediumBreakpoint = 720.0;

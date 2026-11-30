@@ -569,37 +569,63 @@ void main() {
   });
 
   group('AppSettings domain rules (F-038)', () {
-    test(
-      'normalizes theme hex, validates record types, and round-trips JSON',
-      () {
-        expect(normalizeThemeSeedHex('#138eaa'), '138EAA');
-        expect(normalizeThemeSeedHex(' 2e7d32 '), '2E7D32');
-        expect(themeSeedPresets, hasLength(7));
-        expect(themeSeedPresets.first.hex, '138EAA');
-        expect(themeSeedPresets.first.name, '海岛青');
-        expect(themeSeedPresets.every((p) => !p.name.contains('默认')), isTrue);
-        expect(() => normalizeThemeSeedHex('ZZZZZZ'), throwsA(isA<Failure>()));
-        expect(() => normalizeThemeSeedHex('123'), throwsA(isA<Failure>()));
+    test('normalizes theme hex, validates record types, and round-trips JSON', () {
+      expect(normalizeThemeSeedHex('#138eaa'), '138EAA');
+      expect(normalizeThemeSeedHex(' 2e7d32 '), '2E7D32');
+      expect(themeSeedPresets, hasLength(7));
+      expect(themeSeedPresets.first.hex, '138EAA');
+      expect(themeSeedPresets.first.name, '海岛青');
+      expect(themeSeedPresets.every((p) => !p.name.contains('默认')), isTrue);
+      expect(() => normalizeThemeSeedHex('ZZZZZZ'), throwsA(isA<Failure>()));
+      expect(() => normalizeThemeSeedHex('123'), throwsA(isA<Failure>()));
 
-        expect(
-          () => const AppSettings(
-            defaultRecordType: RecordType.balanceAdjust,
-          ).validated(),
-          throwsA(isA<Failure>()),
-        );
+      expect(
+        () => const AppSettings(
+          defaultRecordType: RecordType.balanceAdjust,
+        ).validated(),
+        throwsA(isA<Failure>()),
+      );
 
-        const custom = AppSettings(
-          showBalanceChangeRecordOnHome: true,
-          showHomeAssetSummaryBanner: false,
-          showHomeBudgetCard: false,
-          defaultRecordType: RecordType.transfer,
-          themeMode: AppThemeModePreference.dark,
-          themeSeedHex: '2E7D32',
-        );
-        expect(AppSettings.parse(custom.encode()), custom);
-        expect(AppSettings.parse(null), AppSettings.defaults);
-        expect(() => AppSettings.parse('{broken'), throwsA(isA<Failure>()));
-      },
-    );
+      expect(AppSettings.defaults.showBadgeDots, isTrue);
+
+      const custom = AppSettings(
+        showBalanceChangeRecordOnHome: true,
+        showHomeAssetSummaryBanner: false,
+        showHomeBudgetCard: false,
+        defaultRecordType: RecordType.transfer,
+        themeMode: AppThemeModePreference.dark,
+        themeSeedHex: '2E7D32',
+        showBadgeDots: false,
+      );
+      expect(custom.toJson()['showBadgeDots'], isFalse);
+      expect(custom.validated(), custom);
+      expect(AppSettings.parse(custom.encode()), custom);
+      expect(custom.copyWith(showBadgeDots: true), isNot(equals(custom)));
+      expect(custom.copyWith(showBadgeDots: true).showBadgeDots, isTrue);
+      expect(AppSettings.parse(null), AppSettings.defaults);
+
+      // Legacy 9-field JSON without `showBadgeDots` falls back seamlessly to `true`.
+      const legacyJson =
+          '{"showBalanceChangeRecordOnHome":true,"showHomeAssetSummaryBanner":false,"showHomeBudgetCard":true,"showRecordBudgetHint":true,"recordBudgetHintMode":"auto","defaultRecordType":0,"themeMode":"system","themeSeedHex":"138EAA","hideAssetMoney":false}';
+      final parsedLegacy = AppSettings.parse(legacyJson);
+      expect(parsedLegacy.showBadgeDots, isTrue);
+      expect(parsedLegacy.showBalanceChangeRecordOnHome, isTrue);
+      expect(parsedLegacy.showHomeAssetSummaryBanner, isFalse);
+
+      // Non-boolean `showBadgeDots` throws corruptData failure.
+      expect(
+        () => AppSettings.parse('{"showBadgeDots":"yes"}'),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.corruptData),
+        ),
+      );
+      expect(
+        () => AppSettings.parse('{"showBadgeDots":1}'),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.corruptData),
+        ),
+      );
+      expect(() => AppSettings.parse('{broken'), throwsA(isA<Failure>()));
+    });
   });
 }

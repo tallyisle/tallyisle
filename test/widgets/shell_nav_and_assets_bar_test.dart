@@ -1,4 +1,4 @@
-import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
@@ -8,7 +8,14 @@ import 'package:go_router/go_router.dart';
 import 'package:tallyisle/app/app.dart';
 import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/data/db/database.dart';
+import 'package:tallyisle/data/settings/app_settings_service.dart';
+import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/app_settings_rules.dart';
+import 'package:tallyisle/domain/rules/credit_cycle.dart';
+import 'package:tallyisle/features/assets/asset_detail_page.dart';
 import 'package:tallyisle/features/assets/assets_page.dart';
+import 'package:tallyisle/features/assets/credit_providers.dart'
+    show creditPendingBannerProvider;
 import 'package:tallyisle/features/automation/automation_providers.dart'
     show autoBillDraftCountProvider;
 import 'package:tallyisle/features/me/me_page.dart';
@@ -505,6 +512,184 @@ void main() {
           }
         }
       }
+    },
+  );
+
+  testWidgets(
+    'AppSettings.showBadgeDots gates badge dots across mobile bottom bar, desktop rail/sidebar, MePage, and credit detail tab',
+    (tester) async {
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final settingsService = AppSettingsService(db);
+      final nowMs = DateTime(2026, 11, 10, 12).millisecondsSinceEpoch;
+      late int creditId;
+      await tester.runAsync(() async {
+        creditId = await db
+            .into(db.assets)
+            .insert(
+              AssetsCompanion.insert(
+                name: '招行测试卡',
+                type: AssetType.credit,
+                balanceMinor: BigInt.from(-35000),
+                initMoneyMinor: BigInt.from(2000000),
+                creditInfo: const Value('{"bill_day":15,"repayment_day":5}'),
+                createDate: nowMs,
+                currency: const Value('CNY'),
+              ),
+            );
+      });
+
+      Finder moreBadge() => find.descendant(
+        of: find.byKey(const Key('nav-slot-more')),
+        matching: find.byType(Badge),
+      );
+      Finder autoBillBadge() => find.descendant(
+        of: find.byKey(const Key('me-auto-bill')),
+        matching: find.byType(Badge),
+      );
+
+      // 1. Mobile 5-slot bottom bar (390x844): showBadgeDots=true shows badge on nav-slot-more & me-auto-bill
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            autoBillDraftCountProvider.overrideWithValue(3),
+          ],
+          child: const TallyIsleApp(),
+        ),
+      );
+      await settle(tester);
+
+      expect(find.byKey(const Key('shell-bottom-bar')), findsOneWidget);
+      expect(moreBadge(), findsOneWidget);
+      expect(
+        find.descendant(of: moreBadge(), matching: find.text('3')),
+        findsOneWidget,
+      );
+      // Verify 5-slot geometry stays strictly symmetric even with badge shown.
+      final slotHome = tester.getRect(find.byKey(const Key('nav-slot-home')));
+      final slotMore = tester.getRect(find.byKey(const Key('nav-slot-more')));
+      expect((slotHome.width - slotMore.width).abs(), lessThan(0.01));
+      expect((slotMore.width - (390.0 / 5.0)).abs(), lessThan(0.01));
+
+      // Navigate to '更多' (MePage) and verify me-auto-bill badge shows '3'
+      await tester.tap(find.byKey(const Key('nav-slot-more')));
+      await settle(tester);
+      expect(autoBillBadge(), findsOneWidget);
+      expect(
+        find.descendant(of: autoBillBadge(), matching: find.text('3')),
+        findsOneWidget,
+      );
+
+      // 2. Compact desktop rail (900x700): nav-slot-more & me-auto-bill show badge
+      tester.view.physicalSize = const Size(900, 700);
+      await settle(tester);
+      expect(find.byKey(const Key('desktop-nav-rail')), findsOneWidget);
+      expect(moreBadge(), findsOneWidget);
+      expect(autoBillBadge(), findsOneWidget);
+
+      // 3. Expanded desktop sidebar (1280x800): nav-slot-more & me-auto-bill show badge
+      tester.view.physicalSize = const Size(1280, 800);
+      await settle(tester);
+      expect(find.byKey(const Key('desktop-sidebar')), findsOneWidget);
+      expect(moreBadge(), findsOneWidget);
+      expect(autoBillBadge(), findsOneWidget);
+
+      // Verify expanded sidebar '记一笔' text inherits labelLarge style with onPrimary color
+      final addRecordText = tester.widget<Text>(
+        find.descendant(
+          of: find.byKey(const Key('add-record')),
+          matching: find.text('记一笔'),
+        ),
+      );
+      expect(addRecordText.style?.fontWeight, FontWeight.w600);
+      expect(addRecordText.style?.color, isNotNull);
+
+      // 4. Toggle showBadgeDots = false -> hides badges on expanded sidebar, compact rail, mobile bar, and MePage
+      await tester.runAsync(
+        () => settingsService.saveSettings(
+          commandId: 'hide-badge-dots',
+          settings: AppSettings.defaults.copyWith(showBadgeDots: false),
+        ),
+      );
+      await settle(tester);
+
+      expect(moreBadge(), findsNothing);
+      expect(autoBillBadge(), findsNothing);
+
+      tester.view.physicalSize = const Size(900, 700);
+      await settle(tester);
+      expect(find.byKey(const Key('desktop-nav-rail')), findsOneWidget);
+      expect(moreBadge(), findsNothing);
+      expect(autoBillBadge(), findsNothing);
+
+      tester.view.physicalSize = const Size(390, 844);
+      await settle(tester);
+      expect(find.byKey(const Key('shell-bottom-bar')), findsOneWidget);
+      expect(moreBadge(), findsNothing);
+      expect(autoBillBadge(), findsNothing);
+
+      // 5. Credit account detail page pending repayment red dot gated by showBadgeDots
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+
+      final fakeBanner = CreditPendingBannerInfo(
+        period: CreditStatementPeriod(
+          year: 2026,
+          periodIndex: 10,
+          start: DateTime(2026, 9, 16),
+          end: DateTime(2026, 10, 15, 23, 59, 59, 999),
+          statementDate: DateTime(2026, 10, 15),
+          dueDate: DateTime(2026, 11, 5),
+        ),
+        remainingAmount: BigInt.from(35000),
+        overdueDays: 0,
+        isOverdue: false,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            creditPendingBannerProvider.overrideWith(
+              (ref, card) async => fakeBanner,
+            ),
+          ],
+          child: MaterialApp(home: AssetDetailPage(assetId: creditId)),
+        ),
+      );
+      await settle(tester);
+
+      // Currently showBadgeDots == false: pending banner shows, but tab red dot is hidden
+      expect(
+        find.byKey(const ValueKey('asset-credit-pending-banner')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('credit-tab-pending-dot')), findsNothing);
+
+      // Re-enable showBadgeDots == true -> tab red dot appears immediately
+      await tester.runAsync(
+        () => settingsService.saveSettings(
+          commandId: 'show-badge-dots',
+          settings: AppSettings.defaults.copyWith(showBadgeDots: true),
+        ),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('credit-tab-pending-dot')), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.runAsync(db.close);
     },
   );
 }

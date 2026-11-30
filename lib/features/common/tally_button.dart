@@ -8,6 +8,16 @@ Color tallySoftButtonFillColor(ColorScheme s) => s.brightness == Brightness.dark
     ? Color.lerp(s.surfaceContainerHigh, s.primaryContainer, 0.42)!
     : Color.lerp(s.surfaceContainerLowest, s.primaryContainer, 0.55)!;
 
+/// Shared Material 3 `labelLarge`-aligned button text style (`14sp`, `w600`)
+/// preserving the desktop Simplified Chinese font fallback chain so Windows
+/// DirectWrite does not fall back to Japanese glyphs when `ButtonStyleButton`
+/// replaces `defaultStyleOf` with `themeStyle.textStyle`.
+TextStyle _tallyButtonTextStyle({required bool isDesktop}) => TextStyle(
+  fontSize: 14,
+  fontWeight: FontWeight.w600,
+  fontFamilyFallback: isDesktop ? desktopCjkFontFallback : null,
+);
+
 /// Borderless 12dp rounded-rectangle style for soft tonal action buttons.
 ButtonStyle tallySoftButtonStyle(
   ColorScheme s, {
@@ -34,7 +44,7 @@ ButtonStyle tallySoftButtonStyle(
       ),
   tapTargetSize: compact ? MaterialTapTargetSize.shrinkWrap : null,
   visualDensity: compact ? VisualDensity.compact : VisualDensity.standard,
-  textStyle: const TextStyle(fontWeight: FontWeight.w600),
+  textStyle: _tallyButtonTextStyle(isDesktop: isDesktop),
   shape: RoundedRectangleBorder(
     borderRadius: BorderRadius.circular(kTallyNestedRadius),
   ),
@@ -53,7 +63,7 @@ FilledButtonThemeData tallyPrimaryButtonTheme(
     minimumSize: Size(0, isDesktop ? 40 : 42),
     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
     visualDensity: VisualDensity.standard,
-    textStyle: const TextStyle(fontWeight: FontWeight.w600),
+    textStyle: _tallyButtonTextStyle(isDesktop: isDesktop),
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(kTallyNestedRadius),
     ),
@@ -82,7 +92,7 @@ OutlinedButtonThemeData tallySoftOutlinedButtonTheme(
     minimumSize: Size(0, isDesktop ? 40 : 42),
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
     visualDensity: VisualDensity.standard,
-    textStyle: const TextStyle(fontWeight: FontWeight.w600),
+    textStyle: _tallyButtonTextStyle(isDesktop: isDesktop),
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(kTallyNestedRadius),
     ),
@@ -99,7 +109,7 @@ TextButtonThemeData tallyTextButtonTheme(
     minimumSize: Size(0, isDesktop ? 40 : 42),
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
     visualDensity: VisualDensity.standard,
-    textStyle: const TextStyle(fontWeight: FontWeight.w600),
+    textStyle: _tallyButtonTextStyle(isDesktop: isDesktop),
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(kTallyNestedRadius),
     ),
@@ -156,19 +166,32 @@ class TallySoftButton extends FilledButton {
   ButtonStyle defaultStyleOf(BuildContext context) {
     final base = super.defaultStyleOf(context);
     final theme = Theme.of(context);
+    final isDesktop = DesktopAdaptive.isDesktop(context);
+    final labelLarge = theme.textTheme.labelLarge;
+    final existingFallback = labelLarge?.fontFamilyFallback;
+    final resolvedFallback = isDesktop
+        ? (existingFallback != null && existingFallback.isNotEmpty
+              ? existingFallback
+              : desktopCjkFontFallback)
+        : existingFallback;
+    final resolvedTextStyle =
+        labelLarge?.copyWith(
+          fontSize: labelLarge.fontSize ?? 14,
+          fontWeight: FontWeight.w600,
+          fontFamilyFallback: resolvedFallback,
+        ) ??
+        _tallyButtonTextStyle(isDesktop: isDesktop);
+
     return tallySoftButtonStyle(
           theme.colorScheme,
           compact: compact,
-          isDesktop: DesktopAdaptive.isDesktop(context),
+          isDesktop: isDesktop,
           padding: padding,
           minimumSize: minimumSize,
         )
         .copyWith(
           mouseCursor: base.mouseCursor,
-          textStyle: WidgetStatePropertyAll<TextStyle?>(
-            theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w600) ??
-                const TextStyle(fontWeight: FontWeight.w600),
-          ),
+          textStyle: WidgetStatePropertyAll<TextStyle?>(resolvedTextStyle),
         )
         .merge(base);
   }
