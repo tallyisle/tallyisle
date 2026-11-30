@@ -744,17 +744,26 @@ DataHealthReport evaluateDataHealth({
         final ci = CreditInfo.parse(asset.creditInfo);
         final bd = ci.billDay;
         final rd = ci.repaymentDay;
+        final rdEnd = ci.repaymentDayEnd;
         final afterBd = ci.repaymentAfterBillDay;
         ci.billDayCounted;
         ci.interestFreeReminder;
         ci.installments;
         ci.sharedLimitAssetId;
         final validBd =
-            bd == unsetDay || bd == endOfMonthDay || (bd >= 1 && bd <= 28);
+            bd == unsetDay || bd == endOfMonthDay || (bd >= 1 && bd <= 31);
         final validRd = afterBd
-            ? (rd == unsetDay || (rd >= 1 && rd <= 365))
-            : (rd == unsetDay || rd == endOfMonthDay || (rd >= 1 && rd <= 28));
-        if (!validBd || !validRd) {
+            ? (rd == unsetDay || (rd >= 0 && rd <= 365))
+            : (rd == unsetDay || rd == endOfMonthDay || (rd >= 1 && rd <= 31));
+        final validRdEnd = rdEnd == unsetDay
+            ? true
+            : (rd == unsetDay
+                  ? false
+                  : (afterBd
+                        ? (rdEnd >= rd && rdEnd <= 365)
+                        : (rdEnd == endOfMonthDay ||
+                              (rdEnd >= 1 && rdEnd <= 31))));
+        if (!validBd || !validRd || !validRdEnd) {
           throw const FormatException('invalid credit cycle day');
         }
       } catch (_) {

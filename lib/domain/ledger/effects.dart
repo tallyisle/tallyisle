@@ -18,7 +18,9 @@ final class EntryFacts {
   final int subType;
 
   /// `record.money`: net amount (after discount) in the asset currency for
-  /// income/expense; source-currency amount for transfers.
+  /// income/expense, actual source-currency outflow (`grossOut - discount`) for
+  /// transfers (`type = 2`), or actual funding-account outflow (`fundingGross -
+  /// discount`) for debt repayments (`type = 7`).
   final BigInt moneyMinor;
   final int assetId;
   final int fromAssetId;
@@ -26,6 +28,9 @@ final class EntryFacts {
   final CurrencySnapshot? currency;
 
   /// Amount in the asset/target currency: `curr.am ?? money` (ledger-catalog §1).
+  /// For discounted or cross-currency transfers (`type = 2`), `curr.am` carries
+  /// the full target arrival / credit-repayment offset amount while [moneyMinor]
+  /// carries the source account's actual outflow (`0` on a full-waiver coupon).
   BigInt get assetAmount =>
       (currency != null && currency!.isValid ? currency!.assetNet : null) ??
       moneyMinor;

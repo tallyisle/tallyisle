@@ -3,7 +3,8 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' show PointerDeviceKind;
 
-import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
+import 'package:drift/drift.dart'
+    show BooleanExpressionOperators, ComparableExpr, Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/material.dart';
@@ -38,7 +39,6 @@ import 'package:tallyisle/features/automation/automation_providers.dart';
 import 'package:tallyisle/features/categories/categories_page.dart';
 import 'package:tallyisle/features/common/common.dart';
 import 'package:tallyisle/features/deposit/fixed_deposit_page.dart';
-import 'package:tallyisle/features/home/home_page.dart';
 import 'package:tallyisle/features/installment/installment_detail_page.dart';
 import 'package:tallyisle/features/installment/installment_editor_page.dart';
 import 'package:tallyisle/features/periodic/periodic_editor_page.dart';
@@ -1605,6 +1605,439 @@ void main() {
         () async => attDir.listSync().whereType<File>().toList(),
       );
       expect(afterMaybePop, isEmpty);
+
+      await cleanUp();
+    },
+  );
+
+  testWidgets(
+    'Modules 3, 6 & 7: custom datetime/remark in refund/reimbursement/advance dialogs, discounted transfer/repay labels & detail rows, and duplicate-record staying on create editor',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      late final AppDatabase db;
+      await tester.runAsync(() async {
+        db = AppDatabase(NativeDatabase.memory());
+      });
+      final tempDir = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('tally_m367_att_'),
+      ))!;
+      final attDir = Directory(p.join(tempDir.path, 'attachments'));
+      final router = buildRouter();
+      var closed = false;
+      Future<void> cleanUp() async {
+        if (closed) return;
+        closed = true;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        router.dispose();
+        await tester.runAsync(db.close);
+        await tester.runAsync(() async {
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+      }
+
+      addTearDown(cleanUp);
+
+      final ledger = LedgerService(db);
+      late int debitId;
+      late int creditId;
+      late int hiddenAssetId;
+      late int expCatId;
+      late String tagId;
+      late String expBillId;
+      late String advBillId;
+      late String discTxId;
+      late String hiddenAcctBillId;
+
+      await tester.runAsync(() async {
+        await attDir.create(recursive: true);
+        final cats = await CatalogQueries(db).getCategories(defaultBookId);
+        expCatId = cats.firstWhere((c) => c.type == RecordType.expense).id;
+        tagId = await CatalogService(
+          db,
+        ).createTag(commandId: 'mk-tag-m7', name: '差旅标签');
+        debitId = await ledger.createAsset(
+          commandId: 'mk-debit-m367',
+          name: '主力储蓄卡',
+          initial: Money.parse('5000.00'),
+        );
+        creditId = await ledger.createAsset(
+          commandId: 'mk-credit-m367',
+          name: '白金信用卡',
+          type: AssetType.credit,
+          initial: Money.parse('-1000.00'),
+          limit: Money.parse('20000.00'),
+        );
+        hiddenAssetId = await ledger.createAsset(
+          commandId: 'mk-hidden-m367',
+          name: '旧停用卡',
+          initial: Money.parse('500.00'),
+        );
+
+        // Seed an expense bill on day 20 of current month
+        final now = DateTime.now();
+        final originDt = DateTime(now.year, now.month, 20, 14, 0);
+        expBillId = await ledger.saveRecord(
+          commandId: 'seed-exp-m3',
+          draft: RecordDraft(
+            type: RecordType.expense,
+            money: Money.parse('300.00'),
+            bookId: defaultBookId,
+            recordTime: originDt.millisecondsSinceEpoch,
+            categoryId: expCatId,
+            assetId: debitId,
+            remark: '机票订单',
+          ),
+        );
+
+        // Seed a pending advance expense bill
+        advBillId = await ledger.saveRecord(
+          commandId: 'seed-adv-m3',
+          draft: RecordDraft(
+            type: RecordType.advanceExpense,
+            money: Money.parse('150.00'),
+            bookId: defaultBookId,
+            recordTime: originDt.millisecondsSinceEpoch,
+            categoryId: expCatId,
+            assetId: debitId,
+            remark: '预支团建款',
+          ),
+        );
+
+        // Seed a discounted transfer with fee, feeFromTarget, tag, location, exclusions & 1 attachment
+        File(
+          p.join(attDir.path, 'src_receipt.png'),
+        ).writeAsBytesSync(_validPng);
+        discTxId = await ledger.saveRecord(
+          commandId: 'seed-disc-tx-m67',
+          draft: RecordDraft(
+            type: RecordType.transfer,
+            money: Money.parse('998.00'),
+            discount: Money.parse('2.00'),
+            fee: Money.parse('1.50'),
+            feeFromTarget: true,
+            bookId: defaultBookId,
+            recordTime: DateTime(2025, 1, 10, 9, 30).millisecondsSinceEpoch,
+            fromAssetId: debitId,
+            toAssetId: creditId,
+            remark: '云闪付还款立减',
+            excludeBudget: true,
+            excludeExIn: true,
+            tagIds: [tagId],
+            images: const ['src_receipt.png'],
+            extra: RecordExtra()
+              ..location = BillLocationInfo(
+                name: '上海市浦东新区',
+                simpleName: '陆家嘴中心',
+              ),
+          ),
+        );
+
+        // Seed a bill referencing `hiddenAssetId`, then hide `hiddenAssetId`
+        hiddenAcctBillId = await ledger.saveRecord(
+          commandId: 'seed-hidden-acct-bill',
+          draft: RecordDraft(
+            type: RecordType.expense,
+            money: Money.parse('45.00'),
+            discount: Money.parse('5.00'),
+            bookId: defaultBookId,
+            recordTime: DateTime(2025, 2, 1, 8, 0).millisecondsSinceEpoch,
+            categoryId: expCatId,
+            assetId: hiddenAssetId,
+            remark: '旧卡早餐',
+          ),
+        );
+        await ledger.setAssetStatus(
+          commandId: 'hide-old-card',
+          assetId: hiddenAssetId,
+          status: AssetStatus.hidden,
+        );
+      });
+
+      // 1) Verify `recordLabel` perspectives on discounted transfer & discounted debt repayment
+      final txRecord = (await tester.runAsync(
+        () => (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(discTxId))).getSingle(),
+      ))!;
+      final allAssets = (await tester.runAsync(
+        () => db.select(db.assets).get(),
+      ))!;
+
+      // Credit card (target) perspective: shows 1000.00 arrival & 优惠 2.00
+      final cardPerspective = recordLabel(
+        txRecord,
+        const <RecordCategory>[],
+        allAssets,
+        omitRedundantAssetId: creditId,
+      );
+      expect(cardPerspective.amount, '1000.00');
+      expect(cardPerspective.subtitle, contains('优惠 2.00'));
+
+      // Home / source perspective: shows 998.00 & 优惠 2.00 & 到账 1000.00
+      final homePerspective = recordLabel(
+        txRecord,
+        const <RecordCategory>[],
+        allAssets,
+      );
+      expect(homePerspective.amount, '998.00');
+      expect(homePerspective.subtitle, contains('优惠 2.00'));
+      expect(homePerspective.subtitle, contains('到账 1000.00'));
+
+      // Discounted debt repayment (type=7): cross-currency USD debt + CNY funding discount
+      final repayRow = LedgerRecord(
+        recordId: 'repay-fx-1',
+        type: RecordType.repay,
+        subType: RecordDirection.none,
+        moneyMinor: BigInt.from(71000),
+        discountMinor: BigInt.from(1000),
+        remark: '美元借款还款立减',
+        recordTime: 1000,
+        recordCatId: noRef,
+        assetId: noRef,
+        fromAssetId: debitId,
+        toAssetId: 999,
+        accountBookId: defaultBookId,
+        extraInfo:
+            (RecordExtra()
+                  ..currency = CurrencySnapshot(
+                    sourceCode: 'USD',
+                    sourceGross: BigInt.from(10000),
+                    assetCode: 'CNY',
+                    assetNet: BigInt.from(71000),
+                    baseCode: 'CNY',
+                    baseAmount: BigInt.from(71000),
+                    assetDiscount: BigInt.from(1000),
+                    baseDiscount: BigInt.from(1000),
+                  ))
+                .encode(),
+        excludeBudget: false,
+        excludeExIn: false,
+        platformId: noRef,
+        periodId: noRef,
+      );
+      final repayLabel = recordLabel(
+        repayRow,
+        const <RecordCategory>[],
+        allAssets,
+      );
+      expect(repayLabel.subtitle, contains('优惠 10.00 · 到账 USD 100.00'));
+
+      // 2) Mount GoRouter app and test Module 3 (_LinkDialog & _SettleAdvanceDialog)
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            attachmentDirectoryOverrideProvider.overrideWithValue(
+              () async => attDir,
+            ),
+          ],
+          child: MaterialApp.router(routerConfig: router),
+        ),
+      );
+      await settle(tester);
+
+      // Open expBillId detail -> tap add-refund -> pick day 5 (earlier than day 20!) + remark
+      router.go('/record/$expBillId');
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('add-refund')));
+      await settle(tester);
+      expect(find.byKey(const Key('link-datetime-tile')), findsOneWidget);
+      expect(find.byKey(const Key('link-remark')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('link-datetime-tile')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('datetime-day-5')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await settle(tester);
+
+      await tester.enterText(find.byKey(const Key('link-amount')), '50.00');
+      await tester.enterText(find.byKey(const Key('link-remark')), '航司退税补记');
+      await tester.tap(find.byKey(const Key('link-save')));
+      await settle(tester);
+
+      final refundChildren = await tester.runAsync(
+        () => (db.select(
+          db.records,
+        )..where((t) => t.remark.equals('航司退税补记'))).get(),
+      );
+      expect(refundChildren, hasLength(1));
+      expect(
+        DateTime.fromMillisecondsSinceEpoch(
+          refundChildren!.single.recordTime,
+        ).day,
+        5,
+      );
+
+      // Refund-linked parent still shows `duplicate-record`!
+      expect(find.byKey(const Key('duplicate-record')), findsOneWidget);
+
+      // Open advBillId detail -> tap settle-advance -> custom day 12 + custom remark
+      router.go('/record/$advBillId');
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('settle-advance')));
+      await settle(tester);
+      expect(find.byKey(const Key('settle-datetime-tile')), findsOneWidget);
+      expect(find.byKey(const Key('settle-remark')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('settle-datetime-tile')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('datetime-day-12')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await settle(tester);
+
+      await tester.enterText(find.byKey(const Key('settle-remark')), '团建实报结清');
+      await tester.tap(find.byKey(const Key('settle-save')));
+      await settle(tester);
+
+      final settledChildren = await tester.runAsync(
+        () => (db.select(
+          db.records,
+        )..where((t) => t.remark.equals('团建实报结清'))).get(),
+      );
+      expect(settledChildren, hasLength(1));
+      expect(
+        DateTime.fromMillisecondsSinceEpoch(
+          settledChildren!.single.recordTime,
+        ).day,
+        12,
+      );
+      // Settled advance parent locks `edit`, yet STILL allows `duplicate-record`!
+      expect(find.byKey(const Key('edit')), findsNothing);
+      expect(find.byKey(const Key('duplicate-record')), findsOneWidget);
+
+      // 3) Module 6 & 7: Open discTxId detail -> verify transfer discount detail rows, then tap `duplicate-record`!
+      router.go('/record/$discTxId');
+      await settle(tester);
+      expect(find.text('转出实扣'), findsOneWidget);
+      expect(find.text('转入到账'), findsOneWidget);
+      expect(find.byKey(const Key('detail-discount-tile')), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('duplicate-record')),
+        180,
+        scrollable: find
+            .descendant(
+              of: find.byType(RecordDetailPage),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('duplicate-record')), findsOneWidget);
+
+      final beforeDupTime = DateTime.now().subtract(const Duration(minutes: 2));
+      await tester.tap(find.byKey(const Key('duplicate-record')));
+      await settle(tester);
+
+      // Must stay in create-mode RecordEditorPage ('记一笔') with prefilled gross 1000.00, discount 2.00, fee 1.50, feeFromTarget=true, tag, location, 0 images!
+      expect(find.text('记一笔'), findsOneWidget);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('amount')))
+            .controller!
+            .text,
+        '1000.00',
+      );
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('transfer-discount')))
+            .controller!
+            .text,
+        '2.00',
+      );
+      expect(
+        tester.widget<TextField>(find.byKey(const Key('fee'))).controller!.text,
+        '1.50',
+      );
+      expect(
+        tester
+            .widget<FilterChip>(
+              find.byKey(const Key('transfer-fee-side-toggle')),
+            )
+            .selected,
+        isTrue,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('editor-tags-pill')),
+          matching: find.text('差旅标签'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('record-location-tile')),
+          matching: find.textContaining('陆家嘴中心'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('editor-images-pill')),
+          matching: find.text('图片'),
+        ),
+        findsOneWidget,
+      ); // 0 copied images!
+
+      // Save duplicated transfer -> creates a brand-new record at DateTime.now() without touching discTxId!
+      await tester.tap(find.byKey(const Key('editor-quick-save-btn')));
+      await settle(tester);
+
+      final allTransfers = await tester.runAsync(
+        () => (db.select(
+          db.records,
+        )..where((t) => t.type.equals(RecordType.transfer))).get(),
+      );
+      expect(allTransfers, hasLength(2));
+      final copiedTx = allTransfers!.singleWhere((r) => r.recordId != discTxId);
+      expect(copiedTx.moneyMinor, BigInt.from(99800));
+      expect(copiedTx.discountMinor, BigInt.from(200));
+      expect(copiedTx.excludeBudget, isTrue);
+      expect(copiedTx.excludeExIn, isTrue);
+      expect(copiedTx.images, isNull);
+      expect(
+        copiedTx.recordTime,
+        greaterThanOrEqualTo(beforeDupTime.millisecondsSinceEpoch),
+      );
+      final copiedFee = await tester.runAsync(
+        () =>
+            (db.select(db.records)..where(
+                  (t) =>
+                      t.type.equals(RecordType.fee) &
+                      t.recordTime.isBiggerOrEqualValue(
+                        beforeDupTime.millisecondsSinceEpoch,
+                      ),
+                ))
+                .get(),
+      );
+      expect(copiedFee, hasLength(1));
+      expect(copiedFee!.single.moneyMinor, BigInt.from(150));
+      expect(copiedFee.single.assetId, creditId); // feeFromTarget == true!
+
+      // 4) Copying a bill whose account was hidden falls back cleanly to noRef / default account and pre-fills gross 50.00 + discount 5.00
+      router.go('/record/new?copyFrom=$hiddenAcctBillId');
+      await settle(tester);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('amount')))
+            .controller!
+            .text,
+        '50.00',
+      );
+      expect(find.text('不选账户'), findsOneWidget);
+      expect(find.text('优惠 ¥5.00'), findsOneWidget);
 
       await cleanUp();
     },

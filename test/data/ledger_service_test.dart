@@ -3,10 +3,12 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/core/failure.dart';
 import 'package:tallyisle/core/money.dart';
+import 'package:tallyisle/data/catalog/currency_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/db/seed.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/data/repo/ledger_queries.dart';
+import 'package:tallyisle/data/settings/data_health_service.dart';
 import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/ledger/record_relations.dart';
 import 'package:tallyisle/domain/model/codes.dart';
@@ -537,6 +539,300 @@ void main() {
           ),
           throwsA(isA<Failure>()),
         );
+      },
+    );
+
+    test(
+      'custom recordTime & remark on addRefund (including earlier than origin), addReimbursement, and settleAdvance',
+      () async {
+        final cash = await account('现金', '1000.00');
+        final food = await category('餐饮');
+        final marTime = DateTime(2026, 3, 15, 10, 30).millisecondsSinceEpoch;
+        final aprTime = DateTime(2026, 4, 2, 18, 0).millisecondsSinceEpoch;
+
+        // 1) Refund dated earlier than origin bill is NOT clamped or blocked
+        final expId = await ledger.saveRecord(
+          commandId: cmd(),
+          draft: RecordDraft(
+            type: RecordType.expense,
+            money: m('300.00'),
+            bookId: 1,
+            recordTime: aprTime,
+            categoryId: food,
+            assetId: cash,
+            remark: '网购外套',
+          ),
+        );
+        final refundId = await ledger.addRefund(
+          commandId: cmd(),
+          originId: expId,
+          amount: m('50.00'),
+          assetId: cash,
+          recordTime: marTime,
+          remark: '补记3月账期价保退款',
+        );
+        final refundRow = (await queries.watchRecord(refundId).first)!;
+        expect(refundRow.recordTime, marTime);
+        expect(refundRow.remark, '补记3月账期价保退款');
+        expect(refundRow.moneyMinor, BigInt.from(-5000));
+
+        // 2) Reimbursement with custom future time & remark
+        final reimbId = await ledger.saveRecord(
+          commandId: cmd(),
+          draft: RecordDraft(
+            type: RecordType.reimbursable,
+            money: m('80.00'),
+            bookId: 1,
+            recordTime: marTime,
+            categoryId: food,
+            fromAssetId: cash,
+            remark: '打车垫付',
+          ),
+        );
+        final receiptId = await ledger.addReimbursement(
+          commandId: cmd(),
+          originId: reimbId,
+          amount: m('80.00'),
+          assetId: cash,
+          recordTime: aprTime,
+          remark: '4月财务打款',
+        );
+        final receiptRow = (await queries.watchRecord(receiptId).first)!;
+        expect(receiptRow.recordTime, aprTime);
+        expect(receiptRow.remark, '4月财务打款');
+
+        // 3) settleAdvance: non-empty remark overrides origin remark; empty/null retains origin remark
+        final advId = await ledger.saveRecord(
+          commandId: cmd(),
+          draft: RecordDraft(
+            type: RecordType.advanceExpense,
+            money: m('200.00'),
+            bookId: 1,
+            recordTime: marTime,
+            categoryId: food,
+            assetId: cash,
+            remark: '出差备用金原备注',
+          ),
+        );
+        final sPartial = await ledger.settleAdvance(
+          commandId: cmd(),
+          originId: advId,
+          amount: m('80.00'),
+          assetId: cash,
+          recordTime: marTime + 3600000,
+          finish: false,
+          remark: '首期住宿结算',
+        );
+        expect((await queries.watchRecord(sPartial).first)!.remark, '首期住宿结算');
+
+        final sFinal = await ledger.settleAdvance(
+          commandId: cmd(),
+          originId: advId,
+          amount: m('120.00'),
+          assetId: cash,
+          recordTime: aprTime,
+          finish: true,
+          remark: '   ',
+        );
+        final sFinalRow = (await queries.watchRecord(sFinal).first)!;
+        expect(sFinalRow.recordTime, aprTime);
+        expect(sFinalRow.remark, '出差备用金原备注');
+      },
+    );
+  });
+
+  group('discounted transfer & credit card repayment (type 2)', () {
+    test(
+      'same-currency partial discount, full-waiver coupon, edit/clear discount, cross-currency L-07, delete & DataHealth',
+      () async {
+        await CurrencyService(db).saveCurrency(
+          commandId: cmd(),
+          code: 'USD',
+          name: '美元',
+          symbol: r'$',
+          price: '7.20',
+        );
+        final debit = await account('储蓄卡', '2000.00');
+        final credit = await ledger.createAsset(
+          commandId: cmd(),
+          name: '招行信用卡',
+          type: AssetType.credit,
+          initial: m('-1200.00'),
+          limit: m('30000.00'),
+        );
+
+        // 1) Partial discount: gross 1000.00, discount 2.00 -> money=998.00, debit -998, credit +1000
+        final tx1 = await ledger.saveRecord(
+          commandId: cmd(),
+          draft: RecordDraft(
+            type: RecordType.transfer,
+            money: m('998.00'),
+            discount: m('2.00'),
+            bookId: 1,
+            recordTime: 10000,
+            fromAssetId: debit,
+            toAssetId: credit,
+            remark: '云闪付还款立减',
+          ),
+        );
+        expect(
+          await balance(debit),
+          BigInt.from(100200),
+        ); // 2000 - 998 = 1002.00
+        expect(
+          await balance(credit),
+          BigInt.from(-20000),
+        ); // -1200 + 1000 = -200.00
+        final row1 = (await queries.watchRecord(tx1).first)!;
+        expect(row1.moneyMinor, BigInt.from(99800));
+        expect(row1.discountMinor, BigInt.from(200));
+        final snap1 = RecordExtra.parse(row1.extraInfo).currency!;
+        expect(snap1.sourceCode, 'CNY');
+        expect(snap1.sourceGross, BigInt.from(99800));
+        expect(snap1.assetCode, 'CNY');
+        expect(snap1.assetNet, BigInt.from(100000));
+        expect(snap1.baseAmount, BigInt.from(99800));
+        expect(snap1.assetDiscount, BigInt.from(200));
+        expect(snap1.baseDiscount, BigInt.from(200));
+
+        // 2) Full-waiver coupon: gross 200.00, discount 200.00 -> money=0.00, debit unchanged, credit +200 -> 0.00!
+        final txFree = await ledger.saveRecord(
+          commandId: cmd(),
+          draft: RecordDraft(
+            type: RecordType.transfer,
+            money: m('0.00'),
+            discount: m('200.00'),
+            bookId: 1,
+            recordTime: 20000,
+            fromAssetId: debit,
+            toAssetId: credit,
+            remark: '还款免单券',
+          ),
+        );
+        expect(await balance(debit), BigInt.from(100200));
+        expect(await balance(credit), BigInt.zero);
+        final rowFree = (await queries.watchRecord(txFree).first)!;
+        expect(rowFree.moneyMinor, BigInt.zero);
+        expect(rowFree.discountMinor, BigInt.from(20000));
+        expect(
+          RecordExtra.parse(rowFree.extraInfo).currency!.assetNet,
+          BigInt.from(20000),
+        );
+
+        // Zero transfer WITHOUT discount is still rejected!
+        await expectLater(
+          ledger.saveRecord(
+            commandId: cmd(),
+            draft: RecordDraft(
+              type: RecordType.transfer,
+              money: m('0.00'),
+              bookId: 1,
+              recordTime: 25000,
+              fromAssetId: debit,
+              toAssetId: credit,
+            ),
+          ),
+          throwsA(isA<Failure>()),
+        );
+
+        // 3) Edit tx1 to clear discount (gross 1000.00, discount null): debit -2.00 more -> 1000.00, curr cleared to null!
+        await ledger.saveRecord(
+          commandId: cmd(),
+          recordId: tx1,
+          draft: RecordDraft(
+            type: RecordType.transfer,
+            money: m('1000.00'),
+            bookId: 1,
+            recordTime: 10000,
+            fromAssetId: debit,
+            toAssetId: credit,
+            remark: '取消优惠',
+          ),
+        );
+        expect(await balance(debit), BigInt.from(100000));
+        expect(await balance(credit), BigInt.zero);
+        final row1Cleared = (await queries.watchRecord(tx1).first)!;
+        expect(row1Cleared.discountMinor, isNull);
+        expect(RecordExtra.parse(row1Cleared.extraInfo).currency, isNull);
+
+        // 4) Cross-currency discounted transfer + L-07 historical bm preservation
+        final usdWallet = await ledger.createAsset(
+          commandId: cmd(),
+          name: '美元钱包',
+          currency: 'USD',
+          initial: m('500.00'),
+        );
+        final fxTx = await ledger.saveRecord(
+          commandId: cmd(),
+          draft: RecordDraft(
+            type: RecordType.transfer,
+            money: m('95.00'),
+            discount: m('5.00'),
+            bookId: 1,
+            recordTime: 30000,
+            fromAssetId: usdWallet,
+            toAssetId: credit,
+            extra: RecordExtra()
+              ..currency = CurrencySnapshot(
+                sourceCode: 'USD',
+                sourceGross: BigInt.from(9500),
+                assetCode: 'CNY',
+                assetNet: BigInt.from(72000),
+              ),
+          ),
+        );
+        expect(await balance(usdWallet), BigInt.from(40500)); // 500 - 95
+        expect(await balance(credit), BigInt.from(72000)); // 0 + 720
+        final fxBefore = RecordExtra.parse(
+          (await queries.watchRecord(fxTx).first)!.extraInfo,
+        ).currency!;
+        expect(fxBefore.baseAmount, BigInt.from(68400)); // 95 * 7.20 = 684.00
+
+        // Update USD rate to 8.00 and edit only remark -> historical bm 684.00 preserved!
+        await CurrencyService(db).saveCurrency(
+          commandId: cmd(),
+          code: 'USD',
+          name: '美元',
+          symbol: r'$',
+          price: '8.00',
+        );
+        await ledger.saveRecord(
+          commandId: cmd(),
+          recordId: fxTx,
+          draft: RecordDraft(
+            type: RecordType.transfer,
+            money: m('95.00'),
+            discount: m('5.00'),
+            bookId: 1,
+            recordTime: 30000,
+            fromAssetId: usdWallet,
+            toAssetId: credit,
+            remark: '仅改备注不漂移',
+            extra: RecordExtra()..currency = fxBefore,
+          ),
+        );
+        final fxAfter = RecordExtra.parse(
+          (await queries.watchRecord(fxTx).first)!.extraInfo,
+        ).currency!;
+        expect(fxAfter.baseAmount, BigInt.from(68400));
+
+        // Monthly income/expense stats remain 0
+        final stats = aggregateIncomeExpense(
+          (await queries.watchRecords(1, 0, 100000).first).map(statEntryOf),
+        );
+        expect(stats.income, BigInt.zero);
+        expect(stats.expense, BigInt.zero);
+
+        // DataHealthService reports 0 errors & 0 warnings
+        final health = await DataHealthService(db).checkHealth();
+        expect(health.errorCount, 0);
+        expect(health.warningCount, 0);
+
+        // Deleting full-waiver & FX transfers reverses both sides cleanly
+        await ledger.deleteRecord(commandId: cmd(), recordId: txFree);
+        await ledger.deleteRecord(commandId: cmd(), recordId: fxTx);
+        expect(await balance(usdWallet), BigInt.from(50000));
+        expect(await balance(credit), BigInt.from(-20000));
       },
     );
   });

@@ -1071,7 +1071,7 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
                   ),
                   Text(
                     info.configured
-                        ? '账单日 ${creditDayLabel(info.billDay)} · 还款日 ${info.repaymentAfterBillDay ? '账单日后 ${info.repaymentDay} 天' : creditDayLabel(info.repaymentDay)}'
+                        ? '账单日 ${creditDayLabel(info.billDay)} · 还款日 ${creditRepaymentSummaryLabel(info)}'
                         : '尚未设置账单日与还款日',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,

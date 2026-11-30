@@ -90,6 +90,7 @@ final class BackupSyncScheduler {
 
   int? _pendingLocalChangeAtMs;
   int? _pendingCloudChangeAtMs;
+  int? _deferredBackgroundCaptureChangeAtMs;
   int? _lastFocusSyncAtMs;
   AutoTriggerSource? _coalescedCloudSyncSource;
 
@@ -103,6 +104,8 @@ final class BackupSyncScheduler {
   bool get isDisposed => _disposed;
   int? get pendingLocalChangeAtMs => _pendingLocalChangeAtMs;
   int? get pendingCloudChangeAtMs => _pendingCloudChangeAtMs;
+  bool get hasDeferredBackgroundCaptureChange =>
+      _deferredBackgroundCaptureChangeAtMs != null;
   SyncBackoffState get currentBackoffState => _backoffState;
 
   /// Reactive stream of [SyncBackoffState] (emitting the current state first).
@@ -156,6 +159,7 @@ final class BackupSyncScheduler {
       if (_disposed) return;
       _updateBackoffState(SyncBackoffState.healthy);
       _cancelCloudIdle();
+      _deferredBackgroundCaptureChangeAtMs = null;
     });
     _syncInProgressSub = service.watchSyncInProgress().listen((inProgress) {
       if (_disposed || inProgress) return;
@@ -203,6 +207,7 @@ final class BackupSyncScheduler {
       // push/backup loops and clear any superseded pre-restore idle timers.
       _cancelLocalIdle();
       _cancelCloudIdle();
+      _deferredBackgroundCaptureChangeAtMs = null;
       return;
     }
 
@@ -210,6 +215,16 @@ final class BackupSyncScheduler {
         touchedBusinessTables.every((t) => t == 'currency' || t == 'budget')) {
       // Silent online FX auto-sync or day-1 auto budget carryover must not
       // trigger automatic `syncOnIdle` / `backupOnIdle` ping-pong!
+      return;
+    }
+
+    if (service.isInBackgroundCaptureScope &&
+        touchedBusinessTables.every((t) => t == 'auto_map')) {
+      // Non-foreground notification/accessibility capture queuing a draft into
+      // `auto_map` must not arm `_cloudIdleTimer` to race-push while the user
+      // may be reconciling on another device; defer until foreground resume or
+      // exit sync.
+      _deferredBackgroundCaptureChangeAtMs = _nowMs();
       return;
     }
 
@@ -400,6 +415,7 @@ final class BackupSyncScheduler {
     if (_cloudSettings.syncOnExit &&
         _cloudSettings.backend != CloudBackendType.none) {
       _cancelCloudIdle();
+      _deferredBackgroundCaptureChangeAtMs = null;
       await _triggerCloudSync(AutoTriggerSource.exit);
     }
   }
@@ -412,6 +428,18 @@ final class BackupSyncScheduler {
     if (_disposed) return;
 
     final now = _nowMs();
+    final deferredBgAtMs = _deferredBackgroundCaptureChangeAtMs;
+    if (deferredBgAtMs != null) {
+      _deferredBackgroundCaptureChangeAtMs = null;
+      if (_localPolicy.backupOnIdle && _pendingLocalChangeAtMs == null) {
+        _pendingLocalChangeAtMs = deferredBgAtMs;
+      }
+      if (_cloudSettings.syncOnIdle &&
+          _cloudSettings.backend != CloudBackendType.none &&
+          _pendingCloudChangeAtMs == null) {
+        _pendingCloudChangeAtMs = deferredBgAtMs;
+      }
+    }
     var ranLocal = false;
     var ranCloud = false;
 
@@ -509,6 +537,7 @@ final class BackupSyncScheduler {
 
     _cancelLocalIdle();
     _cancelCloudIdle();
+    _deferredBackgroundCaptureChangeAtMs = null;
 
     final shouldLocal = _localPolicy.backupOnExit;
     final shouldCloud =
@@ -643,6 +672,7 @@ final class BackupSyncScheduler {
     }
     _cancelLocalIdle();
     _cancelCloudIdle();
+    _deferredBackgroundCaptureChangeAtMs = null;
     _coalescedCloudSyncSource = null;
     _localScheduleTimer?.cancel();
     _localScheduleTimer = null;

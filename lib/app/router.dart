@@ -101,7 +101,7 @@ Page<Object?> _adaptiveRecordDetailPage(
   if (DesktopAdaptive.isExpandedDesktop(context)) {
     return buildDesktopModalOrMaterialPage<Object?>(
       context: context,
-      key: state.pageKey,
+      key: ValueKey<String>('${state.pageKey.value}:${state.uri}'),
       name: state.name ?? state.path,
       arguments: args,
       restorationId: state.pageKey.value,
@@ -207,6 +207,10 @@ GoRouter buildRouter({
       path: '/record/new',
       pageBuilder: (context, state) {
         final q = state.uri.queryParameters;
+        final rawCopyFrom = q['copyFrom']?.trim();
+        final copyFromRecordId = (rawCopyFrom != null && rawCopyFrom.isNotEmpty)
+            ? rawCopyFrom
+            : null;
         final initialType = int.tryParse(q['type'] ?? '');
         final initialCategory = int.tryParse(q['cat'] ?? q['category'] ?? '');
         final initialTemplateId = int.tryParse(q['templateId'] ?? '');
@@ -222,10 +226,11 @@ GoRouter buildRouter({
         final args = <String, String>{...state.pathParameters, ...q};
         if (DesktopAdaptive.useCenteredModalDialog(context)) {
           return DesktopRecordDialogPage<Object?>(
-            key: state.pageKey,
+            key: ValueKey<String>('${state.pageKey.value}:${state.uri}'),
             name: state.name ?? state.path,
             arguments: args,
             restorationId: state.pageKey.value,
+            copyFromRecordId: copyFromRecordId,
             initialType: initialType,
             initialCategory: initialCategory,
             initialTemplateId: initialTemplateId,
@@ -246,6 +251,7 @@ GoRouter buildRouter({
           arguments: args,
           restorationId: state.pageKey.value,
           child: RecordEditorPage(
+            copyFromRecordId: copyFromRecordId,
             initialType: initialType,
             initialCategory: initialCategory,
             initialTemplateId: initialTemplateId,
@@ -280,7 +286,7 @@ GoRouter buildRouter({
         };
         if (DesktopAdaptive.useCenteredModalDialog(context)) {
           return DesktopRecordDialogPage<Object?>(
-            key: state.pageKey,
+            key: ValueKey<String>('${state.pageKey.value}:${state.uri}'),
             name: state.name ?? state.path,
             arguments: args,
             restorationId: state.pageKey.value,

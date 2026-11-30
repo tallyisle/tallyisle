@@ -9,7 +9,8 @@ import '../../core/money.dart';
 import '../../data/db/database.dart';
 import '../../domain/ledger/record_extra.dart';
 import '../../domain/model/codes.dart';
-import '../../domain/rules/asset_overview.dart' show normalizeCurrency;
+import '../../domain/rules/asset_overview.dart'
+    show RateTable, normalizeCurrency;
 import '../../domain/rules/currency_rates.dart';
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
@@ -641,6 +642,27 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
             normalizeCurrency(currSnap.sourceCode) == debtCurr)
         ? currSnap.sourceGross
         : rec.moneyMinor;
+    final discountMinor = rec.discountMinor;
+    final hasDiscount =
+        rec.type == RecordType.repay &&
+        discountMinor != null &&
+        discountMinor > BigInt.zero;
+    final actualFundingMinor =
+        (currSnap != null && currSnap.isValid && currSnap.assetNet != null)
+        ? currSnap.assetNet!
+        : rec.moneyMinor;
+    final fundingCurr =
+        normalizeCurrency(currSnap?.assetCode) ??
+        (fundingId == noRef
+            ? debtCurr
+            : (view.accountCurrencies[fundingId] ?? baseCurrency));
+    final showCurrTag = fundingCurr != debtCurr;
+    final metaText = [
+      dateStr,
+      fundingName,
+      bookName,
+      if (rec.remark.isNotEmpty) rec.remark,
+    ].join(' · ');
 
     return Card(
       key: Key('debt_record_${rec.recordId}'),
@@ -653,14 +675,27 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
       child: ListTile(
         onTap: () => _showEditRecordDialog(view, rec),
         title: Text(_recordTypeLabel(rec)),
-        subtitle: Text(
-          [
-            dateStr,
-            fundingName,
-            bookName,
-            if (rec.remark.isNotEmpty) rec.remark,
-          ].join(' · '),
-        ),
+        subtitle: hasDiscount
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(metaText),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      showCurrTag
+                          ? '优惠 $fundingCurr ${formatMinor(discountMinor)} · 实扣 $fundingCurr ${formatMinor(actualFundingMinor)}'
+                          : '优惠 ${formatMinor(discountMinor)} · 实扣 ${formatMinor(actualFundingMinor)}',
+                      key: Key('debt_record_discount_${rec.recordId}'),
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            : Text(metaText),
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -743,6 +778,7 @@ class _RepayDialog extends ConsumerStatefulWidget {
 class _RepayDialogState extends ConsumerState<_RepayDialog> {
   late final TextEditingController _principalCtrl;
   final _interestCtrl = TextEditingController();
+  final _discountCtrl = TextEditingController();
   final _remarkCtrl = TextEditingController();
   late int _selectedBookId;
   int _selectedFundingId = noRef;
@@ -776,6 +812,7 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
   void dispose() {
     _principalCtrl.dispose();
     _interestCtrl.dispose();
+    _discountCtrl.dispose();
     _remarkCtrl.dispose();
     super.dispose();
   }
@@ -786,6 +823,24 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
     final debt = widget.view.debt;
     final isBorrow = debt.subType == AssetType.debtBorrow;
     final debtCurr = normalizeCurrency(debt.currency) ?? baseCurrency;
+    final showDiscount =
+        isBorrow && !widget.pureInterestOnly && _selectedFundingId != noRef;
+    final fundingCurr = _fundingCurrencyOf(
+      assetId: _selectedFundingId,
+      fundingAccounts: widget.fundingAccounts,
+      accountCurrencies: widget.view.accountCurrencies,
+      fallbackCurrency: debtCurr,
+    );
+    final rates = ref.watch(rateTableProvider).value;
+    final discountPreview = showDiscount
+        ? _buildRepayDiscountPreview(
+            principalText: _principalCtrl.text,
+            discountText: _discountCtrl.text,
+            debtCurr: debtCurr,
+            fundingCurr: fundingCurr,
+            rates: rates,
+          )
+        : null;
 
     final scrollBody = SingleChildScrollView(
       child: Column(
@@ -801,6 +856,7 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
                 decimal: true,
               ),
               inputFormatters: debtAmountInputFormatters,
+              onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
                 labelText: isBorrow ? '归还本金 ($debtCurr)' : '收回本金 ($debtCurr)',
                 helperText: '填 0 表示仅记录纯利息',
@@ -837,6 +893,37 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
             ],
             onChanged: (v) => setState(() => _selectedFundingId = v),
           ),
+          if (showDiscount) ...[
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('debt-repay-discount'),
+              controller: _discountCtrl,
+              enabled: !_submitting,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              inputFormatters: debtAmountInputFormatters,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                labelText: '还款优惠/立减（可选）',
+                prefixText: fundingCurr == baseCurrency
+                    ? '¥ '
+                    : '$fundingCurr ',
+              ),
+            ),
+            if (discountPreview != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                discountPreview.text,
+                key: const Key('debt-repay-discount-preview'),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: discountPreview.isError
+                      ? Theme.of(context).colorScheme.error
+                      : Theme.of(context).colorScheme.primary,
+                ),
+              ),
+            ],
+          ],
           if (widget.books.length > 1) ...[
             const SizedBox(height: 12),
             TallySelectField<int>(
@@ -935,6 +1022,16 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
                       _interestCtrl.text,
                       currency: debtCurr,
                     );
+                    final parsedDiscount = showDiscount
+                        ? parseDebtAmount(
+                            _discountCtrl.text,
+                            currency: fundingCurr,
+                          )
+                        : null;
+                    final effectiveDiscount =
+                        parsedDiscount != null && !parsedDiscount.isZero
+                        ? parsedDiscount
+                        : null;
                     final service = await ref.read(debtServiceProvider.future);
                     await service.recordRepayment(
                       commandId: widget.ids.forPayload([
@@ -942,6 +1039,7 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
                         debt.id,
                         p.toJson(),
                         i.toJson(),
+                        effectiveDiscount?.toJson(),
                         _operateDate.millisecondsSinceEpoch,
                         _selectedBookId,
                         _selectedFundingId,
@@ -952,6 +1050,7 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
                       debtId: debt.id,
                       principal: p,
                       interest: i,
+                      discount: effectiveDiscount,
                       operateDate: _operateDate.millisecondsSinceEpoch,
                       bookId: _selectedBookId,
                       fundingAssetId: _selectedFundingId,
@@ -1200,6 +1299,7 @@ class _EditRecordDialog extends ConsumerStatefulWidget {
 
 class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
   late final TextEditingController _amountCtrl;
+  late final TextEditingController _discountCtrl;
   late final TextEditingController _remarkCtrl;
   late int _selectedFundingId;
   bool _submitting = false;
@@ -1217,7 +1317,18 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
             normalizeCurrency(currSnap.sourceCode) == debtCurr)
         ? currSnap.sourceGross
         : widget.rec.moneyMinor;
+    final initialDiscount =
+        (widget.rec.discountMinor != null &&
+            widget.rec.discountMinor! > BigInt.zero)
+        ? widget.rec.discountMinor!
+        : (currSnap?.assetDiscount != null &&
+                  currSnap!.assetDiscount! > BigInt.zero
+              ? currSnap.assetDiscount!
+              : null);
     _amountCtrl = TextEditingController(text: formatMinor(initialMinor));
+    _discountCtrl = TextEditingController(
+      text: initialDiscount != null ? formatMinor(initialDiscount) : '',
+    );
     _remarkCtrl = TextEditingController(text: widget.rec.remark);
     _selectedFundingId = widget.initialFundingId;
   }
@@ -1225,6 +1336,7 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
   @override
   void dispose() {
     _amountCtrl.dispose();
+    _discountCtrl.dispose();
     _remarkCtrl.dispose();
     super.dispose();
   }
@@ -1237,10 +1349,31 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
     final hasInitialInActive =
         widget.initialFundingId == noRef ||
         widget.fundingAccounts.any((a) => a.id == widget.initialFundingId);
+    final isBorrowRepay =
+        widget.view.debt.subType == AssetType.debtBorrow &&
+        widget.rec.type == RecordType.repay;
+    final showDiscount = isBorrowRepay && _selectedFundingId != noRef;
+    final fundingCurr = _fundingCurrencyOf(
+      assetId: _selectedFundingId,
+      fundingAccounts: widget.fundingAccounts,
+      accountCurrencies: widget.view.accountCurrencies,
+      fallbackCurrency: debtCurr,
+    );
+    final rates = ref.watch(rateTableProvider).value;
+    final discountPreview = showDiscount
+        ? _buildRepayDiscountPreview(
+            principalText: _amountCtrl.text,
+            discountText: _discountCtrl.text,
+            debtCurr: debtCurr,
+            fundingCurr: fundingCurr,
+            rates: rates,
+          )
+        : null;
 
     final scrollBody = SingleChildScrollView(
       child: Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           TextField(
             key: const Key('edit_debt_record_amount_input'),
@@ -1248,6 +1381,7 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
             enabled: !_submitting,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             inputFormatters: debtAmountInputFormatters,
+            onChanged: (_) => setState(() {}),
             decoration: InputDecoration(labelText: '金额 ($debtCurr)'),
           ),
           const SizedBox(height: 12),
@@ -1270,6 +1404,37 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
             ],
             onChanged: (v) => setState(() => _selectedFundingId = v),
           ),
+          if (showDiscount) ...[
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('debt-repay-discount'),
+              controller: _discountCtrl,
+              enabled: !_submitting,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              inputFormatters: debtAmountInputFormatters,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                labelText: '还款优惠/立减（可选）',
+                prefixText: fundingCurr == baseCurrency
+                    ? '¥ '
+                    : '$fundingCurr ',
+              ),
+            ),
+            if (discountPreview != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                discountPreview.text,
+                key: const Key('debt-repay-discount-preview'),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: discountPreview.isError
+                      ? Theme.of(context).colorScheme.error
+                      : Theme.of(context).colorScheme.primary,
+                ),
+              ),
+            ],
+          ],
           const SizedBox(height: 12),
           TextField(
             key: const Key('edit_debt_record_remark_input'),
@@ -1310,18 +1475,30 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
                       _amountCtrl.text,
                       currency: debtCurr,
                     );
+                    final parsedDiscount = showDiscount
+                        ? parseDebtAmount(
+                            _discountCtrl.text,
+                            currency: fundingCurr,
+                          )
+                        : null;
+                    final effectiveDiscount =
+                        parsedDiscount != null && !parsedDiscount.isZero
+                        ? parsedDiscount
+                        : null;
                     final service = await ref.read(debtServiceProvider.future);
                     await service.updateDebtRecord(
                       commandId: widget.ids.forPayload([
                         'edit-rec',
                         widget.rec.recordId,
                         amt.toJson(),
+                        effectiveDiscount?.toJson(),
                         _selectedFundingId,
                         _remarkCtrl.text,
                         _uuid.v4(),
                       ]),
                       recordId: widget.rec.recordId,
                       amount: amt,
+                      discount: effectiveDiscount,
                       fundingAssetId: _selectedFundingId,
                       remark: _remarkCtrl.text,
                     );
@@ -1341,6 +1518,72 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
       ],
     );
   }
+}
+
+String _fundingCurrencyOf({
+  required int assetId,
+  required List<Asset> fundingAccounts,
+  required Map<int, String> accountCurrencies,
+  required String fallbackCurrency,
+}) {
+  if (assetId == noRef) return fallbackCurrency;
+  for (final a in fundingAccounts) {
+    if (a.id == assetId) {
+      return normalizeCurrency(a.currency) ?? baseCurrency;
+    }
+  }
+  return accountCurrencies[assetId] ?? baseCurrency;
+}
+
+({String text, bool isError})? _buildRepayDiscountPreview({
+  required String principalText,
+  required String discountText,
+  required String debtCurr,
+  required String fundingCurr,
+  required RateTable? rates,
+}) {
+  final Money discount;
+  try {
+    discount = parseDebtAmount(discountText, currency: fundingCurr);
+  } catch (_) {
+    return null;
+  }
+  if (discount.isZero) return null;
+
+  final Money principal;
+  try {
+    principal = parseDebtAmount(principalText, currency: debtCurr);
+  } catch (_) {
+    return null;
+  }
+  if (principal.isZero) {
+    return (text: '本金为 0 时无法使用还款优惠', isError: true);
+  }
+
+  final BigInt fundingGross;
+  if (debtCurr == fundingCurr) {
+    fundingGross = principal.storageMinor;
+  } else {
+    if (rates == null ||
+        !rates.hasValidPositiveRate(debtCurr) ||
+        !rates.hasValidPositiveRate(fundingCurr)) {
+      return null;
+    }
+    fundingGross = rates.convert(principal.storageMinor, debtCurr, fundingCurr);
+  }
+
+  final currPrefix = fundingCurr == baseCurrency ? '¥' : '$fundingCurr ';
+  if (discount.storageMinor > fundingGross) {
+    return (
+      text: '优惠不能大于应付本金（$currPrefix${formatMinor(fundingGross)}）',
+      isError: true,
+    );
+  }
+  final actualFunding = fundingGross - discount.storageMinor;
+  return (
+    text: '资金账户实扣 $currPrefix${formatMinor(actualFunding)}',
+    isError: false,
+  );
 }
 
 /// Borderless soft tonal card surface (16dp) shared by this feature's cards.

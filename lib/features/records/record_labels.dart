@@ -50,11 +50,17 @@ RecordLabel recordLabel(
   } on Object {
     snap = null;
   }
-  final bookedCurrency = _resolveBookedCurrency(r, assets, snap);
+  final bookedCurrency = _resolveBookedCurrency(
+    r,
+    assets,
+    snap,
+    omitRedundantAssetId: omitRedundantAssetId,
+  );
   final label = _recordLabel(
     r,
     categories,
     assets,
+    snap: snap,
     bookedCurrency: bookedCurrency,
     omitRedundantAssetId: omitRedundantAssetId,
   );
@@ -66,13 +72,31 @@ RecordLabel recordLabel(
   if (sc == ac) {
     return label;
   }
+  final disc = (r.discountMinor != null && r.discountMinor! > BigInt.zero)
+      ? r.discountMinor!
+      : BigInt.zero;
   final String fx;
-  if (r.type == RecordType.transfer && snap.assetNet != null) {
-    fx = '转入 $ac ${formatMinor(snap.assetNet!)}';
+  if (r.type == RecordType.transfer) {
+    final isTargetPerspective =
+        omitRedundantAssetId != null &&
+        omitRedundantAssetId != noRef &&
+        omitRedundantAssetId == r.toAssetId;
+    if (isTargetPerspective) {
+      fx = '转出 $sc ${formatMinor(r.moneyMinor.abs())}';
+    } else if (disc > BigInt.zero) {
+      return label;
+    } else if (snap.assetNet != null) {
+      fx = '转入 $ac ${formatMinor(snap.assetNet!)}';
+    } else {
+      return label;
+    }
+  } else if (r.type == RecordType.repay) {
+    if (disc > BigInt.zero &&
+        (omitRedundantAssetId == null || omitRedundantAssetId != r.toAssetId)) {
+      return label;
+    }
+    fx = '$sc ${formatMinor(snap.sourceGross.abs())}';
   } else {
-    final disc = (r.discountMinor != null && r.discountMinor! > BigInt.zero)
-        ? r.discountMinor!
-        : BigInt.zero;
     final grossAbs = snap.sourceGross.abs();
     final netSource = grossAbs > disc ? grossAbs - disc : BigInt.zero;
     final signedSource = snap.sourceGross.isNegative ? -netSource : netSource;
@@ -85,22 +109,35 @@ RecordLabel recordLabel(
   );
 }
 
+String? _assetCurrencyCode(List<Asset> assets, int id) {
+  if (id == noRef) return null;
+  final hit = assets.where((a) => a.id == id).firstOrNull;
+  return normalizeCurrency(hit?.currency);
+}
+
 String _resolveBookedCurrency(
   LedgerRecord r,
   List<Asset> assets,
-  CurrencySnapshot? snap,
-) {
-  String? assetCurr(int id) {
-    if (id == noRef) return null;
-    final hit = assets.where((a) => a.id == id).firstOrNull;
-    return normalizeCurrency(hit?.currency);
-  }
-
+  CurrencySnapshot? snap, {
+  int? omitRedundantAssetId,
+}) {
   if (r.type == RecordType.transfer) {
+    final isTargetPerspective =
+        omitRedundantAssetId != null &&
+        omitRedundantAssetId != noRef &&
+        omitRedundantAssetId == r.toAssetId;
+    if (isTargetPerspective) {
+      if (snap != null && snap.isValid && snap.assetCode != null) {
+        return normalizeCurrency(snap.assetCode) ?? baseCurrency;
+      }
+      return _assetCurrencyCode(assets, r.toAssetId) ??
+          _assetCurrencyCode(assets, r.fromAssetId) ??
+          baseCurrency;
+    }
     if (snap != null && snap.isValid) {
       return normalizeCurrency(snap.sourceCode) ?? baseCurrency;
     }
-    return assetCurr(r.fromAssetId) ?? baseCurrency;
+    return _assetCurrencyCode(assets, r.fromAssetId) ?? baseCurrency;
   }
   if (snap != null && snap.isValid) {
     final ac = normalizeCurrency(snap.assetCode);
@@ -108,16 +145,22 @@ String _resolveBookedCurrency(
   }
   return switch (r.type) {
     RecordType.reimbursable =>
-      assetCurr(effectiveReimburseAssetId(r.fromAssetId, r.assetId)) ??
+      _assetCurrencyCode(
+            assets,
+            effectiveReimburseAssetId(r.fromAssetId, r.assetId),
+          ) ??
           baseCurrency,
-    RecordType.balanceAdjust => assetCurr(r.fromAssetId) ?? baseCurrency,
+    RecordType.balanceAdjust =>
+      _assetCurrencyCode(assets, r.fromAssetId) ?? baseCurrency,
     RecordType.borrowIn ||
     RecordType.lendOut ||
     RecordType.repay ||
     RecordType.collect ||
     RecordType.debtInterest =>
-      assetCurr(r.fromAssetId) ?? assetCurr(r.toAssetId) ?? baseCurrency,
-    _ => assetCurr(r.assetId) ?? baseCurrency,
+      _assetCurrencyCode(assets, r.fromAssetId) ??
+          _assetCurrencyCode(assets, r.toAssetId) ??
+          baseCurrency,
+    _ => _assetCurrencyCode(assets, r.assetId) ?? baseCurrency,
   };
 }
 
@@ -149,6 +192,7 @@ RecordLabel _recordLabel(
   LedgerRecord r,
   List<RecordCategory> categories,
   List<Asset> assets, {
+  required CurrencySnapshot? snap,
   required String bookedCurrency,
   int? omitRedundantAssetId,
 }) {
@@ -203,11 +247,45 @@ RecordLabel _recordLabel(
         '+$amount',
       );
     case RecordType.transfer:
+      final disc = (r.discountMinor != null && r.discountMinor! > BigInt.zero)
+          ? r.discountMinor!
+          : BigInt.zero;
+      final isTargetPerspective =
+          omitRedundantAssetId != null &&
+          omitRedundantAssetId != noRef &&
+          omitRedundantAssetId == r.toAssetId;
+      final fromCode =
+          (snap != null && snap.isValid
+              ? normalizeCurrency(snap.sourceCode)
+              : null) ??
+          _assetCurrencyCode(assets, r.fromAssetId) ??
+          baseCurrency;
+      final toCode =
+          (snap != null && snap.isValid
+              ? normalizeCurrency(snap.assetCode)
+              : null) ??
+          _assetCurrencyCode(assets, r.toAssetId) ??
+          fromCode;
+      final targetMinor =
+          (snap != null && snap.isValid && snap.assetNet != null)
+          ? snap.assetNet!
+          : (fromCode == toCode ? r.moneyMinor + disc : r.moneyMinor);
+      final displayMinor = isTargetPerspective ? targetMinor : r.moneyMinor;
+      final fromPrefix = fromCode == baseCurrency ? '' : '$fromCode ';
+      final toPrefix = (toCode == baseCurrency && fromCode == baseCurrency)
+          ? ''
+          : '$toCode ';
       return RecordLabel(
         '转账',
-        '${assetName(assets, r.fromAssetId)} → ${assetName(assets, r.toAssetId)}'
-            '${r.remark.isEmpty ? '' : ' · ${r.remark}'}',
-        amount,
+        [
+          '${assetName(assets, r.fromAssetId)} → ${assetName(assets, r.toAssetId)}',
+          r.remark,
+          if (disc > BigInt.zero) ...[
+            '优惠 $fromPrefix${formatMinor(disc)}',
+            if (!isTargetPerspective) '到账 $toPrefix${formatMinor(targetMinor)}',
+          ],
+        ].where((s) => s.isNotEmpty).join(' · '),
+        '$codePrefix${formatMinor(displayMinor)}',
       );
     case RecordType.fee:
       return RecordLabel(
@@ -307,12 +385,45 @@ RecordLabel _recordLabel(
         '+$amount',
       );
     case RecordType.lendOut:
-    case RecordType.repay:
       return RecordLabel(
         RecordType.names[r.type] ?? '借贷',
         [
           _pairAssets(assets, r.fromAssetId, r.toAssetId),
           r.remark,
+        ].where((s) => s.isNotEmpty).join(' · '),
+        '-$amount',
+      );
+    case RecordType.repay:
+      final repayDisc =
+          (r.discountMinor != null && r.discountMinor! > BigInt.zero)
+          ? r.discountMinor!
+          : BigInt.zero;
+      final isDebtPerspective =
+          omitRedundantAssetId != null &&
+          omitRedundantAssetId != noRef &&
+          omitRedundantAssetId == r.toAssetId;
+      final debtCode =
+          (snap != null && snap.isValid
+              ? normalizeCurrency(snap.sourceCode)
+              : null) ??
+          _assetCurrencyCode(assets, r.toAssetId) ??
+          bookedCurrency;
+      final repaidMinor = (snap != null && snap.isValid)
+          ? snap.sourceGross.abs()
+          : (r.moneyMinor.abs() + repayDisc);
+      final debtPrefix =
+          (debtCode == baseCurrency && bookedCurrency == baseCurrency)
+          ? ''
+          : '$debtCode ';
+      return RecordLabel(
+        RecordType.names[r.type] ?? '借贷',
+        [
+          _pairAssets(assets, r.fromAssetId, r.toAssetId),
+          r.remark,
+          if (repayDisc > BigInt.zero) ...[
+            '优惠 $codePrefix${formatMinor(repayDisc)}',
+            if (!isDebtPerspective) '到账 $debtPrefix${formatMinor(repaidMinor)}',
+          ],
         ].where((s) => s.isNotEmpty).join(' · '),
         '-$amount',
       );

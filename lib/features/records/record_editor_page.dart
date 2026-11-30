@@ -192,6 +192,7 @@ class RecordEditorPage extends ConsumerStatefulWidget {
   const RecordEditorPage({
     super.key,
     this.recordId,
+    this.copyFromRecordId,
     this.initialType,
     this.initialCategory,
     this.initialTemplateId,
@@ -208,6 +209,7 @@ class RecordEditorPage extends ConsumerStatefulWidget {
   });
 
   final String? recordId;
+  final String? copyFromRecordId;
   final int? initialType;
   final int? initialCategory;
   final int? initialTemplateId;
@@ -247,6 +249,10 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     debugLabel: 'record-editor-fee',
     onKeyEvent: _handleAuxFieldKeyEvent,
   );
+  late final FocusNode _transferDiscountFocus = FocusNode(
+    debugLabel: 'record-editor-transfer-discount',
+    onKeyEvent: _handleAuxFieldKeyEvent,
+  );
   late final FocusNode _desktopScopeFocus = FocusNode(
     debugLabel: 'record-editor-desktop-scope',
     onKeyEvent: _handleDesktopScopeKeyEvent,
@@ -262,6 +268,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   Future<void> _diyStyleSaveChain = Future<void>.value();
   RecordDatePickerStyle? _localDatePickerStyle;
   RecordTimePickerStyle? _localTimePickerStyle;
+  int? _copiedSourceBookId;
   int? _resolvedBookId;
   int? _initialCategoriesBookId;
   List<RecordCategory> _initialCategories = const <RecordCategory>[];
@@ -346,7 +353,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   bool get _canSubmitNow => !busy && !loading && (!editing || original != null);
 
   bool get _hasOsKeyboardFieldFocus =>
-      _remarkFocus.hasFocus || _feeFocus.hasFocus;
+      _remarkFocus.hasFocus ||
+      _feeFocus.hasFocus ||
+      _transferDiscountFocus.hasFocus;
 
   void _setAmountText(String text) {
     amount.value = TextEditingValue(
@@ -358,6 +367,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   void _unfocusOsKeyboardFields() {
     if (_remarkFocus.hasFocus) _remarkFocus.unfocus();
     if (_feeFocus.hasFocus) _feeFocus.unfocus();
+    if (_transferDiscountFocus.hasFocus) _transferDiscountFocus.unfocus();
   }
 
   void _ensureInitialDesktopFocusScheduled() {
@@ -572,7 +582,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     if (busy || loading) return;
     final ring = <FocusNode>[
       _amountFocus,
-      if (type == RecordType.transfer) _feeFocus,
+      if (type == RecordType.transfer) ...[_feeFocus, _transferDiscountFocus],
       _remarkFocus,
     ];
     final currentIdx = ring.indexWhere((n) => n.hasFocus);
@@ -590,6 +600,10 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       remark.selection = TextSelection.collapsed(offset: remark.text.length);
     } else if (identical(target, _feeFocus)) {
       fee.selection = TextSelection.collapsed(offset: fee.text.length);
+    } else if (identical(target, _transferDiscountFocus)) {
+      discount.selection = TextSelection.collapsed(
+        offset: discount.text.length,
+      );
     } else if (identical(target, _amountFocus)) {
       amount.selection = TextSelection.collapsed(offset: amount.text.length);
     }
@@ -717,7 +731,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     if (!_isDesktopActive || !_isTopmostRoute) {
       return KeyEventResult.ignored;
     }
-    final activeCtrl = identical(node, _feeFocus) ? fee : remark;
+    final activeCtrl = identical(node, _feeFocus)
+        ? fee
+        : (identical(node, _transferDiscountFocus) ? discount : remark);
     final composing =
         activeCtrl.value.composing.isValid &&
         !activeCtrl.value.composing.isCollapsed;
@@ -1062,7 +1078,10 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       final db = await ref.read(databaseProvider.future);
       final latestAssets = await LedgerQueries(db).getAssets();
       final latestAssetBooks = await db.select(db.assetBooks).get();
-      final latestBookId = await _readCurrentBookId(db);
+      final latestBookId =
+          (_copiedSourceBookId != null && !_bookSwitchedInSession)
+          ? _copiedSourceBookId!
+          : await _readCurrentBookId(db);
       final latestConfig = await _resolveLatestDiyConfig(db);
       if (!mounted || editing) return;
       _resolvedBookId = latestBookId;
@@ -1118,7 +1137,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   }
 
   BigInt _currentDiscountMinor() {
-    if (type != RecordType.expense && type != RecordType.income) {
+    if (type != RecordType.expense &&
+        type != RecordType.income &&
+        type != RecordType.transfer) {
       return BigInt.zero;
     }
     final raw = discount.text.trim();
@@ -1140,8 +1161,8 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   }
 
   /// Fills [converted] from manual rates using exact calculator evaluation
-  /// (after subtracting discount for expense/income) unless the user edited
-  /// [converted] manually.
+  /// (after subtracting discount for expense/income; transfer converts gross
+  /// transfer-out amount) unless the user edited [converted] manually.
   void _autoConvert() {
     if (convertedEdited) return;
     final (sc, ac) = _currencies();
@@ -1157,7 +1178,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     }
     try {
       final grossMinor = evaluateKeypadExpression(text).clampedMinor;
-      final netMinor = _netSourceMinorFromGross(grossMinor);
+      final netMinor = type == RecordType.transfer
+          ? grossMinor
+          : _netSourceMinorFromGross(grossMinor);
       converted.text = formatMinor(rates.convert(netMinor, sc, ac));
     } on Failure {
       converted.text = '';
@@ -1178,7 +1201,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     if (rates == null || text.isEmpty) return '0.00';
     try {
       final grossMinor = evaluateKeypadExpression(text).clampedMinor;
-      final netMinor = _netSourceMinorFromGross(grossMinor);
+      final netMinor = type == RecordType.transfer
+          ? grossMinor
+          : _netSourceMinorFromGross(grossMinor);
       return formatMinor(rates.convert(netMinor, sc, ac));
     } on Failure {
       return '0.00';
@@ -1409,7 +1434,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         ref.read(diyToolbarConfigProvider).value ?? DiyToolbarConfig.defaults();
     final currentBookId = editing
         ? (original?.accountBookId ?? _resolvedBookId)
-        : (ref.read(currentBookIdProvider).value ?? _resolvedBookId);
+        : (_copiedSourceBookId != null && !_bookSwitchedInSession
+              ? _copiedSourceBookId
+              : (ref.read(currentBookIdProvider).value ?? _resolvedBookId));
     final currentCats = currentBookId == null
         ? const <RecordCategory>[]
         : (ref.read(categoriesProvider(currentBookId)).value ??
@@ -1512,7 +1539,8 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           (prefill.discount != null &&
               !prefill.discount!.isZero &&
               (prefill.type == RecordType.expense ||
-                  prefill.type == RecordType.income))
+                  prefill.type == RecordType.income ||
+                  prefill.type == RecordType.transfer))
           ? prefill.discount!.decimal
           : '';
       remark.text = prefill.remark;
@@ -1641,13 +1669,22 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         _imeWasVisible = true;
       }
       setState(() => _panelMode = _BottomPanelMode.osKeyboard);
-      if (_feeFocus.hasFocus && !_isDesktopActive) {
+      if ((_feeFocus.hasFocus || _transferDiscountFocus.hasFocus) &&
+          !_isDesktopActive) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          final feeCtx = _feeFocus.context;
-          if (mounted && _feeFocus.hasFocus && feeCtx != null) {
+          final activeFocus = _feeFocus.hasFocus
+              ? _feeFocus
+              : (_transferDiscountFocus.hasFocus
+                    ? _transferDiscountFocus
+                    : null);
+          final focusCtx = activeFocus?.context;
+          if (mounted &&
+              activeFocus != null &&
+              activeFocus.hasFocus &&
+              focusCtx != null) {
             unawaited(
               Scrollable.ensureVisible(
-                feeCtx,
+                focusCtx,
                 alignment: 0.5,
                 duration: Duration.zero,
               ),
@@ -1761,7 +1798,12 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     _amountFocus.addListener(_onAmountFocusChanged);
     _remarkFocus.addListener(_onOsKeyboardFieldFocusChanged);
     _feeFocus.addListener(_onOsKeyboardFieldFocusChanged);
+    _transferDiscountFocus.addListener(_onOsKeyboardFieldFocusChanged);
+    final hasCopySource =
+        widget.copyFromRecordId != null &&
+        widget.copyFromRecordId!.trim().isNotEmpty;
     if (!editing &&
+        !hasCopySource &&
         widget.initialType == null &&
         widget.initialCategory == null) {
       final cachedDefaultType = ref
@@ -1890,7 +1932,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     toAssetId = r.toAssetId;
     _userTouchedExcludeBudget = true;
     final discMinor =
-        (r.type == RecordType.expense || r.type == RecordType.income) &&
+        (r.type == RecordType.expense ||
+                r.type == RecordType.income ||
+                r.type == RecordType.transfer) &&
             r.discountMinor != null &&
             r.discountMinor! > BigInt.zero
         ? r.discountMinor!
@@ -1950,6 +1994,236 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     };
   }
 
+  Future<void> _loadCopyFrom(
+    AppDatabase db,
+    String copyId, {
+    required List<Asset> loadedAssets,
+    required List<AssetBook> loadedAssetBooks,
+    required DiyToolbarConfig diyConfig,
+  }) async {
+    final r = await (db.select(
+      db.records,
+    )..where((t) => t.recordId.equals(copyId))).getSingleOrNull();
+    if (r == null) {
+      throw const Failure(FailureCode.conflict, '原账单不存在或已删除');
+    }
+    if (!const {
+      RecordType.expense,
+      RecordType.income,
+      RecordType.transfer,
+      RecordType.reimbursable,
+      RecordType.advanceIncome,
+      RecordType.advanceExpense,
+    }.contains(r.type)) {
+      throw const Failure(FailureCode.validation, '该类型账单不支持复制');
+    }
+    if (r.moneyMinor < BigInt.zero) {
+      throw const Failure(FailureCode.validation, '退款或报销收款记录不支持复制');
+    }
+    final rel = RecordRelations.parse(r.relInfo);
+    final childOf = rel.refunds?.originId ?? rel.reimbursements?.originId;
+    if (childOf != null && childOf.trim().isNotEmpty) {
+      throw const Failure(FailureCode.validation, '退款或报销收款记录不支持复制');
+    }
+    if (isInstallmentGeneratedRecord(r.installment)) {
+      throw const Failure(FailureCode.validation, '分期生成的账单不支持复制');
+    }
+    final parsedExtra = RecordExtra.parse(r.extraInfo);
+    if (isAdvanceSettlementChildRecord(parsedExtra)) {
+      throw const Failure(FailureCode.validation, '预收/预支结算子单不支持复制');
+    }
+    if ((await findSavingsPlanIdForRecord(db, r.recordId)) != null) {
+      throw const Failure(FailureCode.validation, '存钱计划打卡生成的转账不支持复制');
+    }
+    if ((await findFixedDepositHostForRecord(db, r.recordId)) != null) {
+      throw const Failure(FailureCode.validation, '定期存款关联账单不支持复制');
+    }
+
+    final bookRow = await (db.select(
+      db.accountBooks,
+    )..where((b) => b.id.equals(r.accountBookId))).getSingleOrNull();
+    final targetBookId = bookRow?.id ?? await _readCurrentBookId(db);
+    _copiedSourceBookId = targetBookId;
+    _resolvedBookId = targetBookId;
+    final cats = await LedgerQueries(db).getCategories(targetBookId);
+    _initialCategoriesBookId = targetBookId;
+    _initialCategories = cats;
+
+    final feeRow = r.type == RecordType.transfer
+        ? await LedgerQueries(db).feeChildOf(r.recordId)
+        : null;
+    final tagRows = await (db.select(
+      db.tagRecords,
+    )..where((t) => t.recordId.equals(r.recordId))).get();
+    final allTags = await db.select(db.tags).get();
+    final validLeafTagIds = <String>{
+      for (final t in allTags)
+        if (t.parent != 1) t.tagId,
+    };
+
+    type = r.type;
+    _userTouchedType = true;
+    if (r.type == RecordType.transfer) {
+      categoryId = null;
+      parentCatId = null;
+      _userTouchedCategory = false;
+      if (_panelMode == _BottomPanelMode.frequentRemarks) {
+        _panelMode = _BottomPanelMode.customKeypad;
+      }
+      _desktopRemarksExpanded = false;
+    } else {
+      final wantCatType = _categoryTypeForRecordType(r.type);
+      final matchedCat = r.recordCatId == noRef
+          ? null
+          : cats
+                .where(
+                  (c) =>
+                      c.id == r.recordCatId &&
+                      c.type == wantCatType &&
+                      !c.isHide,
+                )
+                .firstOrNull;
+      if (matchedCat != null) {
+        categoryId = matchedCat.id;
+        parentCatId =
+            (matchedCat.parentCatId != noRef && matchedCat.parentCatId != -1)
+            ? matchedCat.parentCatId
+            : matchedCat.id;
+        _userTouchedCategory = true;
+      } else if (diyConfig.isEnabled(
+        DiyToolbarAction.autoSelectFirstCategory,
+      )) {
+        final first = _firstTopCategoryForType(r.type, cats);
+        categoryId = first?.id;
+        parentCatId = first?.id;
+        _userTouchedCategory = false;
+      } else {
+        categoryId = null;
+        parentCatId = null;
+        _userTouchedCategory = false;
+      }
+    }
+
+    final bindings = _buildAssetBookBindings(loadedAssetBooks);
+    final effectiveDefaultId = _computeEffectiveDefaultAccountId(
+      config: diyConfig,
+      bookId: targetBookId,
+      assets: loadedAssets,
+      assetBookBindings: bindings,
+    );
+    if (r.type == RecordType.transfer) {
+      final validFrom = _isSelectableBookAsset(
+        r.fromAssetId,
+        bookId: targetBookId,
+        assets: loadedAssets,
+        assetBookBindings: bindings,
+      );
+      final validTo = _isSelectableBookAsset(
+        r.toAssetId,
+        bookId: targetBookId,
+        assets: loadedAssets,
+        assetBookBindings: bindings,
+      );
+      toAssetId = validTo ? r.toAssetId : noRef;
+      if (validFrom && r.fromAssetId != toAssetId) {
+        fromAssetId = r.fromAssetId;
+        _userTouchedAsset = true;
+      } else {
+        fromAssetId =
+            (effectiveDefaultId != noRef && effectiveDefaultId != toAssetId)
+            ? effectiveDefaultId
+            : noRef;
+        _userTouchedAsset = validTo;
+      }
+      assetId = noRef;
+    } else {
+      final origAcctId = r.type == RecordType.reimbursable
+          ? effectiveReimburseAssetId(r.fromAssetId, r.assetId)
+          : r.assetId;
+      if (origAcctId == noRef) {
+        assetId = noRef;
+        _userTouchedAsset = true;
+      } else if (_isSelectableBookAsset(
+        origAcctId,
+        bookId: targetBookId,
+        assets: loadedAssets,
+        assetBookBindings: bindings,
+      )) {
+        assetId = origAcctId;
+        _userTouchedAsset = true;
+      } else {
+        assetId = effectiveDefaultId;
+        _userTouchedAsset = false;
+      }
+      fromAssetId = noRef;
+      toAssetId = noRef;
+    }
+
+    final discMinor =
+        (r.type == RecordType.expense ||
+                r.type == RecordType.income ||
+                r.type == RecordType.transfer) &&
+            r.discountMinor != null &&
+            r.discountMinor! > BigInt.zero
+        ? r.discountMinor!
+        : BigInt.zero;
+    _setAmountText(formatMinor(r.moneyMinor + discMinor));
+    discount.text = discMinor > BigInt.zero ? formatMinor(discMinor) : '';
+
+    sourceCurrency = null;
+    converted.clear();
+    convertedEdited = false;
+    _preservingLoadedConversion = false;
+    final snap = parsedExtra.currency;
+    if (snap != null && snap.isValid && snap.assetNet != null) {
+      final snapSc = normalizeCurrency(snap.sourceCode) ?? baseCurrency;
+      final snapAc = normalizeCurrency(snap.assetCode) ?? baseCurrency;
+      if (r.type == RecordType.transfer) {
+        final (curSc, curAc) = _currencies();
+        if (snapSc != snapAc && curSc == snapSc && curAc == snapAc) {
+          converted.text = formatMinor(snap.assetNet!);
+          convertedEdited = true;
+          _preservingLoadedConversion = true;
+        }
+      } else if (snapSc != snapAc) {
+        sourceCurrency = snapSc;
+        _setAmountText(formatMinor(snap.sourceGross));
+        final (curSc, curAc) = _currencies();
+        if (curSc != curAc && curAc == snapAc) {
+          converted.text = formatMinor(snap.assetNet!);
+          convertedEdited = true;
+          _preservingLoadedConversion = true;
+        }
+      }
+    }
+    _autoConvert();
+
+    if (feeRow != null && feeRow.moneyMinor > BigInt.zero) {
+      fee.text = formatMinor(feeRow.moneyMinor);
+      feeFromTarget = rel.transferFee?.feeFromTarget ?? false;
+    } else {
+      fee.clear();
+      feeFromTarget = false;
+    }
+
+    remark.text = r.remark;
+    try {
+      location = parsedExtra.location;
+    } on Failure {
+      location = null;
+    }
+    excludeBudget = r.excludeBudget;
+    _userTouchedExcludeBudget = true;
+    excludeExIn = r.excludeExIn;
+    selectedTagIds = {
+      for (final row in tagRows)
+        if (validLeafTagIds.contains(row.tagId)) row.tagId,
+    };
+    time = DateTime.now();
+    imageNames = const <String>[];
+    _attachmentsExpanded = false;
+  }
+
   Future<void> _load() async {
     try {
       final db = await ref.read(databaseProvider.future);
@@ -1973,6 +2247,16 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           _initialCategoriesBookId = _resolvedBookId;
           _initialCategories = cats;
         }
+      } else if (widget.copyFromRecordId != null &&
+          widget.copyFromRecordId!.trim().isNotEmpty) {
+        final diyConfig = await _resolveLatestDiyConfig(db);
+        await _loadCopyFrom(
+          db,
+          widget.copyFromRecordId!.trim(),
+          loadedAssets: loadedAssets,
+          loadedAssetBooks: loadedAssetBooks,
+          diyConfig: diyConfig,
+        );
       } else {
         _resolvedBookId = await _readCurrentBookId(db);
         final cats = await LedgerQueries(db).getCategories(_resolvedBookId!);
@@ -2122,6 +2406,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     _amountFocus.removeListener(_onAmountFocusChanged);
     _remarkFocus.removeListener(_onOsKeyboardFieldFocusChanged);
     _feeFocus.removeListener(_onOsKeyboardFieldFocusChanged);
+    _transferDiscountFocus.removeListener(_onOsKeyboardFieldFocusChanged);
     amount.dispose();
     converted.dispose();
     discount.dispose();
@@ -2130,6 +2415,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     _amountFocus.dispose();
     _remarkFocus.dispose();
     _feeFocus.dispose();
+    _transferDiscountFocus.dispose();
     _desktopScopeFocus.dispose();
     super.dispose();
   }
@@ -2183,7 +2469,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       }
       final int bookId = old != null
           ? old.accountBookId
-          : await _readCurrentBookId(db);
+          : (_copiedSourceBookId != null && !_bookSwitchedInSession
+                ? _copiedSourceBookId!
+                : await _readCurrentBookId(db));
 
       // Auto-evaluate any pending expression (e.g. `12+8` -> `20.00`) or
       // trailing operator (`12.5+` -> `12.50`) before validating & saving.
@@ -2250,10 +2538,15 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       extra.location = location;
 
       final parsedDiscount =
-          (type == RecordType.expense || type == RecordType.income) &&
+          (type == RecordType.expense ||
+                  type == RecordType.income ||
+                  type == RecordType.transfer) &&
               discount.text.trim().isNotEmpty
           ? parseAmount(discount.text)
           : null;
+      if (parsedDiscount != null && parsedDiscount.isNegative) {
+        throw const Failure(FailureCode.validation, '优惠金额不能为负数');
+      }
       final effectiveDiscount = parsedDiscount != null && !parsedDiscount.isZero
           ? parsedDiscount
           : null;
@@ -2289,16 +2582,159 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       }
 
       // Multi-currency (`ledger-catalog.md` §4 `curr`) via direct DB read.
-      // L-01: Keypad enters gross; discount applies to expense/income so
-      // same-currency books netSource and cross-currency converts netSource.
+      // L-01: Keypad enters gross; discount applies to expense/income/transfer.
       final (sc, ac) = _currencies();
-      var booked = type == RecordType.transfer ? money : netSourceMoney;
+      var booked = netSourceMoney;
       final oldSnap = (old != null && old.type == type)
           ? RecordExtra.parse(old.extraInfo).currency
           : null;
       final oldDisc = old?.discountMinor ?? BigInt.zero;
       final newDisc = effectiveDiscount?.storageMinor ?? BigInt.zero;
-      if (sc != ac) {
+      if (type == RecordType.transfer) {
+        if (sc == baseCurrency &&
+            ac == baseCurrency &&
+            newDisc == BigInt.zero) {
+          extra.currency = null;
+        } else if (sc == baseCurrency && ac == baseCurrency) {
+          extra.currency = CurrencySnapshot(
+            sourceCode: baseCurrency,
+            sourceGross: netSourceMinor,
+            assetCode: baseCurrency,
+            assetNet: money.storageMinor,
+            baseCode: baseCurrency,
+            baseAmount: netSourceMinor,
+            assetDiscount: newDisc,
+            baseDiscount: newDisc,
+          );
+        } else if (sc != ac) {
+          final text = converted.text.trim();
+          final CurrencySnapshot? preservedCrossSnap =
+              (oldSnap != null &&
+                  oldSnap.isValid &&
+                  text.isNotEmpty &&
+                  normalizeCurrency(oldSnap.sourceCode) == sc &&
+                  oldSnap.sourceGross == netSourceMinor &&
+                  normalizeCurrency(oldSnap.assetCode) == ac &&
+                  oldSnap.assetNet == parseAmount(text).storageMinor &&
+                  oldDisc == newDisc)
+              ? oldSnap
+              : null;
+          if (preservedCrossSnap != null) {
+            extra.currency = preservedCrossSnap;
+          } else {
+            final currencyRows = await db.select(db.currencies).get();
+            final rates = RateTable.usable([
+              for (final c in currencyRows)
+                (code: c.code, rateToAnchor: c.rateToAnchor),
+            ]);
+            rates.requireValidRate(sc);
+            rates.requireValidRate(ac);
+            final target = text.isEmpty
+                ? Money.minor(
+                    rates.convertStrict(money.storageMinor, sc, ac),
+                    ac,
+                  )
+                : parseAmount(text);
+            if (money.storageMinor > BigInt.zero &&
+                target.units <= BigInt.zero) {
+              throw const Failure(FailureCode.validation, '折算金额须大于 0');
+            }
+            final BigInt baseMinor;
+            if (sc == baseCurrency) {
+              baseMinor = netSourceMinor;
+            } else if (ac == baseCurrency && newDisc == BigInt.zero) {
+              baseMinor = target.storageMinor;
+            } else {
+              baseMinor = netSourceMinor == BigInt.zero
+                  ? BigInt.zero
+                  : rates.convertStrict(
+                      netSourceMinor,
+                      sc,
+                      baseCurrency,
+                      requirePositiveWhenNonZero: false,
+                    );
+            }
+            BigInt? dam;
+            BigInt? dbm;
+            if (newDisc > BigInt.zero) {
+              dam = rates.convertStrict(
+                newDisc,
+                sc,
+                ac,
+                requirePositiveWhenNonZero: false,
+              );
+              dbm = sc == baseCurrency
+                  ? newDisc
+                  : (ac == baseCurrency
+                        ? dam
+                        : rates.convertStrict(
+                            newDisc,
+                            sc,
+                            baseCurrency,
+                            requirePositiveWhenNonZero: false,
+                          ));
+            }
+            extra.currency = CurrencySnapshot(
+              sourceCode: sc,
+              sourceGross: netSourceMinor,
+              assetCode: ac,
+              assetNet: target.storageMinor,
+              baseCode: baseCurrency,
+              baseAmount: baseMinor,
+              assetDiscount: dam,
+              baseDiscount: dbm,
+            );
+          }
+        } else {
+          // Same foreign currency (`sc == ac != baseCurrency`)
+          final bool canReuseHistoricalSameForeign =
+              oldSnap != null &&
+              oldSnap.isValid &&
+              normalizeCurrency(oldSnap.sourceCode) == sc &&
+              oldSnap.sourceGross == netSourceMinor &&
+              normalizeCurrency(oldSnap.assetCode) == ac &&
+              (oldSnap.assetNet ?? (old!.moneyMinor + oldDisc)) ==
+                  money.storageMinor &&
+              oldDisc == newDisc;
+          if (canReuseHistoricalSameForeign) {
+            extra.currency = oldSnap;
+          } else {
+            final currencyRows = await db.select(db.currencies).get();
+            final rates = RateTable.usable([
+              for (final c in currencyRows)
+                (code: c.code, rateToAnchor: c.rateToAnchor),
+            ]);
+            rates.requireValidRate(sc);
+            final baseMinor = netSourceMinor == BigInt.zero
+                ? BigInt.zero
+                : rates.convertStrict(
+                    netSourceMinor,
+                    sc,
+                    baseCurrency,
+                    requirePositiveWhenNonZero: false,
+                  );
+            final dam = newDisc > BigInt.zero ? newDisc : null;
+            final dbm = newDisc > BigInt.zero
+                ? rates.convertStrict(
+                    newDisc,
+                    sc,
+                    baseCurrency,
+                    requirePositiveWhenNonZero: false,
+                  )
+                : null;
+            extra.currency = CurrencySnapshot(
+              sourceCode: sc,
+              sourceGross: netSourceMinor,
+              assetCode: ac,
+              assetNet: money.storageMinor,
+              baseCode: baseCurrency,
+              baseAmount: baseMinor,
+              assetDiscount: dam,
+              baseDiscount: dbm,
+            );
+          }
+        }
+      } else if (sc != ac) {
         final text = converted.text.trim();
         final CurrencySnapshot? preservedCrossSnap =
             (oldSnap != null &&
@@ -2312,9 +2748,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
             ? oldSnap
             : null;
         if (preservedCrossSnap != null) {
-          if (type != RecordType.transfer) {
-            booked = Money.minor(preservedCrossSnap.assetNet!, ac);
-          }
+          booked = Money.minor(preservedCrossSnap.assetNet!, ac);
           extra.currency = preservedCrossSnap;
         } else {
           final currencyRows = await db.select(db.currencies).get();
@@ -2322,21 +2756,18 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
             for (final c in currencyRows)
               (code: c.code, rateToAnchor: c.rateToAnchor),
           ]);
-          final sourceToConvert = type == RecordType.transfer
-              ? money.storageMinor
-              : netSourceMinor;
           final target = text.isEmpty
               ? Money.minor(
-                  sourceToConvert == BigInt.zero
+                  netSourceMinor == BigInt.zero
                       ? BigInt.zero
-                      : rates.convertStrict(sourceToConvert, sc, ac),
+                      : rates.convertStrict(netSourceMinor, sc, ac),
                   ac,
                 )
               : parseAmount(text);
-          if (sourceToConvert > BigInt.zero && target.units <= BigInt.zero) {
+          if (netSourceMinor > BigInt.zero && target.units <= BigInt.zero) {
             throw const Failure(FailureCode.validation, '折算金额须大于 0');
           }
-          if (type != RecordType.transfer) booked = target;
+          booked = target;
           extra.currency = billSnapshot(
             source: sc,
             sourceMinor: money.storageMinor,
@@ -3453,7 +3884,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
 
     final bookId = editing
         ? (original?.accountBookId ?? _resolvedBookId)
-        : (ref.watch(currentBookIdProvider).value ?? _resolvedBookId);
+        : (_copiedSourceBookId != null && !_bookSwitchedInSession
+              ? _copiedSourceBookId
+              : (ref.watch(currentBookIdProvider).value ?? _resolvedBookId));
     final categoriesAsync = bookId == null
         ? null
         : ref.watch(categoriesProvider(bookId));
@@ -3524,8 +3957,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       final currentBookId =
           latestBookId ??
           original?.accountBookId ??
-          ref.read(currentBookIdProvider).value ??
-          _resolvedBookId;
+          (_copiedSourceBookId != null && !_bookSwitchedInSession
+              ? _copiedSourceBookId
+              : (ref.read(currentBookIdProvider).value ?? _resolvedBookId));
       final latestBindings = _buildAssetBookBindings(latestAssetBooks);
       final currentCfg =
           latestConfig ??
@@ -3579,6 +4013,11 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     ref.listen<AsyncValue<int>>(currentBookIdProvider, (prev, next) {
       if (editing || !next.hasValue) return;
       final int nextBookId = next.value!;
+      if (_copiedSourceBookId != null &&
+          !_bookSwitchedInSession &&
+          (prev?.hasValue != true || prev!.value == nextBookId)) {
+        return;
+      }
       final switchedBook =
           _resolvedBookId != null && _resolvedBookId != nextBookId;
       _resolvedBookId = nextBookId;
@@ -3723,6 +4162,8 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
 
     ref.listen<AsyncValue<AppSettings>>(appSettingsProvider, (prev, next) {
       if (editing ||
+          (widget.copyFromRecordId != null &&
+              widget.copyFromRecordId!.trim().isNotEmpty) ||
           widget.initialType != null ||
           widget.initialTemplateId != null ||
           widget.initialCategory != null ||
@@ -3783,8 +4224,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           !_userTouchedCategory) {
         final currentBookId =
             original?.accountBookId ??
-            ref.read(currentBookIdProvider).value ??
-            _resolvedBookId;
+            (_copiedSourceBookId != null && !_bookSwitchedInSession
+                ? _copiedSourceBookId
+                : (ref.read(currentBookIdProvider).value ?? _resolvedBookId));
         final currentCats = currentBookId == null
             ? const <RecordCategory>[]
             : (ref.read(categoriesProvider(currentBookId)).value ??
@@ -4091,7 +4533,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         case DiyToolbarAction.tags:
           if (item.enabled || selectedTagIds.isNotEmpty) count++;
         case DiyToolbarAction.discount:
-          if ((type == RecordType.expense || type == RecordType.income) &&
+          if ((type == RecordType.expense ||
+                  type == RecordType.income ||
+                  type == RecordType.transfer) &&
               (item.enabled || discount.text.trim().isNotEmpty)) {
             count++;
           }
@@ -4430,8 +4874,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     bool markUserTouchedType = true,
   }) {
     if (busy || editing || type == nextType) return;
-    if (_feeFocus.hasFocus && nextType != RecordType.transfer) {
-      _feeFocus.unfocus();
+    if (nextType != RecordType.transfer) {
+      if (_feeFocus.hasFocus) _feeFocus.unfocus();
+      if (_transferDiscountFocus.hasFocus) _transferDiscountFocus.unfocus();
     }
     setState(() {
       type = nextType;
@@ -4439,7 +4884,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         _userTouchedType = true;
       }
       _userTouchedCategory = false;
-      if (nextType != RecordType.expense && nextType != RecordType.income) {
+      if (nextType != RecordType.expense &&
+          nextType != RecordType.income &&
+          nextType != RecordType.transfer) {
         discount.clear();
       }
       if (nextType == RecordType.transfer) {
@@ -5126,6 +5573,116 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
             ),
           ],
         ),
+        const SizedBox(height: 10),
+        ConstrainedBox(
+          constraints: BoxConstraints(
+            minHeight: isDesktop ? desktopTransferRowHeight : 42,
+          ),
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: (event) {
+              if (_transferDiscountFocus.hasFocus) {
+                _lastBlockedMiddlePointer = event.pointer;
+                _middleSwipeBlockedByChild = true;
+              }
+            },
+            child: TextField(
+              key: const Key('transfer-discount'),
+              controller: discount,
+              focusNode: _transferDiscountFocus,
+              enabled: !busy,
+              enableInteractiveSelection: _transferDiscountFocus.hasFocus,
+              scrollPhysics: _transferDiscountFocus.hasFocus
+                  ? null
+                  : const NeverScrollableScrollPhysics(),
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              textInputAction: TextInputAction.done,
+              onEditingComplete: () {
+                if (!_isDesktopActive) {
+                  _activateCustomKeypad();
+                }
+              },
+              onSubmitted: (_) {
+                if (_isDesktopActive) {
+                  _triggerDesktopEnter();
+                } else {
+                  _activateCustomKeypad();
+                }
+              },
+              onChanged: (_) => setState(() {
+                error = null;
+                _savedAndResetBanner = false;
+              }),
+              inputFormatters: amountInputFormatters,
+              style: const TextStyle(fontSize: 14),
+              decoration: InputDecoration(
+                labelText: '优惠/立减（可选）',
+                prefixText: '${_currencies().$1} ',
+                isDense: !isDesktop,
+                constraints: isDesktop
+                    ? BoxConstraints.tightFor(height: desktopTransferRowHeight)
+                    : null,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (_currentDiscountMinor() > BigInt.zero)
+          Builder(
+            builder: (context) {
+              final discMinor = _currentDiscountMinor();
+              final (sc, ac) = _currencies();
+              BigInt? grossMinor;
+              final rawAmt = amount.text.trim();
+              if (rawAmt.isNotEmpty) {
+                try {
+                  final eval = evaluateKeypadExpression(rawAmt);
+                  if (!eval.dividedByZero &&
+                      !eval.isNegative &&
+                      !eval.exceededMax) {
+                    grossMinor = eval.clampedMinor;
+                  }
+                } on Failure {
+                  grossMinor = null;
+                }
+              }
+              final exceedsGross =
+                  grossMinor != null &&
+                  grossMinor > BigInt.zero &&
+                  discMinor > grossMinor;
+              final effectiveGross = grossMinor ?? BigInt.zero;
+              final actualOutMinor = effectiveGross > discMinor
+                  ? effectiveGross - discMinor
+                  : BigInt.zero;
+              final actualOutStr = formatMinor(actualOutMinor);
+              final targetInStr = sc == ac
+                  ? formatMinor(effectiveGross)
+                  : _previewConvertedAmount(sc, ac);
+              final summaryText = exceedsGross
+                  ? '优惠金额不能大于转账金额'
+                  : (sc == baseCurrency && ac == baseCurrency
+                        ? '转出实扣 $actualOutStr · 转入到账 $targetInStr'
+                        : '转出实扣 $sc $actualOutStr · 转入到账 $ac $targetInStr');
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
+                child: Text(
+                  summaryText,
+                  key: const Key('transfer-discount-summary'),
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: exceedsGross ? cs.error : cs.primary,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              );
+            },
+          ),
       ],
     );
   }
@@ -6591,7 +7148,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           }
 
         case DiyToolbarAction.discount:
-          if ((type == RecordType.expense || type == RecordType.income) &&
+          if ((type == RecordType.expense ||
+                  type == RecordType.income ||
+                  type == RecordType.transfer) &&
               (item.enabled || discount.text.trim().isNotEmpty)) {
             final discRaw = discount.text.trim();
             final hasDisc = discRaw.isNotEmpty;

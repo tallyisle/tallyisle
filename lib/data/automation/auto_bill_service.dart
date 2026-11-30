@@ -826,12 +826,14 @@ final class AutoBillService {
           discount != null &&
           !discount.isZero &&
           discount.units <= parsed.money.units &&
-          recordType != RecordType.transfer;
+          (recordType == RecordType.expense ||
+              recordType == RecordType.income ||
+              recordType == RecordType.transfer);
       final netMoney = useDiscount ? parsed.money - discount : parsed.money;
       final explicitSourceCurrency = detectExplicitPaymentCurrency(
         parsed.rawText,
       );
-      final (bookedNetMoney, extra) = await _buildCurrencyExtra(
+      final (bookedNetMoney, bookedDiscount, extra) = await _buildCurrencyExtra(
         recordType: recordType,
         grossMoney: parsed.money,
         netMoney: netMoney,
@@ -861,7 +863,7 @@ final class AutoBillService {
               ? resolvedToAssetId!
               : noRef,
           remark: remark,
-          discount: useDiscount ? discount : null,
+          discount: bookedDiscount,
           extra: extra,
         ),
       );
@@ -1004,13 +1006,17 @@ final class AutoBillService {
 
   /// Pulls any queued events from [AutoBillBridge] and ingests valid payment
   /// bills (draft or auto-confirmed). Returns the number created.
-  Future<int> ingestCapturedEvents() async {
-    final outcomes = await ingestCapturedEventsWithOutcomes();
+  Future<int> ingestCapturedEvents({bool forceDraftOnly = false}) async {
+    final outcomes = await ingestCapturedEventsWithOutcomes(
+      forceDraftOnly: forceDraftOnly,
+    );
     return outcomes.where((o) => o.created).length;
   }
 
   /// Like [ingestCapturedEvents] but returns every outcome.
-  Future<List<AutoBillIngestOutcome>> ingestCapturedEventsWithOutcomes() async {
+  Future<List<AutoBillIngestOutcome>> ingestCapturedEventsWithOutcomes({
+    bool forceDraftOnly = false,
+  }) async {
     final events = await _bridge.consumeCapturedEvents();
     final settings = events.isEmpty
         ? const AutoBillSettings()
@@ -1018,17 +1024,29 @@ final class AutoBillService {
     final out = <AutoBillIngestOutcome>[];
     for (var i = 0; i < events.length; i++) {
       out.add(
-        await ingestCapturedEvent(events[i], index: i, settings: settings),
+        await ingestCapturedEvent(
+          events[i],
+          index: i,
+          settings: settings,
+          forceDraftOnly: forceDraftOnly,
+        ),
       );
     }
     return out;
   }
 
   /// Ingests one live or queued capture, honoring per-channel switches.
+  ///
+  /// When [forceDraftOnly] is `true` (e.g. non-foreground mobile notification
+  /// capture), keyword rules still prefill book/category/assets/remark and the
+  /// notification prompt still fires, but auto-confirmation is suppressed so
+  /// the event always queues into `auto_map` (`KEY_DRAFT`) without mutating
+  /// `record` or `asset.balance_minor`.
   Future<AutoBillIngestOutcome> ingestCapturedEvent(
     CapturedPaymentEvent ev, {
     int index = 0,
     AutoBillSettings? settings,
+    bool forceDraftOnly = false,
   }) async {
     final effective = settings ?? await getSettings();
     if (ev.channel == captureChannelNotification &&
@@ -1042,7 +1060,9 @@ final class AutoBillService {
     final cmdHash = sha256
         .convert(
           utf8.encode(
-            '${ev.packageName}|${ev.capturedAtMs}|${ev.rawText}|$index|${effective.captureStrictness.wireKey}',
+            '${ev.packageName}|${ev.capturedAtMs}|${ev.rawText}|$index|'
+            '${effective.captureStrictness.wireKey}'
+            '${forceDraftOnly ? '|draft' : ''}',
           ),
         )
         .toString()
@@ -1054,6 +1074,7 @@ final class AutoBillService {
       capturedAtMs: ev.capturedAtMs,
       allowNonPaymentSkip: true,
       channel: ev.channel,
+      allowAutoConfirm: !forceDraftOnly,
     );
   }
 
@@ -1204,12 +1225,18 @@ final class AutoBillService {
           throw const Failure(FailureCode.validation, '优惠金额不能大于账单金额');
         }
       }
-      final netMoney =
-          (effectiveDiscount != null &&
-              !effectiveDiscount.isZero &&
-              (effectiveType == RecordType.expense ||
-                  effectiveType == RecordType.income))
-          ? grossMoney - effectiveDiscount
+      final supportsDiscount =
+          effectiveType == RecordType.expense ||
+          effectiveType == RecordType.income ||
+          effectiveType == RecordType.transfer;
+      final cleanDiscount =
+          supportsDiscount &&
+              effectiveDiscount != null &&
+              !effectiveDiscount.isZero
+          ? effectiveDiscount
+          : null;
+      final netMoney = cleanDiscount != null
+          ? grossMoney - cleanDiscount
           : grossMoney;
 
       final book = await _resolveBook(
@@ -1272,11 +1299,7 @@ final class AutoBillService {
       final explicitSourceCurrency =
           (rawSourceCurr is String ? normalizeCurrency(rawSourceCurr) : null) ??
           detectExplicitPaymentCurrency(parsedDraft.rawText);
-      final cleanDiscount =
-          effectiveDiscount != null && !effectiveDiscount.isZero
-          ? effectiveDiscount
-          : null;
-      final (bookedNetMoney, extra) = await _buildCurrencyExtra(
+      final (bookedNetMoney, bookedDiscount, extra) = await _buildCurrencyExtra(
         recordType: effectiveType,
         grossMoney: grossMoney,
         netMoney: netMoney,
@@ -1306,7 +1329,7 @@ final class AutoBillService {
             ? secondaryAsset!.id
             : noRef,
         remark: effectiveRemark,
-        discount: cleanDiscount,
+        discount: bookedDiscount,
         extra: extra,
       );
 
@@ -1423,8 +1446,7 @@ final class AutoBillService {
           .firstOrNull;
 
       final discountMinor = rec.discountMinor ?? BigInt.zero;
-      final hasDiscount =
-          discountMinor > BigInt.zero && rec.type != RecordType.transfer;
+      final hasDiscount = discountMinor > BigInt.zero;
       final isTransfer = rec.type == RecordType.transfer;
       final snap = RecordExtra.parse(rec.extraInfo).currency;
       final hasValidSnap = snap != null && snap.isValid;
@@ -1835,7 +1857,7 @@ final class AutoBillService {
         .firstOrNull;
   }
 
-  Future<(Money, RecordExtra)> _buildCurrencyExtra({
+  Future<(Money, Money?, RecordExtra)> _buildCurrencyExtra({
     required int recordType,
     required Money grossMoney,
     required Money netMoney,
@@ -1852,48 +1874,134 @@ final class AutoBillService {
     final sourceCurrency = explicitSourceCurrency ?? primaryCurrency;
 
     if (recordType == RecordType.transfer) {
-      if (sourceCurrency == baseCurrency &&
+      final hasTransferDiscount =
+          discount != null && discount.storageMinor > BigInt.zero;
+      final allBaseCurrency =
+          sourceCurrency == baseCurrency &&
           primaryCurrency == baseCurrency &&
-          secondaryCurrency == baseCurrency) {
-        return (Money.minor(netMoney.storageMinor, primaryCurrency), extra);
+          secondaryCurrency == baseCurrency;
+      if (!hasTransferDiscount && allBaseCurrency) {
+        return (
+          Money.minor(netMoney.storageMinor, primaryCurrency),
+          null,
+          extra,
+        );
       }
-      final rates = await _loadRateTable();
-      final bookedFromMinor = sourceCurrency == primaryCurrency
-          ? netMoney.storageMinor
-          : rates.convertStrict(
-              netMoney.storageMinor,
+      final RateTable? rates = allBaseCurrency ? null : await _loadRateTable();
+      if (rates != null) {
+        if (sourceCurrency != baseCurrency) {
+          rates.requireValidRate(sourceCurrency);
+        }
+        if (primaryCurrency != baseCurrency) {
+          rates.requireValidRate(primaryCurrency);
+        }
+        if (secondaryCurrency != baseCurrency) {
+          rates.requireValidRate(secondaryCurrency);
+        }
+      }
+      final grossInFromAc = sourceCurrency == primaryCurrency
+          ? grossMoney.storageMinor
+          : rates!.convertStrict(
+              grossMoney.storageMinor,
               sourceCurrency,
               primaryCurrency,
             );
-      if (bookedFromMinor > maxKeypadAmountMinor) {
+      if (grossInFromAc > maxKeypadAmountMinor) {
         throw const Failure(FailureCode.validation, '折算后金额超出上限');
       }
-      final targetMinor = primaryCurrency == secondaryCurrency
-          ? bookedFromMinor
-          : rates.convertStrict(
-              bookedFromMinor,
+      final BigInt discountInFromAc;
+      if (!hasTransferDiscount) {
+        discountInFromAc = BigInt.zero;
+      } else if (sourceCurrency == primaryCurrency) {
+        discountInFromAc = discount.storageMinor;
+      } else if (discount.storageMinor >= grossMoney.storageMinor) {
+        discountInFromAc = grossInFromAc;
+      } else {
+        final converted = rates!.convertStrict(
+          discount.storageMinor,
+          sourceCurrency,
+          primaryCurrency,
+          requirePositiveWhenNonZero: false,
+        );
+        discountInFromAc = converted > grossInFromAc
+            ? grossInFromAc
+            : converted;
+      }
+      final actualOutMinor = grossInFromAc - discountInFromAc;
+      final targetInMinor = primaryCurrency == secondaryCurrency
+          ? grossInFromAc
+          : rates!.convertStrict(
+              grossInFromAc,
               primaryCurrency,
               secondaryCurrency,
             );
-      if (targetMinor > maxKeypadAmountMinor) {
+      if (targetInMinor > maxKeypadAmountMinor) {
         throw const Failure(FailureCode.validation, '折算后目标金额超出上限');
+      }
+      if (discountInFromAc > BigInt.zero) {
+        final actualOutInBase = actualOutMinor == BigInt.zero
+            ? BigInt.zero
+            : (primaryCurrency == baseCurrency
+                  ? actualOutMinor
+                  : rates!.convertStrict(
+                      actualOutMinor,
+                      primaryCurrency,
+                      baseCurrency,
+                    ));
+        final discountInToAc = primaryCurrency == secondaryCurrency
+            ? discountInFromAc
+            : rates!.convertStrict(
+                discountInFromAc,
+                primaryCurrency,
+                secondaryCurrency,
+                requirePositiveWhenNonZero: false,
+              );
+        final discountInBase = primaryCurrency == baseCurrency
+            ? discountInFromAc
+            : (secondaryCurrency == baseCurrency
+                  ? discountInToAc
+                  : rates!.convertStrict(
+                      discountInFromAc,
+                      primaryCurrency,
+                      baseCurrency,
+                      requirePositiveWhenNonZero: false,
+                    ));
+        extra.currency = CurrencySnapshot(
+          sourceCode: primaryCurrency,
+          sourceGross: actualOutMinor,
+          assetCode: secondaryCurrency,
+          assetNet: targetInMinor,
+          baseCode: baseCurrency,
+          baseAmount: actualOutInBase,
+          assetDiscount: discountInToAc,
+          baseDiscount: discountInBase,
+        );
+        return (
+          Money.minor(actualOutMinor, primaryCurrency),
+          Money.minor(discountInFromAc, primaryCurrency),
+          extra,
+        );
       }
       if (primaryCurrency != baseCurrency ||
           secondaryCurrency != baseCurrency) {
         extra.currency = billSnapshot(
           source: primaryCurrency,
-          sourceMinor: bookedFromMinor,
+          sourceMinor: actualOutMinor,
           account: secondaryCurrency,
-          assetMinor: targetMinor,
-          rates: rates,
+          assetMinor: targetInMinor,
+          rates: rates!,
           strict: true,
         );
       }
-      return (Money.minor(bookedFromMinor, primaryCurrency), extra);
+      return (Money.minor(actualOutMinor, primaryCurrency), null, extra);
     }
 
     if (sourceCurrency == baseCurrency && primaryCurrency == baseCurrency) {
-      return (Money.minor(netMoney.storageMinor, primaryCurrency), extra);
+      return (
+        Money.minor(netMoney.storageMinor, primaryCurrency),
+        discount,
+        extra,
+      );
     }
 
     final rates = await _loadRateTable();
@@ -1924,7 +2032,7 @@ final class AutoBillService {
       rates: rates,
       strict: true,
     );
-    return (Money.minor(assetNetMinor, primaryCurrency), extra);
+    return (Money.minor(assetNetMinor, primaryCurrency), discount, extra);
   }
 
   Future<RateTable> _loadRateTable() async {

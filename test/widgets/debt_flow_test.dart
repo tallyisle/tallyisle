@@ -576,4 +576,183 @@ void main() {
       await db.close();
     },
   );
+
+  testWidgets(
+    'Borrowing DebtDetailPage repayment discount: live preview, list badge, edit prefill/update, and hidden on pure interest or lending',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final ledger = LedgerService(db);
+      final debtService = DebtService(db);
+
+      final bankId = await ledger.createAsset(
+        commandId: 'disc-seed-bank',
+        name: '招行储蓄卡',
+        initial: Money.parse('5000.00'),
+      );
+      final borrowId = await debtService.createDebt(
+        commandId: 'disc-seed-borrow',
+        subType: AssetType.debtBorrow,
+        name: '房租周转借入',
+        principal: Money.parse('1000.00'),
+        bookId: 1,
+        startDate: 1700000000000,
+        fundingAssetId: bankId,
+      );
+      final lendId = await debtService.createDebt(
+        commandId: 'disc-seed-lend',
+        subType: AssetType.debtLend,
+        name: '朋友借出',
+        principal: Money.parse('500.00'),
+        bookId: 1,
+        startDate: 1700000000000,
+      );
+
+      // 1. Open borrowing detail page and open repayment dialog
+      await tester.pumpWidget(buildApp(DebtDetailPage(debtId: borrowId), db));
+      await settle(tester);
+
+      await tester.tap(find.byKey(const Key('debt_action_repay')));
+      await settle(tester);
+
+      // Before selecting funding account, discount field is hidden
+      expect(find.byKey(const Key('debt-repay-discount')), findsNothing);
+
+      // Select funding account -> discount field appears
+      await tester.tap(find.byKey(const Key('repay_funding_selector')));
+      await settle(tester);
+      await tester.tap(find.text('招行储蓄卡').last);
+      await settle(tester);
+
+      expect(find.byKey(const Key('debt-repay-discount')), findsOneWidget);
+      final discountField = tester.widget<TextField>(
+        find.byKey(const Key('debt-repay-discount')),
+      );
+      expect(discountField.decoration?.labelText, '还款优惠/立减（可选）');
+      expect(discountField.decoration?.prefixText, '¥ ');
+
+      // Enter principal 400.00 and discount 20.00 -> live preview shows 380.00
+      await tester.enterText(
+        find.byKey(const Key('repay_principal_input')),
+        '400.00',
+      );
+      await tester.enterText(
+        find.byKey(const Key('debt-repay-discount')),
+        '20.00',
+      );
+      await tester.pump();
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('debt-repay-discount-preview')))
+            .data,
+        '资金账户实扣 ¥380.00',
+      );
+
+      // Save repayment
+      await tester.tap(find.byKey(const Key('confirm_repay_button')));
+      await settle(tester);
+
+      // Remaining principal: 600.00; bank balance: 6000 - 380 = 5620.00
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('debt_remaining_principal')))
+            .data,
+        '600.00',
+      );
+      final bankAfter1 = await (db.select(
+        db.assets,
+      )..where((t) => t.id.equals(bankId))).getSingle();
+      expect(bankAfter1.balanceMinor, BigInt.from(562000));
+
+      // Record tile shows "优惠 20.00 · 实扣 380.00"
+      expect(find.text('优惠 20.00 · 实扣 380.00'), findsOneWidget);
+
+      // 2. Tap repayment tile -> edit dialog prefills principal 400.00 & discount 20.00
+      await tester.tap(find.widgetWithText(ListTile, '还款'));
+      await settle(tester);
+      expect(find.text('编辑还款'), findsOneWidget);
+      expect(
+        tester
+            .widget<TextField>(
+              find.byKey(const Key('edit_debt_record_amount_input')),
+            )
+            .controller
+            ?.text,
+        '400.00',
+      );
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('debt-repay-discount')))
+            .controller
+            ?.text,
+        '20.00',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('debt-repay-discount-preview')))
+            .data,
+        '资金账户实扣 ¥380.00',
+      );
+
+      // Update discount to 50.00 -> bank refunded +30.00 (5650.00), list updates
+      await tester.enterText(
+        find.byKey(const Key('debt-repay-discount')),
+        '50.00',
+      );
+      await tester.pump();
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('debt-repay-discount-preview')))
+            .data,
+        '资金账户实扣 ¥350.00',
+      );
+      await tester.tap(
+        find.byKey(const Key('confirm_edit_debt_record_button')),
+      );
+      await settle(tester);
+
+      final bankAfter2 = await (db.select(
+        db.assets,
+      )..where((t) => t.id.equals(bankId))).getSingle();
+      expect(bankAfter2.balanceMinor, BigInt.from(565000));
+      expect(find.text('优惠 50.00 · 实扣 350.00'), findsOneWidget);
+
+      // 3. Pure interest dialog hides discount input even after selecting funding account
+      await tester.tap(find.byKey(const Key('debt_action_interest_only')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('repay_funding_selector')));
+      await settle(tester);
+      await tester.tap(find.text('招行储蓄卡').last);
+      await settle(tester);
+      expect(find.byKey(const Key('debt-repay-discount')), findsNothing);
+      await tester.tap(find.text('取消'));
+      await settle(tester);
+
+      // 4. Editing borrowIn (type=5) record hides discount input
+      final borrowTile = find.widgetWithText(ListTile, '借入');
+      await tester.ensureVisible(borrowTile);
+      await settle(tester);
+      await tester.tap(borrowTile);
+      await settle(tester);
+      expect(find.text('编辑借入'), findsOneWidget);
+      expect(find.byKey(const Key('debt-repay-discount')), findsNothing);
+      await tester.tap(find.text('取消'));
+      await settle(tester);
+
+      // 5. Lending debt collection dialog hides discount input even after selecting funding account
+      await tester.pumpWidget(buildApp(DebtDetailPage(debtId: lendId), db));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('debt_action_repay')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('repay_funding_selector')));
+      await settle(tester);
+      await tester.tap(find.text('招行储蓄卡').last);
+      await settle(tester);
+      expect(find.byKey(const Key('debt-repay-discount')), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await db.close();
+    },
+  );
 }

@@ -6,6 +6,8 @@ import '../../data/debt/debt_service.dart';
 import '../../data/repo/debt_queries.dart';
 import '../../domain/ledger/record_extra.dart';
 import '../../domain/model/codes.dart';
+import '../../domain/rules/asset_overview.dart' show normalizeCurrency;
+import '../../domain/rules/currency_rates.dart';
 import '../../domain/rules/debt_rules.dart';
 
 final debtServiceProvider = FutureProvider<DebtService>((ref) async {
@@ -181,6 +183,7 @@ final class DebtDetailView {
     required this.boundBookIds,
     required this.accountNames,
     required this.bookNames,
+    this.accountCurrencies = const {},
   });
 
   final Asset debt;
@@ -189,6 +192,7 @@ final class DebtDetailView {
   final List<int> boundBookIds;
   final Map<int, String> accountNames;
   final Map<int, String> bookNames;
+  final Map<int, String> accountCurrencies;
 }
 
 final debtDetailViewProvider = FutureProvider.family<DebtDetailView?, int>((
@@ -233,5 +237,9 @@ final debtDetailViewProvider = FutureProvider.family<DebtDetailView?, int>((
     boundBookIds: boundBookIds,
     accountNames: {for (final a in allAssets) a.id: a.name},
     bookNames: {for (final b in allBooks) b.id: b.name},
+    accountCurrencies: {
+      for (final a in allAssets)
+        a.id: normalizeCurrency(a.currency) ?? baseCurrency,
+    },
   );
 });

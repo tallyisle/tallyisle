@@ -700,9 +700,12 @@ final class CsvExcelService {
           var toAssetId = noRef;
           final storedSubType = r.subType;
           var storedMoneyMinor = r.moneyMinor;
-          // L-01: Discount applies strictly to non-negative expense & income bills.
+          // Discount applies to non-negative expense, income, transfer & repay bills.
           final effectiveDiscountMinor =
-              (r.type == RecordType.expense || r.type == RecordType.income) &&
+              (r.type == RecordType.expense ||
+                      r.type == RecordType.income ||
+                      r.type == RecordType.transfer ||
+                      r.type == RecordType.repay) &&
                   !r.moneyMinor.isNegative &&
                   r.discountMinor != null &&
                   r.discountMinor! > BigInt.zero
@@ -729,11 +732,19 @@ final class CsvExcelService {
             final srcCode = normalizeCurrency(fromAsset.currency) ?? rates.base;
             final dstCode = normalizeCurrency(toAsset.currency) ?? rates.base;
             feeSourceCurrency = srcCode;
+            final disc = effectiveDiscountMinor ?? BigInt.zero;
+            final grossOut = r.moneyMinor + disc;
+            if (grossOut > BigInt.from(8888888888800)) {
+              throw const Failure(
+                FailureCode.validation,
+                '金额不能超过 88888888888.00',
+              );
+            }
 
             if (srcCode != dstCode) {
               final missing = <String>{};
               final convertedMinor = rates.convert(
-                r.moneyMinor,
+                grossOut,
                 srcCode,
                 dstCode,
                 missing: missing,
@@ -746,9 +757,17 @@ final class CsvExcelService {
               }
               final baseMinor = srcCode == rates.base
                   ? r.moneyMinor
-                  : dstCode == rates.base
+                  : (dstCode == rates.base && disc <= BigInt.zero)
                   ? convertedMinor
                   : rates.convert(r.moneyMinor, srcCode, rates.base);
+              final assetDisc = disc > BigInt.zero
+                  ? rates.convert(disc, srcCode, dstCode)
+                  : null;
+              final baseDisc = disc > BigInt.zero
+                  ? (srcCode == rates.base
+                        ? disc
+                        : rates.convert(disc, srcCode, rates.base))
+                  : null;
               extra.currency = CurrencySnapshot(
                 sourceCode: srcCode,
                 sourceGross: r.moneyMinor,
@@ -756,6 +775,8 @@ final class CsvExcelService {
                 assetNet: convertedMinor,
                 baseCode: rates.base,
                 baseAmount: baseMinor,
+                assetDiscount: assetDisc,
+                baseDiscount: baseDisc,
               );
             } else if (srcCode != rates.base) {
               final missing = <String>{};
@@ -765,13 +786,29 @@ final class CsvExcelService {
                 rates.base,
                 missing: missing,
               );
+              final baseDisc = (disc > BigInt.zero && missing.isEmpty)
+                  ? rates.convert(disc, srcCode, rates.base)
+                  : null;
               extra.currency = CurrencySnapshot(
                 sourceCode: srcCode,
                 sourceGross: r.moneyMinor,
                 assetCode: dstCode,
-                assetNet: r.moneyMinor,
+                assetNet: grossOut,
                 baseCode: missing.isEmpty ? rates.base : null,
                 baseAmount: missing.isEmpty ? baseMinor : null,
+                assetDiscount: disc > BigInt.zero ? disc : null,
+                baseDiscount: baseDisc,
+              );
+            } else if (disc > BigInt.zero) {
+              extra.currency = CurrencySnapshot(
+                sourceCode: srcCode,
+                sourceGross: r.moneyMinor,
+                assetCode: dstCode,
+                assetNet: grossOut,
+                baseCode: rates.base,
+                baseAmount: r.moneyMinor,
+                assetDiscount: disc,
+                baseDiscount: disc,
               );
             }
           } else {

@@ -5,6 +5,8 @@ import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/asset_overview.dart';
 import 'package:tallyisle/domain/rules/debt_rules.dart';
+import 'package:tallyisle/domain/rules/income_expense.dart';
+import 'package:tallyisle/domain/rules/reconciliation.dart';
 
 void main() {
   group('CE-DM-01 polarity contract', () {
@@ -572,6 +574,249 @@ void main() {
         expect(summary.totalReceivableMinor, BigInt.from(60000)); // 200 + 400
         expect(summary.totalPayableMinor, BigInt.from(60000)); // 600
         expect(summary.netReceivableMinor, BigInt.zero);
+      },
+    );
+  });
+
+  group('Borrowing repayment discount conservation (type=7)', () {
+    test(
+      'partial discount deducts full sourceGross principal while funding/recon deduct only actualFunding and stats stay neutral',
+      () {
+        const debtId = 301;
+        const bankId = 101;
+        final snap = CurrencySnapshot(
+          sourceCode: 'CNY',
+          sourceGross: BigInt.from(100000), // 1000.00 principal repaid
+          assetCode: 'CNY',
+          assetNet: BigInt.from(98000), // 980.00 actual deducted
+          baseCode: 'CNY',
+          baseAmount: BigInt.from(98000),
+          assetDiscount: BigInt.from(2000), // 20.00 discount
+          baseDiscount: BigInt.from(2000),
+        );
+
+        final recomputed = recomputeDebtPrincipal(
+          debtSubType: AssetType.debtBorrow,
+          currentStatus: AssetStatus.active,
+          currentLoanInfo: LoanInfo(startDate: 1000),
+          debtCurrency: 'CNY',
+          records: [
+            DebtRecordEntry(
+              recordId: 'b1',
+              type: RecordType.borrowIn,
+              moneyMinor: BigInt.from(100000),
+              recordTime: 1001,
+            ),
+            DebtRecordEntry(
+              recordId: 'p1',
+              type: RecordType.repay,
+              moneyMinor: BigInt.from(98000),
+              recordTime: 2001,
+              currency: snap,
+            ),
+          ],
+        );
+
+        expect(recomputed.totalPrincipalMinor, BigInt.from(100000));
+        expect(recomputed.totalRepaidMinor, BigInt.from(100000));
+        expect(recomputed.remainingPrincipalMinor, BigInt.zero);
+        expect(recomputed.balanceMinor, BigInt.zero);
+        expect(recomputed.status, AssetStatus.settled);
+
+        // Funding account delta is -actualFunding (-980.00), not -1000.00.
+        expect(
+          balanceEffects(
+            EntryFacts(
+              type: RecordType.repay,
+              moneyMinor: BigInt.from(98000),
+              fromAssetId: bankId,
+              toAssetId: debtId,
+              currency: snap,
+            ),
+          ),
+          [AssetDelta(bankId, BigInt.from(-98000))],
+        );
+
+        // Reconciliation forward delta matches -actualFunding (-980.00).
+        expect(
+          recordForwardDelta(
+            record: ReconRecord(
+              id: 'p1',
+              type: RecordType.repay,
+              moneyMinor: BigInt.from(98000),
+              discountMinor: BigInt.from(2000),
+              fromAssetId: bankId,
+              toAssetId: debtId,
+              currency: snap,
+            ),
+            accountId: bankId,
+            accountCurrency: 'CNY',
+          ),
+          BigInt.from(-98000),
+        );
+
+        // Income/expense stats stay strictly neutral (0 income, 0 expense).
+        final stats = aggregateIncomeExpense([
+          StatEntry(
+            type: RecordType.repay,
+            moneyMinor: BigInt.from(98000),
+            discountMinor: BigInt.from(2000),
+            currency: snap,
+          ),
+        ]);
+        expect(stats.income, BigInt.zero);
+        expect(stats.expense, BigInt.zero);
+        expect(stats.incomeCount, 0);
+        expect(stats.expenseCount, 0);
+      },
+    );
+
+    test(
+      'full discount coupon (actualFunding == 0, sourceGross > 0) auto-settles debt with zero funding delta',
+      () {
+        const debtId = 302;
+        const bankId = 102;
+        final fullCouponSnap = CurrencySnapshot(
+          sourceCode: 'CNY',
+          sourceGross: BigInt.from(50000),
+          assetCode: 'CNY',
+          assetNet: BigInt.zero,
+          baseCode: 'CNY',
+          baseAmount: BigInt.zero,
+          assetDiscount: BigInt.from(50000),
+          baseDiscount: BigInt.from(50000),
+        );
+
+        final recomputed = recomputeDebtPrincipal(
+          debtSubType: AssetType.debtBorrow,
+          currentStatus: AssetStatus.active,
+          currentLoanInfo: LoanInfo(startDate: 1000),
+          debtCurrency: 'CNY',
+          records: [
+            DebtRecordEntry(
+              recordId: 'b1',
+              type: RecordType.borrowIn,
+              moneyMinor: BigInt.from(50000),
+              recordTime: 1001,
+            ),
+            DebtRecordEntry(
+              recordId: 'p1',
+              type: RecordType.repay,
+              moneyMinor: BigInt.zero,
+              recordTime: 2001,
+              currency: fullCouponSnap,
+            ),
+          ],
+        );
+
+        expect(recomputed.totalRepaidMinor, BigInt.from(50000));
+        expect(recomputed.remainingPrincipalMinor, BigInt.zero);
+        expect(recomputed.balanceMinor, BigInt.zero);
+        expect(recomputed.status, AssetStatus.settled);
+
+        expect(
+          balanceEffects(
+            EntryFacts(
+              type: RecordType.repay,
+              moneyMinor: BigInt.zero,
+              fromAssetId: bankId,
+              toAssetId: debtId,
+              currency: fullCouponSnap,
+            ),
+          ),
+          isEmpty,
+        );
+        expect(
+          recordForwardDelta(
+            record: ReconRecord(
+              id: 'p1',
+              type: RecordType.repay,
+              moneyMinor: BigInt.zero,
+              discountMinor: BigInt.from(50000),
+              fromAssetId: bankId,
+              toAssetId: debtId,
+              currency: fullCouponSnap,
+            ),
+            accountId: bankId,
+            accountCurrency: 'CNY',
+          ),
+          BigInt.zero,
+        );
+      },
+    );
+
+    test(
+      'cross-currency repayment with discount reads full sourceGross principal and adds back assetDiscount when source differs from debt currency',
+      () {
+        final usdDebtSnap = CurrencySnapshot(
+          sourceCode: 'USD',
+          sourceGross: BigInt.from(10000), // 100.00 USD repaid
+          assetCode: 'CNY',
+          assetNet: BigInt.from(75000), // 750.00 CNY paid
+          baseCode: 'CNY',
+          baseAmount: BigInt.from(75000),
+          assetDiscount: BigInt.from(5000), // 50.00 CNY discount
+          baseDiscount: BigInt.from(5000),
+        );
+
+        final usdDebtRes = recomputeDebtPrincipal(
+          debtSubType: AssetType.debtBorrow,
+          currentStatus: AssetStatus.active,
+          currentLoanInfo: LoanInfo(startDate: 1000),
+          debtCurrency: 'USD',
+          records: [
+            DebtRecordEntry(
+              recordId: 'b1',
+              type: RecordType.borrowIn,
+              moneyMinor: BigInt.from(10000),
+              recordTime: 1001,
+            ),
+            DebtRecordEntry(
+              recordId: 'p1',
+              type: RecordType.repay,
+              moneyMinor: BigInt.from(75000),
+              recordTime: 2001,
+              currency: usdDebtSnap,
+            ),
+          ],
+        );
+        expect(usdDebtRes.status, AssetStatus.settled);
+        expect(usdDebtRes.balanceMinor, BigInt.zero);
+
+        // Foreign-source USD repayment recorded against a CNY-denominated debt:
+        // ac == CNY adds back assetDiscount (750 + 50 = 800 CNY).
+        final cnyDebtRes = recomputeDebtPrincipal(
+          debtSubType: AssetType.debtBorrow,
+          currentStatus: AssetStatus.active,
+          currentLoanInfo: LoanInfo(startDate: 1000),
+          debtCurrency: 'CNY',
+          records: [
+            DebtRecordEntry(
+              recordId: 'b1',
+              type: RecordType.borrowIn,
+              moneyMinor: BigInt.from(80000),
+              recordTime: 1001,
+              currency: CurrencySnapshot(
+                sourceCode: 'USD',
+                sourceGross: BigInt.from(10000),
+                assetCode: 'CNY',
+                assetNet: BigInt.from(80000),
+                baseCode: 'CNY',
+                baseAmount: BigInt.from(80000),
+              ),
+            ),
+            DebtRecordEntry(
+              recordId: 'p1',
+              type: RecordType.repay,
+              moneyMinor: BigInt.from(75000),
+              recordTime: 2001,
+              currency: usdDebtSnap,
+            ),
+          ],
+        );
+        expect(cnyDebtRes.status, AssetStatus.settled);
+        expect(cnyDebtRes.totalRepaidMinor, BigInt.from(80000));
+        expect(cnyDebtRes.balanceMinor, BigInt.zero);
       },
     );
   });

@@ -1,5 +1,6 @@
 import '../ledger/record_extra.dart';
 import '../model/codes.dart';
+import 'asset_overview.dart' show normalizeCurrency;
 
 /// A transaction entry used for reconciliation running balance calculation.
 final class ReconRecord {
@@ -50,26 +51,43 @@ BigInt selectReconAmount({
     return record.moneyMinor;
   }
 
+  final sc = normalizeCurrency(curr.sourceCode);
+  final bc = normalizeCurrency(curr.baseCode);
+  final ac = normalizeCurrency(curr.assetCode);
+
   final isTransferSource =
       record.type == RecordType.transfer && record.fromAssetId == accountId;
+  final isTransferTarget =
+      record.type == RecordType.transfer && record.toAssetId == accountId;
 
   if (isTransferSource) {
-    if (curr.sourceCode == target) return curr.sourceGross;
-    if (curr.baseCode == target && curr.baseAmount != null) {
+    if (sc == target) return curr.sourceGross;
+    if (bc == target && curr.baseAmount != null) {
       return curr.baseAmount!;
     }
-    if (curr.assetCode == target && curr.assetNet != null) {
+    if (ac == target && curr.assetNet != null) {
       return curr.assetNet!;
     }
     return record.moneyMinor;
-  } else {
-    if (curr.assetCode == target && curr.assetNet != null) {
+  } else if (isTransferTarget) {
+    if (ac == target && curr.assetNet != null) {
       return curr.assetNet!;
     }
-    if (curr.baseCode == target && curr.baseAmount != null) {
+    if (bc == target && curr.baseAmount != null) {
       return curr.baseAmount!;
     }
-    if (curr.sourceCode == target) {
+    if (sc == target) {
+      return curr.sourceGross;
+    }
+    return record.moneyMinor;
+  } else {
+    if (ac == target && curr.assetNet != null) {
+      return curr.assetNet!;
+    }
+    if (bc == target && curr.baseAmount != null) {
+      return curr.baseAmount!;
+    }
+    if (sc == target) {
       return curr.sourceGross - (record.discountMinor ?? BigInt.zero);
     }
     return record.moneyMinor;

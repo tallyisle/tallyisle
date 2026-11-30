@@ -11,6 +11,19 @@ import 'credit_providers.dart';
 
 String _formatShortDate(DateTime d) => '${two(d.month)}-${two(d.day)}';
 
+String _formatDueSegment(CreditStatementPeriod p) {
+  if (!p.hasRepaymentSchedule) return '';
+  final startLabel = _formatShortDate(p.dueDate);
+  final end = p.dueEndDate;
+  if (end == null ||
+      (end.year == p.dueDate.year &&
+          end.month == p.dueDate.month &&
+          end.day == p.dueDate.day)) {
+    return ' · 还款 $startLabel';
+  }
+  return ' · 还款 $startLabel~${_formatShortDate(end)}';
+}
+
 Color _tonalCardColor(ThemeData theme) {
   final scheme = theme.colorScheme;
   return theme.brightness == Brightness.dark
@@ -497,7 +510,7 @@ class _StatementCard extends StatelessWidget {
               Text(
                 '${formatDate(p.start)} 至 ${formatDate(p.end)}'
                 ' · 出账 ${_formatShortDate(p.statementDate)}'
-                ' · 还款 ${_formatShortDate(p.dueDate)}'
+                '${_formatDueSegment(p)}'
                 '${item.billCount > 0 ? ' · ${item.billCount}笔' : ''}',
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,

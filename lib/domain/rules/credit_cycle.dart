@@ -133,8 +133,85 @@ DateTime computeDueDate({
       statementDate.year,
       statementDate.month,
     );
+    if (clamped <= statementDate.day) {
+      final nextYear = statementDate.month == 12
+          ? statementDate.year + 1
+          : statementDate.year;
+      final nextMonth = statementDate.month == 12 ? 1 : statementDate.month + 1;
+      final nextClamped = clampRepaymentDay(repaymentDay, nextYear, nextMonth);
+      return DateTime(nextYear, nextMonth, nextClamped);
+    }
     return DateTime(statementDate.year, statementDate.month, clamped);
   }
+}
+
+/// Calculates the safe repayment due date (and optional range end date) for a
+/// given [statementDate] (R2).
+///
+/// - When [repaymentDay] == [unsetDay]: returns `(dueDate: null, dueEndDate: null)`.
+/// - When [repaymentAfterBillDay] is true:
+///   `dueDate = statementDate + max(0, repaymentDay)` days;
+///   if [repaymentDayEnd] > max(0, repaymentDay),
+///   `dueEndDate = statementDate + repaymentDayEnd` days.
+/// - When fixed day repayment:
+///   `dueDate` is calculated via [computeDueDate];
+///   if [repaymentDayEnd] != [unsetDay] && [repaymentDayEnd] != [repaymentDay],
+///   `dueEndDate` is derived from `dueDate` with same-month, end-of-month, and
+///   cross-month clamping support.
+({DateTime? dueDate, DateTime? dueEndDate}) computeDueDateRange({
+  required DateTime statementDate,
+  required int repaymentDay,
+  int repaymentDayEnd = unsetDay,
+  required bool repaymentAfterBillDay,
+}) {
+  if (repaymentDay == unsetDay) {
+    return (dueDate: null, dueEndDate: null);
+  }
+
+  if (repaymentAfterBillDay) {
+    final startOffset = repaymentDay > 0 ? repaymentDay : 0;
+    final dueStart = DateTime(
+      statementDate.year,
+      statementDate.month,
+      statementDate.day + startOffset,
+    );
+    if (repaymentDayEnd != unsetDay && repaymentDayEnd > startOffset) {
+      final dueEnd = DateTime(
+        statementDate.year,
+        statementDate.month,
+        statementDate.day + repaymentDayEnd,
+      );
+      return (dueDate: dueStart, dueEndDate: dueEnd);
+    }
+    return (dueDate: dueStart, dueEndDate: null);
+  }
+
+  final dueStart = computeDueDate(
+    statementDate: statementDate,
+    repaymentDay: repaymentDay,
+    repaymentAfterBillDay: false,
+  );
+  if (repaymentDayEnd == unsetDay || repaymentDayEnd == repaymentDay) {
+    return (dueDate: dueStart, dueEndDate: null);
+  }
+
+  final DateTime dueEnd;
+  if (repaymentDay == endOfMonthDay ||
+      (repaymentDayEnd != endOfMonthDay && repaymentDayEnd < repaymentDay)) {
+    final nextYear = dueStart.month == 12 ? dueStart.year + 1 : dueStart.year;
+    final nextMonth = dueStart.month == 12 ? 1 : dueStart.month + 1;
+    final clampedEnd = clampRepaymentDay(repaymentDayEnd, nextYear, nextMonth);
+    dueEnd = DateTime(nextYear, nextMonth, clampedEnd);
+  } else {
+    final clampedEnd = clampRepaymentDay(
+      repaymentDayEnd,
+      dueStart.year,
+      dueStart.month,
+    );
+    dueEnd = DateTime(dueStart.year, dueStart.month, clampedEnd);
+  }
+
+  return (dueDate: dueStart, dueEndDate: dueEnd);
 }
 
 /// A single credit statement period with bounds and key dates (R1, R2).
@@ -146,6 +223,8 @@ final class CreditStatementPeriod {
     required this.end,
     required this.statementDate,
     required this.dueDate,
+    this.dueEndDate,
+    this.hasRepaymentSchedule = true,
   });
 
   /// The statement cycle year (e.g. 2026).
@@ -163,8 +242,15 @@ final class CreditStatementPeriod {
   /// Statement issue date (00:00:00).
   final DateTime statementDate;
 
-  /// Repayment due date (00:00:00).
+  /// Repayment due date (00:00:00), or the range start date in range mode.
+  /// When [hasRepaymentSchedule] is false, falls back to [statementDate].
   final DateTime dueDate;
+
+  /// Optional repayment due range end date (00:00:00) in range mode.
+  final DateTime? dueEndDate;
+
+  /// Whether this period has a configured repayment due date / range.
+  final bool hasRepaymentSchedule;
 
   int get startMs => start.millisecondsSinceEpoch;
   int get endMs => end.millisecondsSinceEpoch;
@@ -189,6 +275,7 @@ CreditStatementPeriod computePeriod({
   required int month,
   required int billDay,
   required int repaymentDay,
+  int repaymentDayEnd = unsetDay,
   required bool repaymentAfterBillDay,
   required bool billDayCounted,
 }) {
@@ -226,11 +313,13 @@ CreditStatementPeriod computePeriod({
     }
   }
 
-  final dueDate = computeDueDate(
+  final dueRange = computeDueDateRange(
     statementDate: statementDate,
     repaymentDay: repaymentDay,
+    repaymentDayEnd: repaymentDayEnd,
     repaymentAfterBillDay: repaymentAfterBillDay,
   );
+  final hasRepaymentSchedule = dueRange.dueDate != null;
 
   return CreditStatementPeriod(
     year: year,
@@ -238,7 +327,9 @@ CreditStatementPeriod computePeriod({
     start: start,
     end: end,
     statementDate: statementDate,
-    dueDate: dueDate,
+    dueDate: dueRange.dueDate ?? statementDate,
+    dueEndDate: dueRange.dueEndDate,
+    hasRepaymentSchedule: hasRepaymentSchedule,
   );
 }
 
@@ -257,6 +348,7 @@ CreditStatementPeriod adjacentCreditPeriod({
     month: zeroBasedMonth + 1,
     billDay: creditInfo.billDay,
     repaymentDay: creditInfo.repaymentDay,
+    repaymentDayEnd: creditInfo.repaymentDayEnd,
     repaymentAfterBillDay: creditInfo.repaymentAfterBillDay,
     billDayCounted: creditInfo.billDayCounted,
   );
@@ -279,6 +371,7 @@ CreditStatementPeriod currentCreditPeriodForToday({
     month: today.month,
     billDay: creditInfo.billDay,
     repaymentDay: creditInfo.repaymentDay,
+    repaymentDayEnd: creditInfo.repaymentDayEnd,
     repaymentAfterBillDay: creditInfo.repaymentAfterBillDay,
     billDayCounted: creditInfo.billDayCounted,
   );
@@ -651,6 +744,7 @@ List<CreditStatementItem> calculateCreditStatements({
           month: m,
           billDay: creditInfo.billDay,
           repaymentDay: creditInfo.repaymentDay,
+          repaymentDayEnd: creditInfo.repaymentDayEnd,
           repaymentAfterBillDay: creditInfo.repaymentAfterBillDay,
           billDayCounted: creditInfo.billDayCounted,
         ),
@@ -793,15 +887,24 @@ CreditPendingBannerInfo? findPendingRepaymentBanner({
   if (unpaidIssued.isEmpty) return null;
 
   final earliest = unpaidIssued.first;
+  if (!earliest.period.hasRepaymentSchedule) {
+    return CreditPendingBannerInfo(
+      period: earliest.period,
+      remainingAmount: earliest.remainingAmount,
+      overdueDays: 0,
+      isOverdue: false,
+    );
+  }
+
   final todayDate = DateTime(today.year, today.month, today.day);
-  final dueDate = DateTime(
+  final dueStartDate = DateTime(
     earliest.period.dueDate.year,
     earliest.period.dueDate.month,
     earliest.period.dueDate.day,
   );
 
-  final isOverdue = todayDate.isAfter(dueDate);
-  final overdueDays = isOverdue ? todayDate.difference(dueDate).inDays : 0;
+  final isOverdue = todayDate.isAfter(dueStartDate);
+  final overdueDays = isOverdue ? todayDate.difference(dueStartDate).inDays : 0;
 
   return CreditPendingBannerInfo(
     period: earliest.period,
@@ -1015,11 +1118,14 @@ int calculateInterestFreeDays({
     stmtDate = DateTime(nextYear, nextMonth, nextAnchor);
   }
 
-  final dueDate = computeDueDate(
+  final dueRange = computeDueDateRange(
     statementDate: stmtDate,
     repaymentDay: creditInfo.repaymentDay,
+    repaymentDayEnd: creditInfo.repaymentDayEnd,
     repaymentAfterBillDay: creditInfo.repaymentAfterBillDay,
   );
+  final dueDate = dueRange.dueDate;
+  if (dueDate == null) return 0;
 
   final todayStart = DateTime(today.year, today.month, today.day);
   final dueStart = DateTime(dueDate.year, dueDate.month, dueDate.day);

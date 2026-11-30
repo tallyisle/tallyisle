@@ -411,9 +411,23 @@ BigInt _entryAmountInCurrency(
   final sc = normalizeCurrency(curr.sourceCode);
   if (sc == target) return curr.sourceGross;
   final ac = normalizeCurrency(curr.assetCode);
-  if (ac == target && curr.assetNet != null) return curr.assetNet!;
+  if (ac == target && curr.assetNet != null) {
+    if (entry.type == RecordType.repay &&
+        curr.assetDiscount != null &&
+        curr.assetDiscount! > BigInt.zero) {
+      return curr.assetNet! + curr.assetDiscount!;
+    }
+    return curr.assetNet!;
+  }
   final bc = normalizeCurrency(curr.baseCode);
-  if (bc == target && curr.baseAmount != null) return curr.baseAmount!;
+  if (bc == target && curr.baseAmount != null) {
+    if (entry.type == RecordType.repay &&
+        curr.baseDiscount != null &&
+        curr.baseDiscount! > BigInt.zero) {
+      return curr.baseAmount! + curr.baseDiscount!;
+    }
+    return curr.baseAmount!;
+  }
   if (rates != null && sc != null) {
     return rates.convert(curr.sourceGross, sc, target);
   }

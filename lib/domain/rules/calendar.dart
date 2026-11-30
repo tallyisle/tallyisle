@@ -119,8 +119,11 @@ int clampRepaymentDay(int repaymentDay, int year, int month) {
 /// Resolves all credit card repayment days falling in calendar `(year, month)`
 /// from `credit_info` or `extra_info` JSON (`R7` / `P-09`).
 ///
-/// Supports both fixed monthly repayment days (`1..28` or `-2` end-of-month)
-/// and offset mode (`repayment_day_after_bd == true`, `statementDate + N` days).
+/// Supports fixed monthly repayment days (`1..30` or `-2` end-of-month, clamped
+/// to short months) and offset mode (`repayment_day_after_bd == true`,
+/// `statementDate + N` days). When `repayment_day == -1` (unset), returns an
+/// empty list. In range mode (`repayment_day_end` configured), conservatively
+/// outputs only the range start day corresponding to `repayment_day`.
 List<int> parseRepaymentDays(String? jsonStr, int year, int month) {
   if (jsonStr == null || jsonStr.trim().isEmpty) return const <int>[];
   try {
@@ -131,11 +134,15 @@ List<int> parseRepaymentDays(String? jsonStr, int year, int month) {
 
     final afterBd = map['repayment_day_after_bd'] == true;
     if (!afterBd) {
+      if (raw != -2 && (raw < 1 || raw > 31)) return const <int>[];
       return <int>[clampRepaymentDay(raw, year, month)];
     }
 
     final billDay = map['bill_day'];
     if (billDay is! int || billDay == -1 || raw < 0) {
+      return const <int>[];
+    }
+    if (billDay != -2 && (billDay < 1 || billDay > 31)) {
       return const <int>[];
     }
     final billDayCounted = map['bill_day_count'] is bool

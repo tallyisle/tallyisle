@@ -769,7 +769,7 @@ class _TallySelectContentState<T> extends State<_TallySelectContent<T>> {
   }
 }
 
-/// Shows a 7-column calendar-day grid (`1..28`) plus a full-width bottom
+/// Shows a 7-column calendar-day grid (`1..30`) plus a full-width bottom
 /// `'月底（每月最后一天）'` option returning [endOfMonthDay].
 ///
 /// Uses a centered 18dp [Dialog] on desktop and a modal bottom sheet with
@@ -889,20 +889,23 @@ class _CreditDayPickerContent extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                for (var row = 0; row < 4; row++) ...[
+                for (var row = 0; row < 5; row++) ...[
                   if (row > 0) const SizedBox(height: 6),
                   Row(
                     children: [
                       for (var col = 0; col < 7; col++) ...[
                         if (col > 0) const SizedBox(width: 6),
-                        Expanded(
-                          child: _buildDayCell(
-                            context,
-                            day: row * 7 + col + 1,
-                            scheme: scheme,
-                            theme: theme,
-                          ),
-                        ),
+                        if (row * 7 + col + 1 <= 30)
+                          Expanded(
+                            child: _buildDayCell(
+                              context,
+                              day: row * 7 + col + 1,
+                              scheme: scheme,
+                              theme: theme,
+                            ),
+                          )
+                        else
+                          const Expanded(child: SizedBox.shrink()),
                       ],
                     ],
                   ),

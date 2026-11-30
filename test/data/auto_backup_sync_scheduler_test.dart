@@ -8,6 +8,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:tallyisle/core/money.dart';
+import 'package:tallyisle/data/automation/auto_bill_service.dart';
 import 'package:tallyisle/data/backup/backup_sync_scheduler.dart';
 import 'package:tallyisle/data/backup/s3_client.dart';
 import 'package:tallyisle/data/backup/tally_backup_service.dart';
@@ -16,9 +17,12 @@ import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/data/reminder/reminder_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/auto_map_rules.dart';
 import 'package:tallyisle/domain/rules/cloud_sync_rules.dart';
 import 'package:tallyisle/domain/rules/s3_sigv4_rules.dart';
+import 'package:tallyisle/domain/rules/smart_bill_nlp_rules.dart';
 import 'package:tallyisle/domain/rules/tally_backup.dart';
+import 'package:tallyisle/platform/auto_bill_bridge.dart';
 import 'package:tallyisle/platform/notifications.dart';
 
 /// Loopback HTTP server verifying AWS Signature Version 4 (`AWS4-HMAC-SHA256`)
@@ -912,6 +916,181 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 20));
         expect(scheduler.currentBackoffState.isAuthCircuitOpen, isFalse);
         expect(scheduler.currentBackoffState.nextRetryAtMs, isNull);
+      },
+    );
+
+    test(
+      'runInBackgroundCaptureScope suppresses _cloudIdleTimer push on auto_map drafts and foreground resume three-way merges desktop balanceAdjust without conflict',
+      () async {
+        final s3 = await _SchedulerSigV4S3Server.start();
+        addTearDown(s3.close);
+
+        final tempRoot = await Directory.systemTemp.createTemp(
+          'scheduler_bg_capture_scope_',
+        );
+        addTearDown(() async {
+          if (await tempRoot.exists()) await tempRoot.delete(recursive: true);
+        });
+
+        var now = 1795000000000;
+        final dbDesktop = AppDatabase(
+          NativeDatabase.memory(),
+          nowMs: () => now,
+        );
+        final dbPhone = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
+        addTearDown(dbDesktop.close);
+        addTearDown(dbPhone.close);
+
+        TallyBackupService buildSvc(AppDatabase db, String tag) =>
+            TallyBackupService(
+              db,
+              reminderService: ReminderService(
+                db,
+                scheduler: InMemoryReminderScheduler(),
+              ),
+              localBackupsDirectoryProvider: () async =>
+                  Directory(p.join(tempRoot.path, 'bk_$tag')),
+              attachmentsDirectoryProvider: () async =>
+                  Directory(p.join(tempRoot.path, 'att_$tag')),
+            );
+
+        final desktopSvc = buildSvc(dbDesktop, 'desktop');
+        final phoneSvc = buildSvc(dbPhone, 'phone');
+        await dbDesktop.select(dbDesktop.accountBooks).get();
+        await dbPhone.select(dbPhone.accountBooks).get();
+
+        final s3Cfg = s3.buildConfig();
+        await desktopSvc.saveS3Config(s3Cfg);
+        await phoneSvc.saveS3Config(s3Cfg);
+        await desktopSvc.setAutoArchiveBackupEnabled(false);
+        await phoneSvc.setAutoArchiveBackupEnabled(false);
+
+        // Baseline r1: shared savings card with 1000.00 balance & auto-confirm rule on phone.
+        final desktopLedger = LedgerService(dbDesktop);
+        final cardId = await desktopLedger.createAsset(
+          commandId: 'bg-cap-card',
+          name: '招商储蓄卡',
+          initial: Money.minor(BigInt.from(100000)),
+        );
+        expect((await desktopSvc.syncNow()).revision, 1);
+        expect((await phoneSvc.syncNow()).revision, 1);
+
+        final phoneBridge = InMemoryAutoBillBridge(
+          notificationListenerStatus:
+              const AutoBillPermissionStatus.notificationListener(
+                enabled: true,
+              ),
+        );
+        addTearDown(phoneBridge.dispose);
+        final phoneAutoBill = AutoBillService(
+          dbPhone,
+          ledgerService: LedgerService(dbPhone),
+          bridge: phoneBridge,
+        );
+        await phoneAutoBill.saveSettings(
+          commandId: 'phone-auto-settings',
+          settings: const AutoBillSettings(autoConfirmMatchedRules: true),
+        );
+        await phoneAutoBill.saveRule(
+          commandId: 'phone-rule-luckin',
+          key: '瑞幸',
+          info: AutoMapInfo(
+            mapCategoryId: 1,
+            mapAssetId: cardId,
+            allowAutoConfirm: true,
+          ),
+        );
+        expect((await phoneSvc.syncNow()).revision, 2);
+        expect((await desktopSvc.syncNow()).revision, 2);
+
+        await phoneSvc.updateCloudSyncTriggers(
+          syncOnStartup: true,
+          syncOnIdle: true,
+          idleMinutes: 1,
+        );
+        final phoneOutcomes = <CloudSyncOutcome>[];
+        final phoneScheduler = BackupSyncScheduler(
+          service: phoneSvc,
+          nowMs: () => now,
+          onCloudSyncOutcome: phoneOutcomes.add,
+          idleTimerDurationBuilder: (_) => const Duration(milliseconds: 60),
+        );
+        addTearDown(phoneScheduler.dispose);
+        await phoneScheduler.start();
+
+        final headPutsAtBaseline =
+            s3.putCountsByKey['TallyIsle/sync/head.json']!;
+
+        // 1. Phone is backgrounded and receives a payment notification:
+        //    wrapped in `runInBackgroundCaptureScope` + `forceDraftOnly: true`.
+        now += 5000;
+        final bgOutcome = await phoneSvc.runInBackgroundCaptureScope(
+          () => phoneAutoBill.ingestCapturedEvent(
+            CapturedPaymentEvent(
+              packageName: 'com.tencent.mm',
+              rawText: '微信支付\n瑞幸咖啡\n-¥25.00',
+              capturedAtMs: now,
+              channel: captureChannelNotification,
+            ),
+            forceDraftOnly: true,
+          ),
+        );
+        expect(bgOutcome.kind, AutoBillIngestKind.draftQueued);
+        expect(phoneSvc.isInBackgroundCaptureScope, isFalse);
+        expect(await dbPhone.select(dbPhone.records).get(), isEmpty);
+
+        // Wait well past the 60ms idle window: phone MUST NOT race-push in background!
+        await Future<void>.delayed(const Duration(milliseconds: 180));
+        expect(phoneScheduler.pendingCloudChangeAtMs, isNull);
+        expect(phoneScheduler.hasDeferredBackgroundCaptureChange, isTrue);
+        expect(
+          s3.putCountsByKey['TallyIsle/sync/head.json'],
+          headPutsAtBaseline,
+        );
+        expect(phoneOutcomes, isEmpty);
+
+        // 2. Meanwhile, desktop reconciles the account (`balanceAdjust`, type = 4) and pushes r3.
+        now += 10000;
+        await desktopLedger.adjustBalance(
+          commandId: 'desktop-recon-1',
+          bookId: 1,
+          assetId: cardId,
+          target: Money.minor(BigInt.from(95000)),
+          recordTime: now,
+          remark: '电脑对账平账',
+        );
+        expect((await desktopSvc.syncNow()).revision, 3);
+
+        // 3. Phone resumes to foreground: pulls/three-way-merges cleanly without conflict!
+        now += 70000; // > 1m idle & > 30s focus cooldown
+        await phoneScheduler.onAppResumedOrFocused(isInitialStartup: false);
+        expect(phoneScheduler.hasDeferredBackgroundCaptureChange, isFalse);
+        expect(phoneOutcomes, hasLength(1));
+        expect(phoneOutcomes.single.isConflict, isFalse);
+        expect(phoneOutcomes.single.didMerge, isTrue);
+        expect(phoneOutcomes.single.revision, 4);
+
+        final phoneCardAfter = await (dbPhone.select(
+          dbPhone.assets,
+        )..where((t) => t.id.equals(cardId))).getSingle();
+        expect(phoneCardAfter.balanceMinor, BigInt.from(95000));
+        expect(await phoneAutoBill.listDrafts(), hasLength(1));
+
+        // 4. Foreground auto_map write (outside `runInBackgroundCaptureScope`) still arms `_cloudIdleTimer`.
+        now += 5000;
+        await phoneAutoBill.saveDraft(
+          commandId: 'fg-draft-arms-idle',
+          draft: AutoBillDraft(
+            recordType: RecordType.expense,
+            money: Money.minor(BigInt.from(1200)),
+            recordTimeMs: now,
+            sourceApp: '手动',
+            remarks: const ['前台待确认'],
+            bookId: 1,
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(phoneScheduler.pendingCloudChangeAtMs, isNotNull);
       },
     );
   });

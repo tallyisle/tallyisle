@@ -377,11 +377,16 @@ final class DebtService {
   ///
   /// When `principal == 0 && interest > 0`, writes ONLY `type=10` and updates
   /// the funding account WITHOUT recomputing debt principal!
+  ///
+  /// Optional [discount] (in funding account currency) applies strictly to
+  /// borrowing principal repayment (`debtBorrow` / `type=7`) when a funding
+  /// account is selected and `principal > 0` (`0 <= discount <= fundingGross`).
   Future<String> recordRepayment({
     required String commandId,
     required int debtId,
     required Money principal,
     Money? interest,
+    Money? discount,
     required int operateDate,
     required int bookId,
     int fundingAssetId = noRef,
@@ -403,6 +408,7 @@ final class DebtService {
       fundingInterestAmount?.toJson(),
       interestExcludeBudget,
       remark,
+      if (discount != null) discount.toJson(),
     ],
     () async {
       final debt = await _requireDebt(debtId);
@@ -410,6 +416,17 @@ final class DebtService {
           interest ?? Money.zero(normalizeCurrency(debt.currency) ?? 'CNY');
       _validateNonNegativeMoney(principal, '本金金额不能为负数');
       _validateNonNegativeMoney(effInterest, '利息金额不能为负数');
+      if (discount != null) {
+        _validateNonNegativeMoney(discount, '优惠金额不能为负数');
+        if (!discount.isZero) {
+          if (debt.subType != AssetType.debtBorrow || principal.isZero) {
+            throw const Failure(FailureCode.validation, '仅归还借入债务本金支持填写还款优惠');
+          }
+          if (fundingAssetId == noRef) {
+            throw const Failure(FailureCode.validation, '填写还款优惠时须选择扣款资金账户');
+          }
+        }
+      }
       if (principal.isZero && effInterest.isZero) {
         throw const Failure(FailureCode.validation, '本金与利息不能同时为 0');
       }
@@ -433,6 +450,8 @@ final class DebtService {
           sourceMinor: principal.storageMinor,
           fundingAssetId: fundingAssetId,
           explicitFundingAmount: fundingPrincipalAmount,
+          discount: discount,
+          allowDiscount: debt.subType == AssetType.debtBorrow,
           rates: rates,
           requireActiveFunding: true,
           bookId: bookId,
@@ -451,6 +470,7 @@ final class DebtService {
             type: Value(pSpec.type),
             subType: Value(pSpec.subType),
             moneyMinor: Value(resolvedPrincipal.recordMoneyMinor),
+            discountMinor: Value(resolvedPrincipal.discountMinor),
             remark: Value(trimmedRemark),
             recordTime: Value(principalRecordTimestamp(operateDate)),
             recordCatId: const Value(noRef),
@@ -527,6 +547,7 @@ final class DebtService {
     required String commandId,
     required String recordId,
     required Money amount,
+    Money? discount,
     int? operateDate,
     int? fundingAssetId,
     Money? fundingAmount,
@@ -545,6 +566,7 @@ final class DebtService {
       bookId,
       interestExcludeBudget,
       remark,
+      if (discount != null) discount.toJson(),
     ],
     () async {
       _validatePositiveMoney(amount, '流水金额须大于 0');
@@ -560,11 +582,15 @@ final class DebtService {
       final effectiveDebtCurr =
           normalizeCurrency(debt.currency) ?? baseCurrency;
       final rates = await _loadValidatedRates({effectiveDebtCurr});
+      final isBorrowRepay =
+          debt.subType == AssetType.debtBorrow && old.type == RecordType.repay;
       final resolved = await _resolveAmounts(
         debtCurrency: effectiveDebtCurr,
         sourceMinor: amount.storageMinor,
         fundingAssetId: nextFundingId,
         explicitFundingAmount: fundingAmount,
+        discount: discount,
+        allowDiscount: isBorrowRepay,
         rates: rates,
         requireActiveFunding: !keptHistoricalFunding,
         bookId: keptHistoricalFunding ? null : nextBookId,
@@ -607,12 +633,15 @@ final class DebtService {
       }
 
       final nextRemark = remark == null ? old.remark : _normalizeRemark(remark);
+      final nextExtra = RecordExtra.parse(old.extraInfo)
+        ..currency = resolved.currencySnapshot;
 
       final updated = RecordsCompanion(
         recordId: Value(old.recordId),
         type: Value(old.type),
         subType: Value(old.subType),
         moneyMinor: Value(resolved.recordMoneyMinor),
+        discountMinor: Value(resolved.discountMinor),
         remark: Value(nextRemark),
         recordTime: Value(nextRecordTime),
         recordCatId: Value(old.recordCatId),
@@ -622,7 +651,7 @@ final class DebtService {
         accountBookId: Value(nextBookId),
         excludeBudget: Value(nextExcludeBudget),
         excludeExIn: Value(old.excludeExIn),
-        extraInfo: Value(resolved.extraInfo),
+        extraInfo: Value(nextExtra.encode()),
         relInfo: Value(old.relInfo),
         createDate: Value(old.createDate ?? _now()),
       );
@@ -800,31 +829,67 @@ final class DebtService {
     currency: RecordExtra.parse(r.extraInfo).currency,
   );
 
-  Future<({BigInt recordMoneyMinor, String? extraInfo})> _resolveAmounts({
+  Future<
+    ({
+      BigInt recordMoneyMinor,
+      BigInt? discountMinor,
+      CurrencySnapshot? currencySnapshot,
+      String? extraInfo,
+    })
+  >
+  _resolveAmounts({
     required String debtCurrency,
     required BigInt sourceMinor,
     required int fundingAssetId,
     required Money? explicitFundingAmount,
+    Money? discount,
+    bool allowDiscount = false,
     required RateTable rates,
     bool requireActiveFunding = false,
     int? bookId,
   }) async {
+    final BigInt discMinor;
+    if (discount != null) {
+      _validateNonNegativeMoney(discount, '优惠金额不能为负数');
+      discMinor = discount.storageMinor;
+    } else {
+      discMinor = BigInt.zero;
+    }
+    if (discMinor > BigInt.zero) {
+      if (!allowDiscount) {
+        throw const Failure(FailureCode.validation, '仅归还借入债务本金支持填写还款优惠');
+      }
+      if (fundingAssetId == noRef) {
+        throw const Failure(FailureCode.validation, '填写还款优惠时须选择扣款资金账户');
+      }
+    }
+
     final sc = normalizeCurrency(debtCurrency) ?? baseCurrency;
     if (fundingAssetId == noRef) {
       if (sc == baseCurrency) {
-        return (recordMoneyMinor: sourceMinor, extraInfo: null);
+        return (
+          recordMoneyMinor: sourceMinor,
+          discountMinor: null,
+          currencySnapshot: null,
+          extraInfo: null,
+        );
       }
       final baseMinor = rates.convertStrict(sourceMinor, sc, baseCurrency);
-      final extra = RecordExtra()
-        ..currency = CurrencySnapshot(
-          sourceCode: sc,
-          sourceGross: sourceMinor,
-          assetCode: sc,
-          assetNet: sourceMinor,
-          baseCode: baseCurrency,
-          baseAmount: baseMinor,
-        );
-      return (recordMoneyMinor: sourceMinor, extraInfo: extra.encode());
+      final snap = CurrencySnapshot(
+        sourceCode: sc,
+        sourceGross: sourceMinor,
+        assetCode: sc,
+        assetNet: sourceMinor,
+        baseCode: baseCurrency,
+        baseAmount: baseMinor,
+      );
+      final extra = RecordExtra()..currency = snap;
+      return (
+        recordMoneyMinor: sourceMinor,
+        discountMinor: null,
+        currencySnapshot: snap,
+        extraInfo: extra.encode(),
+      );
     }
 
     final funding = await _requireFundingAccount(
@@ -835,39 +900,90 @@ final class DebtService {
     final ac = normalizeCurrency(funding.currency) ?? baseCurrency;
     await _loadValidatedRates({sc, ac});
 
-    final BigInt fundingMinor;
+    final BigInt fundingGross;
     if (explicitFundingAmount != null) {
       _validatePositiveMoney(explicitFundingAmount, '入账金额须大于 0');
-      fundingMinor = explicitFundingAmount.storageMinor;
+      fundingGross = explicitFundingAmount.storageMinor;
     } else if (sc == ac) {
-      fundingMinor = sourceMinor;
+      fundingGross = sourceMinor;
     } else {
-      fundingMinor = rates.convertStrict(sourceMinor, sc, ac);
-      if (fundingMinor > _maxAmountMinor) {
+      fundingGross = rates.convertStrict(sourceMinor, sc, ac);
+      if (fundingGross > _maxAmountMinor) {
         throw const Failure(FailureCode.validation, '金额不能超过 88888888888.00');
       }
     }
 
+    if (discMinor > fundingGross) {
+      throw const Failure(FailureCode.validation, '优惠金额不能大于应付本金金额');
+    }
+
+    if (discMinor > BigInt.zero) {
+      final actualFunding = fundingGross - discMinor;
+      final actualFundingInBase = ac == baseCurrency
+          ? actualFunding
+          : rates.convertStrict(
+              actualFunding,
+              ac,
+              baseCurrency,
+              requirePositiveWhenNonZero: false,
+            );
+      final discountInBase = ac == baseCurrency
+          ? discMinor
+          : rates.convertStrict(
+              discMinor,
+              ac,
+              baseCurrency,
+              requirePositiveWhenNonZero: false,
+            );
+      final snap = CurrencySnapshot(
+        sourceCode: sc,
+        sourceGross: sourceMinor,
+        assetCode: ac,
+        assetNet: actualFunding,
+        baseCode: baseCurrency,
+        baseAmount: actualFundingInBase,
+        assetDiscount: discMinor,
+        baseDiscount: discountInBase,
+      );
+      final extra = RecordExtra()..currency = snap;
+      return (
+        recordMoneyMinor: actualFunding,
+        discountMinor: discMinor,
+        currencySnapshot: snap,
+        extraInfo: extra.encode(),
+      );
+    }
+
     if (sc == baseCurrency && ac == baseCurrency) {
-      return (recordMoneyMinor: fundingMinor, extraInfo: null);
+      return (
+        recordMoneyMinor: fundingGross,
+        discountMinor: null,
+        currencySnapshot: null,
+        extraInfo: null,
+      );
     }
 
     final baseMinor = sc == baseCurrency
         ? sourceMinor
         : ac == baseCurrency
-        ? fundingMinor
+        ? fundingGross
         : rates.convertStrict(sourceMinor, sc, baseCurrency);
 
-    final extra = RecordExtra()
-      ..currency = CurrencySnapshot(
-        sourceCode: sc,
-        sourceGross: sourceMinor,
-        assetCode: ac,
-        assetNet: fundingMinor,
-        baseCode: baseCurrency,
-        baseAmount: baseMinor,
-      );
-    return (recordMoneyMinor: fundingMinor, extraInfo: extra.encode());
+    final snap = CurrencySnapshot(
+      sourceCode: sc,
+      sourceGross: sourceMinor,
+      assetCode: ac,
+      assetNet: fundingGross,
+      baseCode: baseCurrency,
+      baseAmount: baseMinor,
+    );
+    final extra = RecordExtra()..currency = snap;
+    return (
+      recordMoneyMinor: fundingGross,
+      discountMinor: null,
+      currencySnapshot: snap,
+      extraInfo: extra.encode(),
+    );
   }
 
   Future<RateTable> _loadValidatedRates(Set<String> requiredCodes) async {

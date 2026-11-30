@@ -360,6 +360,7 @@ final class TallyBackupService {
   int _attachmentSwapSeq = 0;
   int _internalRestoreDepth = 0;
   int _silentMaintenanceDepth = 0;
+  int _backgroundCaptureDepth = 0;
   int _attachedSchedulerCount = 0;
   int _activeSyncCount = 0;
   final StreamController<bool> _syncInProgressController =
@@ -471,6 +472,26 @@ final class TallyBackupService {
       await Future<void>.microtask(() {});
       if (_silentMaintenanceDepth > 0) {
         _silentMaintenanceDepth--;
+      }
+    }
+  }
+
+  /// `true` while a non-foreground notification/accessibility capture is
+  /// queuing a draft into `auto_map`, so [BackupSyncScheduler] suppresses
+  /// arming `_cloudIdleTimer` background auto-push while the app is not in
+  /// foreground.
+  bool get isInBackgroundCaptureScope => _backgroundCaptureDepth > 0;
+
+  /// Runs [action] inside a background capture scope.
+  Future<T> runInBackgroundCaptureScope<T>(Future<T> Function() action) async {
+    _backgroundCaptureDepth++;
+    try {
+      return await action();
+    } finally {
+      await Future<void>.microtask(() {});
+      await Future<void>.microtask(() {});
+      if (_backgroundCaptureDepth > 0) {
+        _backgroundCaptureDepth--;
       }
     }
   }

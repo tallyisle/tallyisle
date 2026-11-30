@@ -46,6 +46,53 @@ String creditDayLabel(int day) => switch (day) {
   _ => '每月 $day 日',
 };
 
+/// Label for a credit-account repayment mode option.
+String creditRepaymentModeLabel(CreditRepaymentMode mode) => switch (mode) {
+  CreditRepaymentMode.fixedDay => '固定每月单日',
+  CreditRepaymentMode.fixedRange => '固定日期范围',
+  CreditRepaymentMode.afterBillDays => '账单日后固定天数',
+  CreditRepaymentMode.afterBillRange => '账单日后天数范围',
+  CreditRepaymentMode.unset => '不设固定还款日',
+};
+
+/// Formats a fixed-day repayment range (same-month, end-of-month, or cross-month).
+String creditRepaymentRangeDayLabel(int startDay, int endDay) {
+  if (endDay == unsetDay || endDay == startDay) {
+    return creditDayLabel(startDay);
+  }
+  if (startDay == endOfMonthDay) {
+    return '月底～次月 $endDay 日';
+  }
+  if (endDay == endOfMonthDay) {
+    return '每月 $startDay 日～月底';
+  }
+  if (endDay < startDay) {
+    return '每月 $startDay 日～次月 $endDay 日';
+  }
+  return '每月 $startDay～$endDay 日';
+}
+
+/// Human-readable repayment schedule summary for credit account detail headers.
+String creditRepaymentSummaryLabel(CreditInfo info) =>
+    switch (info.repaymentMode) {
+      CreditRepaymentMode.unset => '未设置',
+      CreditRepaymentMode.fixedDay => creditDayLabel(info.repaymentDay),
+      CreditRepaymentMode.fixedRange => creditRepaymentRangeDayLabel(
+        info.repaymentDay,
+        info.repaymentDayEnd,
+      ),
+      CreditRepaymentMode.afterBillDays => '账单日后 ${info.repaymentDay} 天',
+      CreditRepaymentMode.afterBillRange =>
+        '账单日后 ${info.repaymentDay}～${info.repaymentDayEnd} 天',
+    };
+
+int _defaultRangeEndDay(int startDay) {
+  if (startDay == endOfMonthDay) return 3;
+  if (startDay <= 27) return startDay + 3;
+  if (startDay <= 29) return endOfMonthDay;
+  return 3;
+}
+
 /// Creates ([assetId] null) or edits an account. Normal accounts and credit
 /// accounts (docs/modules/credit-account.md) share this form.
 class AssetEditorPage extends ConsumerStatefulWidget {
@@ -62,6 +109,7 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
   final limit = TextEditingController();
   final remark = TextEditingController();
   final afterDays = TextEditingController(text: '20');
+  final afterDaysEnd = TextEditingController(text: '23');
   final ids = CommandIds();
 
   int type = AssetType.normal;
@@ -73,8 +121,9 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
   bool isDefaultAccount = false;
   bool _userTouchedDefaultSwitch = false;
   int billDay = 1;
+  CreditRepaymentMode repaymentMode = CreditRepaymentMode.fixedDay;
   int repaymentDay = 20;
-  bool repaymentAfter = false;
+  int repaymentDayEnd = 23;
   bool billDayCounted = true;
   int? repayAssetId;
   CreditInfo creditInfo = CreditInfo();
@@ -102,6 +151,14 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
       _currencyLockReason = null;
       error = null;
       loading = true;
+      billDay = 1;
+      repaymentMode = CreditRepaymentMode.fixedDay;
+      repaymentDay = 20;
+      repaymentDayEnd = 23;
+      afterDays.text = '20';
+      afterDaysEnd.text = '23';
+      billDayCounted = true;
+      repayAssetId = null;
       type = widget.initialType ?? AssetType.normal;
       _loadExisting();
     }
@@ -148,11 +205,23 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
         if (isCredit) {
           limit.text = formatMinor(existing.initMoneyMinor);
           if (creditInfo.billDay != unsetDay) billDay = creditInfo.billDay;
-          repaymentAfter = creditInfo.repaymentAfterBillDay;
-          if (repaymentAfter) {
-            afterDays.text = '${creditInfo.repaymentDay}';
-          } else if (creditInfo.repaymentDay != unsetDay) {
-            repaymentDay = creditInfo.repaymentDay;
+          repaymentMode = creditInfo.repaymentMode;
+          switch (repaymentMode) {
+            case CreditRepaymentMode.fixedDay:
+              repaymentDay = creditInfo.repaymentDay;
+              repaymentDayEnd = _defaultRangeEndDay(repaymentDay);
+            case CreditRepaymentMode.fixedRange:
+              repaymentDay = creditInfo.repaymentDay;
+              repaymentDayEnd = creditInfo.repaymentDayEnd;
+            case CreditRepaymentMode.afterBillDays:
+              afterDays.text = '${creditInfo.repaymentDay}';
+              afterDaysEnd.text =
+                  '${(creditInfo.repaymentDay + 3).clamp(0, 60)}';
+            case CreditRepaymentMode.afterBillRange:
+              afterDays.text = '${creditInfo.repaymentDay}';
+              afterDaysEnd.text = '${creditInfo.repaymentDayEnd}';
+            case CreditRepaymentMode.unset:
+              break;
           }
           billDayCounted = creditInfo.billDayCounted;
           repayAssetId = extra.repayAssetId;
@@ -171,6 +240,7 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
     limit.dispose();
     remark.dispose();
     afterDays.dispose();
+    afterDaysEnd.dispose();
     super.dispose();
   }
 
@@ -236,15 +306,55 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
       String? extraJson = original?.extraInfo;
       if (isCredit) {
         creditLimit = _parseAmount(limit.text);
-        final days = int.tryParse(afterDays.text.trim());
-        if (repaymentAfter && (days == null || days < 0 || days > 60)) {
-          throw const Failure(FailureCode.validation, '“账单日后天数”须为 0–60');
-        }
         creditInfo
           ..billDay = billDay
-          ..repaymentAfterBillDay = repaymentAfter
-          ..repaymentDay = repaymentAfter ? days! : repaymentDay
           ..billDayCounted = billDayCounted;
+        switch (repaymentMode) {
+          case CreditRepaymentMode.fixedDay:
+            creditInfo
+              ..repaymentAfterBillDay = false
+              ..repaymentDay = repaymentDay
+              ..repaymentDayEnd = unsetDay;
+          case CreditRepaymentMode.fixedRange:
+            creditInfo
+              ..repaymentAfterBillDay = false
+              ..repaymentDay = repaymentDay
+              ..repaymentDayEnd = repaymentDayEnd == repaymentDay
+                  ? unsetDay
+                  : repaymentDayEnd;
+          case CreditRepaymentMode.afterBillDays:
+            final days = int.tryParse(afterDays.text.trim());
+            if (days == null || days < 0 || days > 60) {
+              throw const Failure(FailureCode.validation, '“账单日后天数”须为 0–60');
+            }
+            creditInfo
+              ..repaymentAfterBillDay = true
+              ..repaymentDay = days
+              ..repaymentDayEnd = unsetDay;
+          case CreditRepaymentMode.afterBillRange:
+            final startDays = int.tryParse(afterDays.text.trim());
+            final endDays = int.tryParse(afterDaysEnd.text.trim());
+            if (startDays == null ||
+                startDays < 0 ||
+                startDays > 60 ||
+                endDays == null ||
+                endDays < 0 ||
+                endDays > 60) {
+              throw const Failure(FailureCode.validation, '“账单日后天数”须为 0–60');
+            }
+            if (endDays < startDays) {
+              throw const Failure(FailureCode.validation, '结束天数不能小于起始天数');
+            }
+            creditInfo
+              ..repaymentAfterBillDay = true
+              ..repaymentDay = startDays
+              ..repaymentDayEnd = endDays == startDays ? unsetDay : endDays;
+          case CreditRepaymentMode.unset:
+            creditInfo
+              ..repaymentAfterBillDay = false
+              ..repaymentDay = unsetDay
+              ..repaymentDayEnd = unsetDay;
+        }
         extra.repayAssetId = repayAssetId;
         creditJson = creditInfo.encode();
         extraJson = extra.encode();
@@ -350,12 +460,49 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
   Future<void> _pickRepayDay() async {
     final picked = await showCreditDayPickerSheetOrDialog(
       context,
-      title: '选择还款日',
+      title: repaymentMode == CreditRepaymentMode.fixedRange
+          ? '选择起始还款日'
+          : '选择还款日',
       currentDay: repaymentDay,
     );
     if (picked != null && mounted) {
       setState(() => repaymentDay = picked);
     }
+  }
+
+  Future<void> _pickRepayDayEnd() async {
+    final picked = await showCreditDayPickerSheetOrDialog(
+      context,
+      title: '选择结束还款日',
+      currentDay: repaymentDayEnd,
+    );
+    if (picked != null && mounted) {
+      setState(() => repaymentDayEnd = picked);
+    }
+  }
+
+  void _onRepaymentModeChanged(CreditRepaymentMode next) {
+    setState(() {
+      repaymentMode = next;
+      if (next == CreditRepaymentMode.fixedRange &&
+          repaymentDayEnd == repaymentDay) {
+        repaymentDayEnd = _defaultRangeEndDay(repaymentDay);
+      } else if (next == CreditRepaymentMode.afterBillRange) {
+        final start = int.tryParse(afterDays.text.trim()) ?? 20;
+        final end = int.tryParse(afterDaysEnd.text.trim());
+        if (end == null || end < start) {
+          afterDaysEnd.text = '${(start + 3).clamp(0, 60)}';
+        }
+      }
+    });
+  }
+
+  String _repayEndDayFieldLabel() {
+    if (repaymentDayEnd == endOfMonthDay) return '月底';
+    if (repaymentDay == endOfMonthDay || repaymentDayEnd < repaymentDay) {
+      return '次月 $repaymentDayEnd 日';
+    }
+    return '每月 $repaymentDayEnd 日';
   }
 
   @override
@@ -618,54 +765,46 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
                                   ? null
                                   : (v) => setState(() => billDayCounted = v),
                             ),
-                            SizedBox(
-                              width: double.infinity,
-                              child: SegmentedButton<bool>(
-                                showSelectedIcon: false,
-                                segments: const [
-                                  ButtonSegment(
-                                    value: false,
-                                    label: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        '固定还款日',
-                                        maxLines: 1,
-                                        softWrap: false,
-                                      ),
-                                    ),
-                                  ),
-                                  ButtonSegment(
-                                    value: true,
-                                    label: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        '账单日后 N 天',
-                                        maxLines: 1,
-                                        softWrap: false,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                                selected: {repaymentAfter},
-                                onSelectionChanged: busy
-                                    ? null
-                                    : (s) => setState(
-                                        () => repaymentAfter = s.first,
-                                      ),
-                              ),
-                            ),
-                            if (repaymentAfter)
-                              TextField(
-                                key: const Key('repay-after-days'),
-                                controller: afterDays,
-                                enabled: !busy,
-                                keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
-                                  labelText: '账单日后天数',
-                                  suffixText: '天',
+                            TallySelectField<CreditRepaymentMode>(
+                              key: const Key('repay-mode'),
+                              label: '还款日方式',
+                              value: repaymentMode,
+                              enabled: !busy,
+                              options: const [
+                                TallySelectOption(
+                                  value: CreditRepaymentMode.fixedDay,
+                                  label: '固定每月单日',
+                                  subtitle: '每月固定同一天还款，如每月 20 日',
+                                  optionKey: Key('repay-mode-fixedDay'),
                                 ),
-                              )
-                            else
+                                TallySelectOption(
+                                  value: CreditRepaymentMode.fixedRange,
+                                  label: '固定日期范围',
+                                  subtitle: '每月固定区间内还款，如每月 20～23 日',
+                                  optionKey: Key('repay-mode-fixedRange'),
+                                ),
+                                TallySelectOption(
+                                  value: CreditRepaymentMode.afterBillDays,
+                                  label: '账单日后固定天数',
+                                  subtitle: '出账后顺延固定天数，如账单日后 20 天',
+                                  optionKey: Key('repay-mode-afterBillDays'),
+                                ),
+                                TallySelectOption(
+                                  value: CreditRepaymentMode.afterBillRange,
+                                  label: '账单日后天数范围',
+                                  subtitle: '出账后顺延天数区间，如账单日后 18～20 天',
+                                  optionKey: Key('repay-mode-afterBillRange'),
+                                ),
+                                TallySelectOption(
+                                  value: CreditRepaymentMode.unset,
+                                  label: '不设固定还款日',
+                                  subtitle: '正常按账单日统计账期，不计算免息期与逾期',
+                                  optionKey: Key('repay-mode-unset'),
+                                ),
+                              ],
+                              onChanged: _onRepaymentModeChanged,
+                            ),
+                            if (repaymentMode == CreditRepaymentMode.fixedDay)
                               TallySelectField<int>(
                                 key: const Key('repay-day'),
                                 label: '还款日',
@@ -673,6 +812,114 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
                                 displayText: creditDayLabel(repaymentDay),
                                 enabled: !busy,
                                 onCustomTap: _pickRepayDay,
+                              )
+                            else if (repaymentMode ==
+                                CreditRepaymentMode.fixedRange) ...[
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TallySelectField<int>(
+                                      key: const Key('repay-day'),
+                                      label: '起始还款日',
+                                      value: repaymentDay,
+                                      displayText: creditDayLabel(repaymentDay),
+                                      enabled: !busy,
+                                      onCustomTap: _pickRepayDay,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: TallySelectField<int>(
+                                      key: const Key('repay-day-end'),
+                                      label: '结束还款日',
+                                      value: repaymentDayEnd,
+                                      displayText: _repayEndDayFieldLabel(),
+                                      enabled: !busy,
+                                      onCustomTap: _pickRepayDayEnd,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.only(left: 4),
+                                child: Text(
+                                  '当前区间：${creditRepaymentRangeDayLabel(repaymentDay, repaymentDayEnd)}；日历提醒、最短免息期与逾期按首日起算',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ] else if (repaymentMode ==
+                                CreditRepaymentMode.afterBillDays)
+                              TextField(
+                                key: const Key('repay-after-days'),
+                                controller: afterDays,
+                                enabled: !busy,
+                                keyboardType: TextInputType.number,
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.digitsOnly,
+                                ],
+                                decoration: const InputDecoration(
+                                  labelText: '账单日后天数',
+                                  suffixText: '天',
+                                ),
+                              )
+                            else if (repaymentMode ==
+                                CreditRepaymentMode.afterBillRange) ...[
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      key: const Key('repay-after-days'),
+                                      controller: afterDays,
+                                      enabled: !busy,
+                                      keyboardType: TextInputType.number,
+                                      inputFormatters: [
+                                        FilteringTextInputFormatter.digitsOnly,
+                                      ],
+                                      decoration: const InputDecoration(
+                                        labelText: '起始天数',
+                                        suffixText: '天',
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: TextField(
+                                      key: const Key('repay-after-days-end'),
+                                      controller: afterDaysEnd,
+                                      enabled: !busy,
+                                      keyboardType: TextInputType.number,
+                                      inputFormatters: [
+                                        FilteringTextInputFormatter.digitsOnly,
+                                      ],
+                                      decoration: const InputDecoration(
+                                        labelText: '结束天数',
+                                        suffixText: '天',
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.only(left: 4),
+                                child: Text(
+                                  '范围 0–60 天，日历提醒、最短免息期与逾期按起始天数起算',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ] else
+                              Padding(
+                                padding: const EdgeInsets.only(left: 4),
+                                child: Text(
+                                  '不设固定还款日时，仍按账单日正常统计每期账单，日历不标还款日、不计算免息期与逾期。',
+                                  key: const Key('repay-unset-hint'),
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
                               ),
                             TallySelectField<int>(
                               label: '默认还款账户（可选）',

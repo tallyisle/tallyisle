@@ -1185,6 +1185,322 @@ void main() {
         );
       },
     );
+
+    test(
+      'ingestCapturedEvent(forceDraftOnly: true) queues draft with matched rules and prompt without writing record or mutating balances',
+      () async {
+        final creditId = await ledger.createAsset(
+          commandId: cmd(),
+          name: '招行信用卡',
+          type: AssetType.credit,
+          initial: Money.minor(BigInt.from(-100000)),
+        );
+        await service.saveRule(
+          commandId: cmd(),
+          key: '招行信用卡还款',
+          info: AutoMapInfo(
+            recordType: RecordType.transfer,
+            mapAssetId: walletId,
+            toAssetId: creditId,
+            allowAutoConfirm: true,
+          ),
+        );
+        await service.saveSettings(
+          commandId: cmd(),
+          settings: const AutoBillSettings(
+            autoConfirmMatchedRules: true,
+            promptMode: AutoBillPromptMode.notification,
+          ),
+        );
+
+        const bgExpenseEvent = CapturedPaymentEvent(
+          packageName: 'com.tencent.mm',
+          rawText: '微信支付\n瑞幸咖啡\n-¥22.00',
+          capturedAtMs: 1762880000000,
+          channel: captureChannelNotification,
+        );
+        final bgOutcome = await service.ingestCapturedEvent(
+          bgExpenseEvent,
+          index: 0,
+          forceDraftOnly: true,
+        );
+        expect(bgOutcome.kind, AutoBillIngestKind.draftQueued);
+        expect(bgOutcome.recordId, isNull);
+        expect(bgOutcome.draftId, isNotNull);
+        expect(bgOutcome.categoryId, foodCatId);
+        expect(bgOutcome.assetId, walletId);
+        expect(bridge.prompts.last.promptKind, AutoBillPromptRequest.kindDraft);
+        expect(bridge.prompts.last.amountFormatted, '22.00');
+        expect(await db.select(db.records).get(), isEmpty);
+        expect(await balanceOf(walletId), BigInt.from(50000));
+
+        // Same event replayed in foreground (`forceDraftOnly: false`) dedupes cleanly without conflict.
+        final replayOutcome = await service.ingestCapturedEvent(
+          bgExpenseEvent,
+          index: 0,
+          forceDraftOnly: false,
+        );
+        expect(replayOutcome.kind, AutoBillIngestKind.duplicate);
+        expect(replayOutcome.draftId, bgOutcome.draftId);
+        expect(await db.select(db.records).get(), isEmpty);
+
+        // Matched transfer rule in background also stays in drafts without touching balances.
+        final bgTransferOutcome = await service.ingestCapturedEvent(
+          const CapturedPaymentEvent(
+            packageName: 'com.unionpay',
+            rawText: '云闪付\n招行信用卡还款\n付款100.00元，随机立减2.00元',
+            capturedAtMs: 1762880100000,
+            channel: captureChannelNotification,
+          ),
+          index: 1,
+          forceDraftOnly: true,
+        );
+        expect(bgTransferOutcome.kind, AutoBillIngestKind.draftQueued);
+        expect(bgTransferOutcome.recordType, RecordType.transfer);
+        expect(bgTransferOutcome.assetId, walletId);
+        expect(bgTransferOutcome.toAssetId, creditId);
+        expect(await db.select(db.records).get(), isEmpty);
+        expect(await balanceOf(walletId), BigInt.from(50000));
+        expect(await balanceOf(creditId), BigInt.from(-100000));
+
+        // Foreground capture (`forceDraftOnly: false`) still auto-confirms normally.
+        final fgOutcome = await service.ingestCapturedEvent(
+          const CapturedPaymentEvent(
+            packageName: 'com.tencent.mm',
+            rawText: '微信支付\n瑞幸咖啡\n-¥19.00',
+            capturedAtMs: 1762880200000,
+            channel: captureChannelNotification,
+          ),
+          index: 2,
+          forceDraftOnly: false,
+        );
+        expect(fgOutcome.kind, AutoBillIngestKind.autoConfirmed);
+        expect(await db.select(db.records).get(), hasLength(1));
+        expect(await balanceOf(walletId), BigInt.from(48100));
+      },
+    );
+
+    test(
+      'transfer/repayment discount is conserved on confirmDraft, auto-confirm, undo round-trip, full coupon, and cross-currency',
+      () async {
+        await db
+            .into(db.currencies)
+            .insert(
+              CurrenciesCompanion.insert(
+                code: 'USD',
+                name: '美元',
+                symbol: r'$',
+                rateToAnchor: rateToAnchorFromPrice('7.20'),
+                anchorCode: 'CNY',
+              ),
+            );
+        final savingsId = await ledger.createAsset(
+          commandId: cmd(),
+          name: '招商储蓄卡',
+          initial: Money.minor(BigInt.from(500000)),
+        );
+        final creditId = await ledger.createAsset(
+          commandId: cmd(),
+          name: '招商信用卡',
+          type: AssetType.credit,
+          initial: Money.minor(BigInt.from(-200000)),
+        );
+        final usdCardId = await ledger.createAsset(
+          commandId: cmd(),
+          name: '美元储蓄卡',
+          currency: 'USD',
+          initial: Money.minor(BigInt.from(20000), 'USD'),
+        );
+
+        // 1. Draft confirm: CNY -> CNY repayment 1000.00 with 2.00 discount.
+        final draftId = await service.saveDraft(
+          commandId: cmd(),
+          draft: AutoBillDraft(
+            recordType: RecordType.transfer,
+            money: Money.minor(BigInt.from(100000)),
+            discount: Money.minor(BigInt.from(200)),
+            recordTimeMs: fixedNow.millisecondsSinceEpoch,
+            sourceApp: '云闪付',
+            remarks: const ['信用卡还款'],
+            bookId: 1,
+            assetId: savingsId,
+            toAssetId: creditId,
+          ),
+        );
+        final confirmedRecId = await service.confirmDraft(
+          commandId: cmd(),
+          draftId: draftId,
+        );
+        final confirmedRec = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(confirmedRecId))).getSingle();
+        expect(confirmedRec.type, RecordType.transfer);
+        expect(confirmedRec.moneyMinor, BigInt.from(99800));
+        expect(confirmedRec.discountMinor, BigInt.from(200));
+        final confirmedSnap = RecordExtra.parse(
+          confirmedRec.extraInfo,
+        ).currency;
+        expect(confirmedSnap, isNotNull);
+        expect(confirmedSnap!.sourceCode, 'CNY');
+        expect(confirmedSnap.sourceGross, BigInt.from(99800));
+        expect(confirmedSnap.assetCode, 'CNY');
+        expect(confirmedSnap.assetNet, BigInt.from(100000));
+        expect(confirmedSnap.baseCode, 'CNY');
+        expect(confirmedSnap.baseAmount, BigInt.from(99800));
+        expect(confirmedSnap.assetDiscount, BigInt.from(200));
+        expect(confirmedSnap.baseDiscount, BigInt.from(200));
+        expect(await balanceOf(savingsId), BigInt.from(400200));
+        expect(await balanceOf(creditId), BigInt.from(-100000));
+
+        // 2. Auto-confirm transfer with discount + undo restores exact gross & discount into KEY_DRAFT.
+        await service.saveRule(
+          commandId: cmd(),
+          key: '交行信用卡还款',
+          info: AutoMapInfo(
+            recordType: RecordType.transfer,
+            mapAssetId: savingsId,
+            toAssetId: creditId,
+            allowAutoConfirm: true,
+          ),
+        );
+        await service.saveSettings(
+          commandId: cmd(),
+          settings: const AutoBillSettings(autoConfirmMatchedRules: true),
+        );
+        final autoTransfer = await service.ingestPaymentTextWithOutcome(
+          commandId: cmd(),
+          rawText: '云闪付\n交行信用卡还款\n付款100.00元，随机立减1.50元',
+          packageName: 'com.unionpay',
+          capturedAtMs: 1762881000000,
+          channel: captureChannelNotification,
+        );
+        expect(autoTransfer.kind, AutoBillIngestKind.autoConfirmed);
+        expect(autoTransfer.recordType, RecordType.transfer);
+        expect(autoTransfer.money!.storageMinor, BigInt.from(9850));
+
+        final autoRec = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(autoTransfer.recordId!))).getSingle();
+        expect(autoRec.moneyMinor, BigInt.from(9850));
+        expect(autoRec.discountMinor, BigInt.from(150));
+        final autoSnap = RecordExtra.parse(autoRec.extraInfo).currency!;
+        expect(autoSnap.sourceGross, BigInt.from(9850));
+        expect(autoSnap.assetNet, BigInt.from(10000));
+        expect(autoSnap.assetDiscount, BigInt.from(150));
+        expect(autoSnap.baseDiscount, BigInt.from(150));
+        expect(await balanceOf(savingsId), BigInt.from(390350));
+        expect(await balanceOf(creditId), BigInt.from(-90000));
+
+        final undoneDraftId = await service.undoAutoConfirmedRecord(
+          commandId: cmd(),
+          recordId: autoTransfer.recordId!,
+        );
+        expect(await balanceOf(savingsId), BigInt.from(400200));
+        expect(await balanceOf(creditId), BigInt.from(-100000));
+        final restoredDraft = (await service.listDrafts()).firstWhere(
+          (d) => d.id == undoneDraftId,
+        );
+        expect(restoredDraft.recordType, RecordType.transfer);
+        expect(restoredDraft.money.storageMinor, BigInt.from(10000));
+        expect(restoredDraft.discount?.storageMinor, BigInt.from(150));
+        expect(restoredDraft.assetId, savingsId);
+        expect(restoredDraft.toAssetId, creditId);
+
+        // Re-confirming restored draft reproduces identical balances & snapshot.
+        final reconfirmedId = await service.confirmDraft(
+          commandId: cmd(),
+          draftId: undoneDraftId,
+        );
+        final reconfirmed = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(reconfirmedId))).getSingle();
+        expect(reconfirmed.moneyMinor, BigInt.from(9850));
+        expect(reconfirmed.discountMinor, BigInt.from(150));
+        expect(await balanceOf(savingsId), BigInt.from(390350));
+        expect(await balanceOf(creditId), BigInt.from(-90000));
+
+        // 3. Full-coupon transfer (discount == gross -> moneyMinor == 0, targetIn > 0).
+        final fullCouponDraftId = await service.saveDraft(
+          commandId: cmd(),
+          draft: AutoBillDraft(
+            recordType: RecordType.transfer,
+            money: Money.minor(BigInt.from(5000)),
+            discount: Money.minor(BigInt.from(5000)),
+            recordTimeMs: fixedNow.millisecondsSinceEpoch + 1000,
+            sourceApp: '云闪付',
+            remarks: const ['还款全额立减券'],
+            bookId: 1,
+            assetId: savingsId,
+            toAssetId: creditId,
+          ),
+        );
+        final fullCouponRecId = await service.confirmDraft(
+          commandId: cmd(),
+          draftId: fullCouponDraftId,
+        );
+        final fullCouponRec = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(fullCouponRecId))).getSingle();
+        expect(fullCouponRec.moneyMinor, BigInt.zero);
+        expect(fullCouponRec.discountMinor, BigInt.from(5000));
+        final fullSnap = RecordExtra.parse(fullCouponRec.extraInfo).currency!;
+        expect(fullSnap.sourceGross, BigInt.zero);
+        expect(fullSnap.assetNet, BigInt.from(5000));
+        expect(fullSnap.baseAmount, BigInt.zero);
+        expect(fullSnap.assetDiscount, BigInt.from(5000));
+        expect(fullSnap.baseDiscount, BigInt.from(5000));
+        expect(await balanceOf(savingsId), BigInt.from(390350));
+        expect(await balanceOf(creditId), BigInt.from(-85000));
+
+        final undoneFullId = await service.undoAutoConfirmedRecord(
+          commandId: cmd(),
+          recordId: fullCouponRecId,
+        );
+        final restoredFull = (await service.listDrafts()).firstWhere(
+          (d) => d.id == undoneFullId,
+        );
+        expect(restoredFull.money.storageMinor, BigInt.from(5000));
+        expect(restoredFull.discount?.storageMinor, BigInt.from(5000));
+        expect(await balanceOf(savingsId), BigInt.from(390350));
+        expect(await balanceOf(creditId), BigInt.from(-90000));
+
+        // 4. Cross-currency transfer with discount (USD -> CNY).
+        final fxDraftId = await service.saveDraft(
+          commandId: cmd(),
+          draft: AutoBillDraft(
+            recordType: RecordType.transfer,
+            money: Money.minor(BigInt.from(10000)),
+            discount: Money.minor(BigInt.from(500)),
+            recordTimeMs: fixedNow.millisecondsSinceEpoch + 2000,
+            sourceApp: '外币还款',
+            remarks: const ['美元还人民币卡'],
+            bookId: 1,
+            assetId: usdCardId,
+            toAssetId: creditId,
+          ),
+        );
+        final fxRecId = await service.confirmDraft(
+          commandId: cmd(),
+          draftId: fxDraftId,
+        );
+        final fxRec = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(fxRecId))).getSingle();
+        expect(fxRec.moneyMinor, BigInt.from(9500));
+        expect(fxRec.discountMinor, BigInt.from(500));
+        final fxSnap = RecordExtra.parse(fxRec.extraInfo).currency!;
+        expect(fxSnap.sourceCode, 'USD');
+        expect(fxSnap.sourceGross, BigInt.from(9500));
+        expect(fxSnap.assetCode, 'CNY');
+        expect(fxSnap.assetNet, BigInt.from(72000));
+        expect(fxSnap.baseCode, 'CNY');
+        expect(fxSnap.baseAmount, BigInt.from(68400));
+        expect(fxSnap.assetDiscount, BigInt.from(3600));
+        expect(fxSnap.baseDiscount, BigInt.from(3600));
+        expect(await balanceOf(usdCardId), BigInt.from(10500));
+        expect(await balanceOf(creditId), BigInt.from(-18000));
+      },
+    );
   });
 
   group('Smart quick widget, native OCR provider and AI client', () {

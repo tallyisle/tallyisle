@@ -73,6 +73,80 @@ void main() {
       );
     });
 
+    test(
+      'discounted transfer & full-waiver coupon deduct actualOut and credit targetIn',
+      () {
+        // Partial discount: gross 1000.00, discount 2.00 -> actualOut 998.00, targetIn 1000.00
+        expect(
+          balanceEffects(
+            EntryFacts(
+              type: RecordType.transfer,
+              moneyMinor: y(998),
+              fromAssetId: 1,
+              toAssetId: 2,
+              currency: CurrencySnapshot(
+                sourceCode: 'CNY',
+                sourceGross: y(998),
+                assetCode: 'CNY',
+                assetNet: y(1000),
+                baseCode: 'CNY',
+                baseAmount: y(998),
+                assetDiscount: y(2),
+                baseDiscount: y(2),
+              ),
+            ),
+          ),
+          [AssetDelta(1, -y(998)), AssetDelta(2, y(1000))],
+        );
+
+        // Full-waiver coupon: gross 100.00, discount 100.00 -> actualOut 0.00, targetIn 100.00
+        expect(
+          balanceEffects(
+            EntryFacts(
+              type: RecordType.transfer,
+              moneyMinor: BigInt.zero,
+              fromAssetId: 1,
+              toAssetId: 2,
+              currency: CurrencySnapshot(
+                sourceCode: 'CNY',
+                sourceGross: BigInt.zero,
+                assetCode: 'CNY',
+                assetNet: y(100),
+                baseCode: 'CNY',
+                baseAmount: BigInt.zero,
+                assetDiscount: y(100),
+                baseDiscount: y(100),
+              ),
+            ),
+          ),
+          [AssetDelta(2, y(100))],
+        );
+
+        // Cross-currency discounted transfer: USD -> CNY
+        expect(
+          balanceEffects(
+            EntryFacts(
+              type: RecordType.transfer,
+              moneyMinor: y(95),
+              fromAssetId: 1,
+              toAssetId: 2,
+              currency: CurrencySnapshot(
+                sourceCode: 'USD',
+                sourceGross: y(95),
+                assetCode: 'CNY',
+                assetNet: y(725),
+                baseCode: 'CNY',
+                baseAmount: y(684),
+                assetDiscount: y(36),
+                baseDiscount: y(36),
+              ),
+            ),
+          ),
+          [AssetDelta(1, -y(95)), AssetDelta(2, y(725))],
+        );
+      },
+    );
+
     test('transfer to the same account is rejected', () {
       expect(
         () => balanceEffects(
@@ -205,10 +279,13 @@ void main() {
       final s = aggregateIncomeExpense([
         e(12, 2, sub: 0),
         e(2, 500),
+        e(2, 0), // full-waiver discounted transfer stays neutral
+        e(7, 98), // discounted debt repayment stays neutral
         e(2, 500, sub: 0), // fixed-deposit Mode A transfer (P-02: never counts)
         e(4, 30, sub: 0),
       ]);
       expect(s.expense, y(2));
+      expect(s.income, BigInt.zero);
     });
 
     test('exclude_ex_in skips the bill on home', () {

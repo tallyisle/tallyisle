@@ -1048,6 +1048,99 @@ void main() {
       expect(remainingRecs.map((r) => r.recordId), [manualRecId]);
     },
   );
+
+  test(
+    '15-column CSV export, import, DataHealth check, and undoBatch round-trip discounted transfers & full-waiver coupons',
+    () async {
+      final (db, ledger, csvService, _) = await openTestEnv();
+      final debitId = await ledger.createAsset(
+        commandId: 'mk-debit-disc',
+        name: '工资卡',
+        initial: Money.parse('3000.00'),
+      );
+      final cardId = await ledger.createAsset(
+        commandId: 'mk-card-disc',
+        name: '白金信用卡',
+        type: AssetType.credit,
+        initial: Money.parse('-1100.00'),
+        limit: Money.parse('20000.00'),
+      );
+
+      await ledger.saveRecord(
+        commandId: 'seed-tx-partial',
+        draft: RecordDraft(
+          type: RecordType.transfer,
+          money: Money.parse('998.00'),
+          discount: Money.parse('2.00'),
+          bookId: defaultBookId,
+          recordTime: DateTime(2026, 5, 10, 12, 0).millisecondsSinceEpoch,
+          fromAssetId: debitId,
+          toAssetId: cardId,
+          remark: '立减2元',
+        ),
+      );
+      await ledger.saveRecord(
+        commandId: 'seed-tx-free',
+        draft: RecordDraft(
+          type: RecordType.transfer,
+          money: Money.parse('0.00'),
+          discount: Money.parse('100.00'),
+          bookId: defaultBookId,
+          recordTime: DateTime(2026, 5, 11, 12, 0).millisecondsSinceEpoch,
+          fromAssetId: debitId,
+          toAssetId: cardId,
+          remark: '免单券100元',
+        ),
+      );
+
+      final exported = await csvService.exportCsv(bookId: defaultBookId);
+      expect(exported.exportedCount, 2);
+
+      // Re-import into a clean second DB with matching accounts
+      final (db2, ledger2, csvService2, _) = await openTestEnv();
+      final debit2 = await ledger2.createAsset(
+        commandId: 'mk-debit-2',
+        name: '工资卡',
+        initial: Money.parse('3000.00'),
+      );
+      final card2 = await ledger2.createAsset(
+        commandId: 'mk-card-2',
+        name: '白金信用卡',
+        type: AssetType.credit,
+        initial: Money.parse('-1100.00'),
+        limit: Money.parse('20000.00'),
+      );
+
+      final preview = await csvService2.previewImport(
+        fileName: exported.suggestedFileName,
+        bytes: exported.bytes,
+        targetBookId: defaultBookId,
+      );
+      expect(preview.failRows, isEmpty);
+      expect(preview.validRows, hasLength(2));
+
+      final commit = await csvService2.commitImport(
+        commandId: 'imp-tx-disc',
+        preview: preview,
+        selectedBookId: defaultBookId,
+      );
+      expect(commit.importedBillCount, 2);
+      // 3000.00 - 998.00 - 0.00 = 2002.00; -1100.00 + 1000.00 + 100.00 = 0.00
+      expect((await getAsset(db2, debit2)).balanceMinor, BigInt.from(200200));
+      expect((await getAsset(db2, card2)).balanceMinor, BigInt.zero);
+
+      final health = await DataHealthService(db2).checkHealth();
+      expect(health.errorCount, 0);
+      expect(health.warningCount, 0);
+
+      await csvService2.undoBatch(
+        commandId: 'undo-tx-disc',
+        batchId: commit.batchId,
+      );
+      expect((await getAsset(db2, debit2)).balanceMinor, BigInt.from(300000));
+      expect((await getAsset(db2, card2)).balanceMinor, BigInt.from(-110000));
+    },
+  );
 }
 
 Uint8List _buildZipArchive(Map<String, Uint8List> files) {

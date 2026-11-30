@@ -2,6 +2,7 @@ import 'package:drift/drift.dart'
     show BooleanExpressionOperators, OrderingTerm, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/app/app.dart';
@@ -1558,6 +1559,181 @@ void main() {
           await _settle(tester);
           expect(tester.takeException(), isNull);
           expect(summaryText('请选择分类'), findsOneWidget);
+
+          await closeCleanly();
+        },
+      );
+
+      testWidgets(
+        'transfer discount field: real-time summary hint, pill sync, full-waiver & over-gross guard, desktop Tab focus ring, and edit-mode gross+discount restore',
+        variant: TargetPlatformVariant.only(TargetPlatform.linux),
+        (tester) async {
+          await tester.binding.setSurfaceSize(const Size(1280, 820));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+
+          final (db, closeCleanly) = _openTestDb(tester);
+          late int debitId;
+          late int cardId;
+
+          await tester.runAsync(() async {
+            await db.select(db.accountBooks).get();
+            final ledger = LedgerService(db);
+            debitId = await ledger.createAsset(
+              commandId: 'mk-tx-debit',
+              name: '招行储蓄卡',
+              initial: Money.parse('3000.00'),
+            );
+            cardId = await ledger.createAsset(
+              commandId: 'mk-tx-card',
+              name: '招行信用卡',
+              type: AssetType.credit,
+              initial: Money.parse('-1200.00'),
+              limit: Money.parse('30000.00'),
+            );
+          });
+
+          final activePage = ValueNotifier<Widget>(
+            RecordEditorPage(
+              key: const ValueKey('tx-disc-create'),
+              initialType: RecordType.transfer,
+              initialFrom: debitId,
+              initialTo: cardId,
+            ),
+          );
+          addTearDown(activePage.dispose);
+
+          await tester.pumpWidget(
+            ProviderScope(
+              retry: (_, _) => null,
+              overrides: [databaseProvider.overrideWith((ref) async => db)],
+              child: ValueListenableBuilder<Widget>(
+                valueListenable: activePage,
+                builder: (_, page, _) => MaterialApp(home: page),
+              ),
+            ),
+          );
+          await _settle(tester);
+          expect(tester.takeException(), isNull);
+          expect(find.byKey(const Key('transfer-discount')), findsOneWidget);
+
+          // 1. Desktop Tab focus ring: 金额 -> 手续费 -> 优惠 -> 备注 -> 金额 (and Shift+Tab back)
+          bool isFocused(Key key) =>
+              tester.widget<TextField>(find.byKey(key)).focusNode!.hasFocus;
+          expect(isFocused(const Key('amount')), isTrue);
+
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+          expect(isFocused(const Key('fee')), isTrue);
+
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+          expect(isFocused(const Key('transfer-discount')), isTrue);
+
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+          expect(isFocused(const Key('remark')), isTrue);
+
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+          expect(isFocused(const Key('amount')), isTrue);
+
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+          expect(isFocused(const Key('remark')), isTrue);
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+          await tester.pump();
+          expect(isFocused(const Key('transfer-discount')), isTrue);
+
+          // 2. Enter gross 1000.00 and discount 2.00 -> real-time summary & toolbar pill sync
+          await tester.tap(find.byKey(const Key('amount-tap-area')));
+          await tester.pump();
+          for (final key in [
+            LogicalKeyboardKey.digit1,
+            LogicalKeyboardKey.digit0,
+            LogicalKeyboardKey.digit0,
+            LogicalKeyboardKey.digit0,
+          ]) {
+            await tester.sendKeyEvent(key);
+          }
+          await tester.pump();
+
+          await tester.enterText(
+            find.byKey(const Key('transfer-discount')),
+            '2.00',
+          );
+          await tester.pump();
+          expect(
+            find.byKey(const Key('transfer-discount-summary')),
+            findsOneWidget,
+          );
+          expect(find.text('转出实扣 998.00 · 转入到账 1000.00'), findsOneWidget);
+          expect(
+            find.descendant(
+              of: find.byKey(const Key('editor-discount-pill')),
+              matching: find.text('优惠 ¥2.00'),
+            ),
+            findsOneWidget,
+          );
+
+          // Full-waiver preview: 1000.00 discount -> 0.00 actualOut, 1000.00 targetIn
+          await tester.enterText(
+            find.byKey(const Key('transfer-discount')),
+            '1000.00',
+          );
+          await tester.pump();
+          expect(find.text('转出实扣 0.00 · 转入到账 1000.00'), findsOneWidget);
+
+          // Over-gross guard: 1001.00 discount -> warning summary & save blocked
+          await tester.enterText(
+            find.byKey(const Key('transfer-discount')),
+            '1001.00',
+          );
+          await tester.pump();
+          expect(find.text('优惠金额不能大于转账金额'), findsOneWidget);
+          await tester.tap(find.byKey(const Key('editor-quick-save-btn')));
+          await _settle(tester, 4);
+          expect(find.text('优惠金额不能大于原金额'), findsOneWidget);
+
+          // Set discount back to 2.00 and save!
+          await tester.enterText(
+            find.byKey(const Key('transfer-discount')),
+            '2.00',
+          );
+          await tester.pump();
+          await tester.tap(find.byKey(const Key('editor-quick-save-btn')));
+          await _settle(tester);
+
+          final savedRows = await tester.runAsync(
+            () => db.select(db.records).get(),
+          );
+          expect(savedRows, hasLength(1));
+          final savedTx = savedRows!.single;
+          expect(savedTx.moneyMinor, BigInt.from(99800));
+          expect(savedTx.discountMinor, BigInt.from(200));
+
+          // 3. Re-opening saved transfer in edit mode restores gross 1000.00 and discount 2.00!
+          activePage.value = RecordEditorPage(
+            key: const ValueKey('tx-disc-edit'),
+            recordId: savedTx.recordId,
+          );
+          await _settle(tester);
+          expect(
+            tester
+                .widget<TextField>(find.byKey(const Key('amount')))
+                .controller!
+                .text,
+            '1000.00',
+          );
+          expect(
+            tester
+                .widget<TextField>(find.byKey(const Key('transfer-discount')))
+                .controller!
+                .text,
+            '2.00',
+          );
+          expect(find.text('转出实扣 998.00 · 转入到账 1000.00'), findsOneWidget);
 
           await closeCleanly();
         },

@@ -20,6 +20,7 @@ import 'package:tallyisle/data/catalog/catalog_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/app_settings_rules.dart';
 import 'package:tallyisle/domain/rules/billing_period.dart';
 import 'package:tallyisle/domain/rules/budget_rules.dart';
 import 'package:tallyisle/domain/rules/category_stats.dart';
@@ -1284,6 +1285,306 @@ void main() {
       await tester.tap(find.text('统计'));
       await _settle(tester);
       expect(container.read(budgetOffsetProvider), 0);
+
+      await cleanUp();
+    },
+  );
+
+  testWidgets(
+    'HomePage: 48dp pinned period header (no Divider) across mobile, expanded desktop (>=560 & <560 pane), and medium desktop (with hideAssetMoney), auto-resets scroll to top on period/book switch',
+    (tester) async {
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        tester.platformDispatcher.clearTextScaleFactorTestValue();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final reminderScheduler = InMemoryReminderScheduler();
+      late String firstCurrentBillId;
+      late int secondBookId;
+
+      await tester.runAsync(() async {
+        final ledger = LedgerService(db);
+        final catalog = CatalogService(db);
+        final cat = (await (db.select(
+          db.recordCategories,
+        )..where((t) => t.type.equals(RecordType.expense))).get()).first;
+        final cashId = await ledger.createAsset(
+          commandId: 'pinned-cash',
+          name: '测试卡',
+          initial: Money.parse('8000.00'),
+        );
+        secondBookId = await catalog.createBook(
+          commandId: 'pinned-book-2',
+          name: '第二账本',
+          startDay: 1,
+        );
+
+        final now = DateTime.now();
+        final curPeriod = BillingPeriod.containing(now, 1);
+        final prevPeriod = BillingPeriod.starting(
+          curPeriod.year,
+          curPeriod.month - 1,
+          1,
+        );
+
+        // Seed 24 bills in current month & 24 bills in previous month across multiple days.
+        for (var i = 0; i < 24; i++) {
+          final day = 1 + (i % 12);
+          final curTime = DateTime(
+            curPeriod.year,
+            curPeriod.month,
+            day,
+            10,
+            i,
+          ).millisecondsSinceEpoch;
+          final id = await ledger.saveRecord(
+            commandId: 'pinned-cur-$i',
+            draft: RecordDraft(
+              type: RecordType.expense,
+              money: Money.parse('15.00'),
+              bookId: 1,
+              recordTime: curTime,
+              categoryId: cat.id,
+              assetId: cashId,
+              remark: '本月流水$i',
+            ),
+          );
+          if (i == 23) firstCurrentBillId = id;
+
+          final prevTime = DateTime(
+            prevPeriod.year,
+            prevPeriod.month,
+            day,
+            11,
+            i,
+          ).millisecondsSinceEpoch;
+          await ledger.saveRecord(
+            commandId: 'pinned-prev-$i',
+            draft: RecordDraft(
+              type: RecordType.expense,
+              money: Money.parse('20.00'),
+              bookId: 1,
+              recordTime: prevTime,
+              categoryId: cat.id,
+              assetId: cashId,
+              remark: '上月流水$i',
+            ),
+          );
+        }
+      });
+
+      var closed = false;
+      Future<void> cleanUp() async {
+        if (closed) return;
+        closed = true;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(reminderScheduler.dispose);
+        await tester.runAsync(db.close);
+      }
+
+      addTearDown(cleanUp);
+
+      double homeScrollOffset() {
+        final scrollView = tester.widget<CustomScrollView>(
+          find.byType(CustomScrollView).first,
+        );
+        return scrollView.controller!.offset;
+      }
+
+      // 1. Mobile 360x640 @ 1.2x text scale
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.2;
+
+      late ProviderContainer container;
+      var forceDesktop = false;
+      late StateSetter setMode;
+
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) {
+            setMode = setState;
+            return ProviderScope(
+              key: ValueKey('pinned-$forceDesktop'),
+              retry: (_, _) => null,
+              overrides: [
+                databaseProvider.overrideWith((ref) async => db),
+                reminderSchedulerProvider.overrideWithValue(reminderScheduler),
+                desktopModeOverrideProvider.overrideWith((ref) => forceDesktop),
+              ],
+              child: Consumer(
+                builder: (context, ref, _) {
+                  container = ProviderScope.containerOf(context, listen: false);
+                  return const TallyIsleApp();
+                },
+              ),
+            );
+          },
+        ),
+      );
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byType(Divider), findsNothing);
+
+      final pinnedFinder = find.byKey(const Key('home-pinned-period-header'));
+      expect(pinnedFinder, findsOneWidget);
+      final mobileInitialHeaderRect = tester.getRect(pinnedFinder);
+      expect(mobileInitialHeaderRect.height, 48.0);
+
+      // Scroll down deeply -> pinned header stays fixed at top & hit-testable.
+      await tester.drag(
+        find.byType(CustomScrollView).first,
+        const Offset(0, -600),
+      );
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(homeScrollOffset(), greaterThan(250.0));
+      expect(
+        (tester.getRect(pinnedFinder).top - mobileInitialHeaderRect.top).abs(),
+        lessThan(0.5),
+      );
+      expect(
+        find.byKey(const Key('home-period-picker-trigger')).hitTestable(),
+        findsOneWidget,
+      );
+
+      // Tap `上一期` on pinned header while scrolled down -> switches period & jumps scroll to 0!
+      await tester.tap(find.byTooltip('上一期'));
+      await _settle(tester);
+      expect(container.read(periodOffsetProvider), -1);
+      expect(homeScrollOffset(), 0.0);
+      expect(find.byKey(const Key('home-reset-period-btn')), findsOneWidget);
+
+      // Scroll down again on previous month, then tap `回本月` -> resets period & jumps scroll to 0!
+      await tester.drag(
+        find.byType(CustomScrollView).first,
+        const Offset(0, -600),
+      );
+      await _settle(tester);
+      expect(homeScrollOffset(), greaterThan(250.0));
+      await tester.tap(find.byKey(const Key('home-reset-period-btn')));
+      await _settle(tester);
+      expect(container.read(periodOffsetProvider), 0);
+      expect(homeScrollOffset(), 0.0);
+
+      // Scroll down again on current month, then switch active book -> jumps scroll to 0!
+      await tester.drag(
+        find.byType(CustomScrollView).first,
+        const Offset(0, -600),
+      );
+      await _settle(tester);
+      expect(homeScrollOffset(), greaterThan(250.0));
+      await tester.runAsync(() async {
+        final catalog = CatalogService(db);
+        await catalog.setCurrentBook(
+          commandId: 'switch-book-pinned',
+          bookId: secondBookId,
+        );
+      });
+      await _settle(tester);
+      expect(homeScrollOffset(), 0.0);
+
+      // Switch back to book 1 for desktop verification.
+      await tester.runAsync(() async {
+        final catalog = CatalogService(db);
+        await catalog.setCurrentBook(
+          commandId: 'restore-book-pinned',
+          bookId: 1,
+        );
+      });
+      await _settle(tester);
+
+      // 2. Desktop expanded 1280x800 (pane width >= 560 -> asset pill shares 48dp pinned row)
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+      tester.view.physicalSize = const Size(1280, 800);
+      setMode(() => forceDesktop = true);
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byType(Divider), findsNothing);
+
+      final desktopInitialHeaderRect = tester.getRect(pinnedFinder);
+      expect(desktopInitialHeaderRect.height, 48.0);
+      expect(
+        find.descendant(
+          of: pinnedFinder,
+          matching: find.byKey(const Key('home-asset-summary-banner')),
+        ),
+        findsOneWidget,
+      );
+
+      // Scroll down on desktop -> pinned header stays fixed; tap `上一期` -> jumps scroll to 0!
+      await tester.drag(
+        find.byType(CustomScrollView).first,
+        const Offset(0, -600),
+      );
+      await _settle(tester);
+      expect(homeScrollOffset(), greaterThan(250.0));
+      expect(
+        (tester.getRect(pinnedFinder).top - desktopInitialHeaderRect.top).abs(),
+        lessThan(0.5),
+      );
+      await tester.tap(find.byTooltip('上一期'));
+      await _settle(tester);
+      expect(container.read(periodOffsetProvider), -1);
+      expect(homeScrollOffset(), 0.0);
+      await tester.tap(find.byKey(const Key('home-reset-period-btn')));
+      await _settle(tester);
+
+      // 3. Expanded desktop 1080x600 with detail pane open (master pane 479px < 560px):
+      // pinned header keeps single-row periodStrip, asset pill moves below into overview without overflow!
+      await tester.tap(find.byKey(Key('record-$firstCurrentBillId')));
+      await _settle(tester);
+      expect(find.byKey(const Key('home-record-detail-pane')), findsOneWidget);
+      tester.view.physicalSize = const Size(1080, 600);
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(tester.getRect(pinnedFinder).height, 48.0);
+      expect(
+        find.descendant(
+          of: pinnedFinder,
+          matching: find.byKey(const Key('home-asset-summary-banner')),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('home-desktop-overview')),
+          matching: find.byKey(const Key('home-asset-summary-banner')),
+        ),
+        findsOneWidget,
+      );
+
+      // 4. Medium desktop 900x700 (< 1080px): pinned header stays pinned & hideAssetMoney masks banner!
+      await tester.runAsync(() async {
+        final settingsSvc = await container.read(
+          appSettingsServiceProvider.future,
+        );
+        await settingsSvc.saveSettings(
+          commandId: 'hide-money-med-desktop',
+          settings: AppSettings.defaults.copyWith(hideAssetMoney: true),
+        );
+      });
+      tester.view.physicalSize = const Size(900, 700);
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(tester.getRect(pinnedFinder).height, 48.0);
+      expect(find.text('净资产 ***'), findsOneWidget);
+      expect(find.text('资产 *** · 负债 ***'), findsOneWidget);
+
+      await tester.drag(
+        find.byType(CustomScrollView).first,
+        const Offset(0, -600),
+      );
+      await _settle(tester);
+      expect(homeScrollOffset(), greaterThan(250.0));
+      await tester.tap(find.byTooltip('上一期'));
+      await _settle(tester);
+      expect(container.read(periodOffsetProvider), -1);
+      expect(homeScrollOffset(), 0.0);
 
       await cleanUp();
     },

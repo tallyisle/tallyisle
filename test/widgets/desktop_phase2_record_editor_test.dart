@@ -563,7 +563,7 @@ void main() {
         }),
       );
 
-      // 3. Switch to Transfer mode -> Tab cycles Amount -> Fee -> Remark -> Amount, Shift+Tab reverses!
+      // 3. Switch to Transfer mode -> Tab cycles Amount -> Fee -> TransferDiscount -> Remark -> Amount, Shift+Tab reverses!
       await tester.tap(find.byKey(const Key('type-2')));
       await _settle(tester, 3);
       expect(_hasFieldFocus(tester, const Key('amount')), isTrue);
@@ -571,6 +571,10 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.tab);
       await tester.pump();
       expect(_hasFieldFocus(tester, const Key('fee')), isTrue);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      expect(_hasFieldFocus(tester, const Key('transfer-discount')), isTrue);
 
       await tester.sendKeyEvent(LogicalKeyboardKey.tab);
       await tester.pump();
@@ -583,6 +587,10 @@ void main() {
       await _sendShiftTab(tester);
       await tester.pump();
       expect(_hasFieldFocus(tester, const Key('remark')), isTrue);
+
+      await _sendShiftTab(tester);
+      await tester.pump();
+      expect(_hasFieldFocus(tester, const Key('transfer-discount')), isTrue);
 
       await _sendShiftTab(tester);
       await tester.pump();

@@ -77,6 +77,15 @@ final class UncreditedInstallment {
   }
 }
 
+/// Repayment schedule mode of a credit account.
+enum CreditRepaymentMode {
+  fixedDay,
+  fixedRange,
+  afterBillDays,
+  afterBillRange,
+  unset,
+}
+
 /// Typed view of `asset.credit_info` (docs/modules/credit-account.md §2).
 /// Unknown keys survive a rewrite.
 final class CreditInfo {
@@ -86,17 +95,46 @@ final class CreditInfo {
   static CreditInfo parse(String? text) => CreditInfo(_decode(text));
   String? encode() => raw.isEmpty ? null : jsonEncode(raw);
 
-  /// 1..28, [endOfMonthDay] or [unsetDay].
+  /// 1..30, [endOfMonthDay] or [unsetDay].
   int get billDay => _int(raw['bill_day']) ?? unsetDay;
   set billDay(int v) => raw['bill_day'] = v;
 
-  /// Fixed day (1..28 / [endOfMonthDay]) or N days after the bill day.
+  /// Fixed day (1..30 / [endOfMonthDay]), N days after bill day, or [unsetDay].
   int get repaymentDay => _int(raw['repayment_day']) ?? unsetDay;
   set repaymentDay(int v) => raw['repayment_day'] = v;
+
+  /// Optional range end for fixed day (1..30 / [endOfMonthDay]) or N days after
+  /// bill day. Absent or [unsetDay] means single-value / unset mode.
+  int get repaymentDayEnd => _int(raw['repayment_day_end']) ?? unsetDay;
+  set repaymentDayEnd(int v) {
+    if (v == unsetDay) {
+      raw.remove('repayment_day_end');
+    } else {
+      raw['repayment_day_end'] = v;
+    }
+  }
 
   bool get repaymentAfterBillDay =>
       _bool(raw['repayment_day_after_bd']) ?? false;
   set repaymentAfterBillDay(bool v) => raw['repayment_day_after_bd'] = v;
+
+  /// Whether this account has a fixed or offset repayment schedule configured.
+  bool get hasRepaymentSchedule => repaymentDay != unsetDay;
+
+  /// Resolved repayment schedule mode from `repayment_day`, `repayment_day_end`,
+  /// and `repayment_day_after_bd`.
+  CreditRepaymentMode get repaymentMode {
+    if (repaymentDay == unsetDay) return CreditRepaymentMode.unset;
+    final end = repaymentDayEnd;
+    if (repaymentAfterBillDay) {
+      return end != unsetDay && end > repaymentDay
+          ? CreditRepaymentMode.afterBillRange
+          : CreditRepaymentMode.afterBillDays;
+    }
+    return end != unsetDay && end != repaymentDay
+        ? CreditRepaymentMode.fixedRange
+        : CreditRepaymentMode.fixedDay;
+  }
 
   /// Whether spending on the bill day belongs to the current statement.
   bool get billDayCounted => _bool(raw['bill_day_count']) ?? true;

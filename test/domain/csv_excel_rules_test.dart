@@ -502,6 +502,85 @@ void main() {
         expect(row.excludeExIn, isFalse);
       },
     );
+
+    test(
+      '15-column CSV round-trips discounted transfer & full-waiver coupon while rejecting zero transfer without discount',
+      () {
+        final exportRows = buildCsvExportRows([
+          CsvExportRowInput(
+            recordTimeMs: DateTime(2026, 3, 21, 10, 0).millisecondsSinceEpoch,
+            type: RecordType.transfer,
+            bookName: '日常账本',
+            parentCategoryName: '',
+            subCategoryName: '',
+            moneyMinor: BigInt.from(99800),
+            currencyCode: 'CNY',
+            accountName: '储蓄卡',
+            targetAccountName: '现金',
+            remark: '还款立减2元',
+            tags: const [],
+            feeMinor: BigInt.zero,
+            discountMinor: BigInt.from(200),
+            excludeBudget: false,
+            excludeExIn: false,
+          ),
+          CsvExportRowInput(
+            recordTimeMs: DateTime(2026, 3, 21, 11, 0).millisecondsSinceEpoch,
+            type: RecordType.transfer,
+            bookName: '日常账本',
+            parentCategoryName: '',
+            subCategoryName: '',
+            moneyMinor: BigInt.zero,
+            currencyCode: 'CNY',
+            accountName: '储蓄卡',
+            targetAccountName: '现金',
+            remark: '全额免单还款券',
+            tags: const [],
+            feeMinor: BigInt.zero,
+            discountMinor: BigInt.from(10000),
+            excludeBudget: false,
+            excludeExIn: false,
+          ),
+        ]);
+        // Append an invalid 0.00 transfer WITHOUT discount to verify rejection
+        final rowsWithInvalidZero = [
+          ...exportRows,
+          const [
+            '2026-03-21 12:00:00',
+            '转账',
+            '日常账本',
+            '',
+            '',
+            '0.00',
+            'CNY',
+            '储蓄卡',
+            '现金',
+            '无优惠零元转账',
+            '',
+            '',
+            '',
+            '否',
+            '否',
+          ],
+        ];
+        final csvBytes = encodeCsvBytes(rowsWithInvalidZero, utf8WithBom: true);
+        final parsed = analyzeSpreadsheetImport(
+          spreadsheet: decodeSpreadsheetFile(
+            fileName: 'transfer_disc.csv',
+            bytes: csvBytes,
+          ),
+          existingAccounts: accounts,
+        );
+        expect(parsed.validRows, hasLength(2));
+        expect(parsed.failRows, hasLength(1));
+        expect(parsed.validRows[0].type, RecordType.transfer);
+        expect(parsed.validRows[0].moneyMinor, BigInt.from(99800));
+        expect(parsed.validRows[0].discountMinor, BigInt.from(200));
+        expect(parsed.validRows[1].type, RecordType.transfer);
+        expect(parsed.validRows[1].moneyMinor, BigInt.zero);
+        expect(parsed.validRows[1].discountMinor, BigInt.from(10000));
+      },
+    );
   });
 
   group('OOXML Embedded Images, ZIP Bundle Guard & Unsupported Header Scope', () {

@@ -148,12 +148,12 @@ void main() {
           throwsA(isA<Failure>()),
         );
 
-        // Discount passed on a transfer is stripped cleanly.
+        // Discount passed on a transfer persists discountMinor and dual-sided curr snapshot.
         final txId = await ledger.saveRecord(
-          commandId: 'tx-ignore-disc',
+          commandId: 'tx-persist-disc',
           draft: RecordDraft(
             type: RecordType.transfer,
-            money: Money.parse('100.00'),
+            money: Money.parse('90.00'),
             bookId: defaultBookId,
             recordTime: 1700000000000,
             fromAssetId: cnyId,
@@ -161,7 +161,17 @@ void main() {
             discount: Money.parse('10.00'),
           ),
         );
-        expect((await recordRow(txId)).discountMinor, isNull);
+        final txRow = await recordRow(txId);
+        expect(txRow.moneyMinor, BigInt.from(9000));
+        expect(txRow.discountMinor, BigInt.from(1000));
+        final txSnap = RecordExtra.parse(txRow.extraInfo).currency!;
+        expect(txSnap.sourceCode, 'CNY');
+        expect(txSnap.sourceGross, BigInt.from(9000));
+        expect(txSnap.assetCode, 'USD');
+        // Gross 100.00 CNY converted to USD at 1 USD = 7.20 CNY -> 13.89 USD (1389 minor)
+        expect(txSnap.assetNet, BigInt.from(1389));
+        expect(txSnap.baseAmount, BigInt.from(9000));
+        expect(txSnap.baseDiscount, BigInt.from(1000));
       },
     );
 

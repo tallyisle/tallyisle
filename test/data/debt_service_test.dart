@@ -10,10 +10,13 @@ import 'package:tallyisle/data/debt/debt_service.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/data/repo/debt_queries.dart';
 import 'package:tallyisle/data/repo/ledger_queries.dart';
+import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/asset_overview.dart';
+import 'package:tallyisle/domain/rules/data_health_rules.dart';
 import 'package:tallyisle/domain/rules/debt_rules.dart';
 import 'package:tallyisle/domain/rules/income_expense.dart';
+import 'package:tallyisle/domain/rules/reconciliation.dart';
 
 Money m(String text, [String currency = 'CNY']) =>
     Money.parse(text, currency: currency);
@@ -414,5 +417,534 @@ void main() {
         isA<Failure>().having((f) => f.code, 'code', FailureCode.validation),
       ),
     );
+  });
+
+  group('Borrowing repayment discount (type=7)', () {
+    Future<DataHealthReport> runHealthCheck() async {
+      final assets = await db.select(db.assets).get();
+      final records = await db.select(db.records).get();
+      final books = await db.select(db.accountBooks).get();
+      final categories = await db.select(db.recordCategories).get();
+      final tags = await db.select(db.tags).get();
+      final tagRecords = await db.select(db.tagRecords).get();
+      final currencies = await db.select(db.currencies).get();
+      return evaluateDataHealth(
+        assets: [
+          for (final a in assets)
+            HealthAssetRow(
+              id: a.id,
+              name: a.name,
+              type: a.type,
+              subType: a.subType,
+              status: a.status,
+              balanceMinor: a.balanceMinor,
+              initMoneyMinor: a.initMoneyMinor,
+              currency: a.currency,
+              extraInfo: a.extraInfo,
+              loanInfo: a.loanInfo,
+              creditInfo: a.creditInfo,
+              fixedDepositInfo: a.fixedDepositInfo,
+            ),
+        ],
+        records: [
+          for (final r in records)
+            HealthRecordRow(
+              recordId: r.recordId,
+              type: r.type,
+              subType: r.subType,
+              moneyMinor: r.moneyMinor,
+              recordTime: r.recordTime,
+              createDate: r.createDate,
+              recordCatId: r.recordCatId,
+              assetId: r.assetId,
+              fromAssetId: r.fromAssetId,
+              toAssetId: r.toAssetId,
+              accountBookId: r.accountBookId,
+              installment: r.installment,
+              relInfo: r.relInfo,
+              extraInfo: r.extraInfo,
+            ),
+        ],
+        books: [
+          for (final b in books)
+            HealthBookRow(id: b.id, name: b.name, extraInfo: b.extraInfo),
+        ],
+        categories: [
+          for (final c in categories)
+            HealthCategoryRow(
+              id: c.id,
+              name: c.name,
+              accountBookId: c.accountBookId,
+              parentCatId: c.parentCatId,
+              extraInfo: c.extraInfo,
+            ),
+        ],
+        tags: [
+          for (final t in tags)
+            HealthTagRow(tagId: t.tagId, name: t.name, extraInfo: t.extraInfo),
+        ],
+        tagRecords: [
+          for (final tr in tagRecords)
+            HealthTagRecordRow(tagId: tr.tagId, recordId: tr.recordId),
+        ],
+        rates: RateTable.usable([
+          for (final c in currencies)
+            (code: c.code, rateToAnchor: c.rateToAnchor),
+        ]),
+        nowMs: 1700300000000,
+      );
+    }
+
+    test(
+      'CNY->CNY partial discount, edit, clear, full coupon auto-settle, delete rollback, recon & data health',
+      () async {
+        final bank = await createCash('招行储蓄', '5000.00');
+        const day1 = 1700000000000;
+        const day2 = 1700086400000;
+        const day3 = 1700172800000;
+
+        final debtId = await debtService.createDebt(
+          commandId: cmd(),
+          subType: AssetType.debtBorrow,
+          name: '花呗借入测试',
+          principal: m('1000.00'),
+          bookId: 1,
+          startDate: day1,
+          fundingAssetId: bank,
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(600000));
+        expect((await assetRow(debtId)).balanceMinor, BigInt.from(100000));
+
+        // 1. Partial discount: repay 400.00 principal with 20.00 discount (+ 15.00 interest)
+        final repayId = await debtService.recordRepayment(
+          commandId: cmd(),
+          debtId: debtId,
+          principal: m('400.00'),
+          interest: m('15.00'),
+          discount: m('20.00'),
+          operateDate: day2,
+          bookId: 1,
+          fundingAssetId: bank,
+          remark: '满减券还款',
+        );
+
+        // Bank: 6000 - 380 (net principal) - 15 (interest) = 5605.00
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(560500));
+        // Debt principal: 1000 - 400 = 600.00
+        expect((await assetRow(debtId)).balanceMinor, BigInt.from(60000));
+        expect((await assetRow(debtId)).status, AssetStatus.active);
+
+        final repayRow = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(repayId))).getSingle();
+        expect(repayRow.type, RecordType.repay);
+        expect(repayRow.moneyMinor, BigInt.from(38000));
+        expect(repayRow.discountMinor, BigInt.from(2000));
+        final snap = RecordExtra.parse(repayRow.extraInfo).currency!;
+        expect(snap.sourceCode, 'CNY');
+        expect(snap.sourceGross, BigInt.from(40000));
+        expect(snap.assetCode, 'CNY');
+        expect(snap.assetNet, BigInt.from(38000));
+        expect(snap.baseCode, 'CNY');
+        expect(snap.baseAmount, BigInt.from(38000));
+        expect(snap.assetDiscount, BigInt.from(2000));
+        expect(snap.baseDiscount, BigInt.from(2000));
+
+        // Stats: type=7 is strictly neutral, only interest 15.00 counts as expense
+        final recsAfter1 = await debtQueries.watchDebtRecords(debtId).first;
+        final stats1 = aggregateIncomeExpense(recsAfter1.map(statEntryOf));
+        expect(stats1.income, BigInt.zero);
+        expect(stats1.expense, BigInt.from(1500));
+
+        // Reconciliation on bank walks back cleanly to 5000.00 initial balance
+        final bankRecs =
+            await (db.select(db.records)
+                  ..where(
+                    (t) =>
+                        t.fromAssetId.equals(bank) |
+                        t.toAssetId.equals(bank) |
+                        t.assetId.equals(bank),
+                  )
+                  ..orderBy([
+                    (t) => OrderingTerm.desc(t.recordTime),
+                    (t) => OrderingTerm.desc(t.recordId),
+                  ]))
+                .get();
+        final reconMap = computeReconciliationBalances(
+          currentBalance: (await assetRow(bank)).balanceMinor,
+          accountId: bank,
+          accountCurrency: 'CNY',
+          records: [
+            for (final r in bankRecs)
+              ReconRecord(
+                id: r.recordId,
+                type: r.type,
+                subType: r.subType,
+                moneyMinor: r.moneyMinor,
+                discountMinor: r.discountMinor,
+                recordTime: r.recordTime,
+                assetId: r.assetId,
+                fromAssetId: r.fromAssetId,
+                toAssetId: r.toAssetId,
+                currency: RecordExtra.parse(r.extraInfo).currency,
+              ),
+          ],
+        );
+        expect(
+          reconMap[repayId],
+          BigInt.from(562000),
+        ); // 6000 - 380 before +2ms interest
+        expect((await runHealthCheck()).isHealthy, isTrue);
+
+        // 2. Edit discount: 20.00 -> 50.00 (bank refunded +30.00 -> 5635.00, debt still 600.00)
+        await debtService.updateDebtRecord(
+          commandId: cmd(),
+          recordId: repayId,
+          amount: m('400.00'),
+          discount: m('50.00'),
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(563500));
+        expect((await assetRow(debtId)).balanceMinor, BigInt.from(60000));
+        final edited1 = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(repayId))).getSingle();
+        expect(edited1.moneyMinor, BigInt.from(35000));
+        expect(edited1.discountMinor, BigInt.from(5000));
+        expect((await runHealthCheck()).isHealthy, isTrue);
+
+        // 3. Full discount coupon for remaining 600.00 -> actualFunding == 0, auto-settles!
+        final fullCouponId = await debtService.recordRepayment(
+          commandId: cmd(),
+          debtId: debtId,
+          principal: m('600.00'),
+          discount: m('600.00'),
+          operateDate: day3,
+          bookId: 1,
+          fundingAssetId: bank,
+          remark: '全额免单券',
+        );
+        // Bank balance completely untouched (5635.00), debt auto-settled!
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(563500));
+        expect((await assetRow(debtId)).balanceMinor, BigInt.zero);
+        expect((await assetRow(debtId)).status, AssetStatus.settled);
+        final fullRow = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(fullCouponId))).getSingle();
+        expect(fullRow.moneyMinor, BigInt.zero);
+        expect(fullRow.discountMinor, BigInt.from(60000));
+        final fullSnap = RecordExtra.parse(fullRow.extraInfo).currency!;
+        expect(fullSnap.sourceGross, BigInt.from(60000));
+        expect(fullSnap.assetNet, BigInt.zero);
+        expect(fullSnap.baseAmount, BigInt.zero);
+        expect(fullSnap.assetDiscount, BigInt.from(60000));
+        expect(fullSnap.baseDiscount, BigInt.from(60000));
+        expect((await runHealthCheck()).isHealthy, isTrue);
+
+        // 4. Delete full-coupon repayment -> bank stays 5635.00, debt reopens to 600.00
+        await debtService.deleteDebtRecord(
+          commandId: cmd(),
+          recordId: fullCouponId,
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(563500));
+        expect((await assetRow(debtId)).balanceMinor, BigInt.from(60000));
+        expect((await assetRow(debtId)).status, AssetStatus.active);
+
+        // 5. Clear discount via updateDebtRecord -> bank pays extra 50.00 (5585.00), discountMinor & extraInfo cleared
+        await debtService.updateDebtRecord(
+          commandId: cmd(),
+          recordId: repayId,
+          amount: m('400.00'),
+          discount: m('0.00'),
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(558500));
+        final cleared = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(repayId))).getSingle();
+        expect(cleared.moneyMinor, BigInt.from(40000));
+        expect(cleared.discountMinor, isNull);
+        expect(cleared.extraInfo, isNull);
+        expect((await runHealthCheck()).isHealthy, isTrue);
+
+        // 6. Re-apply 25.00 discount then delete single record -> refunds exact 375.00
+        await debtService.updateDebtRecord(
+          commandId: cmd(),
+          recordId: repayId,
+          amount: m('400.00'),
+          discount: m('25.00'),
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(561000));
+        await debtService.deleteDebtRecord(commandId: cmd(), recordId: repayId);
+        // Bank: 5610 + 375 = 5985.00 (6000 - 15 interest); Debt: 1000.00
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(598500));
+        expect((await assetRow(debtId)).balanceMinor, BigInt.from(100000));
+        expect((await runHealthCheck()).isHealthy, isTrue);
+      },
+    );
+
+    test(
+      'cross-currency repayments with discount (CNY debt<-USD wallet & USD debt<-CNY bank) conserve balances & health',
+      () async {
+        await currencyService.saveCurrency(
+          commandId: cmd(),
+          code: 'USD',
+          name: '美元',
+          symbol: r'$',
+          price: '8', // 1 USD = 8 CNY
+        );
+        final cnyBank = await createCash('人民币卡', '5000.00');
+        final usdWallet = await createCash('美元钱包', '200.00', currency: 'USD');
+
+        // Case A: CNY debt (1000 CNY) repaid from USD wallet (400 CNY = 50 USD gross, 10 USD discount -> 40 USD net)
+        final cnyDebtId = await debtService.createDebt(
+          commandId: cmd(),
+          subType: AssetType.debtBorrow,
+          name: '人民币借入',
+          principal: m('1000.00'),
+          bookId: 1,
+          startDate: 1700000000000,
+        );
+        final repayUsdId = await debtService.recordRepayment(
+          commandId: cmd(),
+          debtId: cnyDebtId,
+          principal: m('400.00'),
+          discount: m('10.00', 'USD'),
+          operateDate: 1700086400000,
+          bookId: 1,
+          fundingAssetId: usdWallet,
+        );
+        expect(
+          (await assetRow(usdWallet)).balanceMinor,
+          BigInt.from(16000),
+        ); // 200 - 40 USD
+        expect(
+          (await assetRow(cnyDebtId)).balanceMinor,
+          BigInt.from(60000),
+        ); // 1000 - 400 CNY
+        final repayUsdRow = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(repayUsdId))).getSingle();
+        expect(repayUsdRow.moneyMinor, BigInt.from(4000));
+        expect(repayUsdRow.discountMinor, BigInt.from(1000));
+        final snapA = RecordExtra.parse(repayUsdRow.extraInfo).currency!;
+        expect(snapA.sourceCode, 'CNY');
+        expect(snapA.sourceGross, BigInt.from(40000));
+        expect(snapA.assetCode, 'USD');
+        expect(snapA.assetNet, BigInt.from(4000));
+        expect(snapA.baseCode, 'CNY');
+        expect(snapA.baseAmount, BigInt.from(32000)); // 40 USD * 8
+        expect(snapA.assetDiscount, BigInt.from(1000));
+        expect(snapA.baseDiscount, BigInt.from(8000)); // 10 USD * 8
+
+        // Case B: USD debt (100 USD) repaid from CNY bank (50 USD = 400 CNY gross, 50 CNY discount -> 350 CNY net)
+        final usdDebtId = await debtService.createDebt(
+          commandId: cmd(),
+          subType: AssetType.debtBorrow,
+          name: '美元借入',
+          principal: m('100.00', 'USD'),
+          bookId: 1,
+          startDate: 1700000000000,
+          currency: 'USD',
+        );
+        final repayCnyId = await debtService.recordRepayment(
+          commandId: cmd(),
+          debtId: usdDebtId,
+          principal: m('50.00', 'USD'),
+          discount: m('50.00', 'CNY'),
+          operateDate: 1700086400000,
+          bookId: 1,
+          fundingAssetId: cnyBank,
+        );
+        expect(
+          (await assetRow(cnyBank)).balanceMinor,
+          BigInt.from(465000),
+        ); // 5000 - 350 CNY
+        expect(
+          (await assetRow(usdDebtId)).balanceMinor,
+          BigInt.from(5000),
+        ); // 100 - 50 USD
+        final repayCnyRow = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(repayCnyId))).getSingle();
+        expect(repayCnyRow.moneyMinor, BigInt.from(35000));
+        expect(repayCnyRow.discountMinor, BigInt.from(5000));
+        final snapB = RecordExtra.parse(repayCnyRow.extraInfo).currency!;
+        expect(snapB.sourceCode, 'USD');
+        expect(snapB.sourceGross, BigInt.from(5000));
+        expect(snapB.assetCode, 'CNY');
+        expect(snapB.assetNet, BigInt.from(35000));
+        expect(snapB.baseCode, 'CNY');
+        expect(snapB.baseAmount, BigInt.from(35000));
+        expect(snapB.assetDiscount, BigInt.from(5000));
+        expect(snapB.baseDiscount, BigInt.from(5000));
+
+        expect((await runHealthCheck()).isHealthy, isTrue);
+
+        // Delete both records -> exact rollback
+        await debtService.deleteDebtRecord(
+          commandId: cmd(),
+          recordId: repayUsdId,
+        );
+        await debtService.deleteDebtRecord(
+          commandId: cmd(),
+          recordId: repayCnyId,
+        );
+        expect((await assetRow(usdWallet)).balanceMinor, BigInt.from(20000));
+        expect((await assetRow(cnyBank)).balanceMinor, BigInt.from(500000));
+        expect((await assetRow(cnyDebtId)).balanceMinor, BigInt.from(100000));
+        expect((await assetRow(usdDebtId)).balanceMinor, BigInt.from(10000));
+        expect((await runHealthCheck()).isHealthy, isTrue);
+      },
+    );
+
+    test('validation rejects invalid discount usages', () async {
+      final bank = await createCash('校验卡', '5000.00');
+      final borrowId = await debtService.createDebt(
+        commandId: cmd(),
+        subType: AssetType.debtBorrow,
+        name: '借入项目',
+        principal: m('500.00'),
+        bookId: 1,
+        startDate: 1700000000000,
+        fundingAssetId: bank,
+      );
+      final lendId = await debtService.createDebt(
+        commandId: cmd(),
+        subType: AssetType.debtLend,
+        name: '借出项目',
+        principal: m('500.00'),
+        bookId: 1,
+        startDate: 1700000000000,
+        fundingAssetId: bank,
+      );
+
+      // 1. Lending collection (type=8) cannot have discount > 0
+      await expectLater(
+        debtService.recordRepayment(
+          commandId: cmd(),
+          debtId: lendId,
+          principal: m('100.00'),
+          discount: m('10.00'),
+          operateDate: 1700086400000,
+          bookId: 1,
+          fundingAssetId: bank,
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.validation),
+        ),
+      );
+
+      // 2. Pure interest (principal == 0) cannot have discount > 0
+      await expectLater(
+        debtService.recordRepayment(
+          commandId: cmd(),
+          debtId: borrowId,
+          principal: m('0.00'),
+          interest: m('20.00'),
+          discount: m('5.00'),
+          operateDate: 1700086400000,
+          bookId: 1,
+          fundingAssetId: bank,
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.validation),
+        ),
+      );
+
+      // 3. No funding account selected cannot have discount > 0
+      await expectLater(
+        debtService.recordRepayment(
+          commandId: cmd(),
+          debtId: borrowId,
+          principal: m('100.00'),
+          discount: m('5.00'),
+          operateDate: 1700086400000,
+          bookId: 1,
+          fundingAssetId: noRef,
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.validation),
+        ),
+      );
+
+      // 4. Negative discount rejected
+      await expectLater(
+        debtService.recordRepayment(
+          commandId: cmd(),
+          debtId: borrowId,
+          principal: m('100.00'),
+          discount: m('-1.00'),
+          operateDate: 1700086400000,
+          bookId: 1,
+          fundingAssetId: bank,
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.validation),
+        ),
+      );
+
+      // 5. discount > fundingGross rejected
+      await expectLater(
+        debtService.recordRepayment(
+          commandId: cmd(),
+          debtId: borrowId,
+          principal: m('100.00'),
+          discount: m('100.01'),
+          operateDate: 1700086400000,
+          bookId: 1,
+          fundingAssetId: bank,
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.validation),
+        ),
+      );
+
+      // 6. updateDebtRecord rejects discount > 0 on borrowIn (type=5) and on repay with no funding or overflow
+      final borrowRecs = await debtQueries.watchDebtRecords(borrowId).first;
+      final borrowInId = borrowRecs.first.recordId;
+      await expectLater(
+        debtService.updateDebtRecord(
+          commandId: cmd(),
+          recordId: borrowInId,
+          amount: m('500.00'),
+          discount: m('10.00'),
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.validation),
+        ),
+      );
+
+      final repayId = await debtService.recordRepayment(
+        commandId: cmd(),
+        debtId: borrowId,
+        principal: m('100.00'),
+        discount: m('10.00'),
+        operateDate: 1700086400000,
+        bookId: 1,
+        fundingAssetId: bank,
+      );
+      await expectLater(
+        debtService.updateDebtRecord(
+          commandId: cmd(),
+          recordId: repayId,
+          amount: m('100.00'),
+          fundingAssetId: noRef,
+          discount: m('10.00'),
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.validation),
+        ),
+      );
+      await expectLater(
+        debtService.updateDebtRecord(
+          commandId: cmd(),
+          recordId: repayId,
+          amount: m('100.00'),
+          discount: m('120.00'),
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.validation),
+        ),
+      );
+    });
   });
 }

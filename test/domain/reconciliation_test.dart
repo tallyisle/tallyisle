@@ -287,6 +287,121 @@ void main() {
         y(45), // 50 - 5
       );
     });
+
+    test(
+      'discounted transfer & debt repayment select actualOut on source and full targetIn on target',
+      () {
+        // Same-currency discounted transfer: 998 out of A, 1000 into credit card B
+        final sameCurrTx = ReconRecord(
+          id: 'tx-disc-cny',
+          type: RecordType.transfer,
+          moneyMinor: y(998),
+          discountMinor: y(2),
+          fromAssetId: accountA,
+          toAssetId: accountB,
+          currency: CurrencySnapshot(
+            sourceCode: 'CNY',
+            sourceGross: y(998),
+            assetCode: 'CNY',
+            assetNet: y(1000),
+            baseCode: 'CNY',
+            baseAmount: y(998),
+            assetDiscount: y(2),
+            baseDiscount: y(2),
+          ),
+        );
+        expect(
+          recordForwardDelta(
+            record: sameCurrTx,
+            accountId: accountA,
+            accountCurrency: 'CNY',
+          ),
+          -y(998),
+        );
+        expect(
+          recordForwardDelta(
+            record: sameCurrTx,
+            accountId: accountB,
+            accountCurrency: 'CNY',
+          ),
+          y(1000),
+        );
+
+        // Full-waiver coupon transfer: 0 out of A, 100 into B
+        final fullWaiverTx = ReconRecord(
+          id: 'tx-disc-free',
+          type: RecordType.transfer,
+          moneyMinor: BigInt.zero,
+          discountMinor: y(100),
+          fromAssetId: accountA,
+          toAssetId: accountB,
+          currency: CurrencySnapshot(
+            sourceCode: 'CNY',
+            sourceGross: BigInt.zero,
+            assetCode: 'CNY',
+            assetNet: y(100),
+            baseCode: 'CNY',
+            baseAmount: BigInt.zero,
+            assetDiscount: y(100),
+            baseDiscount: y(100),
+          ),
+        );
+        expect(
+          recordForwardDelta(
+            record: fullWaiverTx,
+            accountId: accountA,
+            accountCurrency: 'CNY',
+          ),
+          BigInt.zero,
+        );
+        expect(
+          recordForwardDelta(
+            record: fullWaiverTx,
+            accountId: accountB,
+            accountCurrency: 'CNY',
+          ),
+          y(100),
+        );
+
+        // Backward walk on credit card B (started at -1100, +1000 then +100 -> 0)
+        final cardWalk = computeReconciliationBalances(
+          currentBalance: BigInt.zero,
+          accountId: accountB,
+          accountCurrency: 'CNY',
+          records: [fullWaiverTx, sameCurrTx],
+        );
+        expect(cardWalk['tx-disc-free'], BigInt.zero);
+        expect(cardWalk['tx-disc-cny'], -y(100));
+
+        // Discounted debt repayment (type=7): principal 100, actual funding 98
+        final debtRepay = ReconRecord(
+          id: 'repay-disc',
+          type: RecordType.repay,
+          moneyMinor: y(98),
+          discountMinor: y(2),
+          fromAssetId: accountA,
+          toAssetId: 99,
+          currency: CurrencySnapshot(
+            sourceCode: 'CNY',
+            sourceGross: y(100),
+            assetCode: 'CNY',
+            assetNet: y(98),
+            baseCode: 'CNY',
+            baseAmount: y(98),
+            assetDiscount: y(2),
+            baseDiscount: y(2),
+          ),
+        );
+        expect(
+          recordForwardDelta(
+            record: debtRepay,
+            accountId: accountA,
+            accountCurrency: 'CNY',
+          ),
+          -y(98),
+        );
+      },
+    );
   });
 
   group('Forward balanceEffects inversion round-trip', () {

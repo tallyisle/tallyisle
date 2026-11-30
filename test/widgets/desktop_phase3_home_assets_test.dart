@@ -470,6 +470,7 @@ void main() {
       expect(find.text('NEW_RECORD_ROUTE'), findsOneWidget);
       final dupUri = Uri.parse(lastPushedUri!);
       expect(dupUri.path, '/record/new');
+      expect(dupUri.queryParameters['copyFrom'], recordId);
       expect(dupUri.queryParameters['type'], '${RecordType.expense}');
       expect(dupUri.queryParameters['cat'], '$catId');
       expect(dupUri.queryParameters['asset'], '$assetId');

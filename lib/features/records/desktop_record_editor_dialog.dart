@@ -68,6 +68,7 @@ Widget _buildDesktopRecordDialogShell(
 DialogRoute<String> createDesktopRecordEditorDialogRoute(
   BuildContext context, {
   String? recordId,
+  String? copyFromRecordId,
   int? initialType,
   int? initialCategory,
   int? initialTemplateId,
@@ -89,6 +90,7 @@ DialogRoute<String> createDesktopRecordEditorDialogRoute(
       child: RecordEditorPage(
         embeddedInDesktopDialog: true,
         recordId: recordId,
+        copyFromRecordId: copyFromRecordId,
         initialType: initialType,
         initialCategory: initialCategory,
         initialTemplateId: initialTemplateId,
@@ -112,6 +114,7 @@ DialogRoute<String> createDesktopRecordEditorDialogRoute(
 Future<String?> showDesktopRecordEditorDialog(
   BuildContext context, {
   String? recordId,
+  String? copyFromRecordId,
   int? initialType,
   int? initialCategory,
   int? initialTemplateId,
@@ -134,6 +137,7 @@ Future<String?> showDesktopRecordEditorDialog(
     createDesktopRecordEditorDialogRoute(
       navContext,
       recordId: recordId,
+      copyFromRecordId: copyFromRecordId,
       initialType: initialType,
       initialCategory: initialCategory,
       initialTemplateId: initialTemplateId,
@@ -160,6 +164,7 @@ class DesktopRecordDialogPage<T> extends Page<T> {
     super.restorationId,
     this.child,
     this.recordId,
+    this.copyFromRecordId,
     this.initialType,
     this.initialCategory,
     this.initialTemplateId,
@@ -179,6 +184,7 @@ class DesktopRecordDialogPage<T> extends Page<T> {
 
   final Widget? child;
   final String? recordId;
+  final String? copyFromRecordId;
   final int? initialType;
   final int? initialCategory;
   final int? initialTemplateId;
@@ -202,6 +208,7 @@ class DesktopRecordDialogPage<T> extends Page<T> {
         RecordEditorPage(
           embeddedInDesktopDialog: true,
           recordId: recordId,
+          copyFromRecordId: copyFromRecordId,
           initialType: initialType,
           initialCategory: initialCategory,
           initialTemplateId: initialTemplateId,

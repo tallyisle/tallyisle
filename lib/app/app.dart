@@ -245,13 +245,20 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   static const int _maxDeferredExternalItems = 64;
   int _deepLinkSeq = 0;
   int _capturedEventSeq = 0;
+  AppLifecycleState? _lifecycleState;
   bool _disposed = false;
   bool _syncRunning = false;
   bool _pendingResync = false;
 
+  bool get _isBackgroundedLifecycle {
+    final state = _lifecycleState ?? WidgetsBinding.instance.lifecycleState;
+    return state != null && state != AppLifecycleState.resumed;
+  }
+
   @override
   void initState() {
     super.initState();
+    _lifecycleState = WidgetsBinding.instance.lifecycleState;
     WidgetsBinding.instance.addObserver(this);
     _lifecycleListener = _AppExitLifecycleListener(
       onExitRequested: _handleExitRequested,
@@ -529,6 +536,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (_disposed || !mounted) return;
+    _lifecycleState = state;
     if (state == AppLifecycleState.resumed) {
       ref.read(appLockSessionProvider.notifier).onAppResumed();
       ref
@@ -829,9 +837,23 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       return;
     }
     try {
+      final startedInBackground = _isBackgroundedLifecycle;
       final service = await ref.read(autoBillServiceProvider.future);
       if (_disposed || !mounted) return;
-      await service.ingestCapturedEvent(event, index: _capturedEventSeq++);
+      final forceDraftOnly = startedInBackground || _isBackgroundedLifecycle;
+      if (forceDraftOnly) {
+        final backupSvc = await ref.read(tallyBackupServiceProvider.future);
+        if (_disposed || !mounted) return;
+        await backupSvc.runInBackgroundCaptureScope(
+          () => service.ingestCapturedEvent(
+            event,
+            index: _capturedEventSeq++,
+            forceDraftOnly: true,
+          ),
+        );
+      } else {
+        await service.ingestCapturedEvent(event, index: _capturedEventSeq++);
+      }
     } catch (_) {
       // Non-blocking capture event ingestion.
     }
@@ -911,7 +933,15 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
         }
       }
       if (await _isAppLockedNow()) return;
-      await service.ingestCapturedEvents();
+      if (_isBackgroundedLifecycle) {
+        final backupSvc = await ref.read(tallyBackupServiceProvider.future);
+        if (_disposed || !mounted) return;
+        await backupSvc.runInBackgroundCaptureScope(
+          () => service.ingestCapturedEvents(forceDraftOnly: true),
+        );
+      } else {
+        await service.ingestCapturedEvents();
+      }
       if (_disposed || !mounted) return;
       final notif = await service.getNotificationListenerStatus();
       final a11y = await service.getAccessibilityStatus();

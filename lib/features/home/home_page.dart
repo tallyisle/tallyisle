@@ -121,6 +121,7 @@ String _buildDuplicateRecordRoute(LedgerRecord r) {
   }
 
   final query = <String, String>{
+    'copyFrom': r.recordId,
     'type': '$targetType',
     if (amountStr != null) 'amount': amountStr,
     if (toAmountStr != null) 'toAmount': toAmountStr,
@@ -543,11 +544,263 @@ class HomePendingDraftsBanner extends StatelessWidget {
   }
 }
 
-class _HomeBody extends ConsumerWidget {
+class _PinnedHomePeriodHeaderDelegate extends SliverPersistentHeaderDelegate {
+  const _PinnedHomePeriodHeaderDelegate({
+    required this.surfaceColor,
+    required this.periodTitle,
+    required this.periodOffset,
+    required this.isExpandedDesktop,
+    required this.showWideAssetPill,
+    required this.hideAssetMoney,
+    required this.assetOverview,
+    required this.onPreviousPeriod,
+    required this.onNextPeriod,
+    required this.onPickPeriod,
+    required this.onResetPeriod,
+    required this.onOpenAssets,
+    required this.textScale,
+    required this.colorScheme,
+    required this.textTheme,
+  });
+
+  static const double kHeight = 48.0;
+
+  final Color surfaceColor;
+  final String periodTitle;
+  final int periodOffset;
+  final bool isExpandedDesktop;
+  final bool showWideAssetPill;
+  final bool hideAssetMoney;
+  final AssetOverview? assetOverview;
+  final VoidCallback onPreviousPeriod;
+  final VoidCallback onNextPeriod;
+  final VoidCallback onPickPeriod;
+  final VoidCallback onResetPeriod;
+  final VoidCallback? onOpenAssets;
+  final TextScaler textScale;
+  final ColorScheme colorScheme;
+  final TextTheme textTheme;
+
+  @override
+  double get minExtent => kHeight;
+
+  @override
+  double get maxExtent => kHeight;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Material(
+      key: const Key('home-pinned-period-header'),
+      color: scheme.surface,
+      child: SizedBox(
+        height: kHeight,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: isExpandedDesktop
+              ? _buildExpandedContent(theme, scheme)
+              : _buildCompactContent(theme),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCompactContent(ThemeData theme) {
+    return Row(
+      children: [
+        IconButton(
+          tooltip: '上一期',
+          visualDensity: VisualDensity.compact,
+          constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+          padding: EdgeInsets.zero,
+          style: const ButtonStyle(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          onPressed: onPreviousPeriod,
+          icon: const Icon(Icons.chevron_left),
+        ),
+        Expanded(
+          child: Center(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: InkWell(
+                    key: const Key('home-period-picker-trigger'),
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: onPickPeriod,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      child: Text(
+                        periodTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.titleMedium,
+                      ),
+                    ),
+                  ),
+                ),
+                if (periodOffset != 0) ...[
+                  const SizedBox(width: 6),
+                  _HomeResetPeriodPill(onTap: onResetPeriod),
+                ],
+              ],
+            ),
+          ),
+        ),
+        IconButton(
+          tooltip: '下一期',
+          visualDensity: VisualDensity.compact,
+          constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+          padding: EdgeInsets.zero,
+          style: const ButtonStyle(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          onPressed: onNextPeriod,
+          icon: const Icon(Icons.chevron_right),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildExpandedContent(ThemeData theme, ColorScheme scheme) {
+    final periodStrip = Container(
+      decoration: BoxDecoration(
+        color: tallyCardColorFromScheme(scheme),
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            tooltip: '上一期',
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+            padding: EdgeInsets.zero,
+            style: const ButtonStyle(
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: onPreviousPeriod,
+            icon: const Icon(Icons.chevron_left, size: 20),
+          ),
+          ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 96),
+            child: InkWell(
+              key: const Key('home-period-picker-trigger'),
+              borderRadius: BorderRadius.circular(8),
+              onTap: onPickPeriod,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                child: Text(
+                  periodTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: '下一期',
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+            padding: EdgeInsets.zero,
+            style: const ButtonStyle(
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: onNextPeriod,
+            icon: const Icon(Icons.chevron_right, size: 20),
+          ),
+          if (periodOffset != 0) ...[
+            const SizedBox(width: 2),
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: _HomeResetPeriodPill(onTap: onResetPeriod),
+            ),
+          ],
+        ],
+      ),
+    );
+
+    if (showWideAssetPill && onOpenAssets != null) {
+      return Row(
+        children: [
+          periodStrip,
+          const SizedBox(width: 12),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: _DesktopAssetSummaryPill(
+                overview: assetOverview,
+                hideMoney: hideAssetMoney,
+                onTap: onOpenAssets!,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Row(children: [Flexible(child: periodStrip)]);
+  }
+
+  @override
+  bool shouldRebuild(covariant _PinnedHomePeriodHeaderDelegate oldDelegate) {
+    return surfaceColor != oldDelegate.surfaceColor ||
+        periodTitle != oldDelegate.periodTitle ||
+        periodOffset != oldDelegate.periodOffset ||
+        isExpandedDesktop != oldDelegate.isExpandedDesktop ||
+        showWideAssetPill != oldDelegate.showWideAssetPill ||
+        hideAssetMoney != oldDelegate.hideAssetMoney ||
+        assetOverview?.netAsset != oldDelegate.assetOverview?.netAsset ||
+        assetOverview?.totalAsset != oldDelegate.assetOverview?.totalAsset ||
+        assetOverview?.totalLiabilities !=
+            oldDelegate.assetOverview?.totalLiabilities ||
+        textScale != oldDelegate.textScale ||
+        colorScheme != oldDelegate.colorScheme ||
+        textTheme != oldDelegate.textTheme;
+  }
+}
+
+class _HomeBody extends ConsumerStatefulWidget {
   const _HomeBody();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_HomeBody> createState() => _HomeBodyState();
+}
+
+class _HomeBodyState extends ConsumerState<_HomeBody> {
+  final ScrollController _scrollController = ScrollController();
+  int? _lastBookId;
+  int? _lastPeriodOffset;
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _resetScrollToTop() {
+    if (_scrollController.hasClients && _scrollController.offset > 0) {
+      _scrollController.jumpTo(0);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final period = ref.watch(currentPeriodProvider);
     final summary = ref.watch(periodSummaryProvider);
     final records = ref.watch(periodRecordsProvider);
@@ -567,67 +820,55 @@ class _HomeBody extends ConsumerWidget {
     final periodOffset = ref.watch(periodOffsetProvider);
     final offset = ref.read(periodOffsetProvider.notifier);
 
+    _lastPeriodOffset ??= periodOffset;
+    if (bookId != null) {
+      _lastBookId ??= bookId;
+    }
+
+    ref.listen<int>(periodOffsetProvider, (prev, next) {
+      if (_lastPeriodOffset != null && _lastPeriodOffset != next) {
+        _resetScrollToTop();
+      }
+      _lastPeriodOffset = next;
+    });
+    ref.listen<AsyncValue<int>>(currentBookIdProvider, (prev, next) {
+      final nextId = next.value;
+      if (nextId == null) return;
+      if (_lastBookId != null && _lastBookId != nextId) {
+        _resetScrollToTop();
+      }
+      _lastBookId = nextId;
+    });
+
     final periodTitle = period.value == null
         ? ''
         : '${period.value!.year}年${period.value!.month}月';
+    final theme = Theme.of(context);
 
     return PeriodSwipeRegion(
       onPrevious: offset.previous,
       onNext: offset.next,
       child: CustomScrollView(
+        controller: _scrollController,
         slivers: [
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              child: Row(
-                children: [
-                  IconButton(
-                    tooltip: '上一期',
-                    onPressed: offset.previous,
-                    icon: const Icon(Icons.chevron_left),
-                  ),
-                  Expanded(
-                    child: Center(
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: InkWell(
-                              key: const Key('home-period-picker-trigger'),
-                              borderRadius: BorderRadius.circular(8),
-                              onTap: () => _openHomePeriodPicker(context, ref),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                child: Text(
-                                  periodTitle,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  textAlign: TextAlign.center,
-                                  style: Theme.of(
-                                    context,
-                                  ).textTheme.titleMedium,
-                                ),
-                              ),
-                            ),
-                          ),
-                          if (periodOffset != 0) ...[
-                            const SizedBox(width: 6),
-                            _HomeResetPeriodPill(onTap: offset.reset),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: '下一期',
-                    onPressed: offset.next,
-                    icon: const Icon(Icons.chevron_right),
-                  ),
-                ],
-              ),
+          SliverPersistentHeader(
+            pinned: true,
+            delegate: _PinnedHomePeriodHeaderDelegate(
+              surfaceColor: theme.colorScheme.surface,
+              periodTitle: periodTitle,
+              periodOffset: periodOffset,
+              isExpandedDesktop: false,
+              showWideAssetPill: false,
+              hideAssetMoney: settings.hideAssetMoney,
+              assetOverview: assetOverview,
+              onPreviousPeriod: offset.previous,
+              onNextPeriod: offset.next,
+              onPickPeriod: () => _openHomePeriodPicker(context, ref),
+              onResetPeriod: offset.reset,
+              onOpenAssets: null,
+              textScale: MediaQuery.textScalerOf(context),
+              colorScheme: theme.colorScheme,
+              textTheme: theme.textTheme,
             ),
           ),
           if (settings.showHomeAssetSummaryBanner)
@@ -816,7 +1057,7 @@ final _desktopRecordLocksProvider = StreamProvider<_DesktopRecordLocks>((
       });
 });
 
-class _DesktopHomeBody extends ConsumerWidget {
+class _DesktopHomeBody extends ConsumerStatefulWidget {
   const _DesktopHomeBody({
     required this.isExpandedDesktop,
     required this.selectedRecordId,
@@ -830,7 +1071,28 @@ class _DesktopHomeBody extends ConsumerWidget {
   final Future<void> Function(LedgerRecord) onDeleteRecord;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_DesktopHomeBody> createState() => _DesktopHomeBodyState();
+}
+
+class _DesktopHomeBodyState extends ConsumerState<_DesktopHomeBody> {
+  final ScrollController _scrollController = ScrollController();
+  int? _lastBookId;
+  int? _lastPeriodOffset;
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _resetScrollToTop() {
+    if (_scrollController.hasClients && _scrollController.offset > 0) {
+      _scrollController.jumpTo(0);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final period = ref.watch(currentPeriodProvider);
     final summary = ref.watch(periodSummaryProvider);
     final records = ref.watch(periodRecordsProvider);
@@ -854,148 +1116,139 @@ class _DesktopHomeBody extends ConsumerWidget {
     final periodOffset = ref.watch(periodOffsetProvider);
     final offset = ref.read(periodOffsetProvider.notifier);
 
+    _lastPeriodOffset ??= periodOffset;
+    if (bookId != null) {
+      _lastBookId ??= bookId;
+    }
+
+    ref.listen<int>(periodOffsetProvider, (prev, next) {
+      if (_lastPeriodOffset != null && _lastPeriodOffset != next) {
+        _resetScrollToTop();
+      }
+      _lastPeriodOffset = next;
+    });
+    ref.listen<AsyncValue<int>>(currentBookIdProvider, (prev, next) {
+      final nextId = next.value;
+      if (nextId == null) return;
+      if (_lastBookId != null && _lastBookId != nextId) {
+        _resetScrollToTop();
+      }
+      _lastBookId = nextId;
+    });
+
     final periodTitle = period.value == null
         ? ''
         : '${period.value!.year}年${period.value!.month}月';
+    final theme = Theme.of(context);
 
     return PeriodSwipeRegion(
       onPrevious: offset.previous,
       onNext: offset.next,
-      child: CustomScrollView(
-        slivers: [
-          if (isExpandedDesktop)
-            SliverToBoxAdapter(
-              child: _DesktopExpandedOverviewHeader(
-                periodTitle: periodTitle,
-                periodOffset: periodOffset,
-                onPreviousPeriod: offset.previous,
-                onNextPeriod: offset.next,
-                onPickPeriod: () => _openHomePeriodPicker(context, ref),
-                onResetPeriod: offset.reset,
-                summary: summary.value ?? IncomeExpense.zero,
-                showAssetBanner: settings.showHomeAssetSummaryBanner,
-                hideAssetMoney: settings.hideAssetMoney,
-                assetOverview: assetOverview,
-                onOpenAssets: () => context.go('/assets'),
-                showBudgetCard:
-                    settings.showHomeBudgetCard && periodOffset == 0,
-                onOpenBudget: () {
-                  ref.read(budgetOffsetProvider.notifier).reset();
-                  context.push('/budget');
-                },
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final wideExpandedHeader =
+              widget.isExpandedDesktop && constraints.maxWidth >= 560;
+          return CustomScrollView(
+            controller: _scrollController,
+            slivers: [
+              SliverPersistentHeader(
+                pinned: true,
+                delegate: _PinnedHomePeriodHeaderDelegate(
+                  surfaceColor: theme.colorScheme.surface,
+                  periodTitle: periodTitle,
+                  periodOffset: periodOffset,
+                  isExpandedDesktop: widget.isExpandedDesktop,
+                  showWideAssetPill:
+                      wideExpandedHeader && settings.showHomeAssetSummaryBanner,
+                  hideAssetMoney: settings.hideAssetMoney,
+                  assetOverview: assetOverview,
+                  onPreviousPeriod: offset.previous,
+                  onNextPeriod: offset.next,
+                  onPickPeriod: () => _openHomePeriodPicker(context, ref),
+                  onResetPeriod: offset.reset,
+                  onOpenAssets: () => context.go('/assets'),
+                  textScale: MediaQuery.textScalerOf(context),
+                  colorScheme: theme.colorScheme,
+                  textTheme: theme.textTheme,
+                ),
               ),
-            )
-          else ...[
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                child: Row(
-                  children: [
-                    IconButton(
-                      tooltip: '上一期',
-                      onPressed: offset.previous,
-                      icon: const Icon(Icons.chevron_left),
+              if (widget.isExpandedDesktop)
+                SliverToBoxAdapter(
+                  child: _DesktopExpandedOverviewHeader(
+                    summary: summary.value ?? IncomeExpense.zero,
+                    showNarrowAssetBanner:
+                        !wideExpandedHeader &&
+                        settings.showHomeAssetSummaryBanner,
+                    hideAssetMoney: settings.hideAssetMoney,
+                    assetOverview: assetOverview,
+                    onOpenAssets: () => context.go('/assets'),
+                    showBudgetCard:
+                        settings.showHomeBudgetCard && periodOffset == 0,
+                    onOpenBudget: () {
+                      ref.read(budgetOffsetProvider.notifier).reset();
+                      context.push('/budget');
+                    },
+                  ),
+                )
+              else ...[
+                if (settings.showHomeAssetSummaryBanner)
+                  SliverToBoxAdapter(
+                    child: _HomeAssetSummaryBanner(
+                      overview: assetOverview,
+                      hideMoney: settings.hideAssetMoney,
+                      onTap: () => context.go('/assets'),
                     ),
-                    Expanded(
-                      child: Center(
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Flexible(
-                              child: InkWell(
-                                key: const Key('home-period-picker-trigger'),
-                                borderRadius: BorderRadius.circular(8),
-                                onTap: () =>
-                                    _openHomePeriodPicker(context, ref),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 2,
-                                  ),
-                                  child: Text(
-                                    periodTitle,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    textAlign: TextAlign.center,
-                                    style: Theme.of(
-                                      context,
-                                    ).textTheme.titleMedium,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            if (periodOffset != 0) ...[
-                              const SizedBox(width: 6),
-                              _HomeResetPeriodPill(onTap: offset.reset),
-                            ],
-                          ],
-                        ),
-                      ),
+                  ),
+                SliverToBoxAdapter(
+                  child: _SummaryCard(summary.value ?? IncomeExpense.zero),
+                ),
+                if (settings.showHomeBudgetCard && periodOffset == 0)
+                  SliverToBoxAdapter(
+                    child: BudgetSummaryCard(
+                      fixedOffset: 0,
+                      hideWhenEmpty: true,
+                      onTap: () {
+                        ref.read(budgetOffsetProvider.notifier).reset();
+                        context.push('/budget');
+                      },
                     ),
-                    IconButton(
-                      tooltip: '下一期',
-                      onPressed: offset.next,
-                      icon: const Icon(Icons.chevron_right),
+                  ),
+              ],
+              if (showDraftBanner)
+                SliverToBoxAdapter(
+                  child: HomePendingDraftsBanner(draftCount: draftCount),
+                ),
+              ...switch (records) {
+                AsyncData(:final value) when value.isEmpty => [
+                  const SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: TallyEmptyState(
+                      icon: Icons.receipt_long_outlined,
+                      title: '本期暂无账单',
+                      subtitle: '记下一笔日常收支，清晰掌握本期账目流向',
                     ),
-                  ],
-                ),
-              ),
-            ),
-            if (settings.showHomeAssetSummaryBanner)
-              SliverToBoxAdapter(
-                child: _HomeAssetSummaryBanner(
-                  overview: assetOverview,
-                  onTap: () => context.go('/assets'),
-                ),
-              ),
-            SliverToBoxAdapter(
-              child: _SummaryCard(summary.value ?? IncomeExpense.zero),
-            ),
-            if (settings.showHomeBudgetCard && periodOffset == 0)
-              SliverToBoxAdapter(
-                child: BudgetSummaryCard(
-                  fixedOffset: 0,
-                  hideWhenEmpty: true,
-                  onTap: () {
-                    ref.read(budgetOffsetProvider.notifier).reset();
-                    context.push('/budget');
-                  },
-                ),
-              ),
-          ],
-          if (showDraftBanner)
-            SliverToBoxAdapter(
-              child: HomePendingDraftsBanner(draftCount: draftCount),
-            ),
-          ...switch (records) {
-            AsyncData(:final value) when value.isEmpty => [
-              const SliverFillRemaining(
-                hasScrollBody: false,
-                child: TallyEmptyState(
-                  icon: Icons.receipt_long_outlined,
-                  title: '本期暂无账单',
-                  subtitle: '记下一笔日常收支，清晰掌握本期账目流向',
-                ),
-              ),
+                  ),
+                ],
+                AsyncData(:final value) => [
+                  SliverList.list(
+                    children: _buildDesktopGrouped(
+                      context,
+                      value,
+                      categories,
+                      assets,
+                      locks,
+                    ),
+                  ),
+                  const SliverToBoxAdapter(child: SizedBox(height: 64)),
+                ],
+                AsyncError(:final error) => [
+                  SliverFillRemaining(child: ErrorView(error)),
+                ],
+                _ => [const SliverFillRemaining(child: Loading())],
+              },
             ],
-            AsyncData(:final value) => [
-              SliverList.list(
-                children: _buildDesktopGrouped(
-                  context,
-                  value,
-                  categories,
-                  assets,
-                  locks,
-                ),
-              ),
-              const SliverToBoxAdapter(child: SizedBox(height: 64)),
-            ],
-            AsyncError(:final error) => [
-              SliverFillRemaining(child: ErrorView(error)),
-            ],
-            _ => [const SliverFillRemaining(child: Loading())],
-          },
-        ],
+          );
+        },
       ),
     );
   }
@@ -1041,7 +1294,7 @@ class _DesktopHomeBody extends ConsumerWidget {
                   categoryIcon: info.categoryIcon,
                   parentCategoryIcon: info.parentCategoryIcon,
                   categoryColor: info.categoryColor,
-                  selected: selectedRecordId == r.recordId,
+                  selected: widget.selectedRecordId == r.recordId,
                   hasSavingsLink: locks.savingsRecordIds.contains(r.recordId),
                   hasFixedDepositLink: fdRecordIds.contains(r.recordId),
                   hasAdvanceChildren: locks.advanceOriginsWithChildren.contains(
@@ -1052,8 +1305,8 @@ class _DesktopHomeBody extends ConsumerWidget {
                       locks.siblingInstallmentKeys.contains(
                         r.installment!.trim(),
                       ),
-                  onOpenDetail: () => onOpenRecordDetail(r.recordId),
-                  onDelete: () => onDeleteRecord(r),
+                  onOpenDetail: () => widget.onOpenRecordDetail(r.recordId),
+                  onDelete: () => widget.onDeleteRecord(r),
                 );
               }(),
           ],
@@ -1064,14 +1317,8 @@ class _DesktopHomeBody extends ConsumerWidget {
 
 class _DesktopExpandedOverviewHeader extends ConsumerWidget {
   const _DesktopExpandedOverviewHeader({
-    required this.periodTitle,
-    required this.periodOffset,
-    required this.onPreviousPeriod,
-    required this.onNextPeriod,
-    required this.onPickPeriod,
-    required this.onResetPeriod,
     required this.summary,
-    required this.showAssetBanner,
+    required this.showNarrowAssetBanner,
     this.hideAssetMoney = false,
     required this.assetOverview,
     required this.onOpenAssets,
@@ -1079,14 +1326,8 @@ class _DesktopExpandedOverviewHeader extends ConsumerWidget {
     required this.onOpenBudget,
   });
 
-  final String periodTitle;
-  final int periodOffset;
-  final VoidCallback onPreviousPeriod;
-  final VoidCallback onNextPeriod;
-  final VoidCallback onPickPeriod;
-  final VoidCallback onResetPeriod;
   final IncomeExpense summary;
-  final bool showAssetBanner;
+  final bool showNarrowAssetBanner;
   final bool hideAssetMoney;
   final AssetOverview? assetOverview;
   final VoidCallback onOpenAssets;
@@ -1095,8 +1336,6 @@ class _DesktopExpandedOverviewHeader extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     final budgetOverview = showBudgetCard
         ? ref.watch(budgetOverviewForOffsetProvider(0)).value
         : null;
@@ -1104,58 +1343,6 @@ class _DesktopExpandedOverviewHeader extends ConsumerWidget {
         showBudgetCard &&
         budgetOverview?.totalBudget != null &&
         budgetOverview?.totalUsage != null;
-
-    final periodStrip = Container(
-      decoration: BoxDecoration(
-        color: tallyCardColorFromScheme(scheme),
-        borderRadius: BorderRadius.circular(kTallyNestedRadius),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          IconButton(
-            tooltip: '上一期',
-            visualDensity: VisualDensity.compact,
-            onPressed: onPreviousPeriod,
-            icon: const Icon(Icons.chevron_left, size: 20),
-          ),
-          ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 96),
-            child: InkWell(
-              key: const Key('home-period-picker-trigger'),
-              borderRadius: BorderRadius.circular(8),
-              onTap: onPickPeriod,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                child: Text(
-                  periodTitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ),
-          ),
-          IconButton(
-            tooltip: '下一期',
-            visualDensity: VisualDensity.compact,
-            onPressed: onNextPeriod,
-            icon: const Icon(Icons.chevron_right, size: 20),
-          ),
-          if (periodOffset != 0) ...[
-            const SizedBox(width: 2),
-            Padding(
-              padding: const EdgeInsets.only(right: 4),
-              child: _HomeResetPeriodPill(onTap: onResetPeriod),
-            ),
-          ],
-        ],
-      ),
-    );
 
     final budgetCardWidget = showBudgetCard
         ? BudgetSummaryCard(
@@ -1168,57 +1355,24 @@ class _DesktopExpandedOverviewHeader extends ConsumerWidget {
     return LayoutBuilder(
       key: const Key('home-desktop-overview'),
       builder: (context, constraints) {
-        final wideHeader = constraints.maxWidth >= 560;
         final sideBySideBudget =
             hasPopulatedBudget && constraints.maxWidth >= 680;
 
         return Padding(
-          padding: const EdgeInsets.only(top: 10, bottom: 4),
+          padding: const EdgeInsets.only(top: 2, bottom: 4),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: wideHeader
-                    ? Row(
-                        children: [
-                          periodStrip,
-                          const SizedBox(width: 12),
-                          if (showAssetBanner)
-                            Expanded(
-                              child: Align(
-                                alignment: Alignment.centerRight,
-                                child: _DesktopAssetSummaryPill(
-                                  overview: assetOverview,
-                                  hideMoney: hideAssetMoney,
-                                  onTap: onOpenAssets,
-                                ),
-                              ),
-                            )
-                          else
-                            const Spacer(),
-                        ],
-                      )
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: periodStrip,
-                          ),
-                          if (showAssetBanner) ...[
-                            const SizedBox(height: 8),
-                            _DesktopAssetSummaryPill(
-                              overview: assetOverview,
-                              hideMoney: hideAssetMoney,
-                              onTap: onOpenAssets,
-                            ),
-                          ],
-                        ],
-                      ),
-              ),
-              const SizedBox(height: 8),
+              if (showNarrowAssetBanner)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+                  child: _DesktopAssetSummaryPill(
+                    overview: assetOverview,
+                    hideMoney: hideAssetMoney,
+                    onTap: onOpenAssets,
+                  ),
+                ),
               if (sideBySideBudget && budgetCardWidget != null)
                 IntrinsicHeight(
                   child: Row(

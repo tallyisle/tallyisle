@@ -274,5 +274,67 @@ void main() {
       expect(parseRepaymentDay('{"repayment_day": -1}', 2026, 2), isNull);
       expect(parseRepaymentDay('{"repayment_day": -2}', 2026, 2), 28);
     });
+
+    test('GV9: 29/30 日短月夹逼、不设还款日为空、范围模式仅标首日（保守严格口径）', () {
+      // 29/30 clamping in non-leap Feb, leap Feb, April, March
+      expect(parseRepaymentDays('{"repayment_day": 29}', 2026, 2), [28]);
+      expect(parseRepaymentDays('{"repayment_day": 30}', 2026, 2), [28]);
+      expect(parseRepaymentDays('{"repayment_day": 29}', 2024, 2), [29]);
+      expect(parseRepaymentDays('{"repayment_day": 30}', 2024, 2), [29]);
+      expect(parseRepaymentDays('{"repayment_day": 30}', 2026, 4), [30]);
+      expect(parseRepaymentDays('{"repayment_day": 30}', 2026, 3), [30]);
+
+      // Unset repayment_day == -1 returns empty list
+      expect(
+        parseRepaymentDays('{"bill_day": 10, "repayment_day": -1}', 2026, 5),
+        isEmpty,
+      );
+
+      // Fixed range (20..23 and cross-month 28..3 and -2..5) ONLY marks start day
+      expect(
+        parseRepaymentDays(
+          '{"bill_day": 10, "repayment_day": 20, "repayment_day_end": 23}',
+          2026,
+          5,
+        ),
+        [20],
+      );
+      expect(
+        parseRepaymentDays(
+          '{"bill_day": 10, "repayment_day": 28, "repayment_day_end": 3}',
+          2026,
+          5,
+        ),
+        [28],
+      );
+      expect(
+        parseRepaymentDays(
+          '{"bill_day": 10, "repayment_day": -2, "repayment_day_end": 5}',
+          2026,
+          4,
+        ),
+        [30],
+      );
+
+      // After-bill range (bill_day 10, 18..20 days) ONLY marks start day (05-28)
+      expect(
+        parseRepaymentDays(
+          '{"bill_day": 10, "repayment_day": 18, "repayment_day_end": 20, "repayment_day_after_bd": true}',
+          2026,
+          5,
+        ),
+        [28],
+      );
+
+      // After-bill with bill_day 30 clamps Feb statement to Feb 28 + 18 days = Mar 18
+      expect(
+        parseRepaymentDays(
+          '{"bill_day": 30, "repayment_day": 18, "repayment_day_end": 20, "repayment_day_after_bd": true}',
+          2026,
+          3,
+        ),
+        [18],
+      );
+    });
   });
 }

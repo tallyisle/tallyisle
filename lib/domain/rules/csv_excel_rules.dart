@@ -830,9 +830,7 @@ SpreadsheetImportAnalysis analyzeSpreadsheetImport({
       // 3. Amount check
       final rawMoney = cell(binding.moneyCol);
       final moneyMinor = parseImportAmountMinor(rawMoney);
-      if (moneyMinor == null ||
-          moneyMinor.isNegative ||
-          (recordType == RecordType.transfer && moneyMinor <= BigInt.zero)) {
+      if (moneyMinor == null || moneyMinor.isNegative) {
         failRows.add(
           ImportFailItem(
             sheetNo: sheet.sheetNo,
@@ -949,9 +947,24 @@ SpreadsheetImportAnalysis analyzeSpreadsheetImport({
           );
           continue;
         }
-        if (recordType == RecordType.expense && parsedDiscount > BigInt.zero) {
+        if ((recordType == RecordType.expense ||
+                recordType == RecordType.income ||
+                recordType == RecordType.transfer) &&
+            parsedDiscount > BigInt.zero) {
           discountMinor = parsedDiscount;
         }
+      }
+      if (recordType == RecordType.transfer &&
+          moneyMinor + (discountMinor ?? BigInt.zero) <= BigInt.zero) {
+        failRows.add(
+          ImportFailItem(
+            sheetNo: sheet.sheetNo,
+            rowNo: rowNo,
+            reason: '无法识别的账单金额',
+            rawRow: rawCsv,
+          ),
+        );
+        continue;
       }
 
       var feeMinor = BigInt.zero;

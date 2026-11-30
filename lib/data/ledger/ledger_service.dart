@@ -240,10 +240,11 @@ final class LedgerService {
       }
       final oldFee = old == null ? null : await _feeChild(old.recordId);
 
-      // L-01: Discount applies strictly to expense & income bills.
+      // Discount applies to expense, income & transfer/credit-repayment bills.
       final BigInt? effectiveDiscountMinor =
           (draft.type == RecordType.expense ||
-                  draft.type == RecordType.income) &&
+                  draft.type == RecordType.income ||
+                  draft.type == RecordType.transfer) &&
               draft.discount != null &&
               draft.discount!.storageMinor > BigInt.zero
           ? draft.discount!.storageMinor
@@ -311,7 +312,10 @@ final class LedgerService {
           final oldDisc = old.discountMinor ?? BigInt.zero;
           final newDisc = effectiveDiscountMinor ?? BigInt.zero;
           if (draft.type == RecordType.transfer) {
-            if (newSnap != null &&
+            final fromAc = await _currencyOfAsset(draft.fromAssetId);
+            final toAc = await _currencyOfAsset(draft.toAssetId);
+            final sameExplicitTransfer =
+                newSnap != null &&
                 newSnap.isValid &&
                 normalizeCurrency(newSnap.sourceCode) ==
                     normalizeCurrency(oldSnap.sourceCode) &&
@@ -319,7 +323,17 @@ final class LedgerService {
                 normalizeCurrency(newSnap.assetCode) ==
                     normalizeCurrency(oldSnap.assetCode) &&
                 newSnap.assetNet == oldSnap.assetNet &&
-                draft.money.storageMinor == old.moneyMinor) {
+                draft.money.storageMinor == old.moneyMinor &&
+                newDisc == oldDisc;
+            final sameImplicitTransfer =
+                newSnap == null &&
+                fromAc == toAc &&
+                fromAc == normalizeCurrency(oldSnap.sourceCode) &&
+                toAc == normalizeCurrency(oldSnap.assetCode) &&
+                draft.money.storageMinor == old.moneyMinor &&
+                newDisc == oldDisc &&
+                (fromAc != baseCurrency || newDisc > BigInt.zero);
+            if (sameExplicitTransfer || sameImplicitTransfer) {
               effectiveExtra.currency = oldSnap;
             }
           } else {
@@ -368,7 +382,14 @@ final class LedgerService {
       } else if (draft.type == RecordType.transfer) {
         final fromAc = await _currencyOfAsset(draft.fromAssetId);
         final toAc = await _currencyOfAsset(draft.toAssetId);
-        if (fromAc != baseCurrency || toAc != baseCurrency) {
+        final discMinor = effectiveDiscountMinor ?? BigInt.zero;
+        final actualOut = draft.money.storageMinor;
+        final grossOut = actualOut + discMinor;
+        if (fromAc == baseCurrency &&
+            toAc == baseCurrency &&
+            discMinor <= BigInt.zero) {
+          effectiveExtra.currency = null;
+        } else {
           final preservedOld =
               old != null &&
               old.type == RecordType.transfer &&
@@ -385,30 +406,43 @@ final class LedgerService {
                 snap.assetNet != null &&
                 snap.baseAmount != null &&
                 normalizeCurrency(snap.sourceCode) == fromAc &&
-                normalizeCurrency(snap.assetCode) == toAc;
+                normalizeCurrency(snap.assetCode) == toAc &&
+                snap.sourceGross == actualOut &&
+                (discMinor <= BigInt.zero ||
+                    (snap.assetDiscount != null && snap.baseDiscount != null));
             if (hasCompleteExplicitSnap) {
-              if (draft.money.storageMinor > BigInt.zero &&
-                  (snap.assetNet! <= BigInt.zero ||
+              if (snap.assetNet! <= BigInt.zero ||
+                  (actualOut > BigInt.zero &&
                       snap.baseAmount! <= BigInt.zero)) {
                 throw const Failure(
                   FailureCode.validation,
                   '跨币种折算后入账金额过小（0.00），请调整金额或汇率',
                 );
               }
+            } else if (fromAc == baseCurrency && toAc == baseCurrency) {
+              effectiveExtra.currency = CurrencySnapshot(
+                sourceCode: fromAc,
+                sourceGross: actualOut,
+                assetCode: toAc,
+                assetNet: grossOut,
+                baseCode: baseCurrency,
+                baseAmount: actualOut,
+                assetDiscount: discMinor > BigInt.zero ? discMinor : null,
+                baseDiscount: discMinor > BigInt.zero ? discMinor : null,
+              );
             } else {
               final rates = await _loadRates();
               final BigInt targetMinor;
               if (fromAc == toAc) {
                 rates.requireValidRate(fromAc);
-                targetMinor = draft.money.storageMinor;
+                targetMinor = grossOut;
               } else if (snap != null &&
                   snap.isValid &&
                   snap.assetNet != null &&
                   normalizeCurrency(snap.assetCode) == toAc) {
                 rates.requireValidRate(fromAc);
                 rates.requireValidRate(toAc);
-                if (draft.money.storageMinor > BigInt.zero &&
-                    snap.assetNet! <= BigInt.zero) {
+                if (snap.assetNet! <= BigInt.zero) {
                   throw const Failure(
                     FailureCode.validation,
                     '跨币种折算后入账金额过小（0.00），请调整金额或汇率',
@@ -416,19 +450,54 @@ final class LedgerService {
                 }
                 targetMinor = snap.assetNet!;
               } else {
-                targetMinor = rates.convertStrict(
-                  draft.money.storageMinor,
-                  fromAc,
-                  toAc,
-                );
+                targetMinor = rates.convertStrict(grossOut, fromAc, toAc);
               }
-              effectiveExtra.currency = billSnapshot(
-                source: fromAc,
-                sourceMinor: draft.money.storageMinor,
-                account: toAc,
-                assetMinor: targetMinor,
-                rates: rates,
-                strict: true,
+              final BigInt baseMinor;
+              if (fromAc == baseCurrency) {
+                baseMinor = actualOut;
+              } else if (toAc == baseCurrency && discMinor <= BigInt.zero) {
+                baseMinor = targetMinor;
+              } else {
+                baseMinor = actualOut == BigInt.zero
+                    ? BigInt.zero
+                    : rates.convertStrict(
+                        actualOut,
+                        fromAc,
+                        baseCurrency,
+                        requirePositiveWhenNonZero: false,
+                      );
+              }
+              BigInt? dam;
+              BigInt? dbm;
+              if (discMinor > BigInt.zero) {
+                dam = fromAc == toAc
+                    ? discMinor
+                    : rates.convertStrict(
+                        discMinor,
+                        fromAc,
+                        toAc,
+                        requirePositiveWhenNonZero: false,
+                      );
+                dbm = fromAc == baseCurrency
+                    ? discMinor
+                    : (toAc == baseCurrency
+                          ? dam
+                          : rates.convertStrict(
+                              discMinor,
+                              fromAc,
+                              baseCurrency,
+                              requirePositiveWhenNonZero: false,
+                            ));
+              }
+              effectiveExtra.currency = CurrencySnapshot(
+                sourceCode: fromAc,
+                sourceGross: actualOut,
+                assetCode: toAc,
+                assetNet: targetMinor,
+                baseCode: baseCurrency,
+                baseAmount: baseMinor,
+                assetDiscount: dam,
+                baseDiscount: dbm,
               );
             }
           }
@@ -1420,7 +1489,7 @@ final class LedgerService {
     required int assetId,
     required int recordTime,
     bool finish = true,
-    String remark = '',
+    String? remark,
   }) => _command(
     commandId,
     [
@@ -1430,7 +1499,7 @@ final class LedgerService {
       assetId,
       recordTime,
       finish,
-      remark,
+      remark?.trim() ?? '',
     ],
     () async {
       final origin = await _liveRecord(originId);
@@ -1541,7 +1610,11 @@ final class LedgerService {
         recordId: Value(settledId),
         type: Value(settledType),
         moneyMinor: Value(amount.storageMinor),
-        remark: Value(remark.trim().isEmpty ? origin.remark : remark.trim()),
+        remark: Value(
+          (remark == null || remark.trim().isEmpty)
+              ? origin.remark
+              : remark.trim(),
+        ),
         recordTime: Value(recordTime),
         recordCatId: Value(origin.recordCatId),
         assetId: Value(assetId),
@@ -1843,8 +1916,23 @@ final class LedgerService {
         }
         await checkAccount(d.assetId, requiredSelection: false, label: '账户');
       case RecordType.transfer:
-        if (d.money.units <= BigInt.zero) {
+        if (d.money.isNegative) {
+          throw const Failure(FailureCode.validation, '转账金额不能为负数');
+        }
+        var transferDiscMinor = BigInt.zero;
+        if (d.discount != null) {
+          if (d.discount!.isNegative ||
+              d.discount!.storageMinor > maxKeypadAmountMinor) {
+            throw const Failure(FailureCode.validation, '优惠金额无效');
+          }
+          transferDiscMinor = d.discount!.storageMinor;
+        }
+        final transferGrossMinor = d.money.storageMinor + transferDiscMinor;
+        if (transferGrossMinor <= BigInt.zero) {
           throw const Failure(FailureCode.validation, '转账金额须大于 0');
+        }
+        if (transferGrossMinor > maxKeypadAmountMinor) {
+          throw const Failure(FailureCode.validation, '金额不能超过 88888888888.00');
         }
         await checkAccount(
           d.fromAssetId,

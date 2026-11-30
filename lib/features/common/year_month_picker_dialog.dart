@@ -781,6 +781,7 @@ class _CreditPeriodPickerDialogState extends State<_CreditPeriodPickerDialog> {
                       month: periodIndex,
                       billDay: widget.creditInfo.billDay,
                       repaymentDay: widget.creditInfo.repaymentDay,
+                      repaymentDayEnd: widget.creditInfo.repaymentDayEnd,
                       repaymentAfterBillDay:
                           widget.creditInfo.repaymentAfterBillDay,
                       billDayCounted: widget.creditInfo.billDayCounted,

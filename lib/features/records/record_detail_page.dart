@@ -35,9 +35,11 @@ import '../automation/automation_providers.dart'
 import '../common/catalog_icons.dart';
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
+import '../receipt/receipt_diy_providers.dart';
 import '../receipt/record_receipt_dialog.dart' show showRecordReceiptDialog;
 import '../stats/tag_stats_page.dart' show TagColorDot, parseTagColor;
 import 'desktop_record_editor_dialog.dart';
+import 'record_datetime_dialog.dart';
 import 'record_editor_page.dart';
 import 'record_labels.dart';
 
@@ -105,6 +107,36 @@ bool isRecordEditable(
         RecordType.advanceIncome,
         RecordType.advanceExpense,
       }.contains(r.type);
+}
+
+/// Returns `true` when [r] can be duplicated into a new draft in
+/// `RecordEditorPage` (`/record/new?copyFrom=<recordId>`).
+///
+/// Parent bills that already have linked refunds/reimbursements or settled /
+/// partially-settled advance bills remain duplicable.
+bool canDuplicateRecord(
+  LedgerRecord r, {
+  bool hasSavingsLink = false,
+  bool hasFixedDepositLink = false,
+}) {
+  if (hasSavingsLink || hasFixedDepositLink) return false;
+  const supportedTypes = <int>{
+    RecordType.expense,
+    RecordType.income,
+    RecordType.transfer,
+    RecordType.reimbursable,
+    RecordType.advanceIncome,
+    RecordType.advanceExpense,
+  };
+  if (!supportedTypes.contains(r.type)) return false;
+  if (r.moneyMinor < BigInt.zero) return false;
+  if (isInstallmentGeneratedRecord(r.installment)) return false;
+  final rel = RecordRelations.parse(r.relInfo);
+  final childOf = rel.refunds?.originId ?? rel.reimbursements?.originId;
+  if (childOf != null && childOf.trim().isNotEmpty) return false;
+  final extra = RecordExtra.parse(r.extraInfo);
+  if (isAdvanceSettlementChildRecord(extra)) return false;
+  return true;
 }
 
 typedef RecordDetailLinkState = ({
@@ -435,6 +467,46 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
     }
   }
 
+  void _openDuplicateRecord(String recordId) {
+    if (_isImperativeRoute(context)) {
+      if (DesktopAdaptive.isDesktop(context)) {
+        final nav = Navigator.of(context);
+        final rootCtx = Navigator.of(context, rootNavigator: true).context;
+        if (nav.canPop()) {
+          nav.pop();
+        }
+        unawaited(
+          showDesktopRecordEditorDialog(rootCtx, copyFromRecordId: recordId),
+        );
+      } else {
+        unawaited(
+          Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(
+              builder: (_) => RecordEditorPage(copyFromRecordId: recordId),
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    if (GoRouter.maybeOf(context) != null) {
+      final encoded = Uri.encodeQueryComponent(recordId);
+      unawaited(context.push('/record/new?copyFrom=$encoded'));
+    } else if (DesktopAdaptive.isDesktop(context)) {
+      unawaited(
+        showDesktopRecordEditorDialog(context, copyFromRecordId: recordId),
+      );
+    } else {
+      unawaited(
+        Navigator.of(context).push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => RecordEditorPage(copyFromRecordId: recordId),
+          ),
+        ),
+      );
+    }
+  }
+
   Future<void> _delete(LedgerRecord r) async {
     final ok = await confirm(
       context,
@@ -478,7 +550,7 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
         )
         .toList();
     final currencySymbol = _symbolForCurrency(originCurrency);
-    final input = await showDialog<(Money, int)>(
+    final input = await showDialog<_LinkDialogResult>(
       context: context,
       builder: (_) => _LinkDialog(
         title: refund ? '添加退款' : '登记报销款',
@@ -498,32 +570,35 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
     });
     try {
       final service = await ref.read(ledgerServiceProvider.future);
-      final (amount, assetId) = input;
       final seq = _opSeq++;
-      final opTimeMs = DateTime.now().millisecondsSinceEpoch;
+      final opTimeMs = input.recordTime.millisecondsSinceEpoch;
+      final trimmedRemark = input.remark.trim();
       final payload = [
         refund,
         r.recordId,
-        amount.toJson(),
-        assetId,
+        input.amount.toJson(),
+        input.assetId,
         opTimeMs,
+        trimmedRemark,
         seq,
       ];
       if (refund) {
         await service.addRefund(
           commandId: ids.forPayload(payload),
           originId: r.recordId,
-          amount: amount,
-          assetId: assetId,
+          amount: input.amount,
+          assetId: input.assetId,
           recordTime: opTimeMs,
+          remark: trimmedRemark,
         );
       } else {
         await service.addReimbursement(
           commandId: ids.forPayload(payload),
           originId: r.recordId,
-          amount: amount,
-          assetId: assetId,
+          amount: input.amount,
+          assetId: input.assetId,
           recordTime: opTimeMs,
+          remark: trimmedRemark,
         );
       }
       await syncDesktopWidgetsBestEffort(ref);
@@ -546,7 +621,7 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
         )
         .toList();
     final currencySymbol = _symbolForCurrency(originCurrency);
-    final input = await showDialog<(Money, int, bool)>(
+    final input = await showDialog<_SettleAdvanceDialogResult>(
       context: context,
       builder: (_) => _SettleAdvanceDialog(
         isIncome: r.type == RecordType.advanceIncome,
@@ -563,24 +638,26 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
     });
     try {
       final service = await ref.read(ledgerServiceProvider.future);
-      final (amount, assetId, finish) = input;
       final seq = _opSeq++;
-      final opTimeMs = DateTime.now().millisecondsSinceEpoch;
+      final opTimeMs = input.recordTime.millisecondsSinceEpoch;
+      final trimmedRemark = input.remark.trim();
       final settledId = await service.settleAdvance(
         commandId: ids.forPayload([
           'settle-advance',
           r.recordId,
-          amount.toJson(),
-          assetId,
-          finish,
+          input.amount.toJson(),
+          input.assetId,
+          input.finish,
           opTimeMs,
+          trimmedRemark,
           seq,
         ]),
         originId: r.recordId,
-        amount: amount,
-        assetId: assetId,
+        amount: input.amount,
+        assetId: input.assetId,
         recordTime: opTimeMs,
-        finish: finish,
+        finish: input.finish,
+        remark: trimmedRemark,
       );
       await syncDesktopWidgetsBestEffort(ref);
       if (mounted) {
@@ -710,6 +787,11 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
         hasSavingsLink: linkState.savingsPlanId != null,
         hasFixedDepositLink: linkState.fixedDepositHost != null,
         hasAdvanceChildren: advanceChildIds.isNotEmpty,
+      );
+      final duplicable = canDuplicateRecord(
+        r,
+        hasSavingsLink: linkState.savingsPlanId != null,
+        hasFixedDepositLink: linkState.fixedDepositHost != null,
       );
       final refundable =
           !isChild &&
@@ -926,61 +1008,190 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
                         ),
                       ),
                     ),
-                  if (snap != null && snap.isValid)
-                    ...() {
-                      final sc =
-                          normalizeCurrency(snap.sourceCode) ?? baseCurrency;
-                      final ac =
-                          normalizeCurrency(snap.assetCode) ?? originCurrency;
-                      final disc =
-                          (r.discountMinor != null &&
-                              r.discountMinor! > BigInt.zero)
-                          ? r.discountMinor!
-                          : BigInt.zero;
-                      final grossAbs = snap.sourceGross.abs();
-                      final netSourceAbs = grossAbs > disc
-                          ? grossAbs - disc
-                          : BigInt.zero;
+                  ...() {
+                    final disc =
+                        (r.discountMinor != null &&
+                            r.discountMinor! > BigInt.zero)
+                        ? r.discountMinor!
+                        : BigInt.zero;
+                    String? assetCurr(int id) {
+                      if (id == noRef) return null;
+                      final hit = assets.where((a) => a.id == id).firstOrNull;
+                      return normalizeCurrency(hit?.currency);
+                    }
+
+                    if (r.type == RecordType.transfer) {
+                      final fromCode =
+                          (snap != null && snap.isValid
+                              ? normalizeCurrency(snap.sourceCode)
+                              : null) ??
+                          assetCurr(r.fromAssetId) ??
+                          baseCurrency;
+                      final toCode =
+                          (snap != null && snap.isValid
+                              ? normalizeCurrency(snap.assetCode)
+                              : null) ??
+                          assetCurr(r.toAssetId) ??
+                          fromCode;
+                      final fromPrefix = fromCode == baseCurrency
+                          ? ''
+                          : '$fromCode ';
+                      final toPrefix =
+                          (toCode == baseCurrency && fromCode == baseCurrency)
+                          ? ''
+                          : '$toCode ';
+                      final targetMinor =
+                          (snap != null &&
+                              snap.isValid &&
+                              snap.assetNet != null)
+                          ? snap.assetNet!
+                          : (fromCode == toCode
+                                ? r.moneyMinor + disc
+                                : r.moneyMinor);
                       return <Widget>[
-                        if (r.type != RecordType.transfer && sc != ac)
+                        if (disc > BigInt.zero) ...[
                           _DetailRow(
-                            label: '原币金额',
-                            value: '$sc ${formatMinor(netSourceAbs)}',
+                            label: '转出实扣',
+                            value: '$fromPrefix${formatMinor(r.moneyMinor)}',
                           ),
-                        if (r.type == RecordType.transfer &&
-                            sc != ac &&
+                          _DetailRow(
+                            label: '转入到账',
+                            value: '$toPrefix${formatMinor(targetMinor)}',
+                          ),
+                          ListTile(
+                            key: const Key('detail-discount-tile'),
+                            title: const Text('优惠'),
+                            trailing: Text('$fromPrefix${formatMinor(disc)}'),
+                          ),
+                        ] else if (fromCode != toCode &&
+                            snap != null &&
+                            snap.isValid &&
                             snap.assetNet != null)
                           _DetailRow(
                             label: '转入金额',
-                            value: '$ac ${formatMinor(snap.assetNet!)}',
+                            value: '$toCode ${formatMinor(snap.assetNet!)}',
                           ),
-                        if (ac != baseCurrency && snap.baseAmount != null)
+                        if ((fromCode != baseCurrency ||
+                                toCode != baseCurrency) &&
+                            snap != null &&
+                            snap.isValid &&
+                            snap.baseAmount != null)
                           _DetailRow(
                             label: '折算本位币',
                             value:
                                 '$baseCurrency ${formatMinor(snap.baseAmount!.abs())}',
                           ),
                       ];
-                    }(),
-                  if (r.discountMinor != null && r.discountMinor! > BigInt.zero)
-                    ...() {
-                      final discCode = (snap != null && snap.isValid)
-                          ? (normalizeCurrency(snap.sourceCode) ??
-                                originCurrency)
-                          : originCurrency;
-                      final discPrefix = discCode == baseCurrency
+                    }
+
+                    if (r.type == RecordType.repay) {
+                      final debtCode =
+                          (snap != null && snap.isValid
+                              ? normalizeCurrency(snap.sourceCode)
+                              : null) ??
+                          assetCurr(r.toAssetId) ??
+                          baseCurrency;
+                      final fundingCode =
+                          (snap != null && snap.isValid
+                              ? normalizeCurrency(snap.assetCode)
+                              : null) ??
+                          assetCurr(r.fromAssetId) ??
+                          baseCurrency;
+                      final fundingPrefix = fundingCode == baseCurrency
                           ? ''
-                          : '$discCode ';
+                          : '$fundingCode ';
+                      final debtPrefix =
+                          (debtCode == baseCurrency &&
+                              fundingCode == baseCurrency)
+                          ? ''
+                          : '$debtCode ';
+                      final repaidPrincipal = (snap != null && snap.isValid)
+                          ? snap.sourceGross.abs()
+                          : (r.moneyMinor.abs() + disc);
                       return <Widget>[
-                        ListTile(
-                          key: const Key('detail-discount-tile'),
-                          title: const Text('优惠'),
-                          trailing: Text(
-                            '$discPrefix${formatMinor(r.discountMinor!)}',
+                        if (disc > BigInt.zero) ...[
+                          _DetailRow(
+                            label: '冲抵本金',
+                            value: '$debtPrefix${formatMinor(repaidPrincipal)}',
                           ),
-                        ),
+                          _DetailRow(
+                            label: '实扣金额',
+                            value:
+                                '$fundingPrefix${formatMinor(r.moneyMinor.abs())}',
+                          ),
+                          ListTile(
+                            key: const Key('detail-discount-tile'),
+                            title: const Text('优惠'),
+                            trailing: Text(
+                              '$fundingPrefix${formatMinor(disc)}',
+                            ),
+                          ),
+                        ] else if (debtCode != fundingCode &&
+                            snap != null &&
+                            snap.isValid)
+                          _DetailRow(
+                            label: '原币金额',
+                            value:
+                                '$debtCode ${formatMinor(snap.sourceGross.abs())}',
+                          ),
+                        if (fundingCode != baseCurrency &&
+                            snap != null &&
+                            snap.isValid &&
+                            snap.baseAmount != null)
+                          _DetailRow(
+                            label: '折算本位币',
+                            value:
+                                '$baseCurrency ${formatMinor(snap.baseAmount!.abs())}',
+                          ),
                       ];
-                    }(),
+                    }
+
+                    return <Widget>[
+                      if (snap != null && snap.isValid)
+                        ...() {
+                          final sc =
+                              normalizeCurrency(snap.sourceCode) ??
+                              baseCurrency;
+                          final ac =
+                              normalizeCurrency(snap.assetCode) ??
+                              originCurrency;
+                          final grossAbs = snap.sourceGross.abs();
+                          final netSourceAbs = grossAbs > disc
+                              ? grossAbs - disc
+                              : BigInt.zero;
+                          return <Widget>[
+                            if (sc != ac)
+                              _DetailRow(
+                                label: '原币金额',
+                                value: '$sc ${formatMinor(netSourceAbs)}',
+                              ),
+                            if (ac != baseCurrency && snap.baseAmount != null)
+                              _DetailRow(
+                                label: '折算本位币',
+                                value:
+                                    '$baseCurrency ${formatMinor(snap.baseAmount!.abs())}',
+                              ),
+                          ];
+                        }(),
+                      if (disc > BigInt.zero)
+                        ...() {
+                          final discCode = (snap != null && snap.isValid)
+                              ? (normalizeCurrency(snap.sourceCode) ??
+                                    originCurrency)
+                              : originCurrency;
+                          final discPrefix = discCode == baseCurrency
+                              ? ''
+                              : '$discCode ';
+                          return <Widget>[
+                            ListTile(
+                              key: const Key('detail-discount-tile'),
+                              title: const Text('优惠'),
+                              trailing: Text('$discPrefix${formatMinor(disc)}'),
+                            ),
+                          ];
+                        }(),
+                    ];
+                  }(),
                   if (r.remark.isNotEmpty)
                     ListTile(title: const Text('备注'), subtitle: Text(r.remark)),
                   ...() {
@@ -1189,11 +1400,43 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
               ),
               const SizedBox(height: 10),
             ],
-            if (editable) ...[
+            if (editable && duplicable) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: TallySoftButton(
+                      key: const Key('edit'),
+                      onPressed: busy
+                          ? null
+                          : () => _openEditRecord(r.recordId),
+                      child: const Text('编辑'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TallySoftButton(
+                      key: const Key('duplicate-record'),
+                      onPressed: busy
+                          ? null
+                          : () => _openDuplicateRecord(r.recordId),
+                      child: const Text('复制'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+            ] else if (editable) ...[
               TallySoftButton(
                 key: const Key('edit'),
                 onPressed: busy ? null : () => _openEditRecord(r.recordId),
                 child: const Text('编辑'),
+              ),
+              const SizedBox(height: 10),
+            ] else if (duplicable) ...[
+              TallySoftButton(
+                key: const Key('duplicate-record'),
+                onPressed: busy ? null : () => _openDuplicateRecord(r.recordId),
+                child: const Text('复制'),
               ),
               const SizedBox(height: 10),
             ],
@@ -1311,7 +1554,96 @@ class _DetailRow extends StatelessWidget {
   }
 }
 
-class _LinkDialog extends StatefulWidget {
+typedef _LinkDialogResult = ({
+  Money amount,
+  int assetId,
+  DateTime recordTime,
+  String remark,
+});
+
+typedef _SettleAdvanceDialogResult = ({
+  Money amount,
+  int assetId,
+  bool finish,
+  DateTime recordTime,
+  String remark,
+});
+
+Future<DateTime?> _pickDialogDateTime({
+  required BuildContext context,
+  required WidgetRef ref,
+  required DateTime current,
+  required CommandIds styleIds,
+  required int Function() nextSeq,
+  RecordDatePickerStyle? localDateStyle,
+  RecordTimePickerStyle? localTimeStyle,
+  required void Function(
+    RecordDatePickerStyle dateStyle,
+    RecordTimePickerStyle timeStyle,
+  )
+  onLocalStylesUpdated,
+}) async {
+  var diyConfig = ref.read(diyToolbarConfigProvider).value;
+  if (diyConfig == null && ref.exists(databaseProvider)) {
+    try {
+      final service = await ref.read(billAttachmentServiceProvider.future);
+      diyConfig = await service.getDiyToolbarConfig();
+    } catch (_) {
+      diyConfig = DiyToolbarConfig.defaults();
+    }
+  }
+  diyConfig ??= DiyToolbarConfig.defaults();
+  if (!context.mounted) return null;
+  final effectiveDateStyle = localDateStyle ?? diyConfig.datePickerStyle;
+  final effectiveTimeStyle = localTimeStyle ?? diyConfig.timePickerStyle;
+  final res = await showRecordDateTimeDialog(
+    context: context,
+    initialDateTime: current,
+    firstDate: DateTime(2000),
+    lastDate: DateTime(2100, 12, 31),
+    initialDateWheelStyle: effectiveDateStyle == RecordDatePickerStyle.wheel,
+    initialTimeDialStyle: effectiveTimeStyle == RecordTimePickerStyle.dial,
+    onStyleChanged: ({required dateWheelStyle, required timeDialStyle}) {
+      final nextDate = dateWheelStyle
+          ? RecordDatePickerStyle.wheel
+          : RecordDatePickerStyle.calendar;
+      final nextTime = timeDialStyle
+          ? RecordTimePickerStyle.dial
+          : RecordTimePickerStyle.wheel;
+      onLocalStylesUpdated(nextDate, nextTime);
+      if (!ref.exists(databaseProvider)) return;
+      final providerSnapshot = ref.read(diyToolbarConfigProvider).value;
+      final serviceFuture = ref.read(billAttachmentServiceProvider.future);
+      final seq = nextSeq();
+      unawaited(() async {
+        try {
+          final service = await serviceFuture;
+          DiyToolbarConfig base;
+          try {
+            base = await service.getDiyToolbarConfig();
+          } catch (_) {
+            base = providerSnapshot ?? DiyToolbarConfig.defaults();
+          }
+          final updated = base.copyWithStyles(
+            datePickerStyle: nextDate,
+            timePickerStyle: nextTime,
+          );
+          await service.saveDiyToolbarConfig(
+            commandId: styleIds.forPayload([
+              'detail-dialog-dt-style',
+              seq,
+              updated.toJson(),
+            ]),
+            config: updated,
+          );
+        } catch (_) {}
+      }());
+    },
+  );
+  return res?.dateTime;
+}
+
+class _LinkDialog extends ConsumerStatefulWidget {
   const _LinkDialog({
     required this.title,
     required this.assets,
@@ -1323,11 +1655,17 @@ class _LinkDialog extends StatefulWidget {
   final int initialAsset;
   final String currencySymbol;
   @override
-  State<_LinkDialog> createState() => _LinkDialogState();
+  ConsumerState<_LinkDialog> createState() => _LinkDialogState();
 }
 
-class _LinkDialogState extends State<_LinkDialog> {
+class _LinkDialogState extends ConsumerState<_LinkDialog> {
   final amount = TextEditingController();
+  final remark = TextEditingController();
+  final styleIds = CommandIds();
+  int _styleSeq = 0;
+  DateTime selectedTime = DateTime.now();
+  RecordDatePickerStyle? _localDateStyle;
+  RecordTimePickerStyle? _localTimeStyle;
   late int assetId = widget.assets.any((a) => a.id == widget.initialAsset)
       ? widget.initialAsset
       : noRef;
@@ -1336,7 +1674,27 @@ class _LinkDialogState extends State<_LinkDialog> {
   @override
   void dispose() {
     amount.dispose();
+    remark.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickTime() async {
+    final picked = await _pickDialogDateTime(
+      context: context,
+      ref: ref,
+      current: selectedTime,
+      styleIds: styleIds,
+      nextSeq: () => _styleSeq++,
+      localDateStyle: _localDateStyle,
+      localTimeStyle: _localTimeStyle,
+      onLocalStylesUpdated: (d, t) {
+        _localDateStyle = d;
+        _localTimeStyle = t;
+      },
+    );
+    if (picked != null && mounted) {
+      setState(() => selectedTime = picked);
+    }
   }
 
   @override
@@ -1368,6 +1726,24 @@ class _LinkDialogState extends State<_LinkDialog> {
           ],
           onChanged: (v) => setState(() => assetId = v),
         ),
+        const SizedBox(height: 12),
+        TallyFormTile(
+          tileKey: const Key('link-datetime-tile'),
+          leading: const Icon(Icons.schedule_rounded, size: 20),
+          title: '日期时间',
+          trailing: Text(formatDateTime(selectedTime)),
+          onTap: _pickTime,
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          key: const Key('link-remark'),
+          controller: remark,
+          maxLength: 200,
+          decoration: const InputDecoration(
+            labelText: '备注（可选）',
+            counterText: '',
+          ),
+        ),
       ],
     );
     content = SizedBox(
@@ -1391,7 +1767,12 @@ class _LinkDialogState extends State<_LinkDialog> {
                 setState(() => error = '金额须大于 0');
                 return;
               }
-              Navigator.pop(context, (money, assetId));
+              Navigator.pop<_LinkDialogResult>(context, (
+                amount: money,
+                assetId: assetId,
+                recordTime: selectedTime,
+                remark: remark.text.trim(),
+              ));
             } catch (e) {
               setState(() => error = safeMessage(e));
             }
@@ -1403,7 +1784,7 @@ class _LinkDialogState extends State<_LinkDialog> {
   }
 }
 
-class _SettleAdvanceDialog extends StatefulWidget {
+class _SettleAdvanceDialog extends ConsumerStatefulWidget {
   const _SettleAdvanceDialog({
     required this.isIncome,
     required this.defaultAmount,
@@ -1417,11 +1798,18 @@ class _SettleAdvanceDialog extends StatefulWidget {
   final int initialAsset;
   final String currencySymbol;
   @override
-  State<_SettleAdvanceDialog> createState() => _SettleAdvanceDialogState();
+  ConsumerState<_SettleAdvanceDialog> createState() =>
+      _SettleAdvanceDialogState();
 }
 
-class _SettleAdvanceDialogState extends State<_SettleAdvanceDialog> {
+class _SettleAdvanceDialogState extends ConsumerState<_SettleAdvanceDialog> {
   late final amount = TextEditingController(text: widget.defaultAmount);
+  final remark = TextEditingController();
+  final styleIds = CommandIds();
+  int _styleSeq = 0;
+  DateTime selectedTime = DateTime.now();
+  RecordDatePickerStyle? _localDateStyle;
+  RecordTimePickerStyle? _localTimeStyle;
   late int assetId = widget.assets.any((a) => a.id == widget.initialAsset)
       ? widget.initialAsset
       : noRef;
@@ -1431,7 +1819,27 @@ class _SettleAdvanceDialogState extends State<_SettleAdvanceDialog> {
   @override
   void dispose() {
     amount.dispose();
+    remark.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickTime() async {
+    final picked = await _pickDialogDateTime(
+      context: context,
+      ref: ref,
+      current: selectedTime,
+      styleIds: styleIds,
+      nextSeq: () => _styleSeq++,
+      localDateStyle: _localDateStyle,
+      localTimeStyle: _localTimeStyle,
+      onLocalStylesUpdated: (d, t) {
+        _localDateStyle = d;
+        _localTimeStyle = t;
+      },
+    );
+    if (picked != null && mounted) {
+      setState(() => selectedTime = picked);
+    }
   }
 
   @override
@@ -1462,6 +1870,24 @@ class _SettleAdvanceDialogState extends State<_SettleAdvanceDialog> {
               TallySelectOption<int>(value: a.id, label: a.name),
           ],
           onChanged: (v) => setState(() => assetId = v),
+        ),
+        const SizedBox(height: 12),
+        TallyFormTile(
+          tileKey: const Key('settle-datetime-tile'),
+          leading: const Icon(Icons.schedule_rounded, size: 20),
+          title: '结算时间',
+          trailing: Text(formatDateTime(selectedTime)),
+          onTap: _pickTime,
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          key: const Key('settle-remark'),
+          controller: remark,
+          maxLength: 200,
+          decoration: const InputDecoration(
+            labelText: '备注（可选，留空沿用原备注）',
+            counterText: '',
+          ),
         ),
         if (isDesktop) const SizedBox(height: 6),
         CheckboxListTile(
@@ -1494,7 +1920,13 @@ class _SettleAdvanceDialogState extends State<_SettleAdvanceDialog> {
                 setState(() => error = '结算金额须大于 0');
                 return;
               }
-              Navigator.pop(context, (money, assetId, finish));
+              Navigator.pop<_SettleAdvanceDialogResult>(context, (
+                amount: money,
+                assetId: assetId,
+                finish: finish,
+                recordTime: selectedTime,
+                remark: remark.text.trim(),
+              ));
             } catch (e) {
               setState(() => error = safeMessage(e));
             }

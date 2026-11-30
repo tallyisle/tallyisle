@@ -4,6 +4,7 @@ import 'package:tallyisle/domain/ledger/asset_json.dart';
 import 'package:tallyisle/domain/ledger/record_relations.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/credit_cycle.dart';
+import 'package:tallyisle/domain/rules/data_health_rules.dart';
 
 BigInt y(num yuan) => BigInt.from((yuan * 100).round());
 
@@ -890,6 +891,437 @@ void main() {
         expect(natApr.periodIndex, 4);
         expect(natApr.start, DateTime(2026, 4, 1, 0, 0, 0, 0));
         expect(natApr.end, DateTime(2026, 4, 30, 23, 59, 59, 999));
+      },
+    );
+  });
+
+  group('Repayment Range, 29/30 Days, Unset Mode & Data Health', () {
+    test(
+      'CreditInfo repaymentDayEnd JSON encoding, removal on unsetDay, and 5-mode resolution',
+      () {
+        final single = CreditInfo()
+          ..billDay = 29
+          ..repaymentDay = 20
+          ..repaymentDayEnd = 23;
+        expect(single.repaymentMode, CreditRepaymentMode.fixedRange);
+        expect(single.hasRepaymentSchedule, isTrue);
+        expect(single.raw['repayment_day_end'], 23);
+
+        // Assigning unsetDay removes repayment_day_end key cleanly.
+        single.repaymentDayEnd = unsetDay;
+        expect(single.raw.containsKey('repayment_day_end'), isFalse);
+        expect(single.repaymentDayEnd, unsetDay);
+        expect(single.repaymentMode, CreditRepaymentMode.fixedDay);
+
+        // Round-trip through JSON
+        final parsedSingle = CreditInfo.parse(single.encode());
+        expect(parsedSingle.billDay, 29);
+        expect(parsedSingle.repaymentDay, 20);
+        expect(parsedSingle.repaymentDayEnd, unsetDay);
+        expect(parsedSingle.repaymentMode, CreditRepaymentMode.fixedDay);
+
+        // After bill single & range
+        final afterSingle = CreditInfo({
+          'bill_day': 30,
+          'repayment_day': 18,
+          'repayment_day_after_bd': true,
+        });
+        expect(afterSingle.repaymentMode, CreditRepaymentMode.afterBillDays);
+
+        final afterRange = CreditInfo({
+          'bill_day': 30,
+          'repayment_day': 18,
+          'repayment_day_end': 20,
+          'repayment_day_after_bd': true,
+        });
+        expect(afterRange.repaymentMode, CreditRepaymentMode.afterBillRange);
+
+        // Unset repayment schedule keeps configured == true when billDay is set.
+        final unset = CreditInfo({'bill_day': 10, 'repayment_day': unsetDay});
+        expect(unset.configured, isTrue);
+        expect(unset.hasRepaymentSchedule, isFalse);
+        expect(unset.repaymentMode, CreditRepaymentMode.unset);
+
+        // Degenerate equal start/end resolves to single mode.
+        final equalFixed = CreditInfo({
+          'bill_day': 10,
+          'repayment_day': 20,
+          'repayment_day_end': 20,
+        });
+        expect(equalFixed.repaymentMode, CreditRepaymentMode.fixedDay);
+
+        final equalAfter = CreditInfo({
+          'bill_day': 10,
+          'repayment_day': 18,
+          'repayment_day_end': 18,
+          'repayment_day_after_bd': true,
+        });
+        expect(equalAfter.repaymentMode, CreditRepaymentMode.afterBillDays);
+      },
+    );
+
+    test('29/30 day clamping in leap/non-leap February and short months', () {
+      // Non-leap 2026 Feb: 29 & 30 clamp to 28
+      expect(anchorDay(2026, 2, 29), 28);
+      expect(anchorDay(2026, 2, 30), 28);
+      // Leap 2024 Feb: 29 stays 29, 30 clamps to 29
+      expect(anchorDay(2024, 2, 29), 29);
+      expect(anchorDay(2024, 2, 30), 29);
+      // April (30 days): 29 & 30 stay exact
+      expect(anchorDay(2026, 4, 29), 29);
+      expect(anchorDay(2026, 4, 30), 30);
+
+      // bill_day 29, repayment_day 30 in non-leap Feb must NOT be same-day due date
+      final febStmt = computePeriod(
+        year: 2026,
+        month: 2,
+        billDay: 29,
+        repaymentDay: 30,
+        repaymentAfterBillDay: false,
+        billDayCounted: true,
+      );
+      expect(febStmt.statementDate, DateTime(2026, 2, 28));
+      expect(febStmt.dueDate, DateTime(2026, 3, 30));
+
+      // bill_day 10, repayment_day 30 in non-leap Feb clamps due date to 02-28
+      final febRepay30 = computePeriod(
+        year: 2026,
+        month: 2,
+        billDay: 10,
+        repaymentDay: 30,
+        repaymentAfterBillDay: false,
+        billDayCounted: true,
+      );
+      expect(febRepay30.dueDate, DateTime(2026, 2, 28));
+
+      // Leap Feb 2024: bill_day 10, repayment_day 29 -> due 02-29
+      final leapRepay29 = computePeriod(
+        year: 2024,
+        month: 2,
+        billDay: 10,
+        repaymentDay: 29,
+        repaymentAfterBillDay: false,
+        billDayCounted: true,
+      );
+      expect(leapRepay29.dueDate, DateTime(2024, 2, 29));
+    });
+
+    test(
+      'computeDueDateRange covers unset, fixed same-month/EOM/cross-month, and after-bill ranges',
+      () {
+        // 1. Unset
+        final rUnset = computeDueDateRange(
+          statementDate: DateTime(2026, 4, 10),
+          repaymentDay: unsetDay,
+          repaymentAfterBillDay: false,
+        );
+        expect(rUnset.dueDate, isNull);
+        expect(rUnset.dueEndDate, isNull);
+
+        // 2. Fixed same-month range: 20..23
+        final rSame = computeDueDateRange(
+          statementDate: DateTime(2026, 5, 10),
+          repaymentDay: 20,
+          repaymentDayEnd: 23,
+          repaymentAfterBillDay: false,
+        );
+        expect(rSame.dueDate, DateTime(2026, 5, 20));
+        expect(rSame.dueEndDate, DateTime(2026, 5, 23));
+
+        // 3. Fixed range ending on EOM: 25..-2
+        final rToEom = computeDueDateRange(
+          statementDate: DateTime(2026, 4, 10),
+          repaymentDay: 25,
+          repaymentDayEnd: endOfMonthDay,
+          repaymentAfterBillDay: false,
+        );
+        expect(rToEom.dueDate, DateTime(2026, 4, 25));
+        expect(rToEom.dueEndDate, DateTime(2026, 4, 30));
+
+        // 4. Fixed cross-month range: 28..3 (including Dec -> Jan rollover)
+        final rCross = computeDueDateRange(
+          statementDate: DateTime(2026, 4, 10),
+          repaymentDay: 28,
+          repaymentDayEnd: 3,
+          repaymentAfterBillDay: false,
+        );
+        expect(rCross.dueDate, DateTime(2026, 4, 28));
+        expect(rCross.dueEndDate, DateTime(2026, 5, 3));
+
+        final rCrossYear = computeDueDateRange(
+          statementDate: DateTime(2026, 12, 10),
+          repaymentDay: 28,
+          repaymentDayEnd: 3,
+          repaymentAfterBillDay: false,
+        );
+        expect(rCrossYear.dueDate, DateTime(2026, 12, 28));
+        expect(rCrossYear.dueEndDate, DateTime(2027, 1, 3));
+
+        // 5. EOM start crossing into next month: -2..5
+        final rEomCross = computeDueDateRange(
+          statementDate: DateTime(2026, 4, 10),
+          repaymentDay: endOfMonthDay,
+          repaymentDayEnd: 5,
+          repaymentAfterBillDay: false,
+        );
+        expect(rEomCross.dueDate, DateTime(2026, 4, 30));
+        expect(rEomCross.dueEndDate, DateTime(2026, 5, 5));
+
+        // 6. Fixed range 29..30 clamped in non-leap Feb 2026 & leap Feb 2024
+        final rFebNonLeap = computeDueDateRange(
+          statementDate: DateTime(2026, 2, 10),
+          repaymentDay: 29,
+          repaymentDayEnd: 30,
+          repaymentAfterBillDay: false,
+        );
+        expect(rFebNonLeap.dueDate, DateTime(2026, 2, 28));
+        expect(rFebNonLeap.dueEndDate, DateTime(2026, 2, 28));
+
+        final rFebLeap = computeDueDateRange(
+          statementDate: DateTime(2024, 2, 10),
+          repaymentDay: 29,
+          repaymentDayEnd: 30,
+          repaymentAfterBillDay: false,
+        );
+        expect(rFebLeap.dueDate, DateTime(2024, 2, 29));
+        expect(rFebLeap.dueEndDate, DateTime(2024, 2, 29));
+
+        // 7. After-bill days range: 18..20
+        final rAfter = computeDueDateRange(
+          statementDate: DateTime(2026, 4, 10),
+          repaymentDay: 18,
+          repaymentDayEnd: 20,
+          repaymentAfterBillDay: true,
+        );
+        expect(rAfter.dueDate, DateTime(2026, 4, 28));
+        expect(rAfter.dueEndDate, DateTime(2026, 4, 30));
+      },
+    );
+
+    test(
+      'Conservative strict semantics: range anchors overdue & interest-free to range start; unset disables both',
+      () {
+        const cardId = 801;
+        final records = [
+          CreditCardRecord(
+            id: 'R1',
+            recordTime: DateTime(2026, 3, 20, 10).millisecondsSinceEpoch,
+            type: RecordType.expense,
+            moneyMinor: y(500),
+            assetId: cardId,
+          ),
+        ];
+
+        // 1. Fixed range 20..23 on bill_day 10: Period 4 statementDate = 2026-04-10,
+        //    dueDate = 2026-04-20, dueEndDate = 2026-04-23.
+        final rangeInfo = CreditInfo({
+          'bill_day': 10,
+          'repayment_day': 20,
+          'repayment_day_end': 23,
+          'repayment_day_after_bd': false,
+          'bill_day_count': true,
+        });
+        final rangeStatements = calculateCreditStatements(
+          creditInfo: rangeInfo,
+          cardBalanceMinor: -y(500),
+          records: records,
+          cardId: cardId,
+          selectedYear: 2026,
+          today: DateTime(2026, 4, 21),
+        );
+        final p4 = rangeStatements.firstWhere((s) => s.period.periodIndex == 4);
+        expect(p4.period.hasRepaymentSchedule, isTrue);
+        expect(p4.period.dueDate, DateTime(2026, 4, 20));
+        expect(p4.period.dueEndDate, DateTime(2026, 4, 23));
+
+        // On 2026-04-20 (start day): NOT overdue yet
+        final bannerOnStart = findPendingRepaymentBanner(
+          statementItems: rangeStatements,
+          selectedYear: 2026,
+          today: DateTime(2026, 4, 20),
+        );
+        expect(bannerOnStart, isNotNull);
+        expect(bannerOnStart!.isOverdue, isFalse);
+        expect(bannerOnStart.overdueDays, 0);
+
+        // On 2026-04-21 (inside 20..23 range, after range start): OVERDUE by 1 day!
+        final bannerAfterStart = findPendingRepaymentBanner(
+          statementItems: rangeStatements,
+          selectedYear: 2026,
+          today: DateTime(2026, 4, 21),
+        );
+        expect(bannerAfterStart, isNotNull);
+        expect(bannerAfterStart!.isOverdue, isTrue);
+        expect(bannerAfterStart.overdueDays, 1);
+
+        // Shortest interest-free days on 2026-04-11: next stmt 05-10, dueStart 05-20
+        // => (05-20 - 04-11) + 1 = 40 days (NOT 43 days for 05-23)
+        expect(
+          calculateInterestFreeDays(
+            creditInfo: rangeInfo,
+            today: DateTime(2026, 4, 11),
+          ),
+          40,
+        );
+
+        // After-bill range 18..20 on bill_day 10: on 2026-04-11 -> stmt 05-10 -> dueStart 05-28
+        // => (05-28 - 04-11) + 1 = 48 days
+        final afterRangeInfo = CreditInfo({
+          'bill_day': 10,
+          'repayment_day': 18,
+          'repayment_day_end': 20,
+          'repayment_day_after_bd': true,
+          'bill_day_count': true,
+        });
+        expect(
+          calculateInterestFreeDays(
+            creditInfo: afterRangeInfo,
+            today: DateTime(2026, 4, 11),
+          ),
+          48,
+        );
+
+        // 2. Unset repayment schedule: periods & banner still work, but never overdue and 0 interest-free days
+        final unsetInfo = CreditInfo({
+          'bill_day': 10,
+          'repayment_day': unsetDay,
+          'repayment_day_after_bd': false,
+          'bill_day_count': true,
+        });
+        final unsetStatements = calculateCreditStatements(
+          creditInfo: unsetInfo,
+          cardBalanceMinor: -y(500),
+          records: records,
+          cardId: cardId,
+          selectedYear: 2026,
+          today: DateTime(2026, 6, 1),
+        );
+        final unsetP4 = unsetStatements.firstWhere(
+          (s) => s.period.periodIndex == 4,
+        );
+        expect(unsetP4.period.hasRepaymentSchedule, isFalse);
+        expect(unsetP4.period.dueDate, unsetP4.period.statementDate);
+        expect(unsetP4.period.dueEndDate, isNull);
+
+        final unsetBanner = findPendingRepaymentBanner(
+          statementItems: unsetStatements,
+          selectedYear: 2026,
+          today: DateTime(2026, 6, 1),
+        );
+        expect(unsetBanner, isNotNull);
+        expect(unsetBanner!.remainingAmount, y(500));
+        expect(unsetBanner.isOverdue, isFalse);
+        expect(unsetBanner.overdueDays, 0);
+
+        expect(
+          calculateInterestFreeDays(
+            creditInfo: unsetInfo,
+            today: DateTime(2026, 4, 11),
+          ),
+          0,
+        );
+
+        // adjacentCreditPeriod & currentCreditPeriodForToday propagate dueEndDate/hasRepaymentSchedule
+        final currentRange = currentCreditPeriodForToday(
+          creditInfo: rangeInfo,
+          today: DateTime(2026, 4, 15),
+        );
+        expect(currentRange.dueDate, DateTime(2026, 5, 20));
+        expect(currentRange.dueEndDate, DateTime(2026, 5, 23));
+        final nextRange = adjacentCreditPeriod(
+          current: currentRange,
+          creditInfo: rangeInfo,
+          delta: 1,
+        );
+        expect(nextRange.dueDate, DateTime(2026, 6, 20));
+        expect(nextRange.dueEndDate, DateTime(2026, 6, 23));
+      },
+    );
+
+    test(
+      'data_health_rules accepts 1..31 / -2 / -1 and valid repayment_day_end, rejects malformed ranges',
+      () {
+        DataHealthReport checkCreditJson(String json) => evaluateDataHealth(
+          assets: [
+            HealthAssetRow(
+              id: 1,
+              name: '测试卡',
+              type: AssetType.credit,
+              balanceMinor: BigInt.zero,
+              initMoneyMinor: y(10000),
+              currency: 'CNY',
+              creditInfo: json,
+            ),
+          ],
+          records: const [],
+          books: const [HealthBookRow(id: 1, name: '默认账本')],
+          categories: const [],
+          tags: const [],
+          tagRecords: const [],
+          nowMs: 1776225600000,
+        );
+
+        // Valid cases
+        expect(
+          checkCreditJson(
+            '{"bill_day":29,"repayment_day":30,"repayment_day_after_bd":false}',
+          ).isHealthy,
+          isTrue,
+        );
+        expect(
+          checkCreditJson(
+            '{"bill_day":31,"repayment_day":28,"repayment_day_end":3,"repayment_day_after_bd":false}',
+          ).isHealthy,
+          isTrue,
+        );
+        expect(
+          checkCreditJson(
+            '{"bill_day":-2,"repayment_day":-2,"repayment_day_end":5,"repayment_day_after_bd":false}',
+          ).isHealthy,
+          isTrue,
+        );
+        expect(
+          checkCreditJson(
+            '{"bill_day":10,"repayment_day":0,"repayment_day_end":20,"repayment_day_after_bd":true}',
+          ).isHealthy,
+          isTrue,
+        );
+        expect(
+          checkCreditJson(
+            '{"bill_day":10,"repayment_day":-1,"repayment_day_after_bd":false}',
+          ).isHealthy,
+          isTrue,
+        );
+
+        // Invalid cases
+        // 1. repayment_day_end present when repayment_day is unset
+        expect(
+          checkCreditJson(
+            '{"bill_day":10,"repayment_day":-1,"repayment_day_end":20}',
+          ).errorCount,
+          greaterThan(0),
+        );
+        // 2. after-bill range end < start
+        expect(
+          checkCreditJson(
+            '{"bill_day":10,"repayment_day":20,"repayment_day_end":15,"repayment_day_after_bd":true}',
+          ).errorCount,
+          greaterThan(0),
+        );
+        // 3. fixed range end out of bounds (32)
+        expect(
+          checkCreditJson(
+            '{"bill_day":10,"repayment_day":20,"repayment_day_end":32,"repayment_day_after_bd":false}',
+          ).errorCount,
+          greaterThan(0),
+        );
+        // 4. repayment_day_end wrong type
+        expect(
+          checkCreditJson(
+            '{"bill_day":10,"repayment_day":20,"repayment_day_end":"23"}',
+          ).errorCount,
+          greaterThan(0),
+        );
       },
     );
   });
