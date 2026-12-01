@@ -1847,9 +1847,15 @@ void main() {
           'AutoBillPage+Dialogs',
           () => const AutoBillPage(initialTab: 'drafts'),
           (scene) async {
-            final confirmBtn = find.text('核对入账');
-            if (confirmBtn.evaluate().isNotEmpty) {
-              await tester.tap(confirmBtn.first);
+            final confirmCard = find.byWidgetPredicate(
+              (w) =>
+                  w.key is ValueKey<String> &&
+                  (w.key! as ValueKey<String>).value.startsWith(
+                    'auto_bill_edit_confirm_',
+                  ),
+            );
+            if (confirmCard.evaluate().isNotEmpty) {
+              await tester.tap(confirmCard.first);
               await _settleProbe(tester, violations, '$scene+ConfirmDialog');
               _probeCurrentTree(
                 tester,

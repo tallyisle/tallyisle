@@ -111,6 +111,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
   AssetListDisplayPrefs? _optimisticDisplayPrefs;
   int? _selectedAssetId;
   final Map<String, List<int>> _optimisticOrderByGroup = <String, List<int>>{};
+  final Set<String> _expandedZeroGroups = <String>{};
 
   Future<void> _toggleHidden(bool nextHidden) async {
     setState(() => _optimisticHidden = nextHidden);
@@ -131,7 +132,12 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
   }
 
   Future<void> _updateDisplayPrefs(AssetListDisplayPrefs nextPrefs) async {
-    setState(() => _optimisticDisplayPrefs = nextPrefs);
+    setState(() {
+      _optimisticDisplayPrefs = nextPrefs;
+      if (!nextPrefs.collapseZeroBalanceAssets) {
+        _expandedZeroGroups.clear();
+      }
+    });
     try {
       final db = await ref.read(databaseProvider.future);
       await saveAssetListDisplayPrefs(db, nextPrefs);
@@ -342,7 +348,12 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
         padding: const EdgeInsets.symmetric(horizontal: 6),
         child: Column(
           children: [
-            Text(label, style: theme.textTheme.labelMedium),
+            Text(
+              label,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
             const SizedBox(height: 4),
             FittedBox(
               fit: BoxFit.scaleDown,
@@ -352,6 +363,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                 maxLines: 1,
                 softWrap: false,
                 style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
@@ -391,6 +403,13 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                 icon: const Icon(Icons.add, size: 18),
                 label: const Text('添加账户'),
               ),
+            )
+          else
+            IconButton(
+              key: const Key('add-asset'),
+              tooltip: '添加账户',
+              icon: const Icon(Icons.add_rounded),
+              onPressed: _openCreateAsset,
             ),
         ],
       ),
@@ -519,12 +538,11 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
               onTap: () =>
                   _updateDisplayPrefs(prefs.toggleGroupCollapsed(groupKey)),
               child: Padding(
-                padding: EdgeInsets.fromLTRB(14, 11, 12, collapsed ? 11 : 6),
+                padding: EdgeInsets.fromLTRB(16, 12, 16, collapsed ? 12 : 6),
                 child: Row(
                   children: [
-                    Flexible(
+                    Expanded(
                       child: Row(
-                        mainAxisSize: MainAxisSize.min,
                         children: [
                           Flexible(
                             child: Text(
@@ -583,14 +601,6 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 4),
-                    Icon(
-                      collapsed
-                          ? Icons.expand_more_rounded
-                          : Icons.expand_less_rounded,
-                      size: 20,
-                      color: scheme.onSurfaceVariant,
-                    ),
                   ],
                 ),
               ),
@@ -602,6 +612,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
             required int index,
             bool isDebtSection = false,
             bool showCreditBadge = false,
+            bool reorderEnabled = true,
           }) {
             final isDebt = isDebtSection || a.type == AssetType.debt;
             final isSelectedInPane =
@@ -643,18 +654,25 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
             }
 
             if (!isDesktop) {
+              final tile = _AssetTile(
+                asset: a,
+                hidden: effectiveHidden,
+                selected: isSelectedInPane,
+                isDebtSection: isDebtSection,
+                showCreditBadge: showCreditBadge,
+                creditSummary: creditSummary,
+                onTap: openOrSelectAccount,
+              );
+              if (!reorderEnabled) {
+                return KeyedSubtree(
+                  key: ValueKey('asset-item-${a.id}'),
+                  child: tile,
+                );
+              }
               return ReorderableDelayedDragStartListener(
                 key: ValueKey('asset-item-${a.id}'),
                 index: index,
-                child: _AssetTile(
-                  asset: a,
-                  hidden: effectiveHidden,
-                  selected: isSelectedInPane,
-                  isDebtSection: isDebtSection,
-                  showCreditBadge: showCreditBadge,
-                  creditSummary: creditSummary,
-                  onTap: openOrSelectAccount,
-                ),
+                child: tile,
               );
             }
             return _DesktopAssetTile(
@@ -666,6 +684,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
               isDebtSection: isDebt,
               showCreditBadge: showCreditBadge,
               standaloneManagement: isManagementMode,
+              reorderEnabled: reorderEnabled,
               selected: isSelectedInPane,
               creditSummary: creditSummary,
               onCustomizeIcon: () => _customizeAssetIcon(a),
@@ -706,6 +725,46 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
             bool collapsible = false,
           }) {
             final collapsed = collapsible && prefs.isGroupCollapsed(groupKey);
+
+            bool isZeroIdleAsset(Asset a) {
+              if (!isManagementMode &&
+                  prefs.hiddenAmountAssetIds.contains(a.id)) {
+                return false;
+              }
+              if (isDebtSection || a.type == AssetType.debt) {
+                return a.status == AssetStatus.settled ||
+                    a.balanceMinor <= BigInt.zero;
+              }
+              if (a.type == AssetType.credit) {
+                final summary = ref.watch(creditCardListSummaryProvider(a));
+                return a.balanceMinor == BigInt.zero &&
+                    summary.issuedRemainingAmount == BigInt.zero &&
+                    uncreditedInstallment(a.creditInfo) == BigInt.zero;
+              }
+              return a.balanceMinor == BigInt.zero;
+            }
+
+            final checkZeroFold =
+                collapsible &&
+                !collapsed &&
+                !hidden &&
+                prefs.collapseZeroBalanceAssets;
+            var zeroCount = 0;
+            final nonZeroItems = <Asset>[];
+            if (checkZeroFold) {
+              for (final item in items) {
+                if (isZeroIdleAsset(item)) {
+                  zeroCount++;
+                } else {
+                  nonZeroItems.add(item);
+                }
+              }
+            }
+            final hasZeroFoldToggle = checkZeroFold && zeroCount > 0;
+            final isZeroGroupExpanded = _expandedZeroGroups.contains(groupKey);
+            final showFilteredNonZero =
+                hasZeroFoldToggle && !isZeroGroupExpanded;
+
             return <Widget>[
               SliverToBoxAdapter(
                 child: Card(
@@ -728,33 +787,81 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                         )
                       else
                         staticHeader(title, subtitle: subtitle),
-                      if (!collapsed)
-                        ReorderableListView.builder(
-                          key: Key('assets-reorder-$groupKey'),
-                          shrinkWrap: true,
-                          physics: const NeverScrollableScrollPhysics(),
-                          buildDefaultDragHandles: false,
-                          padding: const EdgeInsets.only(bottom: 4),
-                          itemCount: items.length,
-                          onReorderStart: (_) {
-                            if (!isDesktop) {
-                              HapticFeedback.selectionClick();
-                            }
-                          },
-                          proxyDecorator: proxyDecorator,
-                          onReorderItem: (oldIndex, newIndex) => _reorderGroup(
-                            groupKey,
-                            items,
-                            oldIndex,
-                            newIndex,
+                      if (!collapsed) ...[
+                        if (showFilteredNonZero) ...[
+                          if (nonZeroItems.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 2),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  for (var i = 0; i < nonZeroItems.length; i++)
+                                    buildAccountTile(
+                                      nonZeroItems[i],
+                                      index: i,
+                                      isDebtSection: isDebtSection,
+                                      showCreditBadge: showCreditBadge,
+                                      reorderEnabled: false,
+                                    ),
+                                ],
+                              ),
+                            ),
+                        ] else
+                          ReorderableListView.builder(
+                            key: Key('assets-reorder-$groupKey'),
+                            shrinkWrap: true,
+                            physics: const NeverScrollableScrollPhysics(),
+                            buildDefaultDragHandles: false,
+                            padding: EdgeInsets.only(
+                              bottom: hasZeroFoldToggle ? 2 : 4,
+                            ),
+                            itemCount: items.length,
+                            onReorderStart: (_) {
+                              if (!isDesktop) {
+                                HapticFeedback.selectionClick();
+                              }
+                            },
+                            proxyDecorator: proxyDecorator,
+                            onReorderItem: (oldIndex, newIndex) =>
+                                _reorderGroup(
+                                  groupKey,
+                                  items,
+                                  oldIndex,
+                                  newIndex,
+                                ),
+                            itemBuilder: (context, index) => buildAccountTile(
+                              items[index],
+                              index: index,
+                              isDebtSection: isDebtSection,
+                              showCreditBadge: showCreditBadge,
+                            ),
                           ),
-                          itemBuilder: (context, index) => buildAccountTile(
-                            items[index],
-                            index: index,
-                            isDebtSection: isDebtSection,
-                            showCreditBadge: showCreditBadge,
+                        if (hasZeroFoldToggle)
+                          InkWell(
+                            key: Key('toggle-group-zero-$groupKey'),
+                            onTap: () => setState(() {
+                              if (!_expandedZeroGroups.remove(groupKey)) {
+                                _expandedZeroGroups.add(groupKey);
+                              }
+                            }),
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                              child: Center(
+                                child: Text(
+                                  isZeroGroupExpanded
+                                      ? '收起零额账户'
+                                      : '已折叠 $zeroCount 个零额账户',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelMedium?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
-                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -775,7 +882,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Card(
-                      margin: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                      margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
                       elevation: 0,
                       surfaceTintColor: Colors.transparent,
                       color: cardColor,
@@ -821,7 +928,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                     ),
                     Card(
                       key: const Key('assets-quick-bar'),
-                      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      margin: const EdgeInsets.fromLTRB(16, 0, 16, 6),
                       elevation: 0,
                       surfaceTintColor: Colors.transparent,
                       color: cardColor,
@@ -829,8 +936,8 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                       shape: cardShape,
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
-                          vertical: 10,
-                          horizontal: 6,
+                          horizontal: 8,
+                          vertical: 8,
                         ),
                         child: Row(
                           children: [
@@ -843,6 +950,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                                 () => const DebtPage(),
                               ),
                             ),
+                            const SizedBox(width: 6),
                             _AssetQuickEntryItem(
                               itemKey: const Key('assets-quick-installments'),
                               icon: Icons.calendar_view_month_rounded,
@@ -852,6 +960,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                                 () => const InstallmentPage(),
                               ),
                             ),
+                            const SizedBox(width: 6),
                             _AssetQuickEntryItem(
                               itemKey: const Key('assets-quick-deposits'),
                               icon: Icons.lock_clock_rounded,
@@ -989,7 +1098,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                     ),
                   ),
                 ),
-              SliverToBoxAdapter(child: SizedBox(height: isDesktop ? 32 : 104)),
+              SliverToBoxAdapter(child: SizedBox(height: isDesktop ? 32 : 36)),
             ],
           );
 
@@ -1045,17 +1154,6 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
           );
         },
       ),
-      floatingActionButton: isDesktop
-          ? null
-          : FloatingActionButton.extended(
-              key: const Key('add-asset'),
-              heroTag: widget.standaloneManagement
-                  ? 'fab-assets-manage'
-                  : 'fab-assets',
-              onPressed: _openCreateAsset,
-              icon: const Icon(Icons.add),
-              label: const Text('添加账户'),
-            ),
     );
   }
 }
@@ -1222,6 +1320,25 @@ class _AssetDisplaySettingsPanelState
                   ),
                 );
               },
+            ),
+          ),
+          const SizedBox(height: 10),
+          Material(
+            color: nestedBg,
+            borderRadius: BorderRadius.circular(kTallyNestedRadius),
+            clipBehavior: Clip.antiAlias,
+            child: SwitchListTile(
+              key: const Key('toggle-collapse-zero-assets'),
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 2,
+              ),
+              title: const Text('折叠余额为 0 的闲置账户'),
+              subtitle: const Text('收起组内余额与待还均为 0 的账户，分组小计保持不变'),
+              value: prefs.collapseZeroBalanceAssets,
+              onChanged: (v) =>
+                  _apply(prefs.copyWith(collapseZeroBalanceAssets: v)),
             ),
           ),
           const SizedBox(height: 14),
@@ -1534,15 +1651,19 @@ Widget _buildRightAmountColumn({
   double primaryFontSize = 14.5,
 }) {
   final String primaryText;
+  final BigInt? debtDisplayMinor;
   if (isDebt) {
     final displayMinor =
         asset.status == AssetStatus.settled || asset.balanceMinor < BigInt.zero
         ? BigInt.zero
         : asset.balanceMinor;
+    debtDisplayMinor = displayMinor;
     primaryText = hidden ? '***' : formatMinor(displayMinor);
   } else if (asset.type == AssetType.credit) {
+    debtDisplayMinor = null;
     primaryText = hidden ? '***' : creditBalanceLabel(asset.balanceMinor);
   } else {
+    debtDisplayMinor = null;
     primaryText = hidden ? '***' : formatMinor(asset.balanceMinor);
   }
 
@@ -1552,6 +1673,19 @@ Widget _buildRightAmountColumn({
       creditSummary != null &&
       creditSummary.issuedRemainingAmount > BigInt.zero &&
       creditSummary.issuedRemainingAmount != asset.balanceMinor.abs();
+
+  final hasUncreditedInstallment =
+      !isDebt &&
+      asset.type == AssetType.credit &&
+      uncreditedInstallment(asset.creditInfo) > BigInt.zero;
+
+  final isZeroIdle =
+      !hidden &&
+      (isDebt
+          ? debtDisplayMinor == BigInt.zero
+          : (asset.balanceMinor == BigInt.zero &&
+                !showCreditPendingDue &&
+                !hasUncreditedInstallment));
 
   return ConstrainedBox(
     constraints: BoxConstraints(maxWidth: maxWidth),
@@ -1568,8 +1702,8 @@ Widget _buildRightAmountColumn({
             softWrap: false,
             style: TextStyle(
               fontSize: primaryFontSize,
-              fontWeight: FontWeight.w600,
-              color: scheme.onSurface,
+              fontWeight: isZeroIdle ? FontWeight.w400 : FontWeight.w600,
+              color: isZeroIdle ? scheme.onSurfaceVariant : scheme.onSurface,
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
@@ -1631,6 +1765,7 @@ class _DesktopAssetTile extends StatefulWidget {
     this.isDebtSection = false,
     this.showCreditBadge = false,
     this.standaloneManagement = false,
+    this.reorderEnabled = true,
   });
 
   final int index;
@@ -1648,6 +1783,7 @@ class _DesktopAssetTile extends StatefulWidget {
   final bool isDebtSection;
   final bool showCreditBadge;
   final bool standaloneManagement;
+  final bool reorderEnabled;
 
   @override
   State<_DesktopAssetTile> createState() => _DesktopAssetTileState();
@@ -1809,28 +1945,31 @@ class _DesktopAssetTileState extends State<_DesktopAssetTile> {
               key: Key('asset-${asset.name}'),
               onTap: widget.onOpenOrSelect,
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+                padding: const EdgeInsets.fromLTRB(8, 9, 10, 9),
                 child: Row(
                   children: [
-                    ReorderableDragStartListener(
-                      index: widget.index,
-                      child: MouseRegion(
-                        cursor: SystemMouseCursors.grab,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 2,
-                            vertical: 6,
-                          ),
-                          child: Icon(
-                            Icons.drag_handle_rounded,
-                            key: Key('asset-drag-handle-${asset.id}'),
-                            size: 18,
-                            color: scheme.outline,
+                    if (widget.reorderEnabled) ...[
+                      ReorderableDragStartListener(
+                        index: widget.index,
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.grab,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 2,
+                              vertical: 6,
+                            ),
+                            child: Icon(
+                              Icons.drag_handle_rounded,
+                              key: Key('asset-drag-handle-${asset.id}'),
+                              size: 18,
+                              color: scheme.outline,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 6),
+                      const SizedBox(width: 6),
+                    ] else
+                      const SizedBox(width: 2),
                     Opacity(
                       opacity: isArchived ? 0.5 : 1.0,
                       child: AssetIconAvatar(
@@ -1967,7 +2106,7 @@ class _AssetTile extends StatelessWidget {
         key: Key('asset-${asset.name}'),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           child: Row(
             children: [
               Opacity(
@@ -1978,10 +2117,10 @@ class _AssetTile extends StatelessWidget {
                   name: asset.name,
                   assetType: asset.type,
                   subType: asset.subType,
-                  size: 36,
+                  size: 38,
                 ),
               ),
-              const SizedBox(width: 9),
+              const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -2095,39 +2234,38 @@ class _AssetQuickEntryItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Expanded(
-      child: InkWell(
-        key: itemKey,
-        borderRadius: BorderRadius.circular(10),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: scheme.primaryContainer.withValues(alpha: 0.65),
-                  shape: BoxShape.circle,
-                ),
-                alignment: Alignment.center,
-                child: Icon(icon, size: 20, color: scheme.primary),
-              ),
-              const SizedBox(height: 6),
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: scheme.onSurface,
+      child: Material(
+        color: tallyNestedSurfaceColor(scheme),
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: itemKey,
+          borderRadius: BorderRadius.circular(kTallyNestedRadius),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 16, color: scheme.primary),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        color: scheme.onSurface,
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

@@ -506,14 +506,37 @@ void main() {
       expect(find.byKey(const Key('reconciliation-switch')), findsOneWidget);
       expect(find.text('${now.year}年'), findsOneWidget);
       expect(find.byIcon(Icons.arrow_drop_down), findsNothing);
+      expect(find.byIcon(Icons.expand_less_rounded), findsNothing);
+      expect(find.byIcon(Icons.expand_more_rounded), findsNothing);
       expect(find.byKey(const Key('statement-year-reset')), findsNothing);
 
-      // 2. Current month card is expanded by default ('本月采购' visible), while
-      //    previous month card (if in same year) is collapsed by default ('上月奖金' hidden)!
+      // 2. Current month card is expanded by default ('本月采购' & 3-column metrics visible),
+      //    while previous month card (if in same year) is collapsed by default (metrics & '上月奖金' hidden)!
       final currCardKey = Key('fund-statement-card-${now.year}-${now.month}');
       final currToggleKey = Key('fund-month-toggle-${now.year}-${now.month}');
       expect(find.byKey(currCardKey), findsOneWidget);
       expect(find.text('本月'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(currCardKey),
+          matching: find.text('1 笔'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(currCardKey),
+          matching: find.textContaining(' 至 '),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(currCardKey),
+          matching: find.text('本月流入'),
+        ),
+        findsOneWidget,
+      );
       expect(find.textContaining('本月采购'), findsOneWidget);
       expect(find.textContaining('上月奖金'), findsNothing);
 
@@ -523,33 +546,80 @@ void main() {
       expect(find.text('余额：1380.00'), findsOneWidget);
 
       if (prevMonthYear == now.year) {
+        final prevCardKey = Key('fund-statement-card-${now.year}-$prevMonth');
         final prevToggleKey = Key('fund-month-toggle-${now.year}-$prevMonth');
+        // Collapsed previous month hides 3-column metrics until tapped
+        expect(
+          find.descendant(
+            of: find.byKey(prevCardKey),
+            matching: find.text('本月流入'),
+          ),
+          findsNothing,
+        );
         await tester.ensureVisible(find.byKey(prevToggleKey));
         await settle();
-        // Tap previous month header -> expands in-place with exact historical balance 1500.00!
+        // Tap previous month header -> expands in-place with metrics & exact historical balance 1500.00!
         await tester.tap(find.byKey(prevToggleKey));
         await settle();
+        expect(
+          find.descendant(
+            of: find.byKey(prevCardKey),
+            matching: find.text('本月流入'),
+          ),
+          findsOneWidget,
+        );
         expect(find.textContaining('上月奖金'), findsOneWidget);
         expect(find.text('余额：1500.00'), findsOneWidget);
       }
 
-      // Tap current month header -> collapses current month in-place!
+      // Tap current month header -> collapses current month in-place (hiding metrics & records)!
       await tester.ensureVisible(find.byKey(currToggleKey));
       await settle();
       await tester.tap(find.byKey(currToggleKey));
       await settle();
       expect(find.textContaining('本月采购'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(currCardKey),
+          matching: find.text('本月流入'),
+        ),
+        findsNothing,
+      );
 
-      // Empty months are folded by default; toggling expands all 12 months.
+      // Empty months are folded by default; toggling expands all 12 months (with zero expand arrows).
       final toggleBtn = find.byKey(const Key('fund-toggle-empty-months'));
       expect(toggleBtn, findsOneWidget);
+      expect(find.byIcon(Icons.expand_less_rounded), findsNothing);
+      expect(find.byIcon(Icons.expand_more_rounded), findsNothing);
       await tester.ensureVisible(toggleBtn);
       await settle();
       await tester.tap(toggleBtn);
       await settle();
       expect(find.text('收起无流水月份'), findsOneWidget);
+      expect(find.byIcon(Icons.expand_less_rounded), findsNothing);
+      expect(find.byIcon(Icons.expand_more_rounded), findsNothing);
       if (now.month < 12) {
-        expect(find.text('—'), findsWidgets);
+        final futureCardKey = Key('fund-statement-card-${now.year}-12');
+        final futureToggleKey = Key('fund-month-toggle-${now.year}-12');
+        expect(find.byKey(futureCardKey), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(futureCardKey),
+            matching: find.text('—'),
+          ),
+          findsNothing,
+        );
+        await tester.ensureVisible(find.byKey(futureToggleKey));
+        await settle();
+        await tester.tap(find.byKey(futureToggleKey));
+        await settle();
+        expect(
+          find.descendant(
+            of: find.byKey(futureCardKey),
+            matching: find.text('—'),
+          ),
+          findsOneWidget,
+        );
       }
 
       // 3. Switch to previous year -> defaults to ALL months collapsed ('去年年中奖' hidden until tapped)!
@@ -702,6 +772,152 @@ void main() {
       await settle();
       await tester.pump(const Duration(seconds: 1));
       await tester.runAsync(db.close);
+    },
+  );
+
+  testWidgets(
+    'fund monthly accordion auto-expands latest non-empty earlier month when current month has 0 records, keeping current month compact and collapsed',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final container = ProviderContainer(
+        overrides: [databaseProvider.overrideWith((ref) async => db)],
+      );
+
+      final service = await container.read(ledgerServiceProvider.future);
+      final assetId = await service.createAsset(
+        commandId: 'fund-smart-expand-asset',
+        name: '零花钱账户',
+        initial: Money.parse('500.00'),
+      );
+      final bookId = await (db.select(
+        db.accountBooks,
+      )..limit(1)).getSingle().then((b) => b.id);
+      final expCat = (await (db.select(
+        db.recordCategories,
+      )..where((t) => t.type.equals(RecordType.expense))).get()).first;
+
+      final now = DateTime.now();
+      final hasEarlierMonthInYear = now.month > 1;
+      if (hasEarlierMonthInYear) {
+        final earlierMonth = now.month - 1;
+        await service.saveRecord(
+          commandId: 'fund-smart-earlier-rec',
+          draft: RecordDraft(
+            type: RecordType.expense,
+            money: Money.parse('88.00'),
+            assetId: assetId,
+            recordTime: DateTime(
+              now.year,
+              earlierMonth,
+              15,
+              12,
+            ).millisecondsSinceEpoch,
+            categoryId: expCat.id,
+            bookId: bookId,
+            remark: '上月超市采购',
+          ),
+        );
+      }
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const TallyIsleApp(),
+        ),
+      );
+
+      Future<void> settle() async {
+        for (var i = 0; i < 10; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+      }
+
+      await settle();
+      await tester.tap(find.text('资产'));
+      await settle();
+      await tester.tap(find.text('零花钱账户'));
+      await settle();
+
+      expect(find.byIcon(Icons.expand_less_rounded), findsNothing);
+      expect(find.byIcon(Icons.expand_more_rounded), findsNothing);
+
+      final currCardKey = Key('fund-statement-card-${now.year}-${now.month}');
+      final currToggleKey = Key('fund-month-toggle-${now.year}-${now.month}');
+      expect(find.byKey(currCardKey), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(currCardKey),
+          matching: find.text('0 笔'),
+        ),
+        findsOneWidget,
+      );
+
+      if (hasEarlierMonthInYear) {
+        final earlierMonth = now.month - 1;
+        final earlierCardKey = Key(
+          'fund-statement-card-${now.year}-$earlierMonth',
+        );
+        final earlierToggleKey = Key(
+          'fund-month-toggle-${now.year}-$earlierMonth',
+        );
+        // Current month stays collapsed (no 3-column metrics, no empty-state row)
+        expect(
+          find.descendant(
+            of: find.byKey(currCardKey),
+            matching: find.text('本月流入'),
+          ),
+          findsNothing,
+        );
+        expect(find.text('暂无账单明细'), findsNothing);
+
+        // Earlier non-empty month auto-expands immediately with metrics + real record
+        expect(find.byKey(earlierCardKey), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(earlierCardKey),
+            matching: find.text('本月流入'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining('上月超市采购'), findsOneWidget);
+
+        // Manually tapping current month expands it while preserving earlier month
+        await tester.tap(find.byKey(currToggleKey));
+        await settle();
+        expect(
+          find.descendant(
+            of: find.byKey(currCardKey),
+            matching: find.text('本月流入'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('暂无账单明细'), findsOneWidget);
+        expect(find.textContaining('上月超市采购'), findsOneWidget);
+
+        // Manually tapping earlier month collapses it
+        await tester.ensureVisible(find.byKey(earlierToggleKey));
+        await settle();
+        await tester.tap(find.byKey(earlierToggleKey));
+        await settle();
+        expect(find.textContaining('上月超市采购'), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byKey(earlierCardKey),
+            matching: find.text('本月流入'),
+          ),
+          findsNothing,
+        );
+      } else {
+        // Brand-new / all-empty year keeps current month expanded with gentle empty text
+        expect(find.text('暂无账单明细'), findsOneWidget);
+      }
+
+      await tester.pumpWidget(const SizedBox());
+      await settle();
+      await tester.pump(const Duration(seconds: 1));
     },
   );
 }

@@ -452,7 +452,7 @@ class _HomePageState extends ConsumerState<HomePage> {
               backgroundColor: scheme.surface,
               surfaceTintColor: Colors.transparent,
               scrolledUnderElevation: 0,
-              titleSpacing: 12,
+              titleSpacing: 16,
               title: Row(
                 children: [
                   Flexible(
@@ -465,79 +465,34 @@ class _HomePageState extends ConsumerState<HomePage> {
                         borderRadius: BorderRadius.circular(10),
                         onTap: _pickBook,
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 4,
-                            vertical: 4,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  book.value?.name ??
-                                      (Localizations.localeOf(
-                                                context,
-                                              ).languageCode ==
-                                              'zh'
-                                          ? '帐屿'
-                                          : 'TallyIsle'),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.titleMedium?.copyWith(
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                              const Icon(Icons.arrow_drop_down, size: 18),
-                            ],
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Text(
+                            book.value?.name ??
+                                (Localizations.localeOf(context).languageCode ==
+                                        'zh'
+                                    ? '帐屿'
+                                    : 'TallyIsle'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style:
+                                (theme.appBarTheme.titleTextStyle ??
+                                        theme.textTheme.titleMedium)
+                                    ?.copyWith(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w600,
+                                      color: scheme.onSurface,
+                                    ),
                           ),
                         ),
                       ),
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  Material(
-                    color: currentPeriodOffset != 0
-                        ? scheme.secondaryContainer
-                        : tallyNestedSurfaceColor(scheme),
-                    borderRadius: BorderRadius.circular(999),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      key: const Key('home-period-picker-trigger'),
-                      borderRadius: BorderRadius.circular(999),
-                      onTap: () => _openHomePeriodPicker(context, ref),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 5,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              periodTitle,
-                              maxLines: 1,
-                              softWrap: false,
-                              style: theme.textTheme.labelLarge?.copyWith(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: currentPeriodOffset != 0
-                                    ? scheme.onSecondaryContainer
-                                    : scheme.onSurface,
-                              ),
-                            ),
-                            const SizedBox(width: 2),
-                            Icon(
-                              Icons.keyboard_arrow_down_rounded,
-                              size: 16,
-                              color: currentPeriodOffset != 0
-                                  ? scheme.onSecondaryContainer
-                                  : scheme.onSurfaceVariant,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
+                  const SizedBox(width: 8),
+                  TallyTopBarPill(
+                    key: const Key('home-period-picker-trigger'),
+                    label: periodTitle,
+                    highlighted: currentPeriodOffset != 0,
+                    onTap: () => _openHomePeriodPicker(context, ref),
                   ),
                 ],
               ),
@@ -656,7 +611,7 @@ class HomePendingDraftsBanner extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
       child: Material(
         color: scheme.secondaryContainer,
         borderRadius: BorderRadius.circular(kTallyCardRadius),
@@ -776,6 +731,10 @@ class _HomeBodyState extends ConsumerState<_HomeBody> {
       child: CustomScrollView(
         controller: _scrollController,
         slivers: [
+          if (showDraftBanner)
+            SliverToBoxAdapter(
+              child: HomePendingDraftsBanner(draftCount: draftCount),
+            ),
           if (settings.showHomeAssetSummaryBanner)
             SliverToBoxAdapter(
               child: _HomeAssetSummaryBanner(
@@ -797,10 +756,6 @@ class _HomeBodyState extends ConsumerState<_HomeBody> {
                   context.push('/budget');
                 },
               ),
-            ),
-          if (showDraftBanner)
-            SliverToBoxAdapter(
-              child: HomePendingDraftsBanner(draftCount: draftCount),
             ),
           ...switch (records) {
             AsyncData(:final value) when value.isEmpty => [
@@ -1048,6 +1003,10 @@ class _DesktopHomeBodyState extends ConsumerState<_DesktopHomeBody> {
       child: CustomScrollView(
         controller: _scrollController,
         slivers: [
+          if (showDraftBanner)
+            SliverToBoxAdapter(
+              child: HomePendingDraftsBanner(draftCount: draftCount),
+            ),
           if (widget.isExpandedDesktop)
             SliverToBoxAdapter(
               child: _DesktopExpandedOverviewHeader(
@@ -1090,10 +1049,6 @@ class _DesktopHomeBodyState extends ConsumerState<_DesktopHomeBody> {
                 ),
               ),
           ],
-          if (showDraftBanner)
-            SliverToBoxAdapter(
-              child: HomePendingDraftsBanner(draftCount: draftCount),
-            ),
           ...switch (records) {
             AsyncData(:final value) when value.isEmpty => [
               const SliverFillRemaining(
@@ -1828,7 +1783,12 @@ class _SummaryCard extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 6),
         child: Column(
           children: [
-            Text(label, style: theme.textTheme.labelMedium),
+            Text(
+              label,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
             const SizedBox(height: 4),
             FittedBox(
               fit: BoxFit.scaleDown,
@@ -1837,7 +1797,10 @@ class _SummaryCard extends StatelessWidget {
                 key: key,
                 maxLines: 1,
                 softWrap: false,
-                style: theme.textTheme.titleMedium,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
               ),
             ),
           ],
@@ -1845,9 +1808,9 @@ class _SummaryCard extends StatelessWidget {
       ),
     );
     return Card(
-      margin: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 6),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 20),
+        padding: const EdgeInsets.symmetric(vertical: 16),
         child: Row(
           children: [
             cell('结余', s.balance, const Key('sum-balance')),
@@ -1894,26 +1857,45 @@ class _HomeAssetSummaryBanner extends StatelessWidget {
                 color: theme.colorScheme.primary,
               ),
               const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  hideMoney ? '净资产 ***' : '净资产 ¥${formatMinor(net)}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
+              Flexible(
+                flex: 0,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 156),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      hideMoney ? '净资产 ***' : '净资产 ¥${formatMinor(net)}',
+                      maxLines: 1,
+                      softWrap: false,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
                   ),
                 ),
               ),
               const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  hideMoney
-                      ? '资产 *** · 负债 ***'
-                      : '资产 ¥${formatMinor(totalAsset)} · 负债 ¥${formatMinor(totalLiability)}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.end,
-                  style: theme.textTheme.bodySmall,
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      hideMoney
+                          ? '资产 *** · 负债 ***'
+                          : '资产 ¥${formatMinor(totalAsset)} · 负债 ¥${formatMinor(totalLiability)}',
+                      maxLines: 1,
+                      softWrap: false,
+                      textAlign: TextAlign.end,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ],

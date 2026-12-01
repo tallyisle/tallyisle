@@ -48,6 +48,75 @@ CardThemeData tallyCardTheme(ColorScheme s) => CardThemeData(
   ),
 );
 
+/// Global flat 18sp SemiBold zero-tint [AppBarThemeData] shared by mobile and
+/// desktop themes so top bars never shift tone while scrolling.
+AppBarThemeData tallyAppBarTheme(
+  ColorScheme scheme, {
+  List<String>? fontFamilyFallback,
+}) => AppBarThemeData(
+  backgroundColor: scheme.surface,
+  surfaceTintColor: Colors.transparent,
+  scrolledUnderElevation: 0,
+  elevation: 0,
+  centerTitle: false,
+  titleSpacing: kTallyPageHorizontalPadding,
+  titleTextStyle: TextStyle(
+    fontSize: 18,
+    fontWeight: FontWeight.w600,
+    color: scheme.onSurface,
+    fontFamilyFallback: fontFamilyFallback,
+  ),
+);
+
+/// Borderless arrow-free soft tonal capsule for top-bar period/filter triggers.
+class TallyTopBarPill extends StatelessWidget {
+  const TallyTopBarPill({
+    super.key,
+    required this.label,
+    this.labelKey,
+    this.highlighted = false,
+    required this.onTap,
+  });
+
+  final String label;
+  final Key? labelKey;
+  final bool highlighted;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final bg = highlighted
+        ? scheme.secondaryContainer
+        : tallyNestedSurfaceColor(scheme);
+    final fg = highlighted ? scheme.onSecondaryContainer : scheme.onSurface;
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(999),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          child: Text(
+            label,
+            key: labelKey,
+            maxLines: 1,
+            softWrap: false,
+            style: theme.textTheme.labelLarge?.copyWith(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: fg,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 const List<String> _weekdayNames = <String>[
   '周一',
   '周二',

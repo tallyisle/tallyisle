@@ -120,7 +120,7 @@ void main() {
       await tester.tap(find.text('招行经典白'));
       await settle();
 
-      // 1. Unified dual-metric header + permanent sticky year switcher + recon switch (no dual tabs!)
+      // 1. Unified dual-metric header + permanent sticky year switcher + recon switch (no dual tabs, zero expand arrows!)
       expect(find.text('信用账户'), findsOneWidget);
       expect(find.byKey(const Key('credit-current-debt')), findsOneWidget);
       expect(find.byKey(const Key('credit-usable-limit')), findsOneWidget);
@@ -129,6 +129,8 @@ void main() {
       expect(find.byKey(const Key('reconciliation-switch')), findsOneWidget);
       expect(find.byKey(const Key('credit-tab-flows')), findsNothing);
       expect(find.byKey(const Key('credit-tab-statements')), findsNothing);
+      expect(find.byIcon(Icons.expand_less_rounded), findsNothing);
+      expect(find.byIcon(Icons.expand_more_rounded), findsNothing);
 
       // If activePeriod belongs to next calendar year (e.g. late Dec), step year if needed
       if (activePeriod.year != now.year) {
@@ -136,11 +138,33 @@ void main() {
         await settle();
       } else {
         expect(find.text('${now.year}年'), findsOneWidget);
-        // Active period is expanded by default ('测试消费' visible), while older period is collapsed ('上期聚餐' hidden)!
+        final activeCardKey = Key(
+          'credit-statement-card-${activePeriod.year}-${activePeriod.periodIndex}',
+        );
+        // Active period is expanded by default (metrics & '测试消费' visible), while older period is collapsed (metrics & '上期聚餐' hidden)!
+        expect(
+          find.descendant(
+            of: find.byKey(activeCardKey),
+            matching: find.text('账单金额'),
+          ),
+          findsOneWidget,
+        );
         expect(find.textContaining('测试消费'), findsOneWidget);
         expect(find.byType(RecordTypeIconAvatar), findsWidgets);
         expect(find.textContaining('招行经典白 · 测试消费'), findsNothing);
         expect(find.textContaining('上期聚餐'), findsNothing);
+        if (prevPeriod.year == now.year) {
+          final prevCardKey = Key(
+            'credit-statement-card-${prevPeriod.year}-${prevPeriod.periodIndex}',
+          );
+          expect(
+            find.descendant(
+              of: find.byKey(prevCardKey),
+              matching: find.text('账单金额'),
+            ),
+            findsNothing,
+          );
+        }
       }
 
       // 2. Enable reconciliation mode -> active period record shows '欠款 2080.00'
@@ -150,11 +174,14 @@ void main() {
         expect(find.text('欠款 2080.00'), findsWidgets);
       }
 
-      // 3. Expand previous period header in-place -> reveals '上期聚餐' and exact '欠款 1680.00'!
+      // 3. Expand previous period header in-place -> reveals metrics, '上期聚餐' and exact '欠款 1680.00'!
       if (prevPeriod.year != container.read(creditSelectedYearProvider)) {
         await tester.tap(find.byKey(const Key('statement-year-prev')));
         await settle();
       }
+      final prevCardKey = Key(
+        'credit-statement-card-${prevPeriod.year}-${prevPeriod.periodIndex}',
+      );
       final prevToggle = find.byKey(
         Key(
           'credit-period-toggle-${prevPeriod.year}-${prevPeriod.periodIndex}',
@@ -164,6 +191,13 @@ void main() {
       await settle();
       await tester.tap(prevToggle);
       await settle();
+      expect(
+        find.descendant(
+          of: find.byKey(prevCardKey),
+          matching: find.text('账单金额'),
+        ),
+        findsOneWidget,
+      );
       expect(find.textContaining('上期聚餐'), findsOneWidget);
       expect(find.text('欠款 1680.00'), findsOneWidget);
 
@@ -179,12 +213,19 @@ void main() {
       await settle();
       expect(find.byKey(dotKey), findsNothing);
 
-      // Tap prevToggle again -> collapses previous period in-place!
+      // Tap prevToggle again -> collapses previous period in-place (hiding metrics & records)!
       await tester.tap(prevToggle);
       await settle();
       expect(find.textContaining('上期聚餐'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(prevCardKey),
+          matching: find.text('账单金额'),
+        ),
+        findsNothing,
+      );
 
-      // 4. Future unstarted empty periods are folded behind '查看全年 12 期' button
+      // 4. Future unstarted empty periods are folded behind '查看全年 12 期' button (with zero expand arrows)
       if (container.read(creditSelectedYearProvider) != now.year) {
         await tester.tap(find.byKey(const Key('statement-year-reset')));
         await settle();
@@ -194,12 +235,16 @@ void main() {
       );
       if (futureToggle.evaluate().isNotEmpty) {
         expect(find.textContaining('查看全年 12 期'), findsOneWidget);
+        expect(find.byIcon(Icons.expand_less_rounded), findsNothing);
+        expect(find.byIcon(Icons.expand_more_rounded), findsNothing);
         final foldedCount = find.textContaining('期账单').evaluate().length;
         expect(foldedCount, lessThan(12));
         await tester.ensureVisible(futureToggle);
         await settle();
         await tester.tap(futureToggle);
         await settle();
+        expect(find.byIcon(Icons.expand_less_rounded), findsNothing);
+        expect(find.byIcon(Icons.expand_more_rounded), findsNothing);
         expect(
           find.textContaining('期账单').evaluate().length,
           greaterThan(foldedCount),
@@ -526,6 +571,166 @@ void main() {
         CreditRepaymentMode.fixedRange,
       );
       expect(find.byKey(const Key('repay-day-end')), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'credit accordion auto-expands latest non-empty earlier cycle when active cycle is empty, keeps collapsed cards compact, and renders zero expand arrows',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final container = ProviderContainer(
+        overrides: [databaseProvider.overrideWith((ref) async => db)],
+      );
+
+      final ledger = await container.read(ledgerServiceProvider.future);
+      final now = DateTime.now();
+      final info = CreditInfo()
+        ..billDay = 10
+        ..repaymentDay = 28
+        ..billDayCounted = true;
+
+      final cardId = await ledger.createAsset(
+        commandId: 'cmd-smart-credit-card',
+        name: '交行优逸白',
+        type: AssetType.credit,
+        limit: Money.parse('15000.00'),
+        initial: Money.zero(),
+        creditInfo: info.encode(),
+      );
+
+      final activePeriod = currentCreditPeriodForToday(
+        creditInfo: info,
+        today: now,
+      );
+      final prevPeriod = adjacentCreditPeriod(
+        current: activePeriod,
+        creditInfo: info,
+        delta: -1,
+      );
+
+      final canTestSameYearAutoExpand =
+          activePeriod.year == now.year && prevPeriod.year == now.year;
+      if (canTestSameYearAutoExpand) {
+        await ledger.saveRecord(
+          commandId: 'cmd-smart-credit-prev',
+          draft: RecordDraft(
+            bookId: 1,
+            type: RecordType.expense,
+            money: Money.parse('260.00'),
+            assetId: cardId,
+            recordTime: DateTime(
+              prevPeriod.start.year,
+              prevPeriod.start.month,
+              prevPeriod.start.day,
+              11,
+            ).millisecondsSinceEpoch,
+            categoryId: 1,
+            remark: '上期航空里程',
+          ),
+        );
+      }
+
+      Future<void> settle() async {
+        for (var i = 0; i < 10; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+      }
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: ThemeData(
+              colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
+              useMaterial3: true,
+            ),
+            home: AssetDetailPage(assetId: cardId),
+          ),
+        ),
+      );
+      await settle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byIcon(Icons.expand_less_rounded), findsNothing);
+      expect(find.byIcon(Icons.expand_more_rounded), findsNothing);
+
+      if (canTestSameYearAutoExpand) {
+        final activeCardKey = Key(
+          'credit-statement-card-${activePeriod.year}-${activePeriod.periodIndex}',
+        );
+        final activeToggleKey = Key(
+          'credit-period-toggle-${activePeriod.year}-${activePeriod.periodIndex}',
+        );
+        final prevCardKey = Key(
+          'credit-statement-card-${prevPeriod.year}-${prevPeriod.periodIndex}',
+        );
+        final prevToggleKey = Key(
+          'credit-period-toggle-${prevPeriod.year}-${prevPeriod.periodIndex}',
+        );
+
+        // Active empty cycle stays collapsed with compact amount summary on the right
+        expect(find.byKey(activeCardKey), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(activeCardKey),
+            matching: find.text('账单金额'),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(activeCardKey),
+            matching: find.text('0.00'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('本期暂无账单明细'), findsNothing);
+
+        // Earlier non-empty cycle auto-expands immediately with metrics and record
+        expect(find.byKey(prevCardKey), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(prevCardKey),
+            matching: find.text('账单金额'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining('上期航空里程'), findsOneWidget);
+
+        // Tapping active cycle expands it in-place while keeping earlier cycle open
+        await tester.tap(find.byKey(activeToggleKey));
+        await settle();
+        expect(
+          find.descendant(
+            of: find.byKey(activeCardKey),
+            matching: find.text('账单金额'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('本期暂无账单明细'), findsOneWidget);
+        expect(find.textContaining('上期航空里程'), findsOneWidget);
+
+        // Tapping earlier cycle collapses it
+        await tester.ensureVisible(find.byKey(prevToggleKey));
+        await settle();
+        await tester.tap(find.byKey(prevToggleKey));
+        await settle();
+        expect(find.textContaining('上期航空里程'), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byKey(prevCardKey),
+            matching: find.text('账单金额'),
+          ),
+          findsNothing,
+        );
+      }
 
       await tester.pumpWidget(const SizedBox());
       await settle();

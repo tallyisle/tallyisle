@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/adaptive.dart';
+import '../../app/desktop_shell.dart' show DesktopNavigationScaffold;
 import '../../app/providers.dart';
 import '../../data/db/database.dart';
 import '../../domain/model/codes.dart';
@@ -185,8 +186,11 @@ class _StatsPageState extends ConsumerState<StatsPage> {
           );
     final activePeriod = activePeriodAsync.value ?? fallbackPeriod;
 
-    final isDesktop = DesktopAdaptive.isDesktop(context);
     final isExpandedDesktop = DesktopAdaptive.isExpandedDesktop(context);
+    final hasExpandedSidebar =
+        isExpandedDesktop &&
+        context.findAncestorWidgetOfExactType<DesktopNavigationScaffold>() !=
+            null;
 
     final overviewTrendCard = _StatsOverviewTrendCard(
       key: const Key('stats-overview-trend-card'),
@@ -250,33 +254,108 @@ class _StatsPageState extends ConsumerState<StatsPage> {
       ],
     );
 
-    final bookTitleRow = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Flexible(
-          child: Text(
-            book?.name ?? '统计',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+    final periodLabel = granularity == StatRangeKind.year
+        ? '${activePeriod.year}年'
+        : '${activePeriod.year}年${activePeriod.month}月';
+    final appBarTitleStyle =
+        (theme.appBarTheme.titleTextStyle ?? theme.textTheme.titleMedium)
+            ?.copyWith(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+              color: scheme.onSurface,
+            );
+
+    final desktopPeriodStrip = Container(
+      decoration: BoxDecoration(
+        color: tallyCardColorFromScheme(scheme),
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            key: const Key('stats-period-prev'),
+            tooltip: '上一期',
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+            padding: EdgeInsets.zero,
+            style: const ButtonStyle(
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: () =>
+                ref.read(statsHubOffsetProvider.notifier).previous(),
+            icon: const Icon(Icons.chevron_left, size: 20),
           ),
-        ),
-        const Icon(Icons.arrow_drop_down),
-      ],
+          ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 92),
+            child: InkWell(
+              key: const Key('stats-period-picker-trigger'),
+              borderRadius: BorderRadius.circular(8),
+              onTap: () => _pickPeriod(activePeriod, granularity, startDay),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                child: Text(
+                  periodLabel,
+                  key: const Key('stats-period-label'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            key: const Key('stats-period-next'),
+            tooltip: '下一期',
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+            padding: EdgeInsets.zero,
+            style: const ButtonStyle(
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: () => ref.read(statsHubOffsetProvider.notifier).next(),
+            icon: const Icon(Icons.chevron_right, size: 20),
+          ),
+          if (offset != 0) ...[
+            const SizedBox(width: 2),
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: PeriodResetPill(
+                key: const Key('stats-period-reset'),
+                label: granularity == StatRangeKind.year ? '回今年' : '回本月',
+                onTap: () => ref.read(statsHubOffsetProvider.notifier).reset(),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
+
+    final appBarActions = <Widget>[
+      IconButton(
+        key: const Key('stats-annual-action'),
+        tooltip: '年度统计',
+        icon: const Icon(Icons.summarize_outlined),
+        onPressed: () =>
+            context.push('/stats/annual?year=${activePeriod.year}'),
+      ),
+      IconButton(
+        key: const Key('stats-trend-action'),
+        tooltip: '资产趋势',
+        icon: const Icon(Icons.show_chart_rounded),
+        onPressed: () => context.push('/stats/trend'),
+      ),
+    ];
 
     final stickyControlBar = _StatsStickyControlBar(
       key: const Key('stats-sticky-control-bar'),
       granularity: granularity,
       dimension: dimension,
-      offset: offset,
-      periodLabel: granularity == StatRangeKind.year
-          ? '${activePeriod.year}年'
-          : '${activePeriod.year}年${activePeriod.month}月',
       onSelectGranularity: (kind) => _switchGranularity(kind, activePeriod),
-      onPrevPeriod: () => ref.read(statsHubOffsetProvider.notifier).previous(),
-      onNextPeriod: () => ref.read(statsHubOffsetProvider.notifier).next(),
-      onTapPeriodLabel: () => _pickPeriod(activePeriod, granularity, startDay),
-      onResetPeriod: () => ref.read(statsHubOffsetProvider.notifier).reset(),
       onSelectDimension: (dim) =>
           ref.read(statsHubDimensionProvider.notifier).setDimension(dim),
     );
@@ -338,40 +417,62 @@ class _StatsPageState extends ConsumerState<StatsPage> {
 
     return Scaffold(
       key: const Key('stats-hub-page'),
-      appBar: AppBar(
-        backgroundColor: scheme.surface,
-        surfaceTintColor: Colors.transparent,
-        scrolledUnderElevation: 0,
-        title: InkWell(
-          key: const Key('stats-book-switcher'),
-          borderRadius: isDesktop ? BorderRadius.circular(8) : null,
-          onTap: _pickBook,
-          child: isDesktop
-              ? Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 4,
+      appBar: hasExpandedSidebar
+          ? AppBar(
+              backgroundColor: scheme.surface,
+              surfaceTintColor: Colors.transparent,
+              scrolledUnderElevation: 0,
+              titleSpacing: 16,
+              title: Row(
+                children: [
+                  Text('统计总览', style: appBarTitleStyle),
+                  const SizedBox(width: 12),
+                  Flexible(child: desktopPeriodStrip),
+                ],
+              ),
+              actions: appBarActions,
+            )
+          : AppBar(
+              backgroundColor: scheme.surface,
+              surfaceTintColor: Colors.transparent,
+              scrolledUnderElevation: 0,
+              titleSpacing: 16,
+              title: Row(
+                children: [
+                  Flexible(
+                    child: Material(
+                      color: Colors.transparent,
+                      borderRadius: BorderRadius.circular(10),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        key: const Key('stats-book-switcher'),
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: _pickBook,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Text(
+                            book?.name ?? '统计',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: appBarTitleStyle,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                  child: bookTitleRow,
-                )
-              : bookTitleRow,
-        ),
-        actions: [
-          IconButton(
-            key: const Key('stats-annual-action'),
-            tooltip: '年度统计',
-            icon: const Icon(Icons.insights),
-            onPressed: () =>
-                context.push('/stats/annual?year=${activePeriod.year}'),
-          ),
-          IconButton(
-            key: const Key('stats-trend-action'),
-            tooltip: '资产趋势',
-            icon: const Icon(Icons.show_chart_rounded),
-            onPressed: () => context.push('/stats/trend'),
-          ),
-        ],
-      ),
+                  const SizedBox(width: 8),
+                  TallyTopBarPill(
+                    key: const Key('stats-period-picker-trigger'),
+                    label: periodLabel,
+                    labelKey: const Key('stats-period-label'),
+                    highlighted: offset != 0,
+                    onTap: () =>
+                        _pickPeriod(activePeriod, granularity, startDay),
+                  ),
+                ],
+              ),
+              actions: appBarActions,
+            ),
       body: Column(
         children: [
           stickyControlBar,
@@ -401,25 +502,13 @@ class _StatsStickyControlBar extends StatelessWidget {
     super.key,
     required this.granularity,
     required this.dimension,
-    required this.offset,
-    required this.periodLabel,
     required this.onSelectGranularity,
-    required this.onPrevPeriod,
-    required this.onNextPeriod,
-    required this.onTapPeriodLabel,
-    required this.onResetPeriod,
     required this.onSelectDimension,
   });
 
   final StatRangeKind granularity;
   final StatDimension dimension;
-  final int offset;
-  final String periodLabel;
   final ValueChanged<StatRangeKind> onSelectGranularity;
-  final VoidCallback onPrevPeriod;
-  final VoidCallback onNextPeriod;
-  final VoidCallback onTapPeriodLabel;
-  final VoidCallback onResetPeriod;
   final ValueChanged<StatDimension> onSelectDimension;
 
   @override
@@ -441,72 +530,7 @@ class _StatsStickyControlBar extends StatelessWidget {
           onTapLeft: () => onSelectGranularity(StatRangeKind.month),
           onTapRight: () => onSelectGranularity(StatRangeKind.year),
         ),
-        const SizedBox(width: 4),
-        Expanded(
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              InkWell(
-                key: const Key('stats-period-prev'),
-                borderRadius: BorderRadius.circular(16),
-                onTap: onPrevPeriod,
-                child: const SizedBox(
-                  width: 26,
-                  height: 32,
-                  child: Icon(Icons.chevron_left_rounded, size: 20),
-                ),
-              ),
-              Flexible(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      InkWell(
-                        key: const Key('stats-period-label'),
-                        borderRadius: BorderRadius.circular(8),
-                        onTap: onTapPeriodLabel,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 4,
-                            vertical: 4,
-                          ),
-                          child: Text(
-                            periodLabel,
-                            maxLines: 1,
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-                      if (offset != 0) ...[
-                        const SizedBox(width: 3),
-                        PeriodResetPill(
-                          key: const Key('stats-period-reset'),
-                          label: isYear ? '回今年' : '回本月',
-                          compact: true,
-                          onTap: onResetPeriod,
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-              InkWell(
-                key: const Key('stats-period-next'),
-                borderRadius: BorderRadius.circular(16),
-                onTap: onNextPeriod,
-                child: const SizedBox(
-                  width: 26,
-                  height: 32,
-                  child: Icon(Icons.chevron_right_rounded, size: 20),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 4),
+        const Spacer(),
         _CompactCapsuleSwitch(
           leftKey: const Key('stats-dim-expense'),
           rightKey: const Key('stats-dim-income'),
@@ -538,7 +562,7 @@ class _StatsStickyControlBar extends StatelessWidget {
                 ),
               )
             : Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: rowContent,
               ),
       ),

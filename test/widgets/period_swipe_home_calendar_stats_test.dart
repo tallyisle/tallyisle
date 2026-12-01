@@ -1256,8 +1256,22 @@ void main() {
         findsNothing,
       );
 
-      // Step sticky period control bar on StatsPage to -1, push `/record/new` & `/stats/annual`, pop -> MUST stay at -1!
-      await tester.tap(find.byKey(const Key('stats-period-prev')));
+      // Pick previous month via StatsPage AppBar period capsule (-1), push `/record/new` & `/stats/annual`, pop -> MUST stay at -1!
+      final statsCurMonth = BillingPeriod.containing(DateTime.now(), 1);
+      final statsPrevMonth = BillingPeriod.starting(
+        statsCurMonth.year,
+        statsCurMonth.month - 1,
+        1,
+      );
+      await tester.tap(find.byKey(const Key('stats-period-picker-trigger')));
+      await _settle(tester);
+      if (statsPrevMonth.year < statsCurMonth.year) {
+        await tester.tap(find.byKey(const Key('ym-picker-prev-year')));
+        await _settle(tester);
+      }
+      await tester.tap(
+        find.byKey(Key('ym-picker-month-${statsPrevMonth.month}')),
+      );
       await _settle(tester);
       expect(container.read(statsHubOffsetProvider), -1);
 
@@ -1275,8 +1289,10 @@ void main() {
       await _settle(tester);
       expect(container.read(statsHubOffsetProvider), -1);
 
-      // Tap `回本月` pill on StatsPage sticky control bar -> resets to 0!
-      await tester.tap(find.byKey(const Key('stats-period-reset')));
+      // Re-open picker and tap `回到本月` (`picker-reset-current-btn`) -> resets to 0!
+      await tester.tap(find.byKey(const Key('stats-period-picker-trigger')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('picker-reset-current-btn')));
       await _settle(tester);
       expect(container.read(statsHubOffsetProvider), 0);
 

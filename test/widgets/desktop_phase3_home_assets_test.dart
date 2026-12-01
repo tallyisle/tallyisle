@@ -1057,13 +1057,20 @@ void main() {
       await _settle(tester);
       expect(find.text('复制再记一笔'), findsNothing);
 
-      // Switch to Assets tab -> mobile single-column layout + FAB.
+      // Switch to Assets tab -> mobile single-column layout + AppBar add action (no FAB).
       await tester.tap(find.byKey(const Key('nav-slot-assets')));
       await _settle(tester);
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('assets-master-pane')), findsNothing);
       expect(find.byKey(const Key('assets-detail-pane')), findsNothing);
-      expect(find.byType(FloatingActionButton), findsOneWidget);
+      expect(find.byType(FloatingActionButton), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.byKey(const Key('add-asset')),
+        ),
+        findsOneWidget,
+      );
 
       await tester.pumpWidget(const SizedBox.shrink());
       await _settle(tester);

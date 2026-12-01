@@ -1392,4 +1392,255 @@ void main() {
       await closeCleanly();
     },
   );
+
+  testWidgets(
+    '7) AssetsPage v1.0.3 UI polish: mobile AppBar add-asset without FAB, arrow-free right-aligned group subtotals, zero-balance muted styling, and zero-balance folding preserving subtotals',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final (db, closeCleanly) = await _openTestDb(tester);
+      final ledger = LedgerService(db);
+
+      late int zeroWalletId;
+      await tester.runAsync(() async {
+        await ledger.createAsset(
+          commandId: 'v103-active-bank',
+          name: '主力工资卡',
+          initial: Money.parse('1500.00'),
+        );
+        zeroWalletId = await ledger.createAsset(
+          commandId: 'v103-zero-wallet',
+          name: '闲置零钱包',
+          initial: Money.zero(),
+        );
+        await ledger.createAsset(
+          commandId: 'v103-active-credit',
+          name: '日常信用卡',
+          type: AssetType.credit,
+          initial: Money.parse('-200.00'),
+          limit: Money.parse('10000.00'),
+        );
+        await ledger.createAsset(
+          commandId: 'v103-zero-credit',
+          name: '备用闲置卡',
+          type: AssetType.credit,
+          initial: Money.zero(),
+          limit: Money.parse('5000.00'),
+        );
+        // R4: Credit card with 0.00 balance & 0.00 issued due, but 315.00 unbilled installments
+        await ledger.createAsset(
+          commandId: 'v103-inst-credit',
+          name: '分期活跃卡',
+          type: AssetType.credit,
+          initial: Money.zero(),
+          limit: Money.parse('20000.00'),
+          creditInfo: '{"inst":[{"b":"30000","i":"1500"}]}',
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: DesktopAdaptiveScope(
+            isDesktop: false,
+            child: const MaterialApp(home: AssetsPage()),
+          ),
+        ),
+      );
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+
+      // (a) Group headers have ZERO expand_more / expand_less icons and right-edge aligns with account amounts!
+      expect(find.byIcon(Icons.expand_more_rounded), findsNothing);
+      expect(find.byIcon(Icons.expand_less_rounded), findsNothing);
+      expect(find.byIcon(Icons.expand_more), findsNothing);
+      expect(find.byIcon(Icons.expand_less), findsNothing);
+      expect(find.byType(Divider), findsNothing);
+
+      final normalSubtotalFinder = find.byKey(
+        const Key('asset-group-subtotal-normal'),
+      );
+      final activeAmountFinder = find.descendant(
+        of: find.byKey(const Key('asset-主力工资卡')),
+        matching: find.text('1500.00'),
+      );
+      final subtotalRight = tester.getRect(normalSubtotalFinder).right;
+      final accountAmountRight = tester.getRect(activeAmountFinder).right;
+      expect((subtotalRight - accountAmountRight).abs(), lessThan(0.5));
+
+      // (b) Mobile AssetsPage has ZERO FloatingActionButton, and Key('add-asset') lives in AppBar and opens AssetEditorPage!
+      expect(find.byType(FloatingActionButton), findsNothing);
+      final appBarAddBtn = find.descendant(
+        of: find.byType(AppBar),
+        matching: find.byKey(const Key('add-asset')),
+      );
+      expect(appBarAddBtn, findsOneWidget);
+
+      await tester.tap(appBarAddBtn);
+      await _settle(tester);
+      expect(find.byType(AssetEditorPage), findsOneWidget);
+      await tester.pageBack();
+      await _settle(tester);
+
+      // (c) Zero-balance accounts render muted (onSurfaceVariant + w400) while non-zero accounts stay bold onSurface!
+      final scheme = Theme.of(
+        tester.element(find.byType(AssetsPage)),
+      ).colorScheme;
+      final zeroNormalText = tester.widget<Text>(
+        find.descendant(
+          of: find.byKey(const Key('asset-闲置零钱包')),
+          matching: find.text('0.00'),
+        ),
+      );
+      expect(zeroNormalText.style?.color, scheme.onSurfaceVariant);
+      expect(zeroNormalText.style?.fontWeight, FontWeight.w400);
+
+      final nonZeroNormalText = tester.widget<Text>(activeAmountFinder);
+      expect(nonZeroNormalText.style?.color, scheme.onSurface);
+      expect(nonZeroNormalText.style?.fontWeight, FontWeight.w600);
+
+      final zeroCreditText = tester.widget<Text>(
+        find.descendant(
+          of: find.byKey(const Key('asset-备用闲置卡')),
+          matching: find.text('欠款 0.00'),
+        ),
+      );
+      expect(zeroCreditText.style?.color, scheme.onSurfaceVariant);
+      expect(zeroCreditText.style?.fontWeight, FontWeight.w400);
+
+      final nonZeroCreditText = tester.widget<Text>(
+        find.descendant(
+          of: find.byKey(const Key('asset-日常信用卡')),
+          matching: find.text('欠款 200.00'),
+        ),
+      );
+      expect(nonZeroCreditText.style?.color, scheme.onSurface);
+      expect(nonZeroCreditText.style?.fontWeight, FontWeight.w600);
+
+      // R4: Credit card with 0.00 balance but active unbilled installments (315.00) is NOT dimmed!
+      final instCreditText = tester.widget<Text>(
+        find.descendant(
+          of: find.byKey(const Key('asset-分期活跃卡')),
+          matching: find.text('欠款 0.00'),
+        ),
+      );
+      expect(instCreditText.style?.color, scheme.onSurface);
+      expect(instCreditText.style?.fontWeight, FontWeight.w600);
+
+      // (d) Enable '折叠余额为 0 的闲置账户' -> hides truly zero accounts behind subtle toggle rows while preserving group subtotals & R4 unbilled installment cards!
+      await tester.tap(find.byKey(const Key('assets-display-settings-btn')));
+      await _settle(tester, 8);
+      final collapseZeroSwitch = find.byKey(
+        const Key('toggle-collapse-zero-assets'),
+      );
+      expect(collapseZeroSwitch, findsOneWidget);
+      await tester.tap(collapseZeroSwitch);
+      await _settle(tester, 6);
+      Navigator.of(tester.element(find.text('资产显示与分组设置'))).pop();
+      await _settle(tester, 6);
+
+      // Persisted in ti_preference
+      final savedPrefRow = await tester.runAsync(
+        () =>
+            (db.select(db.preferences)
+                  ..where((t) => t.key.equals(prefKeyAssetListDisplayPrefs)))
+                .getSingle(),
+      );
+      expect(
+        AssetListDisplayPrefs.parse(
+          savedPrefRow!.value,
+        ).collapseZeroBalanceAssets,
+        isTrue,
+      );
+
+      // Zero-balance accounts are folded; non-zero accounts AND unbilled installment card stay visible; subtotals & net-worth stay invariant!
+      // Credit subtotal = -200.00 - 315.00 = -515.00; Net asset = 1500.00 - 515.00 = 985.00
+      expect(find.text('主力工资卡'), findsOneWidget);
+      expect(find.text('闲置零钱包'), findsNothing);
+      expect(find.text('日常信用卡'), findsOneWidget);
+      expect(find.text('分期活跃卡'), findsOneWidget);
+      expect(find.text('备用闲置卡'), findsNothing);
+      expect(find.byKey(const Key('toggle-group-zero-normal')), findsOneWidget);
+      expect(find.byKey(const Key('toggle-group-zero-credit')), findsOneWidget);
+      expect(find.text('已折叠 1 个零额账户'), findsNWidgets(2));
+      expect(tester.widget<Text>(normalSubtotalFinder).data, '1500.00');
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('asset-group-subtotal-credit')))
+            .data,
+        '-515.00',
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const Key('net-asset'))).data,
+        '985.00',
+      );
+      // Toggle rows remain arrow-free
+      expect(find.byIcon(Icons.expand_more_rounded), findsNothing);
+      expect(find.byIcon(Icons.expand_less_rounded), findsNothing);
+
+      // Tap per-group toggle on normal group -> temporarily expands zero-balance account + switches label to '收起零额账户'
+      await tester.tap(find.byKey(const Key('toggle-group-zero-normal')));
+      await _settle(tester, 6);
+      expect(find.text('闲置零钱包'), findsOneWidget);
+      expect(find.text('收起零额账户'), findsOneWidget);
+      // Credit group remains folded
+      expect(find.text('备用闲置卡'), findsNothing);
+      // Normal group now shows full ReorderableListView again
+      expect(find.byKey(const Key('assets-reorder-normal')), findsOneWidget);
+
+      // Tap again to fold normal group back
+      await tester.tap(find.byKey(const Key('toggle-group-zero-normal')));
+      await _settle(tester, 6);
+      expect(find.text('闲置零钱包'), findsNothing);
+      expect(find.text('已折叠 1 个零额账户'), findsNWidgets(2));
+
+      // (e) R6 Privacy anti-leak: masking zeroWalletId (***) prevents it from being folded into '已折叠 N 个零额账户'!
+      await tester.tap(find.byKey(const Key('assets-display-settings-btn')));
+      await _settle(tester, 8);
+      final maskZeroWallet = find.byKey(Key('toggle-hide-asset-$zeroWalletId'));
+      await tester.ensureVisible(maskZeroWallet);
+      await _settle(tester, 4);
+      await tester.tap(maskZeroWallet);
+      await _settle(tester, 6);
+      Navigator.of(tester.element(find.text('资产显示与分组设置'))).pop();
+      await _settle(tester, 6);
+
+      // Masked zero wallet is NOT folded (remains visible as '***'), so normal group has no zero-fold toggle!
+      expect(find.text('闲置零钱包'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('asset-闲置零钱包')),
+          matching: find.text('***'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('toggle-group-zero-normal')), findsNothing);
+      // Unmasked zero credit card is still folded!
+      expect(find.text('备用闲置卡'), findsNothing);
+      expect(find.byKey(const Key('toggle-group-zero-credit')), findsOneWidget);
+
+      // (f) R6 Privacy anti-leak: turning global eye ON disables zero-balance folding completely so all '***' accounts stay visible!
+      await tester.tap(find.byTooltip('隐藏金额'));
+      await _settle(tester, 6);
+      expect(find.text('备用闲置卡'), findsOneWidget);
+      expect(find.byKey(const Key('toggle-group-zero-credit')), findsNothing);
+      expect(find.byKey(const Key('toggle-group-zero-normal')), findsNothing);
+
+      // Turning global eye OFF restores zero-balance folding for unmasked zero accounts (credit), while keeping per-account masked normal account unfolded!
+      await tester.tap(find.byTooltip('显示金额'));
+      await _settle(tester, 6);
+      expect(find.text('备用闲置卡'), findsNothing);
+      expect(find.byKey(const Key('toggle-group-zero-credit')), findsOneWidget);
+      expect(find.text('闲置零钱包'), findsOneWidget);
+      expect(find.byKey(const Key('toggle-group-zero-normal')), findsNothing);
+
+      await closeCleanly();
+    },
+  );
 }

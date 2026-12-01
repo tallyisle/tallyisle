@@ -154,7 +154,91 @@ void main() {
       expect(AssetListDisplayPrefs.defaults.collapsedGroups, isEmpty);
       expect(AssetListDisplayPrefs.defaults.hiddenAmountAssetIds, isEmpty);
       expect(AssetListDisplayPrefs.defaults.hideOverviewHeader, isFalse);
+      expect(AssetListDisplayPrefs.defaults.collapseZeroBalanceAssets, isFalse);
     });
+
+    test(
+      'collapseZeroBalanceAssets parses bool/int/missing backward-safely, round-trips, affects equality/hashCode, and is preserved by showAllAmounts',
+      () {
+        // Legacy JSON without collapseZeroBalanceAssets -> defaults to false
+        final legacy = AssetListDisplayPrefs.parse(
+          jsonEncode({'hideOverviewHeader': true}),
+        );
+        expect(legacy.collapseZeroBalanceAssets, isFalse);
+
+        // bool true / false
+        final fromBoolTrue = AssetListDisplayPrefs.parse(
+          jsonEncode({'collapseZeroBalanceAssets': true}),
+        );
+        expect(fromBoolTrue.collapseZeroBalanceAssets, isTrue);
+
+        // int != 0 -> true, 0 -> false, invalid -> false
+        expect(
+          AssetListDisplayPrefs.parse(
+            jsonEncode({'collapseZeroBalanceAssets': 1}),
+          ).collapseZeroBalanceAssets,
+          isTrue,
+        );
+        expect(
+          AssetListDisplayPrefs.parse(
+            jsonEncode({'collapseZeroBalanceAssets': -2}),
+          ).collapseZeroBalanceAssets,
+          isTrue,
+        );
+        expect(
+          AssetListDisplayPrefs.parse(
+            jsonEncode({'collapseZeroBalanceAssets': 0}),
+          ).collapseZeroBalanceAssets,
+          isFalse,
+        );
+        expect(
+          AssetListDisplayPrefs.parse(
+            jsonEncode({'collapseZeroBalanceAssets': 'true'}),
+          ).collapseZeroBalanceAssets,
+          isFalse,
+        );
+
+        // copyWith, toJson, encode/parse round-trip, == & hashCode
+        final enabled = AssetListDisplayPrefs.defaults.copyWith(
+          hideOverviewHeader: true,
+          hiddenAmountAssetIds: const <int>{7},
+          collapseZeroBalanceAssets: true,
+        );
+        expect(enabled.toJson()['collapseZeroBalanceAssets'], isTrue);
+        final roundTripped = AssetListDisplayPrefs.parse(enabled.encode());
+        expect(roundTripped, enabled);
+        expect(roundTripped.hashCode, enabled.hashCode);
+
+        final disabled = enabled.copyWith(collapseZeroBalanceAssets: false);
+        expect(disabled, isNot(enabled));
+        expect(disabled.toJson()['collapseZeroBalanceAssets'], isFalse);
+
+        // showAllAmounts clears hidden masks while preserving collapseZeroBalanceAssets
+        final afterShowAll = enabled.showAllAmounts();
+        expect(afterShowAll.hideOverviewHeader, isFalse);
+        expect(afterShowAll.hiddenAmountAssetIds, isEmpty);
+        expect(afterShowAll.collapseZeroBalanceAssets, isTrue);
+
+        // Group subtotals & computeAssetOverview remain invariant with zero-balance accounts present
+        final groupWithZero = <OverviewAccount>[
+          acc(1, 1000),
+          acc(2, 0),
+          acc(3, -250),
+        ];
+        final overview = computeAssetOverview(groupWithZero, rates);
+        expect(overview.netAsset, y(750));
+        expect(computeAssetGroupSubtotalMinor(groupWithZero, rates), y(750));
+        expect(
+          formatAssetGroupSubtotal(
+            groupAccounts: groupWithZero,
+            rates: rates,
+            hideAssetMoney: false,
+            hiddenAmountAssetIds: const <int>{},
+          ),
+          '750.00',
+        );
+      },
+    );
 
     test(
       'filters invalid group keys, deduplicates, fills missing standard groups, and round-trips idempotently',

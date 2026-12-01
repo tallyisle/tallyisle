@@ -14,6 +14,7 @@ import '../../domain/rules/ocr_bill_rules.dart';
 import '../../domain/rules/smart_bill_nlp_rules.dart';
 import '../../domain/rules/url_scheme_rules.dart' show parseUrlMoney;
 import '../../platform/auto_bill_bridge.dart';
+import '../common/catalog_icons.dart';
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import 'automation_providers.dart';
@@ -286,6 +287,22 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
       context,
       panelKey: const Key('auto_bill_ios_guide_dialog'),
       builder: (_) => const _IosShortcutsGuidePanel(),
+    );
+  }
+
+  Future<void> _openStrategySettingsSheet({
+    required bool showAndroidPromptSettings,
+  }) async {
+    await showAutomationAdaptiveSheetOrDialog<void>(
+      context,
+      panelKey: const Key('auto_bill_strategy_sheet'),
+      builder: (_) => _AutoBillStrategySettingsSheet(
+        showAndroidPromptSettings: showAndroidPromptSettings,
+        onOpenNotificationSettings: _openSystemNotificationSettings,
+        onOpenAccessibilitySettings: _openSystemAccessibilitySettings,
+        onOpenOverlaySettings: _openSystemOverlaySettings,
+        onSaveSettings: _saveSettings,
+      ),
     );
   }
 
@@ -568,6 +585,19 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
             platform == TargetPlatform.android);
     final accessibilitySupported = !isDesktop && accStatus.supported;
 
+    final showOverlayWarning =
+        isAndroidCaptureCapable &&
+        settings.promptMode == AutoBillPromptMode.overlay &&
+        !overlayStatus.enabled;
+
+    void openStrategySheet() {
+      unawaited(
+        _openStrategySettingsSheet(
+          showAndroidPromptSettings: isAndroidCaptureCapable,
+        ),
+      );
+    }
+
     Widget buildTopPlatformHeader() {
       if (isDesktop) {
         return _DesktopAutoBillBanner(
@@ -575,22 +605,28 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
             _userChangedTab = true;
             _tabController.animateTo(0);
           },
+          onOpenStrategySheet: openStrategySheet,
         );
       }
       if (isIosMobile) {
         return _IosAutoBillCard(
           statusLabel: accStatus.statusLabel,
           onOpenGuide: _showIosShortcutsGuideDialog,
+          onOpenStrategySheet: openStrategySheet,
         );
       }
       if (isOhos) {
-        return _OhosAutoBillCard(statusLabel: accStatus.statusLabel);
+        return _OhosAutoBillCard(
+          statusLabel: accStatus.statusLabel,
+          onOpenStrategySheet: openStrategySheet,
+        );
       }
       return _AndroidAutoBillStatusCard(
         accessibilityStatus: accStatus,
         notificationStatus: notifStatus,
-        onOpenAccessibilitySettings: _openSystemAccessibilitySettings,
-        onOpenNotificationSettings: _openSystemNotificationSettings,
+        showOverlayWarning: showOverlayWarning,
+        onOpenStrategySheet: openStrategySheet,
+        onOpenOverlaySettings: _openSystemOverlaySettings,
       );
     }
 
@@ -654,13 +690,8 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
             platformHeader: buildTopPlatformHeader(),
             draftsAsync: draftsAsync,
             accessibilitySupported: accessibilitySupported,
-            showAndroidPromptSettings: isAndroidCaptureCapable,
-            settings: settings,
-            overlayStatus: overlayStatus,
             categories: categories,
             assets: fundingAssets,
-            onSaveSettings: _saveSettings,
-            onOpenOverlaySettings: _openSystemOverlaySettings,
             onConfirmAll: _confirmAllDrafts,
             onClearAll: _clearAllDrafts,
             onQuickConfirm: _quickConfirmDraft,
@@ -735,9 +766,13 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
 }
 
 class _DesktopAutoBillBanner extends StatelessWidget {
-  const _DesktopAutoBillBanner({required this.onGoSmartTab});
+  const _DesktopAutoBillBanner({
+    required this.onGoSmartTab,
+    required this.onOpenStrategySheet,
+  });
 
   final VoidCallback onGoSmartTab;
+  final VoidCallback onOpenStrategySheet;
 
   @override
   Widget build(BuildContext context) {
@@ -747,26 +782,39 @@ class _DesktopAutoBillBanner extends StatelessWidget {
       key: const Key('auto_bill_desktop_banner'),
       margin: EdgeInsets.zero,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         child: Row(
           children: [
-            Icon(Icons.auto_awesome_outlined, size: 22, color: scheme.primary),
-            const SizedBox(width: 12),
+            Icon(Icons.auto_awesome_outlined, size: 20, color: scheme.primary),
+            const SizedBox(width: 10),
             Expanded(
               child: Text(
-                '可在「智能识账」页签输入口语、粘贴银行短信或微信/支付宝通知解析，也可在此核对手机端同步过来的待确认账单。',
+                '可在「智能识账」口语输入、粘贴短信或识图解析，也可在此核对待确认账单。',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 10),
+            TallySoftButton(
+              key: const Key('auto_bill_open_strategy_sheet_button'),
+              compact: true,
+              onPressed: onOpenStrategySheet,
+              child: const FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text('策略设置', maxLines: 1, softWrap: false),
+              ),
+            ),
+            const SizedBox(width: 8),
             TallySoftButton.icon(
               key: const Key('auto_bill_desktop_paste_button'),
               compact: true,
               onPressed: onGoSmartTab,
               icon: const Icon(Icons.auto_awesome_outlined, size: 17),
-              label: const Text('去智能识账'),
+              label: const FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text('去智能识账', maxLines: 1, softWrap: false),
+              ),
             ),
           ],
         ),
@@ -791,18 +839,70 @@ class _DesktopAutoBillBanner extends StatelessWidget {
       ),
     };
 
+class _OverlayPermissionWarningStrip extends StatelessWidget {
+  const _OverlayPermissionWarningStrip({
+    required this.containerKey,
+    required this.buttonKey,
+    required this.onOpenOverlaySettings,
+  });
+
+  final Key containerKey;
+  final Key buttonKey;
+  final VoidCallback onOpenOverlaySettings;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Container(
+      key: containerKey,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: scheme.tertiaryContainer,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.info_outline, size: 16, color: scheme.onTertiaryContainer),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '尚未开启悬浮窗权限，当前自动回退为顶部通知',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onTertiaryContainer,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          TallySoftButton(
+            key: buttonKey,
+            compact: true,
+            onPressed: onOpenOverlaySettings,
+            child: const FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text('授权悬浮窗', maxLines: 1, softWrap: false),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _AndroidAutoBillStatusCard extends StatelessWidget {
   const _AndroidAutoBillStatusCard({
     required this.accessibilityStatus,
     required this.notificationStatus,
-    required this.onOpenAccessibilitySettings,
-    required this.onOpenNotificationSettings,
+    required this.showOverlayWarning,
+    required this.onOpenStrategySheet,
+    required this.onOpenOverlaySettings,
   });
 
   final AccessibilityBridgeStatus accessibilityStatus;
   final AutoBillPermissionStatus notificationStatus;
-  final VoidCallback onOpenAccessibilitySettings;
-  final VoidCallback onOpenNotificationSettings;
+  final bool showOverlayWarning;
+  final VoidCallback onOpenStrategySheet;
+  final VoidCallback onOpenOverlaySettings;
 
   @override
   Widget build(BuildContext context) {
@@ -820,115 +920,102 @@ class _AndroidAutoBillStatusCard extends StatelessWidget {
       key: const Key('auto_bill_status_card'),
       margin: EdgeInsets.zero,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
             Row(
               children: [
-                const Icon(Icons.notifications_active_outlined, size: 20),
-                const SizedBox(width: 10),
                 Expanded(
                   child: Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
+                    spacing: 10,
+                    runSpacing: 6,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Text(
-                        '通知栏监听（推荐）',
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      Container(
-                        key: const Key('auto_bill_notif_status_badge'),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: notifBg,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          notificationStatus.statusLabel,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: notifFg,
-                            fontWeight: FontWeight.w600,
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '通知监听',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                        ),
+                          const SizedBox(width: 4),
+                          Container(
+                            key: const Key('auto_bill_notif_status_badge'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: notifBg,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              notificationStatus.statusLabel,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: notifFg,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '无障碍',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Container(
+                            key: const Key('auto_bill_status_badge'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: accBg,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              accessibilityStatus.statusLabel,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: accFg,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
                 ),
-                if (notificationStatus.supported) ...[
-                  const SizedBox(width: 8),
-                  TallySoftButton(
-                    key: const Key('auto_bill_open_notif_settings_button'),
-                    compact: true,
-                    onPressed: onOpenNotificationSettings,
-                    child: Text(notificationStatus.enabled ? '设置' : '去开启'),
-                  ),
-                ],
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                const Icon(Icons.accessibility_new, size: 20),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        '无障碍支付识别',
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      Container(
-                        key: const Key('auto_bill_status_badge'),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: accBg,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          accessibilityStatus.statusLabel,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: accFg,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
+                const SizedBox(width: 8),
+                TallySoftButton(
+                  key: const Key('auto_bill_open_strategy_sheet_button'),
+                  compact: true,
+                  onPressed: onOpenStrategySheet,
+                  child: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('策略与权限', maxLines: 1, softWrap: false),
                   ),
                 ),
-                if (accessibilityStatus.supported) ...[
-                  const SizedBox(width: 8),
-                  TallySoftButton(
-                    key: const Key('auto_bill_open_settings_button'),
-                    compact: true,
-                    onPressed: onOpenAccessibilitySettings,
-                    child: Text(accessibilityStatus.enabled ? '设置' : '去开启'),
-                  ),
-                ],
               ],
             ),
-            const SizedBox(height: 6),
-            Text(
-              '双通道本机离线提取支付通知与结果页，15 秒内跨通道自动合并防重，零数据上传。',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+            if (showOverlayWarning) ...[
+              const SizedBox(height: 8),
+              _OverlayPermissionWarningStrip(
+                containerKey: const Key('auto_bill_overlay_warning'),
+                buttonKey: const Key('auto_bill_open_overlay_settings_button'),
+                onOpenOverlaySettings: onOpenOverlaySettings,
               ),
-            ),
+            ],
           ],
         ),
       ),
@@ -940,10 +1027,12 @@ class _IosAutoBillCard extends StatelessWidget {
   const _IosAutoBillCard({
     required this.statusLabel,
     required this.onOpenGuide,
+    required this.onOpenStrategySheet,
   });
 
   final String statusLabel;
   final VoidCallback onOpenGuide;
+  final VoidCallback onOpenStrategySheet;
 
   @override
   Widget build(BuildContext context) {
@@ -953,60 +1042,68 @@ class _IosAutoBillCard extends StatelessWidget {
       key: const Key('auto_bill_ios_shortcuts_card'),
       margin: EdgeInsets.zero,
       child: Padding(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         child: Row(
           children: [
-            Icon(Icons.bolt_rounded, color: scheme.primary),
-            const SizedBox(width: 12),
+            Icon(Icons.bolt_rounded, size: 20, color: scheme.primary),
+            const SizedBox(width: 8),
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        'iOS 快捷指令一键识账',
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      Container(
-                        key: const Key('auto_bill_status_badge'),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: scheme.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          statusLabel,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
                   Text(
-                    '轻点背面两下 / 操作按钮 / 收到银行短信自动运行，调用内置“帐屿”动作块一步识账（支持免费自签与巨魔）。',
-                    style: theme.textTheme.bodySmall,
+                    'iOS 快捷指令',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  Container(
+                    key: const Key('auto_bill_status_badge'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      statusLabel,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
                 ],
               ),
             ),
             const SizedBox(width: 8),
-            TallySoftButton(
-              key: const Key('auto_bill_ios_guide_button'),
-              compact: true,
-              onPressed: onOpenGuide,
-              child: const Text('绑定向导'),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TallySoftButton(
+                  key: const Key('auto_bill_ios_guide_button'),
+                  compact: true,
+                  onPressed: onOpenGuide,
+                  child: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('绑定向导', maxLines: 1, softWrap: false),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                TallySoftButton(
+                  key: const Key('auto_bill_open_strategy_sheet_button'),
+                  compact: true,
+                  onPressed: onOpenStrategySheet,
+                  child: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('策略设置', maxLines: 1, softWrap: false),
+                  ),
+                ),
+              ],
             ),
           ],
         ),
@@ -1071,9 +1168,13 @@ class _IosShortcutsGuidePanel extends StatelessWidget {
 }
 
 class _OhosAutoBillCard extends StatelessWidget {
-  const _OhosAutoBillCard({required this.statusLabel});
+  const _OhosAutoBillCard({
+    required this.statusLabel,
+    required this.onOpenStrategySheet,
+  });
 
   final String statusLabel;
+  final VoidCallback onOpenStrategySheet;
 
   @override
   Widget build(BuildContext context) {
@@ -1083,35 +1184,36 @@ class _OhosAutoBillCard extends StatelessWidget {
       key: const Key('auto_bill_status_card'),
       margin: EdgeInsets.zero,
       child: Padding(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
           children: [
             Row(
               children: [
                 const Icon(Icons.accessibility_new, size: 20),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Wrap(
-                    spacing: 8,
+                    spacing: 6,
                     runSpacing: 4,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(
                         '后台屏幕抓取',
                         style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.bold,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
                       Container(
                         key: const Key('auto_bill_status_badge'),
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
+                          horizontal: 7,
                           vertical: 2,
                         ),
                         decoration: BoxDecoration(
                           color: scheme.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: BorderRadius.circular(10),
                         ),
                         child: Text(
                           statusLabel,
@@ -1124,13 +1226,23 @@ class _OhosAutoBillCard extends StatelessWidget {
                     ],
                   ),
                 ),
+                const SizedBox(width: 8),
+                TallySoftButton(
+                  key: const Key('auto_bill_open_strategy_sheet_button'),
+                  compact: true,
+                  onPressed: onOpenStrategySheet,
+                  child: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('策略设置', maxLines: 1, softWrap: false),
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 8),
             Container(
               key: const Key('auto_bill_ohos_guide_strip'),
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               decoration: BoxDecoration(
                 color: scheme.secondaryContainer.withValues(alpha: 0.7),
                 borderRadius: BorderRadius.circular(10),
@@ -1150,132 +1262,193 @@ class _OhosAutoBillCard extends StatelessWidget {
   }
 }
 
-class _AutoBillStrategySettingsCard extends StatelessWidget {
-  const _AutoBillStrategySettingsCard({
+class _AutoBillStrategySettingsSheet extends ConsumerWidget {
+  const _AutoBillStrategySettingsSheet({
     required this.showAndroidPromptSettings,
-    required this.settings,
-    required this.overlayStatus,
-    required this.onSaveSettings,
+    required this.onOpenNotificationSettings,
+    required this.onOpenAccessibilitySettings,
     required this.onOpenOverlaySettings,
+    required this.onSaveSettings,
   });
 
   final bool showAndroidPromptSettings;
-  final AutoBillSettings settings;
-  final AutoBillPermissionStatus overlayStatus;
-  final ValueChanged<AutoBillSettings> onSaveSettings;
+  final VoidCallback onOpenNotificationSettings;
+  final VoidCallback onOpenAccessibilitySettings;
   final VoidCallback onOpenOverlaySettings;
+  final ValueChanged<AutoBillSettings> onSaveSettings;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final settings =
+        ref.watch(autoBillSettingsProvider).value ?? const AutoBillSettings();
+    final notifStatus =
+        ref.watch(notificationListenerStatusProvider).value ??
+        const AutoBillPermissionStatus.unsupported();
+    final accStatus =
+        ref.watch(accessibilityStatusProvider).value ??
+        const AccessibilityBridgeStatus.unsupported();
+    final overlayStatus =
+        ref.watch(overlayPermissionStatusProvider).value ??
+        const AutoBillPermissionStatus.unsupported();
+
+    final (notifBg, notifFg) = _badgeColorsForLabel(
+      theme,
+      notifStatus.statusLabel,
+    );
+    final (accBg, accFg) = _badgeColorsForLabel(theme, accStatus.statusLabel);
     final showOverlayWarning =
         showAndroidPromptSettings &&
         settings.promptMode == AutoBillPromptMode.overlay &&
         !overlayStatus.enabled;
 
-    return _TonalCard(
-      key: const Key('auto_bill_settings_card'),
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              '自动记账策略设置',
-              style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            if (showAndroidPromptSettings) ...[
-              const SizedBox(height: 8),
-              Text(
-                '捕获后即时提醒方式',
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: scheme.onSurfaceVariant,
+    return AutomationAdaptivePanel(
+      title: showAndroidPromptSettings ? '策略与权限设置' : '自动记账策略设置',
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (showAndroidPromptSettings) ...[
+            _TonalCard(
+              margin: EdgeInsets.zero,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
                 ),
-              ),
-              const SizedBox(height: 6),
-              SizedBox(
-                width: double.infinity,
-                child: SegmentedButton<AutoBillPromptMode>(
-                  key: const Key('auto_bill_prompt_mode_segment'),
-                  showSelectedIcon: false,
-                  segments: const [
-                    ButtonSegment(
-                      value: AutoBillPromptMode.notification,
-                      label: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text('顶部通知', maxLines: 1, softWrap: false),
-                      ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.notifications_active_outlined,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                '通知栏监听（推荐）',
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: notifBg,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(
+                                  notifStatus.statusLabel,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: notifFg,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (notifStatus.supported) ...[
+                          const SizedBox(width: 8),
+                          TallySoftButton(
+                            key: const Key(
+                              'auto_bill_open_notif_settings_button',
+                            ),
+                            compact: true,
+                            onPressed: onOpenNotificationSettings,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                notifStatus.enabled ? '设置' : '去开启',
+                                maxLines: 1,
+                                softWrap: false,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                    ButtonSegment(
-                      value: AutoBillPromptMode.overlay,
-                      label: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text('底部悬浮窗', maxLines: 1, softWrap: false),
-                      ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        const Icon(Icons.accessibility_new, size: 20),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                '无障碍支付识别',
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: accBg,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(
+                                  accStatus.statusLabel,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: accFg,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (accStatus.supported) ...[
+                          const SizedBox(width: 8),
+                          TallySoftButton(
+                            key: const Key('auto_bill_open_settings_button'),
+                            compact: true,
+                            onPressed: onOpenAccessibilitySettings,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                accStatus.enabled ? '设置' : '去开启',
+                                maxLines: 1,
+                                softWrap: false,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                    ButtonSegment(
-                      value: AutoBillPromptMode.silent,
-                      label: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text('静默收集', maxLines: 1, softWrap: false),
+                    const SizedBox(height: 8),
+                    Text(
+                      '双通道本机离线提取支付通知与结果页，15 秒内跨通道自动合并防重，零数据上传。',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
                       ),
                     ),
                   ],
-                  selected: {settings.promptMode},
-                  onSelectionChanged: (s) =>
-                      onSaveSettings(settings.copyWith(promptMode: s.first)),
                 ),
               ),
-              if (showOverlayWarning) ...[
-                const SizedBox(height: 8),
-                Container(
-                  key: const Key('auto_bill_overlay_warning'),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: scheme.tertiaryContainer,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.info_outline,
-                        size: 16,
-                        color: scheme.onTertiaryContainer,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '尚未开启悬浮窗权限，当前自动回退为顶部通知',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onTertiaryContainer,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      TallySoftButton(
-                        key: const Key(
-                          'auto_bill_open_overlay_settings_button',
-                        ),
-                        compact: true,
-                        onPressed: onOpenOverlaySettings,
-                        child: const Text('授权悬浮窗'),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-              const SizedBox(height: 4),
-            ],
-            const SizedBox(height: 8),
+            ),
+            const SizedBox(height: 14),
             Text(
-              '识别过滤强度',
+              '捕获后即时提醒方式',
               style: theme.textTheme.labelMedium?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
@@ -1283,55 +1456,112 @@ class _AutoBillStrategySettingsCard extends StatelessWidget {
             const SizedBox(height: 6),
             SizedBox(
               width: double.infinity,
-              child: SegmentedButton<AutoBillCaptureStrictness>(
-                key: const Key('auto_bill_strictness_segment'),
+              child: SegmentedButton<AutoBillPromptMode>(
+                key: const Key('auto_bill_prompt_mode_segment'),
                 showSelectedIcon: false,
-                segments: [
-                  for (final mode in AutoBillCaptureStrictness.values)
-                    ButtonSegment<AutoBillCaptureStrictness>(
-                      value: mode,
-                      label: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(mode.label, maxLines: 1, softWrap: false),
-                      ),
+                segments: const [
+                  ButtonSegment(
+                    value: AutoBillPromptMode.notification,
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('顶部通知', maxLines: 1, softWrap: false),
                     ),
+                  ),
+                  ButtonSegment(
+                    value: AutoBillPromptMode.overlay,
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('底部悬浮窗', maxLines: 1, softWrap: false),
+                    ),
+                  ),
+                  ButtonSegment(
+                    value: AutoBillPromptMode.silent,
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('静默收集', maxLines: 1, softWrap: false),
+                    ),
+                  ),
                 ],
-                selected: {settings.captureStrictness},
-                onSelectionChanged: (s) => onSaveSettings(
-                  settings.copyWith(captureStrictness: s.first),
+                selected: {settings.promptMode},
+                onSelectionChanged: (s) =>
+                    onSaveSettings(settings.copyWith(promptMode: s.first)),
+              ),
+            ),
+            if (showOverlayWarning) ...[
+              const SizedBox(height: 8),
+              _OverlayPermissionWarningStrip(
+                containerKey: const Key('auto_bill_sheet_overlay_warning'),
+                buttonKey: const Key(
+                  'auto_bill_sheet_open_overlay_settings_button',
                 ),
+                onOpenOverlaySettings: onOpenOverlaySettings,
               ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              settings.captureStrictness.impactDescription,
-              key: const Key('auto_bill_strictness_description'),
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 4),
-            SwitchListTile(
-              key: const Key('auto_bill_auto_confirm_switch'),
-              contentPadding: EdgeInsets.zero,
-              title: const Text('熟店规则自动直接入账'),
-              subtitle: const Text('分类 + 账户双齐全且规则允许时免确认入账，通知支持一键撤销'),
-              value: settings.autoConfirmMatchedRules,
-              onChanged: (v) =>
-                  onSaveSettings(settings.copyWith(autoConfirmMatchedRules: v)),
-            ),
-            SwitchListTile(
-              key: const Key('auto_bill_home_banner_switch'),
-              contentPadding: EdgeInsets.zero,
-              title: const Text('首页显示待确认提醒横条'),
-              subtitle: const Text('有待确认账单时在明细列表顶部展示快捷入口'),
-              value: settings.showHomeDraftBanner,
-              onChanged: (v) =>
-                  onSaveSettings(settings.copyWith(showHomeDraftBanner: v)),
-            ),
+            ],
+            const SizedBox(height: 14),
           ],
-        ),
+          Text(
+            '识别过滤强度',
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 6),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<AutoBillCaptureStrictness>(
+              key: const Key('auto_bill_strictness_segment'),
+              showSelectedIcon: false,
+              segments: [
+                for (final mode in AutoBillCaptureStrictness.values)
+                  ButtonSegment<AutoBillCaptureStrictness>(
+                    value: mode,
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(mode.label, maxLines: 1, softWrap: false),
+                    ),
+                  ),
+              ],
+              selected: {settings.captureStrictness},
+              onSelectionChanged: (s) =>
+                  onSaveSettings(settings.copyWith(captureStrictness: s.first)),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            settings.captureStrictness.impactDescription,
+            key: const Key('auto_bill_strictness_description'),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 6),
+          SwitchListTile(
+            key: const Key('auto_bill_auto_confirm_switch'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('熟店规则自动直接入账'),
+            subtitle: const Text('分类 + 账户双齐全且规则允许时免确认入账，通知支持一键撤销'),
+            value: settings.autoConfirmMatchedRules,
+            onChanged: (v) =>
+                onSaveSettings(settings.copyWith(autoConfirmMatchedRules: v)),
+          ),
+          SwitchListTile(
+            key: const Key('auto_bill_home_banner_switch'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('首页显示待确认提醒横条'),
+            subtitle: const Text('有待确认账单时在明细列表顶部展示快捷入口'),
+            value: settings.showHomeDraftBanner,
+            onChanged: (v) =>
+                onSaveSettings(settings.copyWith(showHomeDraftBanner: v)),
+          ),
+        ],
       ),
+      actions: [
+        FilledButton(
+          key: const Key('auto_bill_strategy_sheet_done_button'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('完成'),
+        ),
+      ],
     );
   }
 }
@@ -1341,13 +1571,8 @@ class _DraftsTabView extends StatelessWidget {
     required this.platformHeader,
     required this.draftsAsync,
     required this.accessibilitySupported,
-    required this.showAndroidPromptSettings,
-    required this.settings,
-    required this.overlayStatus,
     required this.categories,
     required this.assets,
-    required this.onSaveSettings,
-    required this.onOpenOverlaySettings,
     required this.onConfirmAll,
     required this.onClearAll,
     required this.onQuickConfirm,
@@ -1358,13 +1583,8 @@ class _DraftsTabView extends StatelessWidget {
   final Widget platformHeader;
   final AsyncValue<List<AutoBillDraft>> draftsAsync;
   final bool accessibilitySupported;
-  final bool showAndroidPromptSettings;
-  final AutoBillSettings settings;
-  final AutoBillPermissionStatus overlayStatus;
   final List<RecordCategory> categories;
   final List<Asset> assets;
-  final ValueChanged<AutoBillSettings> onSaveSettings;
-  final VoidCallback onOpenOverlaySettings;
   final ValueChanged<List<AutoBillDraft>> onConfirmAll;
   final VoidCallback onClearAll;
   final ValueChanged<AutoBillDraft> onQuickConfirm;
@@ -1374,26 +1594,19 @@ class _DraftsTabView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     if (draftsAsync.hasError) {
       return ErrorView(draftsAsync.error!);
     }
 
-    final catMap = {for (final c in categories) c.id: c.name};
+    final catById = {for (final c in categories) c.id: c};
     final assetMap = {for (final a in assets) a.id: a.name};
     final drafts = draftsAsync.value;
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
       children: [
         platformHeader,
-        const SizedBox(height: 12),
-        _AutoBillStrategySettingsCard(
-          showAndroidPromptSettings: showAndroidPromptSettings,
-          settings: settings,
-          overlayStatus: overlayStatus,
-          onSaveSettings: onSaveSettings,
-          onOpenOverlaySettings: onOpenOverlaySettings,
-        ),
         const SizedBox(height: 12),
         if (drafts == null)
           const Padding(
@@ -1441,7 +1654,7 @@ class _DraftsTabView extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
           ],
           if (drafts.isEmpty)
             TallyEmptyState(
@@ -1455,119 +1668,162 @@ class _DraftsTabView extends StatelessWidget {
             )
           else
             for (final draft in drafts) ...[
-              _TonalCard(
-                key: Key('auto_bill_draft_${draft.id}'),
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Wrap(
-                              spacing: 8,
-                              runSpacing: 4,
-                              crossAxisAlignment: WrapCrossAlignment.center,
+              Builder(
+                builder: (context) {
+                  final matchedCat = draft.categoryId != null
+                      ? catById[draft.categoryId]
+                      : null;
+                  final parentCat =
+                      (matchedCat != null && matchedCat.parentCatId > 0)
+                      ? catById[matchedCat.parentCatId]
+                      : null;
+                  final catName = matchedCat?.name;
+                  final remark = draft.primaryRemark.trim();
+                  final String primaryTitle;
+                  if (remark.isNotEmpty) {
+                    primaryTitle = catName != null
+                        ? '$catName · $remark'
+                        : remark;
+                  } else {
+                    primaryTitle =
+                        catName ??
+                        draft.categoryHint ??
+                        (RecordType.names[draft.recordType] ?? '支出');
+                  }
+                  final dt = DateTime.fromMillisecondsSinceEpoch(
+                    draft.recordTimeMs,
+                  );
+                  final shortTime =
+                      '${two(dt.month)}-${two(dt.day)} ${two(dt.hour)}:${two(dt.minute)}';
+                  final accountLabel =
+                      (draft.assetId != null
+                          ? assetMap[draft.assetId]
+                          : null) ??
+                      draft.accountHint1 ??
+                      '待选账户';
+                  final metaLine = [
+                    draft.displayApp,
+                    accountLabel,
+                    shortTime,
+                  ].join(' · ');
+
+                  return _TonalCard(
+                    key: Key('auto_bill_draft_${draft.id}'),
+                    margin: EdgeInsets.zero,
+                    child: InkWell(
+                      key: Key('auto_bill_edit_confirm_${draft.id}'),
+                      borderRadius: BorderRadius.circular(kTallyCardRadius),
+                      onTap: () => onEditConfirm(draft),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            RecordTypeIconAvatar(
+                              size: 40,
+                              recordType: draft.recordType,
+                              categoryName: catName ?? draft.categoryHint,
+                              categoryIcon: matchedCat?.icon,
+                              parentCategoryIcon: parentCat?.icon,
+                              categoryColor: matchedCat?.colorFill,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    primaryTitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodyLarge?.copyWith(
+                                      fontSize: 15.5,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    metaLine,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      fontSize: 12,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              mainAxisSize: MainAxisSize.min,
                               children: [
-                                Chip(
-                                  label: Text(draft.displayApp),
-                                  visualDensity: VisualDensity.compact,
-                                ),
                                 Text(
-                                  RecordType.names[draft.recordType] ?? '支出',
-                                  style: theme.textTheme.labelMedium,
+                                  '¥${draft.money.decimal}',
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    TextButton(
+                                      key: Key(
+                                        'auto_bill_delete_draft_${draft.id}',
+                                      ),
+                                      style: TextButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        tapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                        minimumSize: const Size(0, 28),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 4,
+                                        ),
+                                      ),
+                                      onPressed: () => onDelete(draft),
+                                      child: const Text('忽略'),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    TallySoftButton(
+                                      key: Key(
+                                        'auto_bill_quick_confirm_${draft.id}',
+                                      ),
+                                      compact: true,
+                                      minimumSize: const Size(0, 28),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 4,
+                                      ),
+                                      onPressed: () => onQuickConfirm(draft),
+                                      child: const FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(
+                                          '确认',
+                                          maxLines: 1,
+                                          softWrap: false,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            '¥${draft.money.decimal}',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (draft.primaryRemark.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          draft.primaryRemark,
-                          style: theme.textTheme.bodyMedium,
-                        ),
-                      ],
-                      const SizedBox(height: 4),
-                      Text(
-                        [
-                          formatDateTime(
-                            DateTime.fromMillisecondsSinceEpoch(
-                              draft.recordTimeMs,
-                            ),
-                          ),
-                          if (draft.categoryId != null &&
-                              catMap[draft.categoryId] != null)
-                            '分类：${catMap[draft.categoryId]}'
-                          else if (draft.categoryHint != null)
-                            '识别分类：${draft.categoryHint}',
-                          if (draft.assetId != null &&
-                              assetMap[draft.assetId] != null)
-                            '账户：${assetMap[draft.assetId]}'
-                          else if (draft.accountHint1 != null)
-                            '识别账户：${draft.accountHint1}',
-                        ].join(' · '),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.outline,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      SizedBox(
-                        width: double.infinity,
-                        child: Wrap(
-                          alignment: WrapAlignment.end,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 4,
-                          runSpacing: 4,
-                          children: [
-                            TextButton(
-                              key: Key('auto_bill_delete_draft_${draft.id}'),
-                              style: TextButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                ),
-                              ),
-                              onPressed: () => onDelete(draft),
-                              child: const Text('忽略'),
-                            ),
-                            TextButton(
-                              key: Key('auto_bill_edit_confirm_${draft.id}'),
-                              style: TextButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                ),
-                              ),
-                              onPressed: () => onEditConfirm(draft),
-                              child: const Text('编辑入账'),
-                            ),
-                            TallySoftButton(
-                              key: Key('auto_bill_quick_confirm_${draft.id}'),
-                              compact: true,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                              ),
-                              onPressed: () => onQuickConfirm(draft),
-                              child: const Text('确认入账'),
                             ),
                           ],
                         ),
                       ),
-                    ],
-                  ),
-                ),
+                    ),
+                  );
+                },
               ),
               const SizedBox(height: 8),
             ],
@@ -1642,8 +1898,8 @@ class _RulesTabView extends StatelessWidget {
                   final autoReady =
                       rule.info.allowAutoConfirm && hasBothTargets;
                   final badgeLabel = !rule.info.allowAutoConfirm
-                      ? '仅预填待确认（已禁自动入账）'
-                      : (hasBothTargets ? '具备熟店自动入账资格' : '仅预填待确认（需补齐分类+账户）');
+                      ? '仅预填'
+                      : (hasBothTargets ? '自动入账' : '待补全目标');
                   final badgeBg = autoReady
                       ? scheme.primaryContainer
                       : scheme.surfaceContainerHighest;
@@ -1653,89 +1909,97 @@ class _RulesTabView extends StatelessWidget {
 
                   return _TonalCard(
                     key: Key('auto_bill_rule_${rule.id}'),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 4,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  children: [
-                                    Text(
-                                      rule.key,
-                                      style: theme.textTheme.titleSmall
-                                          ?.copyWith(
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                    ),
-                                    Container(
-                                      key: Key(
-                                        'auto_bill_rule_auto_badge_${rule.id}',
-                                      ),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: badgeBg,
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                      child: Text(
-                                        badgeLabel,
-                                        style: theme.textTheme.labelSmall
+                    margin: EdgeInsets.zero,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(kTallyCardRadius),
+                      onTap: () => onEditRule(rule),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 4,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      Text(
+                                        rule.key,
+                                        style: theme.textTheme.titleSmall
                                             ?.copyWith(
-                                              color: badgeFg,
-                                              fontWeight: FontWeight.w600,
+                                              fontWeight: FontWeight.bold,
                                             ),
                                       ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  [
-                                    if (rule.info.recordType != null)
-                                      '类型：${RecordType.names[rule.info.recordType] ?? '支出'}',
-                                    if (rule.info.mapCategoryId != null)
-                                      '分类：${catMap[rule.info.mapCategoryId] ?? '#${rule.info.mapCategoryId}'}',
-                                    if (rule.info.mapAssetId != null)
-                                      '账户：${assetMap[rule.info.mapAssetId] ?? '#${rule.info.mapAssetId}'}',
-                                    if (rule.info.remark != null)
-                                      '备注：${rule.info.remark}',
-                                  ].join(' · '),
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: scheme.onSurfaceVariant,
+                                      Container(
+                                        key: Key(
+                                          'auto_bill_rule_auto_badge_${rule.id}',
+                                        ),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: badgeBg,
+                                          borderRadius: BorderRadius.circular(
+                                            10,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          badgeLabel,
+                                          style: theme.textTheme.labelSmall
+                                              ?.copyWith(
+                                                color: badgeFg,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    [
+                                      if (rule.info.recordType != null)
+                                        '类型：${RecordType.names[rule.info.recordType] ?? '支出'}',
+                                      if (rule.info.mapCategoryId != null)
+                                        '分类：${catMap[rule.info.mapCategoryId] ?? '#${rule.info.mapCategoryId}'}',
+                                      if (rule.info.mapAssetId != null)
+                                        '账户：${assetMap[rule.info.mapAssetId] ?? '#${rule.info.mapAssetId}'}',
+                                      if (rule.info.remark != null)
+                                        '备注：${rule.info.remark}',
+                                    ].join(' · '),
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  key: Key('auto_bill_edit_rule_${rule.id}'),
+                                  visualDensity: VisualDensity.compact,
+                                  tooltip: '编辑规则',
+                                  onPressed: () => onEditRule(rule),
+                                  icon: const Icon(Icons.edit_outlined),
+                                ),
+                                IconButton(
+                                  key: Key('auto_bill_delete_rule_${rule.id}'),
+                                  visualDensity: VisualDensity.compact,
+                                  tooltip: '删除规则',
+                                  onPressed: () => onDeleteRule(rule),
+                                  icon: const Icon(Icons.delete_outline),
                                 ),
                               ],
                             ),
-                          ),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                key: Key('auto_bill_edit_rule_${rule.id}'),
-                                visualDensity: VisualDensity.compact,
-                                tooltip: '编辑规则',
-                                onPressed: () => onEditRule(rule),
-                                icon: const Icon(Icons.edit_outlined),
-                              ),
-                              IconButton(
-                                key: Key('auto_bill_delete_rule_${rule.id}'),
-                                visualDensity: VisualDensity.compact,
-                                tooltip: '删除规则',
-                                onPressed: () => onDeleteRule(rule),
-                                icon: const Icon(Icons.delete_outline),
-                              ),
-                            ],
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   );

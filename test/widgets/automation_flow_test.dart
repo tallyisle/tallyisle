@@ -349,6 +349,13 @@ void main() {
       expect(find.text('已开启'), findsOneWidget);
       expect(find.text('未开启'), findsOneWidget);
 
+      // Open Strategy & Permissions adaptive sheet
+      await tester.tap(
+        find.byKey(const Key('auto_bill_open_strategy_sheet_button')),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('auto_bill_strategy_sheet')), findsOneWidget);
+
       await tester.tap(
         find.byKey(const Key('auto_bill_open_notif_settings_button')),
       );
@@ -359,20 +366,20 @@ void main() {
       await settle(tester);
       expect(autoBridge.openSettingsCount, 1);
 
-      // Switch Android prompt mode to overlay -> shows overlay permission warning
+      // Switch Android prompt mode to overlay -> shows live overlay permission warning inside sheet
       await tester.tap(find.text('底部悬浮窗'));
       await settle(tester);
       expect(
-        find.byKey(const Key('auto_bill_overlay_warning')),
+        find.byKey(const Key('auto_bill_sheet_overlay_warning')),
         findsOneWidget,
       );
       await tester.tap(
-        find.byKey(const Key('auto_bill_open_overlay_settings_button')),
+        find.byKey(const Key('auto_bill_sheet_open_overlay_settings_button')),
       );
       await settle(tester);
       expect(autoBridge.openOverlaySettingsCount, 1);
 
-      // Capture strictness segmented button defaults to strict and updates description + native config
+      // Capture strictness segmented button defaults to strict and updates description + native config live
       expect(
         find.byKey(const Key('auto_bill_strictness_segment')),
         findsOneWidget,
@@ -411,6 +418,36 @@ void main() {
       await settle(tester);
       expect(autoBridge.lastSyncedConfig?.captureStrictness, 'strict');
 
+      // Switches update live in-place without closing the sheet
+      final autoConfirmSwitch = find.byKey(
+        const Key('auto_bill_auto_confirm_switch'),
+      );
+      await tester.ensureVisible(autoConfirmSwitch);
+      await settle(tester);
+      expect(tester.widget<SwitchListTile>(autoConfirmSwitch).value, isFalse);
+      await tester.tap(autoConfirmSwitch);
+      await settle(tester);
+      expect(tester.widget<SwitchListTile>(autoConfirmSwitch).value, isTrue);
+      await tester.tap(autoConfirmSwitch);
+      await settle(tester);
+      expect(tester.widget<SwitchListTile>(autoConfirmSwitch).value, isFalse);
+
+      // Close strategy sheet -> overlay warning is visible & actionable on compact top status card
+      await tester.tap(
+        find.byKey(const Key('auto_bill_strategy_sheet_done_button')),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('auto_bill_strategy_sheet')), findsNothing);
+      expect(
+        find.byKey(const Key('auto_bill_overlay_warning')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const Key('auto_bill_open_overlay_settings_button')),
+      );
+      await settle(tester);
+      expect(autoBridge.openOverlaySettingsCount, 2);
+
       // Switch to rules tab and add a keyword rule mapping "瑞幸咖啡" -> 招商卡
       await tester.tap(find.byKey(const Key('auto_bill_tab_rules')));
       await settle(tester);
@@ -439,6 +476,14 @@ void main() {
       await tester.tap(find.byKey(const Key('auto_bill_rule_save_button')));
       await settle(tester);
       expect(find.text('瑞幸咖啡'), findsOneWidget);
+      expect(find.text('待补全目标'), findsOneWidget);
+
+      // Tapping rule card itself opens RuleEditorPanel
+      await tester.tap(find.text('瑞幸咖啡'));
+      await settle(tester);
+      expect(find.byKey(const Key('auto_bill_rule_dialog')), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await settle(tester);
 
       // Ingest a payment event into drafts (maps to 招商卡 via rule), switch to drafts tab, and batch-confirm all
       autoBridge.simulateCapturedEvent(
@@ -504,7 +549,7 @@ void main() {
       );
       expect(unionDraft.primaryRemark, '');
 
-      // Open edit-confirm dialog for FamilyMart draft: checkbox defaults to false
+      // Open edit-confirm dialog by tapping the draft card directly: checkbox defaults to false
       final editFamilyBtn = find.byKey(
         Key('auto_bill_edit_confirm_${familyDraft.id}'),
       );
@@ -512,6 +557,10 @@ void main() {
       await settle(tester);
       await tester.tap(editFamilyBtn);
       await settle(tester);
+      expect(
+        find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+        findsOneWidget,
+      );
       final draftLearnCheckbox = find.byKey(
         const Key('confirm_draft_learn_rule_checkbox'),
       );
@@ -839,6 +888,10 @@ void main() {
         find.byKey(const Key('auto_bill_ios_shortcuts_card')),
         findsOneWidget,
       );
+      expect(
+        find.byKey(const Key('auto_bill_open_strategy_sheet_button')),
+        findsOneWidget,
+      );
       await tester.tap(find.byKey(const Key('auto_bill_ios_guide_button')));
       await settle(tester);
       expect(
@@ -846,6 +899,21 @@ void main() {
         findsOneWidget,
       );
       await tester.tap(find.text('我知道了'));
+      await settle(tester);
+
+      // iOS users can also open the strategy settings sheet
+      await tester.tap(
+        find.byKey(const Key('auto_bill_open_strategy_sheet_button')),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('auto_bill_strategy_sheet')), findsOneWidget);
+      expect(
+        find.byKey(const Key('auto_bill_strictness_segment')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const Key('auto_bill_strategy_sheet_done_button')),
+      );
       await settle(tester);
 
       await tearDownWidgetDb(
@@ -1034,12 +1102,14 @@ void main() {
       expect(find.text('¥39.90'), findsOneWidget);
 
       // 2) Seed a draft -> fresh AutoBillPage() with no initialTab switches to index 1 (自动记账 (1))
-      await tester.runAsync(
-        () => autoService.ingestPaymentText(
+      final seededDraftId = await tester.runAsync(() async {
+        final out = await autoService.ingestPaymentTextWithOutcome(
           commandId: 'seed-hub-draft-1',
           rawText: '微信支付收款 23.50 元 便利蜂',
-        ),
-      );
+          dispatchPrompt: false,
+        );
+        return out.draftId!;
+      });
       await tester.pumpWidget(
         buildApp(const AutoBillPage(), scopeKey: 'tab-has-drafts'),
       );
@@ -1058,6 +1128,11 @@ void main() {
         find.byKey(const Key('auto_bill_confirm_all_drafts_button')),
         findsOneWidget,
       );
+      // Inbox-first: pending draft card must appear above the fold (dy < 300 on 390x844)
+      final draftCardTopLeft = tester.getTopLeft(
+        find.byKey(Key('auto_bill_draft_$seededDraftId')),
+      );
+      expect(draftCardTopLeft.dy, lessThan(300));
 
       // 3) Explicit initialTab overrides default: 'smart', 'drafts', 'rules'
       await tester.pumpWidget(
@@ -1139,8 +1214,16 @@ void main() {
       );
       await settle(tester);
 
-      // Enable overlay prompt mode so overlay warning banner is shown while ungranted
+      // Enable overlay prompt mode via strategy sheet, then close sheet to verify status card warning
+      await tester.tap(
+        find.byKey(const Key('auto_bill_open_strategy_sheet_button')),
+      );
+      await settle(tester);
       await tester.tap(find.text('底部悬浮窗'));
+      await settle(tester);
+      await tester.tap(
+        find.byKey(const Key('auto_bill_strategy_sheet_done_button')),
+      );
       await settle(tester);
 
       expect(
@@ -1465,10 +1548,30 @@ void main() {
           '$vpName AutoBillPage(smart-multi)',
         );
 
-        // C) AutoBillPage Tab 1 + ConfirmDraft adaptive sheet/dialog
+        // C) AutoBillPage Tab 1 + StrategySettings adaptive sheet/dialog + ConfirmDraft adaptive sheet/dialog
         await tester.tap(find.byKey(const Key('auto_bill_tab_drafts')));
         await settle(tester);
         expectZeroOverflowAndZeroTruncation('$vpName AutoBillPage(drafts)');
+
+        await tester.tap(
+          find.byKey(const Key('auto_bill_open_strategy_sheet_button')),
+        );
+        await settle(tester);
+        expect(
+          find.byKey(const Key('auto_bill_strategy_sheet')),
+          findsOneWidget,
+        );
+        if (isDesktop) {
+          expect(find.byType(Dialog), findsOneWidget);
+          expect(find.byType(BottomSheet), findsNothing);
+        } else {
+          expect(find.byType(BottomSheet), findsOneWidget);
+        }
+        expectZeroOverflowAndZeroTruncation('$vpName StrategySettingsSheet');
+        await tester.tap(
+          find.byKey(const Key('auto_bill_strategy_sheet_done_button')),
+        );
+        await settle(tester);
 
         final editDraftBtn = find.byKey(Key('auto_bill_edit_confirm_$draftId'));
         final draftsListScrollable = find
@@ -1485,6 +1588,10 @@ void main() {
         await settle(tester);
         await tester.tap(editDraftBtn);
         await settle(tester);
+        expect(
+          find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+          findsOneWidget,
+        );
         if (isDesktop) {
           expect(find.byType(Dialog), findsOneWidget);
           expect(find.byType(BottomSheet), findsNothing);

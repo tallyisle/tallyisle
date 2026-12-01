@@ -25,7 +25,7 @@ class AssetFlowRecordTile extends StatelessWidget {
     this.afterBalance,
     this.onOpenRecord,
     this.contentPadding = const EdgeInsets.symmetric(
-      horizontal: 14,
+      horizontal: 16,
       vertical: 2,
     ),
   });
@@ -94,7 +94,7 @@ class AssetFlowRecordTile extends StatelessWidget {
         categoryIcon: cat?.icon,
         parentCategoryIcon: parentCat?.icon,
         categoryColor: catColor,
-        size: 36,
+        size: 40,
       ),
       title: Text(label.title, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text(
@@ -120,7 +120,7 @@ class AssetFlowRecordTile extends StatelessWidget {
                 maxLines: 1,
                 softWrap: false,
                 style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.bold,
+                  fontWeight: FontWeight.w600,
                   fontFeatures: const [FontFeature.tabularFigures()],
                   color: isPositiveAmount
                       ? (isDark ? Colors.green.shade300 : Colors.green.shade700)
@@ -151,7 +151,7 @@ class AssetFlowRecordTile extends StatelessWidget {
   }
 }
 
-/// Borderless nested tonal flow list rendered beneath an expanded monthly or
+/// Lightweight 16px-aligned flow list rendered beneath an expanded monthly or
 /// credit-period statement card header (`docs/modules/reconciliation.md` R5).
 class AssetAccordionRecordsList extends ConsumerWidget {
   const AssetAccordionRecordsList({
@@ -173,21 +173,16 @@ class AssetAccordionRecordsList extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final nestedBg = tallyNestedSurfaceColor(scheme);
 
     if (records.isEmpty) {
-      return Container(
-        margin: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
-        decoration: BoxDecoration(
-          color: nestedBg,
-          borderRadius: BorderRadius.circular(kTallyNestedRadius),
-        ),
-        alignment: Alignment.center,
-        child: Text(
-          emptyText,
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: scheme.onSurfaceVariant,
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+        child: Center(
+          child: Text(
+            emptyText,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
           ),
         ),
       );
@@ -199,32 +194,23 @@ class AssetAccordionRecordsList extends ConsumerWidget {
     final catById = <int, RecordCategory>{for (final c in categories) c.id: c};
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-      child: Material(
-        color: nestedBg,
-        borderRadius: BorderRadius.circular(kTallyNestedRadius),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (final r in records)
-              AssetFlowRecordTile(
-                asset: asset,
-                record: r,
-                categories: categories,
-                catById: catById,
-                assets: assets,
-                reconMode: reconMode,
-                afterBalance: balances[r.recordId],
-                onOpenRecord: onOpenRecord,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 2,
-                ),
-              ),
-          ],
-        ),
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final r in records)
+            AssetFlowRecordTile(
+              asset: asset,
+              record: r,
+              categories: categories,
+              catById: catById,
+              assets: assets,
+              reconMode: reconMode,
+              afterBalance: balances[r.recordId],
+              onOpenRecord: onOpenRecord,
+            ),
+        ],
       ),
     );
   }

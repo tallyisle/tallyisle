@@ -20,12 +20,18 @@ Color _tonalCardColor(ThemeData theme) {
 /// accounts (and unconfigured credit accounts fallback) on `/assets/:id`
 /// (`docs/modules/reconciliation.md` R5).
 ///
-/// - When viewing the current calendar year, defaults to expanding ONLY the
-///   current month (`today.month`); past/future years default to all collapsed.
+/// - When viewing the current calendar year, defaults to expanding the current
+///   month (`today.month`) if it has records; if the current month has `0`
+///   records and an earlier month in the same year has records, auto-expands
+///   the latest non-empty month while keeping the current month collapsed;
+///   brand-new all-empty years keep the current month expanded. Past/future
+///   years default to all collapsed.
 /// - Non-current empty (`0`-record) months remain folded behind
 ///   `Key('fund-toggle-empty-months')`.
-/// - Tapping any month header (`Key('fund-month-toggle-${year}-${month}')`)
-///   toggles inline flow records with exact historical reconciliation balances.
+/// - Collapsed cards render a compact single-row header; tapping any month
+///   header (`Key('fund-month-toggle-${year}-${month}')`) toggles the 3-column
+///   summary metrics and inline flow records with exact historical
+///   reconciliation balances.
 class FundMonthlySection extends ConsumerStatefulWidget {
   const FundMonthlySection({
     super.key,
@@ -50,25 +56,50 @@ class FundMonthlySection extends ConsumerStatefulWidget {
 
 class _FundMonthlySectionState extends ConsumerState<FundMonthlySection> {
   bool _showEmptyMonths = false;
+  bool _userToggledMonths = false;
   int? _stateAssetId;
   int? _stateYear;
   Set<int> _expandedMonths = <int>{};
 
-  void _syncStateIfNeeded(int assetId, int selectedYear, DateTime today) {
+  void _syncStateIfNeeded(int assetId, int selectedYear) {
     if (_stateAssetId == assetId && _stateYear == selectedYear) return;
     _stateAssetId = assetId;
     _stateYear = selectedYear;
     _showEmptyMonths = false;
-    _expandedMonths = selectedYear == today.year ? <int>{today.month} : <int>{};
+    _userToggledMonths = false;
+    _expandedMonths = <int>{};
   }
 
-  void _toggleMonth(int month) {
+  Set<int> _effectiveExpandedMonths({
+    required int selectedYear,
+    required List<FundMonthlyStatementItem> statements,
+    required DateTime today,
+  }) {
+    if (_userToggledMonths) return _expandedMonths;
+    if (selectedYear != today.year) return const <int>{};
+    final currentStmt = statements
+        .where((s) => s.period.month == today.month)
+        .firstOrNull;
+    if (currentStmt != null && currentStmt.recordCount > 0) {
+      return <int>{today.month};
+    }
+    final firstNonEmpty = statements
+        .where((s) => s.recordCount > 0)
+        .firstOrNull;
+    if (firstNonEmpty != null) {
+      return <int>{firstNonEmpty.period.month};
+    }
+    return <int>{today.month};
+  }
+
+  void _toggleMonth(int month, Set<int> currentEffective) {
     setState(() {
-      final next = Set<int>.of(_expandedMonths);
+      final next = Set<int>.of(currentEffective);
       if (!next.remove(month)) {
         next.add(month);
       }
       _expandedMonths = next;
+      _userToggledMonths = true;
     });
   }
 
@@ -84,7 +115,7 @@ class _FundMonthlySectionState extends ConsumerState<FundMonthlySection> {
     final defaultYear = ref.watch(fundSelectedYearProvider);
     final int selectedYear = widget.selectedYearOverride ?? defaultYear;
     final today = DateTime.now();
-    _syncStateIfNeeded(asset.id, selectedYear, today);
+    _syncStateIfNeeded(asset.id, selectedYear);
 
     final recordsAsync = ref.watch(assetRecordsProvider(asset.id));
 
@@ -140,6 +171,12 @@ class _FundMonthlySectionState extends ConsumerState<FundMonthlySection> {
             );
           }
 
+          final effectiveExpanded = _effectiveExpandedMonths(
+            selectedYear: selectedYear,
+            statements: statements,
+            today: today,
+          );
+
           final filtered = filterVisibleFundMonthlyStatements(
             statements: statements,
             today: today,
@@ -178,29 +215,24 @@ class _FundMonthlySectionState extends ConsumerState<FundMonthlySection> {
                     child: _FundMonthlyAccordionCard(
                       asset: asset,
                       item: item,
-                      expanded: _expandedMonths.contains(item.period.month),
+                      expanded: effectiveExpanded.contains(item.period.month),
                       reconMode: widget.reconMode,
                       monthRecords: allRecords
                           .where((r) => item.period.contains(r.recordTime))
                           .toList(growable: false),
-                      onToggle: () => _toggleMonth(item.period.month),
+                      onToggle: () =>
+                          _toggleMonth(item.period.month, effectiveExpanded),
                       onOpenRecord: widget.onOpenRecord,
                     ),
                   ),
               if (hiddenEmptyCount > 0) ...[
                 const SizedBox(height: 6),
                 Center(
-                  child: TextButton.icon(
+                  child: TextButton(
                     key: const Key('fund-toggle-empty-months'),
                     onPressed: () =>
                         setState(() => _showEmptyMonths = !_showEmptyMonths),
-                    icon: Icon(
-                      _showEmptyMonths
-                          ? Icons.expand_less_rounded
-                          : Icons.expand_more_rounded,
-                      size: 18,
-                    ),
-                    label: Text(
+                    child: Text(
                       _showEmptyMonths
                           ? '收起无流水月份'
                           : '展开全年 12 个月（已收起 $hiddenEmptyCount 个空白月）',
@@ -288,44 +320,62 @@ class _FundMonthlyAccordionCard extends StatelessWidget {
           InkWell(
             key: Key('fund-month-toggle-${p.year}-${p.month}'),
             onTap: onToggle,
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: EdgeInsets.fromLTRB(16, 12, 16, expanded ? 8 : 12),
+                  child: Row(
                     children: [
-                      Flexible(
-                        child: Text(
-                          '${p.month}月账单',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
+                      Expanded(
+                        child: Row(
+                          children: [
+                            Text(
+                              '${p.month}月账单',
+                              maxLines: 1,
+                              softWrap: false,
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            if (item.isCurrentMonth) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: scheme.primaryContainer,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  '本月',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: scheme.onPrimaryContainer,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                '${item.recordCount} 笔',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      if (item.isCurrentMonth) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: scheme.primaryContainer,
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            '本月',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: scheme.onPrimaryContainer,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
-                      const Spacer(),
+                      const SizedBox(width: 8),
                       ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 120),
                         child: Container(
@@ -354,57 +404,43 @@ class _FundMonthlyAccordionCard extends StatelessWidget {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 4),
-                      Icon(
-                        expanded
-                            ? Icons.expand_less_rounded
-                            : Icons.expand_more_rounded,
-                        size: 20,
-                        color: scheme.onSurfaceVariant,
-                      ),
                     ],
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '${formatDate(p.start)} 至 ${formatDate(p.end)} · ${item.recordCount} 笔',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
+                ),
+                if (expanded)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: _FundMetricCell(
+                            label: '本月流入',
+                            value: formatMinor(item.inflow),
+                            valueColor: inflowColor,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: _FundMetricCell(
+                            label: '本月流出',
+                            value: formatMinor(item.outflow),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: _FundMetricCell(
+                            label: isCreditFallback ? '月末状态' : '月末余额',
+                            value: endingValue,
+                            bold: item.endingBalance != null,
+                            valueColor: item.endingBalance == null
+                                ? scheme.onSurfaceVariant
+                                : null,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _FundMetricCell(
-                          label: '本月流入',
-                          value: formatMinor(item.inflow),
-                          valueColor: inflowColor,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: _FundMetricCell(
-                          label: '本月流出',
-                          value: formatMinor(item.outflow),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: _FundMetricCell(
-                          label: isCreditFallback ? '月末状态' : '月末余额',
-                          value: endingValue,
-                          bold: item.endingBalance != null,
-                          valueColor: item.endingBalance == null
-                              ? scheme.onSurfaceVariant
-                              : null,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
+              ],
             ),
           ),
           if (expanded)

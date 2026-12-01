@@ -26,7 +26,8 @@ import '../features/common/tally_button.dart'
         tallyPrimaryButtonTheme,
         tallySoftOutlinedButtonTheme,
         tallyTextButtonTheme;
-import '../features/common/tally_card.dart' show tallyCardTheme;
+import '../features/common/tally_card.dart'
+    show tallyAppBarTheme, tallyCardTheme;
 import '../features/common/tally_form_fields.dart'
     show tallyChipTheme, tallyInputDecorationTheme, tallySegmentedButtonTheme;
 import '../features/currencies/currency_rate_providers.dart';
@@ -72,16 +73,16 @@ ThemeData _buildDesktopTheme(ThemeData base) {
   return base.copyWith(
     textTheme: textTheme,
     primaryTextTheme: primaryTextTheme,
-    appBarTheme: base.appBarTheme.copyWith(
-      titleTextStyle: _withDesktopFontFallback(
-        base.appBarTheme.titleTextStyle,
-        textTheme.titleLarge?.copyWith(color: scheme.onSurface),
-      ),
-      toolbarTextStyle: _withDesktopFontFallback(
-        base.appBarTheme.toolbarTextStyle,
-        textTheme.bodyMedium?.copyWith(color: scheme.onSurface),
-      ),
-    ),
+    appBarTheme:
+        tallyAppBarTheme(
+          scheme,
+          fontFamilyFallback: desktopCjkFontFallback,
+        ).copyWith(
+          toolbarTextStyle: _withDesktopFontFallback(
+            base.appBarTheme.toolbarTextStyle,
+            textTheme.bodyMedium?.copyWith(color: scheme.onSurface),
+          ),
+        ),
     tabBarTheme: base.tabBarTheme.copyWith(
       labelStyle: _withDesktopFontFallback(
         base.tabBarTheme.labelStyle,
@@ -1415,6 +1416,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       themeMode: themeMode,
       theme: ThemeData(
         colorScheme: lightScheme,
+        appBarTheme: tallyAppBarTheme(lightScheme),
         inputDecorationTheme: tallyInputDecorationTheme(
           lightScheme,
           isDesktop: false,
@@ -1439,6 +1441,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       ),
       darkTheme: ThemeData(
         colorScheme: darkScheme,
+        appBarTheme: tallyAppBarTheme(darkScheme),
         inputDecorationTheme: tallyInputDecorationTheme(
           darkScheme,
           isDesktop: false,

@@ -256,8 +256,14 @@ void main() {
       expect(find.byKey(Key('stats-cat-row-${diningCat.id}')), findsOneWidget);
       expect(find.byKey(Key('stats-cat-row-${trafficCat.id}')), findsNothing);
 
-      // Step StatsPage to previous month -> updates both category & tag cards
-      await tester.tap(find.byKey(const Key('stats-period-prev')));
+      // Pick previous month via StatsPage AppBar period capsule -> updates both category & tag cards
+      await tester.tap(find.byKey(const Key('stats-period-picker-trigger')));
+      await _settle(tester);
+      if (prevPeriod.year < curPeriod.year) {
+        await tester.tap(find.byKey(const Key('ym-picker-prev-year')));
+        await _settle(tester);
+      }
+      await tester.tap(find.byKey(Key('ym-picker-month-${prevPeriod.month}')));
       await _settle(tester);
       await tester.scrollUntilVisible(
         find.byKey(Key('stats-cat-row-${trafficCat.id}')),
@@ -301,8 +307,10 @@ void main() {
       await tester.tap(find.byType(BackButton));
       await _settle(tester);
 
-      // Reset StatsPage back to current month
-      await tester.tap(find.byKey(const Key('stats-period-reset')));
+      // Reset StatsPage back to current month via picker reset button
+      await tester.tap(find.byKey(const Key('stats-period-picker-trigger')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('picker-reset-current-btn')));
       await _settle(tester);
 
       // Scroll back up to category card -> tap 完整分析 -> opens CategoryStatsPage at offset 0

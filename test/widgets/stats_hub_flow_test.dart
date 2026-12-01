@@ -320,24 +320,51 @@ void main() {
       await tester.tap(find.text('统计'));
       await _settle(tester);
       expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const Key('stats-period-picker-trigger')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('stats-period-label')), findsOneWidget);
+      expect(find.byKey(const Key('stats-period-prev')), findsNothing);
+      expect(find.byKey(const Key('stats-period-next')), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('stats-annual-action')),
+          matching: find.byIcon(Icons.summarize_outlined),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('${curMonth.year}年${curMonth.month}月'), findsOneWidget);
       expect(find.text('¥260.00'), findsWidgets);
 
-      // Step to previous month -> shows 回本月 pill and 上月差旅 (¥450.00) with zero overflow at 360x800
-      await tester.tap(find.byKey(const Key('stats-period-prev')));
+      // Pick previous month via AppBar capsule -> opens month picker, switches to 上月差旅 (¥450.00) with zero overflow at 360x800 @ 1.2x
+      await tester.tap(find.byKey(const Key('stats-period-picker-trigger')));
       await _settle(tester);
       expect(tester.takeException(), isNull);
-      expect(find.byKey(const Key('stats-period-reset')), findsOneWidget);
-      expect(find.text('回本月'), findsOneWidget);
+      if (prevMonth.year < curMonth.year) {
+        await tester.tap(find.byKey(const Key('ym-picker-prev-year')));
+        await _settle(tester);
+      }
+      await tester.tap(find.byKey(Key('ym-picker-month-${prevMonth.month}')));
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(
+        find.text('${prevMonth.year}年${prevMonth.month}月'),
+        findsOneWidget,
+      );
       expect(find.text('¥450.00'), findsWidgets);
 
-      // Reset to current month
-      await tester.tap(find.byKey(const Key('stats-period-reset')));
+      // Re-open picker -> reset to current month via `picker-reset-current-btn` (`回到本月`)
+      await tester.tap(find.byKey(const Key('stats-period-picker-trigger')));
       await _settle(tester);
-      expect(find.byKey(const Key('stats-period-reset')), findsNothing);
+      expect(find.byKey(const Key('picker-reset-current-btn')), findsOneWidget);
+      expect(find.text('回到本月'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('picker-reset-current-btn')));
+      await _settle(tester);
+      expect(find.text('${curMonth.year}年${curMonth.month}月'), findsOneWidget);
       expect(find.text('¥260.00'), findsWidgets);
 
-      // Switch to Year mode -> shows year label; tapping prevMonth row in monthly table (if same year) jumps to month mode
+      // Switch to Year mode -> shows year label; tapping current month row in monthly table jumps to month mode
       await tester.tap(find.byKey(const Key('stats-granularity-year')));
       await _settle(tester);
       expect(tester.takeException(), isNull);
@@ -381,12 +408,28 @@ void main() {
       );
       expect(tester.takeException(), isNull);
 
-      // Switch to Desktop widescreen (1280x800 @ 1.0x)
+      // Switch to Desktop widescreen (1280x800 @ 1.0x) and verify expanded AppBar period strip
       tester.view.physicalSize = const Size(1280, 800);
       tester.platformDispatcher.textScaleFactorTestValue = 1.0;
       await _settle(tester);
       expect(find.byKey(const Key('stats-desktop-grid')), findsOneWidget);
       expect(find.byKey(const Key('budget_summary_card')), findsNothing);
+      expect(find.text('统计总览'), findsOneWidget);
+      expect(find.byKey(const Key('stats-period-prev')), findsOneWidget);
+      expect(find.byKey(const Key('stats-period-next')), findsOneWidget);
+      expect(
+        find.byKey(const Key('stats-period-picker-trigger')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('stats-period-prev')));
+      await _settle(tester);
+      expect(find.byKey(const Key('stats-period-reset')), findsOneWidget);
+      expect(find.text('回本月'), findsOneWidget);
+      expect(find.text('¥450.00'), findsWidgets);
+      await tester.tap(find.byKey(const Key('stats-period-reset')));
+      await _settle(tester);
+      expect(find.byKey(const Key('stats-period-reset')), findsNothing);
+      expect(find.text('¥260.00'), findsWidgets);
       expect(tester.takeException(), isNull);
 
       // Desktop MePage two-column embedded BudgetPage

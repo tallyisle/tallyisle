@@ -345,12 +345,14 @@ final class AssetListDisplayPrefs {
     Iterable<String>? collapsedGroups,
     Iterable<int>? hiddenAmountAssetIds,
     bool hideOverviewHeader = false,
+    bool collapseZeroBalanceAssets = false,
   }) {
     return AssetListDisplayPrefs._(
       groupOrder: normalizeAssetGroupOrder(groupOrder),
       collapsedGroups: _normalizeCollapsedGroups(collapsedGroups),
       hiddenAmountAssetIds: _normalizeHiddenAssetIds(hiddenAmountAssetIds),
       hideOverviewHeader: hideOverviewHeader,
+      collapseZeroBalanceAssets: collapseZeroBalanceAssets,
     );
   }
 
@@ -359,6 +361,7 @@ final class AssetListDisplayPrefs {
     required this.collapsedGroups,
     required this.hiddenAmountAssetIds,
     required this.hideOverviewHeader,
+    required this.collapseZeroBalanceAssets,
   });
 
   static const AssetListDisplayPrefs defaults = AssetListDisplayPrefs._(
@@ -366,12 +369,14 @@ final class AssetListDisplayPrefs {
     collapsedGroups: <String>{},
     hiddenAmountAssetIds: <int>{},
     hideOverviewHeader: false,
+    collapseZeroBalanceAssets: false,
   );
 
   final List<String> groupOrder;
   final Set<String> collapsedGroups;
   final Set<int> hiddenAmountAssetIds;
   final bool hideOverviewHeader;
+  final bool collapseZeroBalanceAssets;
 
   bool get hasCustomHiddenAmounts =>
       hideOverviewHeader || hiddenAmountAssetIds.isNotEmpty;
@@ -400,8 +405,14 @@ final class AssetListDisplayPrefs {
     final rawCollapsed = decoded['collapsedGroups'];
     final rawHiddenIds = decoded['hiddenAmountAssetIds'];
     final rawHideHeader = decoded['hideOverviewHeader'];
+    final rawCollapseZero = decoded['collapseZeroBalanceAssets'];
 
     final hideHeader = switch (rawHideHeader) {
+      final bool b => b,
+      final int n => n != 0,
+      _ => false,
+    };
+    final collapseZero = switch (rawCollapseZero) {
       final bool b => b,
       final int n => n != 0,
       _ => false,
@@ -418,6 +429,7 @@ final class AssetListDisplayPrefs {
         rawHiddenIds is Iterable ? rawHiddenIds : null,
       ),
       hideOverviewHeader: hideHeader,
+      collapseZeroBalanceAssets: collapseZero,
     );
   }
 
@@ -426,12 +438,15 @@ final class AssetListDisplayPrefs {
     Iterable<String>? collapsedGroups,
     Iterable<int>? hiddenAmountAssetIds,
     bool? hideOverviewHeader,
+    bool? collapseZeroBalanceAssets,
   }) {
     return AssetListDisplayPrefs(
       groupOrder: groupOrder ?? this.groupOrder,
       collapsedGroups: collapsedGroups ?? this.collapsedGroups,
       hiddenAmountAssetIds: hiddenAmountAssetIds ?? this.hiddenAmountAssetIds,
       hideOverviewHeader: hideOverviewHeader ?? this.hideOverviewHeader,
+      collapseZeroBalanceAssets:
+          collapseZeroBalanceAssets ?? this.collapseZeroBalanceAssets,
     );
   }
 
@@ -464,6 +479,7 @@ final class AssetListDisplayPrefs {
       'collapsedGroups': sortedCollapsed,
       'hiddenAmountAssetIds': sortedHiddenIds,
       'hideOverviewHeader': hideOverviewHeader,
+      'collapseZeroBalanceAssets': collapseZeroBalanceAssets,
     };
   }
 
@@ -474,6 +490,7 @@ final class AssetListDisplayPrefs {
     if (identical(this, other)) return true;
     if (other is! AssetListDisplayPrefs) return false;
     if (hideOverviewHeader != other.hideOverviewHeader ||
+        collapseZeroBalanceAssets != other.collapseZeroBalanceAssets ||
         groupOrder.length != other.groupOrder.length ||
         collapsedGroups.length != other.collapsedGroups.length ||
         hiddenAmountAssetIds.length != other.hiddenAmountAssetIds.length) {
@@ -492,6 +509,7 @@ final class AssetListDisplayPrefs {
     Object.hashAll(collapsedGroups.toList()..sort()),
     Object.hashAll(hiddenAmountAssetIds.toList()..sort()),
     hideOverviewHeader,
+    collapseZeroBalanceAssets,
   );
 }
 
