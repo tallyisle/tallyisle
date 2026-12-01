@@ -9,6 +9,7 @@ import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/debt/debt_service.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/features/common/tally_card.dart';
 import 'package:tallyisle/features/debt/debt_detail_page.dart';
 import 'package:tallyisle/features/debt/debt_page.dart';
 import 'package:tallyisle/features/debt/debt_providers.dart';
@@ -279,11 +280,12 @@ void main() {
       find.byKey(const Key('debt_state_tabs')),
     );
     expect(tabs.showSelectedIcon, isFalse);
-    expect(
-      tester.widget<ActionChip>(find.byKey(const Key('debt_scope_toggle'))),
-      isNotNull,
+    final scopePill = tester.widget<TallyTopBarPill>(
+      find.byKey(const Key('debt_scope_toggle')),
     );
-    expect(find.text('当前账本'), findsOneWidget);
+    expect(scopePill.label, '日常账本');
+    expect(scopePill.highlighted, isFalse);
+    expect(find.text('日常账本'), findsOneWidget);
     expect(find.widgetWithText(FloatingActionButton, '新建借贷'), findsOneWidget);
     expect(find.text('日常借入A'), findsOneWidget);
     expect(find.text('副业借出B'), findsNothing);
@@ -291,6 +293,11 @@ void main() {
     // Toggle to all-books scope -> active tab still shows 日常借入A, settled tab shows 副业借出B
     await tester.tap(find.byKey(const Key('debt_scope_toggle')));
     await settle(tester);
+    final allScopePill = tester.widget<TallyTopBarPill>(
+      find.byKey(const Key('debt_scope_toggle')),
+    );
+    expect(allScopePill.label, '全部账本');
+    expect(allScopePill.highlighted, isTrue);
     expect(find.text('全部账本'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('debt_tab_settled')));

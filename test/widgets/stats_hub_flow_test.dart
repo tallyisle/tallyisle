@@ -59,6 +59,14 @@ void main() {
       await _settle(tester);
       expect(find.byKey(const Key('stats-hub-page')), findsOneWidget);
       expect(find.byKey(const Key('stats-sticky-control-bar')), findsOneWidget);
+      // Control bar lives inside the scrollable list (no pinned 2nd-row bar)
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('stats-hub-list')),
+          matching: find.byKey(const Key('stats-sticky-control-bar')),
+        ),
+        findsOneWidget,
+      );
       expect(find.byKey(const Key('stats-budget-action')), findsNothing);
       expect(find.byKey(const Key('budget_summary_card')), findsNothing);
       expect(find.byKey(const Key('stats-annual-action')), findsOneWidget);
@@ -159,16 +167,43 @@ void main() {
       await tester.tap(find.byType(BackButton));
       await _settle(tester);
 
-      // Switch sticky control bar to 收入 dimension -> updates category & top bills
+      // Scroll back up to inline control bar -> switch to 收入 dimension -> updates category & top bills
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('stats-dim-income')),
+        -220,
+        scrollable: _statsScrollable(),
+      );
+      await _settle(tester);
       await tester.tap(find.byKey(const Key('stats-dim-income')));
+      await _settle(tester);
+      await tester.scrollUntilVisible(
+        find.byKey(Key('stats-top-bill-$incId')),
+        220,
+        scrollable: _statsScrollable(),
+      );
       await _settle(tester);
       expect(find.text('当期单笔收入排行'), findsOneWidget);
       expect(find.byKey(Key('stats-top-bill-$incId')), findsOneWidget);
       expect(find.text('本月工资'), findsOneWidget);
 
-      // Switch back to 支出
-      await tester.tap(find.byKey(const Key('stats-dim-expense')));
+      // Scroll up to overview card -> tap 总支出 directly on card to switch back to 支出 dimension
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('stats-overview-tap-expense')),
+        -220,
+        scrollable: _statsScrollable(),
+      );
       await _settle(tester);
+      await tester.tap(find.byKey(const Key('stats-overview-tap-expense')));
+      await _settle(tester);
+      expect(find.text('支出分类排行'), findsOneWidget);
+
+      // Tap 总收入 directly on overview card -> switches to 收入, then tap 总支出 back
+      await tester.tap(find.byKey(const Key('stats-overview-tap-income')));
+      await _settle(tester);
+      expect(find.text('收入分类排行'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('stats-overview-tap-expense')));
+      await _settle(tester);
+      expect(find.text('支出分类排行'), findsOneWidget);
 
       // Scroll up to category card -> tap 完整分析 -> opens /stats/category
       await tester.scrollUntilVisible(

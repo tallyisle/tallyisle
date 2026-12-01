@@ -25,6 +25,8 @@ import 'package:tallyisle/features/attachments/attachment_providers.dart';
 import 'package:tallyisle/features/batch_edit/batch_edit_page.dart';
 import 'package:tallyisle/features/category_transfer/category_transfer_page.dart';
 import 'package:tallyisle/features/category_transfer/category_transfer_providers.dart';
+import 'package:tallyisle/features/common/tally_card.dart';
+import 'package:tallyisle/features/common/tally_form_fields.dart';
 import 'package:tallyisle/features/receipt/diy_toolbar_settings_page.dart';
 import 'package:tallyisle/features/receipt/receipt_diy_providers.dart';
 import 'package:tallyisle/features/receipt/record_receipt_dialog.dart';
@@ -294,6 +296,23 @@ void main() {
       await settle(tester);
 
       expect(find.text('已选 0 笔'), findsOneWidget);
+      final bookPillFinder = find.descendant(
+        of: find.byType(AppBar),
+        matching: find.byKey(const Key('batch-book-dropdown')),
+      );
+      expect(bookPillFinder, findsOneWidget);
+      expect(tester.widget<TallyTopBarPill>(bookPillFinder).label, '日常账本');
+      expect(find.byType(TallyFormCard), findsNothing);
+      final searchRect = tester.getRect(
+        find.byKey(const Key('batch-search-input')),
+      );
+      final selectAllRect = tester.getRect(
+        find.byKey(const Key('batch-select-all')),
+      );
+      expect(
+        (searchRect.center.dy - selectAllRect.center.dy).abs(),
+        lessThan(4),
+      );
 
       // Select all -> 2 selected
       await tester.tap(find.byKey(const Key('batch-select-all')));

@@ -450,11 +450,11 @@ List<OcrBillCandidate> _parseColloquialLines(
 }
 
 final RegExp _signedAmountInline = RegExp(
-  r'(?:^|\s)([+-])\s*[¥￥]?\s*(\d{1,3}(?:,\d{3})*\.\d{2}|\d+\.\d{1,2})(?=\s|$)',
+  r'(?:^|\s)([+-])\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{1,2})(?![\d.])(?=\s|$)',
 );
 
 final RegExp _signedAmountWholeLine = RegExp(
-  r'^([+-])\s*[¥￥]?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)$',
+  r'^([+-])\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])$',
 );
 
 bool _isLedgerNoiseLine(String line) {
@@ -583,9 +583,9 @@ OcrBillCandidate? _parseSingleReceiptCandidate(
 }) {
   final totalPatterns = <RegExp>[
     RegExp(
-      r'(?:实付金额|实付款|实付|实收|应付金额|应付|应收|合计金额|总计|合计|TOTAL|Total)[：:\s]*(?:共?\s*\d+\s*(?:件|项|个|份)\s*)?[¥￥$]?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*元?',
+      r'(?:实付金额|实付款|实付|实收|应付金额|应付|应收|合计金额|总计|合计|TOTAL|Total)[：:\s]*(?:共?\s*\d+\s*(?:件|项|个|份)\s*)?[¥￥$]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])\s*元?',
     ),
-    RegExp(r'[¥￥]\s*(\d{1,3}(?:,\d{3})*\.\d{2}|\d+\.\d{1,2})'),
+    RegExp(r'[¥￥]\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])'),
   ];
 
   Money? foundMoney;

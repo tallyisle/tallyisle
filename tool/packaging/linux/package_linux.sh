@@ -459,7 +459,7 @@ if all(isinstance(v, str) and v.strip() for v in vals):
     "$FLATPAK_BUILD" \
     "$FLATPAK_MANIFEST"
 
-  flatpak build-bundle "$FLATPAK_REPO" "$FLATPAK_OUT" "$APP_ID"
+  flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo "$FLATPAK_REPO" "$FLATPAK_OUT" "$APP_ID"
   assert_nonempty "$FLATPAK_OUT"
 fi
 

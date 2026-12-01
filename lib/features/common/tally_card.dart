@@ -75,12 +75,14 @@ class TallyTopBarPill extends StatelessWidget {
     required this.label,
     this.labelKey,
     this.highlighted = false,
+    this.maxWidth = 148,
     required this.onTap,
   });
 
   final String label;
   final Key? labelKey;
   final bool highlighted;
+  final double maxWidth;
   final VoidCallback onTap;
 
   @override
@@ -91,24 +93,28 @@ class TallyTopBarPill extends StatelessWidget {
         ? scheme.secondaryContainer
         : tallyNestedSurfaceColor(scheme);
     final fg = highlighted ? scheme.onSecondaryContainer : scheme.onSurface;
-    return Material(
-      color: bg,
-      borderRadius: BorderRadius.circular(999),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      child: Material(
+        color: bg,
         borderRadius: BorderRadius.circular(999),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          child: Text(
-            label,
-            key: labelKey,
-            maxLines: 1,
-            softWrap: false,
-            style: theme.textTheme.labelLarge?.copyWith(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: fg,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: Text(
+              label,
+              key: labelKey,
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelLarge?.copyWith(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: fg,
+              ),
             ),
           ),
         ),

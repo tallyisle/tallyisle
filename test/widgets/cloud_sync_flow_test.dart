@@ -334,11 +334,20 @@ void main() {
       expect(find.byKey(const Key('backup_page')), findsOneWidget);
       expect(find.text('已配置'), findsOneWidget);
 
-      // 3. Toggle 自动多端同步 and tap 立即多端同步 -> pushes r1 to S3 AND auto-archives initial 24h .tally backup
+      // 3. Open strategy sheet, toggle 自动多端同步, close sheet, and tap 立即同步 -> pushes r1 to S3 AND auto-archives initial 24h .tally backup
+      await tester.tap(
+        find.byKey(const Key('backup_open_strategy_sheet_button')),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
       final autoSwitch = find.byKey(const Key('auto_cloud_sync_switch'));
       await tester.ensureVisible(autoSwitch);
       await settle(tester);
       await tester.tap(autoSwitch);
+      await settle(tester);
+      await tester.tap(
+        find.byKey(const Key('backup_strategy_sheet_done_button')),
+      );
       await settle(tester);
 
       final syncNowBtn = find.byKey(const Key('cloud_sync_now_button'));
@@ -632,6 +641,22 @@ void main() {
       );
       await settle(tester);
 
+      // 0. Strategy switches stay neatly tucked out of the clean main BackupPage
+      expect(find.byKey(const Key('backup_status_strip')), findsOneWidget);
+      expect(find.byKey(const Key('auto_cloud_sync_switch')), findsNothing);
+      expect(find.byKey(const Key('cloud_sync_trigger_startup')), findsNothing);
+      expect(
+        find.byKey(const Key('local_backup_trigger_startup')),
+        findsNothing,
+      );
+
+      // Open strategy sheet
+      await tester.tap(
+        find.byKey(const Key('backup_open_strategy_sheet_button')),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
+
       // 1. Verify all 8 automatic triggers default to false on fresh install
       for (final keyName in <String>[
         'cloud_sync_trigger_startup',
@@ -733,6 +758,12 @@ void main() {
         service.getLocalAutoBackupPolicy,
       ))!;
       expect(localStillOn.hasAnyTrigger, isTrue);
+
+      await tester.tap(
+        find.byKey(const Key('backup_strategy_sheet_done_button')),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('backup_strategy_sheet')), findsNothing);
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);
@@ -982,13 +1013,20 @@ void main() {
       );
       await settle(tester);
 
+      expect(find.byKey(const Key('cloud_sync_device_name_row')), findsNothing);
+      expect(find.byKey(const Key('cloud_sync_backoff_banner')), findsNothing);
+
+      // Open strategy sheet and rename local device via in-page dialog
+      await tester.tap(
+        find.byKey(const Key('backup_open_strategy_sheet_button')),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
       expect(
         find.byKey(const Key('cloud_sync_device_name_row')),
         findsOneWidget,
       );
-      expect(find.byKey(const Key('cloud_sync_backoff_banner')), findsNothing);
 
-      // Rename local device via in-page dialog
       final editBtn = find.byKey(const Key('edit_sync_device_name_button'));
       await tester.ensureVisible(editBtn);
       await settle(tester);
@@ -1011,6 +1049,11 @@ void main() {
         service.getCloudSyncSettings,
       ))!;
       expect(updatedSettings.deviceName, '书房主力台式机');
+
+      await tester.tap(
+        find.byKey(const Key('backup_strategy_sheet_done_button')),
+      );
+      await settle(tester);
 
       // Trigger auth circuit-breaker state -> banner appears, then clears on reset
       capturedRef

@@ -11,6 +11,7 @@ import '../../domain/model/codes.dart';
 import '../../domain/rules/template_card_rules.dart';
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
+import '../common/catalog_icons.dart';
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import 'remarks_page.dart';
@@ -459,6 +460,24 @@ class _TemplatesPageState extends ConsumerState<TemplatesPage>
     );
   }
 
+  Future<void> _pickBookFilter(
+    List<AccountBook> books,
+    int controlledBookFilter,
+  ) async {
+    final picked = await showTallySelectSheetOrDialog<int>(
+      context,
+      title: '筛选账本',
+      currentValue: controlledBookFilter,
+      options: [
+        const TallySelectOption<int>(value: _allBooksSentinel, label: '全部账本'),
+        for (final b in books)
+          TallySelectOption<int>(value: b.id, label: b.name),
+      ],
+    );
+    if (picked == null || !mounted) return;
+    setState(() => _selectedBookFilter = picked.value);
+  }
+
   @override
   Widget build(BuildContext context) {
     final selectedType = ref.watch(templateTypeFilterProvider);
@@ -478,6 +497,9 @@ class _TemplatesPageState extends ConsumerState<TemplatesPage>
             bookMap.containsKey(_selectedBookFilter))
         ? _selectedBookFilter
         : _allBooksSentinel;
+    final selectedBookLabel = controlledBookFilter == _allBooksSentinel
+        ? '全部账本'
+        : (bookMap[controlledBookFilter]?.name ?? '全部账本');
 
     const allFilterQuery = (bookId: null, type: null);
     final allTemplatesAsync = ref.watch(templatesQueryProvider(allFilterQuery));
@@ -514,53 +536,35 @@ class _TemplatesPageState extends ConsumerState<TemplatesPage>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            TallyFormCard(
-              margin: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
-              spacing: 10,
-              children: [
-                TallySelectField<int>(
-                  key: const Key('templates_book_filter'),
-                  label: '筛选账本',
-                  value: controlledBookFilter,
-                  options: [
-                    const TallySelectOption<int>(
-                      value: _allBooksSentinel,
-                      label: '全部账本',
-                    ),
-                    for (final b in books)
-                      TallySelectOption<int>(value: b.id, label: b.name),
-                  ],
-                  onChanged: (v) => setState(() => _selectedBookFilter = v),
-                ),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      for (final (value, label) in const <(int?, String)>[
-                        (null, '全部'),
-                        (RecordType.expense, '支出'),
-                        (RecordType.income, '收入'),
-                        (RecordType.transfer, '转账'),
-                        (RecordType.reimbursable, '报销'),
-                        (RecordType.advanceExpense, '预支'),
-                        (RecordType.advanceIncome, '预收'),
-                      ])
-                        Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: ChoiceChip(
-                            key: Key('template_filter_${value ?? "all"}'),
-                            label: Text(label),
-                            selected: selectedType == value,
-                            onSelected: (_) => ref
-                                .read(templateTypeFilterProvider.notifier)
-                                .select(value),
-                          ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final (value, label) in const <(int?, String)>[
+                      (null, '全部'),
+                      (RecordType.expense, '支出'),
+                      (RecordType.income, '收入'),
+                      (RecordType.transfer, '转账'),
+                      (RecordType.reimbursable, '报销'),
+                      (RecordType.advanceExpense, '预支'),
+                      (RecordType.advanceIncome, '预收'),
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          key: Key('template_filter_${value ?? "all"}'),
+                          label: Text(label),
+                          selected: selectedType == value,
+                          onSelected: (_) => ref
+                              .read(templateTypeFilterProvider.notifier)
+                              .select(value),
                         ),
-                    ],
-                  ),
+                      ),
+                  ],
                 ),
-              ],
+              ),
             ),
             Expanded(
               child: asyncBody(allTemplatesAsync, (rawAll) {
@@ -682,28 +686,40 @@ class _TemplatesPageState extends ConsumerState<TemplatesPage>
           leading: isPopupModal ? const CloseButton() : null,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: const Text('账单模板'),
-          actions: isDesktop
-              ? [
-                  if (_activeTabIndex == 0)
-                    TallySoftButton.icon(
-                      key: const Key('add_template_fab'),
-                      compact: true,
-                      onPressed: _openCreate,
-                      icon: const Icon(Icons.add, size: 18),
-                      label: const Text('新建模板'),
-                    )
-                  else
-                    TallySoftButton.icon(
-                      key: const Key('add_remark_fab'),
-                      compact: true,
-                      onPressed: () =>
-                          _remarksBodyKey.currentState?.openCreateDialog(),
-                      icon: const Icon(Icons.add, size: 18),
-                      label: const Text('新增备注'),
-                    ),
-                  const SizedBox(width: 12),
-                ]
-              : null,
+          actions: [
+            if (_activeTabIndex == 0)
+              Center(
+                child: Padding(
+                  padding: EdgeInsets.only(right: isDesktop ? 8 : 12),
+                  child: TallyTopBarPill(
+                    key: const Key('templates_book_filter'),
+                    label: selectedBookLabel,
+                    highlighted: controlledBookFilter != _allBooksSentinel,
+                    onTap: () => _pickBookFilter(books, controlledBookFilter),
+                  ),
+                ),
+              ),
+            if (isDesktop) ...[
+              if (_activeTabIndex == 0)
+                TallySoftButton.icon(
+                  key: const Key('add_template_fab'),
+                  compact: true,
+                  onPressed: _openCreate,
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('新建模板'),
+                )
+              else
+                TallySoftButton.icon(
+                  key: const Key('add_remark_fab'),
+                  compact: true,
+                  onPressed: () =>
+                      _remarksBodyKey.currentState?.openCreateDialog(),
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('新增备注'),
+                ),
+              const SizedBox(width: 12),
+            ],
+          ],
           bottom: isDesktop
               ? PreferredSize(
                   preferredSize: tabBar.preferredSize,
@@ -819,75 +835,111 @@ class _TemplateCardTile extends StatelessWidget {
         if (tagMap[id] != null && !tagMap[id]!.hidden) tagMap[id]!.name,
     ];
 
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final parentCat = (cat != null && cat.parentCatId != noRef)
+        ? catMap[cat.parentCatId]
+        : null;
+    final catColor =
+        (cat?.colorFill != null && cat!.colorFill!.trim().isNotEmpty)
+        ? cat.colorFill
+        : parentCat?.colorFill;
+    final metaParts = <String>[
+      if (remark.isNotEmpty && extra.name != null) '备注：$remark',
+      for (final tag in tagNames) '#$tag',
+      if (template.excludeExIn) '不计收支',
+      if (template.excludeBudget) '不计预算',
+    ];
+
     return Card(
       margin: EdgeInsets.zero,
       elevation: 0,
       surfaceTintColor: Colors.transparent,
       clipBehavior: Clip.antiAlias,
       shape: _tonalCardShape,
-      color: _tonalCardColor(Theme.of(context)),
+      color: _tonalCardColor(theme),
       key: Key('template_card_${template.id}'),
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(kTallyCardRadius),
         onTap: busy ? null : onEdit,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
+          padding: const EdgeInsets.fromLTRB(14, 12, 12, 8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   if (dragHandle != null) ...[
                     dragHandle!,
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
                   ],
+                  RecordTypeIconAvatar(
+                    recordType: template.type,
+                    categoryName: cat?.name,
+                    categoryIcon: cat?.icon,
+                    parentCategoryIcon: parentCat?.icon,
+                    categoryColor: catColor,
+                    size: 38,
+                  ),
+                  const SizedBox(width: 12),
                   Expanded(
-                    child: Text(
-                      title,
-                      style: Theme.of(context).textTheme.titleMedium,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          details.join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                        if (metaParts.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            metaParts.join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
                   const SizedBox(width: 8),
                   Text(
                     '${extra.sourceCurrency ?? '¥'} ${formatMinor(template.moneyMinor)}',
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    maxLines: 1,
+                    softWrap: false,
+                    style: theme.textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w600,
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 4),
-              Text(
-                details.join(' · '),
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-              if (remark.isNotEmpty && extra.name != null) ...[
-                const SizedBox(height: 2),
-                Text(
-                  '备注：$remark',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ],
-              if (tagNames.isNotEmpty ||
-                  template.excludeBudget ||
-                  template.excludeExIn) ...[
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: [
-                    for (final tag in tagNames) _TemplateBadge(label: '#$tag'),
-                    if (template.excludeExIn)
-                      const _TemplateBadge(label: '不计收支'),
-                    if (template.excludeBudget)
-                      const _TemplateBadge(label: '不计预算'),
-                  ],
-                ),
-              ],
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               Row(
                 children: [
-                  const Text('秒记'),
+                  Text(
+                    '秒记',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
                   const SizedBox(width: 4),
                   Switch(
                     key: Key('template_autosave_switch_${template.id}'),
@@ -939,30 +991,6 @@ class _TemplateCardTile extends StatelessWidget {
   }
 }
 
-class _TemplateBadge extends StatelessWidget {
-  const _TemplateBadge({required this.label});
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: tallyNestedSurfaceColor(theme.colorScheme),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Text(
-        label,
-        style: theme.textTheme.labelSmall?.copyWith(
-          color: theme.colorScheme.onSurfaceVariant,
-        ),
-      ),
-    );
-  }
-}
-
 Color _tonalCardColor(ThemeData theme) {
   final scheme = theme.colorScheme;
   return theme.brightness == Brightness.dark
@@ -971,5 +999,5 @@ Color _tonalCardColor(ThemeData theme) {
 }
 
 const _tonalCardShape = RoundedRectangleBorder(
-  borderRadius: BorderRadius.all(Radius.circular(16)),
+  borderRadius: BorderRadius.all(Radius.circular(kTallyCardRadius)),
 );

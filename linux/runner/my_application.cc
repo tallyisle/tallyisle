@@ -22,6 +22,7 @@ struct _MyApplication {
   gboolean state_initialized;
   GdkWindowState window_state_flags;
   guint save_debounce_source_id;
+  guint first_frame_timeout_source_id;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -452,6 +453,38 @@ void cancel_pending_save_debounce(MyApplication* self) {
   }
 }
 
+void cancel_pending_first_frame_timeout(MyApplication* self) {
+  if (self->first_frame_timeout_source_id != 0) {
+    g_source_remove(self->first_frame_timeout_source_id);
+    self->first_frame_timeout_source_id = 0;
+  }
+}
+
+gboolean first_frame_timeout_cb(gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  self->first_frame_timeout_source_id = 0;
+  if (self->main_window != nullptr &&
+      !gtk_widget_get_visible(GTK_WIDGET(self->main_window))) {
+    gtk_widget_show(GTK_WIDGET(self->main_window));
+    gtk_widget_queue_draw(GTK_WIDGET(self->main_window));
+  }
+  return G_SOURCE_REMOVE;
+}
+
+gboolean should_disable_impeller() {
+  const gchar* renderer = g_getenv("FLUTTER_LINUX_RENDERER");
+  if (renderer != nullptr && g_ascii_strcasecmp(renderer, "software") == 0) {
+    return TRUE;
+  }
+  const gchar* disable_impeller = g_getenv("TALLYISLE_DISABLE_IMPELLER");
+  if (disable_impeller != nullptr &&
+      (g_strcmp0(disable_impeller, "1") == 0 ||
+       g_ascii_strcasecmp(disable_impeller, "true") == 0)) {
+    return TRUE;
+  }
+  return FALSE;
+}
+
 void schedule_window_state_save(MyApplication* self) {
   cancel_pending_save_debounce(self);
   self->save_debounce_source_id =
@@ -504,6 +537,7 @@ gboolean window_delete_event_cb(GtkWidget* widget,
 void window_destroy_cb(GtkWidget* widget, gpointer user_data) {
   (void)widget;
   MyApplication* self = MY_APPLICATION(user_data);
+  cancel_pending_first_frame_timeout(self);
   self->main_window = nullptr;
 }
 
@@ -511,7 +545,7 @@ void window_destroy_cb(GtkWidget* widget, gpointer user_data) {
 
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
-  (void)self;
+  cancel_pending_first_frame_timeout(self);
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
 
@@ -549,6 +583,9 @@ static void my_application_activate(GApplication* application) {
   set_window_icon_best_effort(window);
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
+  if (should_disable_impeller()) {
+    fl_dart_project_set_enable_impeller(project, FALSE);
+  }
   fl_dart_project_set_dart_entrypoint_arguments(
       project, self->dart_entrypoint_arguments);
 
@@ -579,6 +616,9 @@ static void my_application_activate(GApplication* application) {
   g_signal_connect_swapped(view, "first-frame", G_CALLBACK(first_frame_cb),
                            self);
   gtk_widget_realize(GTK_WIDGET(view));
+  cancel_pending_first_frame_timeout(self);
+  self->first_frame_timeout_source_id =
+      g_timeout_add(2500, first_frame_timeout_cb, self);
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
 
@@ -618,6 +658,7 @@ static void my_application_startup(GApplication* application) {
 // Implements GApplication::shutdown.
 static void my_application_shutdown(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
+  cancel_pending_first_frame_timeout(self);
   cancel_pending_save_debounce(self);
   refresh_cached_window_geometry(self);
   save_window_state(self);
@@ -628,6 +669,7 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  cancel_pending_first_frame_timeout(self);
   cancel_pending_save_debounce(self);
   self->main_window = nullptr;
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
@@ -654,6 +696,7 @@ static void my_application_init(MyApplication* self) {
   self->state_initialized = FALSE;
   self->window_state_flags = static_cast<GdkWindowState>(0);
   self->save_debounce_source_id = 0;
+  self->first_frame_timeout_source_id = 0;
 }
 
 MyApplication* my_application_new() {

@@ -377,6 +377,21 @@ class _OcrBillPageState extends ConsumerState<OcrBillPage> {
     final selectedCount = _candidates.where((c) => c.selected).length;
     final theme = Theme.of(context);
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final hasInputText = _textController.text.trim().isNotEmpty;
+    final actionBtnMinSize = Size(0, isDesktop ? 40 : 38);
+    const actionBtnPad = EdgeInsets.symmetric(horizontal: 8, vertical: 6);
+
+    Widget buildParseButtonChild() => FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.auto_awesome, size: 16),
+          const SizedBox(width: 4),
+          Text(_recognizing ? '识别中…' : '智能识别', maxLines: 1, softWrap: false),
+        ],
+      ),
+    );
 
     final listView = ListView(
       key: const Key('ocr_list_view'),
@@ -399,67 +414,119 @@ class _OcrBillPageState extends ConsumerState<OcrBillPage> {
             borderRadius: BorderRadius.circular(kTallyCardRadius),
           ),
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(14),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: TallySoftButton.icon(
-                        key: const Key('ocr_pick_image_button'),
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        onPressed: _recognizing ? null : _pickAndRecognizeImage,
-                        icon: const Icon(Icons.image_search, size: 18),
-                        label: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            _recognizing ? '识别中…' : '选择账单图片识别',
-                            maxLines: 1,
-                            softWrap: false,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TallySoftButton.icon(
-                        key: const Key('ocr_parse_text_button'),
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        onPressed: _recognizing ? null : _parseTextLocally,
-                        icon: const Icon(Icons.notes, size: 18),
-                        label: const FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text('解析下方文本', maxLines: 1, softWrap: false),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton.icon(
-                    key: const Key('ocr_paste_parse_button'),
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                    ),
-                    onPressed: _recognizing ? null : _pasteAndParseClipboard,
-                    icon: const Icon(Icons.content_paste_go_rounded, size: 16),
-                    label: const Text('粘贴剪贴板文本解析'),
-                  ),
-                ),
-                const SizedBox(height: 6),
                 TextField(
                   key: const Key('ocr_text_input'),
                   controller: _textController,
                   maxLines: 3,
-                  decoration: const InputDecoration(
+                  minLines: 1,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
                     labelText: '账单小票或口语文本',
                     hintText: '例如：\n11月10日 09:15\n瑞幸咖啡\n-18.50',
+                    suffixIcon: _textController.text.isNotEmpty
+                        ? IconButton(
+                            tooltip: '清空输入',
+                            icon: const Icon(Icons.clear, size: 18),
+                            onPressed: () => setState(_textController.clear),
+                          )
+                        : null,
                   ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TallySoftButton(
+                        key: const Key('ocr_pick_image_button'),
+                        compact: !isDesktop,
+                        minimumSize: actionBtnMinSize,
+                        padding: actionBtnPad,
+                        onPressed: _recognizing ? null : _pickAndRecognizeImage,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.document_scanner_outlined,
+                                size: 16,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                _recognizing ? '识别中…' : '选图识账',
+                                maxLines: 1,
+                                softWrap: false,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TallySoftButton(
+                        key: const Key('ocr_paste_parse_button'),
+                        compact: !isDesktop,
+                        minimumSize: actionBtnMinSize,
+                        padding: actionBtnPad,
+                        onPressed: _recognizing
+                            ? null
+                            : _pasteAndParseClipboard,
+                        child: const FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.content_paste_go_rounded, size: 16),
+                              SizedBox(width: 4),
+                              Text('粘贴识别', maxLines: 1, softWrap: false),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: hasInputText
+                          ? FilledButton(
+                              key: const Key('ocr_parse_text_button'),
+                              style: FilledButton.styleFrom(
+                                elevation: 0,
+                                minimumSize: actionBtnMinSize,
+                                padding: actionBtnPad,
+                                tapTargetSize: isDesktop
+                                    ? null
+                                    : MaterialTapTargetSize.shrinkWrap,
+                                visualDensity: isDesktop
+                                    ? VisualDensity.standard
+                                    : VisualDensity.compact,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(
+                                    kTallyNestedRadius,
+                                  ),
+                                ),
+                              ),
+                              onPressed: _recognizing
+                                  ? null
+                                  : _parseTextLocally,
+                              child: buildParseButtonChild(),
+                            )
+                          : TallySoftButton(
+                              key: const Key('ocr_parse_text_button'),
+                              compact: !isDesktop,
+                              minimumSize: actionBtnMinSize,
+                              padding: actionBtnPad,
+                              onPressed: _recognizing
+                                  ? null
+                                  : _parseTextLocally,
+                              child: buildParseButtonChild(),
+                            ),
+                    ),
+                  ],
                 ),
               ],
             ),

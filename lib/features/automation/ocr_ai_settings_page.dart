@@ -257,9 +257,9 @@ class _EditCandidatePanelState extends State<_EditCandidatePanel> {
   }
 }
 
-/// Shared `16dp` borderless status card summarizing the active OCR channel and
-/// AI parser status, with a compact [TallySoftButton] (`ocr_config_button`)
-/// opening [OcrAiSettingsPage].
+/// Shared `16dp` borderless single-line status strip summarizing the active OCR
+/// channel and AI parser status, with a compact [TallySoftButton]
+/// (`ocr_config_button`) opening [OcrAiSettingsPage].
 class OcrProviderStatusCard extends StatelessWidget {
   const OcrProviderStatusCard({
     super.key,
@@ -279,15 +279,12 @@ class OcrProviderStatusCard extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final configured = provider.isConfigured;
-    final aiSuffix = aiConfig.isConfigured ? ' · 已开启 AI 智能解析' : '';
-    final description = switch (provider.id) {
-      'native_offline' => '本机离线识图引擎开箱即用，全程断网本地提取文字，零上传零费用$aiSuffix。',
-      'ai_vision' =>
-        '多模态 AI 识图：${aiConfig.chatCompletionsUri.host}（${aiConfig.model}）',
-      'configurable_http' => 'HTTP 接口地址：${config.endpointUrl}$aiSuffix',
-      _ =>
-        '${provider.capability.reason}；可点击右侧配置自定义 HTTP OCR 或 AI 大模型接口$aiSuffix。',
+    final titleLabel = switch (provider.id) {
+      'ai_vision' => 'AI 识图',
+      'configurable_http' => 'HTTP 识图',
+      _ => '识图与解析',
     };
+    final showAiPill = aiConfig.isConfigured && provider.id != 'ai_vision';
 
     return Card(
       key: const Key('ocr_provider_status_card'),
@@ -300,7 +297,7 @@ class OcrProviderStatusCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(kTallyCardRadius),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         child: Row(
           children: [
             Icon(
@@ -309,63 +306,84 @@ class OcrProviderStatusCard extends StatelessWidget {
                   : (configured
                         ? Icons.cloud_done_outlined
                         : Icons.cloud_off_outlined),
-              color: configured ? scheme.primary : scheme.outline,
+              size: 18,
+              color: configured ? scheme.primary : scheme.onSurfaceVariant,
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 8),
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        provider.label,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.bold,
+                        titleLabel,
+                        maxLines: 1,
+                        softWrap: false,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
+                      const SizedBox(width: 6),
                       Container(
                         key: const Key('ocr_provider_status_badge'),
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
+                          horizontal: 7,
                           vertical: 2,
                         ),
                         decoration: BoxDecoration(
                           color: configured
                               ? scheme.primaryContainer
-                              : scheme.errorContainer,
-                          borderRadius: BorderRadius.circular(12),
+                              : scheme.tertiaryContainer,
+                          borderRadius: BorderRadius.circular(10),
                         ),
                         child: Text(
                           provider.statusLabel,
+                          maxLines: 1,
+                          softWrap: false,
                           style: theme.textTheme.labelSmall?.copyWith(
-                            fontWeight: FontWeight.bold,
+                            fontWeight: FontWeight.w600,
                             color: configured
                                 ? scheme.onPrimaryContainer
-                                : scheme.onErrorContainer,
+                                : scheme.onTertiaryContainer,
                           ),
                         ),
                       ),
+                      if (showAiPill) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.secondaryContainer,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            'AI 增强',
+                            maxLines: 1,
+                            softWrap: false,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSecondaryContainer,
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    description,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
             const SizedBox(width: 8),
             TallySoftButton(
               key: const Key('ocr_config_button'),
               compact: true,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
               onPressed: onConfigure,
               child: FittedBox(
                 fit: BoxFit.scaleDown,

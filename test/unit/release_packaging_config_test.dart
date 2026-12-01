@@ -194,11 +194,67 @@ void main() {
           '--share=ipc',
           '--socket=fallback-x11',
           '--socket=wayland',
+          '--device=dri',
           '--share=network',
           '--filesystem=xdg-download',
           '--filesystem=xdg-documents',
+          '--env=LD_LIBRARY_PATH=/app/tallyisle/lib',
         ]),
       );
+      expect(
+        finishArgs.any((arg) => arg.contains('nosocket=wayland')),
+        isFalse,
+      );
+      expect(finishArgs.any((arg) => arg.contains('GDK_BACKEND=x11')), isFalse);
+
+      final modules = (flatpak['modules']! as List<Object?>)
+          .cast<Map<String, Object?>>();
+      final buildCommands = (modules.first['build-commands']! as List<Object?>)
+          .cast<String>();
+      expect(
+        buildCommands,
+        isNot(contains('ln -sf /app/tallyisle/tallyisle /app/bin/tallyisle')),
+      );
+      expect(buildCommands, contains('chmod +x /app/bin/tallyisle'));
+      final wrapperCmd = buildCommands.singleWhere(
+        (cmd) => cmd.contains('> /app/bin/tallyisle'),
+      );
+      expect(wrapperCmd, contains('#!/bin/sh'));
+      expect(
+        wrapperCmd,
+        contains(
+          r'export LD_LIBRARY_PATH="/app/tallyisle/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"',
+        ),
+      );
+      expect(wrapperCmd, contains(r'exec /app/tallyisle/tallyisle "$@"'));
+
+      if (Platform.isLinux) {
+        final tempDir = Directory.systemTemp.createTempSync(
+          'tallyisle_flatpak_wrapper_test_',
+        );
+        addTearDown(() => tempDir.deleteSync(recursive: true));
+        final wrapperPath = '${tempDir.path}/tallyisle';
+        final redirectedCmd = wrapperCmd.replaceAll(
+          '/app/bin/tallyisle',
+          wrapperPath,
+        );
+        final genRes = Process.runSync('/bin/sh', <String>[
+          '-c',
+          redirectedCmd,
+        ]);
+        expect(genRes.exitCode, 0, reason: '${genRes.stderr}');
+        expect(
+          File(wrapperPath).readAsStringSync(),
+          '#!/bin/sh\n'
+          'export LD_LIBRARY_PATH="/app/tallyisle/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"\n'
+          'exec /app/tallyisle/tallyisle "\$@"\n',
+        );
+        final syntaxRes = Process.runSync('/bin/sh', <String>[
+          '-n',
+          wrapperPath,
+        ]);
+        expect(syntaxRes.exitCode, 0, reason: '${syntaxRes.stderr}');
+      }
 
       for (final size in const <int>[16, 32, 64, 128, 256, 512]) {
         expect(
@@ -256,6 +312,12 @@ void main() {
         ),
       );
       expect(linuxSh, contains(r'"$FLATPAK_MANIFEST"'));
+      expect(
+        linuxSh,
+        contains(
+          r'flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo "$FLATPAK_REPO" "$FLATPAK_OUT" "$APP_ID"',
+        ),
+      );
     });
 
     test(

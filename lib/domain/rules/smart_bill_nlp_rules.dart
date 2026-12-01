@@ -3,10 +3,17 @@ import 'dart:convert';
 import '../../core/failure.dart';
 import '../../core/money.dart';
 import '../model/codes.dart';
-import 'auto_map_rules.dart' show AutoBillCaptureStrictness;
+import 'auto_map_rules.dart'
+    show AutoBillCaptureStrictness, normalizeAutoBillExcludedKeywords;
 import 'url_scheme_rules.dart' show parseUrlDateTimeMs, parseUrlMoney;
 
-export 'auto_map_rules.dart' show AutoBillCaptureStrictness;
+export 'auto_map_rules.dart'
+    show
+        AutoBillCaptureStrictness,
+        matchesAutoBillExcludedKeywords,
+        maxAutoBillExcludedKeywordCount,
+        maxAutoBillExcludedKeywordLength,
+        normalizeAutoBillExcludedKeywords;
 
 /// `ti_preference` key storing [AutoBillSettings] JSON (zero DDL, `ADR-013`).
 const String autoBillSettingsPreferenceKey = 'auto_bill_settings';
@@ -53,6 +60,7 @@ final class AutoBillSettings {
     this.captureStrictness = AutoBillCaptureStrictness.strict,
     this.autoConfirmMatchedRules = false,
     this.showHomeDraftBanner = true,
+    this.excludedKeywords = const [],
   });
 
   /// Android `NotificationListenerService` business switch.
@@ -73,6 +81,11 @@ final class AutoBillSettings {
 
   /// Whether the home page renders the pending-draft banner.
   final bool showHomeDraftBanner;
+
+  /// User-configured keywords whose presence skips payment capture & parsing
+  /// (trimmed, non-empty, deduplicated case-insensitively, max 40 chars each,
+  /// max 50 items).
+  final List<String> excludedKeywords;
 
   factory AutoBillSettings.parse(String? jsonText) {
     if (jsonText == null || jsonText.trim().isEmpty) {
@@ -98,6 +111,7 @@ final class AutoBillSettings {
       return fallback;
     }
 
+    final rawExcluded = map['excludedKeywords'];
     return AutoBillSettings(
       enableNotificationCapture: flag('enableNotificationCapture', true),
       enableAccessibilityCapture: flag('enableAccessibilityCapture', true),
@@ -109,6 +123,9 @@ final class AutoBillSettings {
       ),
       autoConfirmMatchedRules: flag('autoConfirmMatchedRules', false),
       showHomeDraftBanner: flag('showHomeDraftBanner', true),
+      excludedKeywords: rawExcluded is Iterable
+          ? normalizeAutoBillExcludedKeywords(rawExcluded)
+          : const [],
     );
   }
 
@@ -120,6 +137,7 @@ final class AutoBillSettings {
     'captureStrictness': captureStrictness.wireKey,
     'autoConfirmMatchedRules': autoConfirmMatchedRules,
     'showHomeDraftBanner': showHomeDraftBanner,
+    'excludedKeywords': normalizeAutoBillExcludedKeywords(excludedKeywords),
   });
 
   AutoBillSettings copyWith({
@@ -129,6 +147,7 @@ final class AutoBillSettings {
     AutoBillCaptureStrictness? captureStrictness,
     bool? autoConfirmMatchedRules,
     bool? showHomeDraftBanner,
+    List<String>? excludedKeywords,
   }) => AutoBillSettings(
     enableNotificationCapture:
         enableNotificationCapture ?? this.enableNotificationCapture,
@@ -139,7 +158,20 @@ final class AutoBillSettings {
     autoConfirmMatchedRules:
         autoConfirmMatchedRules ?? this.autoConfirmMatchedRules,
     showHomeDraftBanner: showHomeDraftBanner ?? this.showHomeDraftBanner,
+    excludedKeywords: excludedKeywords != null
+        ? normalizeAutoBillExcludedKeywords(excludedKeywords)
+        : this.excludedKeywords,
   );
+
+  static bool _keywordsEqual(List<String> a, List<String> b) {
+    final na = normalizeAutoBillExcludedKeywords(a);
+    final nb = normalizeAutoBillExcludedKeywords(b);
+    if (na.length != nb.length) return false;
+    for (var i = 0; i < na.length; i++) {
+      if (na[i] != nb[i]) return false;
+    }
+    return true;
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -150,7 +182,8 @@ final class AutoBillSettings {
           promptMode == other.promptMode &&
           captureStrictness == other.captureStrictness &&
           autoConfirmMatchedRules == other.autoConfirmMatchedRules &&
-          showHomeDraftBanner == other.showHomeDraftBanner;
+          showHomeDraftBanner == other.showHomeDraftBanner &&
+          _keywordsEqual(excludedKeywords, other.excludedKeywords);
 
   @override
   int get hashCode => Object.hash(
@@ -160,6 +193,7 @@ final class AutoBillSettings {
     captureStrictness,
     autoConfirmMatchedRules,
     showHomeDraftBanner,
+    Object.hashAll(normalizeAutoBillExcludedKeywords(excludedKeywords)),
   );
 }
 

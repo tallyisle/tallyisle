@@ -74,6 +74,7 @@ import 'package:tallyisle/features/calendar/calendar_page.dart';
 import 'package:tallyisle/features/categories/categories_page.dart';
 import 'package:tallyisle/features/category_transfer/category_transfer_page.dart';
 import 'package:tallyisle/features/common/desktop_modal_page.dart';
+import 'package:tallyisle/features/common/tally_card.dart';
 import 'package:tallyisle/features/common/tally_form_fields.dart';
 import 'package:tallyisle/features/csv_transfer/csv_export_page.dart';
 import 'package:tallyisle/features/csv_transfer/csv_import_page.dart';
@@ -1313,16 +1314,25 @@ void main() {
               }
 
               if (keyName == 'me-templates') {
-                // Hard assertion 1a: TemplatesPage book filter dropdown >= 44px
-                final tplDecorator = _resolveFieldBoxFinder(
-                  const Key('templates_book_filter'),
+                // Hard assertion 1a: TemplatesPage book filter is an AppBar TallyTopBarPill
+                final tplBookPill = find.descendant(
+                  of: find.descendant(
+                    of: find.byKey(const Key('templates_page')),
+                    matching: find.byType(AppBar),
+                  ),
+                  matching: find.byKey(const Key('templates_book_filter')),
                 );
-                final tplHeight = tester.getSize(tplDecorator).height;
                 expect(
-                  tplHeight,
-                  greaterThanOrEqualTo(44.0),
+                  tplBookPill,
+                  findsOneWidget,
                   reason:
-                      '[$tagPrefix] TemplatesPage book filter height ($tplHeight) must be >= 44px',
+                      '[$tagPrefix] TemplatesPage book filter must be inside AppBar',
+                );
+                expect(
+                  tester.widget(tplBookPill),
+                  isA<TallyTopBarPill>(),
+                  reason:
+                      '[$tagPrefix] TemplatesPage book filter must be a TallyTopBarPill',
                 );
 
                 // Hard assertion 2: Clicking "常用备注" tab inside TemplatesPage

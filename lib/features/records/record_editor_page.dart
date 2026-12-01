@@ -4603,13 +4603,17 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       );
 
       final (sc, ac) = _currencies();
+      final isExpenseSideBudgetType =
+          type == RecordType.expense ||
+          type == RecordType.reimbursable ||
+          type == RecordType.advanceExpense;
+      final isIncomeSideBudgetType =
+          type == RecordType.income || type == RecordType.advanceIncome;
       final showBudgetHint =
           bookId != null &&
-          categoryId != null &&
           !excludeBudget &&
-          (type == RecordType.expense ||
-              type == RecordType.income ||
-              type == RecordType.reimbursable);
+          (isExpenseSideBudgetType ||
+              (isIncomeSideBudgetType && categoryId != null));
       final showAttachments =
           (_attachmentsExpanded || imageNames.isNotEmpty) &&
           (diyConfig.isEnabled(DiyToolbarAction.images) ||
@@ -4716,8 +4720,8 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
               ? idealAvailableForPanel
               : hardMaxPanelHeight;
           final safeMinKeyH = math.min(
-            30.0,
-            math.max(22.0, (hardMaxPanelHeight - 25.0) / 4.0),
+            22.0,
+            math.max(18.0, (hardMaxPanelHeight - 25.0) / 4.0),
           );
           desktopKeypadKeyHeight = RecordCustomKeypad.resolveDesktopKeyHeight(
             targetPanelAvail,
@@ -5909,18 +5913,26 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       ],
     );
 
+    final isExpenseSideBudgetType =
+        type == RecordType.expense ||
+        type == RecordType.reimbursable ||
+        type == RecordType.advanceExpense;
+    final isIncomeSideBudgetType =
+        type == RecordType.income || type == RecordType.advanceIncome;
+
     final topBanners = <Widget>[
       // Live budget hint bar (0px when no budget set)
       if (bookId != null &&
-          categoryId != null &&
-          (type == RecordType.expense ||
-              type == RecordType.income ||
-              type == RecordType.reimbursable))
+          (isExpenseSideBudgetType ||
+              (isIncomeSideBudgetType && categoryId != null)))
         RecordBudgetHintBar(
           bookId: bookId,
           recordTime: time.millisecondsSinceEpoch,
-          categoryId: categoryId!,
+          categoryId: categoryId ?? noRef,
           excludeBudget: excludeBudget,
+          recordDirection: isIncomeSideBudgetType
+              ? RecordDirection.income
+              : RecordDirection.expense,
         ),
 
       // Non-blocking save-and-new confirmation banner

@@ -256,21 +256,46 @@ void main() {
       );
       await settle(tester);
 
-      // 1. Unconfigured WebDAV clearly shows "未配置" and disables cloud backup button (ADR-017)
+      // 1. Unconfigured WebDAV clearly shows "未配置", compact status strip, and disables cloud backup button (ADR-017)
       expect(find.byKey(const Key('backup_page')), findsOneWidget);
+      expect(find.byKey(const Key('backup_status_strip')), findsOneWidget);
+      expect(find.text('云同步：未启用'), findsOneWidget);
+      expect(find.text('含图片'), findsOneWidget);
+      expect(find.byKey(const Key('include_attachments_switch')), findsNothing);
       expect(find.text('未配置'), findsOneWidget);
       final uploadBtn = tester.widget<FilledButton>(
         find.byKey(const Key('webdav_backup_now_button')),
       );
       expect(uploadBtn.onPressed, isNull);
 
-      // 2. Toggle lightweight / full export switch (§6.3)
+      // 2. Open adaptive strategy sheet and toggle lightweight / full export switch (§6.3)
+      await tester.tap(
+        find.byKey(const Key('backup_open_strategy_sheet_button')),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
+
       await tester.tap(find.byKey(const Key('include_attachments_switch')));
       await settle(tester);
       expect(find.textContaining('纯数据轻量备份'), findsOneWidget);
 
+      await tester.tap(
+        find.byKey(const Key('backup_strategy_sheet_done_button')),
+      );
+      await settle(tester);
+      expect(find.text('纯数据'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('backup_open_strategy_sheet_button')),
+      );
+      await settle(tester);
       await tester.tap(find.byKey(const Key('include_attachments_switch')));
       await settle(tester);
+      await tester.tap(
+        find.byKey(const Key('backup_strategy_sheet_done_button')),
+      );
+      await settle(tester);
+      expect(find.text('含图片'), findsOneWidget);
 
       // 3. Create local backup, export via SAF/SaveAs, and share
       final createBtn = find.byKey(const Key('local_backup_create_button'));
@@ -958,14 +983,25 @@ void main() {
       );
       expect(ext1Files, 1);
 
-      // 3. Enable startup/focus auto-backup via UI switch, unplug/delete extDir1,
+      // 3. Enable startup/focus auto-backup via strategy sheet switch, unplug/delete extDir1,
       // and resume app -> auto-backup falls back to sandbox & sets needsRebind = true!
+      final openStrategyBtn = find.byKey(
+        const Key('backup_open_strategy_sheet_button'),
+      );
+      await tester.ensureVisible(openStrategyBtn);
+      await settle(tester);
+      await tester.tap(openStrategyBtn);
+      await settle(tester);
       final startupSwitch = find.byKey(
         const Key('local_backup_trigger_startup'),
       );
       await tester.ensureVisible(startupSwitch);
       await settle(tester);
       await tester.tap(startupSwitch);
+      await settle(tester);
+      await tester.tap(
+        find.byKey(const Key('backup_strategy_sheet_done_button')),
+      );
       await settle(tester);
 
       await tester.runAsync(() async {

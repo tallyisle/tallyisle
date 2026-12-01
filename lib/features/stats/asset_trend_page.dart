@@ -9,7 +9,7 @@ import '../../core/money.dart';
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart' show normalizeCurrency;
 import '../../domain/rules/asset_trend.dart';
-import '../budget/budget_widgets.dart' show tonalCardColor, tonalNestedColor;
+import '../budget/budget_widgets.dart' show tonalCardColor;
 import '../common/tally_sheet_or_dialog.dart';
 import 'asset_trend_providers.dart';
 
@@ -883,15 +883,8 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
                       ),
                     ],
                   );
-                  return Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: tonalNestedColor(context),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
                     child: rowContent,
                   );
                 },

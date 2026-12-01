@@ -12,6 +12,7 @@ import 'package:tallyisle/domain/ledger/asset_json.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/asset_overview.dart';
 import 'package:tallyisle/domain/rules/installment_rules.dart';
+import 'package:tallyisle/features/common/tally_card.dart';
 import 'package:tallyisle/features/installment/installment_detail_page.dart';
 import 'package:tallyisle/features/installment/installment_editor_page.dart';
 import 'package:tallyisle/features/installment/installment_page.dart';
@@ -364,16 +365,26 @@ void main() {
       await settle(tester);
 
       // Current book (1): due period 1 caught up automatically; book 2 hidden
+      final initialScopePill = tester.widget<TallyTopBarPill>(
+        find.byKey(const Key('installment_book_scope_button')),
+      );
+      expect(initialScopePill.label, '日常账本');
+      expect(initialScopePill.highlighted, isFalse);
       expect(find.text('今日到期分期'), findsOneWidget);
       expect(find.text('1/3期'), findsOneWidget);
       expect(find.text('待还 ¥200.00'), findsOneWidget);
       expect(find.text('洗碗机分期'), findsNothing);
 
-      // Toggle to all-books scope -> book 2 installment appears with '大家电分期' (not '未分类')!
+      // Toggle to all-books scope -> book 2 installment appears with book name + '大家电分期' (not '未分类')!
       await tester.tap(find.byKey(const Key('installment_book_scope_button')));
       await settle(tester);
+      final allScopePill = tester.widget<TallyTopBarPill>(
+        find.byKey(const Key('installment_book_scope_button')),
+      );
+      expect(allScopePill.label, '全部账本');
+      expect(allScopePill.highlighted, isTrue);
       expect(find.text('洗碗机分期'), findsOneWidget);
-      expect(find.textContaining('大家电分期 · 储蓄卡'), findsOneWidget);
+      expect(find.text('家庭装修账本 · 大家电分期 · 储蓄卡'), findsOneWidget);
       expect(find.textContaining('未分类'), findsNothing);
       await unmountApp(tester);
     },

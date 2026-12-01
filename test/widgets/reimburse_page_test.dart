@@ -14,6 +14,7 @@ import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/features/common/tally_button.dart';
+import 'package:tallyisle/features/common/tally_card.dart';
 import 'package:tallyisle/features/reimburse/reimburse_page.dart';
 
 void main() {
@@ -69,8 +70,12 @@ void main() {
       await settle(tester);
 
       expect(find.text('报销管理'), findsOneWidget);
-      expect(find.byKey(const Key('reimburse-scope-toggle')), findsOneWidget);
-      expect(find.text('当前账本'), findsOneWidget);
+      final scopePill = tester.widget<TallyTopBarPill>(
+        find.byKey(const Key('reimburse-scope-toggle')),
+      );
+      expect(scopePill.label, '日常账本');
+      expect(scopePill.highlighted, isFalse);
+      expect(find.text('日常账本'), findsOneWidget);
       expect(
         tester
             .widget<Text>(find.byKey(const Key('reimburse-pending-total')))

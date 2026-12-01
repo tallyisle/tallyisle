@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
+import '../../domain/model/codes.dart';
 import '../../domain/rules/billing_period.dart';
 import '../../domain/rules/budget_rules.dart';
 import '../backup/backup_providers.dart';
@@ -38,6 +39,8 @@ class BudgetSummaryCard extends ConsumerStatefulWidget {
     this.fixedOffset,
     this.margin,
     this.color,
+    this.emptyActionKey,
+    this.populatedAction,
   });
 
   final VoidCallback? onTap;
@@ -51,6 +54,12 @@ class BudgetSummaryCard extends ConsumerStatefulWidget {
 
   /// Optional fill override (e.g. a nested tonal block inside a section card).
   final Color? color;
+
+  /// Optional key placed on the empty-state CTA button (e.g. on [BudgetPage]).
+  final Key? emptyActionKey;
+
+  /// Optional trailing action rendered in the populated header row (e.g. edit button on [BudgetPage]).
+  final Widget? populatedAction;
 
   @override
   ConsumerState<BudgetSummaryCard> createState() => _BudgetSummaryCardState();
@@ -445,6 +454,7 @@ class _BudgetSummaryCardState extends ConsumerState<BudgetSummaryCard> {
                 ),
                 const SizedBox(width: 8),
                 TallySoftButton(
+                  key: widget.emptyActionKey,
                   compact: true,
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   onPressed: widget.onTap,
@@ -523,6 +533,10 @@ class _BudgetSummaryCardState extends ConsumerState<BudgetSummaryCard> {
                       ),
                     ),
                   ),
+                  if (widget.populatedAction != null) ...[
+                    const SizedBox(width: 4),
+                    widget.populatedAction!,
+                  ],
                 ],
               ),
               const SizedBox(height: 12),
@@ -611,23 +625,29 @@ class RecordBudgetHintBar extends ConsumerWidget {
     required this.recordTime,
     required this.categoryId,
     required this.excludeBudget,
+    this.recordDirection = RecordDirection.expense,
   });
 
   final int bookId;
   final int recordTime;
-  final int categoryId;
+  final int? categoryId;
   final bool excludeBudget;
+  final int recordDirection;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    if (excludeBudget || categoryId <= 0) {
+    final effectiveCategoryId = categoryId ?? noRef;
+    if (excludeBudget ||
+        (effectiveCategoryId <= 0 &&
+            recordDirection != RecordDirection.expense)) {
       return const SizedBox.shrink();
     }
 
     final query = RecordBudgetHintQuery(
       bookId: bookId,
       recordTime: recordTime,
-      categoryId: categoryId,
+      categoryId: effectiveCategoryId,
+      recordDirection: recordDirection,
     );
 
     final hintAsync = ref.watch(resolvedRecordBudgetHintProvider(query));

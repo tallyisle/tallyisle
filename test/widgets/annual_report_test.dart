@@ -7,6 +7,7 @@ import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/repo/annual_report_queries.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/features/common/tally_card.dart';
 import 'package:tallyisle/features/stats/annual_report_page.dart';
 
 void main() {
@@ -253,12 +254,14 @@ void main() {
       await settle(tester);
       expect(find.text('2026年'), findsOneWidget);
 
-      // 4. Book filter toggle
-      expect(
-        find.byKey(const Key('annual-report-book-filter-chip')),
-        findsOneWidget,
+      // 4. Book filter toggle (unified TallyTopBarPill)
+      final bookPillFinder = find.byKey(
+        const Key('annual-report-book-filter-chip'),
       );
-      await tester.tap(find.byKey(const Key('annual-report-book-filter-chip')));
+      expect(bookPillFinder, findsOneWidget);
+      expect(tester.widget(bookPillFinder), isA<TallyTopBarPill>());
+      expect(find.byType(FilterChip), findsNothing);
+      await tester.tap(bookPillFinder);
       await settle(tester);
       expect(find.text('全部账本'), findsOneWidget);
 

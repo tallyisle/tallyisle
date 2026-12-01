@@ -15,9 +15,9 @@ enum AutoBillCaptureStrictness {
   ),
 
   /// Blocks verification codes, unpaid states, marketing/lottery/loan promos,
-  /// periodic summary digests, and unpaid bill reminders while keeping broader
-  /// `元` amount matching.
-  balanced('balanced', '标准均衡', '过滤优惠抽奖、满减领券、借贷广告、未成交与周期账单汇总提醒，同时兼容措辞较宽泛的含金额通知'),
+  /// periodic summary digests, and unpaid bill reminders while allowing `¥`/`元`
+  /// amounts accompanied by transaction or account context cues.
+  balanced('balanced', '标准均衡', '过滤优惠抽奖、满减领券、借贷广告、未成交及周期经营汇总，兼容带交易或账户线索的金额通知'),
 
   /// Captures nearly any notification containing an amount except verification codes.
   relaxed('relaxed', '宽松防漏', '除验证码外尽可能收入所有含金额通知，不易遗漏非标渠道消息，但促销活动或广告可能混入待确认账单');
@@ -820,6 +820,56 @@ String? detectExplicitPaymentCurrency(String? rawText) {
   return null;
 }
 
+/// Maximum character length of each user-configured excluded keyword.
+const int maxAutoBillExcludedKeywordLength = 40;
+
+/// Maximum number of user-configured excluded keywords.
+const int maxAutoBillExcludedKeywordCount = 50;
+
+/// Normalizes user-configured excluded keywords: trims whitespace, drops empty
+/// entries, caps each keyword at [maxAutoBillExcludedKeywordLength] runes,
+/// deduplicates case-insensitively (preserving first-seen casing), and caps the
+/// list at [maxAutoBillExcludedKeywordCount].
+List<String> normalizeAutoBillExcludedKeywords(Iterable<Object?>? raw) {
+  if (raw == null) return const [];
+  final out = <String>[];
+  final seen = <String>{};
+  for (final item in raw) {
+    if (item == null) continue;
+    var kw = '$item'.trim();
+    if (kw.isEmpty) continue;
+    final runes = kw.runes;
+    if (runes.length > maxAutoBillExcludedKeywordLength) {
+      kw = String.fromCharCodes(
+        runes.take(maxAutoBillExcludedKeywordLength),
+      ).trim();
+      if (kw.isEmpty) continue;
+    }
+    if (seen.add(kw.toLowerCase())) {
+      out.add(kw);
+      if (out.length >= maxAutoBillExcludedKeywordCount) break;
+    }
+  }
+  return out.isEmpty ? const [] : List<String>.unmodifiable(out);
+}
+
+/// Returns `true` when [normalizedText] contains any keyword in
+/// [excludedKeywords] (case-insensitive substring match).
+bool matchesAutoBillExcludedKeywords(
+  String normalizedText,
+  Iterable<String> excludedKeywords,
+) {
+  if (normalizedText.isEmpty) return false;
+  String? lowerText;
+  for (final rawKw in excludedKeywords) {
+    final kw = rawKw.trim().toLowerCase();
+    if (kw.isEmpty) continue;
+    lowerText ??= normalizedText.toLowerCase();
+    if (lowerText.contains(kw)) return true;
+  }
+  return false;
+}
+
 final RegExp _otpNoisePattern = RegExp(r'验证码|动态码|校验码');
 
 final RegExp _trailingLoyaltyTailPattern = RegExp(
@@ -831,17 +881,25 @@ final RegExp _unpaidOrFailedPattern = RegExp(
 );
 
 final RegExp _marketingOrLoanPromoPattern = RegExp(
-  r'玩赚中心|活动邀请|任务达标|抽奖|立抽|抽最高|赢最高|最高可?(?:抽|赢|减|领|享|得|借)|瓜分|中奖|点我|点击领取|立即领取|免费领|待领取|快去领取|去使用|立即使用|限时抢|秒杀|拼团|0元购|免单机会|膨胀|神券|领券|送您一张|获得.{0,12}(?:券|红包|机会|资格)|消费满\s*\d|满\s*\d+(?:\.\d+)?\s*(?:元)?\s*[减返赠抽送]|最高可借|可借额度|授信额度|备用金|年化收益|七日年化|体验金|免费保额|赠险|(?:\d+(?:\.\d+)?\s*元起)\s*(?:优惠券|代金券|消费券|立减券|折扣券|住|订|飞|游|抢|享)|(?:送您|赠送您?|送你|免费送).{0,12}(?:优惠券|代金券|消费券|立减券|折扣券|出行券|酒店券|机票券|红包)|真划算|限时特惠|拒收请?回复|退订请?回|回\s*[A-Za-z0-9]{1,4}\s*退订|回复\s*[A-Za-z0-9]{1,4}\s*(?:退订|拒收)?$',
+  r'玩赚中心|活动邀请|任务达标|抽奖|立抽|抽最高|赢最高|最高可?(?:抽|赢|减|领|享|得|借)|瓜分|中奖|点我|点击领取|立即领取|免费领|待领取|快去领取|去使用|立即使用|限时抢|秒杀|拼团|0元购|免单机会|膨胀|神券|领券|送您一张|获得.{0,12}(?:券|红包|机会|资格)|消费满\s*\d|满\s*\d+(?:\.\d+)?\s*(?:元)?\s*[减返赠抽送]|最高可借|可借额度|授信额度|备用金|年化收益|七日年化|昨日收益|万份收益|体验金|免费保额|赠险|生意兴隆|财源不断|财源广进|已发货|派送中|已签收|取件码|驿站|套餐余量|剩余流量|通用流量|(?:\d+(?:\.\d+)?\s*元起)\s*(?:优惠券|代金券|消费券|立减券|折扣券|住|订|飞|游|抢|享)|(?:送您|赠送您?|送你|免费送).{0,12}(?:优惠券|代金券|消费券|立减券|折扣券|出行券|酒店券|机票券|红包)|真划算|限时特惠|拒收请?回复|退订请?回|回\s*[A-Za-z0-9]{1,4}\s*退订|回复\s*[A-Za-z0-9]{1,4}\s*(?:退订|拒收)?$',
 );
 
 final RegExp _repaymentCompletedPattern = RegExp(r'还款成功|已自动还款|已还款');
 
 final RegExp _periodicSummaryDigestPattern = RegExp(
-  r'周账单|月账单|年账单|年度账单|日账单|账单汇总|消费周报|消费月报|收支周报|收支月报|记账周报|记账月报|(?:近|最近|过去)\s*(?:一?周|七天|7天|半个月|一?个月|30天|一年).{0,16}(?:月付|累计|共|总计)?(?:消费|支出|入账|收入|账单)|(?:上周|上月|本周|本月|今年).{0,12}(?:累计|共|合计|总计)(?:消费|支出|收入)',
+  r'周账单|月账单|年账单|年度账单|日账单|账单汇总|收款汇总|经营汇总|收款分析|经营分析|账单分析|消费分析|收支分析|资产分析|消费周报|消费月报|收支周报|收支月报|记账周报|记账月报|收款日报|收款周报|收款月报|经营日报|经营周报|经营月报|查看更多.{0,10}(?:分析|周报|月报|日报|年报|报表|账单|汇总)|(?:近|最近|过去)\s*(?:一?周|七天|7天|半个月|一?个月|30天|一年).{0,16}(?:月付|二维码|经营|商家|累计|共|总计)?(?:收款|消费|支出|入账|收入|账单)|(?:上周|上月|本周|本月|今年|昨日|昨天)[^\n，,。；;]{0,14}(?:(?:二维码|经营|商家|门店)(?:累计|共|合计|总计)?|(?:累计|共|合计|总计))(?:收款|消费|支出|收入|入账|收益)|(?:上周|上月|本周|本月)(?!\s*\d)[^\n\d，,。；;]{0,10}(?:收款|消费|支出|收入|入账|收益)|(?:\d{4}年)?(?<!\d)\d{1,2}月(?!\s*(?:\d|[日号]|份?(?:电费|水费|燃气|话费|宽带|物业|房租)))[^\n，,。；;！!？?]{0,16}(?:二维码|经营|商家|个人|门店)?(?:累计|共|合计|总计)?(?:收款(?!到账|成功)|消费|支出|收入|入账|进账|交易(?!成功|提醒)|账单|月报|汇总)',
 );
 
 final RegExp _creditBillReminderPattern = RegExp(
   r'(?:本期|当期|本月|\d{1,2}月)账单.{0,20}(?:应还|最低还款|已出)|月付.{0,8}账单提醒|花呗.{0,8}账单|白条.{0,8}账单|最低还款|距离还款日|最后还款日|到期还款日|还款提醒|账单日提醒',
+);
+
+final RegExp _strictVoucherContextPattern = RegExp(
+  r'微信支付凭证|微信支付|微信转账|支付宝通知|云闪付通知|数字人民币|抖音支付|付款成功|支付成功|交易成功|扣款成功|消费成功|收款成功|成功收款|二维码收款到账|收款到账|转账成功|退款成功|还款成功|已自动还款|自动扣款|入账成功|到账成功|充值成功|提现成功|交易提醒|动账通知|动账提醒|消费提醒|消费通知|付款通知|收款通知|扣款通知|入账通知|支付方式|付款方式|扣款账户|收款账户|入账账户|收款方|商户名称|当前状态',
+);
+
+final RegExp _balancedPaymentContextPattern = RegExp(
+  r'微信支付|支付宝|云闪付|数字人民币|抖音支付|京东支付|美团支付|付款|实付|支付|消费|扣款|支出|转出|转账|收款|收到|收入|入账|到账|存入|还款|提现|退回|退款|账单|订单|商户|收款方|交易|尾号|账户|储蓄卡|借记卡|信用卡|银行卡|花呗|白条|月付|零钱|余额宝|红包|扫码|买单|缴费|充值',
 );
 
 String _stripTrailingLoyaltyTail(String text) {
@@ -857,16 +915,21 @@ String _stripTrailingLoyaltyTail(String text) {
 
 /// Parses WeChat Pay, Alipay, UnionPay, and bank SMS payment texts into a
 /// structured draft candidate (`F-020` R3). Returns `null` when filtered by
-/// [strictness] or when no valid positive payment amount is present.
+/// [strictness], [excludedKeywords], or when no valid positive payment amount is
+/// present.
 ParsedPaymentNotification? parsePaymentText(
   String rawText, {
   String? packageOrApp,
   required int fallbackNowMs,
   AutoBillCaptureStrictness strictness = AutoBillCaptureStrictness.strict,
+  List<String> excludedKeywords = const [],
 }) {
   final normalized = rawText.replaceAll('\r\n', '\n').trim();
   if (normalized.isEmpty) return null;
 
+  if (matchesAutoBillExcludedKeywords(normalized, excludedKeywords)) {
+    return null;
+  }
   if (_otpNoisePattern.hasMatch(normalized)) return null;
   final sanitized = _stripTrailingLoyaltyTail(normalized);
   if (sanitized.isEmpty) return null;
@@ -978,23 +1041,31 @@ final RegExp _scrubBalanceOnlyPattern = RegExp(
 );
 
 final RegExp _explicitActionAmountPattern = RegExp(
-  r'(?:(?:付款|实付|消费(?!满|券|金)|支付(?!宝|方式)|扣款|支出|转出|转账|收款|收到|收入|入账|到账|存入|还款|提现|退回|退款)(?:金额|成功|到账)?|订单金额|交易金额|入账金额|支付金额)[：:\s]*(?:人民币|CNY|RMB)?\s*([+-])?\s*[¥￥]?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*元?',
+  r'(?:(?:付款|实付|消费(?!满|券|金)|支付(?!宝|方式)|扣款|支出|转出|转账|收款|收到|收入|入账|到账|存入|还款|提现|退回|退款)(?:金额|成功|到账)?|订单金额|交易金额|入账金额|支付金额)[：:\s]*(?:人民币|CNY|RMB)?\s*([+-])?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])\s*元?',
 );
 
 final RegExp _amountBeforeActionPattern = RegExp(
-  r'(?:有一笔|发生一笔|完成一笔|新增一笔)\s*(?:人民币|CNY|RMB)?\s*([+-])?\s*[¥￥]?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*元的?(?:支出|消费|付款|扣款|转出|收款|收入|入账|到账|退款)',
+  r'(?:有一笔|发生一笔|完成一笔|新增一笔)\s*(?:人民币|CNY|RMB)?\s*([+-])?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])\s*元的?(?:支出|消费|付款|扣款|转出|收款|收入|入账|到账|退款)',
 );
 
 final RegExp _currencySymbolAmountPattern = RegExp(
-  r'([+-])?\s*[¥￥]\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)',
+  r'([+-])?\s*[¥￥]\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])',
 );
 
 final RegExp _signedDecimalAmountPattern = RegExp(
-  r'([+-])\s*(\d{1,3}(?:,\d{3})*\.\d{2}|\d+\.\d{2})(?!\d)',
+  r'([+-])\s*((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})(?![\d.])',
 );
 
 final RegExp _broadYuanAmountPattern = RegExp(
-  r'(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*元',
+  r'((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])\s*元',
+);
+
+final RegExp _strictStandaloneLinePattern = RegExp(
+  r'^(?:([+-])\s*[¥￥]?|([+-])?\s*[¥￥])\s*((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{1,2})(?![\d.])$',
+);
+
+final RegExp _relaxedStandaloneLinePattern = RegExp(
+  r'^([+-])?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{1,2})(?![\d.])$',
 );
 
 (Money, bool, bool)? _extractPrimaryAmount(
@@ -1007,14 +1078,7 @@ final RegExp _broadYuanAmountPattern = RegExp(
       .replaceAll(_scrubInterferencePattern, ' ')
       .replaceAll(_scrubSuffixCouponPattern, ' ');
 
-  final strictPatterns = <RegExp>[
-    _explicitActionAmountPattern,
-    _amountBeforeActionPattern,
-    _currencySymbolAmountPattern,
-    _signedDecimalAmountPattern,
-  ];
-
-  for (final p in strictPatterns) {
+  for (final p in [_explicitActionAmountPattern, _amountBeforeActionPattern]) {
     final m = p.firstMatch(scrubbed);
     if (m != null) {
       final sign = m.group(1);
@@ -1025,40 +1089,64 @@ final RegExp _broadYuanAmountPattern = RegExp(
     }
   }
 
-  if (strictness != AutoBillCaptureStrictness.strict) {
-    final broadMatch = _broadYuanAmountPattern.firstMatch(scrubbed);
-    if (broadMatch != null) {
-      final money = _tryParsePositiveMoney(broadMatch.group(1)!);
-      if (money != null) {
-        return (money, false, false);
+  final hasContext = switch (strictness) {
+    AutoBillCaptureStrictness.strict => _strictVoucherContextPattern.hasMatch(
+      fullText,
+    ),
+    AutoBillCaptureStrictness.balanced =>
+      _strictVoucherContextPattern.hasMatch(fullText) ||
+          _balancedPaymentContextPattern.hasMatch(fullText),
+    AutoBillCaptureStrictness.relaxed => true,
+  };
+
+  if (hasContext) {
+    for (final p in [
+      _currencySymbolAmountPattern,
+      _signedDecimalAmountPattern,
+    ]) {
+      final m = p.firstMatch(scrubbed);
+      if (m != null) {
+        final sign = m.group(1);
+        final money = _tryParsePositiveMoney(m.group(2)!);
+        if (money != null) {
+          return (money, sign == '-', sign == '+');
+        }
       }
     }
-  }
 
-  // Standalone decimal line fallback:
-  // `strict` requires an explicit +/- sign or ¥/￥ symbol; `balanced`/`relaxed` also accept bare decimals.
-  final linePattern = strictness == AutoBillCaptureStrictness.strict
-      ? RegExp(
-          r'^(?:([+-])\s*[¥￥]?|([+-])?\s*[¥￥])\s*(\d{1,3}(?:,\d{3})*\.\d{1,2}|\d+\.\d{1,2})$',
-        )
-      : RegExp(
-          r'^([+-])?\s*[¥￥]?\s*(\d{1,3}(?:,\d{3})*\.\d{1,2}|\d+\.\d{1,2})$',
-        );
-  for (final line in lines) {
-    final m = linePattern.firstMatch(line);
-    if (m != null) {
-      final String? sign;
-      final String digits;
-      if (strictness == AutoBillCaptureStrictness.strict) {
-        sign = m.group(1) ?? m.group(2);
-        digits = m.group(3)!;
-      } else {
-        sign = m.group(1);
-        digits = m.group(2)!;
+    if (strictness != AutoBillCaptureStrictness.strict) {
+      final broadMatch = _broadYuanAmountPattern.firstMatch(scrubbed);
+      if (broadMatch != null) {
+        final money = _tryParsePositiveMoney(broadMatch.group(1)!);
+        if (money != null) {
+          return (money, false, false);
+        }
       }
-      final money = _tryParsePositiveMoney(digits);
-      if (money != null) {
-        return (money, sign == '-', sign == '+');
+    }
+
+    // Standalone decimal line fallback:
+    // `strict` and `balanced` require an explicit +/- sign or ¥/￥ symbol;
+    // bare unsigned decimal lines (e.g. "12.05") are reserved for `relaxed`.
+    final useStrictLine = strictness != AutoBillCaptureStrictness.relaxed;
+    final linePattern = useStrictLine
+        ? _strictStandaloneLinePattern
+        : _relaxedStandaloneLinePattern;
+    for (final line in lines) {
+      final m = linePattern.firstMatch(line);
+      if (m != null) {
+        final String? sign;
+        final String digits;
+        if (useStrictLine) {
+          sign = m.group(1) ?? m.group(2);
+          digits = m.group(3)!;
+        } else {
+          sign = m.group(1);
+          digits = m.group(2)!;
+        }
+        final money = _tryParsePositiveMoney(digits);
+        if (money != null) {
+          return (money, sign == '-', sign == '+');
+        }
       }
     }
   }
@@ -1087,7 +1175,7 @@ final RegExp _broadYuanAmountPattern = RegExp(
 
 Money? _extractDiscount(String fullText) {
   final m = RegExp(
-    r'(?:优惠|立减|随机立减|红包抵扣)[：:\s]*[+-]?[¥￥]?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*元?',
+    r'(?:优惠|立减|随机立减|红包抵扣)[：:\s]*[+-]?[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])\s*元?',
   ).firstMatch(fullText);
   if (m == null) return null;
   return _tryParsePositiveMoney(m.group(1)!);

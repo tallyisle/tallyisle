@@ -12,7 +12,8 @@
     "--share=network",
     "--filesystem=xdg-download",
     "--filesystem=xdg-documents",
-    "--filesystem=home"
+    "--filesystem=home",
+    "--env=LD_LIBRARY_PATH=/app/tallyisle/lib"
   ],
   "build-options": {
     "strip": false,
@@ -26,7 +27,8 @@
         "mkdir -p /app/tallyisle /app/bin",
         "cp -a bundle/. /app/tallyisle/",
         "chmod +x /app/tallyisle/tallyisle",
-        "ln -sf /app/tallyisle/tallyisle /app/bin/tallyisle",
+        "printf '%s\\n' '#!/bin/sh' 'export LD_LIBRARY_PATH=\"/app/tallyisle/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"' 'exec /app/tallyisle/tallyisle \"$@\"' > /app/bin/tallyisle",
+        "chmod +x /app/bin/tallyisle",
         "install -Dm644 com.tallyisle.app.desktop /app/share/applications/com.tallyisle.app.desktop",
         "install -Dm644 com.tallyisle.app.metainfo.xml /app/share/metainfo/com.tallyisle.app.metainfo.xml",
         "install -Dm644 com.tallyisle.app.mime.xml /app/share/mime/packages/com.tallyisle.app.mime.xml",

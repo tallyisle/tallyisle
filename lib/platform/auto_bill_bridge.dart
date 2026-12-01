@@ -463,6 +463,7 @@ final class AutoBillNativeConfig {
     required this.enableAccessibilityCapture,
     required this.promptMode,
     this.captureStrictness = 'strict',
+    this.excludedKeywords = const [],
     this.categories = const [],
     this.assets = const [],
   });
@@ -471,6 +472,7 @@ final class AutoBillNativeConfig {
   final bool enableAccessibilityCapture;
   final String promptMode;
   final String captureStrictness;
+  final List<String> excludedKeywords;
   final List<Map<String, Object>> categories;
   final List<Map<String, Object>> assets;
 
@@ -479,6 +481,7 @@ final class AutoBillNativeConfig {
     'enableAccessibilityCapture': enableAccessibilityCapture,
     'promptMode': promptMode,
     'captureStrictness': captureStrictness,
+    'excludedKeywords': excludedKeywords,
     'categories': categories,
     'assets': assets,
   };

@@ -596,6 +596,8 @@ class _BillImagesPageState extends ConsumerState<BillImagesPage> {
   @override
   Widget build(BuildContext context) {
     final activeBookId = ref.watch(currentBookIdProvider).value ?? 1;
+    final currentBookName =
+        ref.watch(currentBookProvider).value?.name ?? '当前账本';
     final queryBookId = _currentBookOnly ? activeBookId : null;
     final recordsAsync = ref.watch(recordsWithImagesProvider(queryBookId));
     final scanAsync = ref.watch(orphanAttachmentScanProvider);
@@ -761,13 +763,18 @@ class _BillImagesPageState extends ConsumerState<BillImagesPage> {
         scrolledUnderElevation: isDesktop ? 0 : null,
         title: const Text('账单图片库'),
         actions: [
-          FilterChip(
-            key: const Key('bill-images-book-filter'),
-            label: Text(_currentBookOnly ? '当前账本' : '全部账本'),
-            selected: _currentBookOnly,
-            onSelected: (v) => setState(() => _currentBookOnly = v),
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: TallyTopBarPill(
+                key: const Key('bill-images-book-filter'),
+                label: _currentBookOnly ? currentBookName : '全部账本',
+                highlighted: !_currentBookOnly,
+                onTap: () =>
+                    setState(() => _currentBookOnly = !_currentBookOnly),
+              ),
+            ),
           ),
-          const SizedBox(width: 12),
         ],
       ),
       body: isDesktop

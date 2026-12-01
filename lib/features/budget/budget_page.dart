@@ -620,31 +620,10 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                 ],
               );
 
-              final isDarkBar = theme.brightness == Brightness.dark;
-              final barColor = isDarkBar
-                  ? theme.colorScheme.surfaceContainerLow
-                  : Color.lerp(
-                      theme.colorScheme.surfaceContainerLow,
-                      theme.colorScheme.surfaceContainer,
-                      0.55,
-                    )!;
-              final periodBar = Card(
+              final periodBar = Padding(
                 key: const Key('budget_period_bar'),
-                elevation: 0,
-                surfaceTintColor: Colors.transparent,
-                clipBehavior: Clip.antiAlias,
-                color: barColor,
-                margin: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 2,
-                  ),
-                  child: periodRow,
-                ),
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
+                child: periodRow,
               );
               return isDesktop
                   ? Center(
@@ -687,11 +666,6 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                         colorScheme.surfaceContainer,
                         0.55,
                       )!;
-                final nestedColor = isDark
-                    ? colorScheme.surfaceContainerHigh.withValues(alpha: 0.65)
-                    : colorScheme.surfaceContainerHighest.withValues(
-                        alpha: 0.45,
-                      );
 
                 final allCategoriesAsync = ref.watch(
                   categoriesProvider(bookIdAsync.value ?? 1),
@@ -712,92 +686,46 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                 final mainList = ListView(
                   padding: const EdgeInsets.symmetric(vertical: 8),
                   children: [
-                    // 1. Total budget section
-                    Card(
-                      elevation: 0,
-                      surfaceTintColor: Colors.transparent,
-                      clipBehavior: Clip.antiAlias,
-                      color: sectionColor,
+                    // 1. Total budget section (single-layer 16dp tonal card)
+                    BudgetSummaryCard(
                       margin: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 4,
+                      color: sectionColor,
+                      emptyActionKey: const Key('set_total_budget_button'),
+                      populatedAction: overview.totalBudget != null
+                          ? IconButton(
+                              key: const Key('edit_total_budget_button'),
+                              tooltip: '修改总预算',
+                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 32,
+                                height: 32,
                               ),
-                              child: Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Flexible(
-                                    child: Text(
-                                      '总预算',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.titleMedium
-                                          ?.copyWith(
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                    ),
-                                  ),
-                                  if (overview.totalBudget == null)
-                                    TextButton.icon(
-                                      key: const Key('set_total_budget_button'),
-                                      onPressed: () =>
-                                          _showTotalBudgetDialog(context),
-                                      icon: const Icon(Icons.add, size: 18),
-                                      label: const Text('设置总预算'),
-                                    )
-                                  else
-                                    IconButton(
-                                      key: const Key(
-                                        'edit_total_budget_button',
-                                      ),
-                                      icon: const Icon(
-                                        Icons.edit_outlined,
-                                        size: 20,
-                                      ),
-                                      onPressed: () => _showTotalBudgetDialog(
-                                        context,
-                                        existing: overview.totalBudget,
-                                        usage: overview.totalUsage,
-                                      ),
-                                    ),
-                                ],
+                              padding: EdgeInsets.zero,
+                              icon: const Icon(Icons.edit_outlined, size: 20),
+                              onPressed: () => _showTotalBudgetDialog(
+                                context,
+                                existing: overview.totalBudget,
+                                usage: overview.totalUsage,
                               ),
-                            ),
-                            BudgetSummaryCard(
-                              margin: EdgeInsets.zero,
-                              color: nestedColor,
-                              onTap: () {
-                                if (overview.totalBudget != null &&
-                                    overview.totalUsage != null) {
-                                  _openDrilldown(
-                                    context,
-                                    title: '总预算明细',
-                                    matchedRecordIds:
-                                        overview.totalUsage!.matchedRecordIds,
-                                    periodLabel: periodLabel,
-                                    amountMinor:
-                                        overview.totalBudget!.amountMinor,
-                                    usedMinor:
-                                        overview.totalUsage!.displayUsedMinor,
-                                    isSaving: false,
-                                  );
-                                } else {
-                                  _showTotalBudgetDialog(context);
-                                }
-                              },
-                            ),
-                          ],
-                        ),
-                      ),
+                            )
+                          : null,
+                      onTap: () {
+                        if (overview.totalBudget != null &&
+                            overview.totalUsage != null) {
+                          _openDrilldown(
+                            context,
+                            title: '总预算明细',
+                            matchedRecordIds:
+                                overview.totalUsage!.matchedRecordIds,
+                            periodLabel: periodLabel,
+                            amountMinor: overview.totalBudget!.amountMinor,
+                            usedMinor: overview.totalUsage!.displayUsedMinor,
+                            isSaving: false,
+                          );
+                        } else {
+                          _showTotalBudgetDialog(context);
+                        }
+                      },
                     ),
 
                     // 2. Expense category budgets
@@ -870,19 +798,18 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                                   1.0,
                                 );
 
-                                return Card(
+                                return Padding(
                                   key: Key(
                                     'category_budget_card_${detail.category.id}',
                                   ),
-                                  elevation: 0,
-                                  surfaceTintColor: Colors.transparent,
-                                  clipBehavior: Clip.antiAlias,
-                                  color: nestedColor,
-                                  margin: const EdgeInsets.only(top: 8),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
+                                  padding: const EdgeInsets.only(top: 4),
                                   child: ListTile(
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 4,
+                                    ),
                                     onTap: () => _openDrilldown(
                                       context,
                                       title: '${detail.category.name}支出明细',
@@ -1086,19 +1013,18 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                                 final isReached =
                                     usage.remainingMinor <= BigInt.zero;
 
-                                return Card(
+                                return Padding(
                                   key: Key(
                                     'saving_budget_card_${detail.category.id}',
                                   ),
-                                  elevation: 0,
-                                  surfaceTintColor: Colors.transparent,
-                                  clipBehavior: Clip.antiAlias,
-                                  color: nestedColor,
-                                  margin: const EdgeInsets.only(top: 8),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
+                                  padding: const EdgeInsets.only(top: 4),
                                   child: ListTile(
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 4,
+                                    ),
                                     onTap: () => _openDrilldown(
                                       context,
                                       title: '${detail.category.name}储蓄明细',

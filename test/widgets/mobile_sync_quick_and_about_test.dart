@@ -76,7 +76,7 @@ void main() {
 
       final db = AppDatabase(NativeDatabase.memory());
 
-      // 1. BackupPage single-device relay warning banner
+      // 1. BackupPage clean main view + single-device relay notice inside strategy sheet
       await tester.pumpWidget(
         ProviderScope(
           retry: (_, _) => null,
@@ -92,6 +92,18 @@ void main() {
       );
       await _settle(tester);
       expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('backup_status_strip')), findsOneWidget);
+      expect(
+        find.byKey(const Key('cloud_sync_single_device_notice')),
+        findsNothing,
+      );
+
+      await tester.tap(
+        find.byKey(const Key('backup_open_strategy_sheet_button')),
+      );
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
       expect(
         find.byKey(const Key('cloud_sync_single_device_notice')),
         findsOneWidget,
@@ -224,14 +236,20 @@ void main() {
         );
         await _settle(tester);
         expect(tester.takeException(), isNull);
-
-        await tester.scrollUntilVisible(
+        expect(find.byKey(const Key('backup_status_strip')), findsOneWidget);
+        expect(find.byKey(const Key('cloud_sync_card')), findsOneWidget);
+        expect(find.text('云端历史备份'), findsOneWidget);
+        expect(
           find.byKey(const Key('quick_entry_visibility_card')),
-          250,
-          scrollable: find.byType(Scrollable).first,
+          findsNothing,
+        );
+
+        await tester.tap(
+          find.byKey(const Key('backup_open_strategy_sheet_button')),
         );
         await _settle(tester);
         expect(tester.takeException(), isNull);
+        expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
         expect(
           find.byKey(const Key('quick_entry_visibility_card')),
           findsOneWidget,
@@ -245,16 +263,13 @@ void main() {
           findsOneWidget,
         );
 
-        final cloudCardTop = tester
-            .getTopLeft(find.widgetWithText(Card, '云端历史版本备份'))
-            .dy;
-        final quickCardTop = tester
-            .getTopLeft(find.byKey(const Key('quick_entry_visibility_card')))
-            .dy;
-        expect(quickCardTop, greaterThan(cloudCardTop));
+        await tester.tap(
+          find.byKey(const Key('backup_strategy_sheet_done_button')),
+        );
+        await _settle(tester);
       }
 
-      // Desktop mode hides quick_entry_visibility_card per ADR-018
+      // Desktop mode hides quick_entry_visibility_card both on main view and inside adaptive strategy dialog
       tester.view.physicalSize = const Size(1280, 800);
       await tester.pumpWidget(
         ProviderScope(
@@ -273,10 +288,39 @@ void main() {
       );
       await _settle(tester);
       expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('backup_status_strip')), findsOneWidget);
       expect(
         find.byKey(const Key('quick_entry_visibility_card')),
         findsNothing,
       );
+
+      await tester.tap(
+        find.byKey(const Key('backup_open_strategy_sheet_button')),
+      );
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
+      expect(find.byType(Dialog), findsOneWidget);
+      expect(
+        find.byKey(const Key('include_attachments_switch')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('quick_entry_visibility_card')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const Key('backup_show_home_quick_entry_switch')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const Key('backup_show_me_quick_entry_switch')),
+        findsNothing,
+      );
+      await tester.tap(
+        find.byKey(const Key('backup_strategy_sheet_done_button')),
+      );
+      await _settle(tester);
 
       await _disposeApp(tester);
       await db.close();
@@ -337,7 +381,7 @@ void main() {
       expect(find.text('MCP 服务'), findsOneWidget);
       expect(find.text('MCP 服务 (AI Agents)'), findsNothing);
 
-      // 2. Navigate to BackupPage via MePage -> 云同步与备份, scroll to bottom, toggle both ON
+      // 2. Navigate to BackupPage via MePage -> 云同步与备份, open strategy sheet, toggle both ON
       await tester.scrollUntilVisible(
         find.byKey(const Key('me-backup')),
         200,
@@ -348,19 +392,29 @@ void main() {
       await _settle(tester);
       expect(find.byKey(const Key('backup_page')), findsOneWidget);
 
-      await tester.scrollUntilVisible(
-        find.byKey(const Key('quick_entry_visibility_card')),
-        250,
-        scrollable: find.byType(Scrollable).first,
+      await tester.tap(
+        find.byKey(const Key('backup_open_strategy_sheet_button')),
       );
+      await _settle(tester);
+      expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
+
+      final homeQuickSwitch = find.byKey(
+        const Key('backup_show_home_quick_entry_switch'),
+      );
+      await tester.ensureVisible(homeQuickSwitch);
+      await _settle(tester);
+      await tester.tap(homeQuickSwitch);
+      await _settle(tester);
+      final meQuickSwitch = find.byKey(
+        const Key('backup_show_me_quick_entry_switch'),
+      );
+      await tester.ensureVisible(meQuickSwitch);
+      await _settle(tester);
+      await tester.tap(meQuickSwitch);
       await _settle(tester);
 
       await tester.tap(
-        find.byKey(const Key('backup_show_home_quick_entry_switch')),
-      );
-      await _settle(tester);
-      await tester.tap(
-        find.byKey(const Key('backup_show_me_quick_entry_switch')),
+        find.byKey(const Key('backup_strategy_sheet_done_button')),
       );
       await _settle(tester);
 

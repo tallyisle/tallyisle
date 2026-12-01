@@ -107,6 +107,7 @@ Future<SmartQuickPrefillResult?> showSmartQuickPrefillDialogOrSheet(
                 Flexible(
                   child: SmartQuickContent(
                     prefillMode: true,
+                    embeddedInSheet: true,
                     onPrefilled: (res) => Navigator.of(dialogCtx).pop(res),
                     onStandaloneDone: () => Navigator.of(dialogCtx).pop(),
                   ),
@@ -176,6 +177,7 @@ Future<SmartQuickPrefillResult?> showSmartQuickPrefillDialogOrSheet(
               Flexible(
                 child: SmartQuickContent(
                   prefillMode: true,
+                  embeddedInSheet: true,
                   onPrefilled: (res) => Navigator.of(sheetCtx).pop(res),
                   onStandaloneDone: () => Navigator.of(sheetCtx).pop(),
                 ),
@@ -295,6 +297,7 @@ class SmartQuickContent extends ConsumerStatefulWidget {
   const SmartQuickContent({
     super.key,
     this.prefillMode = false,
+    this.embeddedInSheet = false,
     this.initialText,
     this.readClipboardOnOpen = false,
     this.sourceApp,
@@ -305,6 +308,7 @@ class SmartQuickContent extends ConsumerStatefulWidget {
   });
 
   final bool prefillMode;
+  final bool embeddedInSheet;
   final String? initialText;
   final bool readClipboardOnOpen;
   final String? sourceApp;
@@ -1418,10 +1422,141 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
           ].join(' · ');
 
     final selectedBatchCount = _multiCandidates.where((c) => c.selected).length;
+    final hasInputText = _textController.text.trim().isNotEmpty;
+    final actionBtnMinSize = Size(0, isDesktop ? 40 : 38);
+    const actionBtnPad = EdgeInsets.symmetric(horizontal: 8, vertical: 6);
+
+    Widget buildParseButtonChild() => FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.auto_awesome, size: 16),
+          const SizedBox(width: 4),
+          Text(_parsing ? '识别中…' : '智能识别', maxLines: 1, softWrap: false),
+        ],
+      ),
+    );
+
+    final inputAndActions = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        TextField(
+          key: const Key('smart_quick_text_input'),
+          controller: _textController,
+          maxLines: 2,
+          minLines: 1,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _parseInputText(sourceOverride: widget.sourceApp),
+          decoration: InputDecoration(
+            labelText: '记账口语或支付文本',
+            hintText: '例：早饭买煎饼微信花了9块5 / 昨天打车32元招行卡',
+            suffixIcon: _textController.text.isNotEmpty
+                ? IconButton(
+                    tooltip: '清空输入',
+                    icon: const Icon(Icons.clear, size: 18),
+                    onPressed: () => setState(_textController.clear),
+                  )
+                : null,
+          ),
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: TallySoftButton(
+                key: const Key('smart_quick_pick_image_button'),
+                compact: !isDesktop,
+                minimumSize: actionBtnMinSize,
+                padding: actionBtnPad,
+                onPressed: _parsing ? null : _pickAndRecognizeImage,
+                child: const FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.document_scanner_outlined, size: 16),
+                      SizedBox(width: 4),
+                      Text('选图识账', maxLines: 1, softWrap: false),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TallySoftButton(
+                key: const Key('smart_quick_paste_button'),
+                compact: !isDesktop,
+                minimumSize: actionBtnMinSize,
+                padding: actionBtnPad,
+                onPressed: _parsing ? null : _pasteFromClipboardAndParse,
+                child: const FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.content_paste_go_rounded, size: 16),
+                      SizedBox(width: 4),
+                      Text('粘贴识别', maxLines: 1, softWrap: false),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: hasInputText
+                  ? FilledButton(
+                      key: const Key('smart_quick_parse_button'),
+                      style: FilledButton.styleFrom(
+                        elevation: 0,
+                        minimumSize: actionBtnMinSize,
+                        padding: actionBtnPad,
+                        tapTargetSize: isDesktop
+                            ? null
+                            : MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: isDesktop
+                            ? VisualDensity.standard
+                            : VisualDensity.compact,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(
+                            kTallyNestedRadius,
+                          ),
+                        ),
+                      ),
+                      onPressed: _parsing
+                          ? null
+                          : () => _parseInputText(
+                              sourceOverride: widget.sourceApp,
+                            ),
+                      child: buildParseButtonChild(),
+                    )
+                  : TallySoftButton(
+                      key: const Key('smart_quick_parse_button'),
+                      compact: !isDesktop,
+                      minimumSize: actionBtnMinSize,
+                      padding: actionBtnPad,
+                      onPressed: _parsing
+                          ? null
+                          : () => _parseInputText(
+                              sourceOverride: widget.sourceApp,
+                            ),
+                      child: buildParseButtonChild(),
+                    ),
+            ),
+          ],
+        ),
+      ],
+    );
 
     return SingleChildScrollView(
       key: const Key('smart_quick_list_view'),
-      padding: const EdgeInsets.all(16),
+      padding: widget.embeddedInSheet
+          ? EdgeInsets.fromLTRB(isDesktop ? 20 : 16, 4, isDesktop ? 20 : 16, 16)
+          : const EdgeInsets.all(16),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1430,94 +1565,16 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
             widget.header!,
             const SizedBox(height: 12),
           ],
-          _TonalCard(
-            margin: EdgeInsets.zero,
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextField(
-                    key: const Key('smart_quick_text_input'),
-                    controller: _textController,
-                    maxLines: 2,
-                    minLines: 1,
-                    textInputAction: TextInputAction.done,
-                    onSubmitted: (_) =>
-                        _parseInputText(sourceOverride: widget.sourceApp),
-                    decoration: InputDecoration(
-                      labelText: '记账口语或支付文本',
-                      hintText: '例：早饭买煎饼微信花了9块5 / 昨天打车32元招行卡',
-                      suffixIcon: _textController.text.isNotEmpty
-                          ? IconButton(
-                              tooltip: '清空输入',
-                              icon: const Icon(Icons.clear, size: 18),
-                              onPressed: () => setState(_textController.clear),
-                            )
-                          : null,
-                    ),
-                    onChanged: (_) => setState(() {}),
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      TallySoftButton.icon(
-                        key: const Key('smart_quick_parse_button'),
-                        compact: !isDesktop,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        onPressed: _parsing
-                            ? null
-                            : () => _parseInputText(
-                                sourceOverride: widget.sourceApp,
-                              ),
-                        icon: const Icon(Icons.auto_awesome, size: 17),
-                        label: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            _parsing ? '识别中…' : '智能识别',
-                            maxLines: 1,
-                            softWrap: false,
-                          ),
-                        ),
-                      ),
-                      TallySoftButton.icon(
-                        key: const Key('smart_quick_paste_button'),
-                        compact: !isDesktop,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        onPressed: _parsing
-                            ? null
-                            : _pasteFromClipboardAndParse,
-                        icon: const Icon(
-                          Icons.content_paste_go_rounded,
-                          size: 17,
-                        ),
-                        label: const FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text('粘贴剪贴板识别', maxLines: 1, softWrap: false),
-                        ),
-                      ),
-                      TallySoftButton.icon(
-                        key: const Key('smart_quick_pick_image_button'),
-                        compact: !isDesktop,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        onPressed: _parsing ? null : _pickAndRecognizeImage,
-                        icon: const Icon(
-                          Icons.document_scanner_outlined,
-                          size: 17,
-                        ),
-                        label: const FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text('选图离线识账', maxLines: 1, softWrap: false),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
+          if (widget.embeddedInSheet)
+            inputAndActions
+          else
+            _TonalCard(
+              margin: EdgeInsets.zero,
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: inputAndActions,
               ),
             ),
-          ),
           if (_error != null) ...[
             const SizedBox(height: 12),
             Container(

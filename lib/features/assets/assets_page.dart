@@ -1435,7 +1435,6 @@ class _EmptyAssetActionCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
     return Material(
       color: tallySoftButtonFillColor(scheme),
       borderRadius: BorderRadius.circular(kTallyNestedRadius),
@@ -1448,16 +1447,7 @@ class _EmptyAssetActionCard extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           child: Row(
             children: [
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  color: scheme.surface.withValues(alpha: isDark ? 0.35 : 0.72),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                alignment: Alignment.center,
-                child: Icon(icon, size: 20, color: scheme.primary),
-              ),
+              Icon(icon, size: 22, color: scheme.primary),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -2234,38 +2224,33 @@ class _AssetQuickEntryItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Expanded(
-      child: Material(
-        color: tallyNestedSurfaceColor(scheme),
+      child: InkWell(
+        key: itemKey,
         borderRadius: BorderRadius.circular(kTallyNestedRadius),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          key: itemKey,
-          borderRadius: BorderRadius.circular(kTallyNestedRadius),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(icon, size: 16, color: scheme.primary),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      softWrap: false,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w500,
-                        color: scheme.onSurface,
-                      ),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 16, color: scheme.primary),
+              const SizedBox(width: 6),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      color: scheme.onSurface,
                     ),
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),

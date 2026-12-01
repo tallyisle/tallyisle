@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/adaptive.dart';
+import '../../app/providers.dart' show currentBookProvider;
 import '../../domain/model/codes.dart';
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
@@ -86,50 +87,24 @@ class _DebtPageState extends ConsumerState<DebtPage> {
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final allBooks = ref.watch(debtAllBooksScopeProvider);
+    final currentBookName =
+        ref.watch(currentBookProvider).value?.name ?? '当前账本';
     final selectedStatus = ref.watch(debtStatusTabProvider);
     final viewAsync = ref.watch(debtListViewProvider);
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
 
     return Scaffold(
       key: const Key('debt_page'),
       appBar: AppBar(
         title: const Text('借贷管理'),
         actions: [
-          Padding(
-            padding: EdgeInsets.only(right: isDesktop ? 8 : 12),
-            child: Center(
-              child: ActionChip(
+          Center(
+            child: Padding(
+              padding: EdgeInsets.only(right: isDesktop ? 8 : 12),
+              child: TallyTopBarPill(
                 key: const Key('debt_scope_toggle'),
-                visualDensity: isDesktop ? null : VisualDensity.compact,
-                avatar: Icon(
-                  allBooks ? Icons.library_books_rounded : Icons.book_outlined,
-                  size: 16,
-                  color: allBooks
-                      ? colorScheme.primary
-                      : colorScheme.onSurfaceVariant,
-                ),
-                backgroundColor: allBooks
-                    ? colorScheme.primaryContainer.withValues(alpha: 0.65)
-                    : colorScheme.surfaceContainerHighest.withValues(
-                        alpha: 0.55,
-                      ),
-                side: BorderSide(
-                  color: allBooks
-                      ? colorScheme.primary.withValues(alpha: 0.35)
-                      : colorScheme.outlineVariant.withValues(alpha: 0.5),
-                ),
-                label: Text(
-                  allBooks ? '全部账本' : '当前账本',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: allBooks
-                        ? colorScheme.primary
-                        : colorScheme.onSurface,
-                  ),
-                ),
-                onPressed: () =>
+                label: allBooks ? '全部账本' : currentBookName,
+                highlighted: allBooks,
+                onTap: () =>
                     ref.read(debtAllBooksScopeProvider.notifier).toggle(),
               ),
             ),

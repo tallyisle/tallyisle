@@ -168,6 +168,142 @@ void main() {
     );
 
     test(
+      'Linux Wayland Flatpak startup guards: DT_RPATH, epoxy_eglChooseConfig shim, software Impeller disable, and 2.5s first-frame fallback',
+      () {
+        final topCmake = _readRepoFile('linux/CMakeLists.txt');
+        final runnerCmake = _readRepoFile('linux/runner/CMakeLists.txt');
+        expect(topCmake, contains(r'set(CMAKE_INSTALL_RPATH "$ORIGIN/lib")'));
+        expect(
+          runnerCmake,
+          contains(
+            r'target_link_libraries(${BINARY_NAME} PRIVATE ${CMAKE_DL_LIBS})',
+          ),
+        );
+        expect(
+          runnerCmake,
+          contains(
+            r'target_link_options(${BINARY_NAME} PRIVATE "-Wl,--disable-new-dtags")',
+          ),
+        );
+
+        final mainSrc = _readRepoFile('linux/runner/main.cc');
+        final strippedMain = _stripCppComments(mainSrc);
+        expect(strippedMain, contains('#include <dlfcn.h>'));
+        expect(
+          strippedMain,
+          contains('dlopen("libepoxy.so.0", RTLD_LAZY | RTLD_GLOBAL)'),
+        );
+        expect(
+          strippedMain,
+          contains('dlopen("libEGL.so.1", RTLD_LAZY | RTLD_LOCAL)'),
+        );
+        expect(strippedMain, contains('"eglChooseConfig"'));
+        expect(strippedMain, contains('"eglQueryAPI"'));
+        expect(strippedMain, contains('"epoxy_eglChooseConfig"'));
+        expect(strippedMain, contains('EGL_NONE = 0x3038'));
+        expect(strippedMain, contains('EGL_RENDERABLE_TYPE = 0x3040'));
+        expect(strippedMain, contains('EGL_OPENGL_ES2_BIT = 0x0004'));
+        expect(strippedMain, contains('EGL_OPENGL_BIT = 0x0008'));
+        expect(strippedMain, contains('EGL_OPENGL_API = 0x30A2'));
+        expect(strippedMain, contains('EGL_TRUE = 1'));
+        expect(strippedMain, contains('std::vector<EGLint>'));
+        expect(strippedMain, contains('memcpy('));
+        expect(
+          RegExp(
+            r'static_assert\(\s*sizeof\([^)]+\)\s*==\s*sizeof\(void\*\)\s*,',
+          ).hasMatch(strippedMain),
+          isTrue,
+          reason:
+              'main.cc must use 2-arg C++14 static_assert checking function pointer size == sizeof(void*)',
+        );
+        expect(strippedMain.contains('reinterpret_cast'), isFalse);
+
+        final mainFnIdx = strippedMain.indexOf('int main(');
+        expect(mainFnIdx, greaterThanOrEqualTo(0));
+        final mainFnBody = strippedMain.substring(mainFnIdx);
+        final installIdx = mainFnBody.indexOf(
+          'install_epoxy_egl_choose_config_shim()',
+        );
+        final newAppIdx = mainFnBody.indexOf('my_application_new()');
+        final runAppIdx = mainFnBody.indexOf('g_application_run(');
+        expect(installIdx, greaterThan(0));
+        expect(newAppIdx, greaterThan(installIdx));
+        expect(runAppIdx, greaterThan(newAppIdx));
+
+        final appSrc = _readRepoFile('linux/runner/my_application.cc');
+        final strippedApp = _stripCppComments(appSrc);
+        expect(strippedApp, contains('"FLUTTER_LINUX_RENDERER"'));
+        expect(strippedApp, contains('"software"'));
+        expect(strippedApp, contains('"TALLYISLE_DISABLE_IMPELLER"'));
+        expect(strippedApp, contains('g_ascii_strcasecmp'));
+        expect(
+          strippedApp,
+          contains('fl_dart_project_set_enable_impeller(project, FALSE)'),
+        );
+
+        final activateIdx = strippedApp.indexOf('my_application_activate(');
+        expect(activateIdx, greaterThanOrEqualTo(0));
+        final activateEndIdx = strippedApp.indexOf(
+          'my_application_local_command_line(',
+          activateIdx,
+        );
+        expect(activateEndIdx, greaterThan(activateIdx));
+        final activateBody = strippedApp.substring(activateIdx, activateEndIdx);
+
+        final projectNewIdx = activateBody.indexOf('fl_dart_project_new()');
+        final disableImpellerIdx = activateBody.indexOf(
+          'fl_dart_project_set_enable_impeller(project, FALSE)',
+        );
+        final viewNewIdx = activateBody.indexOf('fl_view_new(project)');
+        expect(projectNewIdx, greaterThan(0));
+        expect(disableImpellerIdx, greaterThan(projectNewIdx));
+        expect(viewNewIdx, greaterThan(disableImpellerIdx));
+
+        expect(strippedApp, contains('guint first_frame_timeout_source_id;'));
+        expect(
+          strippedApp,
+          contains('self->first_frame_timeout_source_id = 0;'),
+        );
+        expect(
+          strippedApp,
+          contains('cancel_pending_first_frame_timeout(MyApplication* self)'),
+        );
+        expect(strippedApp, contains('gtk_widget_queue_draw('));
+
+        final deleteIdx = activateBody.indexOf('"delete-event"');
+        final realizeIdx = activateBody.indexOf(
+          'gtk_widget_realize(GTK_WIDGET(view))',
+        );
+        final timeoutScheduleIdx = activateBody.indexOf(
+          'g_timeout_add(2500, first_frame_timeout_cb, self)',
+        );
+        expect(deleteIdx, greaterThan(0));
+        expect(realizeIdx, greaterThan(deleteIdx));
+        expect(timeoutScheduleIdx, greaterThan(realizeIdx));
+
+        for (final handlerPattern in <RegExp>[
+          RegExp(r'first_frame_cb\s*\([^)]*\)\s*\{([\s\S]*?)\}'),
+          RegExp(r'window_destroy_cb\s*\([^)]*\)\s*\{([\s\S]*?)\}'),
+          RegExp(r'my_application_shutdown\s*\([^)]*\)\s*\{([\s\S]*?)\}'),
+          RegExp(r'my_application_dispose\s*\([^)]*\)\s*\{([\s\S]*?)\}'),
+        ]) {
+          final match = handlerPattern.firstMatch(strippedApp);
+          expect(
+            match,
+            isNotNull,
+            reason: 'Missing handler matching ${handlerPattern.pattern}',
+          );
+          expect(
+            match!.group(1)!,
+            contains('cancel_pending_first_frame_timeout(self)'),
+            reason:
+                '${handlerPattern.pattern} must cancel first_frame_timeout_source_id',
+          );
+        }
+      },
+    );
+
+    test(
       'macOS MainFlutterWindow disables AppKit restorable conflict, clamps visibleFrame, and persists normal/zoomed/fullscreen state',
       () {
         final macSrc = _readRepoFile('macos/Runner/MainFlutterWindow.swift');

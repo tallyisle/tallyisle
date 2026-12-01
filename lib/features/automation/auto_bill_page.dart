@@ -1262,7 +1262,7 @@ class _OhosAutoBillCard extends StatelessWidget {
   }
 }
 
-class _AutoBillStrategySettingsSheet extends ConsumerWidget {
+class _AutoBillStrategySettingsSheet extends ConsumerStatefulWidget {
   const _AutoBillStrategySettingsSheet({
     required this.showAndroidPromptSettings,
     required this.onOpenNotificationSettings,
@@ -1278,11 +1278,60 @@ class _AutoBillStrategySettingsSheet extends ConsumerWidget {
   final ValueChanged<AutoBillSettings> onSaveSettings;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_AutoBillStrategySettingsSheet> createState() =>
+      _AutoBillStrategySettingsSheetState();
+}
+
+class _AutoBillStrategySettingsSheetState
+    extends ConsumerState<_AutoBillStrategySettingsSheet> {
+  final TextEditingController _excludeKeywordController =
+      TextEditingController();
+
+  @override
+  void dispose() {
+    _excludeKeywordController.dispose();
+    super.dispose();
+  }
+
+  void _addExcludedKeyword(AutoBillSettings settings) {
+    final trimmed = _excludeKeywordController.text.trim();
+    if (trimmed.isEmpty) return;
+    final current = normalizeAutoBillExcludedKeywords(
+      settings.excludedKeywords,
+    );
+    final alreadyExists = current.any(
+      (k) => k.toLowerCase() == trimmed.toLowerCase(),
+    );
+    if (!alreadyExists && current.length >= maxAutoBillExcludedKeywordCount) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('排除关键词最多可添加 $maxAutoBillExcludedKeywordCount 个'),
+        ),
+      );
+      return;
+    }
+    final next = normalizeAutoBillExcludedKeywords([...current, trimmed]);
+    setState(_excludeKeywordController.clear);
+    widget.onSaveSettings(settings.copyWith(excludedKeywords: next));
+  }
+
+  void _removeExcludedKeyword(AutoBillSettings settings, String target) {
+    final next = [
+      for (final kw in settings.excludedKeywords)
+        if (kw.trim().toLowerCase() != target.trim().toLowerCase()) kw,
+    ];
+    widget.onSaveSettings(settings.copyWith(excludedKeywords: next));
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final settings =
         ref.watch(autoBillSettingsProvider).value ?? const AutoBillSettings();
+    final excludedKeywords = normalizeAutoBillExcludedKeywords(
+      settings.excludedKeywords,
+    );
     final notifStatus =
         ref.watch(notificationListenerStatusProvider).value ??
         const AutoBillPermissionStatus.unsupported();
@@ -1299,17 +1348,17 @@ class _AutoBillStrategySettingsSheet extends ConsumerWidget {
     );
     final (accBg, accFg) = _badgeColorsForLabel(theme, accStatus.statusLabel);
     final showOverlayWarning =
-        showAndroidPromptSettings &&
+        widget.showAndroidPromptSettings &&
         settings.promptMode == AutoBillPromptMode.overlay &&
         !overlayStatus.enabled;
 
     return AutomationAdaptivePanel(
-      title: showAndroidPromptSettings ? '策略与权限设置' : '自动记账策略设置',
+      title: widget.showAndroidPromptSettings ? '策略与权限设置' : '自动记账策略设置',
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (showAndroidPromptSettings) ...[
+          if (widget.showAndroidPromptSettings) ...[
             _TonalCard(
               margin: EdgeInsets.zero,
               child: Padding(
@@ -1367,7 +1416,7 @@ class _AutoBillStrategySettingsSheet extends ConsumerWidget {
                               'auto_bill_open_notif_settings_button',
                             ),
                             compact: true,
-                            onPressed: onOpenNotificationSettings,
+                            onPressed: widget.onOpenNotificationSettings,
                             child: FittedBox(
                               fit: BoxFit.scaleDown,
                               child: Text(
@@ -1422,7 +1471,7 @@ class _AutoBillStrategySettingsSheet extends ConsumerWidget {
                           TallySoftButton(
                             key: const Key('auto_bill_open_settings_button'),
                             compact: true,
-                            onPressed: onOpenAccessibilitySettings,
+                            onPressed: widget.onOpenAccessibilitySettings,
                             child: FittedBox(
                               fit: BoxFit.scaleDown,
                               child: Text(
@@ -1483,8 +1532,9 @@ class _AutoBillStrategySettingsSheet extends ConsumerWidget {
                   ),
                 ],
                 selected: {settings.promptMode},
-                onSelectionChanged: (s) =>
-                    onSaveSettings(settings.copyWith(promptMode: s.first)),
+                onSelectionChanged: (s) => widget.onSaveSettings(
+                  settings.copyWith(promptMode: s.first),
+                ),
               ),
             ),
             if (showOverlayWarning) ...[
@@ -1494,7 +1544,7 @@ class _AutoBillStrategySettingsSheet extends ConsumerWidget {
                 buttonKey: const Key(
                   'auto_bill_sheet_open_overlay_settings_button',
                 ),
-                onOpenOverlaySettings: onOpenOverlaySettings,
+                onOpenOverlaySettings: widget.onOpenOverlaySettings,
               ),
             ],
             const SizedBox(height: 14),
@@ -1522,8 +1572,9 @@ class _AutoBillStrategySettingsSheet extends ConsumerWidget {
                   ),
               ],
               selected: {settings.captureStrictness},
-              onSelectionChanged: (s) =>
-                  onSaveSettings(settings.copyWith(captureStrictness: s.first)),
+              onSelectionChanged: (s) => widget.onSaveSettings(
+                settings.copyWith(captureStrictness: s.first),
+              ),
             ),
           ),
           const SizedBox(height: 6),
@@ -1534,6 +1585,75 @@ class _AutoBillStrategySettingsSheet extends ConsumerWidget {
               color: scheme.onSurfaceVariant,
             ),
           ),
+          const SizedBox(height: 14),
+          Text(
+            '自定义排除关键词',
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('auto_bill_exclude_keyword_input'),
+                  controller: _excludeKeywordController,
+                  maxLines: 1,
+                  maxLength: maxAutoBillExcludedKeywordLength,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _addExcludedKeyword(settings),
+                  buildCounter:
+                      (
+                        _, {
+                        required currentLength,
+                        required isFocused,
+                        required maxLength,
+                      }) => null,
+                  decoration: const InputDecoration(
+                    labelText: '排除关键词',
+                    hintText: '如：收款分析、生意兴隆',
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              TallySoftButton(
+                key: const Key('auto_bill_add_exclude_keyword_button'),
+                compact: true,
+                onPressed: () => _addExcludedKeyword(settings),
+                child: const FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text('添加', maxLines: 1, softWrap: false),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (excludedKeywords.isEmpty)
+            Text(
+              '包含任一排除词的通知会自动跳过，不进入待确认账单',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            )
+          else
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final kw in excludedKeywords)
+                  InputChip(
+                    key: Key('auto_bill_exclude_chip_$kw'),
+                    label: Text(kw),
+                    side: BorderSide.none,
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    deleteButtonTooltipMessage: '移除',
+                    onDeleted: () => _removeExcludedKeyword(settings, kw),
+                  ),
+              ],
+            ),
           const SizedBox(height: 6),
           SwitchListTile(
             key: const Key('auto_bill_auto_confirm_switch'),
@@ -1541,8 +1661,9 @@ class _AutoBillStrategySettingsSheet extends ConsumerWidget {
             title: const Text('熟店规则自动直接入账'),
             subtitle: const Text('分类 + 账户双齐全且规则允许时免确认入账，通知支持一键撤销'),
             value: settings.autoConfirmMatchedRules,
-            onChanged: (v) =>
-                onSaveSettings(settings.copyWith(autoConfirmMatchedRules: v)),
+            onChanged: (v) => widget.onSaveSettings(
+              settings.copyWith(autoConfirmMatchedRules: v),
+            ),
           ),
           SwitchListTile(
             key: const Key('auto_bill_home_banner_switch'),
@@ -1550,8 +1671,9 @@ class _AutoBillStrategySettingsSheet extends ConsumerWidget {
             title: const Text('首页显示待确认提醒横条'),
             subtitle: const Text('有待确认账单时在明细列表顶部展示快捷入口'),
             value: settings.showHomeDraftBanner,
-            onChanged: (v) =>
-                onSaveSettings(settings.copyWith(showHomeDraftBanner: v)),
+            onChanged: (v) => widget.onSaveSettings(
+              settings.copyWith(showHomeDraftBanner: v),
+            ),
           ),
         ],
       ),

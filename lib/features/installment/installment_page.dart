@@ -79,6 +79,10 @@ class _InstallmentPageState extends ConsumerState<InstallmentPage> {
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final showAllBooks = ref.watch(installmentAllBooksProvider);
+    final currentBookName =
+        ref.watch(currentBookProvider).value?.name ?? '当前账本';
+    final books = ref.watch(booksProvider).value ?? const <AccountBook>[];
+    final bookNamesById = <int, String>{for (final b in books) b.id: b.name};
     final activeAsync = ref.watch(activeInstallmentsProvider);
     final finishedAsync = ref.watch(finishedInstallmentsProvider);
     final assets = ref.watch(assetsProvider).value ?? const <Asset>[];
@@ -91,15 +95,17 @@ class _InstallmentPageState extends ConsumerState<InstallmentPage> {
         appBar: AppBar(
           title: const Text('分期管理'),
           actions: [
-            TextButton.icon(
-              key: const Key('installment_book_scope_button'),
-              onPressed: () =>
-                  ref.read(installmentAllBooksProvider.notifier).toggle(),
-              icon: Icon(
-                showAllBooks ? Icons.library_books : Icons.book_outlined,
-                size: 18,
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: TallyTopBarPill(
+                  key: const Key('installment_book_scope_button'),
+                  label: showAllBooks ? '全部账本' : currentBookName,
+                  highlighted: showAllBooks,
+                  onTap: () =>
+                      ref.read(installmentAllBooksProvider.notifier).toggle(),
+                ),
               ),
-              label: Text(showAllBooks ? '全部账本' : '当前账本'),
             ),
             IconButton(
               key: const Key('installment_catchup_button'),
@@ -155,6 +161,8 @@ class _InstallmentPageState extends ConsumerState<InstallmentPage> {
                 items: items,
                 isFinishedTab: false,
                 assets: assets,
+                showAllBooks: showAllBooks,
+                bookNamesById: bookNamesById,
                 rates: rates,
                 onRecordTap: widget.onRecordTap,
               ),
@@ -165,6 +173,8 @@ class _InstallmentPageState extends ConsumerState<InstallmentPage> {
                 items: items,
                 isFinishedTab: true,
                 assets: assets,
+                showAllBooks: showAllBooks,
+                bookNamesById: bookNamesById,
                 rates: rates,
                 onRecordTap: widget.onRecordTap,
               ),
@@ -193,6 +203,8 @@ class _InstallmentTabList extends StatelessWidget {
     required this.items,
     required this.isFinishedTab,
     required this.assets,
+    required this.showAllBooks,
+    required this.bookNamesById,
     this.rates,
     this.onRecordTap,
   });
@@ -200,6 +212,8 @@ class _InstallmentTabList extends StatelessWidget {
   final List<InstallmentSummaryView> items;
   final bool isFinishedTab;
   final List<Asset> assets;
+  final bool showAllBooks;
+  final Map<int, String> bookNamesById;
   final RateTable? rates;
   final void Function(String recordId)? onRecordTap;
 
@@ -242,6 +256,9 @@ class _InstallmentTabList extends StatelessWidget {
           _InstallmentCard(
             item: item,
             assets: assets,
+            bookName: showAllBooks
+                ? (bookNamesById[item.installment.bookId] ?? '已删账本')
+                : null,
             onTap: () => pushDesktopModalOrMaterialRoute<void>(
               context,
               child: InstallmentDetailPage(
@@ -333,11 +350,13 @@ class _InstallmentCard extends ConsumerWidget {
   const _InstallmentCard({
     required this.item,
     required this.assets,
+    this.bookName,
     required this.onTap,
   });
 
   final InstallmentSummaryView item;
   final List<Asset> assets;
+  final String? bookName;
   final VoidCallback onTap;
 
   @override
@@ -410,7 +429,9 @@ class _InstallmentCard extends ConsumerWidget {
               ),
               const SizedBox(height: 4),
               Text(
-                '$catText · $accText',
+                bookName != null
+                    ? '$bookName · $catText · $accText'
+                    : '$catText · $accText',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),

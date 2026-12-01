@@ -142,23 +142,17 @@ class _AnnualReportPageState extends ConsumerState<AnnualReportPage> {
       appBar: AppBar(
         title: const Text('年度统计', maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 140),
-            child: FilterChip(
-              key: const Key('annual-report-book-filter-chip'),
-              visualDensity: VisualDensity.compact,
-              selected: _allBooks,
-              label: Text(
-                _allBooks ? '全部账本' : (currentBook?.name ?? '当前账本'),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: TallyTopBarPill(
+                key: const Key('annual-report-book-filter-chip'),
+                label: _allBooks ? '全部账本' : (currentBook?.name ?? '当前账本'),
+                highlighted: _allBooks,
+                onTap: () => setState(() => _allBooks = !_allBooks),
               ),
-              onSelected: (selected) {
-                setState(() => _allBooks = selected);
-              },
             ),
           ),
-          const SizedBox(width: 8),
         ],
       ),
       body: Column(

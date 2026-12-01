@@ -6,7 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/adaptive.dart';
-import '../../app/providers.dart' show ledgerServiceProvider;
+import '../../app/providers.dart'
+    show currentBookProvider, ledgerServiceProvider;
 import '../../core/failure.dart';
 import '../../core/money.dart';
 import '../../data/db/database.dart';
@@ -338,52 +339,30 @@ class _ReimbursePageState extends ConsumerState<ReimbursePage>
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final allBooks = ref.watch(reimburseScopeAllBooksProvider);
+    final watchedBookName = ref.watch(currentBookProvider).value?.name;
     final viewAsync = ref.watch(reimburseViewProvider);
     final viewData = viewAsync.value;
+    final currentBookName =
+        viewData?.currentBookName ?? watchedBookName ?? '当前账本';
     final showBatchBar =
         viewData != null &&
         _batchMode &&
         _tabController.index == 0 &&
         viewData.pendingRows.isNotEmpty;
-    final colorScheme = Theme.of(context).colorScheme;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('报销管理'),
         actions: [
-          Padding(
-            padding: EdgeInsets.only(
-              top: 8,
-              bottom: 8,
-              right: isDesktop ? 0 : 12,
-            ),
-            child: ActionChip(
-              key: const Key('reimburse-scope-toggle'),
-              visualDensity: isDesktop ? null : VisualDensity.compact,
-              avatar: Icon(
-                allBooks ? Icons.library_books_rounded : Icons.book_outlined,
-                size: 16,
-                color: allBooks
-                    ? colorScheme.primary
-                    : colorScheme.onSurfaceVariant,
+          Center(
+            child: Padding(
+              padding: EdgeInsets.only(right: isDesktop ? 4 : 12),
+              child: TallyTopBarPill(
+                key: const Key('reimburse-scope-toggle'),
+                label: allBooks ? '全部账本' : currentBookName,
+                highlighted: allBooks,
+                onTap: _toggleScope,
               ),
-              backgroundColor: allBooks
-                  ? colorScheme.primaryContainer.withValues(alpha: 0.65)
-                  : colorScheme.surfaceContainerHighest.withValues(alpha: 0.55),
-              side: BorderSide(
-                color: allBooks
-                    ? colorScheme.primary.withValues(alpha: 0.35)
-                    : colorScheme.outlineVariant.withValues(alpha: 0.5),
-              ),
-              label: Text(
-                allBooks ? '全部账本' : '当前账本',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: allBooks ? colorScheme.primary : colorScheme.onSurface,
-                ),
-              ),
-              onPressed: _toggleScope,
             ),
           ),
           if (isDesktop) ...[
@@ -645,41 +624,12 @@ class _SummaryDashboardCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Text(
-                '待报销总额',
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: cs.onSurfaceVariant,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: cs.surface.withValues(alpha: 0.7),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      view.allBooksScope ? '全部账本' : view.currentBookName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: cs.onSurfaceVariant,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
+          Text(
+            '待报销总额',
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: cs.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
           ),
           const SizedBox(height: 4),
           FittedBox(

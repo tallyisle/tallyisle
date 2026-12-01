@@ -453,14 +453,19 @@ BigInt? upscaledTotalBudget({
 /// Resolves real-time budget hint during bill entry using 3-level fallback:
 /// 1. Direct category budget
 /// 2. Parent primary category budget (if current is a subcategory)
-/// 3. Total budget for the period
+/// 3. Total budget for the period (expense-side only, including unselected category)
 /// 4. null
 BudgetUsage? resolveRecordBudgetHint({
   required int selectedCatId,
   required Map<int, BudgetCategoryNode> categoryMap,
   required Map<int, BudgetUsage> categoryBudgets,
   BudgetUsage? totalBudget,
+  int recordDirection = RecordDirection.expense,
 }) {
+  if (selectedCatId <= 0) {
+    return recordDirection == RecordDirection.expense ? totalBudget : null;
+  }
+
   final direct = categoryBudgets[selectedCatId];
   if (direct != null) return direct;
 
@@ -471,6 +476,9 @@ BudgetUsage? resolveRecordBudgetHint({
   }
 
   if (node != null && node.type != RecordDirection.expense) {
+    return null;
+  }
+  if (node == null && recordDirection != RecordDirection.expense) {
     return null;
   }
 

@@ -13,6 +13,9 @@ import 'package:tallyisle/data/tools/template_remark_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/features/bank_cards/bank_card_editor_page.dart';
 import 'package:tallyisle/features/bank_cards/bank_cards_page.dart';
+import 'package:tallyisle/features/common/catalog_icons.dart';
+import 'package:tallyisle/features/common/tally_card.dart';
+import 'package:tallyisle/features/common/tally_form_fields.dart';
 import 'package:tallyisle/features/receipt/diy_toolbar_settings_page.dart';
 import 'package:tallyisle/features/templates/templates_page.dart';
 
@@ -146,6 +149,13 @@ void main() {
       await settle(tester);
       expect(find.byKey(const Key('add_template_fab')), findsOneWidget);
       expect(find.byKey(const Key('add_remark_fab')), findsNothing);
+      final bookPillFinder = find.descendant(
+        of: find.byType(AppBar),
+        matching: find.byKey(const Key('templates_book_filter')),
+      );
+      expect(bookPillFinder, findsOneWidget);
+      expect(tester.widget<TallyTopBarPill>(bookPillFinder).label, '全部账本');
+      expect(find.byType(TallyFormCard), findsNothing);
 
       // Create an expense template using the remark chip
       await tester.tap(find.byKey(const Key('add_template_fab')));
@@ -198,6 +208,13 @@ void main() {
       await settle(tester);
 
       expect(find.text('食堂简餐'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('template_card_1')),
+          matching: find.byType(RecordTypeIconAvatar),
+        ),
+        findsOneWidget,
+      );
 
       // Click '记一笔' on the created template (id = 1)
       await tester.tap(find.byKey(const Key('template_apply_button_1')));
@@ -508,14 +525,31 @@ void main() {
 
       // Default OFF in both RemarksPage and DiyToolbarSettingsPage.
       expect(remarksToggle().value, isFalse);
-      expect(find.textContaining('已关闭（默认）'), findsOneWidget);
+      expect(remarksToggle().subtitle, isNull);
       expect(diyRemarksSwitch().value, isFalse);
+
+      // Remarks filter row stays flat (no outer TallyFormCard) with >= 44px height & <= 2px parity.
+      final filterHeight = tester
+          .getSize(find.byKey(const Key('remarks_category_filter')))
+          .height;
+      final searchHeight = tester
+          .getSize(
+            find
+                .descendant(
+                  of: find.byKey(const Key('remarks_search_input')),
+                  matching: find.byType(InputDecorator),
+                )
+                .first,
+          )
+          .height;
+      expect(filterHeight, greaterThanOrEqualTo(44.0));
+      expect(searchHeight, greaterThanOrEqualTo(44.0));
+      expect((filterHeight - searchHeight).abs(), lessThanOrEqualTo(2.0));
 
       // Toggle ON in RemarksPage -> syncs to DiyToolbarSettingsPage!
       await tester.tap(find.byKey(const Key('remarks-feature-toggle')));
       await settle(tester);
       expect(remarksToggle().value, isTrue);
-      expect(find.textContaining('已开启'), findsOneWidget);
       expect(diyRemarksSwitch().value, isTrue);
 
       // Reset to defaults in DiyToolbarSettingsPage -> syncs back to RemarksPage (OFF)!

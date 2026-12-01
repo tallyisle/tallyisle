@@ -5,6 +5,7 @@ import '../../data/budget/budget_service.dart';
 import '../../data/db/database.dart';
 import '../../data/repo/budget_queries.dart';
 import '../../data/repo/ledger_queries.dart' show statEntryOf;
+import '../../domain/model/codes.dart';
 import '../../domain/rules/app_settings_rules.dart';
 import '../../domain/rules/billing_period.dart';
 import '../../domain/rules/budget_rules.dart';
@@ -294,12 +295,14 @@ final class RecordBudgetHintQuery {
   const RecordBudgetHintQuery({
     required this.bookId,
     required this.recordTime,
-    required this.categoryId,
-  });
+    int? categoryId,
+    this.recordDirection = RecordDirection.expense,
+  }) : categoryId = categoryId ?? noRef;
 
   final int bookId;
   final int recordTime;
   final int categoryId;
+  final int recordDirection;
 
   @override
   bool operator ==(Object other) =>
@@ -308,10 +311,12 @@ final class RecordBudgetHintQuery {
           runtimeType == other.runtimeType &&
           bookId == other.bookId &&
           recordTime == other.recordTime &&
-          categoryId == other.categoryId;
+          categoryId == other.categoryId &&
+          recordDirection == other.recordDirection;
 
   @override
-  int get hashCode => Object.hash(bookId, recordTime, categoryId);
+  int get hashCode =>
+      Object.hash(bookId, recordTime, categoryId, recordDirection);
 }
 
 /// Resolved real-time budget hint paired with the budget period mode it came from.
@@ -351,7 +356,10 @@ final resolvedRecordBudgetHintProvider =
       ref,
       query,
     ) async {
-      if (query.categoryId <= 0) return null;
+      if (query.categoryId <= 0 &&
+          query.recordDirection != RecordDirection.expense) {
+        return null;
+      }
 
       void listenForUpdates<T>(StreamProvider<T> provider) {
         ref.listen<AsyncValue<T>>(provider, (prev, next) {
@@ -479,6 +487,7 @@ final resolvedRecordBudgetHintProvider =
           categoryMap: categoryMap,
           categoryBudgets: categoryBudgets,
           totalBudget: totalUsage,
+          recordDirection: query.recordDirection,
         );
       }
 

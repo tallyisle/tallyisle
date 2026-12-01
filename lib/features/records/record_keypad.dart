@@ -351,7 +351,9 @@ class RecordCustomKeypad extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final token = insertValue ?? label;
     final rowH = _effectiveKeyRowHeight;
-    final digitFontSize = _isCompact ? (rowH < 38 ? 17.5 : 19.0) : 21.0;
+    final digitFontSize = _isCompact
+        ? (rowH < 28 ? 15.5 : (rowH < 38 ? 17.5 : 19.0))
+        : 21.0;
     return Expanded(
       child: SizedBox(
         height: rowH,
@@ -387,7 +389,9 @@ class RecordCustomKeypad extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final fgColor = _utilityForegroundColor(context, cs);
     final rowH = _effectiveKeyRowHeight;
-    final iconSize = _isCompact ? (rowH < 38 ? 17.5 : 19.0) : 20.0;
+    final iconSize = _isCompact
+        ? (rowH < 28 ? 15.5 : (rowH < 38 ? 17.5 : 19.0))
+        : 20.0;
     return Expanded(
       child: Tooltip(
         message: '退格（长按清空）',
@@ -430,7 +434,9 @@ class RecordCustomKeypad extends StatelessWidget {
     final fgColor = _utilityForegroundColor(context, cs);
     final allowLongPress = enableMultiplyDivide;
     final rowH = _effectiveKeyRowHeight;
-    final opFontSize = _isCompact ? (rowH < 38 ? 18.5 : 20.0) : 22.0;
+    final opFontSize = _isCompact
+        ? (rowH < 28 ? 16.5 : (rowH < 38 ? 18.5 : 20.0))
+        : 22.0;
     return Expanded(
       child: Tooltip(
         message: allowLongPress ? longPressTooltip : baseTooltip,
@@ -550,7 +556,7 @@ class RecordCustomKeypad extends StatelessWidget {
             ? Text(
                 '=',
                 style: TextStyle(
-                  fontSize: _isCompact ? 19 : 22,
+                  fontSize: _isCompact ? (rowH < 28 ? 16.5 : 19) : 22,
                   fontWeight: FontWeight.w800,
                   height: 1.0,
                 ),
@@ -560,8 +566,9 @@ class RecordCustomKeypad extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: _isCompact ? 14.5 : 16,
+                  fontSize: _isCompact ? (rowH < 28 ? 13.0 : 14.5) : 16,
                   fontWeight: FontWeight.w700,
+                  height: _isCompact && rowH < 28 ? 1.0 : null,
                 ),
               ),
       ),

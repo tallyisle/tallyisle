@@ -320,7 +320,7 @@ class RemarksBodyViewState extends ConsumerState<RemarksBodyView> {
         child: Column(
           children: [
             Card(
-              margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              margin: const EdgeInsets.fromLTRB(16, 10, 16, 4),
               elevation: 0,
               surfaceTintColor: Colors.transparent,
               clipBehavior: Clip.antiAlias,
@@ -330,19 +330,23 @@ class RemarksBodyViewState extends ConsumerState<RemarksBodyView> {
               shape: _tonalCardShape,
               child: SwitchListTile(
                 key: const Key('remarks-feature-toggle'),
+                dense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 2,
+                ),
                 secondary: Icon(
                   Icons.comment_outlined,
+                  size: 20,
                   color: remarksEnabled ? cs.primary : cs.onSurfaceVariant,
                 ),
-                title: const Text(
-                  '记一笔常用备注联想与自动统计',
-                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-                ),
-                subtitle: Text(
-                  remarksEnabled
-                      ? '已开启：记账时展示分类常用备注候选，并在保存账单时自动累计备注词频'
-                      : '已关闭（默认）：记账时不展示备注候选条，也不自动统计新备注词频',
-                  style: const TextStyle(fontSize: 12),
+                title: Text(
+                  '记一笔备注联想与词频统计',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                 ),
                 value: remarksEnabled,
                 onChanged: _toggleBusy
@@ -350,76 +354,73 @@ class RemarksBodyViewState extends ConsumerState<RemarksBodyView> {
                     : (enabled) => _toggleFrequentRemarks(diyConfig, enabled),
               ),
             ),
-            TallyFormCard(
-              margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-              padding: const EdgeInsets.all(12),
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(
-                      flex: 5,
-                      child: TallySelectField<int>(
-                        key: const Key('remarks_category_filter'),
-                        label: '筛选分类',
-                        value: controlledFilter,
-                        options: [
-                          const TallySelectOption<int>(
-                            value: _filterAll,
-                            label: '全部分类',
-                          ),
-                          const TallySelectOption<int>(
-                            value: noRef,
-                            label: '通用备注',
-                          ),
-                          for (final c in bookCategories)
-                            TallySelectOption<int>(value: c.id, label: c.name),
-                        ],
-                        onChanged: (v) => setState(() => _selectedFilter = v),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      flex: 6,
-                      child: TextField(
-                        key: const Key('remarks_search_input'),
-                        controller: _searchController,
-                        style: Theme.of(context).textTheme.bodyLarge,
-                        decoration: InputDecoration(
-                          labelText: '搜索备注',
-                          prefixIcon: const Icon(Icons.search, size: 20),
-                          prefixIconConstraints: const BoxConstraints(
-                            minWidth: 40,
-                            minHeight: 0,
-                          ),
-                          suffixIconConstraints: const BoxConstraints(
-                            minWidth: 36,
-                            minHeight: 0,
-                            maxHeight: 24,
-                          ),
-                          suffixIcon: _keyword.isEmpty
-                              ? null
-                              : IconButton(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints(
-                                    minWidth: 32,
-                                    minHeight: 24,
-                                    maxHeight: 24,
-                                  ),
-                                  icon: const Icon(Icons.clear, size: 18),
-                                  onPressed: () {
-                                    _searchController.clear();
-                                    setState(() => _keyword = '');
-                                  },
-                                ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    flex: 5,
+                    child: TallySelectField<int>(
+                      key: const Key('remarks_category_filter'),
+                      label: '筛选分类',
+                      value: controlledFilter,
+                      options: [
+                        const TallySelectOption<int>(
+                          value: _filterAll,
+                          label: '全部分类',
                         ),
-                        onChanged: (v) => setState(() => _keyword = v.trim()),
-                      ),
+                        const TallySelectOption<int>(
+                          value: noRef,
+                          label: '通用备注',
+                        ),
+                        for (final c in bookCategories)
+                          TallySelectOption<int>(value: c.id, label: c.name),
+                      ],
+                      onChanged: (v) => setState(() => _selectedFilter = v),
                     ),
-                  ],
-                ),
-              ],
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 6,
+                    child: TextField(
+                      key: const Key('remarks_search_input'),
+                      controller: _searchController,
+                      style: Theme.of(context).textTheme.bodyLarge,
+                      decoration: InputDecoration(
+                        labelText: '搜索备注',
+                        prefixIcon: const Icon(Icons.search, size: 20),
+                        prefixIconConstraints: const BoxConstraints(
+                          minWidth: 40,
+                          minHeight: 0,
+                        ),
+                        suffixIconConstraints: const BoxConstraints(
+                          minWidth: 36,
+                          minHeight: 0,
+                          maxHeight: 24,
+                        ),
+                        suffixIcon: _keyword.isEmpty
+                            ? null
+                            : IconButton(
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 32,
+                                  minHeight: 24,
+                                  maxHeight: 24,
+                                ),
+                                icon: const Icon(Icons.clear, size: 18),
+                                onPressed: () {
+                                  _searchController.clear();
+                                  setState(() => _keyword = '');
+                                },
+                              ),
+                      ),
+                      onChanged: (v) => setState(() => _keyword = v.trim()),
+                    ),
+                  ),
+                ],
+              ),
             ),
             Expanded(
               child: asyncBody(remarksAsync, (rows) {

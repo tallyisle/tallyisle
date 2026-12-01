@@ -432,6 +432,51 @@ void main() {
         totalBudget: usageTotal,
       );
       expect(hintIncomeNoSaving, isNull);
+
+      // Unselected category (noRef / 0): expense-side falls back to total budget; income-side returns null
+      final hintUnselectedExpense = resolveRecordBudgetHint(
+        selectedCatId: noRef,
+        categoryMap: categoryMap,
+        categoryBudgets: {101: usage101, 100: usage100},
+        totalBudget: usageTotal,
+        recordDirection: RecordDirection.expense,
+      );
+      expect(hintUnselectedExpense?.budgetType, BudgetTypeCode.total);
+
+      final hintZeroExpenseDefault = resolveRecordBudgetHint(
+        selectedCatId: 0,
+        categoryMap: categoryMap,
+        categoryBudgets: {101: usage101, 100: usage100},
+        totalBudget: usageTotal,
+      );
+      expect(hintZeroExpenseDefault?.budgetType, BudgetTypeCode.total);
+
+      final hintUnselectedExpenseNoTotal = resolveRecordBudgetHint(
+        selectedCatId: noRef,
+        categoryMap: categoryMap,
+        categoryBudgets: {101: usage101, 100: usage100},
+        totalBudget: null,
+        recordDirection: RecordDirection.expense,
+      );
+      expect(hintUnselectedExpenseNoTotal, isNull);
+
+      final hintUnselectedIncome = resolveRecordBudgetHint(
+        selectedCatId: noRef,
+        categoryMap: categoryMap,
+        categoryBudgets: {101: usage101, 100: usage100},
+        totalBudget: usageTotal,
+        recordDirection: RecordDirection.income,
+      );
+      expect(hintUnselectedIncome, isNull);
+
+      final hintUnknownCatIncome = resolveRecordBudgetHint(
+        selectedCatId: 9999,
+        categoryMap: categoryMap,
+        categoryBudgets: {101: usage101, 100: usage100},
+        totalBudget: usageTotal,
+        recordDirection: RecordDirection.income,
+      );
+      expect(hintUnknownCatIncome, isNull);
     });
 
     test('BudgetExtra JSON parsing and serialization', () {

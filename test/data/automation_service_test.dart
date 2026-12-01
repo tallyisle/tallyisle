@@ -1153,6 +1153,75 @@ void main() {
           AutoBillIngestKind.skipped,
         ]);
         expect(await service.listDrafts(), hasLength(3));
+        await service.clearDrafts(commandId: cmd());
+
+        // 4. Custom `excludedKeywords` sync to native config and block matching captures
+        //    across all strictness tiers (including `relaxed`), then resume once removed.
+        await service.saveSettings(
+          commandId: cmd(),
+          settings: const AutoBillSettings(
+            captureStrictness: AutoBillCaptureStrictness.relaxed,
+            excludedKeywords: [' 内部测试单 ', '收款分析', '内部测试单'],
+          ),
+        );
+        expect((await service.getSettings()).excludedKeywords, [
+          '内部测试单',
+          '收款分析',
+        ]);
+        expect(bridge.lastSyncedConfig!.excludedKeywords, ['内部测试单', '收款分析']);
+        expect(bridge.lastSyncedConfig!.toMap()['excludedKeywords'], [
+          '内部测试单',
+          '收款分析',
+        ]);
+
+        bridge.simulateCapturedEvent(
+          const CapturedPaymentEvent(
+            packageName: 'com.tencent.mm',
+            rawText: '微信支付\n内部测试单商户\n付款 ¥3012.90',
+            capturedAtMs: 1762875000000,
+            channel: 'notification',
+          ),
+        );
+        bridge.simulateCapturedEvent(
+          const CapturedPaymentEvent(
+            packageName: 'com.tencent.mm',
+            rawText: '微信支付\n正常超市采购\n付款 ¥3012.90',
+            capturedAtMs: 1762875002000,
+            channel: 'notification',
+          ),
+        );
+        final excludedOutcomes = await service
+            .ingestCapturedEventsWithOutcomes();
+        expect(excludedOutcomes.map((o) => o.kind).toList(), [
+          AutoBillIngestKind.skipped,
+          AutoBillIngestKind.draftQueued,
+        ]);
+        final remainingDrafts = await service.listDrafts();
+        expect(remainingDrafts, hasLength(1));
+        expect(remainingDrafts.single.money.storageMinor, BigInt.from(301290));
+        expect(remainingDrafts.single.primaryRemark, '正常超市采购');
+
+        // Removing the excluded keyword allows the previously blocked capture to queue cleanly.
+        await service.saveSettings(
+          commandId: cmd(),
+          settings: const AutoBillSettings(
+            captureStrictness: AutoBillCaptureStrictness.strict,
+            excludedKeywords: [],
+          ),
+        );
+        expect(bridge.lastSyncedConfig!.excludedKeywords, isEmpty);
+        bridge.simulateCapturedEvent(
+          const CapturedPaymentEvent(
+            packageName: 'com.tencent.mm',
+            rawText: '微信支付\n内部测试单商户\n付款 ¥3012.90',
+            capturedAtMs: 1762875000000,
+            channel: 'notification',
+          ),
+        );
+        final resumedOutcomes = await service
+            .ingestCapturedEventsWithOutcomes();
+        expect(resumedOutcomes.single.kind, AutoBillIngestKind.draftQueued);
+        expect(resumedOutcomes.single.money!.storageMinor, BigInt.from(301290));
       },
     );
 

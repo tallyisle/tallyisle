@@ -8,11 +8,13 @@ import 'package:tallyisle/core/failure.dart';
 import 'package:tallyisle/data/budget/budget_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/settings/app_settings_service.dart';
+import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/app_settings_rules.dart';
 import 'package:tallyisle/domain/rules/billing_period.dart';
 import 'package:tallyisle/domain/rules/budget_rules.dart';
 import 'package:tallyisle/features/budget/budget_widgets.dart';
 import 'package:tallyisle/features/receipt/diy_toolbar_settings_page.dart';
+import 'package:tallyisle/features/records/record_editor_page.dart';
 import 'package:tallyisle/features/settings/settings_page.dart';
 
 void main() {
@@ -440,6 +442,113 @@ void main() {
           findsNothing,
         );
         expect(modeSegmented, findsNothing);
+
+        await closeCleanly();
+      },
+    );
+
+    testWidgets(
+      'Unselected category (null/noRef) shows total expense budget on expense/reimbursable/advanceExpense and hides on income/advanceIncome',
+      (tester) async {
+        final (db, closeCleanly) = openTestDb(tester);
+        final now = DateTime.now();
+        final monthPeriod = BillingPeriod.containing(now, 1);
+        final service = BudgetService(db);
+
+        await tester.runAsync(() async {
+          await service.upsertTotalBudget(
+            commandId: 'hint-unselected-tot',
+            bookId: 1,
+            section: monthPeriod.monthlySection,
+            amountMinor: BigInt.from(300000),
+          );
+        });
+
+        // 1. Direct RecordBudgetHintBar: null / noRef with expense shows total budget; income hides it.
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [databaseProvider.overrideWith((ref) async => db)],
+            child: MaterialApp(
+              home: Scaffold(
+                body: Column(
+                  children: [
+                    RecordBudgetHintBar(
+                      bookId: 1,
+                      recordTime: monthPeriod.startMs + 1000,
+                      categoryId: null,
+                      excludeBudget: false,
+                      recordDirection: RecordDirection.expense,
+                    ),
+                    RecordBudgetHintBar(
+                      bookId: 1,
+                      recordTime: monthPeriod.startMs + 1000,
+                      categoryId: noRef,
+                      excludeBudget: false,
+                      recordDirection: RecordDirection.income,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await settle(tester);
+        expect(find.byKey(const Key('record_budget_hint_bar')), findsOneWidget);
+        expect(find.text('月总预算: 剩余 ¥3000.00 (0.0%)'), findsOneWidget);
+
+        // 2. Full RecordEditorPage with default autoSelectFirstCategory=false (categoryId == null):
+        // expense, reimbursable, advanceExpense MUST show monthly total budget immediately!
+        for (final expType in const <int>[
+          RecordType.expense,
+          RecordType.reimbursable,
+          RecordType.advanceExpense,
+        ]) {
+          await tester.pumpWidget(
+            ProviderScope(
+              retry: (_, _) => null,
+              overrides: [databaseProvider.overrideWith((ref) async => db)],
+              child: MaterialApp(
+                home: RecordEditorPage(
+                  key: ValueKey('editor-type-$expType'),
+                  initialType: expType,
+                ),
+              ),
+            ),
+          );
+          await settle(tester);
+          expect(
+            find.byKey(const Key('record_budget_hint_bar')),
+            findsOneWidget,
+            reason: 'Expected total budget hint for type=$expType',
+          );
+          expect(find.text('月总预算: 剩余 ¥3000.00 (0.0%)'), findsOneWidget);
+        }
+
+        // 3. Income-side types (income, advanceIncome) with categoryId == null MUST hide hint!
+        for (final incType in const <int>[
+          RecordType.income,
+          RecordType.advanceIncome,
+        ]) {
+          await tester.pumpWidget(
+            ProviderScope(
+              retry: (_, _) => null,
+              overrides: [databaseProvider.overrideWith((ref) async => db)],
+              child: MaterialApp(
+                home: RecordEditorPage(
+                  key: ValueKey('editor-type-$incType'),
+                  initialType: incType,
+                ),
+              ),
+            ),
+          );
+          await settle(tester);
+          expect(
+            find.byKey(const Key('record_budget_hint_bar')),
+            findsNothing,
+            reason: 'Expected NO expense total budget hint for type=$incType',
+          );
+        }
 
         await closeCleanly();
       },

@@ -224,7 +224,6 @@ class _WishSummaryBanner extends StatelessWidget {
           realizedTotalMinor: BigInt.zero,
         );
 
-    final nestedBg = tallyNestedSurfaceColor(theme.colorScheme);
     return Card(
       elevation: 0,
       surfaceTintColor: Colors.transparent,
@@ -234,89 +233,69 @@ class _WishSummaryBanner extends StatelessWidget {
       key: const Key('wish_summary_banner'),
       margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         child: Row(
           children: [
             Expanded(
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  color: nestedBg,
-                  borderRadius: BorderRadius.circular(kTallyNestedRadius),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '待实现（${summary.unrealizedCount} 项）',
-                      key: const Key('wish_summary_unrealized_count'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '待实现（${summary.unrealizedCount} 项）',
+                    key: const Key('wish_summary_unrealized_count'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      '¥${formatMinor(summary.unrealizedTotalMinor)}',
+                      key: const Key('wish_summary_unrealized_total'),
                       maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
+                      softWrap: false,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: theme.colorScheme.primary,
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        '¥${formatMinor(summary.unrealizedTotalMinor)}',
-                        key: const Key('wish_summary_unrealized_total'),
-                        maxLines: 1,
-                        softWrap: false,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          color: theme.colorScheme.primary,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 16),
             Expanded(
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  color: nestedBg,
-                  borderRadius: BorderRadius.circular(kTallyNestedRadius),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '已实现（${summary.realizedCount} 项）',
-                      key: const Key('wish_summary_realized_count'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '已实现（${summary.realizedCount} 项）',
+                    key: const Key('wish_summary_realized_count'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      '¥${formatMinor(summary.realizedTotalMinor)}',
+                      key: const Key('wish_summary_realized_total'),
                       maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
+                      softWrap: false,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        '¥${formatMinor(summary.realizedTotalMinor)}',
-                        key: const Key('wish_summary_realized_total'),
-                        maxLines: 1,
-                        softWrap: false,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ],

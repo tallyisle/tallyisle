@@ -170,9 +170,37 @@ void main() {
         promptMode: AutoBillPromptMode.overlay,
         autoConfirmMatchedRules: true,
         enableAccessibilityCapture: false,
+        excludedKeywords: [
+          ' 收款分析 ',
+          '',
+          '生意兴隆',
+          '收款分析',
+          'PromoTag',
+          'promotag',
+        ],
       );
+      expect(custom.excludedKeywords, ['收款分析', '生意兴隆', 'PromoTag']);
       expect(AutoBillSettings.parse(custom.encode()), custom);
       expect(custom.encode(), contains('"androidPromptMode":"overlay"'));
+      expect(
+        custom.encode(),
+        contains('"excludedKeywords":["收款分析","生意兴隆","PromoTag"]'),
+      );
+
+      // Backward compatibility when excludedKeywords is absent in legacy JSON
+      final legacy = AutoBillSettings.parse(
+        '{"v":1,"enableNotificationCapture":true,"androidPromptMode":"silent"}',
+      );
+      expect(legacy.excludedKeywords, isEmpty);
+      expect(legacy.promptMode, AutoBillPromptMode.silent);
+
+      // Max 40 runes per keyword and max 50 keywords enforced
+      final overlong = '甲' * 55;
+      final sixty = [overlong, for (var i = 0; i < 60; i++) 'kw_$i'];
+      final normalized = normalizeAutoBillExcludedKeywords(sixty);
+      expect(normalized, hasLength(50));
+      expect(normalized.first.runes.length, 40);
+      expect(normalized.last, 'kw_48');
     });
 
     test('AI config validation and chat completions URI', () {

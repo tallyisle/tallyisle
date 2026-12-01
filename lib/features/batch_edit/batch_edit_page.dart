@@ -273,11 +273,57 @@ class _BatchEditPageState extends ConsumerState<BatchEditPage> {
     final planLocks = planLocksAsync.value ?? emptyBatchPlanLockSet;
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final loadedBooks = booksAsync.value ?? const <AccountBook>[];
+    final int? barBookId = loadedBooks.isEmpty
+        ? null
+        : (loadedBooks.any((b) => b.id == _bookId)
+              ? _bookId!
+              : (loadedBooks.any((b) => b.id == activeBookId)
+                    ? activeBookId
+                    : loadedBooks.first.id));
+    final barBookName = barBookId == null
+        ? null
+        : loadedBooks.where((b) => b.id == barBookId).firstOrNull?.name;
 
     return Scaffold(
       appBar: AppBar(
         scrolledUnderElevation: isDesktop ? 0 : null,
         title: const Text('账单批量管理'),
+        actions: [
+          if (barBookId != null && barBookName != null)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: TallyTopBarPill(
+                  key: const Key('batch-book-dropdown'),
+                  label: barBookName,
+                  highlighted: barBookId != activeBookId,
+                  onTap: _busy
+                      ? () {}
+                      : () async {
+                          final picked =
+                              await showTallySelectSheetOrDialog<int>(
+                                context,
+                                title: '切换账本',
+                                currentValue: barBookId,
+                                options: [
+                                  for (final b in loadedBooks)
+                                    TallySelectOption<int>(
+                                      value: b.id,
+                                      label: b.name,
+                                    ),
+                                ],
+                              );
+                          if (picked == null || !mounted) return;
+                          setState(() {
+                            _bookId = picked.value;
+                            _selectedIds.clear();
+                          });
+                        },
+                ),
+              ),
+            ),
+        ],
       ),
       body: asyncBody(booksAsync, (books) {
         if (books.isEmpty) {
@@ -319,108 +365,89 @@ class _BatchEditPageState extends ConsumerState<BatchEditPage> {
 
             final bodyColumn = Column(
               children: [
-                TallyFormCard(
-                  margin: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                  padding: const EdgeInsets.all(12),
-                  spacing: 10,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TallySelectField<int>(
-                            key: const Key('batch-book-dropdown'),
-                            label: '当前账本',
-                            enabled: !_busy,
-                            value: effectiveBookId,
-                            options: [
-                              for (final b in books)
-                                TallySelectOption<int>(
-                                  value: b.id,
-                                  label: b.name,
-                                ),
-                            ],
-                            onChanged: (id) {
-                              setState(() {
-                                _bookId = id;
-                                _selectedIds.clear();
-                              });
-                            },
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: const Key('batch-search-input'),
+                          controller: _searchController,
+                          decoration: InputDecoration(
+                            hintText: '搜索分类、备注、账户或金额',
+                            prefixIcon: const Icon(Icons.search, size: 20),
+                            prefixIconConstraints: const BoxConstraints(
+                              minWidth: 38,
+                              minHeight: 0,
+                            ),
+                            isDense: !isDesktop,
+                            contentPadding: isDesktop
+                                ? const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 12,
+                                  )
+                                : const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 10,
+                                  ),
+                            suffixIcon: _keyword.isEmpty
+                                ? null
+                                : IconButton(
+                                    onPressed: () {
+                                      _searchController.clear();
+                                      setState(() => _keyword = '');
+                                    },
+                                    icon: const Icon(Icons.clear, size: 18),
+                                  ),
                           ),
+                          onChanged: (v) => setState(() => _keyword = v),
                         ),
-                        const SizedBox(width: 8),
-                        TallySoftButton(
-                          key: const Key('batch-select-all'),
-                          compact: true,
-                          onPressed: _busy || visibleRecords.isEmpty
-                              ? null
-                              : () => setState(() {
-                                  final editableIds = <String>{
-                                    for (final r in visibleRecords)
-                                      if (_isRecordEditable(r, planLocks))
-                                        r.recordId,
-                                  };
-                                  if (editableIds.isNotEmpty) {
-                                    for (final r in visibleRecords) {
-                                      if (editableIds.contains(r.recordId)) {
-                                        _selectedIds.add(r.recordId);
-                                      } else {
-                                        _selectedIds.remove(r.recordId);
-                                      }
-                                    }
-                                  } else {
-                                    for (final r in visibleRecords) {
-                                      _selectedIds.add(r.recordId);
-                                    }
-                                  }
-                                }),
-                          child: const Text('全选'),
-                        ),
-                        const SizedBox(width: 6),
-                        TallySoftButton(
-                          key: const Key('batch-invert-select'),
-                          compact: true,
-                          onPressed: _busy || visibleRecords.isEmpty
-                              ? null
-                              : () => setState(() {
-                                  for (final r in visibleRecords) {
-                                    if (!_selectedIds.remove(r.recordId)) {
-                                      _selectedIds.add(r.recordId);
-                                    }
-                                  }
-                                }),
-                          child: const Text('反选'),
-                        ),
-                      ],
-                    ),
-                    TextField(
-                      key: const Key('batch-search-input'),
-                      controller: _searchController,
-                      decoration: InputDecoration(
-                        hintText: '搜索分类、备注、账户或金额',
-                        prefixIcon: const Icon(Icons.search),
-                        isDense: !isDesktop,
-                        contentPadding: isDesktop
-                            ? const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 12,
-                              )
-                            : const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 10,
-                              ),
-                        suffixIcon: _keyword.isEmpty
-                            ? null
-                            : IconButton(
-                                onPressed: () {
-                                  _searchController.clear();
-                                  setState(() => _keyword = '');
-                                },
-                                icon: const Icon(Icons.clear),
-                              ),
                       ),
-                      onChanged: (v) => setState(() => _keyword = v),
-                    ),
-                  ],
+                      const SizedBox(width: 8),
+                      TallySoftButton(
+                        key: const Key('batch-select-all'),
+                        compact: true,
+                        onPressed: _busy || visibleRecords.isEmpty
+                            ? null
+                            : () => setState(() {
+                                final editableIds = <String>{
+                                  for (final r in visibleRecords)
+                                    if (_isRecordEditable(r, planLocks))
+                                      r.recordId,
+                                };
+                                if (editableIds.isNotEmpty) {
+                                  for (final r in visibleRecords) {
+                                    if (editableIds.contains(r.recordId)) {
+                                      _selectedIds.add(r.recordId);
+                                    } else {
+                                      _selectedIds.remove(r.recordId);
+                                    }
+                                  }
+                                } else {
+                                  for (final r in visibleRecords) {
+                                    _selectedIds.add(r.recordId);
+                                  }
+                                }
+                              }),
+                        child: const Text('全选'),
+                      ),
+                      const SizedBox(width: 6),
+                      TallySoftButton(
+                        key: const Key('batch-invert-select'),
+                        compact: true,
+                        onPressed: _busy || visibleRecords.isEmpty
+                            ? null
+                            : () => setState(() {
+                                for (final r in visibleRecords) {
+                                  if (!_selectedIds.remove(r.recordId)) {
+                                    _selectedIds.add(r.recordId);
+                                  }
+                                }
+                              }),
+                        child: const Text('反选'),
+                      ),
+                    ],
+                  ),
                 ),
                 Expanded(
                   child: visibleRecords.isEmpty

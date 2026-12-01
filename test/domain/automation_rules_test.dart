@@ -664,6 +664,179 @@ void main() {
         expect(redPacketDisc.money.storageMinor, BigInt.from(1200));
         expect(redPacketDisc.discount?.storageMinor, BigInt.from(100));
         expect(redPacketDisc.merchant, '全家便利店');
+
+        // 6. Alipay monthly QR receipt summary & merchant analysis noise:
+        //    100% blocked in strict and balanced; in relaxed, parses exact ¥3012.90 (never truncated to ¥301.00!).
+        const alipayMonthlySummary =
+            '你11月二维码收款¥3012.90\n祝你生意兴隆，财源不断，点击查看更多收款分析';
+        expect(
+          parsePaymentText(
+            alipayMonthlySummary,
+            packageOrApp: 'com.eg.android.AlipayGphone',
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.strict,
+          ),
+          isNull,
+        );
+        expect(
+          parsePaymentText(
+            alipayMonthlySummary,
+            packageOrApp: 'com.eg.android.AlipayGphone',
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.balanced,
+          ),
+          isNull,
+        );
+        expect(
+          parsePaymentText(
+            alipayMonthlySummary,
+            packageOrApp: 'com.eg.android.AlipayGphone',
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.relaxed,
+          )?.money.storageMinor,
+          BigInt.from(301290),
+        );
+
+        // Even single-line natural-month digest without greeting tail is blocked in strict & balanced:
+        for (final summaryNoise in [
+          '你11月二维码收款¥3012.90',
+          '2026年11月累计消费¥4520.80',
+          '收款月报：本月共收款¥12800.00，点击查看经营分析',
+          '昨日二维码收款¥520.00，查看更多收款汇总',
+          '您的订单¥188.00商品已到达菜鸟驿站，凭取件码1-2-301取件',
+          '本月套餐余量提醒：通用流量剩余12.50元等值权益',
+          '余额宝昨日收益1.28元，万份收益0.45元',
+        ]) {
+          expect(
+            parsePaymentText(
+              summaryNoise,
+              fallbackNowMs: fallbackMs,
+              strictness: AutoBillCaptureStrictness.strict,
+            ),
+            isNull,
+            reason: 'strict must block summary/logistics noise: $summaryNoise',
+          );
+          expect(
+            parsePaymentText(
+              summaryNoise,
+              fallbackNowMs: fallbackMs,
+              strictness: AutoBillCaptureStrictness.balanced,
+            ),
+            isNull,
+            reason:
+                'balanced must block summary/logistics noise: $summaryNoise',
+          );
+        }
+
+        // 7. Uncomma'd >= 1000 amounts & real-time month+day payments pass cleanly with exact minor units:
+        final realDec1Qr = parsePaymentText(
+          '支付宝通知\n12月1日二维码收款到账 ¥3012.90',
+          packageOrApp: 'com.eg.android.AlipayGphone',
+          fallbackNowMs: fallbackMs,
+          strictness: AutoBillCaptureStrictness.strict,
+        )!;
+        expect(realDec1Qr.recordType, RecordType.income);
+        expect(realDec1Qr.money.storageMinor, BigInt.from(301290));
+
+        final uncommaThousand = parsePaymentText(
+          '【招商银行】您尾号8888卡于11月11日12:30消费1000.00元，商户：数码专卖店',
+          fallbackNowMs: fallbackMs,
+          strictness: AutoBillCaptureStrictness.strict,
+        )!;
+        expect(uncommaThousand.money.storageMinor, BigInt.from(100000));
+        expect(uncommaThousand.merchant, '数码专卖店');
+
+        final uncommaTenThousand = parsePaymentText(
+          '微信支付\n京东商城\n-¥12345.67',
+          packageOrApp: 'com.tencent.mm',
+          fallbackNowMs: fallbackMs,
+          strictness: AutoBillCaptureStrictness.strict,
+        )!;
+        expect(uncommaTenThousand.money.storageMinor, BigInt.from(1234567));
+
+        // 8. Re-calibrated strict vs balanced vs relaxed tiers:
+        //    - Multi-line WeChat voucher with unsigned ¥ still passes strict:
+        final wechatUnsignedVoucher = parsePaymentText(
+          '微信支付\n瑞幸咖啡\n¥18.50',
+          packageOrApp: 'com.tencent.mm',
+          fallbackNowMs: fallbackMs,
+          strictness: AutoBillCaptureStrictness.strict,
+        )!;
+        expect(wechatUnsignedVoucher.money.storageMinor, BigInt.from(1850));
+        expect(wechatUnsignedVoucher.merchant, '瑞幸咖啡');
+
+        //    - Context-free ¥XX or XX元 or bare unsigned decimal lines are blocked in BOTH strict and balanced:
+        for (final contextFree in ['热搜商品参考价 ¥299.00', '本月套餐月租59元', '12.05']) {
+          expect(
+            parsePaymentText(
+              contextFree,
+              fallbackNowMs: fallbackMs,
+              strictness: AutoBillCaptureStrictness.strict,
+            ),
+            isNull,
+            reason: 'strict must reject context-free: $contextFree',
+          );
+          expect(
+            parsePaymentText(
+              contextFree,
+              fallbackNowMs: fallbackMs,
+              strictness: AutoBillCaptureStrictness.balanced,
+            ),
+            isNull,
+            reason: 'balanced must reject context-free: $contextFree',
+          );
+          expect(
+            parsePaymentText(
+              contextFree,
+              fallbackNowMs: fallbackMs,
+              strictness: AutoBillCaptureStrictness.relaxed,
+            ),
+            isNotNull,
+            reason: 'relaxed catch-all accepts: $contextFree',
+          );
+        }
+
+        //    - Bare unsigned decimal line even under WeChat title is rejected in strict & balanced:
+        expect(
+          parsePaymentText(
+            '微信支付\n版本说明\n12.05',
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.balanced,
+          ),
+          isNull,
+        );
+
+        //    - Context-bearing ¥XX without explicit action verb is blocked in strict, allowed in balanced:
+        const orderContextNotice = '京东订单商品 ¥1089.50';
+        expect(
+          parsePaymentText(
+            orderContextNotice,
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.strict,
+          ),
+          isNull,
+        );
+        expect(
+          parsePaymentText(
+            orderContextNotice,
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.balanced,
+          )?.money.storageMinor,
+          BigInt.from(108950),
+        );
+
+        // 9. User-configured excludedKeywords reject matching texts case-insensitively across ALL tiers:
+        for (final tier in AutoBillCaptureStrictness.values) {
+          expect(
+            parsePaymentText(
+              '微信支付\n公司内部测试商户 InternalPay\n付款 ¥128.00',
+              fallbackNowMs: fallbackMs,
+              strictness: tier,
+              excludedKeywords: const ['internalpay', '测试红包'],
+            ),
+            isNull,
+          );
+        }
       },
     );
   });
@@ -1001,10 +1174,8 @@ void main() {
       },
     );
 
-    test(
-      'parseOcrBillCandidates: bill detail page, 合计 N件, colloquial lines',
-      () {
-        const detail = """
+    test('parseOcrBillCandidates: bill detail page, 合计 N件, colloquial lines', () {
+      const detail = """
 账单详情
 瑞幸咖啡
 -18.50
@@ -1013,49 +1184,78 @@ void main() {
 商品 生椰拿铁
 支付方式 招商银行储蓄卡(1234)
 """;
-        final d = parseOcrBillCandidates(
-          detail,
-          defaultYear: 2026,
-          fallbackTimeMs: 1762800000000,
-        );
-        expect(d, hasLength(1));
-        expect(d.single.merchant, '瑞幸咖啡');
-        expect(d.single.money.storageMinor, BigInt.from(1850));
-        expect(d.single.accountHint, '招商银行储蓄卡(1234)');
-        expect(d.single.remark, '瑞幸咖啡 生椰拿铁');
-        expect(d.single.categoryHint, '餐饮');
-        expect(
-          d.single.recordTimeMs,
-          DateTime(2026, 11, 10, 9, 15, 22).millisecondsSinceEpoch,
-        );
+      final d = parseOcrBillCandidates(
+        detail,
+        defaultYear: 2026,
+        fallbackTimeMs: 1762800000000,
+      );
+      expect(d, hasLength(1));
+      expect(d.single.merchant, '瑞幸咖啡');
+      expect(d.single.money.storageMinor, BigInt.from(1850));
+      expect(d.single.accountHint, '招商银行储蓄卡(1234)');
+      expect(d.single.remark, '瑞幸咖啡 生椰拿铁');
+      expect(d.single.categoryHint, '餐饮');
+      expect(
+        d.single.recordTimeMs,
+        DateTime(2026, 11, 10, 9, 15, 22).millisecondsSinceEpoch,
+      );
 
-        const receipt = """
+      const receipt = """
 永辉超市
 2026-11-11 10:20
 苹果 12.80
 牛奶 9.90
 合计 2件 22.70
 """;
-        final r = parseOcrBillCandidates(
-          receipt,
-          defaultYear: 2026,
-          fallbackTimeMs: 1762800000000,
-        );
-        expect(r.single.money.storageMinor, BigInt.from(2270));
+      final r = parseOcrBillCandidates(
+        receipt,
+        defaultYear: 2026,
+        fallbackTimeMs: 1762800000000,
+      );
+      expect(r.single.money.storageMinor, BigInt.from(2270));
 
-        const notes = "早饭包子8.5元\n午饭外卖25元\n打车三十二块\n随便写写";
-        final n = parseOcrBillCandidates(
-          notes,
-          defaultYear: 2026,
-          fallbackTimeMs: 1762800000000,
-        );
-        expect(n.map((c) => c.money.storageMinor), [
-          BigInt.from(850),
-          BigInt.from(2500),
-          BigInt.from(3200),
-        ]);
-        expect(n[2].categoryHint, '交通');
-      },
-    );
+      // Uncomma'd >= 1000 amounts in OCR detail, ledger list, and receipt never truncate:
+      const largeLedger = """
+2026年11月
+11月10日 09:15
+家电卖场
+-3012.90
+11月11日 14:00 数码商城 -1000.00
+""";
+      final largeItems = parseOcrBillCandidates(
+        largeLedger,
+        defaultYear: 2026,
+        fallbackTimeMs: 1762800000000,
+      );
+      expect(largeItems.map((e) => e.money.storageMinor).toList(), [
+        BigInt.from(301290),
+        BigInt.from(100000),
+      ]);
+
+      const largeReceipt = """
+顺电家电
+2026-11-11 16:00
+实付金额: ¥3012.90
+""";
+      final lr = parseOcrBillCandidates(
+        largeReceipt,
+        defaultYear: 2026,
+        fallbackTimeMs: 1762800000000,
+      );
+      expect(lr.single.money.storageMinor, BigInt.from(301290));
+
+      const notes = "早饭包子8.5元\n午饭外卖25元\n打车三十二块\n随便写写";
+      final n = parseOcrBillCandidates(
+        notes,
+        defaultYear: 2026,
+        fallbackTimeMs: 1762800000000,
+      );
+      expect(n.map((c) => c.money.storageMinor), [
+        BigInt.from(850),
+        BigInt.from(2500),
+        BigInt.from(3200),
+      ]);
+      expect(n[2].categoryHint, '交通');
+    });
   });
 }

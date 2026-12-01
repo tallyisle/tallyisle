@@ -317,6 +317,9 @@ final class AutoBillService {
           enableAccessibilityCapture: effective.enableAccessibilityCapture,
           promptMode: effective.promptMode.wireKey,
           captureStrictness: effective.captureStrictness.wireKey,
+          excludedKeywords: normalizeAutoBillExcludedKeywords(
+            effective.excludedKeywords,
+          ),
           categories: [
             for (final c in cats)
               if (!c.isHide &&
@@ -442,6 +445,9 @@ final class AutoBillService {
         ? null
         : channel!.trim();
     final settings = await getSettings();
+    final normalizedExcluded = normalizeAutoBillExcludedKeywords(
+      settings.excludedKeywords,
+    );
     final payload = <Object?>[
       'auto-bill-ingest-v2',
       rawText,
@@ -451,6 +457,7 @@ final class AutoBillService {
       normalizedChannel,
       allowAutoConfirm,
       settings.captureStrictness.wireKey,
+      if (normalizedExcluded.isNotEmpty) normalizedExcluded,
     ];
     final replay = await _replayIfCommitted(commandId, payload);
     if (replay != null) return AutoBillIngestOutcome.decode(replay);
@@ -462,6 +469,7 @@ final class AutoBillService {
       fallbackMs: fallbackMs,
       allowFallbacks: !allowNonPaymentSkip,
       strictness: settings.captureStrictness,
+      excludedKeywords: normalizedExcluded,
     );
 
     var executed = false;
@@ -552,12 +560,19 @@ final class AutoBillService {
     required int fallbackMs,
     required bool allowFallbacks,
     required AutoBillCaptureStrictness strictness,
+    List<String> excludedKeywords = const [],
   }) async {
+    final normalized = rawText.replaceAll('\r\n', '\n').trim();
+    if (normalized.isEmpty) return null;
+    if (matchesAutoBillExcludedKeywords(normalized, excludedKeywords)) {
+      return null;
+    }
     final parsed = parsePaymentText(
       rawText,
       packageOrApp: packageName,
       fallbackNowMs: fallbackMs,
       strictness: strictness,
+      excludedKeywords: excludedKeywords,
     );
     if (parsed != null) return _IngestCandidate.fromPayment(parsed);
     if (!allowFallbacks) return null;
@@ -1057,11 +1072,15 @@ final class AutoBillService {
         !effective.enableAccessibilityCapture) {
       return const AutoBillIngestOutcome.skipped();
     }
+    final normalizedExcluded = normalizeAutoBillExcludedKeywords(
+      effective.excludedKeywords,
+    );
     final cmdHash = sha256
         .convert(
           utf8.encode(
             '${ev.packageName}|${ev.capturedAtMs}|${ev.rawText}|$index|'
             '${effective.captureStrictness.wireKey}'
+            '${normalizedExcluded.isEmpty ? '' : '|ex:${normalizedExcluded.join('\u0000')}'}'
             '${forceDraftOnly ? '|draft' : ''}',
           ),
         )

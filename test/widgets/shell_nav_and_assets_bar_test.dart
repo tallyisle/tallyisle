@@ -313,6 +313,15 @@ void main() {
         final instRect = tester.getRect(instFinder);
         final depRect = tester.getRect(depFinder);
 
+        // Flattened quick bar: no inner Material boxes wrapping each quick item.
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('assets-quick-bar')),
+            matching: find.byType(Material),
+          ),
+          findsOneWidget,
+        );
+
         // Identical vertical dy center proves all 3 items stay on 1 single row!
         expect(
           (instRect.center.dy - debtsRect.center.dy).abs(),

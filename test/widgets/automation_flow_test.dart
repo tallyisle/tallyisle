@@ -418,6 +418,61 @@ void main() {
       await settle(tester);
       expect(autoBridge.lastSyncedConfig?.captureStrictness, 'strict');
 
+      // Custom excluded keywords: add chip, sync to native, block matching capture, then delete chip
+      final excludeInput = find.byKey(
+        const Key('auto_bill_exclude_keyword_input'),
+      );
+      final addExcludeBtn = find.byKey(
+        const Key('auto_bill_add_exclude_keyword_button'),
+      );
+      await tester.ensureVisible(excludeInput);
+      await settle(tester);
+      await tester.enterText(excludeInput, ' 收款分析 ');
+      await tester.tap(addExcludeBtn);
+      await settle(tester);
+      expect(
+        find.byKey(const Key('auto_bill_exclude_chip_收款分析')),
+        findsOneWidget,
+      );
+      expect(autoBridge.lastSyncedConfig?.excludedKeywords, ['收款分析']);
+
+      await tester.enterText(excludeInput, '内测跳过词');
+      await tester.tap(addExcludeBtn);
+      await settle(tester);
+      expect(
+        find.byKey(const Key('auto_bill_exclude_chip_内测跳过词')),
+        findsOneWidget,
+      );
+      expect(autoBridge.lastSyncedConfig?.excludedKeywords, ['收款分析', '内测跳过词']);
+
+      // Simulate a live capture matching '内测跳过词' -> must be skipped (0 drafts)
+      autoBridge.simulateCapturedEvent(
+        const CapturedPaymentEvent(
+          packageName: 'com.tencent.mm',
+          rawText: '微信支付\n内测跳过词咖啡店\n付款 ¥28.00',
+          capturedAtMs: 1762860500000,
+        ),
+      );
+      await settle(tester);
+      expect(
+        await tester.runAsync(
+          () => AutoBillService(db, bridge: autoBridge).listDrafts(),
+        ),
+        isEmpty,
+      );
+
+      // Remove '内测跳过词' via InputChip delete callback
+      final chipWidget = tester.widget<InputChip>(
+        find.byKey(const Key('auto_bill_exclude_chip_内测跳过词')),
+      );
+      chipWidget.onDeleted!();
+      await settle(tester);
+      expect(
+        find.byKey(const Key('auto_bill_exclude_chip_内测跳过词')),
+        findsNothing,
+      );
+      expect(autoBridge.lastSyncedConfig?.excludedKeywords, ['收款分析']);
+
       // Switches update live in-place without closing the sheet
       final autoConfirmSwitch = find.byKey(
         const Key('auto_bill_auto_confirm_switch'),
@@ -784,9 +839,42 @@ void main() {
       expect(clipboardReadCalls, 0);
       expect(find.byKey(const Key('smart_quick_sheet')), findsOneWidget);
 
+      // SmartQuickSheet renders input directly without outer Card nesting, and all 3 buttons sit on 1 row
+      expect(
+        find.ancestor(
+          of: find.byKey(const Key('smart_quick_text_input')),
+          matching: find.byType(Card),
+        ),
+        findsNothing,
+      );
+      final pickRect = tester.getRect(
+        find.byKey(const Key('smart_quick_pick_image_button')),
+      );
+      final pasteRect = tester.getRect(
+        find.byKey(const Key('smart_quick_paste_button')),
+      );
+      final parseRect = tester.getRect(
+        find.byKey(const Key('smart_quick_parse_button')),
+      );
+      expect((pickRect.top - pasteRect.top).abs(), lessThan(2.0));
+      expect((pasteRect.top - parseRect.top).abs(), lessThan(2.0));
+      expect(find.text('选图识账'), findsOneWidget);
+      expect(find.text('粘贴识别'), findsOneWidget);
+      expect(find.text('智能识别'), findsOneWidget);
+      // Empty input -> TallySoftButton; non-empty input -> accented FilledButton
+      expect(
+        tester.widget(find.byKey(const Key('smart_quick_parse_button'))),
+        isA<TallySoftButton>(),
+      );
+
       await tester.enterText(
         find.byKey(const Key('smart_quick_text_input')),
         '早饭买煎饼微信花了9块5',
+      );
+      await tester.pump();
+      expect(
+        tester.widget(find.byKey(const Key('smart_quick_parse_button'))),
+        isA<FilledButton>(),
       );
       await tester.tap(find.byKey(const Key('smart_quick_parse_button')));
       await settle(tester);
@@ -1512,6 +1600,23 @@ void main() {
         );
         await settle(tester);
         expectZeroOverflowAndZeroTruncation('$vpName AutoBillPage(smart)');
+        // Single-line compact OcrProviderStatusCard strip + single-row 3-button bar
+        final statusCardRect = tester.getRect(
+          find.byKey(const Key('ocr_provider_status_card')),
+        );
+        expect(statusCardRect.height, lessThanOrEqualTo(64.0));
+        expect(find.textContaining('本机离线识图引擎开箱即用'), findsNothing);
+        final hubPickRect = tester.getRect(
+          find.byKey(const Key('smart_quick_pick_image_button')),
+        );
+        final hubPasteRect = tester.getRect(
+          find.byKey(const Key('smart_quick_paste_button')),
+        );
+        final hubParseRect = tester.getRect(
+          find.byKey(const Key('smart_quick_parse_button')),
+        );
+        expect((hubPickRect.top - hubPasteRect.top).abs(), lessThan(2.0));
+        expect((hubPasteRect.top - hubParseRect.top).abs(), lessThan(2.0));
 
         await tester.enterText(
           find.byKey(const Key('smart_quick_text_input')),

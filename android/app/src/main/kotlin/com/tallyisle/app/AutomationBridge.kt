@@ -277,6 +277,10 @@ class AutomationBridge(
             "syncAndroidAutoBillConfig" -> {
                 val categories = call.argument<List<Map<*, *>>>("categories").orEmpty()
                 val assets = call.argument<List<Map<*, *>>>("assets").orEmpty()
+                val rawExcluded = call.argument<List<*>>("excludedKeywords").orEmpty()
+                val excludedKeywords = rawExcluded.mapNotNull { item ->
+                    (item as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                }
                 AutoBillNativeInbox.saveConfig(
                     context = appContext,
                     enableNotificationCapture =
@@ -289,6 +293,7 @@ class AutomationBridge(
                     assets = assets,
                     captureStrictness = call.argument<String>("captureStrictness")
                         ?: AutoBillNativeInbox.STRICTNESS_STRICT,
+                    excludedKeywords = excludedKeywords,
                 )
                 result.success(true)
             }

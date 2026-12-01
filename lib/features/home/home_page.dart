@@ -616,44 +616,33 @@ class HomePendingDraftsBanner extends StatelessWidget {
         color: scheme.secondaryContainer,
         borderRadius: BorderRadius.circular(kTallyCardRadius),
         clipBehavior: Clip.antiAlias,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Row(
-            children: [
-              Icon(
-                Icons.bolt_rounded,
-                size: 18,
-                color: scheme.onSecondaryContainer,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '有 $draftCount 笔智能识别账单待确认',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: scheme.onSecondaryContainer,
-                    fontWeight: FontWeight.w600,
+        child: InkWell(
+          key: const Key('home_pending_drafts_action'),
+          borderRadius: BorderRadius.circular(kTallyCardRadius),
+          onTap: () => context.push('/automation/auto-bill?tab=drafts'),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.bolt_rounded,
+                  size: 18,
+                  color: scheme.onSecondaryContainer,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '有 $draftCount 笔智能识别账单待确认',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSecondaryContainer,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              TallySoftButton(
-                key: const Key('home_pending_drafts_action'),
-                compact: true,
-                minimumSize: const Size(0, 30),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 4,
-                ),
-                onPressed: () =>
-                    context.push('/automation/auto-bill?tab=drafts'),
-                child: const FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text('去核对', maxLines: 1, softWrap: false),
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

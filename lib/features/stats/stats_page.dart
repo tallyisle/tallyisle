@@ -14,7 +14,7 @@ import '../../domain/rules/billing_period.dart';
 import '../../domain/rules/category_stats.dart';
 import '../../domain/rules/tag_stats.dart';
 import '../books/book_switcher_modal.dart';
-import '../budget/budget_widgets.dart' show tonalCardColor, tonalNestedColor;
+import '../budget/budget_widgets.dart' show tonalCardColor;
 import '../common/catalog_icons.dart';
 import '../common/common.dart';
 import '../common/year_month_picker_dialog.dart';
@@ -240,10 +240,22 @@ class _StatsPageState extends ConsumerState<StatsPage> {
       child: card,
     );
 
+    Widget buildControlBar({required EdgeInsetsGeometry padding}) =>
+        _StatsStickyControlBar(
+          key: const Key('stats-sticky-control-bar'),
+          granularity: granularity,
+          dimension: dimension,
+          padding: padding,
+          onSelectGranularity: (kind) => _switchGranularity(kind, activePeriod),
+          onSelectDimension: (dim) =>
+              ref.read(statsHubDimensionProvider.notifier).setDimension(dim),
+        );
+
     final stackedList = ListView(
       key: const Key('stats-hub-list'),
-      padding: const EdgeInsets.only(top: 6, bottom: 32),
+      padding: const EdgeInsets.only(top: 4, bottom: 32),
       children: [
+        buildControlBar(padding: const EdgeInsets.symmetric(horizontal: 16)),
         gutter(overviewTrendCard),
         gutter(categoryCard),
         gutter(topBillsCard),
@@ -351,19 +363,10 @@ class _StatsPageState extends ConsumerState<StatsPage> {
       ),
     ];
 
-    final stickyControlBar = _StatsStickyControlBar(
-      key: const Key('stats-sticky-control-bar'),
-      granularity: granularity,
-      dimension: dimension,
-      onSelectGranularity: (kind) => _switchGranularity(kind, activePeriod),
-      onSelectDimension: (dim) =>
-          ref.read(statsHubDimensionProvider.notifier).setDimension(dim),
-    );
-
     final Widget scrollBody = isExpandedDesktop
         ? SingleChildScrollView(
             key: const Key('stats-hub-list'),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
             child: Center(
               child: ConstrainedBox(
                 key: const Key('stats-desktop-grid'),
@@ -371,6 +374,8 @@ class _StatsPageState extends ConsumerState<StatsPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    buildControlBar(padding: EdgeInsets.zero),
+                    const SizedBox(height: 8),
                     overviewTrendCard,
                     const SizedBox(height: 16),
                     Row(
@@ -473,12 +478,7 @@ class _StatsPageState extends ConsumerState<StatsPage> {
               ),
               actions: appBarActions,
             ),
-      body: Column(
-        children: [
-          stickyControlBar,
-          Expanded(child: scrollBody),
-        ],
-      ),
+      body: scrollBody,
     );
   }
 
@@ -494,7 +494,7 @@ class _StatsPageState extends ConsumerState<StatsPage> {
 }
 
 // ---------------------------------------------------------------------------
-// Sticky 48dp Control Bar
+// Inline Control Bar (scrolls naturally with content)
 // ---------------------------------------------------------------------------
 
 class _StatsStickyControlBar extends StatelessWidget {
@@ -504,12 +504,14 @@ class _StatsStickyControlBar extends StatelessWidget {
     required this.dimension,
     required this.onSelectGranularity,
     required this.onSelectDimension,
+    this.padding = const EdgeInsets.symmetric(horizontal: 16),
   });
 
   final StatRangeKind granularity;
   final StatDimension dimension;
   final ValueChanged<StatRangeKind> onSelectGranularity;
   final ValueChanged<StatDimension> onSelectDimension;
+  final EdgeInsetsGeometry padding;
 
   @override
   Widget build(BuildContext context) {
@@ -517,7 +519,6 @@ class _StatsStickyControlBar extends StatelessWidget {
     final scheme = theme.colorScheme;
     final isYear = granularity == StatRangeKind.year;
     final isExpense = dimension == StatDimension.expense;
-    final isExpandedDesktop = DesktopAdaptive.isExpandedDesktop(context);
 
     final rowContent = Row(
       children: [
@@ -546,25 +547,12 @@ class _StatsStickyControlBar extends StatelessWidget {
     );
 
     return Material(
-      color: scheme.surface,
+      color: Colors.transparent,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
       child: SizedBox(
-        height: 48,
-        child: isExpandedDesktop
-            ? Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1360),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: rowContent,
-                  ),
-                ),
-              )
-            : Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: rowContent,
-              ),
+        height: 36,
+        child: Padding(padding: padding, child: rowContent),
       ),
     );
   }
@@ -750,31 +738,63 @@ class _StatsOverviewTrendCardState
                 return Row(
                   children: [
                     Expanded(
-                      child: _MetricColumn(
-                        label: '总支出',
-                        value: '¥${formatMinor(summary.expense)}',
-                        valueColor: expenseColor,
-                        emphasized: isExpense,
+                      child: InkWell(
+                        key: const Key('stats-overview-tap-expense'),
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () => ref
+                            .read(statsHubDimensionProvider.notifier)
+                            .setDimension(StatDimension.expense),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 4,
+                          ),
+                          child: _MetricColumn(
+                            label: '总支出',
+                            value: '¥${formatMinor(summary.expense)}',
+                            valueColor: expenseColor,
+                            emphasized: isExpense,
+                          ),
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 4),
                     Expanded(
-                      child: _MetricColumn(
-                        label: '总收入',
-                        value: '¥${formatMinor(summary.income)}',
-                        valueColor: incomeColor,
-                        emphasized: !isExpense,
+                      child: InkWell(
+                        key: const Key('stats-overview-tap-income'),
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () => ref
+                            .read(statsHubDimensionProvider.notifier)
+                            .setDimension(StatDimension.income),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 4,
+                          ),
+                          child: _MetricColumn(
+                            label: '总收入',
+                            value: '¥${formatMinor(summary.income)}',
+                            valueColor: incomeColor,
+                            emphasized: !isExpense,
+                          ),
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 4),
                     Expanded(
-                      child: _MetricColumn(
-                        label: '结余',
-                        value: balanceText,
-                        valueColor: balance < BigInt.zero
-                            ? expenseColor
-                            : scheme.onSurface,
-                        emphasized: false,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 4,
+                        ),
+                        child: _MetricColumn(
+                          label: '结余',
+                          value: balanceText,
+                          valueColor: balance < BigInt.zero
+                              ? expenseColor
+                              : scheme.onSurface,
+                          emphasized: false,
+                        ),
                       ),
                     ),
                   ],
@@ -809,14 +829,10 @@ class _StatsOverviewTrendCardState
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Container(
+                    Padding(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: tonalNestedColor(context),
-                        borderRadius: BorderRadius.circular(10),
+                        horizontal: 4,
+                        vertical: 2,
                       ),
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
@@ -2087,14 +2103,10 @@ class _StatsMonthlyBillsCardState
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Container(
+                    Padding(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        color: tonalNestedColor(context),
-                        borderRadius: BorderRadius.circular(12),
+                        horizontal: 4,
+                        vertical: 4,
                       ),
                       child: Row(
                         children: [

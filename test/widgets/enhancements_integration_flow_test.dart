@@ -497,10 +497,18 @@ void main() {
       await _settle(tester);
 
       // Enable automatic multi-device cloud sync on Device B (`auto_cloud_sync_switch`).
+      await tester.tap(
+        find.byKey(const Key('backup_open_strategy_sheet_button')),
+      );
+      await _settle(tester);
       final autoSyncSwitchB = find.byKey(const Key('auto_cloud_sync_switch'));
       await tester.ensureVisible(autoSyncSwitchB);
       await _settle(tester);
       await tester.tap(autoSyncSwitchB);
+      await _settle(tester);
+      await tester.tap(
+        find.byKey(const Key('backup_strategy_sheet_done_button')),
+      );
       await _settle(tester);
 
       await _goBack(tester);

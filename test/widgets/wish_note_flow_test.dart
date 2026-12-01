@@ -77,7 +77,17 @@ void main() {
       await tester.pumpWidget(buildApp(db, const WishesPage()));
       await settle(tester);
 
-      expect(find.byKey(const Key('wish_summary_banner')), findsOneWidget);
+      final summaryBanner = find.byKey(const Key('wish_summary_banner'));
+      expect(summaryBanner, findsOneWidget);
+      expect(
+        find.descendant(
+          of: summaryBanner,
+          matching: find.byWidgetPredicate(
+            (w) => w is Container && w.decoration is BoxDecoration,
+          ),
+        ),
+        findsNothing,
+      );
       expect(find.text('待实现（1 项）'), findsOneWidget);
       expect(find.text('¥3200.00'), findsWidgets);
       expect(find.byKey(Key('wish_deadline_$overdueId')), findsOneWidget);

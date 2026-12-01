@@ -81,6 +81,18 @@ void main() {
 
       expect(find.byKey(const Key('budget_page')), findsOneWidget);
       expect(find.text('未设置当期预算'), findsOneWidget);
+      // Flattened single-layer cards: period bar is not a Card, summary card has no ancestor Card
+      expect(
+        tester.widget(find.byKey(const Key('budget_period_bar'))),
+        isNot(isA<Card>()),
+      );
+      expect(
+        find.ancestor(
+          of: find.byKey(const Key('budget_summary_card')),
+          matching: find.byType(Card),
+        ),
+        findsNothing,
+      );
 
       // 1. Set total budget to 1800.00
       await tester.tap(find.byKey(const Key('set_total_budget_button')));
@@ -118,7 +130,11 @@ void main() {
       // 3. Verify R7: total budget automatically upscaled to 2100.00!
       expect(find.text('¥2100.00'), findsWidgets);
 
-      // 4. Tap the category budget card to drill down
+      // 4. Tap the category budget row (flattened, not a nested Card) to drill down
+      expect(
+        tester.widget(find.byKey(const Key('category_budget_card_1'))),
+        isNot(isA<Card>()),
+      );
       await tester.tap(find.byKey(const Key('category_budget_card_1')));
       await settle(tester);
 
