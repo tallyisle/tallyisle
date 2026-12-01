@@ -430,7 +430,9 @@ void main() {
       await _settle(tester);
       await tester.tap(syncNowBtnA);
       await _settle(tester);
-      expect(find.textContaining('已推送最新快照至云端（版本 r1）'), findsWidgets);
+      expect(find.textContaining('已推送最新数据至云端'), findsWidgets);
+      expect(find.textContaining('版本 r'), findsNothing);
+      expect(find.textContaining('r1'), findsNothing);
 
       // Now mount Device B (fresh empty DB) on TallyIsleApp.
       await tester.pumpWidget(
@@ -469,6 +471,13 @@ void main() {
       );
       await _settle(tester);
       await tester.tap(find.byKey(const Key('me-backup')));
+      await _settle(tester);
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('cloud_backend_selector')),
+          matching: find.text('S3 存储'),
+        ),
+      );
       await _settle(tester);
       await tester.tap(find.byKey(const Key('open_s3_config_button')));
       await _settle(tester);

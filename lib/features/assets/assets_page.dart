@@ -381,13 +381,13 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
         leading: isPopupModal ? const CloseButton() : null,
         title: Text(isManagementMode ? '账户管理' : '资产'),
         actions: [
-          IconButton(
+          TallyAppBarIconButton(
             tooltip: hidden ? '显示金额' : '隐藏金额',
             icon: Icon(hidden ? Icons.visibility_off : Icons.visibility),
             onPressed: () => _toggleHidden(!hidden),
           ),
           if (!isManagementMode)
-            IconButton(
+            TallyAppBarIconButton(
               key: const Key('assets-display-settings-btn'),
               tooltip: '显示与分组设置',
               icon: const Icon(Icons.tune_rounded),
@@ -395,7 +395,10 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
             ),
           if (isDesktop)
             Padding(
-              padding: const EdgeInsets.only(right: 12, left: 4),
+              padding: const EdgeInsets.only(
+                right: kTallyPageHorizontalPadding,
+                left: 4,
+              ),
               child: TallySoftButton.icon(
                 key: const Key('add-asset'),
                 compact: true,
@@ -404,13 +407,15 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                 label: const Text('添加账户'),
               ),
             )
-          else
-            IconButton(
+          else ...[
+            TallyAppBarIconButton(
               key: const Key('add-asset'),
               tooltip: '添加账户',
               icon: const Icon(Icons.add_rounded),
               onPressed: _openCreateAsset,
             ),
+            const SizedBox(width: kTallyAppBarActionsTrailingGap),
+          ],
         ],
       ),
       body: assets.when(

@@ -174,6 +174,25 @@ void main() {
       await tester.tap(find.byKey(const Key('me-backup')));
       await _settle(tester);
       expect(find.byKey(const Key('backup_page')), findsOneWidget);
+      expect(find.byKey(const Key('open_webdav_config_button')), findsNothing);
+      expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
+      expect(find.byKey(const Key('cloud_sync_now_button')), findsNothing);
+      expect(find.text('云端历史备份'), findsNothing);
+
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('cloud_backend_selector')),
+          matching: find.text('WebDAV'),
+        ),
+      );
+      await _settle(tester);
+      expect(
+        find.byKey(const Key('open_webdav_config_button')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
+      expect(find.byKey(const Key('cloud_sync_now_button')), findsOneWidget);
+      expect(find.text('云端历史备份'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('open_webdav_config_button')));
       await _settle(tester);

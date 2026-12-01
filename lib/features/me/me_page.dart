@@ -19,6 +19,7 @@ import '../batch_edit/batch_edit_page.dart';
 import '../books/books_page.dart';
 import '../budget/budget_page.dart';
 import '../categories/categories_page.dart';
+import '../common/common.dart';
 import '../csv_transfer/csv_import_page.dart';
 import '../currencies/currencies_page.dart';
 import '../debt/debt_page.dart';
@@ -100,6 +101,7 @@ final class _MeSectionData {
 List<_MeSectionData> _buildMeSections({
   required bool showAndroidWidgets,
   required int draftCount,
+  required bool includeSystemSection,
 }) => [
   const _MeSectionData(
     title: '基础管理',
@@ -201,6 +203,12 @@ List<_MeSectionData> _buildMeSections({
         title: '账单导入与导出',
         route: '/import/csv',
       ),
+      _MeMenuEntry(
+        key: Key('me-data-health'),
+        icon: Icons.health_and_safety_outlined,
+        title: '数据体检',
+        route: '/settings/data-health',
+      ),
     ],
   ),
   const _MeSectionData(
@@ -277,36 +285,31 @@ List<_MeSectionData> _buildMeSections({
       ),
     ],
   ),
-  const _MeSectionData(
-    title: '安全与系统设置',
-    accent: _SectionAccent.system,
-    entries: [
-      _MeMenuEntry(
-        key: Key('me-app-lock'),
-        icon: Icons.lock_outline,
-        title: '应用安全锁',
-        route: '/security/app-lock',
-      ),
-      _MeMenuEntry(
-        key: Key('me-settings'),
-        icon: Icons.tune_outlined,
-        title: '系统与首页设置',
-        route: '/settings',
-      ),
-      _MeMenuEntry(
-        key: Key('me-data-health'),
-        icon: Icons.health_and_safety_outlined,
-        title: '数据体检',
-        route: '/settings/data-health',
-      ),
-      _MeMenuEntry(
-        key: Key('me-about'),
-        icon: Icons.help_outline,
-        title: '帮助与关于',
-        route: '/about',
-      ),
-    ],
-  ),
+  if (includeSystemSection)
+    const _MeSectionData(
+      title: '安全与系统设置',
+      accent: _SectionAccent.system,
+      entries: [
+        _MeMenuEntry(
+          key: Key('me-app-lock'),
+          icon: Icons.lock_outline,
+          title: '应用安全锁',
+          route: '/security/app-lock',
+        ),
+        _MeMenuEntry(
+          key: Key('me-settings'),
+          icon: Icons.tune_outlined,
+          title: '系统与首页设置',
+          route: '/settings',
+        ),
+        _MeMenuEntry(
+          key: Key('me-about'),
+          icon: Icons.help_outline,
+          title: '帮助与关于',
+          route: '/about',
+        ),
+      ],
+    ),
 ];
 
 const Set<String> _supportedEmbeddedRoutes = <String>{
@@ -712,12 +715,14 @@ class _MePageState extends ConsumerState<MePage> {
         _selectedTarget = target;
       }
     }
+    final isExpandedDesktop = DesktopAdaptive.isExpandedDesktop(context);
     final sections = _buildMeSections(
       showAndroidWidgets: showAndroidWidgets,
       draftCount: showBadgeDots ? draftCount : 0,
+      includeSystemSection: isExpandedDesktop,
     );
 
-    if (DesktopAdaptive.isExpandedDesktop(context)) {
+    if (isExpandedDesktop) {
       final directoryBg = isDark
           ? scheme.surfaceContainerLowest
           : Color.lerp(scheme.surface, scheme.surfaceContainerLow, 0.65)!;
@@ -804,13 +809,42 @@ class _MePageState extends ConsumerState<MePage> {
             0.55,
           )!;
 
+    final cardAppBar = AppBar(
+      backgroundColor: scheme.surface,
+      surfaceTintColor: Colors.transparent,
+      scrolledUnderElevation: 0,
+      titleSpacing: 16,
+      title: const Text('更多'),
+      actions: [
+        TallyAppBarIconButton(
+          key: const Key('me-app-lock'),
+          tooltip: '应用安全锁',
+          icon: const Icon(Icons.lock_outline),
+          onPressed: () => context.push('/security/app-lock'),
+        ),
+        TallyAppBarIconButton(
+          key: const Key('me-settings'),
+          tooltip: '系统与首页设置',
+          icon: const Icon(Icons.tune_outlined),
+          onPressed: () => context.push('/settings'),
+        ),
+        TallyAppBarIconButton(
+          key: const Key('me-about'),
+          tooltip: '帮助与关于',
+          icon: const Icon(Icons.help_outline),
+          onPressed: () => context.push('/about'),
+        ),
+        const SizedBox(width: kTallyAppBarActionsTrailingGap),
+      ],
+    );
+
     if (DesktopAdaptive.useSideNavigation(context) &&
         DesktopAdaptive.sizeClassOf(context) == DesktopWindowSizeClass.medium) {
-      final leftSections = sections.sublist(0, 3);
-      final rightSections = sections.sublist(3);
+      final leftSections = sections.sublist(0, 2);
+      final rightSections = sections.sublist(2);
 
       return Scaffold(
-        appBar: AppBar(title: const Text('更多'), scrolledUnderElevation: 0),
+        appBar: cardAppBar,
         body: SingleChildScrollView(
           key: const Key('me-desktop-card-grid'),
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
@@ -860,7 +894,7 @@ class _MePageState extends ConsumerState<MePage> {
     }
 
     return Scaffold(
-      appBar: AppBar(title: const Text('更多'), scrolledUnderElevation: 0),
+      appBar: cardAppBar,
       body: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(0, 2, 0, 28),
         child: Column(

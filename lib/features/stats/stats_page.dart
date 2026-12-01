@@ -348,19 +348,20 @@ class _StatsPageState extends ConsumerState<StatsPage> {
     );
 
     final appBarActions = <Widget>[
-      IconButton(
+      TallyAppBarIconButton(
         key: const Key('stats-annual-action'),
         tooltip: '年度统计',
         icon: const Icon(Icons.summarize_outlined),
         onPressed: () =>
             context.push('/stats/annual?year=${activePeriod.year}'),
       ),
-      IconButton(
+      TallyAppBarIconButton(
         key: const Key('stats-trend-action'),
         tooltip: '资产趋势',
         icon: const Icon(Icons.show_chart_rounded),
         onPressed: () => context.push('/stats/trend'),
       ),
+      const SizedBox(width: kTallyAppBarActionsTrailingGap),
     ];
 
     final Widget scrollBody = isExpandedDesktop

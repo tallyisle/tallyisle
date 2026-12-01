@@ -17,6 +17,7 @@ import '../../platform/auto_bill_bridge.dart';
 import '../common/catalog_icons.dart';
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
+import '../receipt/receipt_diy_providers.dart';
 import 'automation_providers.dart';
 import 'ocr_ai_settings_page.dart';
 import 'smart_quick_sheet.dart';
@@ -2343,6 +2344,12 @@ class _ConfirmDraftPanelState extends ConsumerState<_ConfirmDraftPanel> {
     final effectiveBookId = _resolveEffectiveBookId(uiBookId);
     final categories = _effectiveCategories(effectiveBookId, uiBookId);
     final fundingAssets = _effectiveFundingAssets(effectiveBookId, uiBookId);
+    final diyConfig =
+        ref.watch(diyToolbarConfigProvider).value ??
+        DiyToolbarConfig.defaults();
+    final configuredDefaultId = diyConfig.autoSelectDefaultAccount
+        ? diyConfig.defaultAccountId
+        : noRef;
     final wantCatType = _recordType == RecordType.income
         ? RecordType.income
         : RecordType.expense;
@@ -2416,21 +2423,17 @@ class _ConfirmDraftPanelState extends ConsumerState<_ConfirmDraftPanel> {
                   label: '分类',
                   value: validCatId,
                   enabled: !_saving,
-                  options: [
-                    for (final c in dirCategories)
-                      TallySelectOption<int>(value: c.id, label: c.name),
-                  ],
+                  options: buildCategorySelectOptions(dirCategories),
                   onChanged: (v) => setState(() => _categoryId = v),
                 );
-                final assetSelect = TallySelectField<int?>(
+                final assetSelect = TallyAccountSelectField(
                   label: '资金账户',
+                  assets: fundingAssets,
                   value: validAssetId,
                   enabled: !_saving,
-                  options: [
-                    const TallySelectOption<int?>(value: null, label: '不选择账户'),
-                    for (final a in fundingAssets)
-                      TallySelectOption<int?>(value: a.id, label: a.name),
-                  ],
+                  allowNone: true,
+                  noneLabel: '不选账户',
+                  defaultAccountId: configuredDefaultId,
                   onChanged: (v) => setState(() => _assetId = v),
                 );
                 if (constraints.maxWidth < 440) {
@@ -2453,25 +2456,23 @@ class _ConfirmDraftPanelState extends ConsumerState<_ConfirmDraftPanel> {
               },
             )
           else ...[
-            TallySelectField<int?>(
+            TallyAccountSelectField(
               label: '转出账户',
+              assets: fundingAssets,
               value: validAssetId,
               enabled: !_saving,
-              options: [
-                for (final a in fundingAssets)
-                  TallySelectOption<int?>(value: a.id, label: a.name),
-              ],
+              allowNone: false,
+              defaultAccountId: configuredDefaultId,
               onChanged: (v) => setState(() => _assetId = v),
             ),
             const SizedBox(height: 12),
-            TallySelectField<int?>(
+            TallyAccountSelectField(
               label: '转入账户',
+              assets: fundingAssets,
               value: validToAssetId,
               enabled: !_saving,
-              options: [
-                for (final a in fundingAssets)
-                  TallySelectOption<int?>(value: a.id, label: a.name),
-              ],
+              allowNone: false,
+              defaultAccountId: configuredDefaultId,
               onChanged: (v) => setState(() => _toAssetId = v),
             ),
           ],
@@ -2608,7 +2609,27 @@ class _RuleEditorPanelState extends ConsumerState<_RuleEditorPanel> {
       final validCatId = visibleCats.any((c) => c.id == _categoryId)
           ? _categoryId
           : null;
-      final validAssetId = widget.assets.any((a) => a.id == _assetId)
+      final allAssets = ref.read(assetsProvider).value;
+      final List<Asset> fundingAssets;
+      if (allAssets == null) {
+        fundingAssets = widget.assets;
+      } else {
+        final links = ref.read(assetBooksProvider).value ?? const <AssetBook>[];
+        final boundBooks = <int, Set<int>>{};
+        for (final l in links) {
+          boundBooks.putIfAbsent(l.assetId, () => <int>{}).add(l.bookId);
+        }
+        fundingAssets = allAssets
+            .where(
+              (a) =>
+                  a.type != AssetType.debt &&
+                  a.status == AssetStatus.active &&
+                  (boundBooks[a.id] == null ||
+                      boundBooks[a.id]!.contains(widget.currentBookId)),
+            )
+            .toList(growable: false);
+      }
+      final validAssetId = fundingAssets.any((a) => a.id == _assetId)
           ? _assetId
           : null;
       final info = AutoMapInfo(
@@ -2645,8 +2666,34 @@ class _RuleEditorPanelState extends ConsumerState<_RuleEditorPanel> {
     }
   }
 
+  List<Asset> _effectiveFundingAssets() {
+    final allAssets = ref.watch(assetsProvider).value;
+    if (allAssets == null) return widget.assets;
+    final links = ref.watch(assetBooksProvider).value ?? const <AssetBook>[];
+    final boundBooks = <int, Set<int>>{};
+    for (final l in links) {
+      boundBooks.putIfAbsent(l.assetId, () => <int>{}).add(l.bookId);
+    }
+    return allAssets
+        .where(
+          (a) =>
+              a.type != AssetType.debt &&
+              a.status == AssetStatus.active &&
+              (boundBooks[a.id] == null ||
+                  boundBooks[a.id]!.contains(widget.currentBookId)),
+        )
+        .toList(growable: false);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final fundingAssets = _effectiveFundingAssets();
+    final diyConfig =
+        ref.watch(diyToolbarConfigProvider).value ??
+        DiyToolbarConfig.defaults();
+    final configuredDefaultId = diyConfig.autoSelectDefaultAccount
+        ? diyConfig.defaultAccountId
+        : noRef;
     final wantCatType = _recordType == RecordType.income
         ? RecordType.income
         : RecordType.expense;
@@ -2656,7 +2703,7 @@ class _RuleEditorPanelState extends ConsumerState<_RuleEditorPanel> {
     final validCatId = visibleCats.any((c) => c.id == _categoryId)
         ? _categoryId
         : null;
-    final validAssetId = widget.assets.any((a) => a.id == _assetId)
+    final validAssetId = fundingAssets.any((a) => a.id == _assetId)
         ? _assetId
         : null;
 
@@ -2713,23 +2760,21 @@ class _RuleEditorPanelState extends ConsumerState<_RuleEditorPanel> {
                 label: '映射分类',
                 value: validCatId,
                 enabled: !_saving,
-                options: [
-                  const TallySelectOption<int?>(value: null, label: '不指定分类'),
-                  for (final c in visibleCats)
-                    TallySelectOption<int?>(value: c.id, label: c.name),
-                ],
+                options: buildNullableCategorySelectOptions(
+                  visibleCats,
+                  noneLabel: '不指定分类',
+                ),
                 onChanged: (v) => setState(() => _categoryId = v),
               );
-              final assetSelect = TallySelectField<int?>(
+              final assetSelect = TallyAccountSelectField(
                 key: const Key('auto_bill_rule_asset_dropdown'),
                 label: '映射资金账户',
+                assets: fundingAssets,
                 value: validAssetId,
                 enabled: !_saving,
-                options: [
-                  const TallySelectOption<int?>(value: null, label: '不指定账户'),
-                  for (final a in widget.assets)
-                    TallySelectOption<int?>(value: a.id, label: a.name),
-                ],
+                allowNone: true,
+                noneLabel: '不指定账户',
+                defaultAccountId: configuredDefaultId,
                 onChanged: (v) => setState(() => _assetId = v),
               );
               if (constraints.maxWidth < 440) {

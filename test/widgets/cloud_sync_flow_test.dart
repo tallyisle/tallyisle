@@ -286,12 +286,29 @@ void main() {
       );
       await settle(tester);
 
-      // 1. Title is 云同步与备份, channel defaults to 未启用, zero network calls
+      // 1. Title is 云同步与备份, channel defaults to 未启用, zero network calls, sync buttons & Card 3 hidden
       expect(find.text('云同步与备份'), findsOneWidget);
       expect(find.byKey(const Key('cloud_sync_card')), findsOneWidget);
+      expect(find.byKey(const Key('open_webdav_config_button')), findsNothing);
+      expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
+      expect(find.byKey(const Key('cloud_sync_now_button')), findsNothing);
+      expect(find.text('云端历史备份'), findsNothing);
       expect(httpCalls, 0);
 
-      // 2. Open S3ConfigPage, test connection against SigV4 server, and save
+      // 2. Select S3 存储, verify WebDAV 配置 stays hidden while S3 配置 & Card 3 appear, then open S3ConfigPage
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('cloud_backend_selector')),
+          matching: find.text('S3 存储'),
+        ),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('open_s3_config_button')), findsOneWidget);
+      expect(find.byKey(const Key('open_webdav_config_button')), findsNothing);
+      expect(find.byKey(const Key('cloud_sync_now_button')), findsOneWidget);
+      expect(find.text('云端历史备份'), findsOneWidget);
+      expect(find.text('S3 对象存储尚未完成配置，请点击上方「S3 配置」。'), findsOneWidget);
+
       await tester.tap(find.byKey(const Key('open_s3_config_button')));
       await settle(tester);
       expect(find.byKey(const Key('s3_config_page')), findsOneWidget);
@@ -355,8 +372,18 @@ void main() {
       await settle(tester);
       await tester.tap(syncNowBtn);
       await settle(tester);
-      expect(find.textContaining('已同步版本 r1'), findsOneWidget);
+      expect(find.textContaining('已同步 · '), findsOneWidget);
+      expect(find.text('已推送最新数据至云端'), findsOneWidget);
+      expect(find.textContaining('版本 r'), findsNothing);
+      expect(find.textContaining('r1'), findsNothing);
       expect(s3Server.objects.containsKey('TallyIsle/sync/head.json'), isTrue);
+
+      // Sync a second time when already up-to-date -> toast shows '多端数据已是最新' with zero r* labels
+      await tester.tap(syncNowBtn);
+      await settle(tester);
+      expect(find.text('多端数据已是最新'), findsOneWidget);
+      expect(find.textContaining('版本 r'), findsNothing);
+      expect(find.textContaining('r1'), findsNothing);
 
       final autoArchivedKeys = s3Server.objects.keys
           .where(
@@ -543,6 +570,8 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('检测到多端同步冲突'), findsOneWidget);
+      expect(find.textContaining('· r1'), findsNothing);
+      expect(find.textContaining('版本 r'), findsNothing);
 
       // Tap 稍后处理 -> dialog closes, conflict banner stays visible, and conflict_*.tally exists locally & on S3!
       await tester.tap(find.byKey(const Key('conflict_resolve_later_button')));
@@ -933,6 +962,97 @@ void main() {
         ),
         findsOneWidget,
       );
+
+      // 3. Synced (non-conflict) cursor renders clean copy without r* revision numbers
+      // across MobileMeSyncQuickCard and DesktopNavigationScaffold tooltip!
+      final cleanSyncedCursor = LocalSyncCursor(
+        lastSyncedRevision: 6,
+        lastSyncedDataSha256: 'a' * 64,
+        lastSyncedAtMs: DateTime(2026, 11, 24, 9, 15).millisecondsSinceEpoch,
+        targetFingerprint: s3Cfg.targetFingerprint,
+      );
+
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey<String>('mobile_clean_synced_scope'),
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            reminderSchedulerProvider.overrideWithValue(scheduler),
+            s3ConfigProvider.overrideWith(
+              (ref) => Stream<S3Config>.value(s3Cfg),
+            ),
+            cloudSyncSettingsProvider.overrideWith(
+              (ref) => Stream<CloudSyncSettings>.value(
+                const CloudSyncSettings(
+                  backend: CloudBackendType.s3,
+                  explicitBackend: true,
+                  deviceId: 'dev01',
+                ),
+              ),
+            ),
+            cloudSyncCursorProvider.overrideWith(
+              (ref) => Stream<LocalSyncCursor>.value(cleanSyncedCursor),
+            ),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: Consumer(
+                builder: (ctx, ref, _) {
+                  ref.watch(databaseProvider);
+                  return const MobileMeSyncQuickCard(cardColor: Colors.white);
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await settle(tester);
+      expect(find.textContaining('S3 对象存储 · 已同步 · '), findsOneWidget);
+      expect(find.textContaining('r6'), findsNothing);
+      expect(find.textContaining('版本 r'), findsNothing);
+
+      tester.view.physicalSize = const Size(1280, 800);
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey<String>('desktop_clean_synced_scope'),
+          retry: (_, _) => null,
+          overrides: [
+            desktopModeOverrideProvider.overrideWithValue(true),
+            databaseProvider.overrideWith((ref) async => db),
+            reminderSchedulerProvider.overrideWithValue(scheduler),
+            s3ConfigProvider.overrideWith(
+              (ref) => Stream<S3Config>.value(s3Cfg),
+            ),
+            cloudSyncSettingsProvider.overrideWith(
+              (ref) => Stream<CloudSyncSettings>.value(
+                const CloudSyncSettings(
+                  backend: CloudBackendType.s3,
+                  explicitBackend: true,
+                  deviceId: 'dev01',
+                ),
+              ),
+            ),
+            cloudSyncCursorProvider.overrideWith(
+              (ref) => Stream<LocalSyncCursor>.value(cleanSyncedCursor),
+            ),
+          ],
+          child: const TallyIsleApp(),
+        ),
+      );
+      await settle(tester);
+      final syncTooltip = tester.widget<Tooltip>(
+        find
+            .ancestor(
+              of: find.byKey(const Key('desktop-nav-sync-status')),
+              matching: find.byType(Tooltip),
+            )
+            .first,
+      );
+      expect(syncTooltip.message, contains('S3 对象存储 已同步 · '));
+      expect(syncTooltip.message, isNot(contains('r6')));
+      expect(syncTooltip.message, isNot(contains('已同步 r')));
 
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();

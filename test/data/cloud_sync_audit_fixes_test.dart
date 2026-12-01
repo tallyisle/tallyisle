@@ -1583,6 +1583,10 @@ void main() {
 
           // Switch server & S3ConfigPage to a different S3 accessKeyId (new targetFingerprint):
           s3.expectedAccessKey = 'AKIA_AUDIT_SWITCHED';
+          expect(
+            find.byKey(const Key('open_webdav_config_button')),
+            findsNothing,
+          );
           final openS3Btn = find.byKey(const Key('open_s3_config_button'));
           await tester.ensureVisible(openS3Btn);
           await _settleWidget(tester);

@@ -8,6 +8,11 @@ import 'common.dart' show formatDate, formatMinor;
 /// Outer horizontal page gutter shared by every borderless tonal card.
 const double kTallyPageHorizontalPadding = 16.0;
 
+/// Trailing gap appended after a row of [TallyAppBarIconButton] actions so the
+/// rightmost 24dp icon glyph (7px inner padding inside a 38x38 target) aligns
+/// its visual right edge with [kTallyPageHorizontalPadding] (`7 + 9 = 16`).
+const double kTallyAppBarActionsTrailingGap = 9.0;
+
 /// Corner radius of top-level borderless tonal cards.
 const double kTallyCardRadius = 16.0;
 
@@ -67,6 +72,39 @@ AppBarThemeData tallyAppBarTheme(
     fontFamilyFallback: fontFamilyFallback,
   ),
 );
+
+/// Compact 38x38 AppBar action icon button whose 24dp icon glyph sits 7px from
+/// each horizontal edge, aligning the rightmost action with
+/// [kTallyPageHorizontalPadding] (`7 + 9 = 16`) when followed by
+/// [kTallyAppBarActionsTrailingGap].
+class TallyAppBarIconButton extends StatelessWidget {
+  const TallyAppBarIconButton({
+    super.key,
+    required this.icon,
+    this.tooltip,
+    this.onPressed,
+  });
+
+  final Widget icon;
+  final String? tooltip;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      tooltip: tooltip,
+      // Keep VisualDensity.standard so Material 3 does not subtract 8dp from
+      // the explicit 38x38 box (which would shrink it to 30x30 and shift the
+      // 24dp icon 4px off the 16px right gutter).
+      visualDensity: VisualDensity.standard,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+      style: const ButtonStyle(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+      icon: icon,
+      onPressed: onPressed,
+    );
+  }
+}
 
 /// Borderless arrow-free soft tonal capsule for top-bar period/filter triggers.
 class TallyTopBarPill extends StatelessWidget {

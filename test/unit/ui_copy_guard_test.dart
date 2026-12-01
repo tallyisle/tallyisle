@@ -264,5 +264,41 @@ void main() {
             '${violations.join('\n')}',
       );
     });
+
+    test(
+      'lib/features/ and lib/app/ non-comment code contain no engineering sync revision labels (r*)',
+      () {
+        final forbiddenRevisionPattern = RegExp(
+          r'版本 r|已同步 r|已同步版本 r|· r\$|· r\d',
+        );
+        final violations = <String>[];
+
+        for (final dir in const <String>['lib/features', 'lib/app']) {
+          for (final file in _listDartFiles(dir)) {
+            final normalized = _normalizePath(file.path);
+            final stripped = _stripDartComments(file.readAsStringSync());
+            final lines = stripped.split('\n');
+
+            for (var idx = 0; idx < lines.length; idx++) {
+              final line = lines[idx];
+              final match = forbiddenRevisionPattern.firstMatch(line);
+              if (match != null) {
+                violations.add(
+                  '$normalized:${idx + 1} [${match.group(0)}]: ${line.trim()}',
+                );
+              }
+            }
+          }
+        }
+
+        expect(
+          violations,
+          isEmpty,
+          reason:
+              'Engineering sync revision labels (r*) must not appear in UI copy:\n'
+              '${violations.join('\n')}',
+        );
+      },
+    );
   });
 }

@@ -498,52 +498,25 @@ class _HomePageState extends ConsumerState<HomePage> {
               ),
               actions: [
                 if (!isDesktop && quickEntryVis.showHome)
-                  IconButton(
+                  TallyAppBarIconButton(
                     key: const Key('home-sync-backup-button'),
                     tooltip: '同步与备份',
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 38,
-                      height: 38,
-                    ),
-                    style: const ButtonStyle(
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
                     icon: const Icon(Icons.cloud_sync_outlined),
                     onPressed: () => showMobileSyncBackupQuickSheet(context),
                   ),
-                IconButton(
+                TallyAppBarIconButton(
                   key: const Key('home-calendar-button'),
                   tooltip: '日历',
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(
-                    width: 38,
-                    height: 38,
-                  ),
-                  style: const ButtonStyle(
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
                   icon: const Icon(Icons.calendar_month),
                   onPressed: () => context.push('/calendar'),
                 ),
-                IconButton(
+                TallyAppBarIconButton(
                   key: const Key('home-search-button'),
                   tooltip: '搜索',
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(
-                    width: 38,
-                    height: 38,
-                  ),
-                  style: const ButtonStyle(
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
                   icon: const Icon(Icons.search),
                   onPressed: () => context.push('/search'),
                 ),
-                const SizedBox(width: 4),
+                const SizedBox(width: kTallyAppBarActionsTrailingGap),
               ],
             ),
       body: body,

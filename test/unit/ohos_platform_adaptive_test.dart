@@ -180,16 +180,29 @@ void main() {
           // Visible & enabled HarmonyOS capabilities in MePage (now including me-widgets!)
           final scrollable = find.byType(Scrollable).first;
           expect(find.byKey(const Key('me-migration')), findsNothing);
+          expect(find.text('安全与系统设置'), findsNothing);
+          for (final appBarKey in const <Key>[
+            Key('me-app-lock'),
+            Key('me-settings'),
+            Key('me-about'),
+          ]) {
+            expect(
+              find.descendant(
+                of: find.byType(AppBar),
+                matching: find.byKey(appBarKey),
+              ),
+              findsOneWidget,
+            );
+          }
           for (final key in const <Key>[
             Key('me-reminders'),
             Key('me-backup'),
             Key('me-import-csv'),
+            Key('me-data-health'),
             Key('me-auto-bill'),
             Key('me-widgets'),
             Key('me-url-scheme'),
             Key('me-mcp'),
-            Key('me-app-lock'),
-            Key('me-settings'),
           ]) {
             await tester.scrollUntilVisible(
               find.byKey(key),

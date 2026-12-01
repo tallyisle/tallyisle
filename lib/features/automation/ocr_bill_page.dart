@@ -17,6 +17,7 @@ import '../../domain/rules/ocr_bill_rules.dart';
 import '../../domain/rules/smart_bill_nlp_rules.dart';
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
+import '../receipt/receipt_diy_providers.dart';
 import 'automation_providers.dart';
 import 'ocr_ai_settings_page.dart';
 import 'smart_quick_sheet.dart' show MultiCandidateCard;
@@ -374,6 +375,12 @@ class _OcrBillPageState extends ConsumerState<OcrBillPage> {
     final validDefaultAssetId = assets.any((a) => a.id == _defaultAssetId)
         ? _defaultAssetId
         : null;
+    final diyConfig =
+        ref.watch(diyToolbarConfigProvider).value ??
+        DiyToolbarConfig.defaults();
+    final configuredDefaultId = diyConfig.autoSelectDefaultAccount
+        ? diyConfig.defaultAccountId
+        : noRef;
     final selectedCount = _candidates.where((c) => c.selected).length;
     final theme = Theme.of(context);
     final isDesktop = DesktopAdaptive.isDesktop(context);
@@ -602,16 +609,15 @@ class _OcrBillPageState extends ConsumerState<OcrBillPage> {
             ],
           ),
           const SizedBox(height: 10),
-          TallySelectField<int?>(
+          TallyAccountSelectField(
             key: const Key('ocr_default_asset_dropdown'),
             label: '默认资金账户',
             helperText: '单笔未指定账户时生效',
+            assets: assets,
             value: validDefaultAssetId,
-            options: [
-              const TallySelectOption<int?>(value: null, label: '不指定默认账户'),
-              for (final a in assets)
-                TallySelectOption<int?>(value: a.id, label: a.name),
-            ],
+            allowNone: true,
+            noneLabel: '不指定默认账户',
+            defaultAccountId: configuredDefaultId,
             onChanged: (v) => setState(() => _defaultAssetId = v),
           ),
           const SizedBox(height: 12),

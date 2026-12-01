@@ -271,22 +271,44 @@ void main() {
       }
 
       // Narrow to 900x700 -> automatically degrades to 2-column card grid
+      // without the bottom '安全与系统设置' section (moved to AppBar actions).
       tester.view.physicalSize = const Size(900, 700);
       await _settle(tester);
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('me-desktop-directory')), findsNothing);
       expect(find.byKey(const Key('me-desktop-content-pane')), findsNothing);
       expect(find.byKey(const Key('me-desktop-card-grid')), findsOneWidget);
+      expect(find.text('安全与系统设置'), findsNothing);
+      for (final actionKey in const <Key>[
+        Key('me-app-lock'),
+        Key('me-settings'),
+        Key('me-about'),
+      ]) {
+        expect(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.byKey(actionKey),
+          ),
+          findsOneWidget,
+        );
+      }
 
-      // Left column (me-books) and right column (me-wishes) are laid out side-by-side
+      // Left column (me-books) and right column (me-backup, me-data-health, me-wishes) are laid out side-by-side
       final booksLeft = tester.getTopLeft(find.byKey(const Key('me-books'))).dx;
+      final backupLeft = tester
+          .getTopLeft(find.byKey(const Key('me-backup')))
+          .dx;
+      final dataHealthLeft = tester
+          .getTopLeft(find.byKey(const Key('me-data-health')))
+          .dx;
       final wishesLeft = tester
           .getTopLeft(find.byKey(const Key('me-wishes')))
           .dx;
+      expect(backupLeft, greaterThan(booksLeft + 200));
+      expect(dataHealthLeft, closeTo(backupLeft, 1.0));
       expect(wishesLeft, greaterThan(booksLeft + 200));
 
-      // Tapping an item in 900x700 grid pushes the route normally
-      await tester.ensureVisible(find.byKey(const Key('me-about')));
+      // Tapping AppBar me-about in 900x700 pushes AboutHelpPage normally
       await tester.tap(find.byKey(const Key('me-about')));
       await _settle(tester);
       expect(find.byType(AboutHelpPage), findsOneWidget);
@@ -300,7 +322,15 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('me-desktop-directory')), findsNothing);
       expect(find.byKey(const Key('me-desktop-card-grid')), findsNothing);
+      expect(find.text('安全与系统设置'), findsNothing);
       expect(find.byKey(const Key('me-books')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.byKey(const Key('me-about')),
+        ),
+        findsOneWidget,
+      );
 
       await cleanUp();
     },

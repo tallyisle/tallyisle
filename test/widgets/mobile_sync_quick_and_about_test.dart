@@ -238,7 +238,37 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(find.byKey(const Key('backup_status_strip')), findsOneWidget);
         expect(find.byKey(const Key('cloud_sync_card')), findsOneWidget);
+        expect(find.text('云端历史备份'), findsNothing);
+        expect(
+          find.byKey(const Key('open_webdav_config_button')),
+          findsNothing,
+        );
+        expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
+        expect(find.byKey(const Key('cloud_sync_now_button')), findsNothing);
+
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const Key('cloud_backend_selector')),
+            matching: find.text('WebDAV'),
+          ),
+        );
+        await _settle(tester);
+        expect(tester.takeException(), isNull);
         expect(find.text('云端历史备份'), findsOneWidget);
+        expect(
+          find.byKey(const Key('open_webdav_config_button')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
+
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const Key('cloud_backend_selector')),
+            matching: find.text('未启用'),
+          ),
+        );
+        await _settle(tester);
+        expect(find.text('云端历史备份'), findsNothing);
         expect(
           find.byKey(const Key('quick_entry_visibility_card')),
           findsNothing,

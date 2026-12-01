@@ -256,17 +256,65 @@ void main() {
       );
       await settle(tester);
 
-      // 1. Unconfigured WebDAV clearly shows "未配置", compact status strip, and disables cloud backup button (ADR-017)
+      // 1. Default 未启用 hides sync/config buttons & Card 3 (云端历史备份), while switching channels reveals only the matching config button & Card 3
       expect(find.byKey(const Key('backup_page')), findsOneWidget);
       expect(find.byKey(const Key('backup_status_strip')), findsOneWidget);
       expect(find.text('云同步：未启用'), findsOneWidget);
       expect(find.text('含图片'), findsOneWidget);
       expect(find.byKey(const Key('include_attachments_switch')), findsNothing);
+      expect(find.byKey(const Key('open_webdav_config_button')), findsNothing);
+      expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
+      expect(find.byKey(const Key('cloud_sync_now_button')), findsNothing);
+      expect(find.text('云端历史备份'), findsNothing);
+
+      // Select WebDAV -> shows WebDAV 配置, 立即同步, 云端历史备份 (with 未配置 & WebDAV hint); hides S3 配置
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('cloud_backend_selector')),
+          matching: find.text('WebDAV'),
+        ),
+      );
+      await settle(tester);
+      expect(
+        find.byKey(const Key('open_webdav_config_button')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
+      expect(find.byKey(const Key('cloud_sync_now_button')), findsOneWidget);
+      expect(find.text('云端历史备份'), findsOneWidget);
       expect(find.text('未配置'), findsOneWidget);
+      expect(find.text('WebDAV 尚未完成配置，请点击上方「WebDAV 配置」。'), findsOneWidget);
       final uploadBtn = tester.widget<FilledButton>(
         find.byKey(const Key('webdav_backup_now_button')),
       );
       expect(uploadBtn.onPressed, isNull);
+
+      // Select S3 存储 -> shows S3 配置, 立即同步, 云端历史备份 (with S3 hint); hides WebDAV 配置
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('cloud_backend_selector')),
+          matching: find.text('S3 存储'),
+        ),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('open_s3_config_button')), findsOneWidget);
+      expect(find.byKey(const Key('open_webdav_config_button')), findsNothing);
+      expect(find.byKey(const Key('cloud_sync_now_button')), findsOneWidget);
+      expect(find.text('云端历史备份'), findsOneWidget);
+      expect(find.text('S3 对象存储尚未完成配置，请点击上方「S3 配置」。'), findsOneWidget);
+
+      // Switch back to 未启用 -> hides action row and Card 3 again
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('cloud_backend_selector')),
+          matching: find.text('未启用'),
+        ),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('open_webdav_config_button')), findsNothing);
+      expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
+      expect(find.byKey(const Key('cloud_sync_now_button')), findsNothing);
+      expect(find.text('云端历史备份'), findsNothing);
 
       // 2. Open adaptive strategy sheet and toggle lightweight / full export switch (§6.3)
       await tester.tap(
@@ -399,7 +447,17 @@ void main() {
       );
       await settle(tester);
 
-      // Open WebDavConfigPage
+      // Select WebDAV channel first, then open WebDavConfigPage
+      expect(find.byKey(const Key('open_webdav_config_button')), findsNothing);
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('cloud_backend_selector')),
+          matching: find.text('WebDAV'),
+        ),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
+
       final openConfigBtn = find.byKey(const Key('open_webdav_config_button'));
       await tester.ensureVisible(openConfigBtn);
       await settle(tester);

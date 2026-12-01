@@ -29,6 +29,7 @@ import '../../domain/rules/url_scheme_rules.dart' show parseUrlMoney;
 import '../../platform/auto_bill_bridge.dart';
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
+import '../receipt/receipt_diy_providers.dart';
 import 'automation_providers.dart';
 import 'ocr_ai_settings_page.dart';
 
@@ -1384,6 +1385,12 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final diyConfig =
+        ref.watch(diyToolbarConfigProvider).value ??
+        DiyToolbarConfig.defaults();
+    final configuredDefaultId = diyConfig.autoSelectDefaultAccount
+        ? diyConfig.defaultAccountId
+        : noRef;
 
     final catMap = {for (final c in categories) c.id: c.name};
     final assetMap = {for (final a in assets) a.id: a.name};
@@ -1713,31 +1720,18 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
                             key: const Key('smart_quick_category_dropdown'),
                             label: '分类',
                             value: validSingleCatId,
-                            options: [
-                              for (final c in dirCats)
-                                TallySelectOption<int>(
-                                  value: c.id,
-                                  label: c.name,
-                                ),
-                            ],
+                            options: buildCategorySelectOptions(dirCats),
                             onChanged: (v) =>
                                 setState(() => _singleCategoryId = v),
                           );
-                          final assetSelect = TallySelectField<int?>(
+                          final assetSelect = TallyAccountSelectField(
                             key: const Key('smart_quick_asset_dropdown'),
                             label: '资金账户',
+                            assets: assets,
                             value: validSingleAssetId,
-                            options: [
-                              const TallySelectOption<int?>(
-                                value: null,
-                                label: '不指定账户',
-                              ),
-                              for (final a in assets)
-                                TallySelectOption<int?>(
-                                  value: a.id,
-                                  label: a.name,
-                                ),
-                            ],
+                            allowNone: true,
+                            noneLabel: '不指定账户',
+                            defaultAccountId: configuredDefaultId,
                             onChanged: (v) =>
                                 setState(() => _singleAssetId = v),
                           );
@@ -1762,25 +1756,23 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
                       ),
                     ] else ...[
                       const SizedBox(height: 12),
-                      TallySelectField<int?>(
+                      TallyAccountSelectField(
                         key: const Key('smart_quick_asset_dropdown'),
                         label: '转出账户',
+                        assets: assets,
                         value: validSingleAssetId,
-                        options: [
-                          for (final a in assets)
-                            TallySelectOption<int?>(value: a.id, label: a.name),
-                        ],
+                        allowNone: false,
+                        defaultAccountId: configuredDefaultId,
                         onChanged: (v) => setState(() => _singleAssetId = v),
                       ),
                       const SizedBox(height: 12),
-                      TallySelectField<int?>(
+                      TallyAccountSelectField(
                         key: const Key('smart_quick_to_asset_dropdown'),
                         label: '转入账户',
+                        assets: assets,
                         value: validSingleToAssetId,
-                        options: [
-                          for (final a in assets)
-                            TallySelectOption<int?>(value: a.id, label: a.name),
-                        ],
+                        allowNone: false,
+                        defaultAccountId: configuredDefaultId,
                         onChanged: (v) => setState(() => _singleToAssetId = v),
                       ),
                     ],
@@ -1889,18 +1881,14 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
                   ],
                 ),
                 const SizedBox(height: 10),
-                TallySelectField<int?>(
+                TallyAccountSelectField(
                   label: '默认资金账户',
                   helperText: '单笔未指定账户时生效',
+                  assets: assets,
                   value: validDefaultBatchAssetId,
-                  options: [
-                    const TallySelectOption<int?>(
-                      value: null,
-                      label: '不指定默认账户',
-                    ),
-                    for (final a in assets)
-                      TallySelectOption<int?>(value: a.id, label: a.name),
-                  ],
+                  allowNone: true,
+                  noneLabel: '不指定默认账户',
+                  defaultAccountId: configuredDefaultId,
                   onChanged: (v) => setState(() => _defaultBatchAssetId = v),
                 ),
                 const SizedBox(height: 10),
@@ -2076,21 +2064,16 @@ class MultiCandidateCard extends StatelessWidget {
                 final catSelect = TallySelectField<int>(
                   label: '分类',
                   value: validCatId,
-                  options: [
-                    for (final c in dirCats)
-                      TallySelectOption<int>(value: c.id, label: c.name),
-                  ],
+                  options: buildCategorySelectOptions(dirCats),
                   onChanged: (v) =>
                       onChanged(candidate.copyWith(categoryId: v)),
                 );
-                final assetSelect = TallySelectField<int?>(
+                final assetSelect = TallyAccountSelectField(
                   label: '资金账户',
+                  assets: assets,
                   value: validAssetId,
-                  options: [
-                    const TallySelectOption<int?>(value: null, label: '跟随默认'),
-                    for (final a in assets)
-                      TallySelectOption<int?>(value: a.id, label: a.name),
-                  ],
+                  allowNone: true,
+                  noneLabel: '跟随默认',
                   onChanged: (v) => onChanged(
                     OcrBillCandidate(
                       index: candidate.index,

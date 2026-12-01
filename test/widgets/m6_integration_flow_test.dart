@@ -96,12 +96,14 @@ void main() {
         await _goBack(tester);
 
         // 3. SettingsPage -> DiyToolbarSettingsPage via nav_diy_toolbar_tile
-        await tester.scrollUntilVisible(
-          find.byKey(const Key('me-settings')),
-          220,
-          scrollable: find.byType(Scrollable).first,
+        // On < 1080px viewports, me-settings lives in the MePage AppBar.
+        expect(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.byKey(const Key('me-settings')),
+          ),
+          findsOneWidget,
         );
-        await _settle(tester, 4);
         await tester.tap(find.byKey(const Key('me-settings')));
         await _settle(tester);
         await tester.scrollUntilVisible(
@@ -116,16 +118,15 @@ void main() {
         await _goBack(tester);
         await _goBack(tester);
 
-        // Scroll back to top of MePage before walking M6 sections
-        await tester.drag(find.byType(Scrollable).first, const Offset(0, 800));
-        await _settle(tester, 4);
-
-        // 4. All consolidated M6 destinations on MePage across 3 sections
+        // 4. Consolidated M6 destinations on MePage (data-health under 数据与备份,
+        // system icons in AppBar, no bottom 安全与系统设置 card on < 1080px).
         expect(find.text('常用工具'), findsOneWidget);
         expect(find.text('智能与外部联动'), findsOneWidget);
         expect(find.text('便签与回收站'), findsNothing);
+        expect(find.text('安全与系统设置'), findsNothing);
 
-        const meRoutes = <(Key, String)>[
+        const scrollableMeRoutes = <(Key, String)>[
+          (Key('me-data-health'), '数据体检'),
           (Key('me-wishes'), '心愿单'),
           (Key('me-notes'), '便签'),
           (Key('me-templates'), '账单模板'),
@@ -136,13 +137,9 @@ void main() {
           (Key('me-widgets'), '桌面小组件'),
           (Key('me-url-scheme'), '快捷链接'),
           (Key('me-mcp'), 'MCP 服务'),
-          (Key('me-app-lock'), '应用安全锁'),
-          (Key('me-settings'), '系统与首页设置'),
-          (Key('me-data-health'), '数据体检'),
-          (Key('me-about'), '帮助与关于'),
         ];
 
-        for (final (tileKey, expectedTitle) in meRoutes) {
+        for (final (tileKey, expectedTitle) in scrollableMeRoutes) {
           await tester.scrollUntilVisible(
             find.byKey(tileKey),
             220,
@@ -150,6 +147,26 @@ void main() {
           );
           await _settle(tester, 4);
           await tester.tap(find.byKey(tileKey));
+          await _settle(tester);
+          expect(find.text(expectedTitle), findsWidgets);
+          await _goBack(tester);
+          expect(find.text('更多'), findsWidgets);
+        }
+
+        const appBarMeRoutes = <(Key, String)>[
+          (Key('me-app-lock'), '应用安全锁'),
+          (Key('me-settings'), '系统与首页设置'),
+          (Key('me-about'), '帮助与关于'),
+        ];
+        for (final (actionKey, expectedTitle) in appBarMeRoutes) {
+          expect(
+            find.descendant(
+              of: find.byType(AppBar),
+              matching: find.byKey(actionKey),
+            ),
+            findsOneWidget,
+          );
+          await tester.tap(find.byKey(actionKey));
           await _settle(tester);
           expect(find.text(expectedTitle), findsWidgets);
           await _goBack(tester);

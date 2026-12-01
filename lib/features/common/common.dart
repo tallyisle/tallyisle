@@ -10,6 +10,7 @@ import '../../core/money.dart';
 import 'tally_button.dart';
 import 'tally_sheet_or_dialog.dart';
 
+export 'tally_account_picker.dart';
 export 'tally_button.dart';
 export 'tally_card.dart';
 export 'tally_empty_state.dart';

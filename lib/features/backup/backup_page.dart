@@ -118,9 +118,9 @@ class _CloudSyncConflictComparisonDialogState
     final cmp = _comparison;
 
     final remoteDesc = head != null
-        ? '设备「${head.deviceName}」于 ${formatDateTime(DateTime.fromMillisecondsSinceEpoch(head.updatedAtMs))} 推送的版本 r${head.revision}（账单 ${head.recordCount} 条）'
+        ? '设备「${head.deviceName}」于 ${formatDateTime(DateTime.fromMillisecondsSinceEpoch(head.updatedAtMs))} 推送的云端数据（账单 ${head.recordCount} 条）'
         : (cmp != null && cmp.remoteRevision > 0
-              ? '设备「${cmp.remoteDeviceName}」${cmp.remoteUpdatedAtMs != null ? '于 ${formatDateTime(DateTime.fromMillisecondsSinceEpoch(cmp.remoteUpdatedAtMs!))} ' : ''}推送的版本 r${cmp.remoteRevision}（账单 ${cmp.remoteRecordCount} 条）'
+              ? '设备「${cmp.remoteDeviceName}」${cmp.remoteUpdatedAtMs != null ? '于 ${formatDateTime(DateTime.fromMillisecondsSinceEpoch(cmp.remoteUpdatedAtMs!))} ' : ''}推送的云端数据（账单 ${cmp.remoteRecordCount} 条）'
               : '云端新版本');
 
     return TallyModalScaffold(
@@ -172,7 +172,7 @@ class _CloudSyncConflictComparisonDialogState
                   ],
                   const SizedBox(height: 12),
                   Text(
-                    '云端（${cmp.remoteDeviceName}${cmp.remoteRevision > 0 ? ' · r${cmp.remoteRevision}' : ''}）',
+                    '云端（${cmp.remoteDeviceName}）',
                     style: theme.textTheme.labelLarge?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
@@ -529,7 +529,7 @@ class _BackupPageState extends ConsumerState<BackupPage>
         case CloudSyncStatus.alreadyUpToDate:
           setState(_clearPendingConflict);
           _refreshAfterBackupChange();
-          _showMessage('多端数据已是最新（版本 r${outcome.revision}）');
+          _showMessage('多端数据已是最新');
         case CloudSyncStatus.pushed:
           setState(_clearPendingConflict);
           ref
@@ -538,10 +538,10 @@ class _BackupPageState extends ConsumerState<BackupPage>
             ).updateState(SyncBackoffState.healthy);
           if (outcome.didMerge) {
             await _refreshAfterRestore();
-            _showMessage('已智能合并双端账单并同步（版本 r${outcome.revision}）');
+            _showMessage('已智能合并双端账单并同步');
           } else {
             _refreshAfterBackupChange();
-            _showMessage('已推送最新快照至云端（版本 r${outcome.revision}）');
+            _showMessage('已推送最新数据至云端');
           }
         case CloudSyncStatus.pulled:
           setState(_clearPendingConflict);
@@ -550,7 +550,7 @@ class _BackupPageState extends ConsumerState<BackupPage>
               syncBackoffStateProvider.notifier,
             ).updateState(SyncBackoffState.healthy);
           await _refreshAfterRestore();
-          _showMessage('已从云端同步最新数据（版本 r${outcome.revision}）');
+          _showMessage('已从云端同步最新数据');
         case CloudSyncStatus.conflict:
           final fp = await _resolveActiveTargetFingerprint(service);
           if (!mounted) return;
@@ -1215,7 +1215,7 @@ class _BackupPageState extends ConsumerState<BackupPage>
     final syncTime = formatDateTime(
       DateTime.fromMillisecondsSinceEpoch(cursor.lastSyncedAtMs!),
     );
-    return '已同步版本 r${cursor.lastSyncedRevision} · $syncTime';
+    return '已同步 · $syncTime';
   }
 
   Future<void> _openStrategySettingsSheet() async {
@@ -1571,89 +1571,98 @@ class _BackupPageState extends ConsumerState<BackupPage>
                                             _selectCloudBackend(selected.first),
                                 ),
                               ),
-                              const SizedBox(height: 10),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: TallySoftButton(
-                                      key: const Key(
-                                        'open_webdav_config_button',
-                                      ),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 10,
-                                      ),
-                                      onPressed: effectiveBusy
-                                          ? null
-                                          : () => _openWebDavConfig(davConfig),
-                                      child: _singleLineText('WebDAV 配置'),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: TallySoftButton(
-                                      key: const Key('open_s3_config_button'),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 10,
-                                      ),
-                                      onPressed: effectiveBusy
-                                          ? null
-                                          : () => _openS3Config(s3Config),
-                                      child: _singleLineText('S3 配置'),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: FilledButton(
-                                      key: const Key('cloud_sync_now_button'),
-                                      style: FilledButton.styleFrom(
-                                        elevation: 0,
-                                        shadowColor: Colors.transparent,
-                                        surfaceTintColor: Colors.transparent,
-                                        minimumSize: Size(
-                                          0,
-                                          isDesktop ? 40 : 42,
-                                        ),
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                          vertical: 10,
-                                        ),
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(
-                                            kTallyNestedRadius,
+                              if (activeBackend != CloudBackendType.none) ...[
+                                const SizedBox(height: 10),
+                                Row(
+                                  children: [
+                                    if (activeBackend ==
+                                        CloudBackendType.webdav)
+                                      Expanded(
+                                        child: TallySoftButton(
+                                          key: const Key(
+                                            'open_webdav_config_button',
                                           ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 10,
+                                          ),
+                                          onPressed: effectiveBusy
+                                              ? null
+                                              : () => _openWebDavConfig(
+                                                  davConfig,
+                                                ),
+                                          child: _singleLineText('WebDAV 配置'),
+                                        ),
+                                      )
+                                    else
+                                      Expanded(
+                                        child: TallySoftButton(
+                                          key: const Key(
+                                            'open_s3_config_button',
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 10,
+                                          ),
+                                          onPressed: effectiveBusy
+                                              ? null
+                                              : () => _openS3Config(s3Config),
+                                          child: _singleLineText('S3 配置'),
                                         ),
                                       ),
-                                      onPressed:
-                                          !effectiveBusy && isActiveCloudReady
-                                          ? _handleSyncNow
-                                          : null,
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          if (effectiveBusy)
-                                            const SizedBox(
-                                              width: 14,
-                                              height: 14,
-                                              child: CircularProgressIndicator(
-                                                strokeWidth: 2,
-                                              ),
-                                            )
-                                          else
-                                            const Icon(Icons.sync, size: 16),
-                                          const SizedBox(width: 4),
-                                          Flexible(
-                                            child: _singleLineText(
-                                              effectiveBusy ? '同步中…' : '立即同步',
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: FilledButton(
+                                        key: const Key('cloud_sync_now_button'),
+                                        style: FilledButton.styleFrom(
+                                          elevation: 0,
+                                          shadowColor: Colors.transparent,
+                                          surfaceTintColor: Colors.transparent,
+                                          minimumSize: Size(
+                                            0,
+                                            isDesktop ? 40 : 42,
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 10,
+                                          ),
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(
+                                              kTallyNestedRadius,
                                             ),
                                           ),
-                                        ],
+                                        ),
+                                        onPressed:
+                                            !effectiveBusy && isActiveCloudReady
+                                            ? _handleSyncNow
+                                            : null,
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (effectiveBusy)
+                                              const SizedBox(
+                                                width: 14,
+                                                height: 14,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                      strokeWidth: 2,
+                                                    ),
+                                              )
+                                            else
+                                              const Icon(Icons.sync, size: 16),
+                                            const SizedBox(width: 4),
+                                            Flexible(
+                                              child: _singleLineText(
+                                                effectiveBusy ? '同步中…' : '立即同步',
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ],
-                              ),
+                                  ],
+                                ),
+                              ],
                               if (isActiveCloudReady &&
                                   (backoffState.isAuthCircuitOpen ||
                                       backoffState.nextRetryAtMs != null)) ...[
@@ -1962,241 +1971,254 @@ class _BackupPageState extends ConsumerState<BackupPage>
                           ),
                         ),
                       ),
-                      const SizedBox(height: 12),
+                      if (activeBackend != CloudBackendType.none) ...[
+                        const SizedBox(height: 12),
 
-                      // Card 3 — 云端历史版本备份
-                      Card(
-                        margin: EdgeInsets.zero,
-                        elevation: 0,
-                        surfaceTintColor: Colors.transparent,
-                        clipBehavior: Clip.antiAlias,
-                        shape: cardShape,
-                        color: cardColor,
-                        child: Padding(
-                          padding: const EdgeInsets.all(14),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Wrap(
-                                      spacing: 6,
-                                      runSpacing: 4,
-                                      crossAxisAlignment:
-                                          WrapCrossAlignment.center,
+                        // Card 3 — 云端历史版本备份
+                        Card(
+                          margin: EdgeInsets.zero,
+                          elevation: 0,
+                          surfaceTintColor: Colors.transparent,
+                          clipBehavior: Clip.antiAlias,
+                          shape: cardShape,
+                          color: cardColor,
+                          child: Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Wrap(
+                                        spacing: 6,
+                                        runSpacing: 4,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: [
+                                          Text('云端历史备份', style: titleStyle),
+                                          _TonalPill(
+                                            key: const Key(
+                                              'webdav_status_badge',
+                                            ),
+                                            label: activeBadgeText,
+                                            backgroundColor: isActiveCloudReady
+                                                ? scheme.primaryContainer
+                                                : scheme
+                                                      .surfaceContainerHighest,
+                                            foregroundColor: isActiveCloudReady
+                                                ? scheme.onPrimaryContainer
+                                                : scheme.onSurfaceVariant,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Text('云端历史备份', style: titleStyle),
-                                        _TonalPill(
-                                          key: const Key('webdav_status_badge'),
-                                          label: activeBadgeText,
-                                          backgroundColor: isActiveCloudReady
-                                              ? scheme.primaryContainer
-                                              : scheme.surfaceContainerHighest,
-                                          foregroundColor: isActiveCloudReady
-                                              ? scheme.onPrimaryContainer
-                                              : scheme.onSurfaceVariant,
+                                        TallySoftButton(
+                                          key: const Key(
+                                            'webdav_backup_now_button',
+                                          ),
+                                          compact: true,
+                                          onPressed:
+                                              !effectiveBusy &&
+                                                  isActiveCloudReady
+                                              ? () => _handleCloudBackupUpload(
+                                                  activeBackend,
+                                                )
+                                              : null,
+                                          child: _singleLineText('立即云备份'),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        TallySoftButton(
+                                          key: const Key(
+                                            'webdav_refresh_button',
+                                          ),
+                                          compact: true,
+                                          onPressed:
+                                              !effectiveBusy &&
+                                                  isActiveCloudReady
+                                              ? _refreshAfterBackupChange
+                                              : null,
+                                          child: _singleLineText('刷新'),
                                         ),
                                       ],
                                     ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      TallySoftButton(
-                                        key: const Key(
-                                          'webdav_backup_now_button',
-                                        ),
-                                        compact: true,
-                                        onPressed:
-                                            !effectiveBusy && isActiveCloudReady
-                                            ? () => _handleCloudBackupUpload(
-                                                activeBackend,
-                                              )
-                                            : null,
-                                        child: _singleLineText('立即云备份'),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      TallySoftButton(
-                                        key: const Key('webdav_refresh_button'),
-                                        compact: true,
-                                        onPressed:
-                                            !effectiveBusy && isActiveCloudReady
-                                            ? _refreshAfterBackupChange
-                                            : null,
-                                        child: _singleLineText('刷新'),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                              if (activeCloudSubtitle.isNotEmpty) ...[
-                                const SizedBox(height: 4),
-                                Text(
-                                  activeCloudSubtitle,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: scheme.onSurfaceVariant,
-                                  ),
+                                  ],
                                 ),
-                              ],
-                              const SizedBox(height: 10),
-                              if (!isActiveCloudReady)
-                                Padding(
-                                  key: const Key('webdav_unconfigured_hint'),
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 6,
-                                  ),
-                                  child: Text(
-                                    activeBackend == CloudBackendType.s3
-                                        ? 'S3 对象存储尚未完成配置，请点击上方「S3 配置」。'
-                                        : '云备份尚未启用或配置，请在上方配置 WebDAV 或 S3 对象存储。',
+                                if (activeCloudSubtitle.isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    activeCloudSubtitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                     style: theme.textTheme.bodySmall?.copyWith(
                                       color: scheme.onSurfaceVariant,
                                     ),
                                   ),
-                                )
-                              else
-                                remoteListAsync.when(
-                                  loading: () => const Padding(
-                                    padding: EdgeInsets.all(12),
-                                    child: Center(
-                                      child: CircularProgressIndicator(),
+                                ],
+                                const SizedBox(height: 10),
+                                if (!isActiveCloudReady)
+                                  Padding(
+                                    key: const Key('webdav_unconfigured_hint'),
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 6,
                                     ),
-                                  ),
-                                  error: (e, _) => Text(safeMessage(e)),
-                                  data: (items) {
-                                    if (items.isEmpty) {
-                                      return Padding(
-                                        key: const Key('webdav_backups_empty'),
-                                        padding: const EdgeInsets.symmetric(
-                                          vertical: 6,
-                                        ),
-                                        child: Text(
-                                          '远端目录暂无备份文件',
-                                          style: theme.textTheme.bodySmall
-                                              ?.copyWith(
-                                                color: scheme.onSurfaceVariant,
-                                              ),
-                                        ),
-                                      );
-                                    }
-                                    final inlineItems = items
-                                        .take(_maxInlineBackupItems)
-                                        .toList();
-                                    return Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.stretch,
-                                      children: [
-                                        for (final item in inlineItems)
-                                          ListTile(
-                                            key: Key(
-                                              'webdav_backup_item_${item.fileName}',
-                                            ),
-                                            dense: true,
-                                            contentPadding: EdgeInsets.zero,
-                                            title: Row(
-                                              children: [
-                                                if (isConflictBackupFileName(
-                                                  item.fileName,
-                                                )) ...[
-                                                  const ConflictBackupBadge(),
-                                                  const SizedBox(width: 6),
-                                                ],
-                                                Expanded(
-                                                  child: Text(
-                                                    item.fileName,
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                  ),
+                                    child: Text(
+                                      activeBackend == CloudBackendType.s3
+                                          ? 'S3 对象存储尚未完成配置，请点击上方「S3 配置」。'
+                                          : 'WebDAV 尚未完成配置，请点击上方「WebDAV 配置」。',
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                    ),
+                                  )
+                                else
+                                  remoteListAsync.when(
+                                    loading: () => const Padding(
+                                      padding: EdgeInsets.all(12),
+                                      child: Center(
+                                        child: CircularProgressIndicator(),
+                                      ),
+                                    ),
+                                    error: (e, _) => Text(safeMessage(e)),
+                                    data: (items) {
+                                      if (items.isEmpty) {
+                                        return Padding(
+                                          key: const Key(
+                                            'webdav_backups_empty',
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            vertical: 6,
+                                          ),
+                                          child: Text(
+                                            '远端目录暂无备份文件',
+                                            style: theme.textTheme.bodySmall
+                                                ?.copyWith(
+                                                  color:
+                                                      scheme.onSurfaceVariant,
                                                 ),
-                                              ],
-                                            ),
-                                            subtitle: Text(
-                                              isConflictBackupFileName(
+                                          ),
+                                        );
+                                      }
+                                      final inlineItems = items
+                                          .take(_maxInlineBackupItems)
+                                          .toList();
+                                      return Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          for (final item in inlineItems)
+                                            ListTile(
+                                              key: Key(
+                                                'webdav_backup_item_${item.fileName}',
+                                              ),
+                                              dense: true,
+                                              contentPadding: EdgeInsets.zero,
+                                              title: Row(
+                                                children: [
+                                                  if (isConflictBackupFileName(
                                                     item.fileName,
-                                                  )
-                                                  ? '${formatDateTime(DateTime.fromMillisecondsSinceEpoch(item.modifiedAtMs))} · ${_formatSize(item.sizeBytes)} · 冲突保护快照'
-                                                  : '${formatDateTime(DateTime.fromMillisecondsSinceEpoch(item.modifiedAtMs))} · ${_formatSize(item.sizeBytes)}',
-                                            ),
-                                            trailing: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                TextButton(
-                                                  key: Key(
-                                                    'webdav_restore_${item.fileName}',
+                                                  )) ...[
+                                                    const ConflictBackupBadge(),
+                                                    const SizedBox(width: 6),
+                                                  ],
+                                                  Expanded(
+                                                    child: Text(
+                                                      item.fileName,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                    ),
                                                   ),
-                                                  style: TextButton.styleFrom(
+                                                ],
+                                              ),
+                                              subtitle: Text(
+                                                isConflictBackupFileName(
+                                                      item.fileName,
+                                                    )
+                                                    ? '${formatDateTime(DateTime.fromMillisecondsSinceEpoch(item.modifiedAtMs))} · ${_formatSize(item.sizeBytes)} · 冲突保护快照'
+                                                    : '${formatDateTime(DateTime.fromMillisecondsSinceEpoch(item.modifiedAtMs))} · ${_formatSize(item.sizeBytes)}',
+                                              ),
+                                              trailing: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  TextButton(
+                                                    key: Key(
+                                                      'webdav_restore_${item.fileName}',
+                                                    ),
+                                                    style: TextButton.styleFrom(
+                                                      visualDensity:
+                                                          VisualDensity.compact,
+                                                      padding:
+                                                          const EdgeInsets.symmetric(
+                                                            horizontal: 8,
+                                                          ),
+                                                    ),
+                                                    onPressed: effectiveBusy
+                                                        ? null
+                                                        : () =>
+                                                              _handleRestoreCloudItem(
+                                                                item,
+                                                                activeBackend,
+                                                              ),
+                                                    child: const Text('恢复'),
+                                                  ),
+                                                  IconButton(
+                                                    key: Key(
+                                                      'webdav_delete_${item.fileName}',
+                                                    ),
                                                     visualDensity:
                                                         VisualDensity.compact,
-                                                    padding:
-                                                        const EdgeInsets.symmetric(
-                                                          horizontal: 8,
+                                                    tooltip: '删除',
+                                                    onPressed: effectiveBusy
+                                                        ? null
+                                                        : () =>
+                                                              _handleDeleteCloudItem(
+                                                                item,
+                                                                activeBackend,
+                                                              ),
+                                                    icon: const Icon(
+                                                      Icons.delete_outline,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          const SizedBox(height: 6),
+                                          SizedBox(
+                                            width: double.infinity,
+                                            child: TallySoftButton.icon(
+                                              key: const Key(
+                                                'open_all_cloud_backups_button',
+                                              ),
+                                              onPressed: effectiveBusy
+                                                  ? null
+                                                  : () =>
+                                                        _openCloudBackupHistoryDialog(
+                                                          activeBackend,
                                                         ),
-                                                  ),
-                                                  onPressed: effectiveBusy
-                                                      ? null
-                                                      : () =>
-                                                            _handleRestoreCloudItem(
-                                                              item,
-                                                              activeBackend,
-                                                            ),
-                                                  child: const Text('恢复'),
-                                                ),
-                                                IconButton(
-                                                  key: Key(
-                                                    'webdav_delete_${item.fileName}',
-                                                  ),
-                                                  visualDensity:
-                                                      VisualDensity.compact,
-                                                  tooltip: '删除',
-                                                  onPressed: effectiveBusy
-                                                      ? null
-                                                      : () =>
-                                                            _handleDeleteCloudItem(
-                                                              item,
-                                                              activeBackend,
-                                                            ),
-                                                  icon: const Icon(
-                                                    Icons.delete_outline,
-                                                  ),
-                                                ),
-                                              ],
+                                              icon: const Icon(
+                                                Icons.manage_search_rounded,
+                                                size: 18,
+                                              ),
+                                              label: _singleLineText(
+                                                '查看全部（共 ${items.length} 份）/ 批量管理',
+                                              ),
                                             ),
                                           ),
-                                        const SizedBox(height: 6),
-                                        SizedBox(
-                                          width: double.infinity,
-                                          child: TallySoftButton.icon(
-                                            key: const Key(
-                                              'open_all_cloud_backups_button',
-                                            ),
-                                            onPressed: effectiveBusy
-                                                ? null
-                                                : () =>
-                                                      _openCloudBackupHistoryDialog(
-                                                        activeBackend,
-                                                      ),
-                                            icon: const Icon(
-                                              Icons.manage_search_rounded,
-                                              size: 18,
-                                            ),
-                                            label: _singleLineText(
-                                              '查看全部（共 ${items.length} 份）/ 批量管理',
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    );
-                                  },
-                                ),
-                            ],
+                                        ],
+                                      );
+                                    },
+                                  ),
+                              ],
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ),

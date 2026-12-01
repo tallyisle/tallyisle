@@ -121,24 +121,42 @@ void main() {
       await tester.tap(find.byType(BackButton));
       await settle(tester);
 
-      // Grouped borderless section cards render cleanly without top brand banner, duplicate about entry, or legacy footer tiles.
+      // Grouped borderless section cards render cleanly without top brand banner, bottom system section, or legacy footer tiles.
       expect(find.byKey(const Key('me-brand-card')), findsNothing);
       expect(find.text('帐屿 · TallyIsle'), findsNothing);
-      expect(find.text('帮助与关于'), findsOneWidget);
+      expect(find.text('安全与系统设置'), findsNothing);
+      expect(find.text('帮助与关于'), findsNothing);
       expect(find.text('基础管理'), findsOneWidget);
+      expect(find.text('数据体检'), findsOneWidget);
       expect(find.text('当前版本 · $appDisplayVersion'), findsNothing);
       expect(find.text('版本 $appDisplayVersion'), findsNothing);
       expect(find.text('开源许可'), findsNothing);
       expect(find.text('开发版本'), findsNothing);
       expect(find.text('支持一羽记账备份迁入、微信/支付宝及第三方账单扩展'), findsNothing);
 
-      // Scroll down to sole me-about entry and verify AboutHelpPage shows the app version badge.
-      await tester.scrollUntilVisible(
-        find.byKey(const Key('me-about')),
-        240,
-        scrollable: find.byType(Scrollable).first,
+      // System actions live in MePage AppBar on < 1080px; tapping me-about opens AboutHelpPage with app version badge.
+      expect(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.byKey(const Key('me-app-lock')),
+        ),
+        findsOneWidget,
       );
-      await tester.pump();
+      expect(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.byKey(const Key('me-settings')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.byKey(const Key('me-about')),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byTooltip('帮助与关于'), findsOneWidget);
       await tester.tap(find.byKey(const Key('me-about')));
       await settle(tester);
       expect(find.text('版本 $appDisplayVersion'), findsOneWidget);
@@ -419,18 +437,19 @@ void main() {
   );
 
   testWidgets(
-    'MePage (Scheme A) keeps all 27 menu labels strictly single-line with zero overflow across 320dp, 360dp, and 412dp widths in Light & Dark modes and 1.25x font scale',
+    'MePage (Scheme A) keeps all 25 card menu labels strictly single-line with AppBar system icons and zero overflow across 320dp, 360dp, and 412dp widths in Light & Dark modes and 1.25x font scale',
     (tester) async {
       addTearDown(() {
         tester.view.resetPhysicalSize();
         tester.view.resetDevicePixelRatio();
       });
 
-      const menuKeys = <Key>[
+      const cardMenuKeys = <Key>[
         Key('me-books'),
         Key('me-categories'),
         Key('me-tags'),
         Key('me-currencies'),
+        Key('me-budget'),
         Key('me-reimburse'),
         Key('me-periodic'),
         Key('me-installments'),
@@ -440,6 +459,7 @@ void main() {
         Key('me-reminders'),
         Key('me-backup'),
         Key('me-import-csv'),
+        Key('me-data-health'),
         Key('me-wishes'),
         Key('me-notes'),
         Key('me-templates'),
@@ -450,10 +470,11 @@ void main() {
         Key('me-widgets'),
         Key('me-url-scheme'),
         Key('me-mcp'),
-        Key('me-app-lock'),
-        Key('me-settings'),
-        Key('me-data-health'),
-        Key('me-about'),
+      ];
+      const appBarActions = <(Key, String)>[
+        (Key('me-app-lock'), '应用安全锁'),
+        (Key('me-settings'), '系统与首页设置'),
+        (Key('me-about'), '帮助与关于'),
       ];
 
       for (final brightness in <Brightness>[
@@ -488,10 +509,22 @@ void main() {
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
           expect(find.byKey(const Key('me-brand-card')), findsNothing);
-          expect(find.text('帮助与关于'), findsOneWidget);
+          expect(find.text('安全与系统设置'), findsNothing);
+          expect(find.text('帮助与关于'), findsNothing);
           expect(find.text('3'), findsOneWidget);
 
-          for (final itemKey in menuKeys) {
+          for (final (actionKey, tooltip) in appBarActions) {
+            expect(
+              find.descendant(
+                of: find.byType(AppBar),
+                matching: find.byKey(actionKey),
+              ),
+              findsOneWidget,
+            );
+            expect(find.byTooltip(tooltip), findsOneWidget);
+          }
+
+          for (final itemKey in cardMenuKeys) {
             final itemFinder = find.byKey(itemKey);
             expect(itemFinder, findsOneWidget);
             final textFinder = find.descendant(
@@ -714,6 +747,138 @@ void main() {
         find.byKey(const Key('credit-period-pending-dot-2026-10')),
         findsOneWidget,
       );
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.runAsync(db.close);
+    },
+  );
+
+  testWidgets(
+    'Top-bar rightmost action icon aligns at 16px from right edge (374.0px at 390x844) across all 4 tabs and MePage places 数据体检 in 数据与备份 without 安全与系统设置 card',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: const TallyIsleApp(),
+        ),
+      );
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      void expectRightmostIconAligned(Key actionKey, String tabName) {
+        final iconFinder = find.descendant(
+          of: find.byKey(actionKey),
+          matching: find.byType(Icon),
+        );
+        expect(iconFinder, findsOneWidget, reason: '$tabName action icon');
+        final rect = tester.getRect(iconFinder);
+        expect(
+          rect.right,
+          closeTo(390.0 - 16.0, 0.5),
+          reason:
+              '$tabName rightmost AppBar action icon right edge (${rect.right}) must align at 374.0px',
+        );
+      }
+
+      // 1. 明细 (HomePage)
+      expectRightmostIconAligned(const Key('home-search-button'), '明细');
+
+      // 2. 统计 (StatsPage)
+      await tester.tap(find.byKey(const Key('nav-slot-stats')));
+      await settle(tester);
+      expectRightmostIconAligned(const Key('stats-trend-action'), '统计');
+
+      // 3. 资产 (AssetsPage)
+      await tester.tap(find.byKey(const Key('nav-slot-assets')));
+      await settle(tester);
+      expectRightmostIconAligned(const Key('add-asset'), '资产');
+
+      // 4. 更多 (MePage)
+      await tester.tap(find.byKey(const Key('nav-slot-more')));
+      await settle(tester);
+      expectRightmostIconAligned(const Key('me-about'), '更多');
+
+      // Verify < 1080px MePage omits 安全与系统设置 bottom card and puts 数据体检 inside 数据与备份 card.
+      expect(find.text('安全与系统设置'), findsNothing);
+      for (final actionKey in const <Key>[
+        Key('me-app-lock'),
+        Key('me-settings'),
+        Key('me-about'),
+      ]) {
+        expect(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.byKey(actionKey),
+          ),
+          findsOneWidget,
+        );
+      }
+
+      final backupCard = tester.widget<Material>(
+        find
+            .ancestor(
+              of: find.byKey(const Key('me-backup')),
+              matching: find.byWidgetPredicate(
+                (w) =>
+                    w is Material &&
+                    w.borderRadius == BorderRadius.circular(16),
+              ),
+            )
+            .first,
+      );
+      final importCard = tester.widget<Material>(
+        find
+            .ancestor(
+              of: find.byKey(const Key('me-import-csv')),
+              matching: find.byWidgetPredicate(
+                (w) =>
+                    w is Material &&
+                    w.borderRadius == BorderRadius.circular(16),
+              ),
+            )
+            .first,
+      );
+      final dataHealthCard = tester.widget<Material>(
+        find
+            .ancestor(
+              of: find.byKey(const Key('me-data-health')),
+              matching: find.byWidgetPredicate(
+                (w) =>
+                    w is Material &&
+                    w.borderRadius == BorderRadius.circular(16),
+              ),
+            )
+            .first,
+      );
+      expect(identical(dataHealthCard, backupCard), isTrue);
+      expect(identical(importCard, backupCard), isTrue);
+
+      final dataHeaderTop = tester.getTopLeft(find.text('数据与备份')).dy;
+      final backupTop = tester
+          .getTopLeft(find.byKey(const Key('me-backup')))
+          .dy;
+      final importTop = tester
+          .getTopLeft(find.byKey(const Key('me-import-csv')))
+          .dy;
+      final dataHealthTop = tester
+          .getTopLeft(find.byKey(const Key('me-data-health')))
+          .dy;
+      final toolsHeaderTop = tester.getTopLeft(find.text('常用工具')).dy;
+      expect(backupTop, greaterThan(dataHeaderTop));
+      expect(importTop, greaterThan(backupTop));
+      expect(dataHealthTop, greaterThan(importTop));
+      expect(toolsHeaderTop, greaterThan(dataHealthTop));
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);

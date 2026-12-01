@@ -24,6 +24,7 @@ import 'package:tallyisle/features/automation/desktop_widgets_page.dart';
 import 'package:tallyisle/features/automation/ocr_ai_settings_page.dart';
 import 'package:tallyisle/features/automation/ocr_bill_page.dart';
 import 'package:tallyisle/features/automation/url_scheme_page.dart';
+import 'package:tallyisle/features/common/catalog_icons.dart';
 import 'package:tallyisle/features/common/common.dart';
 import 'package:tallyisle/features/home/home_page.dart';
 import 'package:tallyisle/features/records/record_editor_page.dart';
@@ -1725,6 +1726,330 @@ void main() {
         await tester.tap(find.text('取消'));
         await settle(tester);
       }
+
+      await tearDownWidgetDb(
+        tester,
+        db,
+        autoBridge: autoBridge,
+        widgetBridge: widgetBridge,
+      );
+    },
+  );
+
+  testWidgets(
+    'AutoBill & SmartQuick pickers: unified RecordEditorPage account picker (AssetIconAvatar, subtitle, picker-account-row) and CategoryIconAvatar in fields & sheets',
+    (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final ledger = LedgerService(db);
+      final autoBridge = InMemoryAutoBillBridge();
+      final widgetBridge = InMemoryAppWidgetBridge();
+      final autoService = AutoBillService(db, bridge: autoBridge);
+
+      late final int cardId;
+      late final int creditId;
+      late final int draftId;
+      await tester.runAsync(() async {
+        cardId = await ledger.createAsset(
+          commandId: 'picker-test-card',
+          name: '招商储蓄卡',
+          initial: Money.parse('1200.50'),
+        );
+        creditId = await ledger.createAsset(
+          commandId: 'picker-test-credit',
+          name: '花呗信用',
+          type: AssetType.credit,
+          initial: Money.parse('-88.00'),
+          limit: Money.parse('5000.00'),
+        );
+        final out = await autoService.ingestPaymentTextWithOutcome(
+          commandId: 'picker-test-draft',
+          rawText: '微信支付付款 25.00 元 瑞幸咖啡',
+          dispatchPrompt: false,
+        );
+        draftId = out.draftId!;
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            autoBillBridgeProvider.overrideWithValue(autoBridge),
+            appWidgetBridgeProvider.overrideWithValue(widgetBridge),
+          ],
+          child: const MaterialApp(
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            supportedLocales: [Locale('zh'), Locale('en')],
+            locale: Locale('zh'),
+            home: AutoBillPage(initialTab: 'smart'),
+          ),
+        ),
+      );
+      await settle(tester);
+
+      // 1) SmartQuickContent: CategoryIconAvatar + unified account picker
+      await tester.enterText(
+        find.byKey(const Key('smart_quick_text_input')),
+        '早饭买煎饼花了9块5',
+      );
+      await tester.tap(find.byKey(const Key('smart_quick_parse_button')));
+      await settle(tester);
+
+      final smartCatField = find.byKey(
+        const Key('smart_quick_category_dropdown'),
+      );
+      expect(smartCatField, findsOneWidget);
+      expect(
+        find.descendant(
+          of: smartCatField,
+          matching: find.byType(CategoryIconAvatar),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.ensureVisible(smartCatField);
+      await settle(tester);
+      await tester.tap(smartCatField);
+      await settle(tester);
+      expect(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.byType(CategoryIconAvatar),
+        ),
+        findsWidgets,
+      );
+      await tester.tap(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('购物'),
+        ),
+      );
+      await settle(tester);
+      expect(
+        find.descendant(of: smartCatField, matching: find.text('购物')),
+        findsOneWidget,
+      );
+
+      final smartAssetField = find.byKey(
+        const Key('smart_quick_asset_dropdown'),
+      );
+      await tester.ensureVisible(smartAssetField);
+      await settle(tester);
+      await tester.tap(smartAssetField);
+      await settle(tester);
+
+      final smartPickerSheet = find.byType(BottomSheet);
+      expect(smartPickerSheet, findsOneWidget);
+      expect(
+        find.descendant(
+          of: smartPickerSheet,
+          matching: find.byType(AssetIconAvatar),
+        ),
+        findsNWidgets(2),
+      );
+      expect(
+        find.byKey(ValueKey('picker-account-row-$cardId')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(ValueKey('picker-account-row-$creditId')),
+        findsOneWidget,
+      );
+      expect(find.text('CNY · 1200.50'), findsOneWidget);
+      expect(find.text('信用账户 · CNY · -88.00'), findsOneWidget);
+
+      await tester.tap(find.byKey(ValueKey('picker-account-row-$cardId')));
+      await settle(tester);
+      expect(
+        find.descendant(of: smartAssetField, matching: find.text('招商储蓄卡')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: smartAssetField,
+          matching: find.byType(AssetIconAvatar),
+        ),
+        findsOneWidget,
+      );
+
+      // 2) _ConfirmDraftPanel: CategoryIconAvatar + unified account picker
+      await tester.tap(find.byKey(const Key('auto_bill_tab_drafts')));
+      await settle(tester);
+      final editDraftBtn = find.byKey(Key('auto_bill_edit_confirm_$draftId'));
+      await tester.ensureVisible(editDraftBtn);
+      await settle(tester);
+      await tester.tap(editDraftBtn);
+      await settle(tester);
+
+      final confirmPanel = find.byKey(
+        const Key('auto_bill_confirm_draft_dialog'),
+      );
+      expect(confirmPanel, findsOneWidget);
+      final confirmCatField = find.descendant(
+        of: confirmPanel,
+        matching: find.byType(TallySelectField<int>),
+      );
+      expect(
+        find.descendant(
+          of: confirmCatField,
+          matching: find.byType(CategoryIconAvatar),
+        ),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(confirmCatField);
+      await settle(tester);
+      await tester.tap(confirmCatField);
+      await settle(tester);
+      final catSheet = find.byType(BottomSheet).last;
+      expect(
+        find.descendant(
+          of: catSheet,
+          matching: find.byType(CategoryIconAvatar),
+        ),
+        findsWidgets,
+      );
+      await tester.tap(
+        find.descendant(of: catSheet, matching: find.text('餐饮')),
+      );
+      await settle(tester);
+
+      final confirmAssetField = find.descendant(
+        of: confirmPanel,
+        matching: find.byType(TallyAccountSelectField),
+      );
+      await tester.ensureVisible(confirmAssetField);
+      await settle(tester);
+      await tester.tap(confirmAssetField);
+      await settle(tester);
+
+      final confirmPickerSheet = find.byType(BottomSheet).last;
+      expect(
+        find.descendant(
+          of: confirmPickerSheet,
+          matching: find.byType(AssetIconAvatar),
+        ),
+        findsNWidgets(2),
+      );
+      expect(
+        find.byKey(ValueKey('picker-account-row-$creditId')),
+        findsOneWidget,
+      );
+      expect(find.text('信用账户 · CNY · -88.00'), findsOneWidget);
+      expect(
+        find.descendant(of: confirmPickerSheet, matching: find.text('不选账户')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(ValueKey('picker-account-row-$creditId')));
+      await settle(tester);
+      expect(
+        find.descendant(of: confirmAssetField, matching: find.text('花呗信用')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: confirmAssetField,
+          matching: find.byType(AssetIconAvatar),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(
+        find.descendant(of: confirmPanel, matching: find.text('取消')),
+      );
+      await settle(tester);
+
+      // 3) _RuleEditorPanel: CategoryIconAvatar + unified account picker
+      await tester.tap(find.byKey(const Key('auto_bill_tab_rules')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('auto_bill_add_rule_button')));
+      await settle(tester);
+
+      final rulePanel = find.byKey(const Key('auto_bill_rule_dialog'));
+      expect(rulePanel, findsOneWidget);
+
+      final ruleCatField = find.byKey(
+        const Key('auto_bill_rule_category_dropdown'),
+      );
+      await tester.ensureVisible(ruleCatField);
+      await settle(tester);
+      await tester.tap(ruleCatField);
+      await settle(tester);
+      final ruleCatSheet = find.byType(BottomSheet).last;
+      expect(
+        find.descendant(
+          of: ruleCatSheet,
+          matching: find.byType(CategoryIconAvatar),
+        ),
+        findsWidgets,
+      );
+      expect(
+        find.descendant(of: ruleCatSheet, matching: find.text('不指定分类')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.descendant(of: ruleCatSheet, matching: find.text('餐饮')),
+      );
+      await settle(tester);
+      expect(
+        find.descendant(
+          of: ruleCatField,
+          matching: find.byType(CategoryIconAvatar),
+        ),
+        findsOneWidget,
+      );
+
+      final ruleAssetField = find.byKey(
+        const Key('auto_bill_rule_asset_dropdown'),
+      );
+      await tester.ensureVisible(ruleAssetField);
+      await settle(tester);
+      await tester.tap(ruleAssetField);
+      await settle(tester);
+
+      final rulePickerSheet = find.byType(BottomSheet).last;
+      expect(
+        find.descendant(
+          of: rulePickerSheet,
+          matching: find.byType(AssetIconAvatar),
+        ),
+        findsNWidgets(2),
+      );
+      expect(
+        find.byKey(ValueKey('picker-account-row-$cardId')),
+        findsOneWidget,
+      );
+      expect(find.text('CNY · 1200.50'), findsOneWidget);
+      expect(
+        find.descendant(of: rulePickerSheet, matching: find.text('不指定账户')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(ValueKey('picker-account-row-$cardId')));
+      await settle(tester);
+      expect(
+        find.descendant(of: ruleAssetField, matching: find.text('招商储蓄卡')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: ruleAssetField,
+          matching: find.byType(AssetIconAvatar),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(
+        find.descendant(of: rulePanel, matching: find.text('取消')),
+      );
+      await settle(tester);
 
       await tearDownWidgetDb(
         tester,

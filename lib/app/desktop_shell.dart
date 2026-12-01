@@ -1476,12 +1476,11 @@ _describeSyncStatus(CloudSyncSettings? settings, LocalSyncCursor? cursor) {
   String pad2(int v) => v.toString().padLeft(2, '0');
   final stamp =
       '${pad2(dt.month)}-${pad2(dt.day)} ${pad2(dt.hour)}:${pad2(dt.minute)}';
-  final rev = cursor.lastSyncedRevision;
   return (
     isCloudActive: true,
     hasConflict: false,
     icon: Icons.cloud_done_outlined,
     shortLabel: '${backend.displayLabel} · $stamp',
-    tooltip: '${backend.displayLabel} 已同步 r$rev · $stamp（点击管理）',
+    tooltip: '${backend.displayLabel} 已同步 · $stamp（点击管理）',
   );
 }

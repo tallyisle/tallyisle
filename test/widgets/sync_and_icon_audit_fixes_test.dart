@@ -135,8 +135,9 @@ void main() {
         );
         await _settle(tester);
 
-        // S3 has a different targetFingerprint than davA -> never shows stale "已同步 r7"!
+        // S3 has a different targetFingerprint than davA -> never shows stale sync time or "已同步 r7"!
         expect(find.textContaining('已同步 r7'), findsNothing);
+        expect(find.textContaining('已同步 · '), findsNothing);
         expect(find.text('S3 对象存储 已就绪 · 换设备前请先同步'), findsOneWidget);
 
         // 2. Broadcast syncInProgress = true -> MobileMeSyncQuickCard shows busy state

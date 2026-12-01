@@ -111,7 +111,7 @@ final mobileSyncQuickPreviewProvider = Provider<MobileSyncQuickPreview>((ref) {
     status = '${settings.backend.displayLabel} 已就绪 · 换设备前请先同步';
   } else {
     status =
-        '${settings.backend.displayLabel} · 已同步 r${cursor.lastSyncedRevision} · ${formatDateTime(DateTime.fromMillisecondsSinceEpoch(cursor.lastSyncedAtMs!))}';
+        '${settings.backend.displayLabel} · 已同步 · ${formatDateTime(DateTime.fromMillisecondsSinceEpoch(cursor.lastSyncedAtMs!))}';
   }
   return MobileSyncQuickPreview(
     isCloudReady: true,
@@ -204,7 +204,7 @@ class _MobileSyncBackupQuickSheetState
           await _invalidateBackupState(ref, didPullOrRestore: false);
           if (!mounted) return;
           Navigator.of(context).pop();
-          _showToast(messenger, '多端数据已是最新（版本 r${outcome.revision}）');
+          _showToast(messenger, '多端数据已是最新');
         case CloudSyncStatus.pushed:
           ref
             ..read(
@@ -215,9 +215,7 @@ class _MobileSyncBackupQuickSheetState
           Navigator.of(context).pop();
           _showToast(
             messenger,
-            outcome.didMerge
-                ? '已智能合并双端账单并同步（版本 r${outcome.revision}）'
-                : '已推送最新快照至云端（版本 r${outcome.revision}）',
+            outcome.didMerge ? '已智能合并双端账单并同步' : '已推送最新数据至云端',
           );
         case CloudSyncStatus.pulled:
           ref
@@ -227,7 +225,7 @@ class _MobileSyncBackupQuickSheetState
           await _invalidateBackupState(ref, didPullOrRestore: true);
           if (!mounted) return;
           Navigator.of(context).pop();
-          _showToast(messenger, '已从云端同步最新数据（版本 r${outcome.revision}）');
+          _showToast(messenger, '已从云端同步最新数据');
         case CloudSyncStatus.conflict:
           await _invalidateBackupState(ref, didPullOrRestore: false);
           pendingConflict = outcome;
@@ -647,7 +645,7 @@ class _MobileMeSyncQuickCardState extends ConsumerState<MobileMeSyncQuickCard> {
         switch (outcome.status) {
           case CloudSyncStatus.alreadyUpToDate:
             await _invalidateBackupState(ref, didPullOrRestore: false);
-            _toast('多端数据已是最新（版本 r${outcome.revision}）');
+            _toast('多端数据已是最新');
           case CloudSyncStatus.pushed:
             ref
               ..read(
@@ -657,18 +655,14 @@ class _MobileMeSyncQuickCardState extends ConsumerState<MobileMeSyncQuickCard> {
               ref,
               didPullOrRestore: outcome.didMerge,
             );
-            _toast(
-              outcome.didMerge
-                  ? '已智能合并双端账单并同步（版本 r${outcome.revision}）'
-                  : '已推送最新快照至云端（版本 r${outcome.revision}）',
-            );
+            _toast(outcome.didMerge ? '已智能合并双端账单并同步' : '已推送最新数据至云端');
           case CloudSyncStatus.pulled:
             ref
               ..read(
                 syncBackoffStateProvider.notifier,
               ).updateState(SyncBackoffState.healthy);
             await _invalidateBackupState(ref, didPullOrRestore: true);
-            _toast('已从云端同步最新数据（版本 r${outcome.revision}）');
+            _toast('已从云端同步最新数据');
           case CloudSyncStatus.conflict:
             await _invalidateBackupState(ref, didPullOrRestore: false);
             pendingConflict = outcome;
@@ -717,7 +711,7 @@ class _MobileMeSyncQuickCardState extends ConsumerState<MobileMeSyncQuickCard> {
             ref,
             didPullOrRestore: resolved.didReplaceLocalDatabase,
           );
-          _toast('冲突已处理（版本 r${resolved.revision}）');
+          _toast('冲突已处理');
         } catch (e) {
           _toast(safeMessage(e));
         } finally {
