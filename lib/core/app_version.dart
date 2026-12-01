@@ -8,12 +8,12 @@ library;
 
 /// Semantic version `MAJOR.MINOR.PATCH` (Android `versionName`, iOS/macOS
 /// `CFBundleShortVersionString`, Windows `FileVersion`).
-const String appVersionName = '1.0.2';
+const String appVersionName = '1.0.3';
 
 /// Strictly increasing integer build number (Android `versionCode`, iOS/macOS
 /// `CFBundleVersion`). Must never decrease, otherwise Android refuses
 /// overwrite-install of a newer package.
-const int appBuildNumber = 10002;
+const int appBuildNumber = 10003;
 
 /// Full diagnostic label, e.g. `1.0.0 (Build 10000)`.
 ///
