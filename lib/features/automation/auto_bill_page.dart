@@ -1287,11 +1287,62 @@ class _AutoBillStrategySettingsSheetState
     extends ConsumerState<_AutoBillStrategySettingsSheet> {
   final TextEditingController _excludeKeywordController =
       TextEditingController();
+  final Set<String> _expandedAppCategoryIds = <String>{};
 
   @override
   void dispose() {
     _excludeKeywordController.dispose();
     super.dispose();
+  }
+
+  List<String> _orderedMonitoredPackages(Set<String> enabledSet) => [
+    for (final cat in autoBillAppCategories)
+      for (final pkg in cat.allPackages)
+        if (enabledSet.contains(pkg)) pkg,
+  ];
+
+  void _toggleAppCategory(
+    AutoBillSettings settings,
+    AutoBillAppCategory category,
+    bool enable,
+  ) {
+    final nextSet = settings.effectiveMonitoredPackages.toSet();
+    if (enable) {
+      nextSet.addAll(category.allPackages);
+    } else {
+      nextSet.removeAll(category.allPackages);
+    }
+    widget.onSaveSettings(
+      settings.copyWith(monitoredPackages: _orderedMonitoredPackages(nextSet)),
+    );
+  }
+
+  void _toggleAppOption(
+    AutoBillSettings settings,
+    AutoBillAppOption option,
+    bool enable,
+  ) {
+    final nextSet = settings.effectiveMonitoredPackages.toSet();
+    if (enable) {
+      nextSet.addAll(option.packages);
+    } else {
+      nextSet.removeAll(option.packages);
+    }
+    widget.onSaveSettings(
+      settings.copyWith(monitoredPackages: _orderedMonitoredPackages(nextSet)),
+    );
+  }
+
+  void _resetMonitoredApps(AutoBillSettings settings) {
+    widget.onSaveSettings(settings.copyWith(resetMonitoredPackages: true));
+  }
+
+  void _toggleCategoryExpanded(String categoryId) {
+    setState(() {
+      if (!_expandedAppCategoryIds.remove(categoryId)) {
+        _expandedAppCategoryIds.add(categoryId);
+      }
+    });
   }
 
   void _addExcludedKeyword(AutoBillSettings settings) {
@@ -1587,6 +1638,17 @@ class _AutoBillStrategySettingsSheetState
             ),
           ),
           const SizedBox(height: 14),
+          _AutoBillMonitoredAppsSection(
+            settings: settings,
+            expandedCategoryIds: _expandedAppCategoryIds,
+            onToggleExpand: _toggleCategoryExpanded,
+            onToggleCategory: (category, enable) =>
+                _toggleAppCategory(settings, category, enable),
+            onToggleOption: (option, enable) =>
+                _toggleAppOption(settings, option, enable),
+            onResetDefault: () => _resetMonitoredApps(settings),
+          ),
+          const SizedBox(height: 14),
           Text(
             '自定义排除关键词',
             style: theme.textTheme.labelMedium?.copyWith(
@@ -1684,6 +1746,215 @@ class _AutoBillStrategySettingsSheetState
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('完成'),
         ),
+      ],
+    );
+  }
+}
+
+class _AutoBillMonitoredAppsSection extends StatelessWidget {
+  const _AutoBillMonitoredAppsSection({
+    required this.settings,
+    required this.expandedCategoryIds,
+    required this.onToggleExpand,
+    required this.onToggleCategory,
+    required this.onToggleOption,
+    required this.onResetDefault,
+  });
+
+  final AutoBillSettings settings;
+  final Set<String> expandedCategoryIds;
+  final ValueChanged<String> onToggleExpand;
+  final void Function(AutoBillAppCategory category, bool enable)
+  onToggleCategory;
+  final void Function(AutoBillAppOption option, bool enable) onToggleOption;
+  final VoidCallback onResetDefault;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final monitoredSet = settings.effectiveMonitoredPackages.toSet();
+
+    return Column(
+      key: const Key('auto_bill_monitored_apps_section'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '监控应用范围',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            if (settings.monitoredPackages != null)
+              TextButton(
+                key: const Key('auto_bill_monitored_apps_reset_button'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  minimumSize: const Size(0, 28),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                onPressed: onResetDefault,
+                child: const Text('恢复默认'),
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        for (var i = 0; i < autoBillAppCategories.length; i++) ...[
+          if (i > 0) const SizedBox(height: 8),
+          Builder(
+            builder: (context) {
+              final category = autoBillAppCategories[i];
+              final enabledCount = category.options
+                  .where((opt) => opt.packages.every(monitoredSet.contains))
+                  .length;
+              final totalCount = category.options.length;
+              final anyEnabled = category.options.any(
+                (opt) => opt.packages.any(monitoredSet.contains),
+              );
+              final isExpanded = expandedCategoryIds.contains(category.id);
+              final badgeBg = anyEnabled
+                  ? scheme.primaryContainer
+                  : scheme.surfaceContainerHighest;
+              final badgeFg = anyEnabled
+                  ? scheme.onPrimaryContainer
+                  : scheme.onSurfaceVariant;
+
+              return Material(
+                color: tallyNestedSurfaceColor(scheme),
+                borderRadius: BorderRadius.circular(kTallyNestedRadius),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    InkWell(
+                      key: Key('auto_bill_app_category_${category.id}'),
+                      borderRadius: BorderRadius.circular(kTallyNestedRadius),
+                      onTap: () => onToggleExpand(category.id),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      Text(
+                                        category.title,
+                                        style: theme.textTheme.titleSmall
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                      ),
+                                      Container(
+                                        key: Key(
+                                          'auto_bill_app_category_badge_${category.id}',
+                                        ),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: badgeBg,
+                                          borderRadius: BorderRadius.circular(
+                                            10,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          '$enabledCount/$totalCount',
+                                          style: theme.textTheme.labelSmall
+                                              ?.copyWith(
+                                                color: badgeFg,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                        ),
+                                      ),
+                                      Text(
+                                        isExpanded ? '收起' : '展开',
+                                        style: theme.textTheme.labelSmall
+                                            ?.copyWith(
+                                              color: scheme.onSurfaceVariant,
+                                            ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    category.subtitle,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            SizedBox(
+                              height: 32,
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Switch(
+                                  key: Key(
+                                    'auto_bill_app_category_switch_${category.id}',
+                                  ),
+                                  materialTapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  value: anyEnabled,
+                                  onChanged: (v) =>
+                                      onToggleCategory(category, v),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (isExpanded)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final option in category.options)
+                              FilterChip(
+                                key: Key('auto_bill_app_toggle_${option.id}'),
+                                label: Text(option.label),
+                                selected: option.packages.every(
+                                  monitoredSet.contains,
+                                ),
+                                showCheckmark: true,
+                                side: BorderSide.none,
+                                visualDensity: VisualDensity.compact,
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                                onSelected: (selected) =>
+                                    onToggleOption(option, selected),
+                              ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ],
       ],
     );
   }

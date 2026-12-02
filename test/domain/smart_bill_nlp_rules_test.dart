@@ -288,6 +288,8 @@ void main() {
       expect(msgs.first['role'], 'system');
       expect(msgs.first['content'], contains('餐饮'));
       expect(msgs.first['content'], contains('2026-11-11 14:00'));
+      expect(msgs.first['content'], contains('卡包'));
+      expect(msgs.first['content'], contains('{"bills":[]}'));
       expect(msgs.last['content'], '早饭8元');
     });
   });

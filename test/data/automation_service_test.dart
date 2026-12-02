@@ -1210,6 +1210,10 @@ void main() {
           ),
         );
         expect(bridge.lastSyncedConfig!.excludedKeywords, isEmpty);
+        expect(
+          bridge.lastSyncedConfig!.monitoredPackages,
+          equals(defaultAutoBillMonitoredPackages),
+        );
         bridge.simulateCapturedEvent(
           const CapturedPaymentEvent(
             packageName: 'com.tencent.mm',
@@ -1222,6 +1226,94 @@ void main() {
             .ingestCapturedEventsWithOutcomes();
         expect(resumedOutcomes.single.kind, AutoBillIngestKind.draftQueued);
         expect(resumedOutcomes.single.money!.storageMinor, BigInt.from(301290));
+        await service.clearDrafts(commandId: cmd());
+
+        // 5. Per-app `monitoredPackages` gate: e-commerce off by default, selective app enable/disable,
+        //    and real-world CMB/Alipay false positives skipped in background capture.
+        bridge.simulateCapturedEvent(
+          const CapturedPaymentEvent(
+            packageName: 'com.sankuai.meituan',
+            rawText: '美团\n美团月付支付成功 ¥24.50\n商户：霸王茶姬',
+            capturedAtMs: 1762876000000,
+            channel: 'notification',
+          ),
+        );
+        bridge.simulateCapturedEvent(
+          const CapturedPaymentEvent(
+            packageName: 'cmb.pb',
+            rawText: '招商银行\n您的奖品“0.8元消费返现券（满10元可用）”即将到期，请及时使用（如已使用，请忽略）',
+            capturedAtMs: 1762876001000,
+            channel: 'notification',
+          ),
+        );
+        bridge.simulateCapturedEvent(
+          const CapturedPaymentEvent(
+            packageName: 'com.eg.android.AlipayGphone',
+            rawText: '支付宝卡包\n你有淘宝闪购无门槛5元红包今晚失效',
+            capturedAtMs: 1762876002000,
+            channel: 'notification',
+          ),
+        );
+        final gatedDefaultOutcomes = await service
+            .ingestCapturedEventsWithOutcomes();
+        expect(gatedDefaultOutcomes.map((o) => o.kind).toList(), [
+          AutoBillIngestKind.skipped,
+          AutoBillIngestKind.skipped,
+          AutoBillIngestKind.skipped,
+        ]);
+        expect(await service.listDrafts(), isEmpty);
+
+        // Enable Meituan while turning off `cmb.pb` (leaving `掌上生活` enabled):
+        await service.saveSettings(
+          commandId: cmd(),
+          settings: AutoBillSettings(
+            monitoredPackages: [
+              for (final pkg in defaultAutoBillMonitoredPackages)
+                if (pkg != 'cmb.pb') pkg,
+              'com.sankuai.meituan',
+            ],
+          ),
+        );
+        expect(
+          bridge.lastSyncedConfig!.monitoredPackages,
+          contains('com.sankuai.meituan'),
+        );
+        expect(
+          bridge.lastSyncedConfig!.monitoredPackages,
+          isNot(contains('cmb.pb')),
+        );
+        bridge.simulateCapturedEvent(
+          const CapturedPaymentEvent(
+            packageName: 'com.sankuai.meituan',
+            rawText: '美团\n美团月付支付成功 ¥24.50\n商户：霸王茶姬',
+            capturedAtMs: 1762877000000,
+            channel: 'notification',
+          ),
+        );
+        bridge.simulateCapturedEvent(
+          const CapturedPaymentEvent(
+            packageName: 'cmb.pb',
+            rawText: '招商银行\n动账通知\n您尾号8888一卡通消费人民币36.50元',
+            capturedAtMs: 1762877001000,
+            channel: 'notification',
+          ),
+        );
+        bridge.simulateCapturedEvent(
+          const CapturedPaymentEvent(
+            packageName: 'com.cmbchina.ccd.pluto.cmbActivity',
+            rawText: '掌上生活\n交易提醒\n您尾号1234信用卡消费人民币58.00元',
+            capturedAtMs: 1762877002000,
+            channel: 'notification',
+          ),
+        );
+        final customMonitoredOutcomes = await service
+            .ingestCapturedEventsWithOutcomes();
+        expect(customMonitoredOutcomes.map((o) => o.kind).toList(), [
+          AutoBillIngestKind.draftQueued,
+          AutoBillIngestKind.skipped,
+          AutoBillIngestKind.draftQueued,
+        ]);
+        expect(await service.listDrafts(), hasLength(2));
       },
     );
 

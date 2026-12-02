@@ -456,14 +456,27 @@ void main() {
         findsOneWidget,
       );
 
-      // 7. MePage ('更多') Master-Detail keeps Android '桌面小组件' visible!
+      // 7. Tablet left sidebar includes 6 default pinned items (including auto-bill);
+      //    MePage ('更多') Master-Detail filters pinned items and exposes 外部联动与组件 with Android '桌面小组件' tab!
+      for (final pinnedKey in const <Key>[
+        Key('nav-pinned-/budget'),
+        Key('nav-pinned-/reimburse'),
+        Key('nav-pinned-/periodic'),
+        Key('nav-pinned-/installments'),
+        Key('nav-pinned-/debts'),
+        Key('nav-pinned-/automation/auto-bill'),
+      ]) {
+        expect(find.byKey(pinnedKey), findsOneWidget);
+      }
+
       await tester.tap(find.byKey(const Key('nav-slot-more')));
       await _settle(tester);
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('me-desktop-directory')), findsOneWidget);
       expect(find.byKey(const Key('me-desktop-content-pane')), findsOneWidget);
+      expect(find.byKey(const Key('me-auto-bill')), findsNothing);
       await tester.scrollUntilVisible(
-        find.byKey(const Key('me-widgets')),
+        find.byKey(const Key('me-url-scheme')),
         180,
         scrollable: find
             .descendant(
@@ -473,7 +486,13 @@ void main() {
             .first,
       );
       await _settle(tester, 4);
-      expect(find.byKey(const Key('me-widgets')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('me-url-scheme')));
+      await _settle(tester);
+      expect(
+        find.byKey(const Key('external_integration_hub_page')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('ext_hub_tab_widgets')), findsOneWidget);
       expect(find.text('桌面小组件'), findsWidgets);
 
       // --- Scenario B: 800x1180 Portrait Tablet -> 76px NavigationRail ---
@@ -578,6 +597,20 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('me-desktop-directory')), findsOneWidget);
       expect(find.byKey(const Key('me-widgets')), findsNothing);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('me-url-scheme')),
+        180,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const Key('me-desktop-directory')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await _settle(tester, 4);
+      await tester.tap(find.byKey(const Key('me-url-scheme')));
+      await _settle(tester);
+      expect(find.byKey(const Key('ext_hub_tab_widgets')), findsNothing);
 
       // 800x1180 iPad portrait: 76px rail + centered 820px maxHeight record dialog with touch keypad
       tester.view.physicalSize = const Size(800, 1180);

@@ -16,7 +16,10 @@ import 'savings_detail_page.dart';
 import 'savings_editor_page.dart';
 import 'savings_providers.dart';
 
-/// Savings Plan management page (F-012).
+/// Standalone Savings Plan management page (F-012).
+///
+/// Embedded inside [SavingsDepositHubPage] via [SavingsBodyView]; also kept
+/// directly mountable for standalone widget tests.
 class SavingsPage extends ConsumerStatefulWidget {
   const SavingsPage({super.key});
 
@@ -24,14 +27,62 @@ class SavingsPage extends ConsumerStatefulWidget {
   ConsumerState<SavingsPage> createState() => _SavingsPageState();
 }
 
-class _SavingsPageState extends ConsumerState<SavingsPage>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tabController;
+class _SavingsPageState extends ConsumerState<SavingsPage> {
+  final GlobalKey<SavingsBodyViewState> _bodyKey =
+      GlobalKey<SavingsBodyViewState>();
+
+  @override
+  Widget build(BuildContext context) {
+    final isDesktop = DesktopAdaptive.isDesktop(context);
+    return Scaffold(
+      appBar: AppBar(
+        scrolledUnderElevation: isDesktop ? 0 : null,
+        title: const Text('存钱计划'),
+        actions: isDesktop
+            ? [
+                Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: TallySoftButton.icon(
+                    key: const Key('add_savings_plan_fab'),
+                    compact: true,
+                    onPressed: () => _bodyKey.currentState?.openEditor(),
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('新建计划'),
+                  ),
+                ),
+              ]
+            : null,
+      ),
+      body: SavingsBodyView(key: _bodyKey),
+      floatingActionButton: !isDesktop
+          ? FloatingActionButton.extended(
+              key: const Key('add_savings_plan_fab'),
+              heroTag: 'fab-savings',
+              onPressed: () => _bodyKey.currentState?.openEditor(),
+              icon: const Icon(Icons.add),
+              label: const Text('新建计划'),
+            )
+          : null,
+    );
+  }
+}
+
+/// Reusable Savings Plan body with an inline `36dp` active/archived segmented
+/// filter bar so embedding inside [SavingsDepositHubPage] never stacks two
+/// `AppBar` `TabBar`s.
+class SavingsBodyView extends ConsumerStatefulWidget {
+  const SavingsBodyView({super.key});
+
+  @override
+  ConsumerState<SavingsBodyView> createState() => SavingsBodyViewState();
+}
+
+class SavingsBodyViewState extends ConsumerState<SavingsBodyView> {
+  int _statusIndex = 0;
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || ref.read(initialStartupSyncPendingProvider)) return;
       unawaited(_triggerAutoSave());
@@ -50,13 +101,7 @@ class _SavingsPageState extends ConsumerState<SavingsPage>
     }
   }
 
-  @override
-  void dispose() {
-    _tabController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _openEditor() async {
+  Future<void> openEditor() async {
     await pushDesktopModalOrMaterialRoute<int>(
       context,
       child: const SavingsEditorPage(),
@@ -79,73 +124,138 @@ class _SavingsPageState extends ConsumerState<SavingsPage>
     final currenciesAsync = ref.watch(currenciesProvider);
     final currencies = currenciesAsync.value ?? const <Currency>[];
 
-    return Scaffold(
-      key: const Key('savings_page'),
-      appBar: AppBar(
-        title: const Text('存钱计划'),
-        actions: isDesktop
-            ? [
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: TallySoftButton.icon(
-                    key: const Key('add_savings_plan_fab'),
-                    compact: true,
-                    onPressed: _openEditor,
-                    icon: const Icon(Icons.add, size: 18),
-                    label: const Text('新建计划'),
-                  ),
-                ),
-              ]
-            : null,
-        bottom: isDesktop
-            ? PreferredSize(
-                preferredSize: const Size.fromHeight(46),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 800),
-                    child: TabBar(
-                      controller: _tabController,
-                      tabs: const [
-                        Tab(key: Key('savings_tab_active'), text: '进行中'),
-                        Tab(key: Key('savings_tab_archived'), text: '已归档'),
-                      ],
-                    ),
-                  ),
-                ),
-              )
-            : TabBar(
-                controller: _tabController,
-                tabs: const [
-                  Tab(key: Key('savings_tab_active'), text: '进行中'),
-                  Tab(key: Key('savings_tab_archived'), text: '已归档'),
-                ],
-              ),
+    final segmentedBar = Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+      child: _SavingsStatusSegmentBar(
+        selectedIndex: _statusIndex,
+        onChanged: (next) {
+          if (_statusIndex != next) {
+            setState(() => _statusIndex = next);
+          }
+        },
       ),
-      body: TabBarView(
-        controller: _tabController,
+    );
+
+    return KeyedSubtree(
+      key: const Key('savings_page'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _ActivePlansTab(
-            plansAsync: activeAsync,
-            summaryAsync: summaryAsync,
-            currencies: currencies,
-            onTapPlan: _openDetail,
-          ),
-          _ArchivedPlansTab(
-            plansAsync: archivedAsync,
-            currencies: currencies,
-            onTapPlan: _openDetail,
+          if (isDesktop)
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 800),
+                child: segmentedBar,
+              ),
+            )
+          else
+            segmentedBar,
+          Expanded(
+            child: _statusIndex == 0
+                ? _ActivePlansTab(
+                    plansAsync: activeAsync,
+                    summaryAsync: summaryAsync,
+                    currencies: currencies,
+                    onTapPlan: _openDetail,
+                  )
+                : _ArchivedPlansTab(
+                    plansAsync: archivedAsync,
+                    currencies: currencies,
+                    onTapPlan: _openDetail,
+                  ),
           ),
         ],
       ),
-      floatingActionButton: !isDesktop
-          ? FloatingActionButton.extended(
-              key: const Key('add_savings_plan_fab'),
-              heroTag: 'fab-savings',
-              onPressed: _openEditor,
-              icon: const Icon(Icons.add),
-              label: const Text('新建计划'),
-            )
-          : null,
+    );
+  }
+}
+
+class _SavingsStatusSegmentBar extends StatelessWidget {
+  const _SavingsStatusSegmentBar({
+    required this.selectedIndex,
+    required this.onChanged,
+  });
+
+  final int selectedIndex;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final selectedBg = isDark
+        ? Color.lerp(
+            scheme.surfaceContainerHigh,
+            scheme.primaryContainer,
+            0.52,
+          )!
+        : scheme.surface;
+
+    Widget buildSegment({
+      required Key segmentKey,
+      required String label,
+      required bool selected,
+      required VoidCallback onTap,
+    }) {
+      return Expanded(
+        child: Semantics(
+          selected: selected,
+          button: true,
+          child: Material(
+            color: selected ? selectedBg : Colors.transparent,
+            borderRadius: BorderRadius.circular(9),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: segmentKey,
+              splashFactory: NoSplash.splashFactory,
+              borderRadius: BorderRadius.circular(9),
+              onTap: onTap,
+              child: Center(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    fontSize: 13,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: selected
+                        ? (isDark ? scheme.onPrimaryContainer : scheme.primary)
+                        : scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      height: 36,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: tallyNestedSurfaceColor(scheme),
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
+      ),
+      child: Row(
+        children: [
+          buildSegment(
+            segmentKey: const Key('savings_tab_active'),
+            label: '进行中',
+            selected: selectedIndex == 0,
+            onTap: () => onChanged(0),
+          ),
+          const SizedBox(width: 4),
+          buildSegment(
+            segmentKey: const Key('savings_tab_archived'),
+            label: '已归档',
+            selected: selectedIndex == 1,
+            onTap: () => onChanged(1),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -437,7 +437,7 @@ void main() {
   );
 
   testWidgets(
-    'MePage (Scheme A) keeps all 25 card menu labels strictly single-line with AppBar system icons and zero overflow across 320dp, 360dp, and 412dp widths in Light & Dark modes and 1.25x font scale',
+    'MePage (Scheme A) keeps all 21 consolidated card menu labels strictly single-line with AppBar system icons and zero overflow across 320dp, 360dp, and 412dp widths in Light & Dark modes and 1.25x font scale',
     (tester) async {
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -455,21 +455,17 @@ void main() {
         Key('me-installments'),
         Key('me-debts'),
         Key('me-savings'),
-        Key('me-deposits'),
         Key('me-reminders'),
         Key('me-backup'),
         Key('me-import-csv'),
         Key('me-data-health'),
-        Key('me-wishes'),
         Key('me-notes'),
         Key('me-templates'),
         Key('me-bank-cards'),
         Key('me-batch-records'),
         Key('me-attachments'),
         Key('me-auto-bill'),
-        Key('me-widgets'),
         Key('me-url-scheme'),
-        Key('me-mcp'),
       ];
       const appBarActions = <(Key, String)>[
         (Key('me-app-lock'), '应用安全锁'),
@@ -589,6 +585,10 @@ void main() {
         of: find.byKey(const Key('nav-slot-more')),
         matching: find.byType(Badge),
       );
+      Finder pinnedAutoBillBadge() => find.descendant(
+        of: find.byKey(const Key('nav-pinned-/automation/auto-bill')),
+        matching: find.byType(Badge),
+      );
       Finder autoBillBadge() => find.descendant(
         of: find.byKey(const Key('me-auto-bill')),
         matching: find.byType(Badge),
@@ -631,19 +631,24 @@ void main() {
         findsOneWidget,
       );
 
-      // 2. Compact desktop rail (900x700): nav-slot-more & me-auto-bill show badge
+      // 2. Tablet compact rail (900x700 on Android): /automation/auto-bill is pinned by default,
+      //    so draft badge routes to nav-pinned-/automation/auto-bill and clears nav-slot-more!
       tester.view.physicalSize = const Size(900, 700);
       await settle(tester);
       expect(find.byKey(const Key('desktop-nav-rail')), findsOneWidget);
-      expect(moreBadge(), findsOneWidget);
-      expect(autoBillBadge(), findsOneWidget);
+      expect(moreBadge(), findsNothing);
+      expect(pinnedAutoBillBadge(), findsOneWidget);
+      expect(
+        find.descendant(of: pinnedAutoBillBadge(), matching: find.text('3')),
+        findsOneWidget,
+      );
 
-      // 3. Expanded desktop sidebar (1280x800): nav-slot-more & me-auto-bill show badge
+      // 3. Tablet expanded sidebar (1280x800 on Android): badge stays on nav-pinned-/automation/auto-bill
       tester.view.physicalSize = const Size(1280, 800);
       await settle(tester);
       expect(find.byKey(const Key('desktop-sidebar')), findsOneWidget);
-      expect(moreBadge(), findsOneWidget);
-      expect(autoBillBadge(), findsOneWidget);
+      expect(moreBadge(), findsNothing);
+      expect(pinnedAutoBillBadge(), findsOneWidget);
 
       // Verify expanded sidebar '记一笔' text inherits labelLarge style with onPrimary color
       final addRecordText = tester.widget<Text>(
@@ -665,13 +670,13 @@ void main() {
       await settle(tester);
 
       expect(moreBadge(), findsNothing);
-      expect(autoBillBadge(), findsNothing);
+      expect(pinnedAutoBillBadge(), findsNothing);
 
       tester.view.physicalSize = const Size(900, 700);
       await settle(tester);
       expect(find.byKey(const Key('desktop-nav-rail')), findsOneWidget);
       expect(moreBadge(), findsNothing);
-      expect(autoBillBadge(), findsNothing);
+      expect(pinnedAutoBillBadge(), findsNothing);
 
       tester.view.physicalSize = const Size(390, 844);
       await settle(tester);

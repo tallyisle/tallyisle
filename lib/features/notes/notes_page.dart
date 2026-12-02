@@ -13,7 +13,10 @@ import 'note_trash_page.dart';
 
 const _uuid = Uuid();
 
-/// Notes management page (`F-015`).
+/// Standalone Notes management page (`F-015`).
+///
+/// Embedded inside `NotesWishesHubPage` via [NotesBodyView]; also kept
+/// directly mountable for standalone widget tests.
 class NotesPage extends ConsumerStatefulWidget {
   const NotesPage({super.key});
 
@@ -22,6 +25,63 @@ class NotesPage extends ConsumerStatefulWidget {
 }
 
 class _NotesPageState extends ConsumerState<NotesPage> {
+  final GlobalKey<NotesBodyViewState> _bodyKey =
+      GlobalKey<NotesBodyViewState>();
+
+  @override
+  Widget build(BuildContext context) {
+    final trashCount = ref.watch(trashedNotesProvider).value?.length ?? 0;
+    final isDesktop = DesktopAdaptive.isDesktop(context);
+
+    return Scaffold(
+      appBar: AppBar(
+        scrolledUnderElevation: isDesktop ? 0 : null,
+        title: const Text('便签'),
+        actions: [
+          TallySoftButton.icon(
+            key: const Key('open_note_trash_button'),
+            compact: true,
+            onPressed: () => _bodyKey.currentState?.openTrash(),
+            icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+            label: Text(trashCount > 0 ? '回收站 ($trashCount)' : '回收站'),
+          ),
+          if (isDesktop) ...[
+            const SizedBox(width: 8),
+            TallySoftButton.icon(
+              key: const Key('add_note_fab'),
+              compact: true,
+              onPressed: () => _bodyKey.currentState?.openEditor(),
+              icon: const Icon(Icons.edit_note, size: 18),
+              label: const Text('新建便签'),
+            ),
+            const SizedBox(width: 12),
+          ] else
+            const SizedBox(width: 12),
+        ],
+      ),
+      body: NotesBodyView(key: _bodyKey),
+      floatingActionButton: isDesktop
+          ? null
+          : FloatingActionButton.extended(
+              key: const Key('add_note_fab'),
+              heroTag: 'fab-notes',
+              onPressed: () => _bodyKey.currentState?.openEditor(),
+              icon: const Icon(Icons.edit_note),
+              label: const Text('新建便签'),
+            ),
+    );
+  }
+}
+
+/// Reusable Notes body view shared by [NotesPage] and `NotesWishesHubPage`.
+class NotesBodyView extends ConsumerStatefulWidget {
+  const NotesBodyView({super.key});
+
+  @override
+  ConsumerState<NotesBodyView> createState() => NotesBodyViewState();
+}
+
+class NotesBodyViewState extends ConsumerState<NotesBodyView> {
   late final TextEditingController _searchCtrl;
 
   @override
@@ -38,14 +98,14 @@ class _NotesPageState extends ConsumerState<NotesPage> {
     super.dispose();
   }
 
-  Future<void> _openEditor({int? noteId}) async {
+  Future<void> openEditor({int? noteId}) async {
     await pushDesktopModalOrMaterialRoute<void>(
       context,
       child: NoteEditorPage(noteId: noteId),
     );
   }
 
-  Future<void> _openTrash() async {
+  Future<void> openTrash() async {
     await pushDesktopModalOrMaterialRoute<void>(
       context,
       child: const NoteTrashPage(),
@@ -74,7 +134,6 @@ class _NotesPageState extends ConsumerState<NotesPage> {
   Widget build(BuildContext context) {
     final query = ref.watch(noteSearchQueryProvider);
     final notesAsync = ref.watch(filteredActiveNotesProvider);
-    final trashCount = ref.watch(trashedNotesProvider).value?.length ?? 0;
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final bodyColumn = Column(
@@ -139,7 +198,7 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                 final note = notes[index];
                 return _NoteCard(
                   note: note,
-                  onTap: () => _openEditor(noteId: note.id),
+                  onTap: () => openEditor(noteId: note.id),
                   onMoveToTrash: () => _moveToTrash(note),
                 );
               },
@@ -149,34 +208,9 @@ class _NotesPageState extends ConsumerState<NotesPage> {
       ],
     );
 
-    return Scaffold(
+    return KeyedSubtree(
       key: const Key('notes_page'),
-      appBar: AppBar(
-        scrolledUnderElevation: isDesktop ? 0 : null,
-        title: const Text('便签'),
-        actions: [
-          TallySoftButton.icon(
-            key: const Key('open_note_trash_button'),
-            compact: true,
-            onPressed: _openTrash,
-            icon: const Icon(Icons.delete_sweep_outlined, size: 18),
-            label: Text(trashCount > 0 ? '回收站 ($trashCount)' : '回收站'),
-          ),
-          if (isDesktop) ...[
-            const SizedBox(width: 8),
-            TallySoftButton.icon(
-              key: const Key('add_note_fab'),
-              compact: true,
-              onPressed: _openEditor,
-              icon: const Icon(Icons.edit_note, size: 18),
-              label: const Text('新建便签'),
-            ),
-            const SizedBox(width: 12),
-          ] else
-            const SizedBox(width: 12),
-        ],
-      ),
-      body: isDesktop
+      child: isDesktop
           ? Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 800),
@@ -184,15 +218,6 @@ class _NotesPageState extends ConsumerState<NotesPage> {
               ),
             )
           : bodyColumn,
-      floatingActionButton: isDesktop
-          ? null
-          : FloatingActionButton.extended(
-              key: const Key('add_note_fab'),
-              heroTag: 'fab-notes',
-              onPressed: _openEditor,
-              icon: const Icon(Icons.edit_note),
-              label: const Text('新建便签'),
-            ),
     );
   }
 }

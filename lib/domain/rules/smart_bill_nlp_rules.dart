@@ -4,16 +4,29 @@ import '../../core/failure.dart';
 import '../../core/money.dart';
 import '../model/codes.dart';
 import 'auto_map_rules.dart'
-    show AutoBillCaptureStrictness, normalizeAutoBillExcludedKeywords;
+    show
+        AutoBillCaptureStrictness,
+        defaultAutoBillMonitoredPackages,
+        normalizeAutoBillExcludedKeywords,
+        normalizeAutoBillMonitoredPackages;
 import 'url_scheme_rules.dart' show parseUrlDateTimeMs, parseUrlMoney;
 
 export 'auto_map_rules.dart'
     show
+        AutoBillAppCategory,
+        AutoBillAppOption,
         AutoBillCaptureStrictness,
+        autoBillAppCategories,
+        autoBillBankAppPackages,
+        autoBillEcommercePackages,
+        autoBillPaymentCorePackages,
+        autoBillSmsAppPackages,
+        defaultAutoBillMonitoredPackages,
         matchesAutoBillExcludedKeywords,
         maxAutoBillExcludedKeywordCount,
         maxAutoBillExcludedKeywordLength,
-        normalizeAutoBillExcludedKeywords;
+        normalizeAutoBillExcludedKeywords,
+        normalizeAutoBillMonitoredPackages;
 
 /// `ti_preference` key storing [AutoBillSettings] JSON (zero DDL, `ADR-013`).
 const String autoBillSettingsPreferenceKey = 'auto_bill_settings';
@@ -61,6 +74,7 @@ final class AutoBillSettings {
     this.autoConfirmMatchedRules = false,
     this.showHomeDraftBanner = true,
     this.excludedKeywords = const [],
+    this.monitoredPackages,
   });
 
   /// Android `NotificationListenerService` business switch.
@@ -87,6 +101,24 @@ final class AutoBillSettings {
   /// max 50 items).
   final List<String> excludedKeywords;
 
+  /// User-customized monitored Android package names (`null` =>
+  /// [defaultAutoBillMonitoredPackages], i.e. payment + bank + SMS with
+  /// e-commerce disabled; non-null => normalized list where `[]` is allowed).
+  final List<String>? monitoredPackages;
+
+  /// Effective monitored package names after applying defaults or normalization.
+  List<String> get effectiveMonitoredPackages => monitoredPackages == null
+      ? defaultAutoBillMonitoredPackages
+      : (normalizeAutoBillMonitoredPackages(monitoredPackages) ??
+            const <String>[]);
+
+  /// Returns `true` when [pkg] is in [effectiveMonitoredPackages].
+  bool isPackageMonitored(String? pkg) {
+    final trimmed = pkg?.trim() ?? '';
+    if (trimmed.isEmpty) return false;
+    return effectiveMonitoredPackages.contains(trimmed);
+  }
+
   factory AutoBillSettings.parse(String? jsonText) {
     if (jsonText == null || jsonText.trim().isEmpty) {
       return const AutoBillSettings();
@@ -112,6 +144,7 @@ final class AutoBillSettings {
     }
 
     final rawExcluded = map['excludedKeywords'];
+    final rawMonitored = map['monitoredPackages'];
     return AutoBillSettings(
       enableNotificationCapture: flag('enableNotificationCapture', true),
       enableAccessibilityCapture: flag('enableAccessibilityCapture', true),
@@ -126,19 +159,28 @@ final class AutoBillSettings {
       excludedKeywords: rawExcluded is Iterable
           ? normalizeAutoBillExcludedKeywords(rawExcluded)
           : const [],
+      monitoredPackages: rawMonitored is Iterable
+          ? normalizeAutoBillMonitoredPackages(rawMonitored)
+          : null,
     );
   }
 
-  String encode() => jsonEncode({
-    'v': 1,
-    'enableNotificationCapture': enableNotificationCapture,
-    'enableAccessibilityCapture': enableAccessibilityCapture,
-    'androidPromptMode': promptMode.wireKey,
-    'captureStrictness': captureStrictness.wireKey,
-    'autoConfirmMatchedRules': autoConfirmMatchedRules,
-    'showHomeDraftBanner': showHomeDraftBanner,
-    'excludedKeywords': normalizeAutoBillExcludedKeywords(excludedKeywords),
-  });
+  String encode() {
+    final normalizedMonitored = normalizeAutoBillMonitoredPackages(
+      monitoredPackages,
+    );
+    return jsonEncode({
+      'v': 1,
+      'enableNotificationCapture': enableNotificationCapture,
+      'enableAccessibilityCapture': enableAccessibilityCapture,
+      'androidPromptMode': promptMode.wireKey,
+      'captureStrictness': captureStrictness.wireKey,
+      'autoConfirmMatchedRules': autoConfirmMatchedRules,
+      'showHomeDraftBanner': showHomeDraftBanner,
+      'excludedKeywords': normalizeAutoBillExcludedKeywords(excludedKeywords),
+      if (normalizedMonitored != null) 'monitoredPackages': normalizedMonitored,
+    });
+  }
 
   AutoBillSettings copyWith({
     bool? enableNotificationCapture,
@@ -148,6 +190,8 @@ final class AutoBillSettings {
     bool? autoConfirmMatchedRules,
     bool? showHomeDraftBanner,
     List<String>? excludedKeywords,
+    List<String>? monitoredPackages,
+    bool resetMonitoredPackages = false,
   }) => AutoBillSettings(
     enableNotificationCapture:
         enableNotificationCapture ?? this.enableNotificationCapture,
@@ -161,11 +205,27 @@ final class AutoBillSettings {
     excludedKeywords: excludedKeywords != null
         ? normalizeAutoBillExcludedKeywords(excludedKeywords)
         : this.excludedKeywords,
+    monitoredPackages: resetMonitoredPackages
+        ? null
+        : (monitoredPackages != null
+              ? normalizeAutoBillMonitoredPackages(monitoredPackages)
+              : this.monitoredPackages),
   );
 
   static bool _keywordsEqual(List<String> a, List<String> b) {
     final na = normalizeAutoBillExcludedKeywords(a);
     final nb = normalizeAutoBillExcludedKeywords(b);
+    if (na.length != nb.length) return false;
+    for (var i = 0; i < na.length; i++) {
+      if (na[i] != nb[i]) return false;
+    }
+    return true;
+  }
+
+  static bool _monitoredEqual(List<String>? a, List<String>? b) {
+    final na = normalizeAutoBillMonitoredPackages(a);
+    final nb = normalizeAutoBillMonitoredPackages(b);
+    if (na == null || nb == null) return na == null && nb == null;
     if (na.length != nb.length) return false;
     for (var i = 0; i < na.length; i++) {
       if (na[i] != nb[i]) return false;
@@ -183,7 +243,8 @@ final class AutoBillSettings {
           captureStrictness == other.captureStrictness &&
           autoConfirmMatchedRules == other.autoConfirmMatchedRules &&
           showHomeDraftBanner == other.showHomeDraftBanner &&
-          _keywordsEqual(excludedKeywords, other.excludedKeywords);
+          _keywordsEqual(excludedKeywords, other.excludedKeywords) &&
+          _monitoredEqual(monitoredPackages, other.monitoredPackages);
 
   @override
   int get hashCode => Object.hash(
@@ -194,8 +255,17 @@ final class AutoBillSettings {
     autoConfirmMatchedRules,
     showHomeDraftBanner,
     Object.hashAll(normalizeAutoBillExcludedKeywords(excludedKeywords)),
+    monitoredPackages == null
+        ? null
+        : Object.hashAll(
+            normalizeAutoBillMonitoredPackages(monitoredPackages)!,
+          ),
   );
 }
+
+/// Pure gate checking whether [pkg] is monitored under [settings].
+bool isAutoBillPackageMonitored(String? pkg, AutoBillSettings settings) =>
+    settings.isPackageMonitored(pkg);
 
 // ---------------------------------------------------------------------------
 // Optional user-configured OpenAI-compatible AI parser
@@ -1187,12 +1257,17 @@ List<Map<String, String>> buildAiBillParserMessages(
   final nowText =
       '${now.year}-${two(now.month)}-${two(now.day)} ${two(now.hour)}:${two(now.minute)}';
   final system = StringBuffer()
-    ..writeln('你是记账助手。把用户提供的支付通知、短信、小票或口语记账文本解析为 JSON。')
+    ..writeln('你是记账助手。把用户提供的真实已成交支付通知、银行动账短信、小票或口语记账文本解析为 JSON。')
     ..writeln('只输出 JSON，不要任何解释。格式：')
     ..writeln(
       '{"bills":[{"type":"expense|income|transfer","amount":"18.50","discount":"0.00",'
       '"time":"YYYY-MM-DD HH:mm","category":"分类名","account":"付款账户","toAccount":"转入账户",'
       '"remark":"商户或备注"}]}',
+    )
+    ..writeln(
+      '严禁将非真实资金变动的消息误判为账单：若内容为卡包/会员/积分/消费圈/农场通知、'
+      '优惠券/返现券/立减金/红包待领待用或到期失效提醒（如“无门槛5元红包今晚失效”“消费返现券即将到期”）、'
+      '满减抽奖促销广告、待付款/未成交订单、周期经营汇总、出账还款提醒或普通聊天消息，必须严格输出 {"bills":[]}。',
     )
     ..writeln('金额必须是带两位小数的字符串，且大于 0；无法确定的字段留空字符串。')
     ..writeln('当前时间：$nowText');

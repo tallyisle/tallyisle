@@ -320,6 +320,7 @@ final class AutoBillService {
           excludedKeywords: normalizeAutoBillExcludedKeywords(
             effective.excludedKeywords,
           ),
+          monitoredPackages: effective.effectiveMonitoredPackages,
           categories: [
             for (final c in cats)
               if (!c.isHide &&
@@ -1070,6 +1071,9 @@ final class AutoBillService {
     }
     if (ev.channel == captureChannelAccessibility &&
         !effective.enableAccessibilityCapture) {
+      return const AutoBillIngestOutcome.skipped();
+    }
+    if (!effective.isPackageMonitored(ev.packageName)) {
       return const AutoBillIngestOutcome.skipped();
     }
     final normalizedExcluded = normalizeAutoBillExcludedKeywords(

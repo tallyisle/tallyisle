@@ -3,14 +3,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/adaptive.dart';
+import '../../app/desktop_shell.dart' show showCustomizeSidebarPinsSheet;
 import '../../app/providers.dart';
+import '../../domain/rules/app_settings_rules.dart';
 import '../attachments/bill_images_page.dart';
 import '../automation/auto_bill_page.dart';
 import '../automation/automation_providers.dart'
     show autoBillDraftCountProvider;
-import '../automation/desktop_widgets_page.dart';
-import '../automation/mcp_settings_page.dart';
-import '../automation/url_scheme_page.dart';
+import '../automation/external_integration_hub_page.dart';
 import '../backup/backup_page.dart';
 import '../backup/backup_providers.dart';
 import '../backup/mobile_sync_backup_quick_sheet.dart';
@@ -23,20 +23,18 @@ import '../common/common.dart';
 import '../csv_transfer/csv_import_page.dart';
 import '../currencies/currencies_page.dart';
 import '../debt/debt_page.dart';
-import '../deposit/fixed_deposit_page.dart';
 import '../installment/installment_page.dart';
-import '../notes/notes_page.dart';
+import '../notes/notes_wishes_hub_page.dart';
 import '../periodic/periodic_page.dart';
 import '../reimburse/reimburse_page.dart';
 import '../reminder/reminder_page.dart';
-import '../savings/savings_page.dart';
+import '../savings/savings_deposit_hub_page.dart';
 import '../security/app_lock_settings_page.dart';
 import '../settings/about_help_page.dart';
 import '../settings/data_health_page.dart';
 import '../settings/settings_page.dart';
 import '../tags/tags_page.dart';
 import '../templates/templates_page.dart';
-import '../wishes/wishes_page.dart';
 
 final class _SectionAccent {
   const _SectionAccent({required this.light, required this.dark});
@@ -63,10 +61,6 @@ final class _SectionAccent {
   static const smart = _SectionAccent(
     light: Color(0xFF6355C7),
     dark: Color(0xFFC4B5FD),
-  );
-  static const system = _SectionAccent(
-    light: Color(0xFF475E75),
-    dark: Color(0xFF94A3B8),
   );
 }
 
@@ -99,218 +93,196 @@ final class _MeSectionData {
 }
 
 List<_MeSectionData> _buildMeSections({
-  required bool showAndroidWidgets,
   required int draftCount,
-  required bool includeSystemSection,
-}) => [
-  const _MeSectionData(
-    title: '基础管理',
-    accent: _SectionAccent.basic,
-    entries: [
-      _MeMenuEntry(
-        key: Key('me-books'),
-        icon: Icons.book_outlined,
-        title: '账本管理',
-        route: '/books',
-      ),
-      _MeMenuEntry(
-        key: Key('me-categories'),
-        icon: Icons.category_outlined,
-        title: '分类管理',
-        route: '/categories',
-      ),
-      _MeMenuEntry(
-        key: Key('me-tags'),
-        icon: Icons.label_outlined,
-        title: '标签管理',
-        route: '/tags',
-      ),
-      _MeMenuEntry(
-        key: Key('me-currencies'),
-        icon: Icons.currency_exchange,
-        title: '币种与汇率',
-        route: '/currencies',
-      ),
-    ],
-  ),
-  const _MeSectionData(
-    title: '计划与提醒',
-    accent: _SectionAccent.plan,
-    entries: [
-      _MeMenuEntry(
-        key: Key('me-budget'),
-        icon: Icons.account_balance_wallet_outlined,
-        title: '预算管理',
-        route: '/budget',
-      ),
-      _MeMenuEntry(
-        key: Key('me-reimburse'),
-        icon: Icons.request_quote_outlined,
-        title: '报销管理',
-        route: '/reimburse',
-      ),
-      _MeMenuEntry(
-        key: Key('me-periodic'),
-        icon: Icons.event_repeat_outlined,
-        title: '周期记账',
-        route: '/periodic',
-      ),
-      _MeMenuEntry(
-        key: Key('me-installments'),
-        icon: Icons.calendar_view_month_outlined,
-        title: '分期管理',
-        route: '/installments',
-      ),
-      _MeMenuEntry(
-        key: Key('me-debts'),
-        icon: Icons.swap_horiz_outlined,
-        title: '借贷管理',
-        route: '/debts',
-      ),
-      _MeMenuEntry(
-        key: Key('me-savings'),
-        icon: Icons.savings_outlined,
-        title: '存钱计划',
-        route: '/savings',
-      ),
-      _MeMenuEntry(
-        key: Key('me-deposits'),
-        icon: Icons.lock_clock_outlined,
-        title: '定期存款',
-        route: '/deposits',
-      ),
-      _MeMenuEntry(
-        key: Key('me-reminders'),
-        icon: Icons.notifications_active_outlined,
-        title: '记账提醒',
-        route: '/reminders',
-      ),
-    ],
-  ),
-  const _MeSectionData(
-    title: '数据与备份',
-    accent: _SectionAccent.data,
-    entries: [
-      _MeMenuEntry(
-        key: Key('me-backup'),
-        icon: Icons.cloud_sync_outlined,
-        title: '云同步与备份',
-        route: '/backup',
-      ),
-      _MeMenuEntry(
-        key: Key('me-import-csv'),
-        icon: Icons.upload_file_outlined,
-        title: '账单导入与导出',
-        route: '/import/csv',
-      ),
-      _MeMenuEntry(
-        key: Key('me-data-health'),
-        icon: Icons.health_and_safety_outlined,
-        title: '数据体检',
-        route: '/settings/data-health',
-      ),
-    ],
-  ),
-  const _MeSectionData(
-    title: '常用工具',
-    accent: _SectionAccent.tools,
-    entries: [
-      _MeMenuEntry(
-        key: Key('me-wishes'),
-        icon: Icons.auto_awesome_outlined,
-        title: '心愿单',
-        route: '/wishes',
-      ),
-      _MeMenuEntry(
-        key: Key('me-notes'),
-        icon: Icons.sticky_note_2_outlined,
-        title: '便签',
-        route: '/notes',
-      ),
-      _MeMenuEntry(
-        key: Key('me-templates'),
-        icon: Icons.bookmarks_outlined,
-        title: '账单模板',
-        route: '/templates',
-      ),
-      _MeMenuEntry(
-        key: Key('me-bank-cards'),
-        icon: Icons.credit_card_outlined,
-        title: '银行卡备忘',
-        route: '/bank-cards',
-      ),
-      _MeMenuEntry(
-        key: Key('me-batch-records'),
-        icon: Icons.checklist_rtl_outlined,
-        title: '账单批量操作',
-        route: '/records/batch',
-      ),
-      _MeMenuEntry(
-        key: Key('me-attachments'),
-        icon: Icons.photo_library_outlined,
-        title: '账单图片库',
-        route: '/attachments',
-      ),
-    ],
-  ),
-  _MeSectionData(
-    title: '智能与外部联动',
-    accent: _SectionAccent.smart,
-    entries: [
-      _MeMenuEntry(
-        key: const Key('me-auto-bill'),
-        icon: Icons.bolt_outlined,
-        title: '智能识账与自动记账',
-        route: '/automation/auto-bill',
-        badgeCount: draftCount,
-      ),
-      if (showAndroidWidgets)
-        const _MeMenuEntry(
-          key: Key('me-widgets'),
-          icon: Icons.widgets_outlined,
-          title: '桌面小组件',
-          route: '/automation/widgets',
-        ),
-      const _MeMenuEntry(
-        key: Key('me-url-scheme'),
-        icon: Icons.link_outlined,
-        title: '快捷链接',
-        route: '/automation/url-scheme',
-      ),
-      const _MeMenuEntry(
-        key: Key('me-mcp'),
-        icon: Icons.hub_outlined,
-        title: 'MCP 服务',
-        route: '/automation/mcp',
-      ),
-    ],
-  ),
-  if (includeSystemSection)
+  Set<String> excludedRoutes = const <String>{},
+}) {
+  final rawSections = <_MeSectionData>[
     const _MeSectionData(
-      title: '安全与系统设置',
-      accent: _SectionAccent.system,
+      title: '基础管理',
+      accent: _SectionAccent.basic,
       entries: [
         _MeMenuEntry(
-          key: Key('me-app-lock'),
-          icon: Icons.lock_outline,
-          title: '应用安全锁',
-          route: '/security/app-lock',
+          key: Key('me-books'),
+          icon: Icons.book_outlined,
+          title: '账本管理',
+          route: '/books',
         ),
         _MeMenuEntry(
-          key: Key('me-settings'),
-          icon: Icons.tune_outlined,
-          title: '系统与首页设置',
-          route: '/settings',
+          key: Key('me-categories'),
+          icon: Icons.category_outlined,
+          title: '分类管理',
+          route: '/categories',
         ),
         _MeMenuEntry(
-          key: Key('me-about'),
-          icon: Icons.help_outline,
-          title: '帮助与关于',
-          route: '/about',
+          key: Key('me-tags'),
+          icon: Icons.label_outlined,
+          title: '标签管理',
+          route: '/tags',
+        ),
+        _MeMenuEntry(
+          key: Key('me-currencies'),
+          icon: Icons.currency_exchange,
+          title: '币种与汇率',
+          route: '/currencies',
         ),
       ],
     ),
-];
+    const _MeSectionData(
+      title: '计划与提醒',
+      accent: _SectionAccent.plan,
+      entries: [
+        _MeMenuEntry(
+          key: Key('me-budget'),
+          icon: Icons.account_balance_wallet_outlined,
+          title: '预算管理',
+          route: '/budget',
+        ),
+        _MeMenuEntry(
+          key: Key('me-reimburse'),
+          icon: Icons.request_quote_outlined,
+          title: '报销管理',
+          route: '/reimburse',
+        ),
+        _MeMenuEntry(
+          key: Key('me-periodic'),
+          icon: Icons.event_repeat_outlined,
+          title: '周期记账',
+          route: '/periodic',
+        ),
+        _MeMenuEntry(
+          key: Key('me-installments'),
+          icon: Icons.calendar_view_month_outlined,
+          title: '分期管理',
+          route: '/installments',
+        ),
+        _MeMenuEntry(
+          key: Key('me-debts'),
+          icon: Icons.swap_horiz_outlined,
+          title: '借贷管理',
+          route: '/debts',
+        ),
+        _MeMenuEntry(
+          key: Key('me-savings'),
+          icon: Icons.savings_outlined,
+          title: '储蓄与定存',
+          route: '/savings',
+        ),
+        _MeMenuEntry(
+          key: Key('me-reminders'),
+          icon: Icons.notifications_active_outlined,
+          title: '记账提醒',
+          route: '/reminders',
+        ),
+      ],
+    ),
+    const _MeSectionData(
+      title: '数据与备份',
+      accent: _SectionAccent.data,
+      entries: [
+        _MeMenuEntry(
+          key: Key('me-backup'),
+          icon: Icons.cloud_sync_outlined,
+          title: '云同步与备份',
+          route: '/backup',
+        ),
+        _MeMenuEntry(
+          key: Key('me-import-csv'),
+          icon: Icons.upload_file_outlined,
+          title: '账单导入与导出',
+          route: '/import/csv',
+        ),
+        _MeMenuEntry(
+          key: Key('me-data-health'),
+          icon: Icons.health_and_safety_outlined,
+          title: '数据体检',
+          route: '/settings/data-health',
+        ),
+      ],
+    ),
+    const _MeSectionData(
+      title: '常用工具',
+      accent: _SectionAccent.tools,
+      entries: [
+        _MeMenuEntry(
+          key: Key('me-notes'),
+          icon: Icons.sticky_note_2_outlined,
+          title: '便签与心愿',
+          route: '/notes',
+        ),
+        _MeMenuEntry(
+          key: Key('me-templates'),
+          icon: Icons.bookmarks_outlined,
+          title: '账单模板',
+          route: '/templates',
+        ),
+        _MeMenuEntry(
+          key: Key('me-bank-cards'),
+          icon: Icons.credit_card_outlined,
+          title: '银行卡备忘',
+          route: '/bank-cards',
+        ),
+        _MeMenuEntry(
+          key: Key('me-batch-records'),
+          icon: Icons.checklist_rtl_outlined,
+          title: '账单批量操作',
+          route: '/records/batch',
+        ),
+        _MeMenuEntry(
+          key: Key('me-attachments'),
+          icon: Icons.photo_library_outlined,
+          title: '账单图片库',
+          route: '/attachments',
+        ),
+      ],
+    ),
+    _MeSectionData(
+      title: '智能与外部联动',
+      accent: _SectionAccent.smart,
+      entries: [
+        _MeMenuEntry(
+          key: const Key('me-auto-bill'),
+          icon: Icons.bolt_outlined,
+          title: '智能识账与自动记账',
+          route: '/automation/auto-bill',
+          badgeCount: draftCount,
+        ),
+        const _MeMenuEntry(
+          key: Key('me-url-scheme'),
+          icon: Icons.hub_outlined,
+          title: '外部联动与组件',
+          route: '/automation/url-scheme',
+        ),
+      ],
+    ),
+  ];
+
+  if (excludedRoutes.isEmpty) {
+    return rawSections;
+  }
+
+  final filtered = <_MeSectionData>[];
+  for (final section in rawSections) {
+    final visibleEntries = section.entries
+        .where((e) => !excludedRoutes.contains(e.route))
+        .toList();
+    if (visibleEntries.isNotEmpty) {
+      filtered.add(
+        _MeSectionData(
+          title: section.title,
+          accent: section.accent,
+          entries: visibleEntries,
+        ),
+      );
+    }
+  }
+  return filtered;
+}
+
+const Set<String> _meHeaderSystemRoutes = <String>{
+  '/security/app-lock',
+  '/settings',
+  '/about',
+};
 
 const Set<String> _supportedEmbeddedRoutes = <String>{
   '/books',
@@ -351,6 +323,10 @@ final class _NormalizedEmbeddedTarget {
     this.remarkCategoryId,
     this.autoBillTab,
     this.autoBillDraftId,
+    this.savingsTab = 0,
+    this.depositAssetId,
+    this.notesTab = 0,
+    this.externalTab = 0,
   });
 
   final String route;
@@ -359,6 +335,10 @@ final class _NormalizedEmbeddedTarget {
   final int? remarkCategoryId;
   final String? autoBillTab;
   final int? autoBillDraftId;
+  final int savingsTab;
+  final int? depositAssetId;
+  final int notesTab;
+  final int externalTab;
 
   @override
   bool operator ==(Object other) =>
@@ -368,7 +348,11 @@ final class _NormalizedEmbeddedTarget {
       other.templatesTab == templatesTab &&
       other.remarkCategoryId == remarkCategoryId &&
       other.autoBillTab == autoBillTab &&
-      other.autoBillDraftId == autoBillDraftId;
+      other.autoBillDraftId == autoBillDraftId &&
+      other.savingsTab == savingsTab &&
+      other.depositAssetId == depositAssetId &&
+      other.notesTab == notesTab &&
+      other.externalTab == externalTab;
 
   @override
   int get hashCode => Object.hash(
@@ -378,7 +362,99 @@ final class _NormalizedEmbeddedTarget {
     remarkCategoryId,
     autoBillTab,
     autoBillDraftId,
+    savingsTab,
+    depositAssetId,
+    notesTab,
+    externalTab,
   );
+}
+
+_NormalizedEmbeddedTarget? _resolveEmbeddedTarget(
+  String? raw, {
+  required bool showAndroidWidgets,
+}) {
+  if (raw == null) return null;
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  final candidate = trimmed.startsWith('/') ? trimmed : '/$trimmed';
+  final uri = Uri.tryParse(candidate);
+  if (uri == null || uri.path.isEmpty) return null;
+  final path = uri.path;
+  final q = uri.queryParameters;
+
+  switch (path) {
+    case '/export/csv':
+      return const _NormalizedEmbeddedTarget(route: '/import/csv', csvTab: 1);
+    case '/import/batches':
+      return const _NormalizedEmbeddedTarget(route: '/import/csv', csvTab: 2);
+    case '/import/csv':
+      return _NormalizedEmbeddedTarget(
+        route: '/import/csv',
+        csvTab: (int.tryParse(q['tab'] ?? '') ?? 0).clamp(0, 2),
+      );
+    case '/remarks':
+      return _NormalizedEmbeddedTarget(
+        route: '/templates',
+        templatesTab: 1,
+        remarkCategoryId: int.tryParse(q['categoryId'] ?? ''),
+      );
+    case '/templates':
+      return _NormalizedEmbeddedTarget(
+        route: '/templates',
+        templatesTab: (int.tryParse(q['tab'] ?? '') ?? 0).clamp(0, 1),
+        remarkCategoryId: int.tryParse(q['categoryId'] ?? ''),
+      );
+    case '/savings':
+      return _NormalizedEmbeddedTarget(
+        route: '/savings',
+        savingsTab: (int.tryParse(q['tab'] ?? '') ?? 0).clamp(0, 1),
+      );
+    case '/deposits':
+      return _NormalizedEmbeddedTarget(
+        route: '/savings',
+        savingsTab: 1,
+        depositAssetId: int.tryParse(q['assetId'] ?? ''),
+      );
+    case '/notes':
+      return _NormalizedEmbeddedTarget(
+        route: '/notes',
+        notesTab: (int.tryParse(q['tab'] ?? '') ?? 0).clamp(0, 1),
+      );
+    case '/wishes':
+      return const _NormalizedEmbeddedTarget(route: '/notes', notesTab: 1);
+    case '/automation/ocr':
+      return const _NormalizedEmbeddedTarget(
+        route: '/automation/auto-bill',
+        autoBillTab: 'smart',
+      );
+    case '/automation/auto-bill':
+      return _NormalizedEmbeddedTarget(
+        route: '/automation/auto-bill',
+        autoBillTab: q['tab'],
+        autoBillDraftId: int.tryParse(q['draftId'] ?? ''),
+      );
+    case '/automation/url-scheme':
+      return _NormalizedEmbeddedTarget(
+        route: '/automation/url-scheme',
+        externalTab: (int.tryParse(q['tab'] ?? '') ?? 0).clamp(
+          0,
+          showAndroidWidgets ? 2 : 1,
+        ),
+      );
+    case '/automation/mcp':
+      return const _NormalizedEmbeddedTarget(
+        route: '/automation/url-scheme',
+        externalTab: 1,
+      );
+    case '/automation/widgets':
+      return _NormalizedEmbeddedTarget(
+        route: '/automation/url-scheme',
+        externalTab: showAndroidWidgets ? 2 : 0,
+      );
+    default:
+      if (!_supportedEmbeddedRoutes.contains(path)) return null;
+      return _NormalizedEmbeddedTarget(route: path);
+  }
 }
 
 /// Scope exposed by [MePage] when rendering its expanded two-column desktop
@@ -425,15 +501,15 @@ Widget _buildEmbeddedMePage(
     onRecordTap: (id) => context.push('/record/$id'),
   ),
   '/debts' => const DebtPage(),
-  '/savings' => const SavingsPage(),
-  '/deposits' => FixedDepositPage(
+  '/savings' => SavingsDepositHubPage(
+    initialTab: target.savingsTab,
+    initialDepositAssetId: target.depositAssetId,
     onRecordTap: (id) => context.push('/record/$id'),
   ),
   '/reminders' => const ReminderPage(),
   '/backup' => const BackupPage(),
   '/import/csv' => CsvImportPage(initialTab: target.csvTab),
-  '/wishes' => const WishesPage(),
-  '/notes' => const NotesPage(),
+  '/notes' => NotesWishesHubPage(initialTab: target.notesTab),
   '/templates' => TemplatesPage(
     initialTab: target.templatesTab,
     initialRemarkCategoryId: target.remarkCategoryId,
@@ -445,15 +521,43 @@ Widget _buildEmbeddedMePage(
     initialDraftId: target.autoBillDraftId,
     initialTab: target.autoBillTab,
   ),
-  '/automation/widgets' => const DesktopWidgetsPage(),
-  '/automation/url-scheme' => const UrlSchemePage(),
-  '/automation/mcp' => const McpSettingsPage(),
+  '/automation/url-scheme' => ExternalIntegrationHubPage(
+    initialTab: target.externalTab,
+  ),
   '/security/app-lock' => const AppLockSettingsPage(),
   '/settings' => const SettingsPage(),
   '/settings/data-health' => const DataHealthPage(),
   '/about' => const AboutHelpPage(),
   _ => const BooksPage(),
 };
+
+/// Renders a canonical module full-width inside the 5th shell branch
+/// (`/workspace?target=<route>`) with `HeroMode(enabled: false)` and
+/// `KeyedSubtree` isolation.
+Widget buildEmbeddedWorkspaceModule(
+  BuildContext context,
+  String? rawTarget, {
+  String fallbackRoute = '/budget',
+}) {
+  final showAndroidWidgets = DesktopAdaptive.supportsMobileHomeWidgets(context);
+  final resolved =
+      _resolveEmbeddedTarget(
+        rawTarget,
+        showAndroidWidgets: showAndroidWidgets,
+      ) ??
+      _resolveEmbeddedTarget(
+        fallbackRoute,
+        showAndroidWidgets: showAndroidWidgets,
+      ) ??
+      const _NormalizedEmbeddedTarget(route: '/budget');
+  return KeyedSubtree(
+    key: ValueKey<String>('workspace:${resolved.route}'),
+    child: HeroMode(
+      enabled: false,
+      child: _buildEmbeddedMePage(context, resolved),
+    ),
+  );
+}
 
 class MePage extends ConsumerStatefulWidget {
   const MePage({super.key});
@@ -468,61 +572,6 @@ class _MePageState extends ConsumerState<MePage> {
   );
   String? _lastSyncedSectionParam;
   final ScrollController _directoryScrollController = ScrollController();
-
-  static _NormalizedEmbeddedTarget? _resolveEmbeddedTarget(
-    String? raw, {
-    required bool showAndroidWidgets,
-  }) {
-    if (raw == null) return null;
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return null;
-    final candidate = trimmed.startsWith('/') ? trimmed : '/$trimmed';
-    final uri = Uri.tryParse(candidate);
-    if (uri == null || uri.path.isEmpty) return null;
-    final path = uri.path;
-    final q = uri.queryParameters;
-
-    switch (path) {
-      case '/export/csv':
-        return const _NormalizedEmbeddedTarget(route: '/import/csv', csvTab: 1);
-      case '/import/batches':
-        return const _NormalizedEmbeddedTarget(route: '/import/csv', csvTab: 2);
-      case '/import/csv':
-        return _NormalizedEmbeddedTarget(
-          route: '/import/csv',
-          csvTab: (int.tryParse(q['tab'] ?? '') ?? 0).clamp(0, 2),
-        );
-      case '/remarks':
-        return _NormalizedEmbeddedTarget(
-          route: '/templates',
-          templatesTab: 1,
-          remarkCategoryId: int.tryParse(q['categoryId'] ?? ''),
-        );
-      case '/templates':
-        return _NormalizedEmbeddedTarget(
-          route: '/templates',
-          templatesTab: (int.tryParse(q['tab'] ?? '') ?? 0).clamp(0, 1),
-          remarkCategoryId: int.tryParse(q['categoryId'] ?? ''),
-        );
-      case '/automation/ocr':
-        return const _NormalizedEmbeddedTarget(
-          route: '/automation/auto-bill',
-          autoBillTab: 'smart',
-        );
-      case '/automation/auto-bill':
-        return _NormalizedEmbeddedTarget(
-          route: '/automation/auto-bill',
-          autoBillTab: q['tab'],
-          autoBillDraftId: int.tryParse(q['draftId'] ?? ''),
-        );
-      case '/automation/widgets':
-        if (!showAndroidWidgets) return null;
-        return const _NormalizedEmbeddedTarget(route: '/automation/widgets');
-      default:
-        if (!_supportedEmbeddedRoutes.contains(path)) return null;
-        return _NormalizedEmbeddedTarget(route: path);
-    }
-  }
 
   static String? _normalizeSectionRoute(
     String? raw, {
@@ -638,6 +687,7 @@ class _MePageState extends ConsumerState<MePage> {
   Widget _buildDirectorySection(
     BuildContext context, {
     required _MeSectionData section,
+    required String selectedRoute,
     bool isFirst = false,
   }) {
     final theme = Theme.of(context);
@@ -674,11 +724,43 @@ class _MePageState extends ConsumerState<MePage> {
               entry: entry,
               badgeBg: badgeBg,
               badgeIconColor: badgeIconColor,
-              selected: _selectedTarget.route == entry.route,
+              selected: selectedRoute == entry.route,
               onTap: () => _selectEmbeddedRoute(context, entry.route),
             ),
           ),
       ],
+    );
+  }
+
+  Widget _buildDirectoryHeaderAction(
+    BuildContext context, {
+    required Key actionKey,
+    required String tooltip,
+    required IconData icon,
+    required IconData selectedIcon,
+    required String route,
+    required bool selected,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Semantics(
+      selected: selected,
+      child: Material(
+        color: selected ? scheme.secondaryContainer : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        clipBehavior: Clip.antiAlias,
+        child: TallyAppBarIconButton(
+          key: actionKey,
+          tooltip: tooltip,
+          icon: Icon(
+            selected ? selectedIcon : icon,
+            size: 20,
+            color: selected
+                ? scheme.onSecondaryContainer
+                : scheme.onSurfaceVariant,
+          ),
+          onPressed: () => _selectEmbeddedRoute(context, route),
+        ),
+      ),
     );
   }
 
@@ -688,15 +770,15 @@ class _MePageState extends ConsumerState<MePage> {
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final draftCount = ref.watch(autoBillDraftCountProvider);
-    final showBadgeDots =
-        (ref.exists(databaseProvider) || ref.exists(appSettingsProvider))
-        ? ref.watch(
-            appSettingsProvider.select(
-              (asyncVal) => asyncVal.value?.showBadgeDots ?? true,
-            ),
-          )
-        : true;
+    final hasSettingsProvider =
+        ref.exists(databaseProvider) || ref.exists(appSettingsProvider);
+    final appSettings = hasSettingsProvider
+        ? (ref.watch(appSettingsProvider).value ?? AppSettings.defaults)
+        : AppSettings.defaults;
+    final showBadgeDots = appSettings.showBadgeDots;
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isTablet = DesktopAdaptive.isTablet(context);
+    final useSideNav = DesktopAdaptive.useSideNavigation(context);
     final showAndroidWidgets = DesktopAdaptive.supportsMobileHomeWidgets(
       context,
     );
@@ -705,6 +787,8 @@ class _MePageState extends ConsumerState<MePage> {
         ? ref.watch(quickSyncEntryVisibilityProvider)
         : (showHome: false, showMe: false);
     final rawSection = _currentRouterUri(context)?.queryParameters['section'];
+    final hasExplicitSection =
+        rawSection != null && rawSection.trim().isNotEmpty;
     if (rawSection != _lastSyncedSectionParam) {
       _lastSyncedSectionParam = rawSection;
       final target = _resolveEmbeddedTarget(
@@ -716,10 +800,12 @@ class _MePageState extends ConsumerState<MePage> {
       }
     }
     final isExpandedDesktop = DesktopAdaptive.isExpandedDesktop(context);
+    final excludedRoutes = useSideNav
+        ? appSettings.effectiveSidebarPinnedRoutes(isTablet: isTablet).toSet()
+        : const <String>{};
     final sections = _buildMeSections(
-      showAndroidWidgets: showAndroidWidgets,
       draftCount: showBadgeDots ? draftCount : 0,
-      includeSystemSection: isExpandedDesktop,
+      excludedRoutes: excludedRoutes,
     );
 
     if (isExpandedDesktop) {
@@ -727,8 +813,22 @@ class _MePageState extends ConsumerState<MePage> {
           ? scheme.surfaceContainerLowest
           : Color.lerp(scheme.surface, scheme.surfaceContainerLow, 0.65)!;
 
+      final visibleDirectoryRoutes = <String>{
+        for (final section in sections)
+          for (final entry in section.entries) entry.route,
+      };
+      var effectiveTarget = _selectedTarget;
+      if (!hasExplicitSection &&
+          !visibleDirectoryRoutes.contains(effectiveTarget.route) &&
+          !_meHeaderSystemRoutes.contains(effectiveTarget.route)) {
+        final fallbackRoute = sections.isNotEmpty
+            ? sections.first.entries.first.route
+            : '/settings';
+        effectiveTarget = _NormalizedEmbeddedTarget(route: fallbackRoute);
+      }
+
       return MeEmbeddedNavigationScope(
-        selectedRoute: _selectedTarget.route,
+        selectedRoute: effectiveTarget.route,
         onSelectRoute: (route) => _selectEmbeddedRoute(context, route),
         child: Scaffold(
           body: Row(
@@ -746,33 +846,95 @@ class _MePageState extends ConsumerState<MePage> {
                       children: [
                         Container(
                           height: kToolbarHeight,
-                          padding: const EdgeInsets.symmetric(horizontal: 16),
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            '管理与设置',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
+                          padding: const EdgeInsets.fromLTRB(14, 0, 8, 0),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '管理与设置',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              _buildDirectoryHeaderAction(
+                                context,
+                                actionKey: const Key('me-app-lock'),
+                                tooltip: '应用安全锁',
+                                icon: Icons.lock_outline,
+                                selectedIcon: Icons.lock_rounded,
+                                route: '/security/app-lock',
+                                selected:
+                                    effectiveTarget.route ==
+                                    '/security/app-lock',
+                              ),
+                              _buildDirectoryHeaderAction(
+                                context,
+                                actionKey: const Key('me-settings'),
+                                tooltip: '系统与首页设置',
+                                icon: Icons.tune_outlined,
+                                selectedIcon: Icons.tune_rounded,
+                                route: '/settings',
+                                selected: effectiveTarget.route == '/settings',
+                              ),
+                              _buildDirectoryHeaderAction(
+                                context,
+                                actionKey: const Key('me-about'),
+                                tooltip: '帮助与关于',
+                                icon: Icons.help_outline,
+                                selectedIcon: Icons.help_rounded,
+                                route: '/about',
+                                selected: effectiveTarget.route == '/about',
+                              ),
+                            ],
                           ),
                         ),
                         const SizedBox(height: 4),
                         Expanded(
                           child: SingleChildScrollView(
                             controller: _directoryScrollController,
-                            padding: const EdgeInsets.fromLTRB(8, 6, 8, 20),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                for (var i = 0; i < sections.length; i++)
-                                  _buildDirectorySection(
-                                    context,
-                                    section: sections[i],
-                                    isFirst: i == 0,
+                            padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
+                            child: sections.isEmpty
+                                ? Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 20,
+                                    ),
+                                    child: Text(
+                                      '常用功能已全部固定到最左栏，可点击下方按钮随时调整。',
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                    ),
+                                  )
+                                : Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      for (var i = 0; i < sections.length; i++)
+                                        _buildDirectorySection(
+                                          context,
+                                          section: sections[i],
+                                          selectedRoute: effectiveTarget.route,
+                                          isFirst: i == 0,
+                                        ),
+                                    ],
                                   ),
-                              ],
-                            ),
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
+                          child: TallySoftButton.icon(
+                            key: const Key('me-customize-sidebar-pins'),
+                            compact: true,
+                            onPressed: () =>
+                                showCustomizeSidebarPinsSheet(context, ref),
+                            icon: const Icon(Icons.push_pin_outlined, size: 16),
+                            label: const Text('管理常用功能'),
                           ),
                         ),
                       ],
@@ -788,10 +950,10 @@ class _MePageState extends ConsumerState<MePage> {
               Expanded(
                 key: const Key('me-desktop-content-pane'),
                 child: KeyedSubtree(
-                  key: ValueKey<String>(_selectedTarget.route),
+                  key: ValueKey<String>(effectiveTarget.route),
                   child: HeroMode(
                     enabled: false,
-                    child: _buildEmbeddedMePage(context, _selectedTarget),
+                    child: _buildEmbeddedMePage(context, effectiveTarget),
                   ),
                 ),
               ),
@@ -838,10 +1000,11 @@ class _MePageState extends ConsumerState<MePage> {
       ],
     );
 
-    if (DesktopAdaptive.useSideNavigation(context) &&
+    if (useSideNav &&
         DesktopAdaptive.sizeClassOf(context) == DesktopWindowSizeClass.medium) {
-      final leftSections = sections.sublist(0, 2);
-      final rightSections = sections.sublist(2);
+      final splitAt = sections.length >= 4 ? 2 : (sections.length / 2).ceil();
+      final leftSections = sections.sublist(0, splitAt);
+      final rightSections = sections.sublist(splitAt);
 
       return Scaffold(
         appBar: cardAppBar,
@@ -851,38 +1014,67 @@ class _MePageState extends ConsumerState<MePage> {
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 980),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                  if (sections.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 32),
+                      child: TallyEmptyState(
+                        icon: Icons.push_pin_outlined,
+                        title: '功能入口已全部固定到左侧栏',
+                        subtitle: '可在左侧栏直接切换，或点击下方按钮调整固定项',
+                      ),
+                    )
+                  else
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        for (var i = 0; i < leftSections.length; i++)
-                          _buildCardSection(
-                            context,
-                            section: leftSections[i],
-                            sectionCardColor: sectionCardColor,
-                            isFirst: i == 0,
-                            horizontalPadding: 0,
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (var i = 0; i < leftSections.length; i++)
+                                _buildCardSection(
+                                  context,
+                                  section: leftSections[i],
+                                  sectionCardColor: sectionCardColor,
+                                  isFirst: i == 0,
+                                  horizontalPadding: 0,
+                                ),
+                            ],
                           ),
+                        ),
+                        if (rightSections.isNotEmpty) ...[
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                for (var i = 0; i < rightSections.length; i++)
+                                  _buildCardSection(
+                                    context,
+                                    section: rightSections[i],
+                                    sectionCardColor: sectionCardColor,
+                                    isFirst: i == 0,
+                                    horizontalPadding: 0,
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ],
                     ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (var i = 0; i < rightSections.length; i++)
-                          _buildCardSection(
-                            context,
-                            section: rightSections[i],
-                            sectionCardColor: sectionCardColor,
-                            isFirst: i == 0,
-                            horizontalPadding: 0,
-                          ),
-                      ],
+                  const SizedBox(height: 16),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TallySoftButton.icon(
+                      key: const Key('me-customize-sidebar-pins'),
+                      compact: true,
+                      onPressed: () =>
+                          showCustomizeSidebarPinsSheet(context, ref),
+                      icon: const Icon(Icons.push_pin_outlined, size: 16),
+                      label: const Text('管理常用功能'),
                     ),
                   ),
                 ],

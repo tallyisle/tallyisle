@@ -9,11 +9,9 @@ import '../features/attachments/bill_images_page.dart';
 import '../features/automation/auto_bill_page.dart';
 import '../features/automation/automation_providers.dart'
     show autoBillDraftCountProvider;
-import '../features/automation/desktop_widgets_page.dart';
-import '../features/automation/mcp_settings_page.dart';
+import '../features/automation/external_integration_hub_page.dart';
 import '../features/automation/ocr_ai_settings_page.dart';
 import '../features/automation/smart_quick_sheet.dart';
-import '../features/automation/url_scheme_page.dart';
 import '../features/backup/backup_page.dart';
 import '../features/backup/s3_config_page.dart';
 import '../features/backup/webdav_config_page.dart';
@@ -33,7 +31,6 @@ import '../features/debt/debt_detail_page.dart';
 import '../features/debt/debt_editor_page.dart';
 import '../features/debt/debt_page.dart';
 import '../features/deposit/fixed_deposit_editor_page.dart';
-import '../features/deposit/fixed_deposit_page.dart';
 import '../features/home/home_page.dart';
 import '../features/installment/installment_detail_page.dart';
 import '../features/installment/installment_editor_page.dart';
@@ -41,7 +38,7 @@ import '../features/installment/installment_page.dart';
 import '../features/me/me_page.dart';
 import '../features/notes/note_editor_page.dart';
 import '../features/notes/note_trash_page.dart';
-import '../features/notes/notes_page.dart';
+import '../features/notes/notes_wishes_hub_page.dart';
 import '../features/periodic/periodic_editor_page.dart';
 import '../features/periodic/periodic_page.dart';
 import '../features/receipt/diy_toolbar_settings_page.dart';
@@ -50,9 +47,9 @@ import '../features/records/record_detail_page.dart';
 import '../features/records/record_editor_page.dart';
 import '../features/reimburse/reimburse_page.dart';
 import '../features/reminder/reminder_page.dart';
+import '../features/savings/savings_deposit_hub_page.dart';
 import '../features/savings/savings_detail_page.dart';
 import '../features/savings/savings_editor_page.dart';
-import '../features/savings/savings_page.dart';
 import '../features/search/search_page.dart';
 import '../features/security/app_lock_settings_page.dart';
 import '../features/settings/about_help_page.dart';
@@ -67,7 +64,6 @@ import '../features/tags/tags_page.dart';
 import '../features/templates/template_editor_page.dart';
 import '../features/templates/templates_page.dart';
 import '../features/wishes/wish_editor_page.dart';
-import '../features/wishes/wishes_page.dart';
 import 'adaptive.dart';
 import 'desktop_shell.dart';
 import 'providers.dart';
@@ -156,6 +152,23 @@ GoRouter buildRouter({
               ? null
               : <NavigatorObserver>[popupObserver.createChildObserver()],
           routes: [GoRoute(path: '/me', builder: (_, _) => const MePage())],
+        ),
+        StatefulShellBranch(
+          observers: popupObserver == null
+              ? null
+              : <NavigatorObserver>[popupObserver.createChildObserver()],
+          routes: [
+            GoRoute(
+              path: '/workspace',
+              builder: (context, state) => KeyedSubtree(
+                key: const Key('pinned-workspace-host'),
+                child: buildEmbeddedWorkspaceModule(
+                  context,
+                  state.uri.queryParameters['target'],
+                ),
+              ),
+            ),
+          ],
         ),
       ],
     ),
@@ -429,7 +442,13 @@ GoRouter buildRouter({
         DebtEditorPage(debtId: int.parse(state.pathParameters['id']!)),
       ),
     ),
-    GoRoute(path: '/savings', builder: (_, _) => const SavingsPage()),
+    GoRoute(
+      path: '/savings',
+      builder: (context, state) => SavingsDepositHubPage(
+        initialTab: int.tryParse(state.uri.queryParameters['tab'] ?? '') ?? 0,
+        onRecordTap: (id) => context.push('/record/$id'),
+      ),
+    ),
     GoRoute(
       path: '/savings/new',
       pageBuilder: (context, state) =>
@@ -450,8 +469,9 @@ GoRouter buildRouter({
     ),
     GoRoute(
       path: '/deposits',
-      builder: (context, state) => FixedDepositPage(
-        initialAssetId: int.tryParse(
+      builder: (context, state) => SavingsDepositHubPage(
+        initialTab: 1,
+        initialDepositAssetId: int.tryParse(
           state.uri.queryParameters['assetId'] ?? '',
         ),
         onRecordTap: (id) => context.push('/record/$id'),
@@ -512,7 +532,10 @@ GoRouter buildRouter({
       path: '/export/csv',
       builder: (_, _) => const CsvImportPage(initialTab: 1),
     ),
-    GoRoute(path: '/wishes', builder: (_, _) => const WishesPage()),
+    GoRoute(
+      path: '/wishes',
+      builder: (_, _) => const NotesWishesHubPage(initialTab: 1),
+    ),
     GoRoute(
       path: '/wishes/new',
       pageBuilder: (context, state) =>
@@ -526,7 +549,12 @@ GoRouter buildRouter({
         WishEditorPage(wishId: state.pathParameters['id']),
       ),
     ),
-    GoRoute(path: '/notes', builder: (_, _) => const NotesPage()),
+    GoRoute(
+      path: '/notes',
+      builder: (_, state) => NotesWishesHubPage(
+        initialTab: int.tryParse(state.uri.queryParameters['tab'] ?? '') ?? 0,
+      ),
+    ),
     GoRoute(
       path: '/notes/new',
       pageBuilder: (context, state) =>
@@ -629,11 +657,13 @@ GoRouter buildRouter({
     GoRoute(path: '/about', builder: (_, _) => const AboutHelpPage()),
     GoRoute(
       path: '/automation/url-scheme',
-      builder: (_, _) => const UrlSchemePage(),
+      builder: (_, state) => ExternalIntegrationHubPage(
+        initialTab: int.tryParse(state.uri.queryParameters['tab'] ?? '') ?? 0,
+      ),
     ),
     GoRoute(
       path: '/automation/widgets',
-      builder: (_, _) => const DesktopWidgetsPage(),
+      builder: (_, _) => const ExternalIntegrationHubPage(initialTab: 2),
     ),
     GoRoute(
       path: '/automation/auto-bill',
@@ -674,7 +704,7 @@ GoRouter buildRouter({
     ),
     GoRoute(
       path: '/automation/mcp',
-      builder: (_, _) => const McpSettingsPage(),
+      builder: (_, _) => const ExternalIntegrationHubPage(initialTab: 1),
     ),
   ],
 );

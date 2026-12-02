@@ -16,7 +16,10 @@ import '../records/record_detail_page.dart';
 import 'fixed_deposit_editor_page.dart';
 import 'fixed_deposit_providers.dart';
 
-/// Fixed Deposit Management screen (`FixedDepositManageActivity`, F-027).
+/// Standalone Fixed Deposit Management screen (`FixedDepositManageActivity`, F-027).
+///
+/// Embedded inside `SavingsDepositHubPage` via [FixedDepositBodyView]; also kept
+/// directly mountable for standalone widget tests.
 class FixedDepositPage extends ConsumerStatefulWidget {
   const FixedDepositPage({super.key, this.initialAssetId, this.onRecordTap});
 
@@ -31,6 +34,82 @@ class FixedDepositPage extends ConsumerStatefulWidget {
 }
 
 class _FixedDepositPageState extends ConsumerState<FixedDepositPage> {
+  final GlobalKey<FixedDepositBodyViewState> _bodyKey =
+      GlobalKey<FixedDepositBodyViewState>();
+  bool _settling = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDesktop = DesktopAdaptive.isDesktop(context);
+    return Scaffold(
+      appBar: AppBar(
+        scrolledUnderElevation: isDesktop ? 0 : null,
+        title: const Text('定期存款'),
+        actions: [
+          IconButton(
+            key: const Key('deposit_refresh_button'),
+            tooltip: '结算并刷新',
+            onPressed: _settling
+                ? null
+                : () => _bodyKey.currentState?.triggerSettle(),
+            icon: const Icon(Icons.refresh),
+          ),
+          if (isDesktop)
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: TallySoftButton.icon(
+                key: const Key('add_deposit_fab'),
+                compact: true,
+                onPressed: () => _bodyKey.currentState?.openCreate(),
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('新建定存'),
+              ),
+            ),
+        ],
+      ),
+      floatingActionButton: isDesktop
+          ? null
+          : FloatingActionButton.extended(
+              key: const Key('add_deposit_fab'),
+              heroTag: 'fab-fixed-deposit',
+              onPressed: () => _bodyKey.currentState?.openCreate(),
+              icon: const Icon(Icons.add),
+              label: const Text('新建定存'),
+            ),
+      body: FixedDepositBodyView(
+        key: _bodyKey,
+        initialAssetId: widget.initialAssetId,
+        onRecordTap: widget.onRecordTap,
+        onSettlingChanged: (v) {
+          if (_settling != v && mounted) {
+            setState(() => _settling = v);
+          }
+        },
+      ),
+    );
+  }
+}
+
+/// Reusable Fixed Deposit body view shared by [FixedDepositPage] and
+/// `SavingsDepositHubPage`.
+class FixedDepositBodyView extends ConsumerStatefulWidget {
+  const FixedDepositBodyView({
+    super.key,
+    this.initialAssetId,
+    this.onRecordTap,
+    this.onSettlingChanged,
+  });
+
+  final int? initialAssetId;
+  final void Function(String recordId)? onRecordTap;
+  final ValueChanged<bool>? onSettlingChanged;
+
+  @override
+  ConsumerState<FixedDepositBodyView> createState() =>
+      FixedDepositBodyViewState();
+}
+
+class FixedDepositBodyViewState extends ConsumerState<FixedDepositBodyView> {
   final _ids = CommandIds();
   int? _selectedAssetId;
   bool _settling = false;
@@ -40,13 +119,27 @@ class _FixedDepositPageState extends ConsumerState<FixedDepositPage> {
     super.initState();
     _selectedAssetId = widget.initialAssetId;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_triggerSettle());
+      unawaited(triggerSettle());
     });
   }
 
-  Future<void> _triggerSettle() async {
+  @override
+  void didUpdateWidget(covariant FixedDepositBodyView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialAssetId != widget.initialAssetId &&
+        widget.initialAssetId != null) {
+      _selectedAssetId = widget.initialAssetId;
+    }
+  }
+
+  void _setSettling(bool value) {
+    _settling = value;
+    widget.onSettlingChanged?.call(value);
+  }
+
+  Future<void> triggerSettle() async {
     if (!mounted || _settling) return;
-    setState(() => _settling = true);
+    setState(() => _setSettling(true));
     try {
       final service = await ref.read(fixedDepositServiceProvider.future);
       final count = await service.settleDueDeposits(assetId: _selectedAssetId);
@@ -63,18 +156,18 @@ class _FixedDepositPageState extends ConsumerState<FixedDepositPage> {
         ).showSnackBar(SnackBar(content: Text(safeMessage(e))));
       }
     } finally {
-      if (mounted) setState(() => _settling = false);
+      if (mounted) setState(() => _setSettling(false));
     }
   }
 
-  Future<void> _openCreate() async {
+  Future<void> openCreate() async {
     await pushDesktopModalOrMaterialRoute<void>(
       context,
       child: FixedDepositEditorPage(initialAssetId: _selectedAssetId),
     );
     if (mounted) {
       ref.invalidate(fixedDepositOverviewProvider);
-      unawaited(_triggerSettle());
+      unawaited(triggerSettle());
     }
   }
 
@@ -88,7 +181,7 @@ class _FixedDepositPageState extends ConsumerState<FixedDepositPage> {
     );
     if (mounted) {
       ref.invalidate(fixedDepositOverviewProvider);
-      unawaited(_triggerSettle());
+      unawaited(triggerSettle());
     }
   }
 
@@ -162,44 +255,13 @@ class _FixedDepositPageState extends ConsumerState<FixedDepositPage> {
       fixedDepositOverviewProvider(_selectedAssetId),
     );
 
-    return Scaffold(
+    return KeyedSubtree(
       key: const Key('fixed_deposit_page'),
-      appBar: AppBar(
-        title: const Text('定期存款'),
-        actions: [
-          IconButton(
-            key: const Key('deposit_refresh_button'),
-            tooltip: '结算并刷新',
-            onPressed: _settling ? null : _triggerSettle,
-            icon: const Icon(Icons.refresh),
-          ),
-          if (isDesktop)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: TallySoftButton.icon(
-                key: const Key('add_deposit_fab'),
-                compact: true,
-                onPressed: _openCreate,
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('新建定存'),
-              ),
-            ),
-        ],
-      ),
-      floatingActionButton: isDesktop
-          ? null
-          : FloatingActionButton.extended(
-              key: const Key('add_deposit_fab'),
-              heroTag: 'fab-fixed-deposit',
-              onPressed: _openCreate,
-              icon: const Icon(Icons.add),
-              label: const Text('新建定存'),
-            ),
-      body: asyncBody(
+      child: asyncBody(
         overviewAsync,
         (overview) => Center(
           child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: isDesktop ? 780 : 720),
+            constraints: BoxConstraints(maxWidth: isDesktop ? 800 : 720),
             child: ListView(
               padding: EdgeInsets.fromLTRB(16, 12, 16, isDesktop ? 24 : 88),
               children: [
@@ -209,7 +271,7 @@ class _FixedDepositPageState extends ConsumerState<FixedDepositPage> {
                     selectedAssetId: _selectedAssetId,
                     onChanged: (nextId) {
                       setState(() => _selectedAssetId = nextId);
-                      unawaited(_triggerSettle());
+                      unawaited(triggerSettle());
                     },
                   ),
                 const SizedBox(height: 8),

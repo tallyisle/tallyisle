@@ -281,6 +281,10 @@ class AutomationBridge(
                 val excludedKeywords = rawExcluded.mapNotNull { item ->
                     (item as? String)?.trim()?.takeIf { it.isNotEmpty() }
                 }
+                val rawMonitored = call.argument<List<*>>("monitoredPackages")
+                val monitoredPackages: Set<String>? = rawMonitored?.mapNotNull { item ->
+                    (item as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                }?.toSet()
                 AutoBillNativeInbox.saveConfig(
                     context = appContext,
                     enableNotificationCapture =
@@ -294,6 +298,7 @@ class AutomationBridge(
                     captureStrictness = call.argument<String>("captureStrictness")
                         ?: AutoBillNativeInbox.STRICTNESS_STRICT,
                     excludedKeywords = excludedKeywords,
+                    monitoredPackages = monitoredPackages,
                 )
                 result.success(true)
             }

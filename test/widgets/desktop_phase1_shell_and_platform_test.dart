@@ -10,12 +10,15 @@ import 'package:path/path.dart' as p;
 import 'package:tallyisle/app/adaptive.dart';
 import 'package:tallyisle/app/app.dart';
 import 'package:tallyisle/app/providers.dart';
+import 'package:tallyisle/data/automation/auto_bill_service.dart';
 import 'package:tallyisle/data/catalog/catalog_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/settings/app_lock_service.dart';
 import 'package:tallyisle/features/automation/auto_bill_page.dart';
 import 'package:tallyisle/features/automation/automation_providers.dart';
 import 'package:tallyisle/features/backup/backup_providers.dart';
+import 'package:tallyisle/features/budget/budget_providers.dart'
+    show budgetOffsetProvider;
 import 'package:tallyisle/features/reminder/reminder_page.dart';
 import 'package:tallyisle/features/reminder/reminder_providers.dart';
 import 'package:tallyisle/features/security/app_lock_providers.dart';
@@ -204,7 +207,39 @@ void main() {
         findsOneWidget,
       );
 
-      // Navigate across all 4 branches from sidebar without overflow
+      // Default desktop pinned workspace items render between 资产 and 更多
+      const defaultPinnedKeys = <Key>[
+        Key('nav-pinned-/budget'),
+        Key('nav-pinned-/reimburse'),
+        Key('nav-pinned-/periodic'),
+        Key('nav-pinned-/installments'),
+        Key('nav-pinned-/debts'),
+      ];
+      for (final k in defaultPinnedKeys) {
+        expect(find.byKey(k), findsOneWidget);
+      }
+      expect(
+        tester.getTopLeft(find.byKey(const Key('nav-pinned-/budget'))).dy,
+        greaterThan(
+          tester.getTopLeft(find.byKey(const Key('nav-slot-assets'))).dy,
+        ),
+      );
+      expect(
+        tester.getTopLeft(find.byKey(const Key('nav-slot-more'))).dy,
+        greaterThan(
+          tester.getTopLeft(find.byKey(const Key('nav-pinned-/debts'))).dy,
+        ),
+      );
+
+      // Tapping a pinned item opens full-width /workspace without BackButton or Me directory
+      await tester.tap(find.byKey(const Key('nav-pinned-/budget')));
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('pinned-workspace-host')), findsOneWidget);
+      expect(find.byKey(const Key('me-desktop-directory')), findsNothing);
+      expect(find.byType(BackButton), findsNothing);
+
+      // Navigate across all 4 core branches from sidebar without overflow
       for (final slotKey in const <Key>[
         Key('nav-slot-stats'),
         Key('nav-slot-assets'),
@@ -219,7 +254,94 @@ void main() {
       // Honest offline sync indicator in sidebar
       expect(find.text('本地离线 · 备份同步'), findsOneWidget);
 
-      // Resize to 900x700 -> Medium compact 76px NavigationRail
+      // Customize pinned sidebar items: pin /backup & /automation/auto-bill, verify & reset
+      await tester.runAsync(() async {
+        final autoSvc = AutoBillService(db);
+        await autoSvc.ingestPaymentText(
+          commandId: 'shell-p1-draft-1',
+          rawText: '微信支付收款 18.80 元 早餐铺',
+          packageName: 'com.tencent.mm',
+          capturedAtMs: DateTime(2026, 5, 10, 8, 30).millisecondsSinceEpoch,
+        );
+      });
+      await _settle(tester);
+      // Before pinning auto-bill, draft badge lives on nav-slot-more
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('nav-slot-more')),
+          matching: find.byType(Badge),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('desktop-customize-pinned-nav')));
+      await _settle(tester);
+      expect(
+        find.byKey(const Key('customize_sidebar_pins_sheet')),
+        findsOneWidget,
+      );
+
+      await tester.ensureVisible(
+        find.byKey(const Key('pin-toggle-/automation/auto-bill')),
+      );
+      await tester.tap(
+        find.byKey(const Key('pin-toggle-/automation/auto-bill')),
+      );
+      await _settle(tester);
+
+      await tester.ensureVisible(find.byKey(const Key('pin-toggle-/backup')));
+      await tester.tap(find.byKey(const Key('pin-toggle-/backup')));
+      await _settle(tester);
+
+      await tester.tap(find.byKey(const Key('close_sidebar_pins_button')));
+      await _settle(tester);
+      expect(
+        find.byKey(const Key('customize_sidebar_pins_sheet')),
+        findsNothing,
+      );
+
+      // Badge moved from nav-slot-more to nav-pinned-/automation/auto-bill
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('nav-slot-more')),
+          matching: find.byType(Badge),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('nav-pinned-/automation/auto-bill')),
+          matching: find.byType(Badge),
+        ),
+        findsOneWidget,
+      );
+
+      // Bottom sync status routes directly to /workspace?target=%2Fbackup when /backup is pinned
+      await tester.tap(find.byKey(const Key('desktop-nav-sync-status')));
+      await _settle(tester);
+      expect(find.byKey(const Key('pinned-workspace-host')), findsOneWidget);
+      expect(find.byKey(const Key('backup_page')), findsOneWidget);
+
+      // Reset pinned items back to desktop defaults
+      await tester.tap(find.byKey(const Key('desktop-customize-pinned-nav')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('reset_sidebar_pins_button')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('close_sidebar_pins_button')));
+      await _settle(tester);
+      expect(
+        find.byKey(const Key('nav-pinned-/automation/auto-bill')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('nav-slot-more')),
+          matching: find.byType(Badge),
+        ),
+        findsOneWidget,
+      );
+
+      // Resize to 900x700 -> Medium compact 76px NavigationRail with pinned items
       tester.view.physicalSize = const Size(900, 700);
       await _settle(tester);
       expect(tester.takeException(), isNull);
@@ -228,6 +350,11 @@ void main() {
       expect(
         tester.getSize(find.byKey(const Key('desktop-nav-rail'))).width,
         76,
+      );
+      expect(find.byKey(const Key('nav-pinned-/budget')), findsOneWidget);
+      expect(
+        find.byKey(const Key('desktop-customize-pinned-nav')),
+        findsOneWidget,
       );
 
       // Resize to minimum height 1280x600 -> zero vertical overflow
@@ -326,6 +453,22 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
       await _settle(tester);
       expect(container.read(periodOffsetProvider), 0);
+
+      // Pinned /workspace?target=%2Fbudget also supports `[` / `]` / `T` / `Alt+Left`
+      await tester.tap(find.byKey(const Key('nav-pinned-/budget')));
+      await _settle(tester);
+      expect(container.read(budgetOffsetProvider), 0);
+      await tester.sendKeyEvent(LogicalKeyboardKey.bracketLeft);
+      await _settle(tester);
+      expect(container.read(budgetOffsetProvider), -1);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await _settle(tester);
+      expect(container.read(budgetOffsetProvider), -2);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
+      await _settle(tester);
+      expect(container.read(budgetOffsetProvider), 0);
 
       // Ctrl+2 -> Stats, Ctrl+3 -> Assets, Ctrl+4 -> Me, Ctrl+1 -> Home
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);

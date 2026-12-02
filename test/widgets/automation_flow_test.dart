@@ -474,6 +474,81 @@ void main() {
       );
       expect(autoBridge.lastSyncedConfig?.excludedKeywords, ['收款分析']);
 
+      // Monitored apps section: 4 categories (ecommerce 0/5 off by default), expand bank to toggle `cmb.pb`, then reset
+      expect(
+        find.byKey(const Key('auto_bill_monitored_apps_section')),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.descendant(
+                of: find.byKey(const Key('auto_bill_app_category_badge_bank')),
+                matching: find.byType(Text),
+              ),
+            )
+            .data,
+        '18/18',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.descendant(
+                of: find.byKey(
+                  const Key('auto_bill_app_category_badge_ecommerce'),
+                ),
+                matching: find.byType(Text),
+              ),
+            )
+            .data,
+        '0/5',
+      );
+
+      final bankCategoryRow = find.byKey(
+        const Key('auto_bill_app_category_bank'),
+      );
+      await tester.ensureVisible(bankCategoryRow);
+      await settle(tester);
+      await tester.tap(bankCategoryRow);
+      await settle(tester);
+
+      final cmbToggle = find.byKey(const Key('auto_bill_app_toggle_cmb.pb'));
+      await tester.ensureVisible(cmbToggle);
+      await settle(tester);
+      expect(tester.widget<FilterChip>(cmbToggle).selected, isTrue);
+      await tester.tap(cmbToggle);
+      await settle(tester);
+      expect(tester.widget<FilterChip>(cmbToggle).selected, isFalse);
+      expect(
+        tester
+            .widget<FilterChip>(
+              find.byKey(
+                const Key(
+                  'auto_bill_app_toggle_com.cmbchina.ccd.pluto.cmbActivity',
+                ),
+              ),
+            )
+            .selected,
+        isTrue,
+      );
+      expect(
+        autoBridge.lastSyncedConfig?.monitoredPackages,
+        isNot(contains('cmb.pb')),
+      );
+
+      // Reset monitored apps back to default so subsequent `cmb.pb` test capture proceeds
+      final resetAppsBtn = find.byKey(
+        const Key('auto_bill_monitored_apps_reset_button'),
+      );
+      await tester.ensureVisible(resetAppsBtn);
+      await settle(tester);
+      await tester.tap(resetAppsBtn);
+      await settle(tester);
+      expect(
+        autoBridge.lastSyncedConfig?.monitoredPackages,
+        contains('cmb.pb'),
+      );
+
       // Switches update live in-place without closing the sheet
       final autoConfirmSwitch = find.byKey(
         const Key('auto_bill_auto_confirm_switch'),

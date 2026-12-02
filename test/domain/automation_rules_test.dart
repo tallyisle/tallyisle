@@ -806,7 +806,7 @@ void main() {
           isNull,
         );
 
-        //    - Context-bearing ¥XX without explicit action verb is blocked in strict, allowed in balanced:
+        //    - E-commerce order line without completed action verb is rejected in BOTH strict and balanced (accepted only in relaxed):
         const orderContextNotice = '京东订单商品 ¥1089.50';
         expect(
           parsePaymentText(
@@ -819,6 +819,33 @@ void main() {
         expect(
           parsePaymentText(
             orderContextNotice,
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.balanced,
+          ),
+          isNull,
+        );
+        expect(
+          parsePaymentText(
+            orderContextNotice,
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.relaxed,
+          )?.money.storageMinor,
+          BigInt.from(108950),
+        );
+
+        //    - Completed scan-pay wording without strict voucher header is skipped in strict, accepted in balanced:
+        const scanPayNotice = '便利店扫码付 ¥1089.50';
+        expect(
+          parsePaymentText(
+            scanPayNotice,
+            fallbackNowMs: fallbackMs,
+            strictness: AutoBillCaptureStrictness.strict,
+          ),
+          isNull,
+        );
+        expect(
+          parsePaymentText(
+            scanPayNotice,
             fallbackNowMs: fallbackMs,
             strictness: AutoBillCaptureStrictness.balanced,
           )?.money.storageMinor,
@@ -837,6 +864,236 @@ void main() {
             isNull,
           );
         }
+      },
+    );
+
+    test(
+      '4-layer positive ledger recognition blocks CMB prize coupon, Alipay card-pack expiry, chat/sub-module noise, and preserves genuine bills',
+      () {
+        final fallbackMs = DateTime(2026, 12, 2, 10, 0).millisecondsSinceEpoch;
+
+        // Real-world false positive Case A (CMB prize cashback coupon expiry):
+        const caseACmbCoupon =
+            '招商银行\n您的奖品“0.8元消费返现券（满10元可用）”即将到期，请及时使用（如已使用，请忽略）';
+        // Real-world false positive Case B (Alipay card-pack flash-sale red-packet expiry):
+        const caseBAlipayCardPack = '支付宝卡包\n你有淘宝闪购无门槛5元红包今晚失效';
+
+        for (final tier in const [
+          AutoBillCaptureStrictness.strict,
+          AutoBillCaptureStrictness.balanced,
+        ]) {
+          expect(
+            parsePaymentText(
+              caseACmbCoupon,
+              packageOrApp: 'cmb.pb',
+              fallbackNowMs: fallbackMs,
+              strictness: tier,
+            ),
+            isNull,
+            reason: 'Case A CMB coupon must be rejected in ${tier.wireKey}',
+          );
+          expect(
+            parsePaymentText(
+              caseACmbCoupon,
+              fallbackNowMs: fallbackMs,
+              strictness: tier,
+            ),
+            isNull,
+            reason:
+                'Case A without package must be rejected in ${tier.wireKey}',
+          );
+          expect(
+            parsePaymentText(
+              caseBAlipayCardPack,
+              packageOrApp: 'com.eg.android.AlipayGphone',
+              fallbackNowMs: fallbackMs,
+              strictness: tier,
+            ),
+            isNull,
+            reason:
+                'Case B Alipay card-pack red-packet expiry must be rejected in ${tier.wireKey}',
+          );
+          expect(
+            parsePaymentText(
+              caseBAlipayCardPack,
+              fallbackNowMs: fallbackMs,
+              strictness: tier,
+            ),
+            isNull,
+            reason:
+                'Case B without package must be rejected in ${tier.wireKey}',
+          );
+        }
+
+        // Even in `relaxed` catch-all mode, `支付宝卡包` / `微信卡包` are NEVER extracted as merchant:
+        final relaxedCaseB = parsePaymentText(
+          '支付宝卡包\n商户直减 ¥5.00',
+          packageOrApp: 'com.eg.android.AlipayGphone',
+          fallbackNowMs: fallbackMs,
+          strictness: AutoBillCaptureStrictness.relaxed,
+        );
+        expect(relaxedCaseB?.merchant, isNot('支付宝卡包'));
+
+        // Layer 2a + 2b + 2c: sub-module titles, coupon/red-packet action traps, and promo notices:
+        final blockedVectors = <(String?, String)>[
+          ('com.eg.android.AlipayGphone', '支付宝卡包\n付款 ¥5.00'),
+          ('com.tencent.mm', '微信卡包\n你有3元代金券即将过期'),
+          ('com.eg.android.AlipayGphone', '支付宝会员\n你有200积分即将过期，可兑5元福利金'),
+          ('com.eg.android.AlipayGphone', '消费圈\n附近美食立减15元，快去看看'),
+          ('com.eg.android.AlipayGphone', '生活号\n冬季保暖穿搭低至59元'),
+          ('com.eg.android.AlipayGphone', '芭芭农场\n仅差0.5元即可免费领一箱水果'),
+          ('com.eg.android.AlipayGphone', '蚂蚁森林\n你有52g绿色能量待收取'),
+          ('cmb.pb', '收到 0.8元消费返现券'),
+          ('cmb.pb', '收到5元返现券'),
+          ('com.eg.android.AlipayGphone', '到账 5元红包'),
+          ('com.eg.android.AlipayGphone', '到账 ¥5 红包'),
+          ('com.eg.android.AlipayGphone', '支付宝\n花呗免息券到账，满100元可用'),
+          ('com.tencent.mm', '张三\n今晚聚餐我先付款 180.00 元，回头AA'),
+          ('com.tencent.mm', '相亲相爱一家人\n老妈：早市买菜花了 56.50 元'),
+          ('com.tencent.mm', '房东\n收到 ¥2500.00 谢谢'),
+          ('cmb.pb', '招商银行\n周五五折美食日，消费50元享好礼'),
+          ('com.taobao.taobao', '淘宝\n您关注的商品降价15.00元，到手价89.00元'),
+          ('com.jingdong.app.mall', '京东\n购物车商品 ¥299.00 库存紧张'),
+        ];
+
+        for (final (pkg, raw) in blockedVectors) {
+          for (final tier in const [
+            AutoBillCaptureStrictness.strict,
+            AutoBillCaptureStrictness.balanced,
+          ]) {
+            expect(
+              parsePaymentText(
+                raw,
+                packageOrApp: pkg,
+                fallbackNowMs: fallbackMs,
+                strictness: tier,
+              ),
+              isNull,
+              reason: '${tier.wireKey} must block [$pkg]: $raw',
+            );
+          }
+        }
+
+        // Genuine completed WeChat, Alipay, Bank app/SMS, and E-commerce bills pass cleanly:
+        final wechatVoucher = parsePaymentText(
+          '微信支付凭证\n付款金额：¥36.50\n收款方：星巴克咖啡\n支付方式：招商银行储蓄卡(8888)',
+          packageOrApp: 'com.tencent.mm',
+          fallbackNowMs: fallbackMs,
+          strictness: AutoBillCaptureStrictness.strict,
+        )!;
+        expect(wechatVoucher.recordType, RecordType.expense);
+        expect(wechatVoucher.money.storageMinor, BigInt.from(3650));
+        expect(wechatVoucher.merchant, '星巴克咖啡');
+        expect(wechatVoucher.cardTail, '8888');
+
+        final wechatRedPacketIn = parsePaymentText(
+          '微信红包\n收到红包 ¥8.88',
+          packageOrApp: 'com.tencent.mm',
+          fallbackNowMs: fallbackMs,
+          strictness: AutoBillCaptureStrictness.strict,
+        )!;
+        expect(wechatRedPacketIn.recordType, RecordType.income);
+        expect(wechatRedPacketIn.money.storageMinor, BigInt.from(888));
+
+        final cmbAppExpense = parsePaymentText(
+          '招商银行\n动账通知\n您尾号8888一卡通于12月02日09:30消费人民币36.50元，商户：星巴克咖啡',
+          packageOrApp: 'cmb.pb',
+          fallbackNowMs: fallbackMs,
+          strictness: AutoBillCaptureStrictness.strict,
+        )!;
+        expect(cmbAppExpense.sourceApp, '招商银行');
+        expect(cmbAppExpense.money.storageMinor, BigInt.from(3650));
+        expect(cmbAppExpense.merchant, '星巴克咖啡');
+        expect(cmbAppExpense.cardTail, '8888');
+
+        final meituanPaid = parsePaymentText(
+          '美团\n美团月付支付成功 ¥24.50\n商户：霸王茶姬',
+          packageOrApp: 'com.sankuai.meituan',
+          fallbackNowMs: fallbackMs,
+          strictness: AutoBillCaptureStrictness.strict,
+        )!;
+        expect(meituanPaid.sourceApp, '美团');
+        expect(meituanPaid.money.storageMinor, BigInt.from(2450));
+        expect(meituanPaid.merchant, '霸王茶姬');
+      },
+    );
+
+    test(
+      'autoBillAppCategories & AutoBillSettings.monitoredPackages default ecommerce OFF and support per-app toggles',
+      () {
+        expect(autoBillAppCategories.map((c) => c.id).toList(), [
+          'payment',
+          'bank',
+          'sms',
+          'ecommerce',
+        ]);
+        final allCatalogPackages = {
+          for (final cat in autoBillAppCategories) ...cat.allPackages,
+        };
+        expect(
+          allCatalogPackages,
+          equals(autoBillKnownAppPackages.keys.toSet()),
+        );
+
+        // CMB app (`cmb.pb`) and CMB Pocket Life (`com.cmbchina.ccd.pluto.cmbActivity`) are distinct options:
+        final bankCat = autoBillAppCategories.firstWhere((c) => c.id == 'bank');
+        expect(bankCat.options, hasLength(18));
+        expect(
+          bankCat.options.map((o) => o.id),
+          containsAll(['cmb.pb', 'com.cmbchina.ccd.pluto.cmbActivity']),
+        );
+
+        // Multi-package apps are grouped cleanly:
+        final smsCat = autoBillAppCategories.firstWhere((c) => c.id == 'sms');
+        expect(smsCat.options.single.packages, hasLength(10));
+        final ecomCat = autoBillAppCategories.firstWhere(
+          (c) => c.id == 'ecommerce',
+        );
+        expect(ecomCat.defaultEnabled, isFalse);
+        expect(ecomCat.options, hasLength(5));
+
+        // Default settings monitor payment + bank + sms (32 packages) and exclude all ecommerce packages:
+        const defaults = AutoBillSettings();
+        expect(defaults.monitoredPackages, isNull);
+        expect(defaults.effectiveMonitoredPackages, hasLength(32));
+        expect(defaults.isPackageMonitored('com.tencent.mm'), isTrue);
+        expect(defaults.isPackageMonitored('cmb.pb'), isTrue);
+        expect(
+          defaults.isPackageMonitored('com.cmbchina.ccd.pluto.cmbActivity'),
+          isTrue,
+        );
+        expect(defaults.isPackageMonitored('com.miui.mms'), isTrue);
+        for (final ecomPkg in autoBillEcommercePackages) {
+          expect(defaults.isPackageMonitored(ecomPkg), isFalse);
+          expect(isAutoBillPackageMonitored(ecomPkg, defaults), isFalse);
+        }
+        expect(defaults.isPackageMonitored(null), isFalse);
+        expect(defaults.isPackageMonitored(''), isFalse);
+
+        // Toggling off `cmb.pb` keeps `com.cmbchina.ccd.pluto.cmbActivity` monitored:
+        final withoutCmb = defaults.copyWith(
+          monitoredPackages: [
+            for (final p in defaultAutoBillMonitoredPackages)
+              if (p != 'cmb.pb') p,
+          ],
+        );
+        expect(withoutCmb.isPackageMonitored('cmb.pb'), isFalse);
+        expect(
+          withoutCmb.isPackageMonitored('com.cmbchina.ccd.pluto.cmbActivity'),
+          isTrue,
+        );
+        expect(AutoBillSettings.parse(withoutCmb.encode()), withoutCmb);
+
+        // Explicit empty list `[]` disables all packages and round-trips cleanly:
+        final noneMonitored = withoutCmb.copyWith(monitoredPackages: const []);
+        expect(noneMonitored.monitoredPackages, isEmpty);
+        expect(noneMonitored.effectiveMonitoredPackages, isEmpty);
+        expect(noneMonitored.isPackageMonitored('com.tencent.mm'), isFalse);
+        expect(AutoBillSettings.parse(noneMonitored.encode()), noneMonitored);
+
+        // Resetting restores `null` (default whitelist):
+        final reset = noneMonitored.copyWith(resetMonitoredPackages: true);
+        expect(reset, defaults);
       },
     );
   });

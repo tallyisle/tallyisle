@@ -72,8 +72,7 @@ void main() {
       (Key('me-periodic'), Key('periodic_page')),
       (Key('me-installments'), Key('installment_page')),
       (Key('me-debts'), Key('debt_page')),
-      (Key('me-savings'), Key('savings_page')),
-      (Key('me-deposits'), Key('fixed_deposit_page')),
+      (Key('me-savings'), Key('savings_deposit_hub_page')),
       (Key('me-reminders'), Key('reminder_page')),
     ];
 

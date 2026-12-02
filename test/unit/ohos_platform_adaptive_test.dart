@@ -200,9 +200,7 @@ void main() {
             Key('me-import-csv'),
             Key('me-data-health'),
             Key('me-auto-bill'),
-            Key('me-widgets'),
             Key('me-url-scheme'),
-            Key('me-mcp'),
           ]) {
             await tester.scrollUntilVisible(
               find.byKey(key),

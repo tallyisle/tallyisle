@@ -447,6 +447,62 @@ AutoMapMatchResult matchAutoMapRules(
   );
 }
 
+/// Core payment wallet packages (default monitored: ON).
+const Set<String> autoBillPaymentCorePackages = {
+  'com.tencent.mm',
+  'com.eg.android.AlipayGphone',
+  'com.unionpay',
+  'cn.gov.pbc.dcep',
+};
+
+/// Major bank & credit-card client packages (default monitored: ON).
+const Set<String> autoBillBankAppPackages = {
+  'com.icbc',
+  'com.chinamworld.main',
+  'com.android.bankabc',
+  'com.chinamworld.bocmbci',
+  'cmb.pb',
+  'com.cmbchina.ccd.pluto.cmbActivity',
+  'com.bankcomm.Bankcomm',
+  'com.bankcomm.maidanba',
+  'com.yitong.mbank.psbc',
+  'com.ecitic.bank.mobile',
+  'com.citiccard.mobilebank',
+  'com.cebbank.mobile.cemb',
+  'cn.com.spdb.mobilebank.per',
+  'cn.com.cmbc.newmbank',
+  'com.cib.cibmb',
+  'com.pingan.paces.ccms',
+  'com.cgbchina.xpt',
+  'com.zabank.app',
+};
+
+/// System SMS packages across major Android OEMs (default monitored: ON).
+const Set<String> autoBillSmsAppPackages = {
+  'com.android.mms',
+  'com.google.android.apps.messaging',
+  'com.samsung.android.messaging',
+  'com.huawei.message',
+  'com.hihonor.mms',
+  'com.oplus.mms',
+  'com.coloros.mms',
+  'com.vivo.message',
+  'com.xiaomi.mms',
+  'com.miui.mms',
+};
+
+/// E-commerce & lifestyle packages (default monitored: OFF due to high promo noise).
+const Set<String> autoBillEcommercePackages = {
+  'com.jingdong.app.mall',
+  'com.jd.jrapp',
+  'com.sankuai.meituan',
+  'com.sankuai.meituan.takeoutnew',
+  'com.xunmeng.pinduoduo',
+  'com.taobao.taobao',
+  'com.ss.android.ugc.aweme',
+  'com.ss.android.ugc.aweme.lite',
+};
+
 /// Known Android payment / bank / SMS packages → friendly Chinese names.
 ///
 /// Native capture whitelists (`AutoBillNotificationListenerService`,
@@ -493,6 +549,274 @@ const Map<String, String> autoBillKnownAppPackages = {
   'com.xiaomi.mms': '短信',
   'com.miui.mms': '短信',
 };
+
+/// Logical app toggle option in `监控应用范围` (`id` is the primary package name).
+final class AutoBillAppOption {
+  const AutoBillAppOption({
+    required this.id,
+    required this.label,
+    required this.packages,
+  });
+
+  final String id;
+  final String label;
+  final List<String> packages;
+}
+
+/// Category grouping of [AutoBillAppOption]s for per-category and per-app monitoring toggles.
+final class AutoBillAppCategory {
+  const AutoBillAppCategory({
+    required this.id,
+    required this.title,
+    required this.subtitle,
+    required this.defaultEnabled,
+    required this.options,
+  });
+
+  final String id;
+  final String title;
+  final String subtitle;
+  final bool defaultEnabled;
+  final List<AutoBillAppOption> options;
+
+  List<String> get allPackages => [
+    for (final option in options) ...option.packages,
+  ];
+}
+
+/// Structured 4-category monitoring catalog (`支付工具`, `银行客户端`, `系统短信`, `电商与生活娱乐`).
+const List<AutoBillAppCategory> autoBillAppCategories = [
+  AutoBillAppCategory(
+    id: 'payment',
+    title: '支付工具',
+    subtitle: '微信、支付宝、云闪付、数字人民币',
+    defaultEnabled: true,
+    options: [
+      AutoBillAppOption(
+        id: 'com.tencent.mm',
+        label: '微信',
+        packages: ['com.tencent.mm'],
+      ),
+      AutoBillAppOption(
+        id: 'com.eg.android.AlipayGphone',
+        label: '支付宝',
+        packages: ['com.eg.android.AlipayGphone'],
+      ),
+      AutoBillAppOption(
+        id: 'com.unionpay',
+        label: '云闪付',
+        packages: ['com.unionpay'],
+      ),
+      AutoBillAppOption(
+        id: 'cn.gov.pbc.dcep',
+        label: '数字人民币',
+        packages: ['cn.gov.pbc.dcep'],
+      ),
+    ],
+  ),
+  AutoBillAppCategory(
+    id: 'bank',
+    title: '银行客户端',
+    subtitle: '招商银行、掌上生活、工商银行等 18 款银行与信用卡应用',
+    defaultEnabled: true,
+    options: [
+      AutoBillAppOption(id: 'com.icbc', label: '工商银行', packages: ['com.icbc']),
+      AutoBillAppOption(
+        id: 'com.chinamworld.main',
+        label: '建设银行',
+        packages: ['com.chinamworld.main'],
+      ),
+      AutoBillAppOption(
+        id: 'com.android.bankabc',
+        label: '农业银行',
+        packages: ['com.android.bankabc'],
+      ),
+      AutoBillAppOption(
+        id: 'com.chinamworld.bocmbci',
+        label: '中国银行',
+        packages: ['com.chinamworld.bocmbci'],
+      ),
+      AutoBillAppOption(id: 'cmb.pb', label: '招商银行', packages: ['cmb.pb']),
+      AutoBillAppOption(
+        id: 'com.cmbchina.ccd.pluto.cmbActivity',
+        label: '招商银行掌上生活',
+        packages: ['com.cmbchina.ccd.pluto.cmbActivity'],
+      ),
+      AutoBillAppOption(
+        id: 'com.bankcomm.Bankcomm',
+        label: '交通银行',
+        packages: ['com.bankcomm.Bankcomm'],
+      ),
+      AutoBillAppOption(
+        id: 'com.bankcomm.maidanba',
+        label: '交通银行买单吧',
+        packages: ['com.bankcomm.maidanba'],
+      ),
+      AutoBillAppOption(
+        id: 'com.yitong.mbank.psbc',
+        label: '邮储银行',
+        packages: ['com.yitong.mbank.psbc'],
+      ),
+      AutoBillAppOption(
+        id: 'com.ecitic.bank.mobile',
+        label: '中信银行',
+        packages: ['com.ecitic.bank.mobile'],
+      ),
+      AutoBillAppOption(
+        id: 'com.citiccard.mobilebank',
+        label: '中信银行动卡空间',
+        packages: ['com.citiccard.mobilebank'],
+      ),
+      AutoBillAppOption(
+        id: 'com.cebbank.mobile.cemb',
+        label: '光大银行',
+        packages: ['com.cebbank.mobile.cemb'],
+      ),
+      AutoBillAppOption(
+        id: 'cn.com.spdb.mobilebank.per',
+        label: '浦发银行',
+        packages: ['cn.com.spdb.mobilebank.per'],
+      ),
+      AutoBillAppOption(
+        id: 'cn.com.cmbc.newmbank',
+        label: '民生银行',
+        packages: ['cn.com.cmbc.newmbank'],
+      ),
+      AutoBillAppOption(
+        id: 'com.cib.cibmb',
+        label: '兴业银行',
+        packages: ['com.cib.cibmb'],
+      ),
+      AutoBillAppOption(
+        id: 'com.pingan.paces.ccms',
+        label: '平安口袋银行',
+        packages: ['com.pingan.paces.ccms'],
+      ),
+      AutoBillAppOption(
+        id: 'com.cgbchina.xpt',
+        label: '广发银行发现精彩',
+        packages: ['com.cgbchina.xpt'],
+      ),
+      AutoBillAppOption(
+        id: 'com.zabank.app',
+        label: '众安银行',
+        packages: ['com.zabank.app'],
+      ),
+    ],
+  ),
+  AutoBillAppCategory(
+    id: 'sms',
+    title: '系统短信',
+    subtitle: '银行动账与交易短信通知',
+    defaultEnabled: true,
+    options: [
+      AutoBillAppOption(
+        id: 'com.android.mms',
+        label: '短信',
+        packages: [
+          'com.android.mms',
+          'com.google.android.apps.messaging',
+          'com.samsung.android.messaging',
+          'com.huawei.message',
+          'com.hihonor.mms',
+          'com.oplus.mms',
+          'com.coloros.mms',
+          'com.vivo.message',
+          'com.xiaomi.mms',
+          'com.miui.mms',
+        ],
+      ),
+    ],
+  ),
+  AutoBillAppCategory(
+    id: 'ecommerce',
+    title: '电商与生活娱乐',
+    subtitle: '京东、美团、拼多多、淘宝、抖音，默认未开启，可按需勾选',
+    defaultEnabled: false,
+    options: [
+      AutoBillAppOption(
+        id: 'com.jingdong.app.mall',
+        label: '京东',
+        packages: ['com.jingdong.app.mall', 'com.jd.jrapp'],
+      ),
+      AutoBillAppOption(
+        id: 'com.sankuai.meituan',
+        label: '美团',
+        packages: ['com.sankuai.meituan', 'com.sankuai.meituan.takeoutnew'],
+      ),
+      AutoBillAppOption(
+        id: 'com.xunmeng.pinduoduo',
+        label: '拼多多',
+        packages: ['com.xunmeng.pinduoduo'],
+      ),
+      AutoBillAppOption(
+        id: 'com.taobao.taobao',
+        label: '淘宝',
+        packages: ['com.taobao.taobao'],
+      ),
+      AutoBillAppOption(
+        id: 'com.ss.android.ugc.aweme',
+        label: '抖音',
+        packages: ['com.ss.android.ugc.aweme', 'com.ss.android.ugc.aweme.lite'],
+      ),
+    ],
+  ),
+];
+
+/// Default monitored package whitelist (`支付工具` + `银行客户端` + `系统短信`; excludes `电商与生活娱乐`).
+const List<String> defaultAutoBillMonitoredPackages = [
+  'com.tencent.mm',
+  'com.eg.android.AlipayGphone',
+  'com.unionpay',
+  'cn.gov.pbc.dcep',
+  'com.icbc',
+  'com.chinamworld.main',
+  'com.android.bankabc',
+  'com.chinamworld.bocmbci',
+  'cmb.pb',
+  'com.cmbchina.ccd.pluto.cmbActivity',
+  'com.bankcomm.Bankcomm',
+  'com.bankcomm.maidanba',
+  'com.yitong.mbank.psbc',
+  'com.ecitic.bank.mobile',
+  'com.citiccard.mobilebank',
+  'com.cebbank.mobile.cemb',
+  'cn.com.spdb.mobilebank.per',
+  'cn.com.cmbc.newmbank',
+  'com.cib.cibmb',
+  'com.pingan.paces.ccms',
+  'com.cgbchina.xpt',
+  'com.zabank.app',
+  'com.android.mms',
+  'com.google.android.apps.messaging',
+  'com.samsung.android.messaging',
+  'com.huawei.message',
+  'com.hihonor.mms',
+  'com.oplus.mms',
+  'com.coloros.mms',
+  'com.vivo.message',
+  'com.xiaomi.mms',
+  'com.miui.mms',
+];
+
+/// Normalizes a user-configured `monitoredPackages` list:
+/// - `null` returns `null` (meaning follow [defaultAutoBillMonitoredPackages]);
+/// - non-null trims, filters to known packages in [autoBillKnownAppPackages],
+///   and deduplicates while allowing an explicit empty list `const <String>[]`.
+List<String>? normalizeAutoBillMonitoredPackages(Iterable<Object?>? raw) {
+  if (raw == null) return null;
+  final out = <String>[];
+  final seen = <String>{};
+  for (final item in raw) {
+    if (item == null) continue;
+    final pkg = '$item'.trim();
+    if (pkg.isEmpty || !autoBillKnownAppPackages.containsKey(pkg)) continue;
+    if (seen.add(pkg)) {
+      out.add(pkg);
+    }
+  }
+  return out.isEmpty ? const <String>[] : List<String>.unmodifiable(out);
+}
 
 /// Friendly Chinese app name for known Android payment packages.
 String friendlyAutoBillAppName(String? appOrPackage) {
@@ -876,12 +1200,28 @@ final RegExp _trailingLoyaltyTailPattern = RegExp(
   r'[，,。；;！!\s]*(?:点击|立即|去|点此)?领取\s*\d*\s*(?:个|份|笔)?(?:支付宝|微信|支付|会员|消费)?(?:积分|能量|奖励金|立减金)(?:吧)?[。！!>》\s]*$',
 );
 
+/// Layer 2a: Non-ledger sub-module sender titles (`支付宝卡包`, `微信卡包`, `支付宝会员`, `消费圈`, etc.).
+final RegExp _nonLedgerTitlePattern = RegExp(
+  r'^(?!京东商城$)(?:【[^】]{1,12}】)?[^\n\d：:]{0,10}(?:卡包|会员|积分|消费圈|生活号|芭芭农场|农场|蚂蚁森林|蚂蚁庄园|运动|玩赚|福利|权益|商城|直播|视频|游戏|蚂蚁保|菜鸟|驿站|客服|安全中心)(?:中心|商城|助手|通知|提醒|号|间|社|官|频道|乐园|大厅)?(?:\s*[：:\-—·|]\s*(?!.*(?:付款成功|支付成功|交易成功|扣款成功|收款到账|退款成功)).*)?$',
+);
+
 final RegExp _unpaidOrFailedPattern = RegExp(
   r'待付款|等待付款|等待买家付款|未付款|请尽快支付|请在.{0,12}内(?:完成)?支付|支付失败|付款失败|扣款失败|交易失败|交易关闭|订单已?关闭|订单已?取消|取消支付',
 );
 
+/// Layer 2b: Generalized coupons & promo funds (`消费返现券`, `闪购券`, `立减金`, `体验金`, `津贴`, etc.).
+final RegExp _generalizedCouponOrFundPattern = RegExp(
+  r'''[^\s，,。；;：:“”"''（）()【】]{0,8}(?:优惠券|代金券|消费券|立减券|折扣券|返现券|支付券|还款券|免息券|抵扣券|出行券|打车券|外卖券|话费券|流量券|酒店券|机票券|闪购券|神券|好券|礼券|卡券|券包|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)''',
+);
+
+/// Layer 2b: Red-packet / coupon possession & expiry reminder (`你有淘宝闪购无门槛5元红包今晚失效`),
+/// preserving real transaction sentences (`你有一笔13.20元的支出`).
+final RegExp _inventoryReminderPattern = RegExp(
+  r'(?:你|您)有(?!一笔\s*(?:人民币|CNY|RMB)?\s*[+-]?\s*[¥￥]?\s*[\d,.]+\s*元的?(?:转账)?(?:支出|消费|付款|扣款|转出|转账|收款|收入|入账|到账|退款|还款))[^\n。！!？?]{0,30}(?:红包(?!入账|到账|收款)|券|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|礼|福利|权益|免单|津贴|失效|到期|过期|待领|待用|可用(?!余额|额度))',
+);
+
 final RegExp _marketingOrLoanPromoPattern = RegExp(
-  r'玩赚中心|活动邀请|任务达标|抽奖|立抽|抽最高|赢最高|最高可?(?:抽|赢|减|领|享|得|借)|瓜分|中奖|点我|点击领取|立即领取|免费领|待领取|快去领取|去使用|立即使用|限时抢|秒杀|拼团|0元购|免单机会|膨胀|神券|领券|送您一张|获得.{0,12}(?:券|红包|机会|资格)|消费满\s*\d|满\s*\d+(?:\.\d+)?\s*(?:元)?\s*[减返赠抽送]|最高可借|可借额度|授信额度|备用金|年化收益|七日年化|昨日收益|万份收益|体验金|免费保额|赠险|生意兴隆|财源不断|财源广进|已发货|派送中|已签收|取件码|驿站|套餐余量|剩余流量|通用流量|(?:\d+(?:\.\d+)?\s*元起)\s*(?:优惠券|代金券|消费券|立减券|折扣券|住|订|飞|游|抢|享)|(?:送您|赠送您?|送你|免费送).{0,12}(?:优惠券|代金券|消费券|立减券|折扣券|出行券|酒店券|机票券|红包)|真划算|限时特惠|拒收请?回复|退订请?回|回\s*[A-Za-z0-9]{1,4}\s*退订|回复\s*[A-Za-z0-9]{1,4}\s*(?:退订|拒收)?$',
+  r'玩赚中心|活动邀请|任务达标|抽奖|立抽|抽最高|赢最高|最高可?(?:抽|赢|减|领|享|得|借)|瓜分|中奖|您的?奖品|奖品|今晚失效|即将失效|已失效|到期失效|过期失效|即将到期|快到期|即将过期|已过期|无门槛|满\s*\d+(?:\.\d+)?\s*元?\s*(?:可用|使用|可抵|抵扣|立减|起用|减|返|赠|抽|送)|请及时使用|尽快使用|如已使用|请忽略|去查看|立即查看|点击查看|点我|点击领取|立即领取|免费领|待领取|快去领取|去使用|立即使用|限时抢|秒杀|拼团|0元购|免单机会|定金膨胀|膨胀|签到领|达标可领|积分兑|领券|送您一张|获得.{0,12}(?:券|红包|机会|资格)|消费满\s*\d|仅差\s*\d|低至\s*\d|\d+(?:\.\d+)?\s*折起|到手价|补贴价|降价\s*\d|最高可借|可借额度|授信额度|年化收益|七日年化|昨日收益|万份收益|免费保额|赠险|生意兴隆|财源不断|财源广进|已发货|派送中|已签收|取件码|驿站|套餐余量|剩余流量|通用流量|(?:\d+(?:\.\d+)?\s*元起)\s*(?:优惠券|代金券|消费券|立减券|折扣券|住|订|飞|游|抢|享)|(?:送您|赠送您?|送你|免费送).{0,12}(?:优惠券|代金券|消费券|立减券|折扣券|出行券|酒店券|机票券|红包)|真划算|限时特惠|拒收请?回复|退订请?回|回\s*[A-Za-z0-9]{1,4}\s*退订|回复\s*[A-Za-z0-9]{1,4}\s*(?:退订|拒收)?$',
 );
 
 final RegExp _repaymentCompletedPattern = RegExp(r'还款成功|已自动还款|已还款');
@@ -894,13 +1234,40 @@ final RegExp _creditBillReminderPattern = RegExp(
   r'(?:本期|当期|本月|\d{1,2}月)账单.{0,20}(?:应还|最低还款|已出)|月付.{0,8}账单提醒|花呗.{0,8}账单|白条.{0,8}账单|最低还款|距离还款日|最后还款日|到期还款日|还款提醒|账单日提醒',
 );
 
-final RegExp _strictVoucherContextPattern = RegExp(
-  r'微信支付凭证|微信支付|微信转账|支付宝通知|云闪付通知|数字人民币|抖音支付|付款成功|支付成功|交易成功|扣款成功|消费成功|收款成功|成功收款|二维码收款到账|收款到账|转账成功|退款成功|还款成功|已自动还款|自动扣款|入账成功|到账成功|充值成功|提现成功|交易提醒|动账通知|动账提醒|消费提醒|消费通知|付款通知|收款通知|扣款通知|入账通知|支付方式|付款方式|扣款账户|收款账户|入账账户|收款方|商户名称|当前状态',
+/// Layer 3b: Official WeChat Pay / receipt / service notification markers (`com.tencent.mm`).
+final RegExp _wechatOfficialChannelPattern = RegExp(
+  r'微信支付|微信支付凭证|微信收款助手|微信收款商业版|服务通知|二维码收款到账|收款到账|微信转账|微信红包|收到红包|零钱提现|付款金额|收款金额|支付方式|收款方',
 );
 
-final RegExp _balancedPaymentContextPattern = RegExp(
-  r'微信支付|支付宝|云闪付|数字人民币|抖音支付|京东支付|美团支付|付款|实付|支付|消费|扣款|支出|转出|转账|收款|收到|收入|入账|到账|存入|还款|提现|退回|退款|账单|订单|商户|收款方|交易|尾号|账户|储蓄卡|借记卡|信用卡|银行卡|花呗|白条|月付|零钱|余额宝|红包|扫码|买单|缴费|充值',
+/// Layer 3b: Bank client account / card / ledger header cues (`BANK_APP_PACKAGES`).
+final RegExp _bankChannelHeaderOrAccountPattern = RegExp(
+  r'尾号|末四位|账户|卡号|一卡通|储蓄卡|借记卡|信用卡|活期|电子账户|动账通知|动账提醒|交易提醒|消费提醒|扣款通知|扣款提醒|入账通知|入账提醒|还款通知|还款成功|已自动还款|转账成功|支付成功|付款成功|扣款成功',
 );
+
+/// Layer 3b: E-commerce explicit checkout / deduction / refund completion cues (`ECOMMERCE_PACKAGES`).
+final RegExp _ecommerceCompletionPattern = RegExp(
+  r'支付成功|付款成功|成功付款|交易成功|扣款成功|消费成功|免密支付|自动扣款|月付[^\n]{0,16}(?:成功|扣款|已付|支付)|白条[^\n]{0,16}(?:成功|扣款|已付|支付)|极速付|先用后付[^\n]{0,16}(?:扣款|成功|支付)|退款成功|退款到账|已退款|已原路退回',
+);
+
+/// Layer 3a: Strict completed transaction predicate (zero standalone app names or vague nouns).
+final RegExp _strictVoucherContextPattern = RegExp(
+  r'付款金额|支付金额|实付金额|消费金额|扣款金额|支出金额|收款金额|入账金额|到账金额|退款金额|转账金额|交易金额|微信支付凭证|付款成功|支付成功|成功付款|交易成功|扣款成功|消费成功|自动扣款|免密支付|收款成功|成功收款|收款到账|二维码收款到账|已收钱|收到红包|红包入账|红包到账|转账成功|提现成功|提现到账|充值成功|退款成功|退款到账|已退款|已原路退回|原路退回|还款成功|已自动还款|入账成功|到账成功|交易提醒|动账通知|动账提醒|付款方式|支付方式|扣款账户|收款账户|入账账户|收款方|商户名称|(?:尾号|末四位|账户|卡号|一卡通|储蓄卡|借记卡|信用卡|活期)[^\n]{0,40}(?:消费(?!满|券|金|返)|扣款|支出|支取|付款|支付(?!宝|方式|券)|转出|转入|入账|存入|收款|到账|代发|工资|退款|退回|还款(?!券|日|提醒))',
+);
+
+/// Layer 3a: Balanced completed movement predicate (no standalone app names or vague nouns).
+final RegExp _balancedPaymentContextPattern = RegExp(
+  r'(?:尾号|末四位|账户|卡号|一卡通|储蓄卡|借记卡|信用卡|活期)[^\n]{0,40}(?:变动|发生额)|(?<!累计|最高|预计|最低|满额|单笔|日均|待还|应还|可借|未还)(?:实付|付款|扣款|支出|支取|转出|收款(?!汇总|分析|日报|周报|月报)|转入|入账|到账|存入|提现|退回|退款|已支付|已付款|已收款|扫码付|自动扣费)',
+);
+
+final RegExp _wechatConciseActionPattern = RegExp(r'微信支付(?:收款|付款)');
+
+bool _isWeChatConciseVoucher(List<String> lines, String sanitized) {
+  if (_wechatConciseActionPattern.hasMatch(sanitized)) return true;
+  if (lines.isNotEmpty && lines.first == '微信支付') {
+    return lines.any(_strictStandaloneLinePattern.hasMatch);
+  }
+  return false;
+}
 
 String _stripTrailingLoyaltyTail(String text) {
   final cleanedLines = text
@@ -934,8 +1301,20 @@ ParsedPaymentNotification? parsePaymentText(
   final sanitized = _stripTrailingLoyaltyTail(normalized);
   if (sanitized.isEmpty) return null;
 
+  final lines = sanitized
+      .split('\n')
+      .map((l) => l.trim())
+      .where((l) => l.isNotEmpty)
+      .toList(growable: false);
+  if (lines.isEmpty) return null;
+
   if (strictness != AutoBillCaptureStrictness.relaxed) {
+    if (_nonLedgerTitlePattern.hasMatch(lines.first)) {
+      return null;
+    }
     if (_unpaidOrFailedPattern.hasMatch(sanitized) ||
+        _generalizedCouponOrFundPattern.hasMatch(sanitized) ||
+        _inventoryReminderPattern.hasMatch(sanitized) ||
         _marketingOrLoanPromoPattern.hasMatch(sanitized)) {
       return null;
     }
@@ -944,14 +1323,22 @@ ParsedPaymentNotification? parsePaymentText(
             _creditBillReminderPattern.hasMatch(sanitized))) {
       return null;
     }
-  }
 
-  final lines = sanitized
-      .split('\n')
-      .map((l) => l.trim())
-      .where((l) => l.isNotEmpty)
-      .toList(growable: false);
-  if (lines.isEmpty) return null;
+    final pkg = packageOrApp?.trim() ?? '';
+    if (pkg == 'com.tencent.mm') {
+      if (!_wechatOfficialChannelPattern.hasMatch(sanitized)) {
+        return null;
+      }
+    } else if (autoBillBankAppPackages.contains(pkg)) {
+      if (!_bankChannelHeaderOrAccountPattern.hasMatch(sanitized)) {
+        return null;
+      }
+    } else if (autoBillEcommercePackages.contains(pkg)) {
+      if (!_ecommerceCompletionPattern.hasMatch(sanitized)) {
+        return null;
+      }
+    }
+  }
 
   final sourceApp = _detectSourceApp(normalized, packageOrApp);
   final discount = _extractDiscount(sanitized);
@@ -985,9 +1372,13 @@ ParsedPaymentNotification? parsePaymentText(
     categoryHint: _inferCategoryKeyword(merchant, sanitized),
     rawText: normalized,
     isRefund: _refundCue.hasMatch(sanitized),
-    cardTail: RegExp(
-      r'(?:(?:尾号|末四位)(?:为|是)?|账户|卡号)\s*[*＊]*\s*(\d{4})(?!\d)',
-    ).firstMatch(sanitized)?.group(1),
+    cardTail:
+        RegExp(
+          r'(?:(?:尾号|末四位)(?:为|是)?|账户|卡号)\s*[*＊]*\s*(\d{4})(?!\d)',
+        ).firstMatch(sanitized)?.group(1) ??
+        RegExp(
+          r'(?:银行|储蓄卡|借记卡|信用卡|银行卡|一卡通)[^\n（(]{0,8}[（(]\s*[*＊]*\s*(\d{4})\s*[)）]',
+        ).firstMatch(sanitized)?.group(1),
   );
 }
 
@@ -1029,11 +1420,12 @@ String _detectSourceApp(String text, String? packageOrApp) {
 }
 
 final RegExp _scrubInterferencePattern = RegExp(
-  r'(?:可用余额|账户余额|当前余额|余额|可用额度|信用额度|总额度|额度|最低还款额|最低还款金额|最低还款|立减券|优惠券|代金券|消费券|随机立减|红包抵扣|立减|优惠|消费满|满减|立抽|抽最高|手续费)[：:\s]*(?:人民币|CNY|RMB)?\s*[+-]?[¥￥]?\s*\d[\d,]*(?:\.\d+)?\s*元?',
+  r'(?:可用余额|账户余额|当前余额|余额|可用额度|信用额度|总额度|额度|保额|保障额度|最低还款额|最低还款金额|最低还款|立减券|优惠券|代金券|消费券|折扣券|返现券|立减金|体验金|消费金|奖励金|福利金|备用金|随机立减|红包抵扣|立减|优惠|消费满|满减|立抽|抽最高|手续费)[：:\s]*(?:人民币|CNY|RMB)?\s*[+-]?[¥￥]?\s*\d[\d,]*(?:\.\d+)?\s*元?',
 );
 
+/// Layer 2c: Scrubs amounts immediately followed by promo/coupon/non-cash nouns (`0.8元消费返现券`, `无门槛5元红包`, `10元可用`).
 final RegExp _scrubSuffixCouponPattern = RegExp(
-  r'[+-]?[¥￥]?\s*\d[\d,]*(?:\.\d+)?\s*元?(?:起|无门槛|专属|大额)?\s*(?:立减券|优惠券|代金券|消费券|折扣券)',
+  r'''[+-]?\s*[¥￥]?\s*\d[\d,]*(?:\.\d+)?\s*(?:元|块)?\s*(?:起|无门槛|专属|大额|闪购|通用)?\s*(?:[^\s，,。；;：:“”"''（）()【】\d]{0,8}(?:券|卡券|券包|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)|红包(?!入账|到账|收款)|礼(?:包|金|品|物)?|积分|能量|金币|京豆|淘金币|豆|折(?![算扣])|可用(?!余额|额度)|封顶|保额)''',
 );
 
 final RegExp _scrubBalanceOnlyPattern = RegExp(
@@ -1041,11 +1433,11 @@ final RegExp _scrubBalanceOnlyPattern = RegExp(
 );
 
 final RegExp _explicitActionAmountPattern = RegExp(
-  r'(?:(?:付款|实付|消费(?!满|券|金)|支付(?!宝|方式)|扣款|支出|转出|转账|收款|收到|收入|入账|到账|存入|还款|提现|退回|退款)(?:金额|成功|到账)?|订单金额|交易金额|入账金额|支付金额)[：:\s]*(?:人民币|CNY|RMB)?\s*([+-])?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])\s*元?',
+  r'''(?<!累计|最高|预计|最低|满额|单笔|日均|待还|应还|可借|未还)(?:(?:付款|实付|消费(?!满|券|金|返)|支付(?!宝|方式|券)|扣款|支出|转出|转账|收款|收到|收入|入账|到账|存入|还款(?!券|日|提醒)|提现|退回|退款)(?:金额|成功|到账)?|交易金额|入账金额|支付金额)[：:\s]*(?:人民币|CNY|RMB)?\s*([+-])?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])(?:\s*元)?(?!\s*元|\s*(?:起|无门槛|专属|大额|闪购|通用)?\s*(?:[^\s，,。；;：:“”"''（）()【】\d]{0,8}(?:券|卡券|券包|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)|红包(?!入账|到账|收款)|礼(?:包|金|品|物)?|积分|能量|金币|京豆|淘金币|豆|折(?![算扣])|可用(?!余额|额度)|封顶|保额)|起(?!点))''',
 );
 
 final RegExp _amountBeforeActionPattern = RegExp(
-  r'(?:有一笔|发生一笔|完成一笔|新增一笔)\s*(?:人民币|CNY|RMB)?\s*([+-])?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])\s*元的?(?:支出|消费|付款|扣款|转出|收款|收入|入账|到账|退款)',
+  r'(?:有一笔|发生一笔|完成一笔|新增一笔)\s*(?:人民币|CNY|RMB)?\s*([+-])?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])\s*元的?(?:转账)?(?:支出|消费|付款|扣款|转出|转账|收款|收入|入账|到账|退款|还款)',
 );
 
 final RegExp _currencySymbolAmountPattern = RegExp(
@@ -1057,7 +1449,7 @@ final RegExp _signedDecimalAmountPattern = RegExp(
 );
 
 final RegExp _broadYuanAmountPattern = RegExp(
-  r'((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])\s*元',
+  r'((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])\s*元(?!起(?!点))',
 );
 
 final RegExp _strictStandaloneLinePattern = RegExp(
@@ -1089,13 +1481,13 @@ final RegExp _relaxedStandaloneLinePattern = RegExp(
     }
   }
 
-  final hasContext = switch (strictness) {
-    AutoBillCaptureStrictness.strict => _strictVoucherContextPattern.hasMatch(
-      fullText,
-    ),
-    AutoBillCaptureStrictness.balanced =>
+  final hasStrictContext =
       _strictVoucherContextPattern.hasMatch(fullText) ||
-          _balancedPaymentContextPattern.hasMatch(fullText),
+      _isWeChatConciseVoucher(lines, fullText);
+  final hasContext = switch (strictness) {
+    AutoBillCaptureStrictness.strict => hasStrictContext,
+    AutoBillCaptureStrictness.balanced =>
+      hasStrictContext || _balancedPaymentContextPattern.hasMatch(fullText),
     AutoBillCaptureStrictness.relaxed => true,
   };
 
@@ -1131,7 +1523,9 @@ final RegExp _relaxedStandaloneLinePattern = RegExp(
     final linePattern = useStrictLine
         ? _strictStandaloneLinePattern
         : _relaxedStandaloneLinePattern;
-    for (final line in lines) {
+    for (final rawLine in scrubbed.split('\n')) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
       final m = linePattern.firstMatch(line);
       if (m != null) {
         final String? sign;
@@ -1359,8 +1753,33 @@ const Set<String> _genericMerchantNoiseTokens = {
   '微信',
   '微信红包',
   '微信转账',
+  '微信卡包',
+  '微信会员',
+  '微信运动',
+  '微信游戏',
+  '视频号',
   '支付宝',
   '支付宝通知',
+  '支付宝卡包',
+  '支付宝会员',
+  '支付宝积分',
+  '支付宝运动',
+  '支付宝生活号',
+  '卡包',
+  '消费圈',
+  '生活号',
+  '芭芭农场',
+  '蚂蚁森林',
+  '蚂蚁庄园',
+  '蚂蚁保',
+  '菜鸟',
+  '菜鸟驿站',
+  '会员中心',
+  '积分商城',
+  '福利中心',
+  '权益中心',
+  '客服中心',
+  '安全中心',
   '云闪付',
   '云闪付通知',
   '数字人民币',
@@ -1429,6 +1848,7 @@ bool _isGenericTitleOrStatus(String value) {
   final trimmed = value.trim();
   if (trimmed.isEmpty) return true;
   if (_genericMerchantNoiseTokens.contains(trimmed)) return true;
+  if (_nonLedgerTitlePattern.hasMatch(trimmed)) return true;
   if (_compoundModuleStatusPattern.hasMatch(trimmed)) return true;
   final sep = RegExp(r'[：:\-—·|]').firstMatch(trimmed);
   if (sep != null) {
@@ -1462,6 +1882,8 @@ bool _isBankCardNarrativeWithoutMerchant(String line) {
   }
   if (_periodicSummaryDigestPattern.hasMatch(line) ||
       _creditBillReminderPattern.hasMatch(line) ||
+      _generalizedCouponOrFundPattern.hasMatch(line) ||
+      _inventoryReminderPattern.hasMatch(line) ||
       _marketingOrLoanPromoPattern.hasMatch(line)) {
     return true;
   }

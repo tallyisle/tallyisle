@@ -56,15 +56,38 @@ Widget _mcpCard({
   child: child,
 );
 
-/// Embedded Streamable HTTP MCP Server configuration & telemetry page (`F-039`).
-class McpSettingsPage extends ConsumerStatefulWidget {
+/// Standalone Embedded Streamable HTTP MCP Server configuration & telemetry
+/// page (`F-039`).
+///
+/// Embedded inside `ExternalIntegrationHubPage` via [McpSettingsBodyView]; also
+/// kept directly mountable for standalone widget tests.
+class McpSettingsPage extends StatelessWidget {
   const McpSettingsPage({super.key});
 
   @override
-  ConsumerState<McpSettingsPage> createState() => _McpSettingsPageState();
+  Widget build(BuildContext context) {
+    final isDesktop = DesktopAdaptive.isDesktop(context);
+    return Scaffold(
+      appBar: AppBar(
+        scrolledUnderElevation: isDesktop ? 0 : null,
+        title: const Text('MCP 服务'),
+      ),
+      body: const McpSettingsBodyView(),
+    );
+  }
 }
 
-class _McpSettingsPageState extends ConsumerState<McpSettingsPage> {
+/// Reusable MCP Server configuration body shared by [McpSettingsPage] and
+/// `ExternalIntegrationHubPage`.
+class McpSettingsBodyView extends ConsumerStatefulWidget {
+  const McpSettingsBodyView({super.key});
+
+  @override
+  ConsumerState<McpSettingsBodyView> createState() =>
+      _McpSettingsBodyViewState();
+}
+
+class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView> {
   final CommandIds _commandIds = CommandIds();
   int _nonce = 0;
   bool _busy = false;
@@ -611,14 +634,7 @@ class _McpSettingsPageState extends ConsumerState<McpSettingsPage> {
       );
     });
 
-    return Scaffold(
-      key: const Key('mcp_settings_page'),
-      appBar: AppBar(
-        scrolledUnderElevation: isDesktop ? 0 : null,
-        title: const Text('MCP 服务'),
-      ),
-      body: body,
-    );
+    return KeyedSubtree(key: const Key('mcp_settings_page'), child: body);
   }
 }
 

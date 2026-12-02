@@ -7,12 +7,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../domain/model/codes.dart';
+import '../domain/rules/app_settings_rules.dart';
 import '../domain/rules/cloud_sync_rules.dart';
 import '../features/automation/automation_providers.dart'
     show autoBillDraftCountProvider;
 import '../features/backup/backup_providers.dart';
 import '../features/books/book_switcher_modal.dart';
 import '../features/budget/budget_providers.dart' show budgetOffsetProvider;
+import '../features/common/common.dart';
 import '../features/records/desktop_record_editor_dialog.dart';
 import '../features/security/app_lock_providers.dart';
 import '../features/stats/annual_report_page.dart'
@@ -384,6 +386,10 @@ class _DesktopGlobalShortcutsState
     final noExtraMod = !hw.isAltPressed && !hw.isShiftPressed;
 
     final currentPath = topmostRouterLocation(widget.router);
+    final effectiveShortcutPath = _resolveEffectiveShortcutPath(
+      widget.router,
+      currentPath,
+    );
     final key = event.logicalKey;
 
     if (primaryMod && noExtraMod) {
@@ -424,7 +430,8 @@ class _DesktopGlobalShortcutsState
     }
 
     // Period switching across `/`, `/stats`, `/calendar`, `/budget`,
-    // `/stats/category`, `/stats/tags` (`/stats/tag/...`), and `/stats/annual`:
+    // `/workspace?target=/budget`, `/stats/category`, `/stats/tags`
+    // (`/stats/tag/...`), and `/stats/annual`:
     // - Alt/⌥ + ArrowLeft / ArrowRight
     // - `[` / `]` / `T` when no text input field is focused
     if (!_isTextInputFocused()) {
@@ -441,18 +448,36 @@ class _DesktopGlobalShortcutsState
 
       if ((altOnly && key == LogicalKeyboardKey.arrowLeft) ||
           (bareKey && key == LogicalKeyboardKey.bracketLeft)) {
-        return _dispatchPeriodShortcut(currentPath, step: -1);
+        return _dispatchPeriodShortcut(effectiveShortcutPath, step: -1);
       }
       if ((altOnly && key == LogicalKeyboardKey.arrowRight) ||
           (bareKey && key == LogicalKeyboardKey.bracketRight)) {
-        return _dispatchPeriodShortcut(currentPath, step: 1);
+        return _dispatchPeriodShortcut(effectiveShortcutPath, step: 1);
       }
       if (bareKey && key == LogicalKeyboardKey.keyT) {
-        return _dispatchPeriodShortcut(currentPath, step: 0);
+        return _dispatchPeriodShortcut(effectiveShortcutPath, step: 0);
       }
     }
 
     return false;
+  }
+
+  static String _resolveEffectiveShortcutPath(
+    GoRouter router,
+    String currentPath,
+  ) {
+    if (currentPath == '/workspace') {
+      final rawTarget = router
+          .routerDelegate
+          .currentConfiguration
+          .uri
+          .queryParameters['target'];
+      final canonical = canonicalizeSidebarPinnedRoute(rawTarget);
+      if (canonical != null) {
+        return canonical;
+      }
+    }
+    return currentPath;
   }
 
   bool _dispatchPeriodShortcut(String currentPath, {required int step}) {
@@ -581,10 +606,15 @@ class _DesktopNavigationScaffoldState
     );
   }
 
+  void _openPinnedWorkspace(String route) {
+    context.go('/workspace?target=${Uri.encodeComponent(route)}');
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final isExpanded = DesktopAdaptive.isExpandedDesktop(context);
+    final isTablet = DesktopAdaptive.isTablet(context);
     final selectedIndex = widget.shell.currentIndex;
     final fallbackBrand =
         Localizations.localeOf(context).languageCode.toLowerCase() == 'zh'
@@ -592,13 +622,37 @@ class _DesktopNavigationScaffoldState
         : 'TallyIsle';
     final bookName =
         ref.watch(currentBookProvider).value?.name ?? fallbackBrand;
-    final showBadgeDots = ref.watch(
-      appSettingsProvider.select(
-        (asyncVal) => asyncVal.value?.showBadgeDots ?? true,
-      ),
+    final appSettings =
+        ref.watch(appSettingsProvider).value ?? AppSettings.defaults;
+    final effectivePinnedRoutes = appSettings.effectiveSidebarPinnedRoutes(
+      isTablet: isTablet,
     );
+    final showBadgeDots = appSettings.showBadgeDots;
     final draftCount = ref.watch(autoBillDraftCountProvider);
     final visibleDraftCount = showBadgeDots ? draftCount : 0;
+    final autoBillPinned = effectivePinnedRoutes.contains(
+      '/automation/auto-bill',
+    );
+    final moreBadgeCount = autoBillPinned ? 0 : visibleDraftCount;
+    final pinnedAutoBillBadgeCount = autoBillPinned ? visibleDraftCount : 0;
+
+    String? currentWorkspaceTarget;
+    if (selectedIndex == 4) {
+      Uri? uri;
+      try {
+        uri = GoRouterState.of(context).uri;
+      } catch (_) {
+        uri = GoRouter.maybeOf(
+          context,
+        )?.routerDelegate.currentConfiguration.uri;
+      }
+      currentWorkspaceTarget =
+          canonicalizeSidebarPinnedRoute(uri?.queryParameters['target']) ??
+          (effectivePinnedRoutes.isNotEmpty
+              ? effectivePinnedRoutes.first
+              : '/budget');
+    }
+
     final syncSettings = ref.watch(cloudSyncSettingsProvider).value;
     final rawSyncCursor = ref.watch(cloudSyncCursorProvider).value;
     final davConfig = ref.watch(webDavConfigProvider).value;
@@ -624,6 +678,16 @@ class _DesktopNavigationScaffoldState
     final modLabel = DesktopAdaptive.primaryModifierLabel(context);
     final showShortcutHints = DesktopAdaptive.isDesktop(context);
 
+    void handleOpenBackup() {
+      if (effectivePinnedRoutes.contains('/backup')) {
+        _openPinnedWorkspace('/backup');
+      } else if (isExpanded) {
+        context.go('/me?section=%2Fbackup');
+      } else {
+        context.push('/backup');
+      }
+    }
+
     return Scaffold(
       body: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -641,7 +705,10 @@ class _DesktopNavigationScaffoldState
                     ? _ExpandedDesktopSidebar(
                         bookName: bookName,
                         selectedIndex: selectedIndex,
-                        draftCount: visibleDraftCount,
+                        currentWorkspaceTarget: currentWorkspaceTarget,
+                        pinnedRoutes: effectivePinnedRoutes,
+                        moreBadgeCount: moreBadgeCount,
+                        pinnedAutoBillBadgeCount: pinnedAutoBillBadgeCount,
                         modLabel: modLabel,
                         showShortcutHints: showShortcutHints,
                         syncSettings: syncSettings,
@@ -649,14 +716,20 @@ class _DesktopNavigationScaffoldState
                         onSwitchBook: _handleSwitchBook,
                         onAddRecord: () => openNewRecordEntry(context, ref),
                         onSelectBranch: _goBranch,
+                        onSelectPinned: _openPinnedWorkspace,
+                        onCustomizePinned: () =>
+                            showCustomizeSidebarPinsSheet(context, ref),
                         onOpenSearch: () => context.push('/search'),
                         onOpenCalendar: () => context.push('/calendar'),
-                        onOpenBackup: () => context.go('/me?section=%2Fbackup'),
+                        onOpenBackup: handleOpenBackup,
                       )
                     : _CompactDesktopRail(
                         bookName: bookName,
                         selectedIndex: selectedIndex,
-                        draftCount: visibleDraftCount,
+                        currentWorkspaceTarget: currentWorkspaceTarget,
+                        pinnedRoutes: effectivePinnedRoutes,
+                        moreBadgeCount: moreBadgeCount,
+                        pinnedAutoBillBadgeCount: pinnedAutoBillBadgeCount,
                         modLabel: modLabel,
                         showShortcutHints: showShortcutHints,
                         syncSettings: syncSettings,
@@ -664,9 +737,12 @@ class _DesktopNavigationScaffoldState
                         onSwitchBook: _handleSwitchBook,
                         onAddRecord: () => openNewRecordEntry(context, ref),
                         onSelectBranch: _goBranch,
+                        onSelectPinned: _openPinnedWorkspace,
+                        onCustomizePinned: () =>
+                            showCustomizeSidebarPinsSheet(context, ref),
                         onOpenSearch: () => context.push('/search'),
                         onOpenCalendar: () => context.push('/calendar'),
-                        onOpenBackup: () => context.push('/backup'),
+                        onOpenBackup: handleOpenBackup,
                       ),
               ),
             ),
@@ -683,11 +759,473 @@ class _DesktopNavigationScaffoldState
   }
 }
 
+({IconData icon, IconData selectedIcon}) _sidebarIconPairForRoute(
+  String route,
+) => switch (route) {
+  '/books' => (icon: Icons.book_outlined, selectedIcon: Icons.book_rounded),
+  '/categories' => (
+    icon: Icons.category_outlined,
+    selectedIcon: Icons.category_rounded,
+  ),
+  '/tags' => (icon: Icons.label_outlined, selectedIcon: Icons.label_rounded),
+  '/currencies' => (
+    icon: Icons.currency_exchange,
+    selectedIcon: Icons.currency_exchange,
+  ),
+  '/budget' => (
+    icon: Icons.donut_large_outlined,
+    selectedIcon: Icons.donut_large_rounded,
+  ),
+  '/reimburse' => (
+    icon: Icons.request_quote_outlined,
+    selectedIcon: Icons.request_quote_rounded,
+  ),
+  '/periodic' => (
+    icon: Icons.event_repeat_outlined,
+    selectedIcon: Icons.event_repeat_rounded,
+  ),
+  '/installments' => (
+    icon: Icons.calendar_view_month_outlined,
+    selectedIcon: Icons.calendar_view_month_rounded,
+  ),
+  '/debts' => (
+    icon: Icons.swap_horiz_outlined,
+    selectedIcon: Icons.swap_horiz_rounded,
+  ),
+  '/savings' => (
+    icon: Icons.savings_outlined,
+    selectedIcon: Icons.savings_rounded,
+  ),
+  '/reminders' => (
+    icon: Icons.notifications_active_outlined,
+    selectedIcon: Icons.notifications_active_rounded,
+  ),
+  '/backup' => (
+    icon: Icons.cloud_sync_outlined,
+    selectedIcon: Icons.cloud_sync_rounded,
+  ),
+  '/import/csv' => (
+    icon: Icons.upload_file_outlined,
+    selectedIcon: Icons.upload_file_rounded,
+  ),
+  '/settings/data-health' => (
+    icon: Icons.health_and_safety_outlined,
+    selectedIcon: Icons.health_and_safety_rounded,
+  ),
+  '/notes' => (
+    icon: Icons.sticky_note_2_outlined,
+    selectedIcon: Icons.sticky_note_2_rounded,
+  ),
+  '/templates' => (
+    icon: Icons.bookmarks_outlined,
+    selectedIcon: Icons.bookmarks_rounded,
+  ),
+  '/bank-cards' => (
+    icon: Icons.credit_card_outlined,
+    selectedIcon: Icons.credit_card_rounded,
+  ),
+  '/records/batch' => (
+    icon: Icons.checklist_rtl_outlined,
+    selectedIcon: Icons.checklist_rtl_rounded,
+  ),
+  '/attachments' => (
+    icon: Icons.photo_library_outlined,
+    selectedIcon: Icons.photo_library_rounded,
+  ),
+  '/automation/auto-bill' => (
+    icon: Icons.bolt_outlined,
+    selectedIcon: Icons.bolt_rounded,
+  ),
+  '/automation/url-scheme' => (
+    icon: Icons.hub_outlined,
+    selectedIcon: Icons.hub_rounded,
+  ),
+  '/security/app-lock' => (
+    icon: Icons.lock_outline,
+    selectedIcon: Icons.lock_rounded,
+  ),
+  '/settings' => (icon: Icons.tune_outlined, selectedIcon: Icons.tune_rounded),
+  '/about' => (icon: Icons.help_outline, selectedIcon: Icons.help_rounded),
+  _ => (icon: Icons.widgets_outlined, selectedIcon: Icons.widgets_rounded),
+};
+
+/// Opens the adaptive sheet/dialog for customizing the PC / Pad left sidebar's
+/// pinned "常用功能" items (enable/disable, drag-reorder, and reset to defaults).
+Future<void> showCustomizeSidebarPinsSheet(
+  BuildContext context,
+  WidgetRef ref,
+) {
+  final isTablet = DesktopAdaptive.isTablet(context);
+  return showTallyAdaptiveSheetOrDialog<void>(
+    context: context,
+    maxDialogWidth: 520,
+    maxDialogHeight: 680,
+    builder: (_) => _CustomizeSidebarPinsSheet(isTablet: isTablet),
+  );
+}
+
+class _CustomizeSidebarPinsSheet extends ConsumerStatefulWidget {
+  const _CustomizeSidebarPinsSheet({required this.isTablet});
+
+  final bool isTablet;
+
+  @override
+  ConsumerState<_CustomizeSidebarPinsSheet> createState() =>
+      _CustomizeSidebarPinsSheetState();
+}
+
+class _CustomizeSidebarPinsSheetState
+    extends ConsumerState<_CustomizeSidebarPinsSheet> {
+  final CommandIds _commandIds = CommandIds();
+  int _nonce = 0;
+  late List<String> _pinned;
+  Future<void> _saveChain = Future<void>.value();
+
+  @override
+  void initState() {
+    super.initState();
+    final current = ref.read(appSettingsProvider).value ?? AppSettings.defaults;
+    _pinned = List<String>.of(
+      current.effectiveSidebarPinnedRoutes(isTablet: widget.isTablet),
+    );
+  }
+
+  void _enqueueSave({
+    List<String>? explicitRoutes,
+    bool resetToDefault = false,
+  }) {
+    final opId = _commandIds.forPayload(<Object?>[
+      'sidebar-pins',
+      _nonce++,
+      resetToDefault,
+      explicitRoutes,
+    ]);
+    _saveChain = _saveChain.then((_) async {
+      try {
+        final svc = await ref.read(appSettingsServiceProvider.future);
+        final latest = await svc.getSettings();
+        final nextSettings = resetToDefault
+            ? latest.copyWith(clearSidebarPinnedRoutes: true)
+            : latest.copyWith(
+                sidebarPinnedRoutes: List<String>.of(explicitRoutes!),
+              );
+        await svc.saveSettings(commandId: opId, settings: nextSettings);
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+            ..clearSnackBars()
+            ..showSnackBar(SnackBar(content: Text(safeMessage(e))));
+        }
+      }
+    });
+  }
+
+  void _toggleRoute(String route, bool enabled) {
+    final next = List<String>.of(_pinned);
+    if (enabled) {
+      if (!next.contains(route)) {
+        next.add(route);
+      }
+    } else {
+      next.remove(route);
+    }
+    setState(() => _pinned = next);
+    _enqueueSave(explicitRoutes: next);
+  }
+
+  void _reorderPinned(int oldIndex, int newIndex) {
+    if (oldIndex == newIndex ||
+        oldIndex < 0 ||
+        oldIndex >= _pinned.length ||
+        newIndex < 0 ||
+        newIndex >= _pinned.length) {
+      return;
+    }
+    final next = List<String>.of(_pinned);
+    final moved = next.removeAt(oldIndex);
+    next.insert(newIndex, moved);
+    setState(() => _pinned = next);
+    _enqueueSave(explicitRoutes: next);
+  }
+
+  void _resetToDefault() {
+    final defaults = widget.isTablet
+        ? defaultTabletSidebarPinnedRoutes
+        : defaultDesktopSidebarPinnedRoutes;
+    setState(() => _pinned = List<String>.of(defaults));
+    _enqueueSave(resetToDefault: true);
+  }
+
+  Widget _buildReorderProxy(
+    Widget child,
+    int index,
+    Animation<double> animation,
+  ) {
+    return AnimatedBuilder(
+      animation: animation,
+      builder: (context, child) {
+        final t = Curves.easeInOut.transform(animation.value);
+        final scheme = Theme.of(context).colorScheme;
+        return Material(
+          elevation: 6 * t,
+          color: Colors.transparent,
+          shadowColor: scheme.shadow.withValues(alpha: 0.28),
+          borderRadius: BorderRadius.circular(12),
+          child: child,
+        );
+      },
+      child: child,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDesktop = DesktopAdaptive.isDesktop(context);
+    final pinnedSet = _pinned.toSet();
+
+    final groupedCatalog = <String, List<SidebarPinnableItem>>{};
+    for (final item in sidebarPinnableCatalog) {
+      groupedCatalog.putIfAbsent(item.groupTitle, () => []).add(item);
+    }
+
+    return Column(
+      key: const Key('customize_sidebar_pins_sheet'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(20, isDesktop ? 16 : 8, 12, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '管理常用功能',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '勾选要固定到最左栏的模块，拖动可调整顺序',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              TallySoftButton(
+                key: const Key('reset_sidebar_pins_button'),
+                compact: true,
+                onPressed: _resetToDefault,
+                child: const Text('恢复默认'),
+              ),
+              const SizedBox(width: 4),
+              IconButton(
+                tooltip: '关闭',
+                onPressed: () => Navigator.of(context).pop(),
+                icon: const Icon(Icons.close_rounded, size: 20),
+              ),
+            ],
+          ),
+        ),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    '已固定顺序（${_pinned.length} 项）',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (_pinned.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 16,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tallyNestedSurfaceColor(scheme),
+                      borderRadius: BorderRadius.circular(kTallyNestedRadius),
+                    ),
+                    child: Text(
+                      '暂未固定常用功能，可在下方勾选任意模块',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  )
+                else
+                  Container(
+                    decoration: BoxDecoration(
+                      color: tallyCardColorFromScheme(scheme),
+                      borderRadius: BorderRadius.circular(kTallyCardRadius),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: ReorderableListView.builder(
+                      key: const Key('customize_sidebar_pins_reorder_list'),
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      buildDefaultDragHandles: false,
+                      proxyDecorator: _buildReorderProxy,
+                      itemCount: _pinned.length,
+                      onReorderItem: _reorderPinned,
+                      itemBuilder: (context, index) {
+                        final route = _pinned[index];
+                        final meta = sidebarPinnableItemForRoute(route);
+                        final icons = _sidebarIconPairForRoute(route);
+                        final title = meta?.title ?? route;
+                        return Material(
+                          key: ValueKey<String>('pinned-row-$route'),
+                          color: Colors.transparent,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 4,
+                            ),
+                            child: Row(
+                              children: [
+                                ReorderableDragStartListener(
+                                  index: index,
+                                  child: MouseRegion(
+                                    cursor: SystemMouseCursors.grab,
+                                    child: Padding(
+                                      key: Key('pin-drag-$route'),
+                                      padding: const EdgeInsets.all(6),
+                                      child: Icon(
+                                        Icons.drag_handle_rounded,
+                                        size: 18,
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Icon(
+                                  icons.icon,
+                                  size: 18,
+                                  color: scheme.primary,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodyMedium?.copyWith(
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  key: Key('pin-remove-$route'),
+                                  tooltip: '取消固定',
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: () => _toggleRoute(route, false),
+                                  icon: Icon(
+                                    Icons.remove_circle_outline_rounded,
+                                    size: 18,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                const SizedBox(height: 16),
+                for (final entry in groupedCatalog.entries) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 6, 4, 6),
+                    child: Text(
+                      entry.key,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  Material(
+                    color: tallyCardColorFromScheme(scheme),
+                    borderRadius: BorderRadius.circular(kTallyCardRadius),
+                    clipBehavior: Clip.antiAlias,
+                    child: Column(
+                      children: [
+                        for (final item in entry.value)
+                          CheckboxListTile(
+                            key: Key('pin-toggle-${item.route}'),
+                            dense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 0,
+                            ),
+                            secondary: Icon(
+                              _sidebarIconPairForRoute(item.route).icon,
+                              size: 18,
+                              color: pinnedSet.contains(item.route)
+                                  ? scheme.primary
+                                  : scheme.onSurfaceVariant,
+                            ),
+                            title: Text(
+                              item.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            value: pinnedSet.contains(item.route),
+                            onChanged: (checked) =>
+                                _toggleRoute(item.route, checked ?? false),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ],
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              FilledButton(
+                key: const Key('close_sidebar_pins_button'),
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('完成'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _ExpandedDesktopSidebar extends StatelessWidget {
   const _ExpandedDesktopSidebar({
     required this.bookName,
     required this.selectedIndex,
-    required this.draftCount,
+    required this.currentWorkspaceTarget,
+    required this.pinnedRoutes,
+    required this.moreBadgeCount,
+    required this.pinnedAutoBillBadgeCount,
     required this.modLabel,
     required this.showShortcutHints,
     required this.syncSettings,
@@ -695,6 +1233,8 @@ class _ExpandedDesktopSidebar extends StatelessWidget {
     required this.onSwitchBook,
     required this.onAddRecord,
     required this.onSelectBranch,
+    required this.onSelectPinned,
+    required this.onCustomizePinned,
     required this.onOpenSearch,
     required this.onOpenCalendar,
     required this.onOpenBackup,
@@ -702,7 +1242,10 @@ class _ExpandedDesktopSidebar extends StatelessWidget {
 
   final String bookName;
   final int selectedIndex;
-  final int draftCount;
+  final String? currentWorkspaceTarget;
+  final List<String> pinnedRoutes;
+  final int moreBadgeCount;
+  final int pinnedAutoBillBadgeCount;
   final String modLabel;
   final bool showShortcutHints;
   final CloudSyncSettings? syncSettings;
@@ -710,6 +1253,8 @@ class _ExpandedDesktopSidebar extends StatelessWidget {
   final VoidCallback onSwitchBook;
   final VoidCallback onAddRecord;
   final ValueChanged<int> onSelectBranch;
+  final ValueChanged<String> onSelectPinned;
+  final VoidCallback onCustomizePinned;
   final VoidCallback onOpenSearch;
   final VoidCallback onOpenCalendar;
   final VoidCallback onOpenBackup;
@@ -845,7 +1390,7 @@ class _ExpandedDesktopSidebar extends StatelessWidget {
           ),
         ),
         Expanded(
-          child: SingleChildScrollView(
+          child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -879,14 +1424,85 @@ class _ExpandedDesktopSidebar extends StatelessWidget {
                   selected: selectedIndex == 2,
                   onTap: () => onSelectBranch(2),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 12),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 2, 4, 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '常用功能',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 0.3,
+                            color: scheme.onSurfaceVariant.withValues(
+                              alpha: 0.85,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Tooltip(
+                        message: '自定义常用功能',
+                        child: InkWell(
+                          key: const Key('desktop-customize-pinned-nav'),
+                          borderRadius: BorderRadius.circular(8),
+                          splashFactory: NoSplash.splashFactory,
+                          onTap: onCustomizePinned,
+                          child: Padding(
+                            padding: const EdgeInsets.all(4),
+                            child: Icon(
+                              Icons.tune_rounded,
+                              size: 15,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final route in pinnedRoutes) ...[
+                          _SidebarNavTile(
+                            slotKey: Key('nav-pinned-$route'),
+                            icon: _sidebarIconPairForRoute(route).icon,
+                            selectedIcon: _sidebarIconPairForRoute(
+                              route,
+                            ).selectedIcon,
+                            label:
+                                sidebarPinnableItemForRoute(route)?.title ??
+                                route,
+                            badgeCount: route == '/automation/auto-bill'
+                                ? pinnedAutoBillBadgeCount
+                                : 0,
+                            selected:
+                                selectedIndex == 4 &&
+                                currentWorkspaceTarget == route,
+                            compact: true,
+                            onTap: () => onSelectPinned(route),
+                          ),
+                          const SizedBox(height: 2),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 6),
                 _SidebarNavTile(
                   slotKey: const Key('nav-slot-more'),
                   icon: Icons.grid_view_outlined,
                   selectedIcon: Icons.grid_view_rounded,
                   label: '更多',
                   shortcutHint: showShortcutHints ? '$modLabel+4' : null,
-                  badgeCount: draftCount,
+                  badgeCount: moreBadgeCount,
                   selected: selectedIndex == 3,
                   onTap: () => onSelectBranch(3),
                 ),
@@ -986,7 +1602,10 @@ class _CompactDesktopRail extends StatelessWidget {
   const _CompactDesktopRail({
     required this.bookName,
     required this.selectedIndex,
-    required this.draftCount,
+    required this.currentWorkspaceTarget,
+    required this.pinnedRoutes,
+    required this.moreBadgeCount,
+    required this.pinnedAutoBillBadgeCount,
     required this.modLabel,
     required this.showShortcutHints,
     required this.syncSettings,
@@ -994,6 +1613,8 @@ class _CompactDesktopRail extends StatelessWidget {
     required this.onSwitchBook,
     required this.onAddRecord,
     required this.onSelectBranch,
+    required this.onSelectPinned,
+    required this.onCustomizePinned,
     required this.onOpenSearch,
     required this.onOpenCalendar,
     required this.onOpenBackup,
@@ -1001,7 +1622,10 @@ class _CompactDesktopRail extends StatelessWidget {
 
   final String bookName;
   final int selectedIndex;
-  final int draftCount;
+  final String? currentWorkspaceTarget;
+  final List<String> pinnedRoutes;
+  final int moreBadgeCount;
+  final int pinnedAutoBillBadgeCount;
   final String modLabel;
   final bool showShortcutHints;
   final CloudSyncSettings? syncSettings;
@@ -1009,6 +1633,8 @@ class _CompactDesktopRail extends StatelessWidget {
   final VoidCallback onSwitchBook;
   final VoidCallback onAddRecord;
   final ValueChanged<int> onSelectBranch;
+  final ValueChanged<String> onSelectPinned;
+  final VoidCallback onCustomizePinned;
   final VoidCallback onOpenSearch;
   final VoidCallback onOpenCalendar;
   final VoidCallback onOpenBackup;
@@ -1054,7 +1680,7 @@ class _CompactDesktopRail extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         Expanded(
-          child: SingleChildScrollView(
+          child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 4),
             child: Column(
               children: [
@@ -1066,7 +1692,7 @@ class _CompactDesktopRail extends StatelessWidget {
                   selected: selectedIndex == 0,
                   onTap: () => onSelectBranch(0),
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 4),
                 _RailSlot(
                   slotKey: const Key('nav-slot-stats'),
                   icon: Icons.pie_chart_outline,
@@ -1075,7 +1701,7 @@ class _CompactDesktopRail extends StatelessWidget {
                   selected: selectedIndex == 1,
                   onTap: () => onSelectBranch(1),
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 4),
                 _RailSlot(
                   slotKey: const Key('nav-slot-assets'),
                   icon: Icons.account_balance_wallet_outlined,
@@ -1084,13 +1710,61 @@ class _CompactDesktopRail extends StatelessWidget {
                   selected: selectedIndex == 2,
                   onTap: () => onSelectBranch(2),
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 4),
+                IconButton(
+                  key: const Key('desktop-customize-pinned-nav'),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: '自定义常用功能',
+                  onPressed: onCustomizePinned,
+                  icon: Icon(
+                    Icons.tune_rounded,
+                    size: 16,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final route in pinnedRoutes) ...[
+                          Tooltip(
+                            message:
+                                sidebarPinnableItemForRoute(route)?.title ??
+                                route,
+                            child: _RailSlot(
+                              slotKey: Key('nav-pinned-$route'),
+                              icon: _sidebarIconPairForRoute(route).icon,
+                              selectedIcon: _sidebarIconPairForRoute(
+                                route,
+                              ).selectedIcon,
+                              label:
+                                  sidebarPinnableItemForRoute(
+                                    route,
+                                  )?.shortLabel ??
+                                  route,
+                              badgeCount: route == '/automation/auto-bill'
+                                  ? pinnedAutoBillBadgeCount
+                                  : 0,
+                              selected:
+                                  selectedIndex == 4 &&
+                                  currentWorkspaceTarget == route,
+                              onTap: () => onSelectPinned(route),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 4),
                 _RailSlot(
                   slotKey: const Key('nav-slot-more'),
                   icon: Icons.grid_view_outlined,
                   selectedIcon: Icons.grid_view_rounded,
                   label: '更多',
-                  badgeCount: draftCount,
+                  badgeCount: moreBadgeCount,
                   selected: selectedIndex == 3,
                   onTap: () => onSelectBranch(3),
                 ),
@@ -1151,6 +1825,7 @@ class _SidebarNavTile extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.badgeCount = 0,
+    this.compact = false,
   });
 
   final Key slotKey;
@@ -1161,6 +1836,7 @@ class _SidebarNavTile extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
   final int badgeCount;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -1203,7 +1879,10 @@ class _SidebarNavTile extends StatelessWidget {
           splashFactory: NoSplash.splashFactory,
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            padding: EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: compact ? 8 : 9.5,
+            ),
             child: Row(
               children: [
                 leadingIcon,

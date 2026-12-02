@@ -26,7 +26,8 @@ class AutoBillNotificationListenerService : NotificationListenerService() {
         ) {
             return
         }
-        if (!AutoBillNativeInbox.loadConfig(applicationContext).enableNotificationCapture) return
+        val config = AutoBillNativeInbox.loadConfig(applicationContext)
+        if (!config.enableNotificationCapture || pkg !in config.monitoredPackages) return
 
         val extras = notification.extras ?: return
         val lines = LinkedHashSet<String>()

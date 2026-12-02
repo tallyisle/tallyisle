@@ -63,6 +63,7 @@ object AutoBillPromptNotifier {
     const val ACTION_EDIT_DRAFT = "edit_draft"
     const val ACTION_EDIT_RECORD = "edit_record"
     const val ACTION_UNDO_RECORD = "undo_record"
+    const val ACTION_DISMISS_CAPTURED_EVENT = "com.tallyisle.app.action.DISMISS_CAPTURED_EVENT"
 
     const val ROUTE_AUTO_BILL = "/automation/auto-bill"
 
@@ -70,9 +71,9 @@ object AutoBillPromptNotifier {
     internal const val EXTRA_PROMPT_ACTION = "com.tallyisle.app.extra.PROMPT_ACTION"
     internal const val EXTRA_DRAFT_ID = "com.tallyisle.app.extra.DRAFT_ID"
     internal const val EXTRA_RECORD_ID = "com.tallyisle.app.extra.RECORD_ID"
+    internal const val EXTRA_CAPTURE_ID = "com.tallyisle.app.extra.CAPTURE_ID"
     internal const val EXTRA_NOTIFICATION_ID = "com.tallyisle.app.extra.NOTIFICATION_ID"
 
-    private const val FALLBACK_NOTIFICATION_ID = 7301
     private const val FINISH_NOTIFICATION_ID = 7302
 
     fun ensureChannel(context: Context) {
@@ -165,18 +166,65 @@ object AutoBillPromptNotifier {
         return notify(appContext, notifId, builder.build())
     }
 
-    /** Cold-process fallback: a captured payment text is waiting in the native inbox. */
-    fun postCaptureFallback(context: Context): Boolean {
+    /**
+     * Cold-process preview notification: shows exact `BigDecimal` amount + source app + merchant,
+     * with `核对入账` (opens `/automation/auto-bill`) and 1-tap `忽略` (removes `captureId` from
+     * [AutoBillNativeInbox] and cancels notification without waking `MainActivity`).
+     */
+    fun postCaptureFallback(context: Context, event: CapturedPaymentEvent): Boolean {
         val appContext = context.applicationContext
         ensureChannel(appContext)
+        val preview = AutoBillNativeInbox.extractNativePreview(event)
+        val notifId = "capture:${event.captureId}".hashCode()
+        val title = if (preview.amountFormatted != null) {
+            if (preview.isIncome) {
+                "待核对入账 · +${preview.currencySymbol}${preview.amountFormatted}"
+            } else {
+                "待核对记账 · ${preview.currencySymbol}${preview.amountFormatted}"
+            }
+        } else {
+            "待核对记账 · ${preview.appName}"
+        }
+        val body = if (preview.merchant.isNotEmpty()) {
+            "${preview.appName} · ${preview.merchant}"
+        } else {
+            "${preview.appName} · 点击进入核对"
+        }
         val notification = baseBuilder(appContext)
-            .setContentTitle("识别到新支付账单 · 点击核对入账")
-            .setContentText("帐屿已在本机离线识别到一笔支付，点击进入核对。")
+            .setContentTitle(title)
+            .setContentText(body)
             .setContentIntent(
-                launchPendingIntent(appContext, FALLBACK_NOTIFICATION_ID, ROUTE_AUTO_BILL),
+                launchPendingIntent(appContext, notifId, ROUTE_AUTO_BILL),
+            )
+            .addAction(
+                action(
+                    appContext,
+                    "核对入账",
+                    launchPendingIntent(appContext, notifId + 1, ROUTE_AUTO_BILL),
+                ),
+            )
+            .addAction(
+                action(
+                    appContext,
+                    "忽略",
+                    dismissCapturePendingIntent(appContext, notifId, event.captureId),
+                ),
             )
             .build()
-        return notify(appContext, FALLBACK_NOTIFICATION_ID, notification)
+        return notify(appContext, notifId, notification)
+    }
+
+    /** Removes a cold-background captured event and cancels its notification without opening UI. */
+    fun handleDismissCapturedEvent(
+        context: Context,
+        captureId: String?,
+        notificationId: Int?,
+    ) {
+        val appContext = context.applicationContext
+        if (notificationId != null) cancel(appContext, notificationId)
+        if (!captureId.isNullOrBlank()) {
+            AutoBillNativeInbox.removePersistedEvent(appContext, captureId)
+        }
     }
 
     fun cancel(context: Context, notificationId: Int) {
@@ -284,6 +332,25 @@ object AutoBillPromptNotifier {
         )
     }
 
+    private fun dismissCapturePendingIntent(
+        context: Context,
+        notificationId: Int,
+        captureId: String,
+    ): PendingIntent {
+        val intent = Intent(context, AutoBillActionReceiver::class.java).apply {
+            action = ACTION_DISMISS_CAPTURED_EVENT
+            putExtra(EXTRA_PROMPT_ACTION, ACTION_DISMISS_CAPTURED_EVENT)
+            putExtra(EXTRA_CAPTURE_ID, captureId)
+            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            notificationId * 31 + captureId.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
     private fun broadcastPendingIntent(
         context: Context,
         notificationId: Int,
@@ -307,21 +374,33 @@ object AutoBillPromptNotifier {
     }
 }
 
-/** Receives `确认入账` / `忽略` / `撤销` taps from the prompt notifications. */
+/** Receives `确认入账` / `忽略` / `撤销` / cold-capture `忽略` taps from the prompt notifications. */
 class AutoBillActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val action = intent.getStringExtra(AutoBillPromptNotifier.EXTRA_PROMPT_ACTION) ?: return
+        val notificationId = if (intent.hasExtra(AutoBillPromptNotifier.EXTRA_NOTIFICATION_ID)) {
+            intent.getIntExtra(AutoBillPromptNotifier.EXTRA_NOTIFICATION_ID, 0)
+        } else {
+            null
+        }
+        val promptAction = intent.getStringExtra(AutoBillPromptNotifier.EXTRA_PROMPT_ACTION)
+        if (intent.action == AutoBillPromptNotifier.ACTION_DISMISS_CAPTURED_EVENT ||
+            promptAction == AutoBillPromptNotifier.ACTION_DISMISS_CAPTURED_EVENT
+        ) {
+            val captureId = intent.getStringExtra(AutoBillPromptNotifier.EXTRA_CAPTURE_ID)
+            AutoBillPromptNotifier.handleDismissCapturedEvent(
+                context = context,
+                captureId = captureId,
+                notificationId = notificationId,
+            )
+            return
+        }
+        val action = promptAction ?: return
         val draftId = if (intent.hasExtra(AutoBillPromptNotifier.EXTRA_DRAFT_ID)) {
             intent.getIntExtra(AutoBillPromptNotifier.EXTRA_DRAFT_ID, -1).takeIf { it >= 0 }
         } else {
             null
         }
         val recordId = intent.getStringExtra(AutoBillPromptNotifier.EXTRA_RECORD_ID)
-        val notificationId = if (intent.hasExtra(AutoBillPromptNotifier.EXTRA_NOTIFICATION_ID)) {
-            intent.getIntExtra(AutoBillPromptNotifier.EXTRA_NOTIFICATION_ID, 0)
-        } else {
-            null
-        }
         AutoBillPromptNotifier.handlePromptAction(
             context = context,
             action = action,

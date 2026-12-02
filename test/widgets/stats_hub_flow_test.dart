@@ -467,20 +467,17 @@ void main() {
       expect(find.text('¥260.00'), findsWidgets);
       expect(tester.takeException(), isNull);
 
-      // Desktop MePage two-column embedded BudgetPage
+      // Desktop: /budget is pinned to left sidebar and deduplicated from MePage;
+      // tapping the pinned sidebar item opens BudgetPage full-width in /workspace.
       await tester.tap(find.byKey(const Key('nav-slot-more')));
       await _settle(tester);
       expect(find.byKey(const Key('me-desktop-directory')), findsOneWidget);
-      expect(find.byKey(const Key('me-budget')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('me-budget')));
+      expect(find.byKey(const Key('me-budget')), findsNothing);
+      expect(find.byKey(const Key('nav-pinned-/budget')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('nav-pinned-/budget')));
       await _settle(tester);
-      expect(
-        find.descendant(
-          of: find.byKey(const Key('me-desktop-content-pane')),
-          matching: find.byKey(const Key('budget_page')),
-        ),
-        findsOneWidget,
-      );
+      expect(find.byKey(const Key('me-desktop-directory')), findsNothing);
+      expect(find.byKey(const Key('budget_page')), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       await tester.pumpWidget(const SizedBox());

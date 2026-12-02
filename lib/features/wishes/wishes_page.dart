@@ -13,7 +13,10 @@ import 'wish_providers.dart';
 
 const _uuid = Uuid();
 
-/// Wish List page (`F-014`).
+/// Standalone Wish List page (`F-014`).
+///
+/// Embedded inside `NotesWishesHubPage` via [WishesBodyView]; also kept
+/// directly mountable for standalone widget tests.
 class WishesPage extends ConsumerStatefulWidget {
   const WishesPage({super.key});
 
@@ -21,23 +24,58 @@ class WishesPage extends ConsumerStatefulWidget {
   ConsumerState<WishesPage> createState() => _WishesPageState();
 }
 
-class _WishesPageState extends ConsumerState<WishesPage>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tabController;
+class _WishesPageState extends ConsumerState<WishesPage> {
+  final GlobalKey<WishesBodyViewState> _bodyKey =
+      GlobalKey<WishesBodyViewState>();
 
   @override
-  void initState() {
-    super.initState();
-    _tabController = TabController(length: 2, vsync: this);
+  Widget build(BuildContext context) {
+    final isDesktop = DesktopAdaptive.isDesktop(context);
+    return Scaffold(
+      appBar: AppBar(
+        scrolledUnderElevation: isDesktop ? 0 : null,
+        title: const Text('心愿单'),
+        actions: isDesktop
+            ? [
+                TallySoftButton.icon(
+                  key: const Key('add_wish_fab'),
+                  compact: true,
+                  onPressed: () => _bodyKey.currentState?.openEditor(),
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('新建心愿'),
+                ),
+                const SizedBox(width: 12),
+              ]
+            : null,
+      ),
+      body: WishesBodyView(key: _bodyKey),
+      floatingActionButton: isDesktop
+          ? null
+          : FloatingActionButton.extended(
+              key: const Key('add_wish_fab'),
+              heroTag: 'fab-wishes',
+              onPressed: () => _bodyKey.currentState?.openEditor(),
+              icon: const Icon(Icons.add),
+              label: const Text('新建心愿'),
+            ),
+    );
   }
+}
+
+/// Reusable Wish List body with an inline `36dp` unrealized/realized segmented
+/// filter bar so embedding inside `NotesWishesHubPage` never stacks two
+/// `AppBar` `TabBar`s.
+class WishesBodyView extends ConsumerStatefulWidget {
+  const WishesBodyView({super.key});
 
   @override
-  void dispose() {
-    _tabController.dispose();
-    super.dispose();
-  }
+  ConsumerState<WishesBodyView> createState() => WishesBodyViewState();
+}
 
-  Future<void> _openEditor({String? wishId}) async {
+class WishesBodyViewState extends ConsumerState<WishesBodyView> {
+  int _statusIndex = 0;
+
+  Future<void> openEditor({String? wishId}) async {
     await pushDesktopModalOrMaterialRoute<void>(
       context,
       child: WishEditorPage(wishId: wishId),
@@ -115,78 +153,52 @@ class _WishesPageState extends ConsumerState<WishesPage>
         DateTime.now().millisecondsSinceEpoch;
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final tabBar = TabBar(
-      controller: _tabController,
-      tabs: const [
-        Tab(key: Key('wish_tab_unrealized'), text: '待实现'),
-        Tab(key: Key('wish_tab_realized'), text: '已实现'),
-      ],
-    );
     final bodyColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _WishSummaryBanner(summaryAsync: summaryAsync),
-        Expanded(
-          child: TabBarView(
-            controller: _tabController,
-            children: [
-              asyncBody(
-                unrealizedAsync,
-                (items) => _WishListView(
-                  wishes: items,
-                  isRealizedTab: false,
-                  nowMs: nowMs,
-                  onEdit: (w) => _openEditor(wishId: w.id),
-                  onToggleRealized: _markRealized,
-                  onDelete: _deleteWish,
-                ),
-              ),
-              asyncBody(
-                realizedAsync,
-                (items) => _WishListView(
-                  wishes: items,
-                  isRealizedTab: true,
-                  nowMs: nowMs,
-                  onEdit: (w) => _openEditor(wishId: w.id),
-                  onToggleRealized: _reopenWish,
-                  onDelete: _deleteWish,
-                ),
-              ),
-            ],
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+          child: _WishStatusSegmentBar(
+            selectedIndex: _statusIndex,
+            onChanged: (next) {
+              if (_statusIndex != next) {
+                setState(() => _statusIndex = next);
+              }
+            },
           ),
+        ),
+        Expanded(
+          child: _statusIndex == 0
+              ? asyncBody(
+                  unrealizedAsync,
+                  (items) => _WishListView(
+                    wishes: items,
+                    isRealizedTab: false,
+                    nowMs: nowMs,
+                    onEdit: (w) => openEditor(wishId: w.id),
+                    onToggleRealized: _markRealized,
+                    onDelete: _deleteWish,
+                  ),
+                )
+              : asyncBody(
+                  realizedAsync,
+                  (items) => _WishListView(
+                    wishes: items,
+                    isRealizedTab: true,
+                    nowMs: nowMs,
+                    onEdit: (w) => openEditor(wishId: w.id),
+                    onToggleRealized: _reopenWish,
+                    onDelete: _deleteWish,
+                  ),
+                ),
         ),
       ],
     );
 
-    return Scaffold(
+    return KeyedSubtree(
       key: const Key('wishes_page'),
-      appBar: AppBar(
-        scrolledUnderElevation: isDesktop ? 0 : null,
-        title: const Text('心愿单'),
-        actions: isDesktop
-            ? [
-                TallySoftButton.icon(
-                  key: const Key('add_wish_fab'),
-                  compact: true,
-                  onPressed: _openEditor,
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('新建心愿'),
-                ),
-                const SizedBox(width: 12),
-              ]
-            : null,
-        bottom: isDesktop
-            ? PreferredSize(
-                preferredSize: tabBar.preferredSize,
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 800),
-                    child: tabBar,
-                  ),
-                ),
-              )
-            : tabBar,
-      ),
-      body: isDesktop
+      child: isDesktop
           ? Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 800),
@@ -194,15 +206,96 @@ class _WishesPageState extends ConsumerState<WishesPage>
               ),
             )
           : bodyColumn,
-      floatingActionButton: isDesktop
-          ? null
-          : FloatingActionButton.extended(
-              key: const Key('add_wish_fab'),
-              heroTag: 'fab-wishes',
-              onPressed: _openEditor,
-              icon: const Icon(Icons.add),
-              label: const Text('新建心愿'),
+    );
+  }
+}
+
+class _WishStatusSegmentBar extends StatelessWidget {
+  const _WishStatusSegmentBar({
+    required this.selectedIndex,
+    required this.onChanged,
+  });
+
+  final int selectedIndex;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final selectedBg = isDark
+        ? Color.lerp(
+            scheme.surfaceContainerHigh,
+            scheme.primaryContainer,
+            0.52,
+          )!
+        : scheme.surface;
+
+    Widget buildSegment({
+      required Key segmentKey,
+      required String label,
+      required bool selected,
+      required VoidCallback onTap,
+    }) {
+      return Expanded(
+        child: Semantics(
+          selected: selected,
+          button: true,
+          child: Material(
+            color: selected ? selectedBg : Colors.transparent,
+            borderRadius: BorderRadius.circular(9),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: segmentKey,
+              splashFactory: NoSplash.splashFactory,
+              borderRadius: BorderRadius.circular(9),
+              onTap: onTap,
+              child: Center(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    fontSize: 13,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: selected
+                        ? (isDark ? scheme.onPrimaryContainer : scheme.primary)
+                        : scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
             ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      height: 36,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: tallyNestedSurfaceColor(scheme),
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
+      ),
+      child: Row(
+        children: [
+          buildSegment(
+            segmentKey: const Key('wish_tab_unrealized'),
+            label: '待实现',
+            selected: selectedIndex == 0,
+            onTap: () => onChanged(0),
+          ),
+          const SizedBox(width: 4),
+          buildSegment(
+            segmentKey: const Key('wish_tab_realized'),
+            label: '已实现',
+            selected: selectedIndex == 1,
+            onTap: () => onChanged(1),
+          ),
+        ],
+      ),
     );
   }
 }

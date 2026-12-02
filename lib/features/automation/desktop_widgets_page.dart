@@ -7,20 +7,77 @@ import '../../platform/files.dart';
 import '../common/common.dart';
 import 'automation_providers.dart';
 
-/// Live previews, snapshot refresh, and pin/add guide for Android AppWidgets
-/// and HarmonyOS NEXT Form Kit service cards (`F-034`).
-class DesktopWidgetsPage extends ConsumerStatefulWidget {
+/// Standalone live previews, snapshot refresh, and pin/add guide for Android
+/// AppWidgets and HarmonyOS NEXT Form Kit service cards (`F-034`).
+///
+/// Embedded inside `ExternalIntegrationHubPage` via [DesktopWidgetsBodyView];
+/// also kept directly mountable for standalone widget tests.
+class DesktopWidgetsPage extends StatefulWidget {
   const DesktopWidgetsPage({super.key});
 
   @override
-  ConsumerState<DesktopWidgetsPage> createState() => _DesktopWidgetsPageState();
+  State<DesktopWidgetsPage> createState() => _DesktopWidgetsPageState();
 }
 
-class _DesktopWidgetsPageState extends ConsumerState<DesktopWidgetsPage> {
+class _DesktopWidgetsPageState extends State<DesktopWidgetsPage> {
+  final GlobalKey<DesktopWidgetsBodyViewState> _bodyKey =
+      GlobalKey<DesktopWidgetsBodyViewState>();
   bool _syncing = false;
 
-  Future<void> _syncSnapshot() async {
-    setState(() => _syncing = true);
+  @override
+  Widget build(BuildContext context) {
+    final isDesktop = DesktopAdaptive.isDesktop(context);
+    return Scaffold(
+      appBar: AppBar(
+        scrolledUnderElevation: isDesktop ? 0 : null,
+        title: const Text('桌面小组件'),
+        actions: [
+          IconButton(
+            key: const Key('widget_sync_button'),
+            tooltip: '刷新组件数据',
+            onPressed: _syncing
+                ? null
+                : () => _bodyKey.currentState?.syncSnapshot(),
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+      body: DesktopWidgetsBodyView(
+        key: _bodyKey,
+        onSyncingChanged: (v) {
+          if (_syncing != v && mounted) {
+            setState(() => _syncing = v);
+          }
+        },
+      ),
+    );
+  }
+}
+
+/// Reusable home-screen widgets body shared by [DesktopWidgetsPage] and
+/// `ExternalIntegrationHubPage`.
+class DesktopWidgetsBodyView extends ConsumerStatefulWidget {
+  const DesktopWidgetsBodyView({super.key, this.onSyncingChanged});
+
+  final ValueChanged<bool>? onSyncingChanged;
+
+  @override
+  ConsumerState<DesktopWidgetsBodyView> createState() =>
+      DesktopWidgetsBodyViewState();
+}
+
+class DesktopWidgetsBodyViewState
+    extends ConsumerState<DesktopWidgetsBodyView> {
+  bool _syncing = false;
+
+  void _setSyncing(bool value) {
+    _syncing = value;
+    widget.onSyncingChanged?.call(value);
+  }
+
+  Future<void> syncSnapshot() async {
+    if (_syncing) return;
+    setState(() => _setSyncing(true));
     try {
       final bridge = ref.read(appWidgetBridgeProvider);
       final isOhos =
@@ -47,7 +104,7 @@ class _DesktopWidgetsPageState extends ConsumerState<DesktopWidgetsPage> {
         context,
       ).showSnackBar(SnackBar(content: Text(safeMessage(e))));
     } finally {
-      if (mounted) setState(() => _syncing = false);
+      if (mounted) setState(() => _setSyncing(false));
     }
   }
 
@@ -92,27 +149,17 @@ class _DesktopWidgetsPageState extends ConsumerState<DesktopWidgetsPage> {
     final bridge = ref.watch(appWidgetBridgeProvider);
     final capability = bridge.capability;
     final theme = Theme.of(context);
+    final isDesktop = DesktopAdaptive.isDesktop(context);
     final isOhos =
         DesktopAdaptive.isOhos(context) ||
         capability.reason.contains('HarmonyOS');
 
-    return Scaffold(
+    return KeyedSubtree(
       key: const Key('desktop_widgets_page'),
-      appBar: AppBar(
-        title: const Text('桌面小组件'),
-        actions: [
-          IconButton(
-            key: const Key('widget_sync_button'),
-            tooltip: '刷新组件数据',
-            onPressed: _syncing ? null : _syncSnapshot,
-            icon: const Icon(Icons.refresh),
-          ),
-        ],
-      ),
-      body: asyncBody(snapshotAsync, (snapshot) {
+      child: asyncBody(snapshotAsync, (snapshot) {
         final counts = countsAsync.value ?? const <DesktopWidgetKind, int>{};
         final isWidgetSupported = capability.state == CapabilityState.available;
-        return ListView(
+        final listView = ListView(
           padding: const EdgeInsets.all(16),
           children: [
             if (!isWidgetSupported)
@@ -235,6 +282,13 @@ class _DesktopWidgetsPageState extends ConsumerState<DesktopWidgetsPage> {
                 ),
             ],
           ],
+        );
+        if (!isDesktop) return listView;
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 820),
+            child: listView,
+          ),
         );
       }),
     );

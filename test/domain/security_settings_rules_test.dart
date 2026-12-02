@@ -651,5 +651,130 @@ void main() {
       );
       expect(() => AppSettings.parse('{broken'), throwsA(isA<Failure>()));
     });
+
+    test(
+      'AppSettings.sidebarPinnedRoutes resolves platform defaults, normalizes legacy aliases, preserves explicit empty list, and resets cleanly',
+      () {
+        // Default state: null sidebarPinnedRoutes -> omitted in JSON for backward compatibility.
+        expect(AppSettings.defaults.sidebarPinnedRoutes, isNull);
+        expect(
+          AppSettings.defaults.toJson().containsKey('sidebarPinnedRoutes'),
+          isFalse,
+        );
+        expect(
+          AppSettings.defaults.effectiveSidebarPinnedRoutes(isTablet: false),
+          defaultDesktopSidebarPinnedRoutes,
+        );
+        expect(
+          AppSettings.defaults.effectiveSidebarPinnedRoutes(isTablet: true),
+          defaultTabletSidebarPinnedRoutes,
+        );
+        expect(defaultDesktopSidebarPinnedRoutes, const <String>[
+          '/budget',
+          '/reimburse',
+          '/periodic',
+          '/installments',
+          '/debts',
+        ]);
+        expect(defaultTabletSidebarPinnedRoutes, const <String>[
+          '/budget',
+          '/reimburse',
+          '/periodic',
+          '/installments',
+          '/debts',
+          '/automation/auto-bill',
+        ]);
+        expect(sidebarPinnableCatalog, hasLength(24));
+
+        // Legacy alias normalization, deduplication, order preservation, and unknown-route filtering.
+        expect(
+          normalizeSidebarPinnedRoutes(<Object?>[
+            '/deposits',
+            '/savings',
+            '/wishes',
+            '/notes',
+            '/automation/mcp',
+            '/automation/widgets',
+            '/automation/url-scheme',
+            '/export/csv',
+            '/remarks',
+            '/automation/ocr',
+            '/unknown/route',
+            42,
+            null,
+            '  /backup  ',
+          ]),
+          const <String>[
+            '/savings',
+            '/notes',
+            '/automation/url-scheme',
+            '/import/csv',
+            '/templates',
+            '/automation/auto-bill',
+            '/backup',
+          ],
+        );
+
+        // Custom list round-trips through JSON and overrides both desktop & tablet defaults.
+        final custom = AppSettings.defaults.copyWith(
+          sidebarPinnedRoutes: const <String>[
+            '/backup',
+            '/deposits',
+            '/backup',
+            '/bogus',
+          ],
+        );
+        expect(custom.sidebarPinnedRoutes, const <String>[
+          '/backup',
+          '/savings',
+        ]);
+        expect(
+          custom.effectiveSidebarPinnedRoutes(isTablet: false),
+          const <String>['/backup', '/savings'],
+        );
+        expect(
+          custom.effectiveSidebarPinnedRoutes(isTablet: true),
+          const <String>['/backup', '/savings'],
+        );
+        expect(custom.toJson()['sidebarPinnedRoutes'], const <String>[
+          '/backup',
+          '/savings',
+        ]);
+        expect(AppSettings.parse(custom.encode()), custom);
+
+        // Explicit empty list `[]` is distinct from `null` (defaults).
+        final emptyPinned = AppSettings.defaults.copyWith(
+          sidebarPinnedRoutes: const <String>[],
+        );
+        expect(emptyPinned.sidebarPinnedRoutes, isEmpty);
+        expect(emptyPinned, isNot(equals(AppSettings.defaults)));
+        expect(
+          emptyPinned.effectiveSidebarPinnedRoutes(isTablet: false),
+          isEmpty,
+        );
+        expect(
+          emptyPinned.effectiveSidebarPinnedRoutes(isTablet: true),
+          isEmpty,
+        );
+        expect(AppSettings.parse(emptyPinned.encode()), emptyPinned);
+
+        // Reset via clearSidebarPinnedRoutes returns to null / platform defaults.
+        final reset = custom.copyWith(clearSidebarPinnedRoutes: true);
+        expect(reset.sidebarPinnedRoutes, isNull);
+        expect(reset, AppSettings.defaults);
+
+        // Non-list sidebarPinnedRoutes in JSON throws corruptData.
+        expect(
+          () => AppSettings.parse('{"sidebarPinnedRoutes":"/budget"}'),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.corruptData,
+            ),
+          ),
+        );
+      },
+    );
   });
 }

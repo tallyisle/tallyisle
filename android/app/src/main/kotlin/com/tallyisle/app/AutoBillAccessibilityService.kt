@@ -22,7 +22,8 @@ class AutoBillAccessibilityService : AccessibilityService() {
         if (event == null) return
         val pkg = event.packageName?.toString()?.trim().orEmpty()
         if (pkg.isEmpty() || pkg !in SUPPORTED_PACKAGES) return
-        if (!AutoBillNativeInbox.loadConfig(applicationContext).enableAccessibilityCapture) return
+        val config = AutoBillNativeInbox.loadConfig(applicationContext)
+        if (!config.enableAccessibilityCapture || pkg !in config.monitoredPackages) return
 
         val collected = LinkedHashSet<String>()
         for (seq in event.text) {
@@ -43,7 +44,16 @@ class AutoBillAccessibilityService : AccessibilityService() {
 
         if (collected.isEmpty()) return
         val joined = collected.joinToString("\n")
-        if (!AutoBillNativeInbox.looksLikePaymentText(joined)) return
+        if (!CASHIER_COMPLETION_REGEX.containsMatchIn(joined)) return
+        if (!AutoBillNativeInbox.looksLikePaymentText(
+                joined,
+                config.captureStrictness,
+                config.excludedKeywords,
+                pkg,
+            )
+        ) {
+            return
+        }
 
         AutoBillNativeInbox.ingestCaptured(
             applicationContext,
@@ -86,6 +96,11 @@ class AutoBillAccessibilityService : AccessibilityService() {
         private const val MAX_COLLECTED_LINES = 40
         private const val MAX_TREE_DEPTH = 12
         private const val MAX_SINGLE_LINE_CHARS = 200
+
+        /** Explicit cashier completion anchor required before scraping an accessibility window. */
+        internal val CASHIER_COMPLETION_REGEX = Regex(
+            """支付成功|付款成功|成功付款|交易成功|收款成功|成功收款|转账成功|还款成功|提现成功|充值成功""",
+        )
 
         /** Payment apps + major bank apps + SMS apps (identical to the notification channel). */
         val SUPPORTED_PACKAGES: Set<String> = AutoBillNativeInbox.ALL_SUPPORTED_PACKAGES

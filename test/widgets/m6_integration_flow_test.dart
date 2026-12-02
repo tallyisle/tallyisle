@@ -127,16 +127,13 @@ void main() {
 
         const scrollableMeRoutes = <(Key, String)>[
           (Key('me-data-health'), '数据体检'),
-          (Key('me-wishes'), '心愿单'),
-          (Key('me-notes'), '便签'),
+          (Key('me-notes'), '便签与心愿'),
           (Key('me-templates'), '账单模板'),
           (Key('me-bank-cards'), '银行卡备忘'),
           (Key('me-batch-records'), '账单批量管理'),
           (Key('me-attachments'), '账单图片库'),
           (Key('me-auto-bill'), '智能识账与自动记账'),
-          (Key('me-widgets'), '桌面小组件'),
-          (Key('me-url-scheme'), '快捷链接'),
-          (Key('me-mcp'), 'MCP 服务'),
+          (Key('me-url-scheme'), '外部联动与组件'),
         ];
 
         for (final (tileKey, expectedTitle) in scrollableMeRoutes) {

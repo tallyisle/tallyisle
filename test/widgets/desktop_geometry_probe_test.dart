@@ -1250,23 +1250,47 @@ void main() {
             violations: violations,
           );
 
-          // At 1280x800, walk ALL 26 desktop MePage directory items in-place!
+          // At 1280x800, walk ALL 5 left-sidebar pinned workspace items + all
+          // remaining desktop MePage directory items, header icons & hub sub-tabs!
           if (size == const Size(1280, 800)) {
+            const pinnedWorkspaceRoutes = <String>[
+              '/budget',
+              '/reimburse',
+              '/periodic',
+              '/installments',
+              '/debts',
+            ];
+            for (final route in pinnedWorkspaceRoutes) {
+              final pinFinder = find.byKey(Key('nav-pinned-$route'));
+              await tester.ensureVisible(pinFinder);
+              await tester.pump(const Duration(milliseconds: 30));
+              await tester.tap(pinFinder);
+              await _settleProbe(
+                tester,
+                violations,
+                '$tagPrefix:Workspace/$route',
+              );
+              _probeCurrentTree(
+                tester,
+                scene: '$tagPrefix:Workspace/$route',
+                viewport: size,
+                violations: violations,
+              );
+            }
+
+            await tester.tap(find.byKey(const Key('nav-slot-more')));
+            await _settleProbe(tester, violations, '$tagPrefix:Me/return');
+
             const meKeys = <String>[
               'me-books',
               'me-categories',
               'me-tags',
               'me-currencies',
-              'me-reimburse',
-              'me-periodic',
-              'me-installments',
-              'me-debts',
               'me-savings',
-              'me-deposits',
               'me-reminders',
               'me-backup',
               'me-import-csv',
-              'me-wishes',
+              'me-data-health',
               'me-notes',
               'me-templates',
               'me-bank-cards',
@@ -1274,10 +1298,8 @@ void main() {
               'me-attachments',
               'me-auto-bill',
               'me-url-scheme',
-              'me-mcp',
               'me-app-lock',
               'me-settings',
-              'me-data-health',
               'me-about',
             ];
             for (final keyName in meKeys) {
@@ -1292,6 +1314,53 @@ void main() {
                 viewport: size,
                 violations: violations,
               );
+
+              if (keyName == 'me-savings') {
+                await tester.tap(
+                  find.byKey(const Key('savings_hub_tab_deposits')),
+                );
+                await _settleProbe(
+                  tester,
+                  violations,
+                  '$tagPrefix:Me/me-savings/deposits',
+                );
+                _probeCurrentTree(
+                  tester,
+                  scene: '$tagPrefix:Me/me-savings/deposits',
+                  viewport: size,
+                  violations: violations,
+                );
+              }
+
+              if (keyName == 'me-notes') {
+                await tester.tap(find.byKey(const Key('notes_hub_tab_wishes')));
+                await _settleProbe(
+                  tester,
+                  violations,
+                  '$tagPrefix:Me/me-notes/wishes',
+                );
+                _probeCurrentTree(
+                  tester,
+                  scene: '$tagPrefix:Me/me-notes/wishes',
+                  viewport: size,
+                  violations: violations,
+                );
+              }
+
+              if (keyName == 'me-url-scheme') {
+                await tester.tap(find.byKey(const Key('ext_hub_tab_mcp')));
+                await _settleProbe(
+                  tester,
+                  violations,
+                  '$tagPrefix:Me/me-url-scheme/mcp',
+                );
+                _probeCurrentTree(
+                  tester,
+                  scene: '$tagPrefix:Me/me-url-scheme/mcp',
+                  viewport: size,
+                  violations: violations,
+                );
+              }
 
               if (keyName == 'me-import-csv') {
                 for (final subTabKey in const <String>[

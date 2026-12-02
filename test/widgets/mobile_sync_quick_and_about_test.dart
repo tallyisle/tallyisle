@@ -401,14 +401,13 @@ void main() {
       await _settle(tester);
       expect(find.byKey(const Key('me-mobile-sync-quick-card')), findsNothing);
       await tester.scrollUntilVisible(
-        find.byKey(const Key('me-mcp')),
+        find.byKey(const Key('me-url-scheme')),
         200,
         scrollable: find.byType(Scrollable).first,
       );
       await _settle(tester);
-      expect(find.text('快捷链接'), findsOneWidget);
+      expect(find.text('外部联动与组件'), findsOneWidget);
       expect(find.text('外部快捷链接 (URL Scheme)'), findsNothing);
-      expect(find.text('MCP 服务'), findsOneWidget);
       expect(find.text('MCP 服务 (AI Agents)'), findsNothing);
 
       // 2. Navigate to BackupPage via MePage -> 云同步与备份, open strategy sheet, toggle both ON

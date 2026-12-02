@@ -964,7 +964,7 @@ void main() {
       router.pop();
       await settle(tester);
 
-      // F) Fixed deposit transfer -> `view-fixed-deposit` GoRouter jump -> `FixedDepositPage`,
+      // F) Fixed deposit transfer -> `view-fixed-deposit` GoRouter jump -> `FixedDepositBodyView` (in `SavingsDepositHubPage` tab 1),
       //    plus AutoBillPage `_ConfirmDraftDialog` with `draft.bookId == book2` (`book2 != currentBookId`)!
       final fdRowFinder = find.byKey(Key('record-$fdTransferId'));
       await tester.ensureVisible(fdRowFinder);
@@ -975,7 +975,7 @@ void main() {
       await tester.ensureVisible(viewFdBtn);
       await tester.tap(viewFdBtn);
       await settle(tester);
-      expect(find.byType(FixedDepositPage), findsOneWidget);
+      expect(find.byType(FixedDepositBodyView), findsOneWidget);
       router.pop();
       await settle(tester);
 

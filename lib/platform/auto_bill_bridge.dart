@@ -145,15 +145,18 @@ final class CapturedPaymentEvent {
     required this.rawText,
     required this.capturedAtMs,
     this.channel,
+    this.captureId,
   });
 
   factory CapturedPaymentEvent.fromMap(Map<Object?, Object?> map) {
     final channel = (map['channel'] as String?)?.trim();
+    final captureId = (map['captureId'] as String?)?.trim();
     return CapturedPaymentEvent(
       packageName: (map['packageName'] as String?)?.trim() ?? '',
       rawText: (map['rawText'] as String?)?.trim() ?? '',
       capturedAtMs: (map['capturedAtMs'] as num?)?.toInt() ?? 0,
       channel: channel == null || channel.isEmpty ? null : channel,
+      captureId: captureId == null || captureId.isEmpty ? null : captureId,
     );
   }
 
@@ -164,11 +167,15 @@ final class CapturedPaymentEvent {
   /// `'notification'` | `'accessibility'` | `null` (legacy / unknown).
   final String? channel;
 
+  /// Stable native capture identifier used to dismiss cold-background events.
+  final String? captureId;
+
   Map<String, Object> toMap() => {
     'packageName': packageName,
     'rawText': rawText,
     'capturedAtMs': capturedAtMs,
     'channel': ?channel,
+    'captureId': ?captureId,
   };
 
   @override
@@ -178,10 +185,12 @@ final class CapturedPaymentEvent {
           packageName == other.packageName &&
           rawText == other.rawText &&
           capturedAtMs == other.capturedAtMs &&
-          channel == other.channel;
+          channel == other.channel &&
+          captureId == other.captureId;
 
   @override
-  int get hashCode => Object.hash(packageName, rawText, capturedAtMs, channel);
+  int get hashCode =>
+      Object.hash(packageName, rawText, capturedAtMs, channel, captureId);
 }
 
 /// Kind of an externally shared payload (system share / shortcut / card).
@@ -464,6 +473,7 @@ final class AutoBillNativeConfig {
     required this.promptMode,
     this.captureStrictness = 'strict',
     this.excludedKeywords = const [],
+    this.monitoredPackages,
     this.categories = const [],
     this.assets = const [],
   });
@@ -473,6 +483,7 @@ final class AutoBillNativeConfig {
   final String promptMode;
   final String captureStrictness;
   final List<String> excludedKeywords;
+  final List<String>? monitoredPackages;
   final List<Map<String, Object>> categories;
   final List<Map<String, Object>> assets;
 
@@ -482,6 +493,7 @@ final class AutoBillNativeConfig {
     'promptMode': promptMode,
     'captureStrictness': captureStrictness,
     'excludedKeywords': excludedKeywords,
+    'monitoredPackages': ?monitoredPackages,
     'categories': categories,
     'assets': assets,
   };

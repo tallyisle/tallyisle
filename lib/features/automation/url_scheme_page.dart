@@ -39,18 +39,42 @@ String _platformMonoFontFamily(BuildContext context) {
   };
 }
 
-/// Documentation, copyable templates, and live in-app URL Scheme tester (`F-033`).
-class UrlSchemePage extends ConsumerStatefulWidget {
+/// Standalone documentation, copyable templates, and live in-app URL Scheme
+/// tester (`F-033`).
+///
+/// Embedded inside `ExternalIntegrationHubPage` via [UrlSchemeBodyView]; also
+/// kept directly mountable for standalone widget tests.
+class UrlSchemePage extends StatelessWidget {
   const UrlSchemePage({super.key, this.onNavigateRoute});
 
   /// Optional override for route navigation in tests; defaults to `GoRouter.maybeOf(context)`.
   final void Function(String route)? onNavigateRoute;
 
   @override
-  ConsumerState<UrlSchemePage> createState() => _UrlSchemePageState();
+  Widget build(BuildContext context) {
+    final isDesktop = DesktopAdaptive.isDesktop(context);
+    return Scaffold(
+      appBar: AppBar(
+        scrolledUnderElevation: isDesktop ? 0 : null,
+        title: const Text('快捷链接'),
+      ),
+      body: UrlSchemeBodyView(onNavigateRoute: onNavigateRoute),
+    );
+  }
 }
 
-class _UrlSchemePageState extends ConsumerState<UrlSchemePage> {
+/// Reusable URL Scheme body view shared by [UrlSchemePage] and
+/// `ExternalIntegrationHubPage`.
+class UrlSchemeBodyView extends ConsumerStatefulWidget {
+  const UrlSchemeBodyView({super.key, this.onNavigateRoute});
+
+  final void Function(String route)? onNavigateRoute;
+
+  @override
+  ConsumerState<UrlSchemeBodyView> createState() => _UrlSchemeBodyViewState();
+}
+
+class _UrlSchemeBodyViewState extends ConsumerState<UrlSchemeBodyView> {
   late final TextEditingController _uriController;
   final CommandIds _commandIds = CommandIds();
   int _nonce = 0;
@@ -321,13 +345,9 @@ class _UrlSchemePageState extends ConsumerState<UrlSchemePage> {
       ],
     );
 
-    return Scaffold(
+    return KeyedSubtree(
       key: const Key('url_scheme_page'),
-      appBar: AppBar(
-        scrolledUnderElevation: isDesktop ? 0 : null,
-        title: const Text('快捷链接'),
-      ),
-      body: isDesktop
+      child: isDesktop
           ? Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 820),

@@ -111,18 +111,36 @@ void main() {
       expect(find.byKey(const Key('me-desktop-card-grid')), findsNothing);
       expect(tester.getSize(dirFinder).width, 236);
 
-      // Android-only desktop widget entry stays hidden on desktop; all 6 sections exist
+      // 5 consolidated sections exist (no 6th '安全与系统设置' section); pinned items are filtered out of MePage
       expect(find.byKey(const Key('me-widgets')), findsNothing);
+      expect(find.byKey(const Key('me-budget')), findsNothing);
+      expect(find.byKey(const Key('me-reimburse')), findsNothing);
+      expect(find.byKey(const Key('me-periodic')), findsNothing);
+      expect(find.byKey(const Key('me-installments')), findsNothing);
+      expect(find.byKey(const Key('me-debts')), findsNothing);
+      expect(find.text('安全与系统设置'), findsNothing);
       for (final sectionTitle in const <String>[
         '基础管理',
         '计划与提醒',
         '数据与备份',
         '常用工具',
         '智能与外部联动',
-        '安全与系统设置',
       ]) {
         expect(
           find.descendant(of: dirFinder, matching: find.text(sectionTitle)),
+          findsOneWidget,
+        );
+      }
+
+      // 3 system icons live in the '管理与设置' directory header bar + customize button at bottom
+      for (final actionKey in const <Key>[
+        Key('me-app-lock'),
+        Key('me-settings'),
+        Key('me-about'),
+        Key('me-customize-sidebar-pins'),
+      ]) {
+        expect(
+          find.descendant(of: dirFinder, matching: find.byKey(actionKey)),
           findsOneWidget,
         );
       }
@@ -146,6 +164,27 @@ void main() {
         findsNothing,
       );
 
+      // Pinning /books removes me-books from directory and falls back to /categories (first visible non-pinned entry)
+      await tester.tap(find.byKey(const Key('me-customize-sidebar-pins')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('pin-toggle-/books')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('close_sidebar_pins_button')));
+      await _settle(tester);
+      expect(find.byKey(const Key('me-books')), findsNothing);
+      expect(
+        find.descendant(of: paneFinder, matching: find.byType(CategoriesPage)),
+        findsOneWidget,
+      );
+      // Restore defaults before continuing
+      await tester.tap(find.byKey(const Key('me-customize-sidebar-pins')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('reset_sidebar_pins_button')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('close_sidebar_pins_button')));
+      await _settle(tester);
+      expect(find.byKey(const Key('me-books')), findsOneWidget);
+
       // Click 分类管理 -> switches right pane in-place to CategoriesPage without pushing/back button
       await tester.tap(find.byKey(const Key('me-categories')));
       await _settle(tester);
@@ -163,19 +202,62 @@ void main() {
         findsNothing,
       );
 
-      // Switch across FAB-bearing pages (Wishes -> Notes) to verify HeroMode isolation
-      await tester.ensureVisible(find.byKey(const Key('me-wishes')));
-      await tester.tap(find.byKey(const Key('me-wishes')));
+      // Switch across consolidated hubs (储蓄与定存 -> 便签与心愿 -> 外部联动与组件) without double TabBar or Hero issues
+      await tester.ensureVisible(find.byKey(const Key('me-savings')));
+      await tester.tap(find.byKey(const Key('me-savings')));
       await _settle(tester);
       expect(tester.takeException(), isNull);
+      expect(
+        find.descendant(
+          of: paneFinder,
+          matching: find.byKey(const Key('savings_deposit_hub_page')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: paneFinder, matching: find.byType(TabBar)),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('savings_hub_tab_deposits')));
+      await _settle(tester);
+      expect(
+        find.descendant(
+          of: paneFinder,
+          matching: find.byKey(const Key('fixed_deposit_page')),
+        ),
+        findsOneWidget,
+      );
 
       await tester.ensureVisible(find.byKey(const Key('me-notes')));
       await tester.tap(find.byKey(const Key('me-notes')));
       await _settle(tester);
       expect(tester.takeException(), isNull);
+      expect(
+        find.descendant(
+          of: paneFinder,
+          matching: find.byKey(const Key('notes_wishes_hub_page')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: paneFinder, matching: find.byType(TabBar)),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('notes_hub_tab_wishes')));
+      await _settle(tester);
+      expect(
+        find.descendant(
+          of: paneFinder,
+          matching: find.byKey(const Key('wishes_page')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: paneFinder, matching: find.byType(TabBar)),
+        findsOneWidget,
+      );
 
-      // Scroll directory to 系统与首页设置 -> SettingsPage in-place
-      await tester.ensureVisible(find.byKey(const Key('me-settings')));
+      // Click header icon 系统与首页设置 -> SettingsPage in-place
       await tester.tap(find.byKey(const Key('me-settings')));
       await _settle(tester);
       expect(tester.takeException(), isNull);
@@ -184,8 +266,7 @@ void main() {
         findsOneWidget,
       );
 
-      // Scroll directory to 帮助与关于 -> AboutHelpPage in-place without back button
-      await tester.ensureVisible(find.byKey(const Key('me-about')));
+      // Click header icon 帮助与关于 -> AboutHelpPage in-place without back button
       await tester.tap(find.byKey(const Key('me-about')));
       await _settle(tester);
       expect(tester.takeException(), isNull);
@@ -225,6 +306,9 @@ void main() {
               Key('me-auto-bill'),
               Key('ocr_provider_status_card'),
             ),
+            ('/deposits', Key('me-savings'), Key('fixed_deposit_page')),
+            ('/wishes', Key('me-notes'), Key('wishes_page')),
+            ('/automation/mcp', Key('me-url-scheme'), Key('mcp_settings_page')),
           ]) {
         meRouter.go('/me?section=${Uri.encodeComponent(rawSection)}');
         await _settle(tester);
@@ -293,7 +377,7 @@ void main() {
         );
       }
 
-      // Left column (me-books) and right column (me-backup, me-data-health, me-wishes) are laid out side-by-side
+      // Left column (me-books) and right column (me-backup, me-data-health, me-notes) are laid out side-by-side
       final booksLeft = tester.getTopLeft(find.byKey(const Key('me-books'))).dx;
       final backupLeft = tester
           .getTopLeft(find.byKey(const Key('me-backup')))
@@ -301,12 +385,10 @@ void main() {
       final dataHealthLeft = tester
           .getTopLeft(find.byKey(const Key('me-data-health')))
           .dx;
-      final wishesLeft = tester
-          .getTopLeft(find.byKey(const Key('me-wishes')))
-          .dx;
+      final notesLeft = tester.getTopLeft(find.byKey(const Key('me-notes'))).dx;
       expect(backupLeft, greaterThan(booksLeft + 200));
       expect(dataHealthLeft, closeTo(backupLeft, 1.0));
-      expect(wishesLeft, greaterThan(booksLeft + 200));
+      expect(notesLeft, greaterThan(booksLeft + 200));
 
       // Tapping AppBar me-about in 900x700 pushes AboutHelpPage normally
       await tester.tap(find.byKey(const Key('me-about')));
@@ -540,11 +622,9 @@ void main() {
         expect(find.byType(Dialog), findsNothing);
       }
 
-      // 6. Opening an editor FAB from inside MePage's right-hand workspace pane
+      // 6. Opening an editor FAB from inside a pinned left-sidebar workspace
       // (e.g., DebtPage add_debt_button) also opens the 560px centered Dialog!
-      await tester.tap(find.byKey(const Key('nav-slot-more')));
-      await _settle(tester);
-      await tester.tap(find.byKey(const Key('me-debts')));
+      await tester.tap(find.byKey(const Key('nav-pinned-/debts')));
       await _settle(tester);
       await tester.tap(find.byKey(const Key('add_debt_button')));
       await _settle(tester);
@@ -619,7 +699,22 @@ void main() {
       expect(find.byKey(const Key('me-desktop-directory')), findsNothing);
       expect(find.byKey(const Key('me-desktop-content-pane')), findsNothing);
       expect(find.byKey(const Key('me-desktop-card-grid')), findsNothing);
-      expect(find.byKey(const Key('me-widgets')), findsOneWidget);
+      // Phone mode keeps all 5 sections unfiltered (including pinned defaults like me-budget)
+      expect(find.byKey(const Key('me-budget')), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('me-url-scheme')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.byKey(const Key('me-url-scheme')));
+      await _settle(tester);
+      expect(
+        find.byKey(const Key('external_integration_hub_page')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('ext_hub_tab_widgets')), findsOneWidget);
+      await tester.tap(find.byType(BackButton));
+      await _settle(tester);
 
       final router = GoRouter.of(
         tester.element(find.byKey(const Key('shell-bottom-bar'))),
