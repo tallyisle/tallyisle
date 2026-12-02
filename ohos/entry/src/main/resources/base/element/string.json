@@ -77,6 +77,14 @@
       "value": "Balance"
     },
     {
+      "name": "widget_today_expense",
+      "value": "Today"
+    },
+    {
+      "name": "widget_budget_remaining",
+      "value": "Budget left"
+    },
+    {
       "name": "widget_add_record",
       "value": "+ Add"
     },

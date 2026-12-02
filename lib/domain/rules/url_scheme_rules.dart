@@ -1,6 +1,8 @@
 import '../../core/failure.dart';
 import '../../core/money.dart';
 import '../model/codes.dart';
+import 'asset_overview.dart' show normalizeCurrency;
+import 'auto_map_rules.dart' show detectExplicitPaymentCurrency;
 
 /// Maximum single bill amount accepted by URL Scheme (`88,888,888,888.00`).
 final BigInt maxUrlSchemeAmountMinor = BigInt.parse('8888888888800');
@@ -99,6 +101,7 @@ final class UrlAddBillParams {
     this.discount,
     this.fee,
     this.feeFromTarget = false,
+    this.sourceCurrency,
     this.bookRef,
     this.categoryRef,
     this.asset1Ref,
@@ -115,12 +118,16 @@ final class UrlAddBillParams {
   /// Gross amount entered in the URL (`> 0`).
   final Money money;
 
-  /// Optional discount for expense/income (`>= 0` and `<= money`).
+  /// Optional discount for expense/income/transfer (`>= 0` and `<= money`).
   final Money? discount;
 
   /// Optional transfer fee (`>= 0`, `type == RecordType.transfer`).
   final Money? fee;
   final bool feeFromTarget;
+
+  /// Explicit source currency code (`CNY`, `USD`, `HKD`, ...) if specified via
+  /// `currency`/`sc` or currency symbol in `money` (`F-10`).
+  final String? sourceCurrency;
   final String? bookRef;
   final String? categoryRef;
   final String? asset1Ref;
@@ -131,12 +138,14 @@ final class UrlAddBillParams {
   final bool excludeExIn;
   final List<String> tagRefs;
 
-  /// Net booked amount (`money - discount` for expense/income, `money` otherwise).
+  /// Net booked amount (`money - discount` for expense/income/transfer, `money` otherwise).
   Money get netMoney {
     final d = discount;
     if (d != null &&
         !d.isZero &&
-        (type == RecordType.expense || type == RecordType.income)) {
+        (type == RecordType.expense ||
+            type == RecordType.income ||
+            type == RecordType.transfer)) {
       return money - d;
     }
     return money;
@@ -682,6 +691,12 @@ ParsedUrlSchemeCommand parseUrlScheme(String rawUri) {
         'categoryid',
       ]);
 
+      final explicitSourceCurrency =
+          normalizeCurrency(
+            _firstNonBlank(q, const ['currency', 'sc', 'sourcecurrency']),
+          ) ??
+          detectExplicitPaymentCurrency(moneyRaw);
+
       return ParsedUrlSchemeCommand(
         rawUri: trimmed,
         scheme: scheme,
@@ -695,6 +710,7 @@ ParsedUrlSchemeCommand parseUrlScheme(String rawUri) {
           feeFromTarget: _parseBoolFlag(
             _firstNonBlank(q, const ['feefromtarget']),
           ),
+          sourceCurrency: explicitSourceCurrency,
           bookRef: bookRef,
           categoryRef: categoryRef,
           asset1Ref: asset1Ref,
@@ -779,29 +795,106 @@ ParsedUrlSchemeCommand _buildNewBillNavigation({
     routeParams['type'] = '$resolvedType';
   }
   final moneyRaw = _firstNonBlank(q, const ['money', 'amount']);
+  Money? parsedMoney;
   if (moneyRaw != null) {
-    final parsedMoney = parseUrlMoney(
-      moneyRaw,
-      fieldLabel: '金额',
-      allowZero: true,
-    );
+    parsedMoney = parseUrlMoney(moneyRaw, fieldLabel: '金额', allowZero: true);
     routeParams['amount'] = parsedMoney.decimal;
   }
-  final asset1 = _firstNonBlank(q, const ['asset1', 'asset', 'from']);
-  final asset2 = _firstNonBlank(q, const ['asset2', 'to']);
-  if (asset1 != null && int.tryParse(asset1) != null) {
+  final explicitSc =
+      normalizeCurrency(
+        _firstNonBlank(q, const ['currency', 'sc', 'sourcecurrency']),
+      ) ??
+      detectExplicitPaymentCurrency(moneyRaw);
+  if (explicitSc != null) {
+    routeParams['sc'] = explicitSc;
+  }
+  final discountRaw = _firstNonBlank(q, const ['discount']);
+  if (discountRaw != null) {
+    final parsedDiscount = parseUrlMoney(
+      discountRaw,
+      fieldLabel: '优惠金额',
+      allowZero: true,
+    );
+    if (parsedMoney != null &&
+        !parsedMoney.isZero &&
+        parsedDiscount.units > parsedMoney.units) {
+      throw const Failure(FailureCode.validation, '优惠金额不能大于账单金额');
+    }
+    if (!parsedDiscount.isZero) {
+      routeParams['discount'] = parsedDiscount.decimal;
+    }
+  }
+  final feeRaw = _firstNonBlank(q, const ['fee']);
+  if (feeRaw != null) {
+    final parsedFee = parseUrlMoney(feeRaw, fieldLabel: '手续费', allowZero: true);
+    if (!parsedFee.isZero) {
+      routeParams['fee'] = parsedFee.decimal;
+    }
+  }
+  if (_parseBoolFlag(_firstNonBlank(q, const ['feefromtarget']))) {
+    routeParams['feefromtarget'] = '1';
+  }
+  final categoryRef = _firstNonBlank(q, const [
+    'category',
+    'cat',
+    'categoryid',
+  ]);
+  if (categoryRef != null) {
+    if (int.tryParse(categoryRef) != null) {
+      routeParams['cat'] = categoryRef;
+    } else {
+      routeParams['category'] = categoryRef;
+    }
+  }
+  final asset1 = _firstNonBlank(q, const [
+    'asset1',
+    'asset',
+    'from',
+    'assetid',
+    'fromasset',
+  ]);
+  final asset2 = _firstNonBlank(q, const [
+    'asset2',
+    'to',
+    'toasset',
+    'toassetid',
+  ]);
+  if (asset1 != null) {
     if (resolvedType == RecordType.transfer) {
       routeParams['from'] = asset1;
     } else {
       routeParams['asset'] = asset1;
     }
   }
-  if (asset2 != null && int.tryParse(asset2) != null) {
+  if (asset2 != null) {
     routeParams['to'] = asset2;
   }
   final remark = _firstNonBlank(q, const ['remark', 'note']);
   if (remark != null) {
     routeParams['remark'] = remark;
+  }
+  final dtMs = parseUrlDateTimeMs(
+    _firstNonBlank(q, const ['datetime', 'time', 'date']),
+  );
+  if (dtMs != null) {
+    routeParams['time'] = '$dtMs';
+  }
+  final tagsRaw = _firstNonBlank(q, const ['tags', 'tag']);
+  if (tagsRaw != null) {
+    final cleanedTags = tagsRaw
+        .split(RegExp(r'[,，]'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .join(',');
+    if (cleanedTags.isNotEmpty) {
+      routeParams['tags'] = cleanedTags;
+    }
+  }
+  if (_parseBoolFlag(_firstNonBlank(q, const ['exbudget', 'excludebudget']))) {
+    routeParams['exbudget'] = '1';
+  }
+  if (_parseBoolFlag(_firstNonBlank(q, const ['exstat', 'excludeexin']))) {
+    routeParams['exstat'] = '1';
   }
   final route = routeParams.isEmpty
       ? '/record/new'

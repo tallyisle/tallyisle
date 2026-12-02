@@ -25,6 +25,8 @@ data class AutoBillPromptRequest(
     val categoryName: String?,
     val assetId: Int?,
     val assetName: String?,
+    val toAssetId: Int? = null,
+    val toAssetName: String? = null,
 ) {
     val isDraft: Boolean get() = promptKind == AutoBillPromptNotifier.KIND_DRAFT
 
@@ -43,6 +45,8 @@ data class AutoBillPromptRequest(
             categoryName = call.argument<String>("categoryName")?.trim()?.ifEmpty { null },
             assetId = call.argument<Number>("assetId")?.toInt(),
             assetName = call.argument<String>("assetName")?.trim()?.ifEmpty { null },
+            toAssetId = call.argument<Number>("toAssetId")?.toInt(),
+            toAssetName = call.argument<String>("toAssetName")?.trim()?.ifEmpty { null },
         )
     }
 }
@@ -102,15 +106,27 @@ object AutoBillPromptNotifier {
         val amountText = "${request.currencySymbol}${request.amountFormatted}"
         val builder = baseBuilder(appContext)
         if (request.isDraft) {
+            val accountSummary = if (request.recordType == 2 &&
+                (request.assetName != null || request.toAssetName != null)
+            ) {
+                "${request.assetName ?: "待选转出"} → ${request.toAssetName ?: "待选转入"}"
+            } else {
+                request.assetName
+            }
             val parts = listOfNotNull(
                 request.merchant.ifEmpty { null },
-                request.categoryName,
-                request.assetName,
+                if (request.recordType == 2) null else request.categoryName,
+                accountSummary,
             )
+            val draftRoute = if (request.draftId != null) {
+                "$ROUTE_AUTO_BILL?draftId=${request.draftId}"
+            } else {
+                ROUTE_AUTO_BILL
+            }
             builder.setContentTitle("待确认记账 · $amountText")
                 .setContentText(parts.joinToString(" · ").ifEmpty { "点击核对入账" })
                 .setContentIntent(
-                    launchPendingIntent(appContext, notifId, ROUTE_AUTO_BILL),
+                    launchPendingIntent(appContext, notifId, draftRoute),
                 )
                 .addAction(
                     action(
@@ -125,7 +141,7 @@ object AutoBillPromptNotifier {
                     action(
                         appContext,
                         "修改",
-                        launchPendingIntent(appContext, notifId + 1, ROUTE_AUTO_BILL),
+                        launchPendingIntent(appContext, notifId + 1, draftRoute),
                     ),
                 )
                 .addAction(
@@ -138,8 +154,17 @@ object AutoBillPromptNotifier {
                     ),
                 )
         } else {
-            val inner = listOfNotNull(request.categoryName, request.assetName)
-                .joinToString(" · ")
+            val accountSummary = if (request.recordType == 2 &&
+                (request.assetName != null || request.toAssetName != null)
+            ) {
+                "${request.assetName ?: "转出"} → ${request.toAssetName ?: "转入"}"
+            } else {
+                request.assetName
+            }
+            val inner = listOfNotNull(
+                if (request.recordType == 2) null else request.categoryName,
+                accountSummary,
+            ).joinToString(" · ")
             val merchant = request.merchant.ifEmpty { "智能识别账单" }
             val body = if (inner.isEmpty()) merchant else "$merchant（$inner）"
             val editRoute = "/record/${request.recordId.orEmpty()}/edit"
@@ -227,6 +252,11 @@ object AutoBillPromptNotifier {
         }
     }
 
+    fun cancelCaptureNotification(context: Context, captureId: String) {
+        if (captureId.isBlank()) return
+        cancel(context.applicationContext, "capture:$captureId".hashCode())
+    }
+
     fun cancel(context: Context, notificationId: Int) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.cancel(notificationId)
@@ -244,6 +274,7 @@ object AutoBillPromptNotifier {
         recordId: String?,
         categoryId: Int? = null,
         assetId: Int? = null,
+        toAssetId: Int? = null,
         remark: String? = null,
         notificationId: Int? = null,
     ) {
@@ -255,6 +286,7 @@ object AutoBillPromptNotifier {
         payload["recordId"] = recordId
         payload["categoryId"] = categoryId
         payload["assetId"] = assetId
+        if (toAssetId != null) payload["toAssetId"] = toAssetId
         payload["remark"] = remark
         payload["actionAtMs"] = System.currentTimeMillis()
         val live = AutoBillNativeInbox.dispatchPromptAction(appContext, payload)

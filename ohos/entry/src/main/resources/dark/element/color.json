@@ -1,0 +1,36 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#12161B"
+    },
+    {
+      "name": "widget_card_bg",
+      "value": "#1C2127"
+    },
+    {
+      "name": "widget_text_primary",
+      "value": "#F0F4F8"
+    },
+    {
+      "name": "widget_text_subtle",
+      "value": "#9CA3AF"
+    },
+    {
+      "name": "widget_primary",
+      "value": "#4DB6A6"
+    },
+    {
+      "name": "widget_pill_bg",
+      "value": "#1D3532"
+    },
+    {
+      "name": "widget_expense",
+      "value": "#F0716C"
+    },
+    {
+      "name": "widget_income",
+      "value": "#52B788"
+    }
+  ]
+}

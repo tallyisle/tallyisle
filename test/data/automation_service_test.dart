@@ -19,6 +19,10 @@ import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/app_lock_rules.dart'
+    show AppLockConfig, appLockPreferenceKey;
+import 'package:tallyisle/domain/rules/app_settings_rules.dart'
+    show AppSettings, appSettingsPreferenceKey;
 import 'package:tallyisle/domain/rules/auto_map_rules.dart';
 import 'package:tallyisle/domain/rules/currency_rates.dart'
     show rateToAnchorFromPrice;
@@ -2139,6 +2143,534 @@ void main() {
         final desktop = createAutoBillBridge(isOhosOverride: false);
         addTearDown(desktop.dispose);
         expect(desktop, isA<InMemoryAutoBillBridge>());
+      },
+    );
+
+    test(
+      'F-09 live-delivery gate rejects onCapturedEvent and onPromptAction while AppLock is locked',
+      () async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel(automationChannelName),
+              (_) async => null,
+            );
+        final bridge = MethodChannelAutoBillBridge();
+        addTearDown(bridge.dispose);
+
+        final captured = <CapturedPaymentEvent>[];
+        final actions = <AutoBillPromptActionEvent>[];
+        final s1 = bridge.onCapturedEvent.listen(captured.add);
+        final s2 = bridge.onPromptAction.listen(actions.add);
+        addTearDown(s1.cancel);
+        addTearDown(s2.cancel);
+
+        Future<bool?> sendToDart(String method, Object? args) async {
+          const codec = StandardMethodCodec();
+          final completer = Completer<ByteData?>();
+          await TestDefaultBinaryMessengerBinding
+              .instance
+              .defaultBinaryMessenger
+              .handlePlatformMessage(
+                automationChannelName,
+                codec.encodeMethodCall(MethodCall(method, args)),
+                completer.complete,
+              );
+          final reply = await completer.future;
+          return reply == null ? null : codec.decodeEnvelope(reply) as bool?;
+        }
+
+        // Locked: gate returns false -> native receives false and persists in SharedPreferences
+        bridge.setLiveDeliveryGate(() async => false);
+        expect(
+          await sendToDart('onCapturedEvent', const {
+            'packageName': 'com.tencent.mm',
+            'rawText': '微信支付\n瑞幸咖啡\n-¥18.00',
+            'capturedAtMs': 1762845000000,
+          }),
+          isFalse,
+        );
+        expect(
+          await sendToDart('onPromptAction', const {
+            'action': 'confirm_draft',
+            'draftId': 1,
+            'actionAtMs': 1762845001000,
+          }),
+          isFalse,
+        );
+        expect(captured, isEmpty);
+        expect(actions, isEmpty);
+
+        // Unlocked: gate returns true -> delivered live
+        bridge.setLiveDeliveryGate(() async => true);
+        expect(
+          await sendToDart('onCapturedEvent', const {
+            'packageName': 'com.tencent.mm',
+            'rawText': '微信支付\n瑞幸咖啡\n-¥18.00',
+            'capturedAtMs': 1762845002000,
+          }),
+          isTrue,
+        );
+        expect(captured, hasLength(1));
+      },
+    );
+  });
+
+  group('Audit fixes F-02, F-06, F-08, F-10, F-11, F-14, F-15, F-16', () {
+    test(
+      'F-02 & F-06: iOS SilentQueueBillIntent (app_intent) bypasses Android package filter with colloquial fallback, while OTP/failed texts are rejected',
+      () async {
+        final bridge = InMemoryAutoBillBridge(
+          initialCapturedEvents: const [
+            CapturedPaymentEvent(
+              packageName: 'Shortcuts',
+              rawText: '无有效金额提示文本',
+              capturedAtMs: 1762845000000,
+              channel: captureChannelAppIntent,
+            ),
+            CapturedPaymentEvent(
+              packageName: 'Shortcuts',
+              rawText: '星巴克拿铁 32',
+              capturedAtMs: 1762845001000,
+              channel: captureChannelAppIntent,
+            ),
+          ],
+        );
+        addTearDown(bridge.dispose);
+        final service = AutoBillService(
+          db,
+          ledgerService: ledger,
+          bridge: bridge,
+        );
+
+        final outcomes = await service.ingestCapturedEventsWithOutcomes();
+        expect(outcomes[0].kind, AutoBillIngestKind.skipped);
+        expect(outcomes[1].kind, AutoBillIngestKind.draftQueued);
+        expect(outcomes[1].money?.storageMinor, BigInt.from(3200));
+        expect(bridge.prompts, isEmpty);
+        final drafts = await service.listDrafts();
+        expect(drafts.single.displayApp, '快捷指令');
+
+        // F-06: OTP and failed payment notifications must NOT sneak through colloquial fallback
+        await expectLater(
+          () => service.ingestSmartText(
+            commandId: cmd(),
+            text: '【招商银行】验证码839201，您正在进行消费288.00元交易',
+          ),
+          throwsA(isA<Failure>()),
+        );
+        await expectLater(
+          () =>
+              service.ingestSmartText(commandId: cmd(), text: '微信支付失败 66.00元'),
+          throwsA(isA<Failure>()),
+        );
+      },
+    );
+
+    test(
+      'F-08: preserves same-amount different-merchant & instant-refund captures within 15s while fusing cross-app gateway+bank twins in-place',
+      () async {
+        final cmbCardId = await ledger.createAsset(
+          commandId: cmd(),
+          name: '招商银行(8888)',
+          initial: Money.parse('1000.00'),
+        );
+        final bridge = InMemoryAutoBillBridge();
+        addTearDown(bridge.dispose);
+        final service = AutoBillService(
+          db,
+          ledgerService: ledger,
+          bridge: bridge,
+        );
+
+        // 1. Two distinct merchants with identical amount 2s apart -> BOTH kept
+        final m1 = await service.ingestPaymentTextWithOutcome(
+          commandId: cmd(),
+          rawText: '微信支付\n肯德基\n-¥28.50',
+          packageName: 'com.tencent.mm',
+          capturedAtMs: 1762845000000,
+          channel: 'notification',
+          dispatchPrompt: false,
+        );
+        final m2 = await service.ingestPaymentTextWithOutcome(
+          commandId: cmd(),
+          rawText: '微信支付\n麦当劳\n-¥28.50',
+          packageName: 'com.tencent.mm',
+          capturedAtMs: 1762845002000,
+          channel: 'notification',
+          dispatchPrompt: false,
+        );
+        expect(m1.kind, AutoBillIngestKind.draftQueued);
+        expect(m2.kind, AutoBillIngestKind.draftQueued);
+        expect(m2.draftId, isNot(equals(m1.draftId)));
+
+        // 2. Expense followed 3s later by instant refund of same amount -> BOTH kept
+        final refund = await service.ingestPaymentTextWithOutcome(
+          commandId: cmd(),
+          rawText: '微信支付\n退款到账\n商户：肯德基\n退款金额：¥28.50',
+          packageName: 'com.tencent.mm',
+          capturedAtMs: 1762845003000,
+          channel: 'notification',
+          dispatchPrompt: false,
+        );
+        expect(refund.kind, AutoBillIngestKind.draftQueued);
+
+        // 3. WeChat Pay (no card) + CMB SMS (tail 8888, no merchant) 2s apart -> fused into 1 draft with BOTH merchant & CMB card!
+        final wx = await service.ingestPaymentTextWithOutcome(
+          commandId: cmd(),
+          rawText: '微信支付\n瑞幸咖啡\n-¥19.90',
+          packageName: 'com.tencent.mm',
+          capturedAtMs: 1762845020000,
+          channel: 'notification',
+          dispatchPrompt: false,
+        );
+        final smsTwin = await service.ingestPaymentTextWithOutcome(
+          commandId: cmd(),
+          rawText: '【招商银行】您尾号8888卡消费19.90元，余额980.10元',
+          packageName: 'com.android.mms',
+          capturedAtMs: 1762845022000,
+          channel: 'notification',
+          dispatchPrompt: false,
+        );
+        expect(wx.kind, AutoBillIngestKind.draftQueued);
+        expect(smsTwin.kind, AutoBillIngestKind.duplicate);
+        expect(smsTwin.draftId, wx.draftId);
+        final enrichedDraft = (await service.listDrafts()).firstWhere(
+          (d) => d.id == wx.draftId,
+        );
+        expect(enrichedDraft.primaryRemark, '瑞幸咖啡');
+        expect(enrichedDraft.assetId, cmbCardId);
+      },
+    );
+
+    test(
+      'F-10 & F-16: foreign-currency conversion across AutoBill undo round-trip, OcrService, UrlSchemeService (transfer discount & newbill ref resolution), clearDiscount, and recent auto-confirmed list',
+      () async {
+        // Seed USD = 7.20 CNY
+        await db
+            .into(db.currencies)
+            .insertOnConflictUpdate(
+              CurrenciesCompanion.insert(
+                code: 'USD',
+                name: '美元',
+                symbol: r'$',
+                rateToAnchor: rateToAnchorFromPrice('7.20'),
+                anchorCode: 'CNY',
+              ),
+            );
+        final usdCardId = await ledger.createAsset(
+          commandId: cmd(),
+          name: '美元信用卡',
+          currency: 'USD',
+          initial: Money.parse('100.00'),
+        );
+        final cnyCardId = await ledger.createAsset(
+          commandId: cmd(),
+          name: '招行储蓄卡',
+          currency: 'CNY',
+          initial: Money.parse('1000.00'),
+        );
+        final cats = await (db.select(
+          db.recordCategories,
+        )..where((t) => t.accountBookId.equals(1))).get();
+        final expCat = cats.firstWhere(
+          (c) => c.type == RecordType.expense && !c.isHide,
+        );
+        await db
+            .into(db.tags)
+            .insert(
+              TagsCompanion.insert(
+                tagId: 'tag-trip',
+                name: '出差',
+                sort: const Value(1),
+              ),
+            );
+
+        final bridge = InMemoryAutoBillBridge();
+        addTearDown(bridge.dispose);
+        final auto = AutoBillService(db, ledgerService: ledger, bridge: bridge);
+        await auto.saveSettings(
+          commandId: cmd(),
+          settings: const AutoBillSettings(autoConfirmMatchedRules: true),
+        );
+        await auto.saveRule(
+          commandId: cmd(),
+          key: '星巴克臻选',
+          info: AutoMapInfo(
+            recordType: RecordType.expense,
+            mapCategoryId: expCat.id,
+            mapAssetId: usdCardId,
+            bookId: 1,
+            allowAutoConfirm: true,
+          ),
+        );
+
+        // 1. Auto-confirm ¥36.00 CNY onto USD card -> $5.00 USD
+        final autoFx = await auto.ingestPaymentTextWithOutcome(
+          commandId: cmd(),
+          rawText: '微信支付\n星巴克臻选\n-¥36.00',
+          packageName: 'com.tencent.mm',
+          capturedAtMs: 1762845100000,
+          channel: 'notification',
+          dispatchPrompt: false,
+        );
+        expect(autoFx.kind, AutoBillIngestKind.autoConfirmed);
+        expect(autoFx.money?.storageMinor, BigInt.from(500));
+
+        // F-16: Recent auto-confirmed bills list contains the record before undo
+        final recentBefore = await auto.listRecentAutoConfirmedBills();
+        expect(recentBefore.map((r) => r.recordId), contains(autoFx.recordId!));
+
+        // 2. Undo auto-confirmed CNY->USD bill, then re-confirm onto USD card -> must STILL be $5.00 USD (not $36.00!)
+        final restoredDraftId = await auto.undoAutoConfirmedRecord(
+          commandId: cmd(),
+          recordId: autoFx.recordId!,
+        );
+        expect(
+          (await auto.listRecentAutoConfirmedBills()).map((r) => r.recordId),
+          isNot(contains(autoFx.recordId!)),
+        );
+        final reconfirmedId = await auto.confirmDraft(
+          commandId: cmd(),
+          draftId: restoredDraftId,
+        );
+        final reconfirmedRec = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(reconfirmedId))).getSingle();
+        expect(reconfirmedRec.moneyMinor, BigInt.from(500));
+        expect(
+          RecordExtra.parse(reconfirmedRec.extraInfo).currency?.sourceCode,
+          'CNY',
+        );
+
+        // 3. clearDiscount: editing gross->net and clearing discount does NOT double-subtract
+        final discDraftOut = await auto.ingestPaymentTextWithOutcome(
+          commandId: cmd(),
+          rawText: '微信支付\n付款成功\n收款方：面包房\n订单金额：¥30.00\n立减：¥4.00\n实付金额：¥26.00',
+          packageName: 'com.tencent.mm',
+          allowAutoConfirm: false,
+          dispatchPrompt: false,
+        );
+        final netRecId = await auto.confirmDraft(
+          commandId: cmd(),
+          draftId: discDraftOut.draftId!,
+          money: Money.parse('26.00'),
+          discount: null,
+          clearDiscount: true,
+          assetId: cnyCardId,
+        );
+        final netRec = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(netRecId))).getSingle();
+        expect(netRec.moneyMinor, BigInt.from(2600));
+        expect(netRec.discountMinor, isNull);
+
+        // 4. OcrService.confirmCandidates converts ¥36.00 -> $5.00 USD and USD 10.00 -> ¥72.00 CNY
+        final ocr = OcrService(db, ledgerService: ledger);
+        final ocrIds = await ocr.confirmCandidates(
+          commandId: cmd(),
+          candidates: [
+            OcrBillCandidate(
+              index: 0,
+              type: RecordType.expense,
+              money: Money.parse('36.00'),
+              sourceCurrency: 'CNY',
+              recordTimeMs: fixedNow.millisecondsSinceEpoch,
+              merchant: '便利店',
+              remark: '便利店',
+              categoryId: expCat.id,
+              assetId: usdCardId,
+            ),
+            OcrBillCandidate(
+              index: 1,
+              type: RecordType.expense,
+              money: Money.parse('10.00'),
+              sourceCurrency: 'USD',
+              recordTimeMs: fixedNow.millisecondsSinceEpoch,
+              merchant: 'AWS',
+              remark: 'AWS',
+              categoryId: expCat.id,
+              assetId: cnyCardId,
+            ),
+          ],
+        );
+        final ocrRec0 = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(ocrIds[0]))).getSingle();
+        final ocrRec1 = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(ocrIds[1]))).getSingle();
+        expect(ocrRec0.moneyMinor, BigInt.from(500));
+        expect(ocrRec1.moneyMinor, BigInt.from(7200));
+
+        // 5. UrlSchemeService: foreign currency conversion, transfer discount, and newbill named ref resolution
+        final urlSvc = UrlSchemeService(
+          db,
+          ledgerService: ledger,
+          bridge: bridge,
+          autoBillService: auto,
+        );
+        final urlFx = await urlSvc.executeUri(
+          'tallyisle://addbill?type=0&money=36.00&currency=CNY&asset1=美元信用卡&remark=跨境咖啡',
+          commandId: cmd(),
+        );
+        final urlFxRec = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(urlFx.createdRecordId!))).getSingle();
+        expect(urlFxRec.moneyMinor, BigInt.from(500));
+
+        final urlTransferDisc = await urlSvc.executeUri(
+          'tallyisle://addbill?type=2&money=100.00&discount=5.00&asset1=招行储蓄卡&asset2=美元信用卡&currency=CNY',
+          commandId: cmd(),
+        );
+        final trRec =
+            await (db.select(db.records)..where(
+                  (t) => t.recordId.equals(urlTransferDisc.createdRecordId!),
+                ))
+                .getSingle();
+        expect(trRec.moneyMinor, BigInt.from(9500));
+        expect(trRec.discountMinor, BigInt.from(500));
+
+        final navRes = await urlSvc.executeUri(
+          'tallyisle://newbill?type=0&money=28.00&discount=2.00&currency=CNY&category=${Uri.encodeComponent(expCat.name)}&asset1=${Uri.encodeComponent('招行储蓄卡')}&tags=出差&exbudget=1&exstat=1',
+          commandId: cmd(),
+        );
+        final resolvedUri = Uri.parse(navRes.targetRoute!);
+        expect(resolvedUri.queryParameters['cat'], '${expCat.id}');
+        expect(resolvedUri.queryParameters['asset'], '$cnyCardId');
+        expect(resolvedUri.queryParameters['tags'], 'tag-trip');
+        expect(resolvedUri.queryParameters['discount'], '2.00');
+        expect(resolvedUri.queryParameters['sc'], 'CNY');
+        expect(resolvedUri.queryParameters['exbudget'], '1');
+        expect(resolvedUri.queryParameters['exstat'], '1');
+      },
+    );
+
+    test(
+      'F-11, F-14, F-15: widget privacy policy (hideAssetMoney only, never AppLock), cascading parent isHide, and magic-byte MIME detection',
+      () async {
+        final widgetBridge = InMemoryAppWidgetBridge();
+        addTearDown(widgetBridge.dispose);
+        final widgetSvc = WidgetSnapshotService(db, bridge: widgetBridge);
+        await ledger.saveRecord(
+          commandId: cmd(),
+          draft: RecordDraft(
+            type: RecordType.expense,
+            money: Money.parse('88.50'),
+            bookId: 1,
+            recordTime: fixedNow.millisecondsSinceEpoch,
+            categoryId: 1,
+          ),
+        );
+
+        // AppLock enabled while hideAssetMoney == false -> widgets remain unmasked!
+        await db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: appLockPreferenceKey,
+                value: AppLockConfig(
+                  enabled: true,
+                  saltHex: '00' * 16,
+                  hashHex: '11' * 32,
+                ).encode(),
+              ),
+            );
+        final openSnap = await widgetSvc.computeCurrentSnapshot(now: fixedNow);
+        expect(openSnap.hideMoney, isFalse);
+        expect(openSnap.expenseFormatted, '88.50');
+
+        // Global hideAssetMoney == true -> widgets mask all amounts as ****
+        await db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: appSettingsPreferenceKey,
+                value: AppSettings.defaults
+                    .copyWith(hideAssetMoney: true)
+                    .encode(),
+              ),
+            );
+        final maskedSnap = await widgetSvc.computeCurrentSnapshot(
+          now: fixedNow,
+        );
+        expect(maskedSnap.hideMoney, isTrue);
+        expect(maskedSnap.expenseFormatted, '****');
+        expect(maskedSnap.incomeFormatted, '****');
+        expect(maskedSnap.balanceFormatted, '****');
+        expect(maskedSnap.todayExpenseFormatted, '****');
+
+        // F-14: Parent isHide cascades to unhidden child categories in filterVisibleCategories & OcrService
+        final parentId = await db
+            .into(db.recordCategories)
+            .insert(
+              RecordCategoriesCompanion.insert(
+                accountBookId: 1,
+                name: '隐藏父分类',
+                type: RecordType.expense,
+                isHide: const Value(true),
+              ),
+            );
+        final orphanChildId = await db
+            .into(db.recordCategories)
+            .insert(
+              RecordCategoriesCompanion.insert(
+                accountBookId: 1,
+                parentCatId: Value(parentId),
+                name: '未标隐藏子分类',
+                type: RecordType.expense,
+                isHide: const Value(false),
+              ),
+            );
+        final allCats = await (db.select(
+          db.recordCategories,
+        )..where((t) => t.accountBookId.equals(1))).get();
+        final visible = filterVisibleCategories(
+          allCats,
+          type: RecordType.expense,
+        );
+        expect(visible.map((c) => c.id), isNot(contains(parentId)));
+        expect(visible.map((c) => c.id), isNot(contains(orphanChildId)));
+
+        final ocr = OcrService(db, ledgerService: ledger);
+        final parsedCands = await ocr.parseTextToCandidates(
+          '2026-11-11 12:00 未标隐藏子分类 -15.00',
+        );
+        expect(parsedCands.single.categoryId, isNot(equals(orphanChildId)));
+        final confirmedIds = await ocr.confirmCandidates(
+          commandId: cmd(),
+          candidates: [parsedCands.single.copyWith(categoryId: orphanChildId)],
+        );
+        final savedRec = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(confirmedIds.single))).getSingle();
+        expect(savedRec.recordCatId, isNot(equals(orphanChildId)));
+
+        // F-15: Magic-byte MIME detection overrides misleading file extension
+        expect(
+          detectImageMimeType(
+            Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0]),
+            fileName: 'no_ext_or_wrong.png',
+          ),
+          'image/jpeg',
+        );
+        expect(
+          detectImageMimeType(
+            Uint8List.fromList([
+              0x00, 0x00, 0x00, 0x18,
+              0x66, 0x74, 0x79, 0x70, // ftyp
+              0x68, 0x65, 0x69, 0x63, // heic
+            ]),
+            fileName: 'IMG_0001.PNG',
+          ),
+          'image/heic',
+        );
+        expect(
+          detectImageMimeType(
+            Uint8List.fromList([1, 2, 3]),
+            fileName: 'photo.heic',
+          ),
+          'image/heic',
+        );
       },
     );
   });

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_card_bg">#1E293B</color>
+    <color name="widget_card_stroke">#334155</color>
+    <color name="widget_pill_bg">#1D3532</color>
+    <color name="widget_text_primary">#F1F5F9</color>
+    <color name="widget_text_secondary">#CBD5E1</color>
+    <color name="widget_text_subtle">#94A3B8</color>
+    <color name="widget_accent">#2DD4BF</color>
+</resources>

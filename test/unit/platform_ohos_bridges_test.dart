@@ -450,8 +450,12 @@ void main() {
             final uriMap = uri! as Map<String, Object?>;
             final scheme = uriMap['scheme'] as String?;
             if (actions.contains('ohos.want.action.sendData')) {
-              expect(scheme, 'file');
               final utd = uriMap['utd'] as String?;
+              if (utd == 'general.image') {
+                expect(scheme, 'file');
+              } else {
+                expect(scheme, isNull);
+              }
               if (utd != null) shareUtds.add(utd);
             } else if (scheme != null) {
               deepLinkSchemes.add(scheme);
@@ -566,6 +570,80 @@ void main() {
         ).readAsStringSync();
         expect(fileSelectorApiEts, contains('decodeURIComponent'));
         expect(fileSelectorApiEts, contains('file_selector-XXXXXX'));
+
+        // A-02 & F-15: HarmonyOS card click params['params'] JSON parsing, 'home' action, and OCR mutex
+        expect(automationEts, contains("params['params']"));
+        expect(automationEts, contains('JSON.parse(nestedRaw)'));
+        expect(automationEts, contains("action === 'home'"));
+        expect(automationEts, contains('enqueueOfflineOcr'));
+
+        // A-10 & F-12: HarmonyOS TallyWidgetCard renders currencySymbol, todayExpenseFormatted,
+        // budgetRemainingFormatted, dark-mode resource colors, and posts 'home' on summary/bar
+        final widgetCardEts = File(
+          'ohos/entry/src/main/ets/widget/pages/TallyWidgetCard.ets',
+        ).readAsStringSync();
+        expect(widgetCardEts, contains('this.currencySymbol'));
+        expect(
+          widgetCardEts,
+          contains('this.formatMoney(this.todayExpenseFormatted)'),
+        );
+        expect(
+          widgetCardEts,
+          contains('this.formatMoney(this.budgetRemainingFormatted)'),
+        );
+        expect(widgetCardEts, contains("this.post('home')"));
+        expect(widgetCardEts, contains(r"$r('app.color.widget_card_bg')"));
+        expect(
+          File(
+            'ohos/entry/src/main/resources/dark/element/color.json',
+          ).existsSync(),
+          isTrue,
+        );
+
+        // F-15: module.json5 allows in-memory text shares without "scheme": "file"
+        final moduleJson5 = File(
+          'ohos/entry/src/main/module.json5',
+        ).readAsStringSync();
+        expect(
+          RegExp(r'\{\s*"utd":\s*"general\.plain-text"').hasMatch(moduleJson5),
+          isTrue,
+        );
+
+        // Android & iOS native contracts (F-01..F-09, F-15..F-17)
+        final androidInboxKt = File(
+          'android/app/src/main/kotlin/com/tallyisle/app/AutoBillNativeInbox.kt',
+        ).readAsStringSync();
+        expect(
+          androidInboxKt,
+          contains('editor.remove(KEY_MONITORED_PACKAGES)'),
+        );
+        expect(androidInboxKt, contains('88888888888.00'));
+        expect(androidInboxKt, contains('收款(?!方|人|码)'));
+        expect(androidInboxKt, contains('stripPostCheckoutPromoLines'));
+
+        final a11yXml = File(
+          'android/app/src/main/res/xml/accessibility_service_config.xml',
+        ).readAsStringSync();
+        expect(a11yXml, contains('android:packageNames="com.tencent.mm'));
+
+        final promptNotifierKt = File(
+          'android/app/src/main/kotlin/com/tallyisle/app/AutoBillPromptNotifier.kt',
+        ).readAsStringSync();
+        expect(promptNotifierKt, contains('?draftId='));
+        expect(promptNotifierKt, contains('cancelCaptureNotification'));
+
+        final overlayKt = File(
+          'android/app/src/main/kotlin/com/tallyisle/app/AutoBillOverlayManager.kt',
+        ).readAsStringSync();
+        expect(overlayKt, contains('转出账户'));
+        expect(overlayKt, contains('转入账户'));
+        expect(overlayKt, contains('pendingQueue'));
+
+        final iosBridgeSwift = File(
+          'ios/Runner/AutomationBridge.swift',
+        ).readAsStringSync();
+        expect(iosBridgeSwift, contains('boundingBox'));
+        expect(iosBridgeSwift, contains('sortedByTop'));
       },
     );
   });

@@ -3,6 +3,34 @@
     {
       "name": "start_window_background",
       "value": "#FFFFFF"
+    },
+    {
+      "name": "widget_card_bg",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "widget_text_primary",
+      "value": "#1B1F23"
+    },
+    {
+      "name": "widget_text_subtle",
+      "value": "#6B7280"
+    },
+    {
+      "name": "widget_primary",
+      "value": "#1F7A6D"
+    },
+    {
+      "name": "widget_pill_bg",
+      "value": "#E6F2EF"
+    },
+    {
+      "name": "widget_expense",
+      "value": "#D9534F"
+    },
+    {
+      "name": "widget_income",
+      "value": "#2E8B57"
     }
   ]
 }

@@ -233,6 +233,24 @@ GoRouter buildRouter({
         final initialTargetAmount = q['toAmount'];
         final initialDiscount = q['discount'];
         final initialSourceCurrency = q['sc'];
+        final initialFee = q['fee'];
+        final initialFeeFromTarget = q['feefromtarget'] == null
+            ? null
+            : q['feefromtarget'] == '1';
+        final rawTags = q['tags']?.trim();
+        final initialTagIds = (rawTags != null && rawTags.isNotEmpty)
+            ? rawTags
+                  .split(',')
+                  .map((s) => s.trim())
+                  .where((s) => s.isNotEmpty)
+                  .toList(growable: false)
+            : null;
+        final initialExcludeBudget = q['exbudget'] == null
+            ? null
+            : q['exbudget'] == '1';
+        final initialExcludeExIn = q['exstat'] == null
+            ? null
+            : q['exstat'] == '1';
         final initialRemark = q['remark'] ?? q['note'];
         final initialRecordTimeMs = int.tryParse(q['time'] ?? '');
         final args = <String, String>{...state.pathParameters, ...q};
@@ -253,6 +271,11 @@ GoRouter buildRouter({
             initialTargetAmount: initialTargetAmount,
             initialDiscount: initialDiscount,
             initialSourceCurrency: initialSourceCurrency,
+            initialFee: initialFee,
+            initialFeeFromTarget: initialFeeFromTarget,
+            initialTagIds: initialTagIds,
+            initialExcludeBudget: initialExcludeBudget,
+            initialExcludeExIn: initialExcludeExIn,
             initialRemark: initialRemark,
             initialRecordTimeMs: initialRecordTimeMs,
           );
@@ -274,6 +297,11 @@ GoRouter buildRouter({
             initialTargetAmount: initialTargetAmount,
             initialDiscount: initialDiscount,
             initialSourceCurrency: initialSourceCurrency,
+            initialFee: initialFee,
+            initialFeeFromTarget: initialFeeFromTarget,
+            initialTagIds: initialTagIds,
+            initialExcludeBudget: initialExcludeBudget,
+            initialExcludeExIn: initialExcludeExIn,
             initialRemark: initialRemark,
             initialRecordTimeMs: initialRecordTimeMs,
           ),

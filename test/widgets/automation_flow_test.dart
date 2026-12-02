@@ -1,4 +1,4 @@
-import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
@@ -16,8 +16,14 @@ import 'package:tallyisle/data/automation/auto_bill_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/app_settings_rules.dart'
+    show AppSettings, appSettingsPreferenceKey;
+import 'package:tallyisle/domain/rules/asset_overview.dart'
+    show AssetListDisplayPrefs, prefKeyAssetListDisplayPrefs;
+import 'package:tallyisle/domain/rules/auto_map_rules.dart';
 import 'package:tallyisle/domain/rules/ocr_bill_rules.dart';
 import 'package:tallyisle/domain/rules/smart_bill_nlp_rules.dart';
+import 'package:tallyisle/features/assets/assets_page.dart' show AssetsPage;
 import 'package:tallyisle/features/automation/auto_bill_page.dart';
 import 'package:tallyisle/features/automation/automation_providers.dart';
 import 'package:tallyisle/features/automation/desktop_widgets_page.dart';
@@ -2125,6 +2131,313 @@ void main() {
         find.descendant(of: rulePanel, matching: find.text('取消')),
       );
       await settle(tester);
+
+      await tearDownWidgetDb(
+        tester,
+        db,
+        autoBridge: autoBridge,
+        widgetBridge: widgetBridge,
+      );
+    },
+  );
+
+  testWidgets(
+    'Audit fixes F-03, F-04, F-10, F-11, F-14, F-16: root lifecycle dedup, transfer/cross-book rule editor, draft discount clear, in-app undo, picker privacy masks & modal manager navigation, and cascading parent isHide',
+    (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final ledger = LedgerService(db);
+      final autoBridge = InMemoryAutoBillBridge();
+      final widgetBridge = InMemoryAppWidgetBridge();
+      final autoService = AutoBillService(
+        db,
+        ledgerService: ledger,
+        bridge: autoBridge,
+      );
+
+      late final int walletId;
+      late final int bankId;
+      late final int hiddenSingleId;
+      late final int book2Id;
+      late final int transferRuleId;
+      late final int discountDraftId;
+      late final String autoRecId;
+      await tester.runAsync(() async {
+        walletId = await ledger.createAsset(
+          commandId: 'f-wallet',
+          name: '微信零钱',
+          initial: Money.parse('500.00'),
+        );
+        bankId = await ledger.createAsset(
+          commandId: 'f-bank',
+          name: '招行储蓄卡',
+          initial: Money.parse('2000.00'),
+        );
+        hiddenSingleId = await ledger.createAsset(
+          commandId: 'f-secret',
+          name: '私房钱账户',
+          initial: Money.parse('8888.88'),
+        );
+        book2Id = await db
+            .into(db.accountBooks)
+            .insert(
+              AccountBooksCompanion.insert(
+                id: const Value(2),
+                name: '副业账本',
+                sort: const Value(2),
+                createDate: 1762845000000,
+              ),
+            );
+
+        // F-11: Hide single account `hiddenSingleId` in AssetListDisplayPrefs
+        await db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: prefKeyAssetListDisplayPrefs,
+                value: AssetListDisplayPrefs(
+                  hiddenAmountAssetIds: {hiddenSingleId},
+                ).encode(),
+              ),
+            );
+
+        // F-14: Hidden top-level category with unhidden child
+        final hiddenParent = await db
+            .into(db.recordCategories)
+            .insert(
+              RecordCategoriesCompanion.insert(
+                accountBookId: 1,
+                name: '归档大类',
+                type: RecordType.expense,
+                isHide: const Value(true),
+              ),
+            );
+        await db
+            .into(db.recordCategories)
+            .insert(
+              RecordCategoriesCompanion.insert(
+                accountBookId: 1,
+                parentCatId: Value(hiddenParent),
+                name: '泄漏子类',
+                type: RecordType.expense,
+                isHide: const Value(false),
+              ),
+            );
+
+        // F-04: Transfer rule belonging to Book 2
+        transferRuleId = await autoService.saveRule(
+          commandId: 'f-transfer-rule',
+          key: '零钱提现工行',
+          info: AutoMapInfo(
+            recordType: RecordType.transfer,
+            mapAssetId: walletId,
+            toAssetId: bankId,
+            bookId: book2Id,
+            allowAutoConfirm: true,
+          ),
+        );
+
+        // F-16: Auto-confirmed bill for in-app undo section
+        final cats = await (db.select(
+          db.recordCategories,
+        )..where((t) => t.accountBookId.equals(1))).get();
+        final expCat = filterVisibleCategories(
+          cats,
+          type: RecordType.expense,
+        ).first;
+        await autoService.saveSettings(
+          commandId: 'f-settings',
+          settings: const AutoBillSettings(autoConfirmMatchedRules: true),
+        );
+        await autoService.saveRule(
+          commandId: 'f-coffee-rule',
+          key: 'Manner咖啡',
+          info: AutoMapInfo(
+            recordType: RecordType.expense,
+            mapCategoryId: expCat.id,
+            mapAssetId: walletId,
+            bookId: 1,
+            allowAutoConfirm: true,
+          ),
+        );
+        final autoOut = await autoService.ingestPaymentTextWithOutcome(
+          commandId: 'f-auto-confirm',
+          rawText: '微信支付\nManner咖啡\n-¥20.00',
+          packageName: 'com.tencent.mm',
+          channel: 'notification',
+          dispatchPrompt: false,
+        );
+        autoRecId = autoOut.recordId!;
+
+        // F-10: Pending draft with discount
+        final discOut = await autoService.ingestPaymentTextWithOutcome(
+          commandId: 'f-disc-draft',
+          rawText: '微信支付\n付款成功\n收款方：面包新语\n订单金额：¥30.00\n立减：¥5.00\n实付金额：¥25.00',
+          packageName: 'com.tencent.mm',
+          allowAutoConfirm: false,
+          dispatchPrompt: false,
+        );
+        discountDraftId = discOut.draftId!;
+      });
+
+      // F-14 check on buildCategorySelectOptions
+      final book1Cats = await tester.runAsync(
+        () => (db.select(
+          db.recordCategories,
+        )..where((t) => t.accountBookId.equals(1))).get(),
+      );
+      final opts = buildCategorySelectOptions(book1Cats!);
+      expect(opts.map((o) => o.label), isNot(contains(contains('泄漏子类'))));
+
+      // Mount AutoBillPage inside TallyRootAutoBillLifecycleScope (F-03)
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWith((_) async => db),
+            autoBillBridgeProvider.overrideWithValue(autoBridge),
+            appWidgetBridgeProvider.overrideWithValue(widgetBridge),
+          ],
+          child: const TallyRootAutoBillLifecycleScope(
+            child: MaterialApp(
+              locale: Locale('zh'),
+              supportedLocales: [Locale('zh'), Locale('en')],
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
+              home: AutoBillPage(initialTab: 'drafts'),
+            ),
+          ),
+        ),
+      );
+      await settle(tester);
+
+      // F-03: Because TallyRootAutoBillLifecycleScope is active, AutoBillPage itself
+      // must NOT subscribe a duplicate live listener on `autoBridge`.
+      autoBridge.simulateCapturedEvent(
+        const CapturedPaymentEvent(
+          packageName: 'com.tencent.mm',
+          rawText: '微信支付\n不应该由子页重复消费\n-¥11.00',
+          capturedAtMs: 1762846999000,
+          channel: 'notification',
+        ),
+      );
+      await settle(tester);
+      expect(find.textContaining('不应该由子页重复消费'), findsNothing);
+
+      // F-10: Open ConfirmDraftPanel on discountDraftId -> clear discount & set net amount 25.00
+      final editDraftFinder = find.byKey(
+        Key('auto_bill_edit_confirm_$discountDraftId'),
+      );
+      final draftsScroll = find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        editDraftFinder,
+        150,
+        scrollable: draftsScroll,
+      );
+      await settle(tester);
+      await tester.tap(editDraftFinder);
+      await settle(tester);
+      expect(
+        find.byKey(const Key('confirm_draft_discount_input')),
+        findsOneWidget,
+      );
+      await tester.enterText(
+        find.byKey(const Key('confirm_draft_amount_input')),
+        '25.00',
+      );
+      await tester.enterText(
+        find.byKey(const Key('confirm_draft_discount_input')),
+        '',
+      );
+
+      // F-11: Open account picker inside ConfirmDraftPanel modal sheet -> verify single-account `***` mask
+      await tester.tap(find.text('资金账户'));
+      await settle(tester);
+      expect(
+        find.text('CNY · 500.00'),
+        findsNothing,
+      ); // Manner咖啡 took 20 -> 480.00
+      expect(find.text('CNY · 480.00'), findsOneWidget);
+      expect(find.text('CNY · ***'), findsOneWidget);
+      expect(find.textContaining('8888.88'), findsNothing);
+
+      // F-11: Tap '管理账户' inside modal sheet -> AssetsPage(standaloneManagement: true) opens ON TOP
+      await tester.tap(find.byKey(const Key('manage-assets-sheet-btn')));
+      await settle(tester);
+      expect(find.byType(AssetsPage), findsOneWidget);
+      Navigator.of(tester.element(find.byType(AssetsPage))).pop();
+      await settle(tester);
+
+      // Enable global hideAssetMoney -> all accounts in picker show `***`
+      await tester.runAsync(() async {
+        await db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: appSettingsPreferenceKey,
+                value: AppSettings.defaults
+                    .copyWith(hideAssetMoney: true)
+                    .encode(),
+              ),
+            );
+      });
+      await settle(tester);
+      await tester.tap(find.text('资金账户'));
+      await settle(tester);
+      expect(find.text('CNY · 480.00'), findsNothing);
+      expect(find.text('CNY · 2000.00'), findsNothing);
+      expect(find.text('CNY · ***'), findsWidgets);
+      await tester.tap(find.byKey(ValueKey('picker-account-row-$bankId')));
+      await settle(tester);
+
+      // Submit draft confirmation -> booked at exact 25.00 (no double discount subtraction!)
+      await tester.tap(find.byKey(const Key('confirm_draft_submit_button')));
+      await settle(tester);
+      final bankAfter = await tester.runAsync(
+        () => (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(bankId))).getSingle(),
+      );
+      expect(bankAfter!.balanceMinor, BigInt.from(197500));
+
+      // F-16: In-app undo of recent auto-confirmed bill restores it to pending drafts!
+      final undoBtn = find.byKey(Key('auto_bill_undo_record_$autoRecId'));
+      await tester.scrollUntilVisible(undoBtn, 150, scrollable: draftsScroll);
+      await settle(tester);
+      await tester.tap(undoBtn);
+      await settle(tester);
+      expect(find.textContaining('Manner咖啡'), findsOneWidget);
+
+      // F-04: Switch to Rules tab and open transfer rule editor (recordType == 2, bookId == book2Id)
+      await tester.tap(find.byKey(const Key('auto_bill_tab_rules')));
+      await settle(tester);
+      await tester.tap(find.byKey(Key('auto_bill_edit_rule_$transferRuleId')));
+      await settle(tester);
+      expect(find.byKey(const Key('auto_bill_rule_dialog')), findsOneWidget);
+      expect(
+        find.byKey(const Key('auto_bill_rule_to_asset_dropdown')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('auto_bill_rule_save_button')));
+      await settle(tester);
+
+      final rulesAfter = await tester.runAsync(() => autoService.listRules());
+      final savedTransferRule = rulesAfter!.firstWhere(
+        (r) => r.id == transferRuleId,
+      );
+      expect(savedTransferRule.info.recordType, RecordType.transfer);
+      expect(savedTransferRule.info.mapAssetId, walletId);
+      expect(savedTransferRule.info.toAssetId, bankId);
+      expect(savedTransferRule.info.bookId, book2Id);
 
       await tearDownWidgetDb(
         tester,

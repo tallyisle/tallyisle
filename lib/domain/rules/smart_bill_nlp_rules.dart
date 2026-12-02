@@ -597,28 +597,42 @@ final class _AmountHit {
 const String _numPattern = r'(?<int>\d{1,3}(?:,\d{3})+|\d+)(?:\.(?<frac>\d+))?';
 const String _cnNumChars = '零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟';
 
+/// Place/object suffix characters that negate `角`/`毛` currency interpretation
+/// (e.g. `五角场`, `三角洲`, `五角星`, `毛衣`, `毛巾`, `毛肚`).
+const String _nonCurrencyJiaoMaoSuffix = '场星洲形度架楼院落色演币票衣巾毯线笔刷肚豆血虫病雨利';
+const String _nonCurrencyJiaoMaoPrefix = '牛羊猪鸡鸭鹅眉眼嘴墙桌衣羽绒皮主配死广直锐钝视号第';
+
+final RegExp _arabicMultiplierPattern = RegExp(
+  '(?<int>\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(?<frac>\\d+))?\\s*(?<mult>万|千)(?:\\s*(?<subInt>\\d)(?![\\d.]))?(?:\\s*(?:元|块|圆|RMB|rmb|CNY))?',
+);
+
 final List<RegExp> _arabicAmountPatterns = [
-  // 18.5元 / 18块5 / 18元5角3分 / 8,500元
+  // 18.5元 / 18块5 / 18元5角3分 / 9块零5分 / 9块半 / 8,500元
   RegExp(
-    '$_numPattern\\s*(?:元|块|圆|RMB|rmb|CNY)(?:(?<jiao>\\d)(?:毛|角)?(?!\\d))?(?:(?<fen>\\d)分)?',
+    '$_numPattern\\s*(?:元|块|圆|RMB|rmb|CNY)(?:(?<half>半)|(?:零|0)\\s*(?<zfen>\\d|[一二两三四五六七八九])\\s*分?|(?<jiao>\\d)(?:毛|角)?(?!\\d)(?:(?<fen>\\d)分?)?)?',
   ),
   // ¥18.5
   RegExp('[¥￥]\\s*$_numPattern'),
-  // 9毛5 / 9毛 / 5角
-  RegExp(r'(?<![\d.])(?<jiao>\d)\s*(?:毛|角)(?:(?<fen>\d)分?)?'),
+  // 9毛5 / 9毛 / 5角 (guarded against place/noun suffixes like 5角星)
+  RegExp(
+    '(?<![\\d.$_nonCurrencyJiaoMaoPrefix])(?<jiao>\\d)\\s*(?:毛|角)(?:(?<fen>\\d)分?)?(?![$_nonCurrencyJiaoMaoSuffix])',
+  ),
 ];
 
 final RegExp _cnUnitAmount = RegExp(
-  '(?<cn>[$_cnNumChars]+)\\s*(?:元|块|圆)(?:(?<cjiao>[一二两三四五六七八九])(?:毛|角)?)?(?:(?<cfen>[一二两三四五六七八九])分)?',
+  '(?<cn>[$_cnNumChars]+)\\s*(?:元|块|圆)(?:(?<half>半)|(?:零|〇)\\s*(?<zfen>[一二两三四五六七八九]|\\d)\\s*分?|(?<cjiao>[一二两三四五六七八九])(?:毛|角)?(?:(?<cfen>[一二两三四五六七八九])分?)?)?',
 );
 final RegExp _cnJiaoAmount = RegExp(
-  r'(?<cjiao>[一二两三四五六七八九])\s*(?:毛|角)(?:(?<cfen>[一二两三四五六七八九])分?)?',
+  '(?<![$_nonCurrencyJiaoMaoPrefix])(?<cjiao>[一二两三四五六七八九])\\s*(?:毛|角)(?:(?<cfen>[一二两三四五六七八九])分?)?(?![$_nonCurrencyJiaoMaoSuffix])',
 );
 final RegExp _cnVerbAmount = RegExp(
   '(?:花了|花费|付了|付款|收了|收到|共计|一共|总共|合计|消费)\\s*(?<cn>[$_cnNumChars]{1,12})(?![$_cnNumChars个份杯件次斤瓶袋盒包张本支台只条位天小分钟年月日号人])',
 );
+final RegExp _verbBareArabic = RegExp(
+  '(?:花了|花费|付了|付款|支付|刷了|刷卡|消费|收了|收到|转到|转入|红包)\\s*(?<int>\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(?<frac>\\d{1,2}))?(?![\\d.]|\\s*(?:个|份|杯|件|次|斤|公斤|kg|KG|g|克|km|公里|折|%|岁|天|人|号|楼|层|瓶|袋|盒|包|张|本|支|台|只|条|位|晚|分钟|小时|年|月|日|周|期|点|时|:|：|万|千|亿))',
+);
 final RegExp _bareArabic = RegExp(
-  r'(?<![\d.,])(?<int>\d{1,3}(?:,\d{3})+|\d+)(?:\.(?<frac>\d{1,2}))?(?![\d.]|\s*(?:个|份|杯|件|次|斤|公斤|kg|KG|g|克|km|公里|折|%|岁|天|人|号|楼|层|瓶|袋|盒|包|张|本|支|台|只|条|位|晚|分钟|小时|年|月|日|周|期|点|时|:|：))',
+  r'(?<![\d.,])(?<int>\d{1,3}(?:,\d{3})+|\d+)(?:\.(?<frac>\d{1,2}))?(?![\d.]|\s*(?:个|份|杯|件|次|斤|公斤|kg|KG|g|克|km|公里|折|%|岁|天|人|号|楼|层|瓶|袋|盒|包|张|本|支|台|只|条|位|晚|分钟|小时|年|月|日|周|期|点|时|:|：|万|千|亿))',
 );
 
 BigInt? _arabicUnits(String? intPart, String? fracPart) {
@@ -654,7 +668,53 @@ String? _group(RegExpMatch m, String name) {
   }
 }
 
+int _digitOrCn(String? raw) {
+  if (raw == null || raw.isEmpty) return 0;
+  return int.tryParse(raw) ?? (_cnDigit[raw] ?? 0);
+}
+
+BigInt? _multiplierUnits(
+  String? intPart,
+  String? fracPart,
+  String mult,
+  String? subInt,
+) {
+  if (intPart == null) return null;
+  final cleanedInt = intPart.replaceAll(',', '');
+  if (cleanedInt.length > 9) return null;
+  final text = (fracPart == null || fracPart.isEmpty)
+      ? cleanedInt
+      : '$cleanedInt.$fracPart';
+  final scaleBoost = mult == '万' ? 6 : 5; // 10000 * 100 or 1000 * 100
+  try {
+    var units = DecimalValue.parse(
+      text,
+    ).unitsAt(scaleBoost, rounding: RoundingMode.halfUp);
+    if ((fracPart == null || fracPart.isEmpty) &&
+        subInt != null &&
+        subInt.isNotEmpty) {
+      final sub = int.tryParse(subInt) ?? 0;
+      // "3万5" = +5000 yuan = +500000 minor; "2千5" = +500 yuan = +50000 minor
+      units += BigInt.from(sub) * BigInt.from(mult == '万' ? 100000 : 10000);
+    }
+    return units;
+  } on Failure {
+    return null;
+  }
+}
+
 _AmountHit? _findAmount(String work) {
+  // 0. Arabic numerals with 万/千 multiplier (e.g. "3.5万", "3.5万元", "2千5").
+  for (final m in _arabicMultiplierPattern.allMatches(work)) {
+    final units = _multiplierUnits(
+      _group(m, 'int'),
+      _group(m, 'frac'),
+      _group(m, 'mult')!,
+      _group(m, 'subInt'),
+    );
+    final money = _positiveMoney(units);
+    if (money != null) return _AmountHit(money, m.start, m.end, 3);
+  }
   // 1. Arabic numerals with unit or currency marker.
   for (var i = 0; i < _arabicAmountPatterns.length; i++) {
     for (final m in _arabicAmountPatterns[i].allMatches(work)) {
@@ -665,10 +725,14 @@ _AmountHit? _findAmount(String work) {
         units = BigInt.from(jiao * 10 + fen);
       } else {
         units = _arabicUnits(_group(m, 'int'), _group(m, 'frac'));
-        if (units != null && i == 0) {
-          final jiao = int.tryParse(_group(m, 'jiao') ?? '') ?? 0;
-          final fen = int.tryParse(_group(m, 'fen') ?? '') ?? 0;
-          if (_group(m, 'frac') == null) {
+        if (units != null && i == 0 && _group(m, 'frac') == null) {
+          if (_group(m, 'half') == '半') {
+            units += BigInt.from(50);
+          } else if (_group(m, 'zfen') != null) {
+            units += BigInt.from(_digitOrCn(_group(m, 'zfen')));
+          } else {
+            final jiao = int.tryParse(_group(m, 'jiao') ?? '') ?? 0;
+            final fen = int.tryParse(_group(m, 'fen') ?? '') ?? 0;
             units += BigInt.from(jiao * 10 + fen);
           }
         }
@@ -677,21 +741,23 @@ _AmountHit? _findAmount(String work) {
       if (money != null) return _AmountHit(money, m.start, m.end, 3);
     }
   }
-  // 2. Chinese numerals with unit.
+  // 2. Chinese numerals with unit, verb-attached Arabic/Chinese, then standalone 角/毛.
   for (final m in _cnUnitAmount.allMatches(work)) {
     final yuan = parseChineseInteger(_group(m, 'cn')!);
     if (yuan == null) continue;
-    final jiao = _cnDigit[_group(m, 'cjiao') ?? ''] ?? 0;
-    final fen = _cnDigit[_group(m, 'cfen') ?? ''] ?? 0;
+    int subMinor = 0;
+    if (_group(m, 'half') == '半') {
+      subMinor = 50;
+    } else if (_group(m, 'zfen') != null) {
+      subMinor = _digitOrCn(_group(m, 'zfen'));
+    } else {
+      final jiao = _cnDigit[_group(m, 'cjiao') ?? ''] ?? 0;
+      final fen = _cnDigit[_group(m, 'cfen') ?? ''] ?? 0;
+      subMinor = jiao * 10 + fen;
+    }
     final money = _positiveMoney(
-      yuan * BigInt.from(100) + BigInt.from(jiao * 10 + fen),
+      yuan * BigInt.from(100) + BigInt.from(subMinor),
     );
-    if (money != null) return _AmountHit(money, m.start, m.end, 2);
-  }
-  for (final m in _cnJiaoAmount.allMatches(work)) {
-    final jiao = _cnDigit[_group(m, 'cjiao')!] ?? 0;
-    final fen = _cnDigit[_group(m, 'cfen') ?? ''] ?? 0;
-    final money = _positiveMoney(BigInt.from(jiao * 10 + fen));
     if (money != null) return _AmountHit(money, m.start, m.end, 2);
   }
   for (final m in _cnVerbAmount.allMatches(work)) {
@@ -702,6 +768,21 @@ _AmountHit? _findAmount(String work) {
       final cnStart = m.end - cn.length;
       return _AmountHit(money, cnStart, m.end, 2);
     }
+  }
+  for (final m in _verbBareArabic.allMatches(work)) {
+    final intStr = _group(m, 'int')!;
+    final fracStr = _group(m, 'frac');
+    final money = _positiveMoney(_arabicUnits(intStr, fracStr));
+    if (money != null) {
+      final numLen = intStr.length + (fracStr == null ? 0 : fracStr.length + 1);
+      return _AmountHit(money, m.end - numLen, m.end, 2);
+    }
+  }
+  for (final m in _cnJiaoAmount.allMatches(work)) {
+    final jiao = _cnDigit[_group(m, 'cjiao')!] ?? 0;
+    final fen = _cnDigit[_group(m, 'cfen') ?? ''] ?? 0;
+    final money = _positiveMoney(BigInt.from(jiao * 10 + fen));
+    if (money != null) return _AmountHit(money, m.start, m.end, 2);
   }
   // 3. Bare arabic number (e.g. "包子8.5微信").
   for (final m in _bareArabic.allMatches(work)) {
@@ -887,14 +968,18 @@ _TimeResult _resolveTime(String text, int nowMs) {
 // ---------------------------------------------------------------------------
 
 final RegExp _transferCue = RegExp(
-  r'转到|转入到|转账到|转存到|转存|还款到|还信用卡|信用卡还款|还花呗|还白条|提现到|充值到',
+  r'转到|转入到|转账到|转存到|转存|还款到|还信用卡|信用卡还款|还花呗|还白条|提现到|提现至|零钱提现|转入余额宝|转入零钱通|充值到',
+);
+final RegExp _expenseOverrideCue = RegExp(
+  r'(?:还|付|交|扣|扣收|支付|偿还)[^\n，,。]{0,10}利息|(?:房贷|车贷|贷款|信用卡|分期|借款|花呗|白条)利息|(?:垫付|先垫|先付|代付|花了|付了|支付)[^\n，,。]{0,10}报销|(?:发|包|随|送)[^\n，,。]{0,8}红包|给[^\n，,。]{0,8}发(?:工资|薪水|薪资|奖金|红包)|退回[^\n，,。]{0,10}给',
 );
 final RegExp _incomeCue = RegExp(
-  r'收款(?!方|人)|收到|收入|工资|薪水|薪资|奖金|入账|到账|退回|退款|返现|报销款|收红包|红包收|利息|分红|赚了|进账|卖了|卖出',
+  r'收款(?!方|人|码)|收到|收入|工资|薪水|薪资|奖金|年终奖|入账|到账|退回|退款|返现|报销款|收红包|红包收|利息|分红|赚了|进账|卖了|卖出',
 );
 
 int _detectNlpDirection(String text) {
   if (_transferCue.hasMatch(text)) return RecordType.transfer;
+  if (_expenseOverrideCue.hasMatch(text)) return RecordType.expense;
   if (_incomeCue.hasMatch(text)) return RecordType.income;
   return RecordType.expense;
 }

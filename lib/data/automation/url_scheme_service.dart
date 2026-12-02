@@ -10,6 +10,7 @@ import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart'
     show RateTable, normalizeCurrency;
 import '../../domain/rules/currency_rates.dart' show baseCurrency, billSnapshot;
+import '../../domain/rules/record_keypad_calc.dart' show maxKeypadAmountMinor;
 import '../../domain/rules/url_scheme_rules.dart';
 import '../../platform/auto_bill_bridge.dart';
 import '../../platform/files.dart' show CapabilityState;
@@ -180,6 +181,11 @@ final class UrlSchemeService {
               'bookId': '${resolvedBook.id}',
             },
           ).toString();
+        } else if (route != null && route.startsWith('/record/new')) {
+          route = await _resolveNewBillRouteRefs(
+            route,
+            preferredBook: resolvedBook,
+          );
         }
         return UrlSchemeExecutionResult(
           rawUri: parsed.rawUri,
@@ -254,18 +260,23 @@ final class UrlSchemeService {
         final tagIds = await _resolveTags(params.tagRefs);
         final effectiveTimeMs = params.recordTimeMs ?? nowMs ?? db.nowMs();
 
-        final extra = await _buildCurrencyExtra(
+        final (
+          bookedNetMoney,
+          bookedDiscount,
+          extra,
+        ) = await _buildCurrencyExtra(
           recordType: params.type,
           grossMoney: params.money,
           netMoney: params.netMoney,
           discount: params.discount,
+          explicitSourceCurrency: params.sourceCurrency,
           primaryAsset: asset1,
           secondaryAsset: asset2,
         );
 
         final draft = RecordDraft(
           type: params.type,
-          money: params.netMoney,
+          money: bookedNetMoney,
           bookId: book.id,
           recordTime: effectiveTimeMs,
           categoryId: categoryId,
@@ -283,7 +294,7 @@ final class UrlSchemeService {
           remark: params.remark,
           excludeBudget: params.excludeBudget,
           excludeExIn: params.excludeExIn,
-          discount: params.discount,
+          discount: bookedDiscount,
           extra: extra,
           fee: params.type == RecordType.transfer ? params.fee : null,
           feeFromTarget: params.feeFromTarget,
@@ -403,13 +414,131 @@ final class UrlSchemeService {
       return matched.id;
     }
 
-    final fallback =
-        categories.where((c) => !c.isHide).firstOrNull ??
-        categories.firstOrNull;
+    final visible = filterVisibleCategories(categories);
+    final fallback = visible.firstOrNull ?? categories.firstOrNull;
     if (fallback == null) {
       throw Failure(FailureCode.validation, '账本“${book.name}”下暂无可用分类');
     }
     return fallback.id;
+  }
+
+  Future<String> _resolveNewBillRouteRefs(
+    String route, {
+    AccountBook? preferredBook,
+  }) async {
+    final uri = Uri.parse(route);
+    final q = Map<String, String>.of(uri.queryParameters);
+    AccountBook? book = preferredBook;
+    if (book == null) {
+      try {
+        book = await _resolveBookOrThrow(null);
+      } on Failure {
+        book = null;
+      }
+    }
+    if (book != null) {
+      final assets =
+          await (db.select(db.assets)..orderBy([
+                (t) => OrderingTerm.asc(t.sort),
+                (t) => OrderingTerm.asc(t.id),
+              ]))
+              .get();
+      final links = await db.select(db.assetBooks).get();
+      void resolveAssetQueryKey(String key) {
+        final raw = q[key];
+        if (raw == null || raw.trim().isEmpty) return;
+        if (int.tryParse(raw.trim()) != null) return;
+        final matched =
+            matchFundingAssetByRef(
+              assets: assets,
+              links: links,
+              bookId: book!.id,
+              rawRef: raw,
+            ) ??
+            matchFundingAssetByHint(
+              assets: assets,
+              links: links,
+              bookId: book.id,
+              rawHint: raw,
+            );
+        if (matched != null) {
+          q[key] = '${matched.id}';
+        } else {
+          q.remove(key);
+        }
+      }
+
+      resolveAssetQueryKey('asset');
+      resolveAssetQueryKey('from');
+      resolveAssetQueryKey('to');
+
+      final rawCategory = q.remove('category');
+      if (q['cat'] == null &&
+          rawCategory != null &&
+          rawCategory.trim().isNotEmpty) {
+        final recordType = int.tryParse(q['type'] ?? '') ?? RecordType.expense;
+        if (recordType != RecordType.transfer) {
+          final wantCatType =
+              (recordType == RecordType.income ||
+                  recordType == RecordType.advanceIncome)
+              ? RecordType.income
+              : RecordType.expense;
+          final allBookCats =
+              await (db.select(db.recordCategories)
+                    ..where((t) => t.accountBookId.equals(book!.id))
+                    ..orderBy([
+                      (t) => OrderingTerm.asc(t.sort),
+                      (t) => OrderingTerm.asc(t.id),
+                    ]))
+                  .get();
+          final visibleTyped = filterVisibleCategories(
+            allBookCats,
+            type: wantCatType,
+          );
+          final typedAll = allBookCats
+              .where((c) => c.type == wantCatType)
+              .toList(growable: false);
+          final matched =
+              matchCategoryByRef(
+                visibleTyped,
+                rawCategory,
+                includeHidden: false,
+              ) ??
+              matchCategoryByRef(typedAll, rawCategory);
+          if (matched != null) {
+            q['cat'] = '${matched.id}';
+          }
+        }
+      }
+    } else {
+      q.remove('category');
+      for (final key in const ['asset', 'from', 'to']) {
+        final raw = q[key];
+        if (raw != null && int.tryParse(raw.trim()) == null) {
+          q.remove(key);
+        }
+      }
+    }
+
+    final rawTags = q['tags'];
+    if (rawTags != null && rawTags.trim().isNotEmpty) {
+      final parts = rawTags
+          .split(RegExp(r'[,，]'))
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList(growable: false);
+      final resolvedIds = await _resolveTags(parts);
+      if (resolvedIds.isNotEmpty) {
+        q['tags'] = resolvedIds.join(',');
+      } else {
+        q.remove('tags');
+      }
+    }
+
+    return Uri(
+      path: uri.path,
+      queryParameters: q.isEmpty ? null : q,
+    ).toString();
   }
 
   Future<Asset?> _resolveFundingAsset({
@@ -462,11 +591,12 @@ final class UrlSchemeService {
     return out;
   }
 
-  Future<RecordExtra> _buildCurrencyExtra({
+  Future<(Money, Money?, RecordExtra)> _buildCurrencyExtra({
     required int recordType,
     required Money grossMoney,
     required Money netMoney,
     required Money? discount,
+    required String? explicitSourceCurrency,
     required Asset? primaryAsset,
     required Asset? secondaryAsset,
   }) async {
@@ -475,51 +605,168 @@ final class UrlSchemeService {
         normalizeCurrency(primaryAsset?.currency) ?? baseCurrency;
     final secondaryCurrency =
         normalizeCurrency(secondaryAsset?.currency) ?? baseCurrency;
+    final sourceCurrency = explicitSourceCurrency ?? primaryCurrency;
 
     if (recordType == RecordType.transfer) {
-      if (primaryCurrency == baseCurrency &&
-          secondaryCurrency == baseCurrency) {
-        return extra;
+      final hasTransferDiscount =
+          discount != null && discount.storageMinor > BigInt.zero;
+      final allBaseCurrency =
+          sourceCurrency == baseCurrency &&
+          primaryCurrency == baseCurrency &&
+          secondaryCurrency == baseCurrency;
+      if (!hasTransferDiscount && allBaseCurrency) {
+        return (
+          Money.minor(netMoney.storageMinor, primaryCurrency),
+          null,
+          extra,
+        );
       }
-      final rates = await _loadRateTable();
-      final convertedTargetMinor = primaryCurrency == secondaryCurrency
-          ? netMoney.storageMinor
-          : rates.convertStrict(
-              netMoney.storageMinor,
+      final RateTable? rates = allBaseCurrency ? null : await _loadRateTable();
+      if (rates != null) {
+        if (sourceCurrency != baseCurrency) {
+          rates.requireValidRate(sourceCurrency);
+        }
+        if (primaryCurrency != baseCurrency) {
+          rates.requireValidRate(primaryCurrency);
+        }
+        if (secondaryCurrency != baseCurrency) {
+          rates.requireValidRate(secondaryCurrency);
+        }
+      }
+      final grossInFromAc = sourceCurrency == primaryCurrency
+          ? grossMoney.storageMinor
+          : rates!.convertStrict(
+              grossMoney.storageMinor,
+              sourceCurrency,
+              primaryCurrency,
+            );
+      if (grossInFromAc > maxKeypadAmountMinor) {
+        throw const Failure(FailureCode.validation, '折算后金额超出上限');
+      }
+      final BigInt discountInFromAc;
+      if (!hasTransferDiscount) {
+        discountInFromAc = BigInt.zero;
+      } else if (sourceCurrency == primaryCurrency) {
+        discountInFromAc = discount.storageMinor;
+      } else if (discount.storageMinor >= grossMoney.storageMinor) {
+        discountInFromAc = grossInFromAc;
+      } else {
+        final converted = rates!.convertStrict(
+          discount.storageMinor,
+          sourceCurrency,
+          primaryCurrency,
+          requirePositiveWhenNonZero: false,
+        );
+        discountInFromAc = converted > grossInFromAc
+            ? grossInFromAc
+            : converted;
+      }
+      final actualOutMinor = grossInFromAc - discountInFromAc;
+      final targetInMinor = primaryCurrency == secondaryCurrency
+          ? grossInFromAc
+          : rates!.convertStrict(
+              grossInFromAc,
               primaryCurrency,
               secondaryCurrency,
             );
-      extra.currency = billSnapshot(
-        source: primaryCurrency,
-        sourceMinor: netMoney.storageMinor,
-        account: secondaryCurrency,
-        assetMinor: convertedTargetMinor,
-        rates: rates,
-        strict: true,
-      );
-      return extra;
+      if (targetInMinor > maxKeypadAmountMinor) {
+        throw const Failure(FailureCode.validation, '折算后目标金额超出上限');
+      }
+      if (discountInFromAc > BigInt.zero) {
+        final actualOutInBase = actualOutMinor == BigInt.zero
+            ? BigInt.zero
+            : (primaryCurrency == baseCurrency
+                  ? actualOutMinor
+                  : rates!.convertStrict(
+                      actualOutMinor,
+                      primaryCurrency,
+                      baseCurrency,
+                    ));
+        final discountInToAc = primaryCurrency == secondaryCurrency
+            ? discountInFromAc
+            : rates!.convertStrict(
+                discountInFromAc,
+                primaryCurrency,
+                secondaryCurrency,
+                requirePositiveWhenNonZero: false,
+              );
+        final discountInBase = primaryCurrency == baseCurrency
+            ? discountInFromAc
+            : (secondaryCurrency == baseCurrency
+                  ? discountInToAc
+                  : rates!.convertStrict(
+                      discountInFromAc,
+                      primaryCurrency,
+                      baseCurrency,
+                      requirePositiveWhenNonZero: false,
+                    ));
+        extra.currency = CurrencySnapshot(
+          sourceCode: primaryCurrency,
+          sourceGross: actualOutMinor,
+          assetCode: secondaryCurrency,
+          assetNet: targetInMinor,
+          baseCode: baseCurrency,
+          baseAmount: actualOutInBase,
+          assetDiscount: discountInToAc,
+          baseDiscount: discountInBase,
+        );
+        return (
+          Money.minor(actualOutMinor, primaryCurrency),
+          Money.minor(discountInFromAc, primaryCurrency),
+          extra,
+        );
+      }
+      if (primaryCurrency != baseCurrency ||
+          secondaryCurrency != baseCurrency) {
+        extra.currency = billSnapshot(
+          source: primaryCurrency,
+          sourceMinor: actualOutMinor,
+          account: secondaryCurrency,
+          assetMinor: targetInMinor,
+          rates: rates!,
+          strict: true,
+        );
+      }
+      return (Money.minor(actualOutMinor, primaryCurrency), null, extra);
     }
 
-    if (primaryCurrency != baseCurrency) {
-      final rates = await _loadRateTable();
-      final discMinor =
-          (recordType == RecordType.expense ||
-                  recordType == RecordType.income) &&
-              discount != null &&
-              discount.storageMinor > BigInt.zero
-          ? discount.storageMinor
-          : null;
-      extra.currency = billSnapshot(
-        source: primaryCurrency,
-        sourceMinor: grossMoney.storageMinor,
-        account: primaryCurrency,
-        assetMinor: netMoney.storageMinor,
-        discountMinor: discMinor,
-        rates: rates,
-        strict: true,
+    if (sourceCurrency == baseCurrency && primaryCurrency == baseCurrency) {
+      return (
+        Money.minor(netMoney.storageMinor, primaryCurrency),
+        discount,
+        extra,
       );
     }
-    return extra;
+
+    final rates = await _loadRateTable();
+    final discMinor =
+        (recordType == RecordType.expense || recordType == RecordType.income) &&
+            discount != null &&
+            discount.storageMinor > BigInt.zero
+        ? discount.storageMinor
+        : null;
+    final assetNetMinor = sourceCurrency == primaryCurrency
+        ? netMoney.storageMinor
+        : (netMoney.storageMinor == BigInt.zero
+              ? BigInt.zero
+              : rates.convertStrict(
+                  netMoney.storageMinor,
+                  sourceCurrency,
+                  primaryCurrency,
+                ));
+    if (assetNetMinor > maxKeypadAmountMinor) {
+      throw const Failure(FailureCode.validation, '折算后金额超出上限');
+    }
+    extra.currency = billSnapshot(
+      source: sourceCurrency,
+      sourceMinor: grossMoney.storageMinor,
+      account: primaryCurrency,
+      assetMinor: assetNetMinor,
+      discountMinor: discMinor,
+      rates: rates,
+      strict: true,
+    );
+    return (Money.minor(assetNetMinor, primaryCurrency), discount, extra);
   }
 
   Future<RateTable> _loadRateTable() async {
@@ -530,17 +777,43 @@ final class UrlSchemeService {
   }
 }
 
+/// Filters [categories] to effectively visible entries, cascading parent
+/// `isHide` to subcategories and dropping orphaned subcategories whose
+/// `parentCatId > 0` has no visible parent in [categories].
+List<RecordCategory> filterVisibleCategories(
+  List<RecordCategory> categories, {
+  int? type,
+}) {
+  final byId = <int, RecordCategory>{for (final c in categories) c.id: c};
+  final out = <RecordCategory>[];
+  for (final c in categories) {
+    if (type != null && c.type != type) continue;
+    if (c.isHide) continue;
+    if (c.parentCatId > 0) {
+      final parent = byId[c.parentCatId];
+      if (parent == null || parent.isHide) continue;
+      if (type != null && parent.type != type) continue;
+    }
+    out.add(c);
+  }
+  return out;
+}
+
 /// Shared category resolver supporting numeric `id`, `"父分类>子分类"` path, or name.
 RecordCategory? matchCategoryByRef(
   List<RecordCategory> categories,
-  String rawRef,
-) {
+  String rawRef, {
+  bool includeHidden = true,
+}) {
   final trimmed = rawRef.trim();
   if (trimmed.isEmpty) return null;
 
+  final visible = filterVisibleCategories(categories);
+  final pool = includeHidden ? categories : visible;
+
   final numericId = int.tryParse(trimmed);
   if (numericId != null) {
-    final byId = categories.where((c) => c.id == numericId).firstOrNull;
+    final byId = pool.where((c) => c.id == numericId).firstOrNull;
     if (byId != null) return byId;
   }
 
@@ -548,40 +821,52 @@ RecordCategory? matchCategoryByRef(
   if (pathMatch != null) {
     final parentName = pathMatch.group(1)!.trim().toLowerCase();
     final childName = pathMatch.group(2)!.trim().toLowerCase();
-    final parents = categories
+    final visibleParents = visible
         .where(
           (c) =>
-              c.parentCatId == noRef &&
-              c.name.trim().toLowerCase() == parentName,
+              c.parentCatId <= 0 && c.name.trim().toLowerCase() == parentName,
         )
         .map((c) => c.id)
         .toSet();
-    if (parents.isNotEmpty) {
-      final childHit =
-          categories
-              .where(
-                (c) =>
-                    !c.isHide &&
-                    parents.contains(c.parentCatId) &&
-                    c.name.trim().toLowerCase() == childName,
-              )
-              .firstOrNull ??
-          categories
-              .where(
-                (c) =>
-                    parents.contains(c.parentCatId) &&
-                    c.name.trim().toLowerCase() == childName,
-              )
-              .firstOrNull;
-      if (childHit != null) return childHit;
+    if (visibleParents.isNotEmpty) {
+      final visibleChild = visible
+          .where(
+            (c) =>
+                visibleParents.contains(c.parentCatId) &&
+                c.name.trim().toLowerCase() == childName,
+          )
+          .firstOrNull;
+      if (visibleChild != null) return visibleChild;
+    }
+    if (includeHidden) {
+      final parents = categories
+          .where(
+            (c) =>
+                c.parentCatId <= 0 && c.name.trim().toLowerCase() == parentName,
+          )
+          .map((c) => c.id)
+          .toSet();
+      if (parents.isNotEmpty) {
+        final childHit = categories
+            .where(
+              (c) =>
+                  parents.contains(c.parentCatId) &&
+                  c.name.trim().toLowerCase() == childName,
+            )
+            .firstOrNull;
+        if (childHit != null) return childHit;
+      }
     }
   }
 
   final lower = trimmed.toLowerCase();
+  final visibleHit = visible
+      .where((c) => c.name.trim().toLowerCase() == lower)
+      .firstOrNull;
+  if (visibleHit != null || !includeHidden) return visibleHit;
   return categories
-          .where((c) => !c.isHide && c.name.trim().toLowerCase() == lower)
-          .firstOrNull ??
-      categories.where((c) => c.name.trim().toLowerCase() == lower).firstOrNull;
+      .where((c) => c.name.trim().toLowerCase() == lower)
+      .firstOrNull;
 }
 
 /// Shared non-debt funding asset resolver supporting numeric `id` or exact name.

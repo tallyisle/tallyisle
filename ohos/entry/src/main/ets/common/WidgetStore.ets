@@ -1,5 +1,7 @@
 import common from '@ohos.app.ability.common';
 import dataPreferences from '@ohos.data.preferences';
+import fs from '@ohos.file.fs';
+import { util } from '@kit.ArkTS';
 import { formBindingData, formProvider } from '@kit.FormKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 
@@ -12,6 +14,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 export const WIDGET_PREFS_NAME: string = 'tallyisle_ohos_widgets';
 const KEY_SNAPSHOT: string = 'snapshot_json';
 const KEY_ACTIVE_FORMS: string = 'active_forms_json';
+const ACTIVE_FORMS_DIR: string = 'ohos_widget_forms';
 const FORM_NOT_EXIST_CODE: number = 16500050;
 
 export const KIND_QUICK_ADD: string = 'quick_add';
@@ -31,16 +34,6 @@ export function normalizeWidgetKind(raw: string): string {
     }
   }
   return KIND_QUICK_ADD;
-}
-
-class PersistedFormEntry {
-  formId: string = '';
-  kind: string = KIND_QUICK_ADD;
-
-  constructor(formId: string, kind: string) {
-    this.formId = formId;
-    this.kind = kind;
-  }
 }
 
 /** Flat key/value payload bound to the card via @LocalStorageProp keys. */
@@ -127,43 +120,123 @@ export async function saveSnapshot(context: common.Context, data: WidgetCardData
   await prefs.flush();
 }
 
+function sanitizeFormFileName(formId: string): string {
+  const out: Array<string> = new Array<string>();
+  for (let i: number = 0; i < formId.length; i++) {
+    const code: number = formId.charCodeAt(i);
+    const isDigit: boolean = code >= 48 && code <= 57;
+    const isUpper: boolean = code >= 65 && code <= 90;
+    const isLower: boolean = code >= 97 && code <= 122;
+    if (isDigit || isUpper || isLower || code === 45 || code === 95) {
+      out.push(formId.charAt(i));
+    }
+  }
+  return out.join('');
+}
+
+function getFormsDirPath(context: common.Context): string {
+  const appContext: common.Context = context.getApplicationContext();
+  const dir: string = appContext.filesDir + '/' + ACTIVE_FORMS_DIR;
+  if (!fs.accessSync(dir)) {
+    fs.mkdirSync(dir);
+  }
+  return dir;
+}
+
+function writePerFormFile(context: common.Context, formId: string, kind: string): void {
+  const safeName: string = sanitizeFormFileName(formId);
+  if (safeName.length === 0) {
+    return;
+  }
+  let file: fs.File | null = null;
+  try {
+    const path: string = getFormsDirPath(context) + '/' + safeName;
+    file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+    fs.writeSync(file.fd, normalizeWidgetKind(kind));
+  } catch (_err) {
+    // Best-effort per-form registration file.
+  } finally {
+    if (file != null) {
+      try {
+        fs.closeSync(file);
+      } catch (_closeErr) {}
+    }
+  }
+}
+
+function deletePerFormFile(context: common.Context, formId: string): void {
+  const safeName: string = sanitizeFormFileName(formId);
+  if (safeName.length === 0) {
+    return;
+  }
+  try {
+    const path: string = getFormsDirPath(context) + '/' + safeName;
+    if (fs.accessSync(path)) {
+      fs.unlinkSync(path);
+    }
+  } catch (_err) {}
+}
+
+function readPerFormFiles(context: common.Context, into: Map<string, string>): void {
+  try {
+    const dir: string = getFormsDirPath(context);
+    const names: Array<string> = fs.listFileSync(dir);
+    const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
+    for (let i: number = 0; i < names.length; i++) {
+      const formId: string = names[i];
+      if (formId.length === 0) {
+        continue;
+      }
+      let file: fs.File | null = null;
+      try {
+        file = fs.openSync(dir + '/' + formId, fs.OpenMode.READ_ONLY);
+        const buf: ArrayBuffer = new ArrayBuffer(64);
+        const n: number = fs.readSync(file.fd, buf);
+        const kind: string = decoder.decodeToString(new Uint8Array(buf, 0, n)).trim();
+        into.set(formId, normalizeWidgetKind(kind));
+      } catch (_readErr) {
+      } finally {
+        if (file != null) {
+          try {
+            fs.closeSync(file);
+          } catch (_closeErr) {}
+        }
+      }
+    }
+  } catch (_err) {}
+}
+
 export async function loadActiveForms(context: common.Context): Promise<Map<string, string>> {
   const forms: Map<string, string> = new Map<string, string>();
   try {
     const prefs: dataPreferences.Preferences = await openPrefs(context);
     const raw: dataPreferences.ValueType = await prefs.get(KEY_ACTIVE_FORMS, '');
-    if (typeof raw !== 'string' || raw.length === 0) {
-      return forms;
-    }
-    const parsed: Object = JSON.parse(raw);
-    if (parsed instanceof Array) {
-      const items: Array<Object> = parsed as Array<Object>;
-      for (let i: number = 0; i < items.length; i++) {
-        const item: Record<string, Object> = items[i] as Record<string, Object>;
-        if (item == null) {
-          continue;
-        }
-        const formId: Object = item['formId'];
-        const kind: Object = item['kind'];
-        if (typeof formId === 'string' && formId.length > 0 && typeof kind === 'string') {
-          forms.set(formId, normalizeWidgetKind(kind));
+    if (typeof raw === 'string' && raw.length > 0) {
+      const parsed: Object = JSON.parse(raw);
+      if (parsed instanceof Array) {
+        const items: Array<Object> = parsed as Array<Object>;
+        for (let i: number = 0; i < items.length; i++) {
+          const item: Record<string, Object> = items[i] as Record<string, Object>;
+          if (item == null) {
+            continue;
+          }
+          const formId: Object = item['formId'];
+          const kind: Object = item['kind'];
+          if (typeof formId === 'string' && formId.length > 0 && typeof kind === 'string') {
+            const normalized: string = normalizeWidgetKind(kind);
+            forms.set(formId, normalized);
+            writePerFormFile(context, formId, normalized);
+          }
         }
       }
+      await prefs.delete(KEY_ACTIVE_FORMS);
+      await prefs.flush();
     }
-  } catch (err) {
-    // Treat unreadable state as "no active forms".
+  } catch (_err) {
+    // Ignore legacy active_forms_json parse errors.
   }
+  readPerFormFiles(context, forms);
   return forms;
-}
-
-async function saveActiveForms(context: common.Context, forms: Map<string, string>): Promise<void> {
-  const record: Array<PersistedFormEntry> = new Array<PersistedFormEntry>();
-  forms.forEach((kind: string, formId: string): void => {
-    record.push(new PersistedFormEntry(formId, kind));
-  });
-  const prefs: dataPreferences.Preferences = await openPrefs(context);
-  await prefs.put(KEY_ACTIVE_FORMS, JSON.stringify(record));
-  await prefs.flush();
 }
 
 let formsLock: Promise<void> = Promise.resolve();
@@ -176,18 +249,13 @@ function runExclusive(task: () => Promise<void>): Promise<void> {
 
 export function registerForm(context: common.Context, formId: string, kind: string): Promise<void> {
   return runExclusive(async (): Promise<void> => {
-    const forms: Map<string, string> = await loadActiveForms(context);
-    forms.set(formId, normalizeWidgetKind(kind));
-    await saveActiveForms(context, forms);
+    writePerFormFile(context, formId, normalizeWidgetKind(kind));
   });
 }
 
 export function unregisterForm(context: common.Context, formId: string): Promise<void> {
   return runExclusive(async (): Promise<void> => {
-    const forms: Map<string, string> = await loadActiveForms(context);
-    if (forms.delete(formId)) {
-      await saveActiveForms(context, forms);
-    }
+    deletePerFormFile(context, formId);
   });
 }
 

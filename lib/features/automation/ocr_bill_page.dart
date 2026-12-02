@@ -81,7 +81,7 @@ class _OcrBillPageState extends ConsumerState<OcrBillPage> {
 
       final fileAccess = ref.read(ocrFileAccessProvider);
       final selected = await fileAccess.pickBytes(
-        allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
+        allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp', 'heic', 'heif'],
       );
       final bookId = ref.read(currentBookIdProvider).value;
       final (recognizedText, parsed) = await service.recognizeImageToCandidates(
@@ -153,7 +153,9 @@ class _OcrBillPageState extends ConsumerState<OcrBillPage> {
       var parsed = await service.parseTextToCandidates(raw, bookId: bookId);
 
       final aiConfig = await autoService.getAiParserConfig();
-      if (aiConfig.isConfigured && (!aiConfig.fallbackOnly || parsed.isEmpty)) {
+      if (aiConfig.isConfigured &&
+          !isExplicitlyRejectedPaymentNoise(raw) &&
+          (!aiConfig.fallbackOnly || parsed.isEmpty)) {
         try {
           final aiCandidates = await _parseWithAi(raw, aiConfig, bookId);
           if (aiCandidates.isNotEmpty) {
@@ -211,15 +213,13 @@ class _OcrBillPageState extends ConsumerState<OcrBillPage> {
           a,
     ];
 
+    final visibleAllCats = filterVisibleCategories(categories);
     final aiClient = ref.read(aiBillParserClientProvider);
     final bills = await aiClient.parseText(
       rawText,
       config: aiConfig,
       nowMs: db.nowMs(),
-      categoryNames: [
-        for (final c in categories)
-          if (!c.isHide) c.name,
-      ],
+      categoryNames: [for (final c in visibleAllCats) c.name],
       assetNames: [for (final a in fundingAssets) a.name],
     );
 
@@ -234,14 +234,16 @@ class _OcrBillPageState extends ConsumerState<OcrBillPage> {
         ?b.categoryHint,
         ?b.assetHint,
       ]);
-      final dirCats = categories
-          .where((c) => !c.isHide && c.type == effectiveType)
-          .toList(growable: false);
+      final dirCats = filterVisibleCategories(categories, type: effectiveType);
       final catId =
           dirCats.where((c) => c.id == matched.categoryId).firstOrNull?.id ??
           (b.categoryHint == null
               ? null
-              : matchCategoryByRef(dirCats, b.categoryHint!)?.id) ??
+              : matchCategoryByRef(
+                  dirCats,
+                  b.categoryHint!,
+                  includeHidden: false,
+                )?.id) ??
           dirCats.firstOrNull?.id;
       final assetId =
           fundingAssets.where((a) => a.id == matched.assetId).firstOrNull?.id ??
@@ -258,6 +260,7 @@ class _OcrBillPageState extends ConsumerState<OcrBillPage> {
           type: effectiveType,
           money: b.money,
           discount: b.discount,
+          sourceCurrency: detectExplicitPaymentCurrency(b.rawText),
           recordTimeMs: b.recordTimeMs,
           merchant: remark,
           remark: remark,

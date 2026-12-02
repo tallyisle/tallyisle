@@ -6,4 +6,5 @@
     android:canRetrieveWindowContent="true"
     android:description="@string/accessibility_service_description"
     android:notificationTimeout="250"
+    android:packageNames="com.tencent.mm,com.eg.android.AlipayGphone,com.unionpay,cn.gov.pbc.dcep,com.jingdong.app.mall,com.jd.jrapp,com.sankuai.meituan,com.sankuai.meituan.takeoutnew,com.xunmeng.pinduoduo,com.taobao.taobao,com.ss.android.ugc.aweme,com.ss.android.ugc.aweme.lite,com.icbc,com.chinamworld.main,com.android.bankabc,com.chinamworld.bocmbci,cmb.pb,com.cmbchina.ccd.pluto.cmbActivity,com.bankcomm.Bankcomm,com.bankcomm.maidanba,com.yitong.mbank.psbc,com.ecitic.bank.mobile,com.citiccard.mobilebank,com.cebbank.mobile.cemb,cn.com.spdb.mobilebank.per,cn.com.cmbc.newmbank,com.cib.cibmb,com.pingan.paces.ccms,com.cgbchina.xpt,com.zabank.app,com.android.mms,com.google.android.apps.messaging,com.samsung.android.messaging,com.huawei.message,com.hihonor.mms,com.oplus.mms,com.coloros.mms,com.vivo.message,com.xiaomi.mms,com.miui.mms"
     android:summary="@string/accessibility_service_summary" />

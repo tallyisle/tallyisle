@@ -244,7 +244,7 @@ class DesktopWidgetsBodyViewState
                         ),
                         const SizedBox(height: 8),
                         const Text(
-                          '双指捏合桌面或长按帐屿图标 → 服务卡片，即可添加 4 款原生万能卡片（快捷记账、月度收支概览、月度横条、智能速记）。',
+                          '双指捏合桌面或长按帐屿图标 → 服务卡片，即可添加 4 款原生万能卡片（快捷记一笔、月度概览、月度横条、智能速记）。',
                         ),
                       ],
                     ),
@@ -494,6 +494,12 @@ class _QuickAddPreviewCard extends StatelessWidget {
   }
 }
 
+String _formatWidgetMoney(String sym, String formatted) {
+  if (formatted == '****') return '****';
+  if (formatted.startsWith('-')) return '-$sym${formatted.substring(1)}';
+  return '$sym$formatted';
+}
+
 class _MonthSummaryPreviewCard extends StatelessWidget {
   const _MonthSummaryPreviewCard({required this.snapshot});
 
@@ -504,8 +510,8 @@ class _MonthSummaryPreviewCard extends StatelessWidget {
     final palette = _WidgetPreviewPalette.of(context);
     final sym = snapshot.currencySymbol;
     final secondaryText = snapshot.budgetRemainingFormatted != null
-        ? '预算剩余 $sym${snapshot.budgetRemainingFormatted}'
-        : '结余 $sym${snapshot.balanceFormatted}';
+        ? '预算剩余 ${_formatWidgetMoney(sym, snapshot.budgetRemainingFormatted!)}'
+        : '结余 ${_formatWidgetMoney(sym, snapshot.balanceFormatted)}';
 
     return Container(
       key: const Key('widget_preview_month_summary'),
@@ -561,7 +567,7 @@ class _MonthSummaryPreviewCard extends StatelessWidget {
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
             child: Text(
-              '$sym${snapshot.expenseFormatted}',
+              _formatWidgetMoney(sym, snapshot.expenseFormatted),
               maxLines: 1,
               softWrap: false,
               style: TextStyle(
@@ -573,7 +579,7 @@ class _MonthSummaryPreviewCard extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            '收入 $sym${snapshot.incomeFormatted}',
+            '收入 ${_formatWidgetMoney(sym, snapshot.incomeFormatted)}',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 12, color: palette.bodyTextColor),
@@ -621,7 +627,7 @@ class _MonthBarPreviewCard extends StatelessWidget {
           Expanded(
             child: _BarMetric(
               label: '${snapshot.bookName}支出',
-              value: '$sym${snapshot.expenseFormatted}',
+              value: _formatWidgetMoney(sym, snapshot.expenseFormatted),
               palette: palette,
             ),
           ),
@@ -629,7 +635,7 @@ class _MonthBarPreviewCard extends StatelessWidget {
           Expanded(
             child: _BarMetric(
               label: '本期收入',
-              value: '$sym${snapshot.incomeFormatted}',
+              value: _formatWidgetMoney(sym, snapshot.incomeFormatted),
               palette: palette,
             ),
           ),
@@ -637,7 +643,7 @@ class _MonthBarPreviewCard extends StatelessWidget {
           Expanded(
             child: _BarMetric(
               label: '今日支出',
-              value: '$sym${snapshot.todayExpenseFormatted}',
+              value: _formatWidgetMoney(sym, snapshot.todayExpenseFormatted),
               palette: palette,
             ),
           ),

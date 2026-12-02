@@ -24,6 +24,7 @@ import '../../domain/rules/asset_overview.dart'
 import '../../domain/rules/auto_map_rules.dart';
 import '../../domain/rules/currency_rates.dart' show baseCurrency, billSnapshot;
 import '../../domain/rules/ocr_bill_rules.dart';
+import '../../domain/rules/record_keypad_calc.dart' show maxKeypadAmountMinor;
 import '../../domain/rules/smart_bill_nlp_rules.dart';
 import '../../domain/rules/url_scheme_rules.dart' show parseUrlMoney;
 import '../../platform/auto_bill_bridge.dart';
@@ -39,6 +40,7 @@ final class SmartQuickPrefillResult {
     required this.type,
     required this.money,
     this.discount,
+    this.sourceCurrency,
     this.categoryId,
     this.assetId,
     this.toAssetId,
@@ -49,6 +51,7 @@ final class SmartQuickPrefillResult {
   final int type;
   final Money money;
   final Money? discount;
+  final String? sourceCurrency;
   final int? categoryId;
   final int? assetId;
   final int? toAssetId;
@@ -271,6 +274,7 @@ final class _SingleReviewDraft {
     required this.type,
     required this.money,
     this.discount,
+    this.sourceCurrency,
     required this.recordTimeMs,
     this.categoryId,
     this.assetId,
@@ -283,6 +287,7 @@ final class _SingleReviewDraft {
   final int type;
   final Money money;
   final Money? discount;
+  final String? sourceCurrency;
   final int recordTimeMs;
   final int? categoryId;
   final int? assetId;
@@ -341,6 +346,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
   int? _singleCategoryId;
   int? _singleAssetId;
   int? _singleToAssetId;
+  String? _singleSourceCurrency;
   int _singleTimeMs = 0;
   String _merchantKeyword = '';
   String _sourceLabel = '';
@@ -442,7 +448,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
       }
       final fileAccess = ref.read(ocrFileAccessProvider);
       final selected = await fileAccess.pickBytes(
-        allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
+        allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp', 'heic', 'heif'],
       );
       await _runImageBytesOcr([(selected.name, selected.bytes)]);
     } on Failure catch (f) {
@@ -487,6 +493,17 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
 
   Future<void> _runImageBytesOcr(List<(String, Uint8List)> images) async {
     final ocrService = await ref.read(ocrServiceProvider.future);
+    final provider = await ocrService.getProvider();
+    final providerBadge = switch (provider.id) {
+      'ai_vision' => 'AI 识图',
+      'configurable_http' => 'HTTP 识图',
+      _ => '离线识图',
+    };
+    final providerVerb = switch (provider.id) {
+      'ai_vision' => 'AI 识别',
+      'configurable_http' => '接口识别',
+      _ => '离线识别',
+    };
     final bookId = ref.read(currentBookIdProvider).value;
     final combinedTexts = <String>[];
     final allCandidates = <OcrBillCandidate>[];
@@ -504,6 +521,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
             type: c.type,
             money: c.money,
             discount: c.discount,
+            sourceCurrency: c.sourceCurrency,
             recordTimeMs: c.recordTimeMs,
             merchant: c.merchant,
             remark: c.remark,
@@ -527,7 +545,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
       setState(() {
         _hasSingleCandidate = false;
         _multiCandidates = allCandidates;
-        _infoMessage = '已离线识别图片，共提取 ${allCandidates.length} 笔账单';
+        _infoMessage = '已$providerVerb图片，共提取 ${allCandidates.length} 笔账单';
       });
       return;
     }
@@ -539,21 +557,22 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
           type: single.type,
           money: single.money,
           discount: single.discount,
+          sourceCurrency: single.sourceCurrency,
           recordTimeMs: single.recordTimeMs,
           categoryId: single.categoryId,
           assetId: single.assetId,
           remark: single.remark,
           merchantKeyword: single.merchant.trim(),
-          sourceLabel: '离线识图',
+          sourceLabel: providerBadge,
         ),
-        info: '已从图片离线识别出 1 笔账单，请核对后确认',
+        info: '已从图片$providerVerb出 1 笔账单，请核对后确认',
       );
       return;
     }
 
     // Fallback: try colloquial/payment/AI single-bill parser on extracted OCR text.
     if (fullText.trim().isNotEmpty) {
-      await _parseInputText(sourceOverride: '离线识图');
+      await _parseInputText(sourceOverride: providerBadge);
       return;
     }
 
@@ -573,6 +592,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
       _singleCategoryId = draft.categoryId;
       _singleAssetId = draft.assetId;
       _singleToAssetId = draft.toAssetId;
+      _singleSourceCurrency = draft.sourceCurrency;
       _singleTimeMs = draft.recordTimeMs;
       _merchantKeyword = cleanKeyword;
       _sourceLabel = draft.sourceLabel;
@@ -638,10 +658,8 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
           await db.select(db.assetBooks).get();
       final rules = await autoService.listRules();
 
-      final activeCategoryNames = [
-        for (final c in categories)
-          if (!c.isHide) c.name,
-      ];
+      final visibleCategories = filterVisibleCategories(categories);
+      final activeCategoryNames = [for (final c in visibleCategories) c.name];
       final boundBooks = <int, Set<int>>{};
       for (final l in links) {
         boundBooks.putIfAbsent(l.assetId, () => <int>{}).add(l.bookId);
@@ -657,11 +675,22 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
 
       // 2. Payment notification / SMS parser
       final settings = await autoService.getSettings();
+      final excludedKeywords = normalizeAutoBillExcludedKeywords(
+        settings.excludedKeywords,
+      );
+      if (matchesAutoBillExcludedKeywords(raw, excludedKeywords)) {
+        if (!mounted) return;
+        setState(() {
+          _error = '当前文本命中排除词规则，已跳过识别';
+        });
+        return;
+      }
       final payment = parsePaymentText(
         raw,
         packageOrApp: sourceOverride ?? widget.sourceApp,
         fallbackNowMs: nowMs,
         strictness: settings.captureStrictness,
+        excludedKeywords: excludedKeywords,
       );
       if (payment != null) {
         final draft = _enrichParsedSingle(
@@ -682,6 +711,17 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
           links: links,
         );
         _applySingleDraft(draft, info: '已识别支付文本（${draft.sourceLabel}）');
+        return;
+      }
+
+      if (isExplicitlyRejectedPaymentNoise(
+        raw,
+        strictness: settings.captureStrictness,
+      )) {
+        if (!mounted) return;
+        setState(() {
+          _error = '检测到验证码、未完成交易或周期汇总通知，已拦截入账';
+        });
         return;
       }
 
@@ -737,6 +777,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
                       : enriched.type,
                   money: enriched.money,
                   discount: enriched.discount,
+                  sourceCurrency: enriched.sourceCurrency,
                   recordTimeMs: enriched.recordTimeMs,
                   merchant: enriched.merchantKeyword.isEmpty
                       ? 'AI 识账'
@@ -806,6 +847,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
             type: single.type,
             money: single.money,
             discount: single.discount,
+            sourceCurrency: single.sourceCurrency,
             recordTimeMs: single.recordTimeMs,
             categoryId: single.categoryId,
             assetId: single.assetId,
@@ -857,9 +899,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
     final wantCatType = effectiveType == RecordType.income
         ? RecordType.income
         : RecordType.expense;
-    final dirCats = categories
-        .where((c) => !c.isHide && c.type == wantCatType)
-        .toList(growable: false);
+    final dirCats = filterVisibleCategories(categories, type: wantCatType);
 
     int? resolvedCatId;
     if (effectiveType != RecordType.transfer) {
@@ -870,7 +910,11 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
             ?.id;
       }
       if (resolvedCatId == null && categoryHint != null) {
-        resolvedCatId = matchCategoryByRef(dirCats, categoryHint)?.id;
+        resolvedCatId = matchCategoryByRef(
+          dirCats,
+          categoryHint,
+          includeHidden: false,
+        )?.id;
       }
       resolvedCatId ??= dirCats.firstOrNull?.id;
     }
@@ -916,6 +960,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
       type: effectiveType,
       money: money,
       discount: discount,
+      sourceCurrency: detectExplicitPaymentCurrency(rawText),
       recordTimeMs: recordTimeMs,
       categoryId: resolvedCatId,
       assetId: resolvedAssetId,
@@ -1048,7 +1093,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
       );
       Money? discount;
       final discRaw = _discountController.text.trim();
-      if (discRaw.isNotEmpty && _singleType != RecordType.transfer) {
+      if (discRaw.isNotEmpty) {
         final parsedDisc = parseUrlMoney(
           discRaw,
           fieldLabel: '优惠金额',
@@ -1063,9 +1108,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
       final wantCatType = _singleType == RecordType.income
           ? RecordType.income
           : RecordType.expense;
-      final dirCats = categories
-          .where((c) => !c.isHide && c.type == wantCatType)
-          .toList(growable: false);
+      final dirCats = filterVisibleCategories(categories, type: wantCatType);
       final validCatId = _singleType == RecordType.transfer
           ? null
           : (dirCats.any((c) => c.id == _singleCategoryId)
@@ -1109,6 +1152,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
             type: _singleType,
             money: grossMoney,
             discount: discount,
+            sourceCurrency: _singleSourceCurrency,
             categoryId: validCatId,
             assetId: validAssetId,
             toAssetId: validToAssetId,
@@ -1129,12 +1173,13 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
       final secondaryAsset = _singleType == RecordType.transfer
           ? assets.where((a) => a.id == validToAssetId).firstOrNull
           : null;
-      final extra = await _buildCurrencyExtra(
+      final (bookedNetMoney, bookedDiscount, extra) = await _buildCurrencyExtra(
         db: db,
         recordType: _singleType,
         grossMoney: grossMoney,
         netMoney: netMoney,
         discount: discount,
+        explicitSourceCurrency: _singleSourceCurrency,
         primaryAsset: primaryAsset,
         secondaryAsset: secondaryAsset,
       );
@@ -1146,6 +1191,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
         _singleType,
         grossMoney.toJson(),
         discount?.toJson(),
+        _singleSourceCurrency,
         validCatId,
         validAssetId,
         validToAssetId,
@@ -1161,7 +1207,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
         commandId: 'smart-q:$innerHash',
         draft: RecordDraft(
           type: _singleType,
-          money: netMoney,
+          money: bookedNetMoney,
           bookId: bookId,
           recordTime: _singleTimeMs,
           categoryId: _singleType == RecordType.transfer ? noRef : validCatId!,
@@ -1175,19 +1221,33 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
               ? validToAssetId!
               : noRef,
           remark: cleanRemark,
-          discount: discount,
+          discount: bookedDiscount,
           extra: extra,
         ),
       );
+
+      final bookedCode =
+          normalizeCurrency(primaryAsset?.currency) ?? baseCurrency;
+      final String bookedSymbol;
+      if (bookedCode == 'CNY') {
+        bookedSymbol = '¥';
+      } else {
+        final curRow = await (db.select(
+          db.currencies,
+        )..where((t) => t.code.equals(bookedCode))).getSingleOrNull();
+        final sym = curRow?.symbol.trim();
+        bookedSymbol = sym == null || sym.isEmpty ? '$bookedCode ' : sym;
+      }
 
       final widgetSvc = await ref.read(widgetSnapshotServiceProvider.future);
       await widgetSvc.syncToPlatform();
       ref.invalidate(widgetSnapshotProvider);
 
       if (!mounted) return;
+      final confirmToast = '已确认入账 $bookedSymbol${bookedNetMoney.decimal}';
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(SnackBar(content: Text('已确认入账 ¥${netMoney.decimal}')));
+      ).showSnackBar(SnackBar(content: Text(confirmToast)));
       if (widget.onStandaloneDone != null) {
         widget.onStandaloneDone!();
       } else {
@@ -1197,7 +1257,8 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
           _discountController.clear();
           _remarkController.clear();
           _hasSingleCandidate = false;
-          _infoMessage = '已确认入账 ¥${netMoney.decimal}';
+          _singleSourceCurrency = null;
+          _infoMessage = confirmToast;
         });
       }
     } catch (e) {
@@ -1207,12 +1268,13 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
     }
   }
 
-  Future<RecordExtra> _buildCurrencyExtra({
+  Future<(Money, Money?, RecordExtra)> _buildCurrencyExtra({
     required AppDatabase db,
     required int recordType,
     required Money grossMoney,
     required Money netMoney,
     required Money? discount,
+    required String? explicitSourceCurrency,
     required Asset? primaryAsset,
     required Asset? secondaryAsset,
   }) async {
@@ -1221,55 +1283,175 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
         normalizeCurrency(primaryAsset?.currency) ?? baseCurrency;
     final secondaryCurrency =
         normalizeCurrency(secondaryAsset?.currency) ?? baseCurrency;
+    final sourceCurrency =
+        normalizeCurrency(explicitSourceCurrency) ?? primaryCurrency;
     if (recordType == RecordType.transfer) {
-      if (primaryCurrency == baseCurrency &&
-          secondaryCurrency == baseCurrency) {
-        return extra;
+      final hasTransferDiscount =
+          discount != null && discount.storageMinor > BigInt.zero;
+      final allBaseCurrency =
+          sourceCurrency == baseCurrency &&
+          primaryCurrency == baseCurrency &&
+          secondaryCurrency == baseCurrency;
+      if (!hasTransferDiscount && allBaseCurrency) {
+        return (
+          Money.minor(netMoney.storageMinor, primaryCurrency),
+          null,
+          extra,
+        );
       }
-      final rows = await db.select(db.currencies).get();
-      final rates = RateTable.usable([
-        for (final c in rows) (code: c.code, rateToAnchor: c.rateToAnchor),
-      ]);
+      final RateTable? rates;
+      if (allBaseCurrency) {
+        rates = null;
+      } else {
+        final rows = await db.select(db.currencies).get();
+        rates = RateTable.usable([
+          for (final c in rows) (code: c.code, rateToAnchor: c.rateToAnchor),
+        ]);
+        if (sourceCurrency != baseCurrency) {
+          rates.requireValidRate(sourceCurrency);
+        }
+        if (primaryCurrency != baseCurrency) {
+          rates.requireValidRate(primaryCurrency);
+        }
+        if (secondaryCurrency != baseCurrency) {
+          rates.requireValidRate(secondaryCurrency);
+        }
+      }
+      final grossInFromAc = sourceCurrency == primaryCurrency
+          ? grossMoney.storageMinor
+          : rates!.convertStrict(
+              grossMoney.storageMinor,
+              sourceCurrency,
+              primaryCurrency,
+            );
+      if (grossInFromAc > maxKeypadAmountMinor) {
+        throw const Failure(FailureCode.validation, '折算后金额超出上限');
+      }
+      final BigInt discountInFromAc;
+      if (!hasTransferDiscount) {
+        discountInFromAc = BigInt.zero;
+      } else if (sourceCurrency == primaryCurrency) {
+        discountInFromAc = discount.storageMinor;
+      } else if (discount.storageMinor >= grossMoney.storageMinor) {
+        discountInFromAc = grossInFromAc;
+      } else {
+        final converted = rates!.convertStrict(
+          discount.storageMinor,
+          sourceCurrency,
+          primaryCurrency,
+          requirePositiveWhenNonZero: false,
+        );
+        discountInFromAc = converted > grossInFromAc
+            ? grossInFromAc
+            : converted;
+      }
+      final actualOutMinor = grossInFromAc - discountInFromAc;
       final targetMinor = primaryCurrency == secondaryCurrency
-          ? netMoney.storageMinor
-          : rates.convertStrict(
-              netMoney.storageMinor,
+          ? grossInFromAc
+          : rates!.convertStrict(
+              grossInFromAc,
               primaryCurrency,
               secondaryCurrency,
             );
-      extra.currency = billSnapshot(
-        source: primaryCurrency,
-        sourceMinor: netMoney.storageMinor,
-        account: secondaryCurrency,
-        assetMinor: targetMinor,
-        rates: rates,
-        strict: true,
-      );
-      return extra;
+      if (targetMinor > maxKeypadAmountMinor) {
+        throw const Failure(FailureCode.validation, '折算后目标金额超出上限');
+      }
+      if (discountInFromAc > BigInt.zero) {
+        final actualOutInBase = actualOutMinor == BigInt.zero
+            ? BigInt.zero
+            : (primaryCurrency == baseCurrency
+                  ? actualOutMinor
+                  : rates!.convertStrict(
+                      actualOutMinor,
+                      primaryCurrency,
+                      baseCurrency,
+                    ));
+        final discountInToAc = primaryCurrency == secondaryCurrency
+            ? discountInFromAc
+            : rates!.convertStrict(
+                discountInFromAc,
+                primaryCurrency,
+                secondaryCurrency,
+                requirePositiveWhenNonZero: false,
+              );
+        final discountInBase = primaryCurrency == baseCurrency
+            ? discountInFromAc
+            : (secondaryCurrency == baseCurrency
+                  ? discountInToAc
+                  : rates!.convertStrict(
+                      discountInFromAc,
+                      primaryCurrency,
+                      baseCurrency,
+                      requirePositiveWhenNonZero: false,
+                    ));
+        extra.currency = CurrencySnapshot(
+          sourceCode: primaryCurrency,
+          sourceGross: actualOutMinor,
+          assetCode: secondaryCurrency,
+          assetNet: targetMinor,
+          baseCode: baseCurrency,
+          baseAmount: actualOutInBase,
+          assetDiscount: discountInToAc,
+          baseDiscount: discountInBase,
+        );
+        return (
+          Money.minor(actualOutMinor, primaryCurrency),
+          Money.minor(discountInFromAc, primaryCurrency),
+          extra,
+        );
+      }
+      if (primaryCurrency != baseCurrency ||
+          secondaryCurrency != baseCurrency) {
+        extra.currency = billSnapshot(
+          source: primaryCurrency,
+          sourceMinor: actualOutMinor,
+          account: secondaryCurrency,
+          assetMinor: targetMinor,
+          rates: rates!,
+          strict: true,
+        );
+      }
+      return (Money.minor(actualOutMinor, primaryCurrency), null, extra);
     }
-    if (primaryCurrency != baseCurrency) {
-      final rows = await db.select(db.currencies).get();
-      final rates = RateTable.usable([
-        for (final c in rows) (code: c.code, rateToAnchor: c.rateToAnchor),
-      ]);
-      final discMinor =
-          (recordType == RecordType.expense ||
-                  recordType == RecordType.income) &&
-              discount != null &&
-              discount.storageMinor > BigInt.zero
-          ? discount.storageMinor
-          : null;
-      extra.currency = billSnapshot(
-        source: primaryCurrency,
-        sourceMinor: grossMoney.storageMinor,
-        account: primaryCurrency,
-        assetMinor: netMoney.storageMinor,
-        discountMinor: discMinor,
-        rates: rates,
-        strict: true,
+    if (sourceCurrency == baseCurrency && primaryCurrency == baseCurrency) {
+      return (
+        Money.minor(netMoney.storageMinor, primaryCurrency),
+        discount,
+        extra,
       );
     }
-    return extra;
+    final rows = await db.select(db.currencies).get();
+    final rates = RateTable.usable([
+      for (final c in rows) (code: c.code, rateToAnchor: c.rateToAnchor),
+    ]);
+    final discMinor =
+        (recordType == RecordType.expense || recordType == RecordType.income) &&
+            discount != null &&
+            discount.storageMinor > BigInt.zero
+        ? discount.storageMinor
+        : null;
+    final assetNetMinor = sourceCurrency == primaryCurrency
+        ? netMoney.storageMinor
+        : (netMoney.storageMinor == BigInt.zero
+              ? BigInt.zero
+              : rates.convertStrict(
+                  netMoney.storageMinor,
+                  sourceCurrency,
+                  primaryCurrency,
+                ));
+    if (assetNetMinor > maxKeypadAmountMinor) {
+      throw const Failure(FailureCode.validation, '折算后金额超出上限');
+    }
+    extra.currency = billSnapshot(
+      source: sourceCurrency,
+      sourceMinor: grossMoney.storageMinor,
+      account: primaryCurrency,
+      assetMinor: assetNetMinor,
+      discountMinor: discMinor,
+      rates: rates,
+      strict: true,
+    );
+    return (Money.minor(assetNetMinor, primaryCurrency), discount, extra);
   }
 
   void _updateMultiCandidate(int index, OcrBillCandidate updated) {
@@ -1398,9 +1580,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
     final wantCatType = _singleType == RecordType.income
         ? RecordType.income
         : RecordType.expense;
-    final dirCats = categories
-        .where((c) => !c.isHide && c.type == wantCatType)
-        .toList(growable: false);
+    final dirCats = filterVisibleCategories(categories, type: wantCatType);
     final validSingleCatId = dirCats.any((c) => c.id == _singleCategoryId)
         ? _singleCategoryId
         : dirCats.firstOrNull?.id;
@@ -1410,6 +1590,19 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
     final validSingleToAssetId = assets.any((a) => a.id == _singleToAssetId)
         ? _singleToAssetId
         : null;
+    final selectedSingleAssetCurr = normalizeCurrency(
+      assets.where((a) => a.id == validSingleAssetId).firstOrNull?.currency,
+    );
+    final effectiveSingleCurr =
+        normalizeCurrency(_singleSourceCurrency) ??
+        selectedSingleAssetCurr ??
+        baseCurrency;
+    final singleAmountLabel = effectiveSingleCurr == 'CNY'
+        ? '金额（元）'
+        : '金额（$effectiveSingleCurr）';
+    final singleDiscountLabel = effectiveSingleCurr == 'CNY'
+        ? '优惠减免（元，可选）'
+        : '优惠减免（$effectiveSingleCurr，可选）';
     final validDefaultBatchAssetId =
         assets.any((a) => a.id == _defaultBatchAssetId)
         ? _defaultBatchAssetId
@@ -1696,10 +1889,9 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
                       keyboardType: const TextInputType.numberWithOptions(
                         decimal: true,
                       ),
-                      decoration: const InputDecoration(labelText: '金额（元）'),
+                      decoration: InputDecoration(labelText: singleAmountLabel),
                     ),
-                    if (_discountController.text.trim().isNotEmpty &&
-                        _singleType != RecordType.transfer) ...[
+                    if (_discountController.text.trim().isNotEmpty) ...[
                       const SizedBox(height: 12),
                       TextField(
                         key: const Key('smart_quick_discount_input'),
@@ -1707,8 +1899,8 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
                         keyboardType: const TextInputType.numberWithOptions(
                           decimal: true,
                         ),
-                        decoration: const InputDecoration(
-                          labelText: '优惠减免（元，可选）',
+                        decoration: InputDecoration(
+                          labelText: singleDiscountLabel,
                         ),
                       ),
                     ],
@@ -1902,18 +2094,31 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
                         _updateMultiCandidate(candidate.index, next),
                     onEditDetail: () => _editMultiCandidate(candidate),
                     onFillSingle: widget.prefillMode
-                        ? () => widget.onPrefilled?.call(
-                            SmartQuickPrefillResult(
+                        ? () {
+                            final candCats = filterVisibleCategories(
+                              categories,
                               type: candidate.type,
-                              money: candidate.money,
-                              discount: candidate.discount,
-                              categoryId: candidate.categoryId,
-                              assetId:
-                                  candidate.assetId ?? _defaultBatchAssetId,
-                              remark: candidate.remark,
-                              recordTimeMs: candidate.recordTimeMs,
-                            ),
-                          )
+                            );
+                            final fillCatId =
+                                candCats.any(
+                                  (c) => c.id == candidate.categoryId,
+                                )
+                                ? candidate.categoryId
+                                : candCats.firstOrNull?.id;
+                            widget.onPrefilled?.call(
+                              SmartQuickPrefillResult(
+                                type: candidate.type,
+                                money: candidate.money,
+                                discount: candidate.discount,
+                                sourceCurrency: candidate.sourceCurrency,
+                                categoryId: fillCatId,
+                                assetId:
+                                    candidate.assetId ?? _defaultBatchAssetId,
+                                remark: candidate.remark,
+                                recordTimeMs: candidate.recordTimeMs,
+                              ),
+                            );
+                          }
                         : null,
                   ),
                   const SizedBox(height: 8),
@@ -1957,15 +2162,28 @@ class MultiCandidateCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final dirCats = categories
-        .where((c) => !c.isHide && c.type == candidate.type)
-        .toList(growable: false);
+    final dirCats = filterVisibleCategories(categories, type: candidate.type);
     final validCatId = dirCats.any((c) => c.id == candidate.categoryId)
         ? candidate.categoryId
         : dirCats.firstOrNull?.id;
     final validAssetId = assets.any((a) => a.id == candidate.assetId)
         ? candidate.assetId
         : null;
+    final candCurr =
+        normalizeCurrency(candidate.sourceCurrency) ??
+        normalizeCurrency(
+          assets.where((a) => a.id == validAssetId).firstOrNull?.currency,
+        ) ??
+        baseCurrency;
+    final candSymbol = switch (candCurr) {
+      'CNY' => '¥',
+      'USD' => r'$',
+      'EUR' => '€',
+      'GBP' => '£',
+      'HKD' => r'HK$',
+      'JPY' => 'JP¥',
+      _ => '$candCurr ',
+    };
 
     return _TonalCard(
       key: Key('${keyPrefix}_candidate_${candidate.index}'),
@@ -1997,10 +2215,10 @@ class MultiCandidateCard extends StatelessWidget {
                     final nextType = candidate.type == RecordType.income
                         ? RecordType.expense
                         : RecordType.income;
-                    final nextCat = categories
-                        .where((c) => !c.isHide && c.type == nextType)
-                        .firstOrNull
-                        ?.id;
+                    final nextCat = filterVisibleCategories(
+                      categories,
+                      type: nextType,
+                    ).firstOrNull?.id;
                     onChanged(
                       candidate.copyWith(type: nextType, categoryId: nextCat),
                     );
@@ -2019,7 +2237,7 @@ class MultiCandidateCard extends StatelessWidget {
                 ),
                 const SizedBox(width: 6),
                 Text(
-                  '¥${candidate.money.decimal}',
+                  '$candSymbol${candidate.money.decimal}',
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.bold,
                   ),
@@ -2080,6 +2298,7 @@ class MultiCandidateCard extends StatelessWidget {
                       type: candidate.type,
                       money: candidate.money,
                       discount: candidate.discount,
+                      sourceCurrency: candidate.sourceCurrency,
                       recordTimeMs: candidate.recordTimeMs,
                       merchant: candidate.merchant,
                       remark: candidate.remark,

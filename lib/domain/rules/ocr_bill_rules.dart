@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../../core/failure.dart';
 import '../../core/money.dart';
 import '../model/codes.dart';
+import 'auto_map_rules.dart' show detectExplicitPaymentCurrency;
 import 'smart_bill_nlp_rules.dart'
     show SmartBillConfidence, parseNaturalLanguageBill;
 
@@ -260,6 +261,7 @@ final class OcrBillCandidate {
     this.accountHint,
     this.categoryId,
     this.assetId,
+    this.sourceCurrency,
     this.selected = true,
   });
 
@@ -274,6 +276,7 @@ final class OcrBillCandidate {
   final String? accountHint;
   final int? categoryId;
   final int? assetId;
+  final String? sourceCurrency;
   final bool selected;
 
   OcrBillCandidate copyWith({
@@ -287,6 +290,7 @@ final class OcrBillCandidate {
     String? accountHint,
     int? categoryId,
     int? assetId,
+    String? sourceCurrency,
     bool? selected,
   }) => OcrBillCandidate(
     index: index,
@@ -300,6 +304,7 @@ final class OcrBillCandidate {
     accountHint: accountHint ?? this.accountHint,
     categoryId: categoryId ?? this.categoryId,
     assetId: assetId ?? this.assetId,
+    sourceCurrency: sourceCurrency ?? this.sourceCurrency,
     selected: selected ?? this.selected,
   );
 }
@@ -357,6 +362,11 @@ final RegExp _detailMarker = RegExp(
   r'^(?:支付时间|交易时间|创建时间|付款时间|支付方式|付款方式|当前状态|交易状态|商品说明|商品|收单机构|交易单号|订单号|商户单号)',
 );
 
+final RegExp _detailHeadlineAmountLine = RegExp(
+  r'^(?:([+-])\s*(?:HK\$|US\$|[¥￥$€£]|(?:USD|HKD|EUR|GBP|JPY|CNY|RMB)\s*)?|(?:HK\$|US\$|[¥￥$€£]|(?:USD|HKD|EUR|GBP|JPY)\s+)\s*([+-])?)\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])$',
+  caseSensitive: false,
+);
+
 OcrBillCandidate? _parseBillDetailCandidate(
   List<String> lines, {
   required String fullText,
@@ -367,38 +377,63 @@ OcrBillCandidate? _parseBillDetailCandidate(
   if (markerCount < 2) return null;
   final amountLines = <int>[];
   for (var i = 0; i < lines.length; i++) {
-    if (_signedAmountWholeLine.hasMatch(lines[i])) amountLines.add(i);
+    if (_detailHeadlineAmountLine.hasMatch(lines[i])) amountLines.add(i);
   }
   if (amountLines.length != 1) return null;
   final idx = amountLines.single;
-  final m = _signedAmountWholeLine.firstMatch(lines[idx])!;
-  final money = _parsePositiveMoney(m.group(2)!);
+  final m = _detailHeadlineAmountLine.firstMatch(lines[idx])!;
+  final sign = m.group(1) ?? m.group(2);
+  final money = _parsePositiveMoney(m.group(3)!);
   if (money == null) return null;
 
+  final wrappedValueLineIndices = <int>{};
   String? valueOf(RegExp key) {
-    for (final line in lines) {
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
       final km = key.firstMatch(line);
       if (km != null) {
-        final v = line.substring(km.end).replaceFirst(RegExp(r'^[：:\s]+'), '');
-        if (v.trim().isNotEmpty) return v.trim();
+        final inlineVal = line
+            .substring(km.end)
+            .replaceFirst(RegExp(r'^[：:\s]+'), '')
+            .trim();
+        if (inlineVal.isNotEmpty) return inlineVal;
+        if (i + 1 < lines.length) {
+          final nextLine = lines[i + 1].trim();
+          if (nextLine.isNotEmpty &&
+              !_detailMarker.hasMatch(nextLine) &&
+              !_detailHeadlineAmountLine.hasMatch(nextLine) &&
+              !_isLedgerNoiseLine(nextLine)) {
+            wrappedValueLineIndices.add(i + 1);
+            if (i + 2 < lines.length &&
+                RegExp(
+                  r'^\d{1,2}:\d{2}(?::\d{2})?$',
+                ).hasMatch(lines[i + 2].trim())) {
+              wrappedValueLineIndices.add(i + 2);
+              return '$nextLine ${lines[i + 2].trim()}';
+            }
+            return nextLine;
+          }
+        }
       }
     }
     return null;
   }
 
+  final goods = valueOf(RegExp(r'^(?:商品说明|商品)'));
+  final timeText = valueOf(RegExp(r'^(?:支付时间|交易时间|创建时间|付款时间)'));
+  final account = valueOf(RegExp(r'^(?:支付方式|付款方式)'));
+
   var merchant = '账单识别';
   for (var i = idx - 1; i >= 0; i--) {
+    if (wrappedValueLineIndices.contains(i)) continue;
     final line = lines[i];
     if (_isLedgerNoiseLine(line) || _detailMarker.hasMatch(line)) continue;
     if (RegExp(r'^(?:账单详情|交易详情|全部账单)$').hasMatch(line)) continue;
     merchant = line.length <= 32 ? line : line.substring(0, 32);
     break;
   }
-  final goods = valueOf(RegExp(r'^(?:商品说明|商品)'));
-  final timeText = valueOf(RegExp(r'^(?:支付时间|交易时间|创建时间|付款时间)'));
-  final account = valueOf(RegExp(r'^(?:支付方式|付款方式)'));
   final isIncome =
-      m.group(1) == '+' || RegExp(r'收款|退款|入账|收入').hasMatch(fullText);
+      sign == '+' || RegExp(r'收款(?!方|人|码)|退款|入账|收入').hasMatch(fullText);
   final remark = goods != null && goods != merchant
       ? '$merchant $goods'
       : merchant;
@@ -417,6 +452,9 @@ OcrBillCandidate? _parseBillDetailCandidate(
         _inferOcrCategory(merchant) ??
         (goods == null ? null : _inferOcrCategory(goods)),
     accountHint: account,
+    sourceCurrency:
+        detectExplicitPaymentCurrency(lines[idx]) ??
+        detectExplicitPaymentCurrency(fullText),
   );
 }
 
@@ -443,6 +481,7 @@ List<OcrBillCandidate> _parseColloquialLines(
         remark: remark,
         categoryHint: parsed.categoryHint,
         accountHint: parsed.assetHint,
+        sourceCurrency: detectExplicitPaymentCurrency(line),
       ),
     );
   }
@@ -450,11 +489,13 @@ List<OcrBillCandidate> _parseColloquialLines(
 }
 
 final RegExp _signedAmountInline = RegExp(
-  r'(?:^|\s)([+-])\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{1,2})(?![\d.])(?=\s|$)',
+  r'(?:^|\s)([+-])\s*(?:HK\$|US\$|[¥￥$€£]|(?:USD|HKD|EUR|GBP|JPY|CNY|RMB)\s*)?\s*((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{1,2})(?![\d.])(?=\s|$)',
+  caseSensitive: false,
 );
 
 final RegExp _signedAmountWholeLine = RegExp(
-  r'^([+-])\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])$',
+  r'^([+-])\s*(?:HK\$|US\$|[¥￥$€£]|(?:USD|HKD|EUR|GBP|JPY|CNY|RMB)\s*)?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])$',
+  caseSensitive: false,
 );
 
 bool _isLedgerNoiseLine(String line) {
@@ -518,6 +559,7 @@ List<OcrBillCandidate> _parseLedgerListCandidates(
             merchant: merchant,
             remark: merchant,
             categoryHint: catHint,
+            sourceCurrency: detectExplicitPaymentCurrency(line),
           ),
         );
         pendingTexts.clear();
@@ -548,6 +590,7 @@ List<OcrBillCandidate> _parseLedgerListCandidates(
             merchant: merchant,
             remark: merchant,
             categoryHint: _inferOcrCategory(merchant),
+            sourceCurrency: detectExplicitPaymentCurrency(line),
           ),
         );
         pendingTexts.clear();
@@ -627,6 +670,7 @@ OcrBillCandidate? _parseSingleReceiptCandidate(
     merchant: merchant,
     remark: merchant,
     categoryHint: _inferOcrCategory(merchant) ?? _inferOcrCategory(fullText),
+    sourceCurrency: detectExplicitPaymentCurrency(fullText),
   );
 }
 

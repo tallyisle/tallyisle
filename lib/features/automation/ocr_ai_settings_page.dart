@@ -228,7 +228,13 @@ class _EditCandidatePanelState extends State<_EditCandidatePanel> {
             key: const Key('ocr_edit_amount_input'),
             controller: _amountController,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: const InputDecoration(labelText: '金额（元）'),
+            decoration: InputDecoration(
+              labelText:
+                  widget.candidate.sourceCurrency == null ||
+                      widget.candidate.sourceCurrency == 'CNY'
+                  ? '金额（元）'
+                  : '金额（${widget.candidate.sourceCurrency}）',
+            ),
           ),
           const SizedBox(height: 12),
           TextField(

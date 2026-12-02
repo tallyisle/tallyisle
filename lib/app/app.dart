@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart' show ImperativeRouteMatch;
 
 import '../core/app_version.dart';
+import '../core/failure.dart';
 import '../data/automation/mcp_server_service.dart';
 import '../data/backup/backup_sync_scheduler.dart';
 import '../data/backup/tally_backup_service.dart';
@@ -16,7 +17,8 @@ import '../domain/model/codes.dart';
 import '../domain/rules/app_lock_rules.dart';
 import '../domain/rules/app_settings_rules.dart';
 import '../domain/rules/cloud_sync_rules.dart';
-import '../domain/rules/url_scheme_rules.dart' show autoBillDraftsRoute;
+import '../domain/rules/url_scheme_rules.dart'
+    show autoBillDraftsRoute, autoBillHubRoute;
 import '../features/automation/automation_providers.dart';
 import '../features/backup/backup_providers.dart';
 import '../features/backup/post_restore_refresh.dart';
@@ -238,6 +240,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   StreamSubscription<SyncBackoffState>? _backoffStateSub;
   StreamSubscription<DatabaseReplaceEvent>? _dbReplacedSub;
   AppDatabase? _subscribedDb;
+  final List<String> _deferredLaunchRoutes = <String>[];
   final List<String> _deferredDeepLinks = <String>[];
   final List<AutoBillSharedPayload> _deferredSharedPayloads =
       <AutoBillSharedPayload>[];
@@ -708,9 +711,14 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
 
   void _attachLaunchRouteListener() {
     final scheduler = ref.read(reminderSchedulerProvider);
-    _launchRouteSub ??= scheduler.onLaunchRoute.listen(_handleLaunchRoute);
+    _launchRouteSub ??= scheduler.onLaunchRoute.listen(
+      (route) => unawaited(_handleLiveLaunchRoute(route)),
+    );
 
     final autoBridge = ref.read(autoBillBridgeProvider);
+    if (autoBridge is LiveGatedAutoBillBridge) {
+      autoBridge.setLiveDeliveryGate(() async => !(await _isAppLockedNow()));
+    }
     _deepLinkSub ??= autoBridge.onDeepLink.listen(
       (uri) => unawaited(_handleDeepLink(uri)),
     );
@@ -741,6 +749,17 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     }
   }
 
+  Future<void> _handleLiveLaunchRoute(String? route) async {
+    if (_disposed || !mounted || route == null || route.isEmpty) return;
+    if (await _isAppLockedNow()) {
+      if (_deferredLaunchRoutes.length < _maxDeferredExternalItems) {
+        _deferredLaunchRoutes.add(route);
+      }
+      return;
+    }
+    _handleLaunchRoute(route);
+  }
+
   Future<void> _handleSharedPayload(AutoBillSharedPayload payload) async {
     if (_disposed || !mounted || !payload.isValid) return;
     if (await _isAppLockedNow()) {
@@ -753,6 +772,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     switch (payload.kind) {
       case AutoBillSharedPayloadKind.shortcut:
         final target = switch (payload.shortcutAction) {
+          AutoBillShortcutAction.home => '/',
           AutoBillShortcutAction.newRecord => '/record/new',
           AutoBillShortcutAction.smartBill => '/automation/smart-bill',
           AutoBillShortcutAction.ocrBill => '/automation/ocr',
@@ -788,6 +808,22 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
         _handleLaunchRoute(res.targetRoute);
       }
       await _refreshWidgetSnapshotBestEffort();
+    } on Failure catch (f) {
+      if (_disposed || !mounted) return;
+      if (event.draftId != null) {
+        _handleLaunchRoute(
+          Uri(
+            path: autoBillHubRoute,
+            queryParameters: {'draftId': '${event.draftId}'},
+          ).toString(),
+        );
+      }
+      final navContext = router.routerDelegate.navigatorKey.currentContext;
+      if (navContext != null && navContext.mounted) {
+        ScaffoldMessenger.maybeOf(
+          navContext,
+        )?.showSnackBar(SnackBar(content: Text(f.message)));
+      }
     } catch (_) {
       // Non-blocking prompt action execution.
     }
@@ -902,6 +938,13 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   ) async {
     await safeStep(() async {
       if (await _isAppLockedNow()) return;
+      if (_deferredLaunchRoutes.isNotEmpty) {
+        final queued = List<String>.of(_deferredLaunchRoutes);
+        _deferredLaunchRoutes.clear();
+        for (final route in queued) {
+          _handleLaunchRoute(route);
+        }
+      }
       final scheduler = ref.read(reminderSchedulerProvider);
       final pending = await scheduler.consumePendingLaunchRoute();
       _handleLaunchRoute(pending);
@@ -965,6 +1008,13 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       for (final r in actionResults) {
         if (r.targetRoute != null) {
           _handleLaunchRoute(r.targetRoute);
+        } else if (!r.succeeded && r.draftId != null) {
+          _handleLaunchRoute(
+            Uri(
+              path: autoBillHubRoute,
+              queryParameters: {'draftId': '${r.draftId}'},
+            ).toString(),
+          );
         }
       }
       if (_deferredCapturedEvents.isNotEmpty) {
@@ -1097,6 +1147,13 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       for (final r in actionResults) {
         if (r.targetRoute != null) {
           _handleLaunchRoute(r.targetRoute);
+        } else if (!r.succeeded && r.draftId != null) {
+          _handleLaunchRoute(
+            Uri(
+              path: autoBillHubRoute,
+              queryParameters: {'draftId': '${r.draftId}'},
+            ).toString(),
+          );
         }
       }
     });
@@ -1352,6 +1409,12 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     _sharedPayloadSub = null;
     unawaited(_promptActionSub?.cancel());
     _promptActionSub = null;
+    try {
+      final autoBridge = ref.read(autoBillBridgeProvider);
+      if (autoBridge is LiveGatedAutoBillBridge) {
+        autoBridge.setLiveDeliveryGate(null);
+      }
+    } catch (_) {}
     router.dispose();
     super.dispose();
   }
@@ -1368,6 +1431,10 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     ref.listen<AsyncValue<AppSettings>>(appSettingsProvider, (prev, next) {
       if (!_didEvaluateStartupQuickRecord && next.hasValue) {
         _scheduleStartupQuickRecordEvaluation();
+      }
+      if (prev?.value?.hideAssetMoney != next.value?.hideAssetMoney &&
+          next.hasValue) {
+        unawaited(_refreshWidgetSnapshotBestEffort());
       }
     });
     ref.listen<AsyncValue<AppLockConfig>>(appLockConfigProvider, (prev, next) {
@@ -1498,10 +1565,11 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
             },
           ),
         );
+        final rootScoped = TallyRootAutoBillLifecycleScope(child: scoped);
         if (!isDesktop) {
-          return scoped;
+          return rootScoped;
         }
-        return Theme(data: _buildDesktopTheme(baseTheme), child: scoped);
+        return Theme(data: _buildDesktopTheme(baseTheme), child: rootScoped);
       },
       routerConfig: router,
     );

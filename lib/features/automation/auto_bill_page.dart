@@ -5,11 +5,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/adaptive.dart';
 import '../../app/providers.dart';
+import '../../core/failure.dart';
 import '../../core/money.dart';
+import '../../data/automation/auto_bill_service.dart'
+    show RecentAutoConfirmedBill;
 import '../../data/automation/ocr_service.dart';
 import '../../data/db/database.dart';
 import '../../domain/model/codes.dart';
+import '../../domain/rules/asset_overview.dart' show normalizeCurrency;
 import '../../domain/rules/auto_map_rules.dart';
+import '../../domain/rules/currency_rates.dart' show baseCurrency;
 import '../../domain/rules/ocr_bill_rules.dart';
 import '../../domain/rules/smart_bill_nlp_rules.dart';
 import '../../domain/rules/url_scheme_rules.dart' show parseUrlMoney;
@@ -18,11 +23,29 @@ import '../common/catalog_icons.dart';
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import '../receipt/receipt_diy_providers.dart';
+import '../security/app_lock_providers.dart' show appLockSessionProvider;
 import 'automation_providers.dart';
 import 'ocr_ai_settings_page.dart';
 import 'smart_quick_sheet.dart';
 
 export 'ocr_ai_settings_page.dart' show showAutomationAdaptiveSheetOrDialog;
+
+final _allRecordCategoriesProvider = StreamProvider<List<RecordCategory>>((
+  ref,
+) async* {
+  final db = await ref.watch(databaseProvider.future);
+  yield* db.select(db.recordCategories).watch();
+});
+
+String _currencySymbolForDraftCode(String? code) => switch (code) {
+  'USD' => r'$',
+  'EUR' => '€',
+  'GBP' => '£',
+  'HKD' => r'HK$',
+  'JPY' => 'JP¥',
+  null || '' || 'CNY' => '¥',
+  _ => '$code ',
+};
 
 /// Unified Smart-Bill, OCR & Auto-Bookkeeping 3-Tab Hub (`F-020`, `F-021`):
 /// - Tab 0 (`智能识账`): pluggable OCR/AI status header + colloquial/SMS/image
@@ -123,6 +146,10 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      if (TallyRootAutoBillLifecycleScope.isManaged(context)) {
+        _invalidatePermissionProviders();
+        return;
+      }
       unawaited(_pullCapturedEvents());
       _subscribeLiveEvents();
     });
@@ -150,8 +177,20 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      if (mounted && TallyRootAutoBillLifecycleScope.isManaged(context)) {
+        _invalidatePermissionProviders();
+        return;
+      }
       unawaited(_pullCapturedEvents());
     }
+  }
+
+  void _invalidatePermissionProviders() {
+    if (!mounted) return;
+    ref
+      ..invalidate(accessibilityStatusProvider)
+      ..invalidate(notificationListenerStatusProvider)
+      ..invalidate(overlayPermissionStatusProvider);
   }
 
   void _subscribeLiveEvents() {
@@ -159,8 +198,15 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
     _liveSub = bridge.onCapturedEvent.listen((event) async {
       if (!mounted) return;
       try {
+        final lifecycle = WidgetsBinding.instance.lifecycleState;
+        final isBackground =
+            lifecycle != null && lifecycle != AppLifecycleState.resumed;
         final service = await ref.read(autoBillServiceProvider.future);
-        await service.ingestCapturedEvent(event, index: _nonce++);
+        await service.ingestCapturedEvent(
+          event,
+          index: _nonce++,
+          forceDraftOnly: isBackground,
+        );
       } catch (_) {
         // Non-payment capture noise is safely ignored.
       }
@@ -169,19 +215,21 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
 
   Future<void> _pullCapturedEvents() async {
     try {
+      final isLocked = await ref
+          .read(appLockSessionProvider.notifier)
+          .evaluateEffectiveLockedAsync();
+      if (isLocked) return;
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      final isBackground =
+          lifecycle != null && lifecycle != AppLifecycleState.resumed;
       final service = await ref.read(autoBillServiceProvider.future);
       await service.consumeAndExecutePendingPromptActions();
-      await service.ingestCapturedEvents();
+      await service.ingestCapturedEvents(forceDraftOnly: isBackground);
       await service.syncNativeConfig();
     } catch (_) {
       // Non-blocking: permission providers must still refresh in finally.
     } finally {
-      if (mounted) {
-        ref
-          ..invalidate(accessibilityStatusProvider)
-          ..invalidate(notificationListenerStatusProvider)
-          ..invalidate(overlayPermissionStatusProvider);
-      }
+      _invalidatePermissionProviders();
     }
   }
 
@@ -460,6 +508,30 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
     );
   }
 
+  Future<void> _undoAutoConfirmedBill(RecentAutoConfirmedBill item) async {
+    try {
+      final service = await ref.read(autoBillServiceProvider.future);
+      await service.undoAutoConfirmedRecord(
+        commandId: _commandIds.forPayload([
+          'undo-auto-bill',
+          item.recordId,
+          _nonce++,
+        ]),
+        recordId: item.recordId,
+      );
+      await syncDesktopWidgetsBestEffort(ref);
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已撤销入账并移回待确认账单')));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(safeMessage(e))));
+    }
+  }
+
   Future<void> _deleteRule(AutoMapRule rule) async {
     final ok = await confirm(
       context,
@@ -497,6 +569,7 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
     final settings =
         ref.watch(autoBillSettingsProvider).value ?? const AutoBillSettings();
     final draftsAsync = ref.watch(autoBillDraftsProvider);
+    final recentAutoAsync = ref.watch(recentAutoConfirmedBillsProvider);
     final rulesAsync = ref.watch(autoMapRulesProvider);
     final ocrProvider =
         ref.watch(ocrProviderInstanceProvider).value ??
@@ -507,8 +580,11 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
         ref.watch(aiBillParserConfigProvider).value ??
         const AiBillParserConfig();
     final bookId = ref.watch(currentBookIdProvider).value ?? 1;
+    final books = ref.watch(booksProvider).value ?? const <AccountBook>[];
     final categories =
         ref.watch(categoriesProvider(bookId)).value ?? const <RecordCategory>[];
+    final allCategories =
+        ref.watch(_allRecordCategoriesProvider).value ?? categories;
     final assets = ref.watch(assetsProvider).value ?? const <Asset>[];
 
     ref.listen<AsyncValue<List<RecordCategory>>>(categoriesProvider(bookId), (
@@ -690,20 +766,25 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
           _DraftsTabView(
             platformHeader: buildTopPlatformHeader(),
             draftsAsync: draftsAsync,
+            recentAutoConfirmed:
+                recentAutoAsync.value ?? const <RecentAutoConfirmedBill>[],
             accessibilitySupported: accessibilitySupported,
-            categories: categories,
-            assets: fundingAssets,
+            categories: allCategories,
+            assets: assets,
             onConfirmAll: _confirmAllDrafts,
             onClearAll: _clearAllDrafts,
             onQuickConfirm: _quickConfirmDraft,
             onEditConfirm: (d) =>
                 _openEditConfirmDialog(d, categories, fundingAssets),
             onDelete: _deleteDraft,
+            onUndoAutoConfirmed: _undoAutoConfirmedBill,
           ),
           _RulesTabView(
             rulesAsync: rulesAsync,
-            categories: categories,
-            assets: fundingAssets,
+            categories: allCategories,
+            assets: assets,
+            books: books,
+            currentBookId: bookId,
             onAddRule: () => _openRuleDialog(
               categories: categories,
               assets: fundingAssets,
@@ -1964,6 +2045,7 @@ class _DraftsTabView extends StatelessWidget {
   const _DraftsTabView({
     required this.platformHeader,
     required this.draftsAsync,
+    required this.recentAutoConfirmed,
     required this.accessibilitySupported,
     required this.categories,
     required this.assets,
@@ -1972,10 +2054,12 @@ class _DraftsTabView extends StatelessWidget {
     required this.onQuickConfirm,
     required this.onEditConfirm,
     required this.onDelete,
+    required this.onUndoAutoConfirmed,
   });
 
   final Widget platformHeader;
   final AsyncValue<List<AutoBillDraft>> draftsAsync;
+  final List<RecentAutoConfirmedBill> recentAutoConfirmed;
   final bool accessibilitySupported;
   final List<RecordCategory> categories;
   final List<Asset> assets;
@@ -1984,6 +2068,7 @@ class _DraftsTabView extends StatelessWidget {
   final ValueChanged<AutoBillDraft> onQuickConfirm;
   final ValueChanged<AutoBillDraft> onEditConfirm;
   final ValueChanged<AutoBillDraft> onDelete;
+  final ValueChanged<RecentAutoConfirmedBill> onUndoAutoConfirmed;
 
   @override
   Widget build(BuildContext context) {
@@ -1994,6 +2079,7 @@ class _DraftsTabView extends StatelessWidget {
     }
 
     final catById = {for (final c in categories) c.id: c};
+    final assetById = {for (final a in assets) a.id: a};
     final assetMap = {for (final a in assets) a.id: a.name};
     final drafts = draftsAsync.value;
 
@@ -2101,6 +2187,20 @@ class _DraftsTabView extends StatelessWidget {
                     shortTime,
                   ].join(' · ');
 
+                  final rawSrcCurr = draft.raw['sourceCurrency'];
+                  final draftCurr =
+                      (rawSrcCurr is String
+                          ? normalizeCurrency(rawSrcCurr)
+                          : null) ??
+                      detectExplicitPaymentCurrency(draft.rawText) ??
+                      normalizeCurrency(
+                        draft.assetId != null
+                            ? assetById[draft.assetId]?.currency
+                            : null,
+                      ) ??
+                      baseCurrency;
+                  final draftSym = _currencySymbolForDraftCode(draftCurr);
+
                   return _TonalCard(
                     key: Key('auto_bill_draft_${draft.id}'),
                     margin: EdgeInsets.zero,
@@ -2158,7 +2258,7 @@ class _DraftsTabView extends StatelessWidget {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Text(
-                                  '¥${draft.money.decimal}',
+                                  '$draftSym${draft.money.decimal}',
                                   style: theme.textTheme.titleMedium?.copyWith(
                                     fontWeight: FontWeight.w600,
                                     fontFeatures: const [
@@ -2221,6 +2321,98 @@ class _DraftsTabView extends StatelessWidget {
               ),
               const SizedBox(height: 8),
             ],
+          if (recentAutoConfirmed.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Column(
+              key: const Key('auto_bill_recent_auto_confirmed_section'),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '最近自动入账（可一键撤销）',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                for (final item in recentAutoConfirmed) ...[
+                  _TonalCard(
+                    key: Key('auto_bill_recent_record_${item.recordId}'),
+                    margin: EdgeInsets.zero,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 10,
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  item.remark.isNotEmpty
+                                      ? item.remark
+                                      : (item.categoryName ??
+                                            (RecordType.names[item
+                                                    .recordType] ??
+                                                '账单')),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  [
+                                    if (item.sourceApp.isNotEmpty)
+                                      friendlyAutoBillAppName(item.sourceApp),
+                                    if (item.recordType == RecordType.transfer)
+                                      '${item.assetName ?? '转出'} → ${item.toAssetName ?? '转入'}'
+                                    else ...[
+                                      if (item.categoryName != null)
+                                        item.categoryName!,
+                                      if (item.assetName != null)
+                                        item.assetName!,
+                                    ],
+                                    formatDateTime(
+                                      DateTime.fromMillisecondsSinceEpoch(
+                                        item.recordTimeMs,
+                                      ),
+                                    ),
+                                  ].join(' · '),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '${item.currencySymbol}${item.money.decimal}',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          TallySoftButton(
+                            key: Key('auto_bill_undo_record_${item.recordId}'),
+                            compact: true,
+                            onPressed: () => onUndoAutoConfirmed(item),
+                            child: const Text('撤销'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ],
+            ),
+          ],
         ],
       ],
     );
@@ -2232,6 +2424,8 @@ class _RulesTabView extends StatelessWidget {
     required this.rulesAsync,
     required this.categories,
     required this.assets,
+    required this.books,
+    required this.currentBookId,
     required this.onAddRule,
     required this.onEditRule,
     required this.onDeleteRule,
@@ -2240,6 +2434,8 @@ class _RulesTabView extends StatelessWidget {
   final AsyncValue<List<AutoMapRule>> rulesAsync;
   final List<RecordCategory> categories;
   final List<Asset> assets;
+  final List<AccountBook> books;
+  final int currentBookId;
   final VoidCallback onAddRule;
   final ValueChanged<AutoMapRule> onEditRule;
   final ValueChanged<AutoMapRule> onDeleteRule;
@@ -2251,6 +2447,7 @@ class _RulesTabView extends StatelessWidget {
     return asyncBody(rulesAsync, (rules) {
       final catMap = {for (final c in categories) c.id: c.name};
       final assetMap = {for (final a in assets) a.id: a.name};
+      final bookMap = {for (final b in books) b.id: b.name};
 
       return ListView(
         padding: const EdgeInsets.all(16),
@@ -2286,9 +2483,14 @@ class _RulesTabView extends StatelessWidget {
             for (final rule in rules) ...[
               Builder(
                 builder: (context) {
-                  final hasBothTargets =
-                      rule.info.mapCategoryId != null &&
-                      rule.info.mapAssetId != null;
+                  final isTransferRule =
+                      rule.info.recordType == RecordType.transfer;
+                  final hasBothTargets = isTransferRule
+                      ? (rule.info.mapAssetId != null &&
+                            rule.info.toAssetId != null &&
+                            rule.info.mapAssetId != rule.info.toAssetId)
+                      : (rule.info.mapCategoryId != null &&
+                            rule.info.mapAssetId != null);
                   final autoReady =
                       rule.info.allowAutoConfirm && hasBothTargets;
                   final badgeLabel = !rule.info.allowAutoConfirm
@@ -2357,11 +2559,21 @@ class _RulesTabView extends StatelessWidget {
                                   const SizedBox(height: 4),
                                   Text(
                                     [
+                                      if (rule.info.bookId != null &&
+                                          rule.info.bookId != currentBookId &&
+                                          bookMap[rule.info.bookId] != null)
+                                        '账本：${bookMap[rule.info.bookId]}',
                                       if (rule.info.recordType != null)
                                         '类型：${RecordType.names[rule.info.recordType] ?? '支出'}',
-                                      if (rule.info.mapCategoryId != null)
+                                      if (!isTransferRule &&
+                                          rule.info.mapCategoryId != null)
                                         '分类：${catMap[rule.info.mapCategoryId] ?? '#${rule.info.mapCategoryId}'}',
-                                      if (rule.info.mapAssetId != null)
+                                      if (isTransferRule) ...[
+                                        if (rule.info.mapAssetId != null)
+                                          '转出：${assetMap[rule.info.mapAssetId] ?? '#${rule.info.mapAssetId}'}',
+                                        if (rule.info.toAssetId != null)
+                                          '转入：${assetMap[rule.info.toAssetId] ?? '#${rule.info.toAssetId}'}',
+                                      ] else if (rule.info.mapAssetId != null)
                                         '账户：${assetMap[rule.info.mapAssetId] ?? '#${rule.info.mapAssetId}'}',
                                       if (rule.info.remark != null)
                                         '备注：${rule.info.remark}',
@@ -2424,6 +2636,7 @@ class _ConfirmDraftPanel extends ConsumerStatefulWidget {
 
 class _ConfirmDraftPanelState extends ConsumerState<_ConfirmDraftPanel> {
   late final TextEditingController _amountController;
+  late final TextEditingController _discountController;
   late final TextEditingController _remarkController;
   late final TextEditingController _ruleKeywordController;
   final CommandIds _commandIds = CommandIds();
@@ -2445,6 +2658,11 @@ class _ConfirmDraftPanelState extends ConsumerState<_ConfirmDraftPanel> {
     _toAssetId = widget.draft.toAssetId;
     final initialRemark = widget.draft.primaryRemark.trim();
     _amountController = TextEditingController(text: widget.draft.money.decimal);
+    _discountController = TextEditingController(
+      text: widget.draft.discount != null && !widget.draft.discount!.isZero
+          ? widget.draft.discount!.decimal
+          : '',
+    );
     _remarkController = TextEditingController(text: initialRemark);
     _ruleKeywordController = TextEditingController(text: initialRemark);
     _learnRule = false;
@@ -2453,6 +2671,7 @@ class _ConfirmDraftPanelState extends ConsumerState<_ConfirmDraftPanel> {
   @override
   void dispose() {
     _amountController.dispose();
+    _discountController.dispose();
     _remarkController.dispose();
     _ruleKeywordController.dispose();
     super.dispose();
@@ -2509,6 +2728,19 @@ class _ConfirmDraftPanelState extends ConsumerState<_ConfirmDraftPanel> {
         _amountController.text,
         fieldLabel: '入账金额',
       );
+      Money? discount;
+      final discText = _discountController.text.trim();
+      if (discText.isNotEmpty) {
+        final parsedDisc = parseUrlMoney(
+          discText,
+          fieldLabel: '优惠金额',
+          allowZero: true,
+        );
+        if (parsedDisc.units > money.units) {
+          throw const Failure(FailureCode.validation, '优惠金额不能大于账单金额');
+        }
+        if (!parsedDisc.isZero) discount = parsedDisc;
+      }
       final uiBookId = ref.read(currentBookIdProvider).value ?? 1;
       final effectiveBookId = () {
         final draftBookId = widget.draft.bookId;
@@ -2552,9 +2784,10 @@ class _ConfirmDraftPanelState extends ConsumerState<_ConfirmDraftPanel> {
       final wantCatType = _recordType == RecordType.income
           ? RecordType.income
           : RecordType.expense;
-      final dirCategories = categories
-          .where((c) => !c.isHide && c.type == wantCatType)
-          .toList(growable: false);
+      final dirCategories = filterVisibleCategories(
+        categories,
+        type: wantCatType,
+      );
       final validCatId = _recordType == RecordType.transfer
           ? null
           : (dirCategories.any((c) => c.id == _categoryId)
@@ -2574,6 +2807,7 @@ class _ConfirmDraftPanelState extends ConsumerState<_ConfirmDraftPanel> {
         effectiveBookId,
         _recordType,
         money.toJson(),
+        discount?.toJson(),
         validCatId,
         validAssetId,
         validToAssetId,
@@ -2587,6 +2821,8 @@ class _ConfirmDraftPanelState extends ConsumerState<_ConfirmDraftPanel> {
         bookId: effectiveBookId,
         recordType: _recordType,
         money: money,
+        discount: discount,
+        clearDiscount: true,
         categoryId: validCatId,
         assetId: validAssetId ?? noRef,
         toAssetId: _recordType == RecordType.transfer
@@ -2624,9 +2860,10 @@ class _ConfirmDraftPanelState extends ConsumerState<_ConfirmDraftPanel> {
     final wantCatType = _recordType == RecordType.income
         ? RecordType.income
         : RecordType.expense;
-    final dirCategories = categories
-        .where((c) => !c.isHide && c.type == wantCatType)
-        .toList(growable: false);
+    final dirCategories = filterVisibleCategories(
+      categories,
+      type: wantCatType,
+    );
     final validCatId = dirCategories.any((c) => c.id == _categoryId)
         ? _categoryId
         : dirCategories.firstOrNull?.id;
@@ -2636,6 +2873,22 @@ class _ConfirmDraftPanelState extends ConsumerState<_ConfirmDraftPanel> {
     final validToAssetId = fundingAssets.any((a) => a.id == _toAssetId)
         ? _toAssetId
         : null;
+    final rawSrcCurr = widget.draft.raw['sourceCurrency'];
+    final explicitDraftCurr =
+        (rawSrcCurr is String ? normalizeCurrency(rawSrcCurr) : null) ??
+        detectExplicitPaymentCurrency(widget.draft.rawText);
+    final selectedAssetCurr = normalizeCurrency(
+      fundingAssets.where((a) => a.id == validAssetId).firstOrNull?.currency,
+    );
+    final effectiveCurr =
+        explicitDraftCurr ?? selectedAssetCurr ?? baseCurrency;
+    final amountLabel = effectiveCurr == 'CNY' ? '金额（元）' : '金额（$effectiveCurr）';
+    final discountLabel = effectiveCurr == 'CNY'
+        ? '优惠减免（元，可清空）'
+        : '优惠减免（$effectiveCurr，可清空）';
+    final showDiscountInput =
+        widget.draft.discount != null ||
+        _discountController.text.trim().isNotEmpty;
     final keywordPreview = _ruleKeywordController.text.trim();
 
     return AutomationAdaptivePanel(
@@ -2684,8 +2937,20 @@ class _ConfirmDraftPanelState extends ConsumerState<_ConfirmDraftPanel> {
             controller: _amountController,
             enabled: !_saving,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: const InputDecoration(labelText: '金额（元）'),
+            decoration: InputDecoration(labelText: amountLabel),
           ),
+          if (showDiscountInput) ...[
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('confirm_draft_discount_input'),
+              controller: _discountController,
+              enabled: !_saving,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: InputDecoration(labelText: discountLabel),
+            ),
+          ],
           const SizedBox(height: 12),
           if (_recordType != RecordType.transfer)
             LayoutBuilder(
@@ -2840,6 +3105,7 @@ class _RuleEditorPanelState extends ConsumerState<_RuleEditorPanel> {
   int? _recordType;
   int? _categoryId;
   int? _assetId;
+  int? _toAssetId;
   bool _allowAutoConfirm = true;
   bool _saving = false;
   String? _error;
@@ -2852,9 +3118,16 @@ class _RuleEditorPanelState extends ConsumerState<_RuleEditorPanel> {
     _remarkController = TextEditingController(
       text: existing?.info.remark ?? '',
     );
-    _recordType = existing?.info.recordType ?? RecordType.expense;
+    final rawType = existing?.info.recordType;
+    _recordType =
+        (rawType == RecordType.expense ||
+            rawType == RecordType.income ||
+            rawType == RecordType.transfer)
+        ? rawType
+        : RecordType.expense;
     _categoryId = existing?.info.mapCategoryId;
     _assetId = existing?.info.mapAssetId;
+    _toAssetId = existing?.info.toAssetId;
     _allowAutoConfirm = existing?.info.allowAutoConfirm ?? true;
   }
 
@@ -2865,50 +3138,104 @@ class _RuleEditorPanelState extends ConsumerState<_RuleEditorPanel> {
     super.dispose();
   }
 
+  int _resolveEffectiveBookId({required bool listen}) {
+    final existingBookId = widget.existing?.info.bookId;
+    if (existingBookId == null) return widget.currentBookId;
+    final books = listen
+        ? ref.watch(booksProvider).value
+        : ref.read(booksProvider).value;
+    if (books != null &&
+        books.isNotEmpty &&
+        !books.any((b) => b.id == existingBookId)) {
+      return widget.currentBookId;
+    }
+    return existingBookId;
+  }
+
+  List<RecordCategory> _effectiveCategories(
+    int effectiveBookId, {
+    required bool listen,
+  }) {
+    final loaded = listen
+        ? ref.watch(categoriesProvider(effectiveBookId)).value
+        : ref.read(categoriesProvider(effectiveBookId)).value;
+    if (loaded != null) return loaded;
+    return effectiveBookId == widget.currentBookId
+        ? widget.categories
+        : const <RecordCategory>[];
+  }
+
+  List<Asset> _effectiveFundingAssets(
+    int effectiveBookId, {
+    required bool listen,
+  }) {
+    final allAssets = listen
+        ? ref.watch(assetsProvider).value
+        : ref.read(assetsProvider).value;
+    if (allAssets == null) {
+      return effectiveBookId == widget.currentBookId
+          ? widget.assets
+          : const <Asset>[];
+    }
+    final links =
+        (listen
+            ? ref.watch(assetBooksProvider).value
+            : ref.read(assetBooksProvider).value) ??
+        const <AssetBook>[];
+    final boundBooks = <int, Set<int>>{};
+    for (final l in links) {
+      boundBooks.putIfAbsent(l.assetId, () => <int>{}).add(l.bookId);
+    }
+    return allAssets
+        .where(
+          (a) =>
+              a.type != AssetType.debt &&
+              a.status == AssetStatus.active &&
+              (boundBooks[a.id] == null ||
+                  boundBooks[a.id]!.contains(effectiveBookId)),
+        )
+        .toList(growable: false);
+  }
+
   Future<void> _save() async {
     setState(() {
       _saving = true;
       _error = null;
     });
     try {
+      final effectiveBookId = _resolveEffectiveBookId(listen: false);
+      final isTransfer = _recordType == RecordType.transfer;
       final wantCatType = _recordType == RecordType.income
           ? RecordType.income
           : RecordType.expense;
-      final visibleCats = widget.categories
-          .where((c) => !c.isHide && c.type == wantCatType)
-          .toList(growable: false);
-      final validCatId = visibleCats.any((c) => c.id == _categoryId)
-          ? _categoryId
-          : null;
-      final allAssets = ref.read(assetsProvider).value;
-      final List<Asset> fundingAssets;
-      if (allAssets == null) {
-        fundingAssets = widget.assets;
-      } else {
-        final links = ref.read(assetBooksProvider).value ?? const <AssetBook>[];
-        final boundBooks = <int, Set<int>>{};
-        for (final l in links) {
-          boundBooks.putIfAbsent(l.assetId, () => <int>{}).add(l.bookId);
-        }
-        fundingAssets = allAssets
-            .where(
-              (a) =>
-                  a.type != AssetType.debt &&
-                  a.status == AssetStatus.active &&
-                  (boundBooks[a.id] == null ||
-                      boundBooks[a.id]!.contains(widget.currentBookId)),
-            )
-            .toList(growable: false);
-      }
+      final cats = _effectiveCategories(effectiveBookId, listen: false);
+      final visibleCats = filterVisibleCategories(cats, type: wantCatType);
+      final validCatId = isTransfer
+          ? null
+          : (visibleCats.any((c) => c.id == _categoryId) ? _categoryId : null);
+      final fundingAssets = _effectiveFundingAssets(
+        effectiveBookId,
+        listen: false,
+      );
       final validAssetId = fundingAssets.any((a) => a.id == _assetId)
           ? _assetId
           : null;
+      final validToAssetId = isTransfer
+          ? (fundingAssets.any((a) => a.id == _toAssetId) ? _toAssetId : null)
+          : null;
+      if (isTransfer &&
+          validAssetId != null &&
+          validToAssetId != null &&
+          validAssetId == validToAssetId) {
+        throw const Failure(FailureCode.validation, '转出账户与转入账户不能相同');
+      }
       final info = AutoMapInfo(
         raw: widget.existing?.info.raw,
         recordType: _recordType,
         mapCategoryId: validCatId,
         mapAssetId: validAssetId,
-        bookId: widget.currentBookId,
+        toAssetId: validToAssetId,
+        bookId: effectiveBookId,
         allowAutoConfirm: _allowAutoConfirm,
         remark: _remarkController.text.trim().isEmpty
             ? null
@@ -2937,45 +3264,39 @@ class _RuleEditorPanelState extends ConsumerState<_RuleEditorPanel> {
     }
   }
 
-  List<Asset> _effectiveFundingAssets() {
-    final allAssets = ref.watch(assetsProvider).value;
-    if (allAssets == null) return widget.assets;
-    final links = ref.watch(assetBooksProvider).value ?? const <AssetBook>[];
-    final boundBooks = <int, Set<int>>{};
-    for (final l in links) {
-      boundBooks.putIfAbsent(l.assetId, () => <int>{}).add(l.bookId);
-    }
-    return allAssets
-        .where(
-          (a) =>
-              a.type != AssetType.debt &&
-              a.status == AssetStatus.active &&
-              (boundBooks[a.id] == null ||
-                  boundBooks[a.id]!.contains(widget.currentBookId)),
-        )
-        .toList(growable: false);
-  }
-
   @override
   Widget build(BuildContext context) {
-    final fundingAssets = _effectiveFundingAssets();
+    final effectiveBookId = _resolveEffectiveBookId(listen: true);
+    final fundingAssets = _effectiveFundingAssets(
+      effectiveBookId,
+      listen: true,
+    );
     final diyConfig =
         ref.watch(diyToolbarConfigProvider).value ??
         DiyToolbarConfig.defaults();
     final configuredDefaultId = diyConfig.autoSelectDefaultAccount
         ? diyConfig.defaultAccountId
         : noRef;
-    final wantCatType = _recordType == RecordType.income
+    final selectedType =
+        (_recordType == RecordType.expense ||
+            _recordType == RecordType.income ||
+            _recordType == RecordType.transfer)
+        ? _recordType!
+        : RecordType.expense;
+    final isTransfer = selectedType == RecordType.transfer;
+    final wantCatType = selectedType == RecordType.income
         ? RecordType.income
         : RecordType.expense;
-    final visibleCats = widget.categories
-        .where((c) => !c.isHide && c.type == wantCatType)
-        .toList(growable: false);
+    final cats = _effectiveCategories(effectiveBookId, listen: true);
+    final visibleCats = filterVisibleCategories(cats, type: wantCatType);
     final validCatId = visibleCats.any((c) => c.id == _categoryId)
         ? _categoryId
         : null;
     final validAssetId = fundingAssets.any((a) => a.id == _assetId)
         ? _assetId
+        : null;
+    final validToAssetId = fundingAssets.any((a) => a.id == _toAssetId)
+        ? _toAssetId
         : null;
 
     return AutomationAdaptivePanel(
@@ -3016,57 +3337,90 @@ class _RuleEditorPanelState extends ConsumerState<_RuleEditorPanel> {
                     child: Text('收入', maxLines: 1, softWrap: false),
                   ),
                 ),
+                ButtonSegment(
+                  value: RecordType.transfer,
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('转账', maxLines: 1, softWrap: false),
+                  ),
+                ),
               ],
-              selected: {_recordType ?? RecordType.expense},
+              selected: {selectedType},
               onSelectionChanged: _saving
                   ? null
                   : (s) => setState(() => _recordType = s.first),
             ),
           ),
           const SizedBox(height: 12),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final catSelect = TallySelectField<int?>(
-                key: const Key('auto_bill_rule_category_dropdown'),
-                label: '映射分类',
-                value: validCatId,
-                enabled: !_saving,
-                options: buildNullableCategorySelectOptions(
-                  visibleCats,
-                  noneLabel: '不指定分类',
-                ),
-                onChanged: (v) => setState(() => _categoryId = v),
-              );
-              final assetSelect = TallyAccountSelectField(
-                key: const Key('auto_bill_rule_asset_dropdown'),
-                label: '映射资金账户',
-                assets: fundingAssets,
-                value: validAssetId,
-                enabled: !_saving,
-                allowNone: true,
-                noneLabel: '不指定账户',
-                defaultAccountId: configuredDefaultId,
-                onChanged: (v) => setState(() => _assetId = v),
-              );
-              if (constraints.maxWidth < 440) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+          if (!isTransfer)
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final catSelect = TallySelectField<int?>(
+                  key: const Key('auto_bill_rule_category_dropdown'),
+                  label: '映射分类',
+                  value: validCatId,
+                  enabled: !_saving,
+                  options: buildNullableCategorySelectOptions(
+                    visibleCats,
+                    noneLabel: '不指定分类',
+                  ),
+                  onChanged: (v) => setState(() => _categoryId = v),
+                );
+                final assetSelect = TallyAccountSelectField(
+                  key: const Key('auto_bill_rule_asset_dropdown'),
+                  label: '映射资金账户',
+                  assets: fundingAssets,
+                  value: validAssetId,
+                  enabled: !_saving,
+                  allowNone: true,
+                  noneLabel: '不指定账户',
+                  defaultAccountId: configuredDefaultId,
+                  onChanged: (v) => setState(() => _assetId = v),
+                );
+                if (constraints.maxWidth < 440) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      catSelect,
+                      const SizedBox(height: 10),
+                      assetSelect,
+                    ],
+                  );
+                }
+                return Row(
                   children: [
-                    catSelect,
-                    const SizedBox(height: 10),
-                    assetSelect,
+                    Expanded(child: catSelect),
+                    const SizedBox(width: 10),
+                    Expanded(child: assetSelect),
                   ],
                 );
-              }
-              return Row(
-                children: [
-                  Expanded(child: catSelect),
-                  const SizedBox(width: 10),
-                  Expanded(child: assetSelect),
-                ],
-              );
-            },
-          ),
+              },
+            )
+          else ...[
+            TallyAccountSelectField(
+              key: const Key('auto_bill_rule_asset_dropdown'),
+              label: '映射转出账户',
+              assets: fundingAssets,
+              value: validAssetId,
+              enabled: !_saving,
+              allowNone: true,
+              noneLabel: '不指定转出账户',
+              defaultAccountId: configuredDefaultId,
+              onChanged: (v) => setState(() => _assetId = v),
+            ),
+            const SizedBox(height: 12),
+            TallyAccountSelectField(
+              key: const Key('auto_bill_rule_to_asset_dropdown'),
+              label: '映射转入账户',
+              assets: fundingAssets,
+              value: validToAssetId,
+              enabled: !_saving,
+              allowNone: true,
+              noneLabel: '不指定转入账户',
+              defaultAccountId: configuredDefaultId,
+              onChanged: (v) => setState(() => _toAssetId = v),
+            ),
+          ],
           const SizedBox(height: 12),
           TextField(
             key: const Key('auto_bill_rule_remark_input'),

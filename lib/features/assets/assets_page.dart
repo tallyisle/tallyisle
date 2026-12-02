@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,6 +12,8 @@ import '../../data/db/database.dart';
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart';
 import '../../domain/rules/currency_rates.dart';
+import '../automation/automation_providers.dart'
+    show syncDesktopWidgetsBestEffort;
 import '../common/catalog_icons.dart';
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
@@ -122,6 +126,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
         commandId: _uuid.v4(),
         settings: latest.copyWith(hideAssetMoney: nextHidden),
       );
+      unawaited(syncDesktopWidgetsBestEffort(ref));
     } catch (e) {
       if (!mounted) return;
       setState(() => _optimisticHidden = null);

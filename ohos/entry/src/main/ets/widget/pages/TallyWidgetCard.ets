@@ -18,14 +18,6 @@ class CardRouterAction {
   }
 }
 
-const COLOR_PRIMARY: string = '#1F7A6D';
-const COLOR_TEXT: string = '#1B1F23';
-const COLOR_SUBTLE: string = '#6B7280';
-const COLOR_EXPENSE: string = '#D9534F';
-const COLOR_INCOME: string = '#2E8B57';
-const COLOR_CARD_BG: string = '#FFFFFF';
-const COLOR_PILL_BG: string = '#E6F2EF';
-
 @Entry(storage)
 @Component
 struct TallyWidgetCard {
@@ -45,15 +37,36 @@ struct TallyWidgetCard {
     postCardAction(this, new CardRouterAction(cardAction));
   }
 
+  private headerTitle(): string {
+    if (this.bookName.length > 0 && this.periodLabel.length > 0) {
+      return this.bookName + ' · ' + this.periodLabel;
+    }
+    return this.periodLabel.length > 0 ? this.periodLabel : this.bookName;
+  }
+
+  private formatMoney(raw: string): string {
+    if (raw.length === 0) {
+      return '--';
+    }
+    if (raw === '****') {
+      return '****';
+    }
+    const sym: string = this.currencySymbol.length > 0 ? this.currencySymbol : '¥';
+    if (raw.startsWith('-')) {
+      return '-' + sym + raw.substring(1);
+    }
+    return sym + raw;
+  }
+
   @Builder
-  AmountColumn(label: Resource, value: string, color: string) {
+  AmountColumn(label: Resource, value: string, color: ResourceColor) {
     Column() {
       Text(label)
         .fontSize(11)
-        .fontColor(COLOR_SUBTLE)
+        .fontColor($r('app.color.widget_text_subtle'))
         .maxLines(1)
       Text(value.length > 0 ? value : '--')
-        .fontSize(16)
+        .fontSize(15)
         .fontWeight(FontWeight.Bold)
         .fontColor(color)
         .maxLines(1)
@@ -65,13 +78,13 @@ struct TallyWidgetCard {
   @Builder
   ActionPill(label: Resource, cardAction: string) {
     Text(label)
-      .fontSize(13)
-      .fontColor(COLOR_PRIMARY)
+      .fontSize(12)
+      .fontColor($r('app.color.widget_primary'))
       .fontWeight(FontWeight.Medium)
       .maxLines(1)
       .textOverflow({ overflow: TextOverflow.Ellipsis })
-      .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-      .backgroundColor(COLOR_PILL_BG)
+      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+      .backgroundColor($r('app.color.widget_pill_bg'))
       .borderRadius(14)
       .onClick((): void => {
         this.post(cardAction);
@@ -84,11 +97,11 @@ struct TallyWidgetCard {
       Text($r('app.string.widget_add_record'))
         .fontSize(15)
         .fontWeight(FontWeight.Bold)
-        .fontColor(COLOR_PRIMARY)
+        .fontColor($r('app.color.widget_primary'))
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .padding({ left: 16, right: 16, top: 10, bottom: 10 })
-        .backgroundColor(COLOR_PILL_BG)
+        .backgroundColor($r('app.color.widget_pill_bg'))
         .borderRadius(20)
     }
     .width('100%')
@@ -102,19 +115,46 @@ struct TallyWidgetCard {
   @Builder
   MonthSummaryLayout() {
     Column({ space: 6 }) {
-      Text(this.periodLabel.length > 0 ? this.periodLabel : this.bookName)
-        .fontSize(13)
-        .fontColor(COLOR_SUBTLE)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      Row() {
+        Text(this.headerTitle())
+          .fontSize(12)
+          .fontColor($r('app.color.widget_text_subtle'))
+          .maxLines(1)
+          .layoutWeight(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        this.ActionPill($r('app.string.widget_add_record'), 'new_record')
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
       if (this.hasData) {
-        this.AmountColumn($r('app.string.widget_expense'), this.expenseFormatted, COLOR_EXPENSE)
-        this.AmountColumn($r('app.string.widget_income'), this.incomeFormatted, COLOR_INCOME)
-        this.AmountColumn($r('app.string.widget_balance'), this.balanceFormatted, COLOR_TEXT)
+        this.AmountColumn(
+          $r('app.string.widget_expense'),
+          this.formatMoney(this.expenseFormatted),
+          $r('app.color.widget_expense')
+        )
+        this.AmountColumn(
+          $r('app.string.widget_income'),
+          this.formatMoney(this.incomeFormatted),
+          $r('app.color.widget_income')
+        )
+        if (this.budgetRemainingFormatted.length > 0) {
+          this.AmountColumn(
+            $r('app.string.widget_budget_remaining'),
+            this.formatMoney(this.budgetRemainingFormatted),
+            $r('app.color.widget_text_primary')
+          )
+        } else {
+          this.AmountColumn(
+            $r('app.string.widget_balance'),
+            this.formatMoney(this.balanceFormatted),
+            $r('app.color.widget_text_primary')
+          )
+        }
       } else {
         Text($r('app.string.widget_no_data'))
           .fontSize(13)
-          .fontColor(COLOR_SUBTLE)
+          .fontColor($r('app.color.widget_text_subtle'))
           .maxLines(2)
       }
     }
@@ -123,7 +163,7 @@ struct TallyWidgetCard {
     .alignItems(HorizontalAlign.Start)
     .justifyContent(FlexAlign.Center)
     .onClick((): void => {
-      this.post('new_record');
+      this.post('home');
     })
   }
 
@@ -131,9 +171,9 @@ struct TallyWidgetCard {
   MonthBarLayout() {
     Column({ space: 8 }) {
       Row() {
-        Text(this.periodLabel.length > 0 ? this.periodLabel : this.bookName)
-          .fontSize(13)
-          .fontColor(COLOR_SUBTLE)
+        Text(this.headerTitle())
+          .fontSize(12)
+          .fontColor($r('app.color.widget_text_subtle'))
           .maxLines(1)
           .layoutWeight(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -145,17 +185,29 @@ struct TallyWidgetCard {
       if (this.hasData) {
         Row() {
           Column() {
-            this.AmountColumn($r('app.string.widget_expense'), this.expenseFormatted, COLOR_EXPENSE)
+            this.AmountColumn(
+              $r('app.string.widget_expense'),
+              this.formatMoney(this.expenseFormatted),
+              $r('app.color.widget_expense')
+            )
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
           Column() {
-            this.AmountColumn($r('app.string.widget_income'), this.incomeFormatted, COLOR_INCOME)
+            this.AmountColumn(
+              $r('app.string.widget_income'),
+              this.formatMoney(this.incomeFormatted),
+              $r('app.color.widget_income')
+            )
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
           Column() {
-            this.AmountColumn($r('app.string.widget_balance'), this.balanceFormatted, COLOR_TEXT)
+            this.AmountColumn(
+              $r('app.string.widget_today_expense'),
+              this.formatMoney(this.todayExpenseFormatted),
+              $r('app.color.widget_text_primary')
+            )
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
@@ -164,12 +216,15 @@ struct TallyWidgetCard {
       } else {
         Text($r('app.string.widget_no_data'))
           .fontSize(13)
-          .fontColor(COLOR_SUBTLE)
+          .fontColor($r('app.color.widget_text_subtle'))
       }
     }
     .width('100%')
     .height('100%')
     .justifyContent(FlexAlign.Center)
+    .onClick((): void => {
+      this.post('home');
+    })
   }
 
   @Builder
@@ -179,7 +234,7 @@ struct TallyWidgetCard {
         Text($r('app.string.widget_smart_title'))
           .fontSize(14)
           .fontWeight(FontWeight.Bold)
-          .fontColor(COLOR_TEXT)
+          .fontColor($r('app.color.widget_text_primary'))
           .layoutWeight(1)
           .maxLines(1)
         if (this.pendingDraftCount > 0) {
@@ -188,7 +243,7 @@ struct TallyWidgetCard {
             .fontColor(Color.White)
             .maxLines(1)
             .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-            .backgroundColor(COLOR_EXPENSE)
+            .backgroundColor($r('app.color.widget_expense'))
             .borderRadius(10)
             .onClick((): void => {
               this.post('drafts');
@@ -223,6 +278,6 @@ struct TallyWidgetCard {
     .width('100%')
     .height('100%')
     .padding(12)
-    .backgroundColor(COLOR_CARD_BG)
+    .backgroundColor($r('app.color.widget_card_bg'))
   }
 }

@@ -7,15 +7,24 @@ import 'package:go_router/go_router.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../app/adaptive.dart';
-import '../../app/providers.dart' show ledgerServiceProvider;
+import '../../app/providers.dart'
+    show appSettingsProvider, databaseProvider, ledgerServiceProvider;
 import '../../core/failure.dart';
 import '../../core/money.dart';
+import '../../data/automation/url_scheme_service.dart'
+    show filterVisibleCategories;
 import '../../data/db/database.dart';
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart' show normalizeCurrency;
 import '../../domain/rules/currency_rates.dart' show baseCurrency;
+import '../assets/assets_page.dart'
+    show AssetsPage, assetListDisplayPrefsProvider;
 import 'catalog_icons.dart';
+import 'desktop_modal_page.dart' show pushDesktopModalOrMaterialRoute;
 import 'tally_form_fields.dart';
+
+export '../../data/automation/url_scheme_service.dart'
+    show filterVisibleCategories;
 
 const _pickerUuid = Uuid();
 
@@ -130,8 +139,22 @@ showTallyAccountPickerSheetOrDialog(
   if (openedManager) {
     if (onOpenManager != null) {
       await onOpenManager();
+    } else if (ModalRoute.of(context) is! PopupRoute &&
+        GoRouter.maybeOf(context) != null) {
+      await GoRouter.of(context).push<void>('/assets/manage');
+    } else if (DesktopAdaptive.useCenteredModalDialog(context)) {
+      await pushDesktopModalOrMaterialRoute<void>(
+        context,
+        maxWidth: 860,
+        maxHeight: 740,
+        child: const AssetsPage(standaloneManagement: true),
+      );
     } else {
-      await GoRouter.maybeOf(context)?.push<void>('/assets/manage');
+      await Navigator.of(context, rootNavigator: true).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => const AssetsPage(standaloneManagement: true),
+        ),
+      );
     }
     return (selectedId: null, openedManager: true, didReorder: didReorder);
   }
@@ -174,9 +197,23 @@ class _AccountPickerBodyState extends State<_AccountPickerBody> {
   bool _reordering = false;
   bool _savingOrder = false;
 
-  String _subtitleOf(Asset a) {
+  bool _hasProviderScope(BuildContext context) {
+    try {
+      ProviderScope.containerOf(context, listen: false);
+      return true;
+    } on StateError {
+      return false;
+    }
+  }
+
+  String _subtitleOf(
+    Asset a, {
+    required bool hideGlobal,
+    required Set<int> hiddenIds,
+  }) {
     final ccy = normalizeCurrency(a.currency) ?? baseCurrency;
-    final bal = Money.minor(a.balanceMinor).decimal;
+    final masked = hideGlobal || hiddenIds.contains(a.id);
+    final bal = masked ? '***' : Money.minor(a.balanceMinor).decimal;
     if (a.type == AssetType.credit) {
       return '信用账户 · $ccy · $bal';
     }
@@ -254,12 +291,165 @@ class _AccountPickerBodyState extends State<_AccountPickerBody> {
     }
   }
 
+  Widget _buildListArea(
+    BuildContext context, {
+    required ColorScheme cs,
+    required double avatarSize,
+    required bool hideGlobal,
+    required Set<int> hiddenIds,
+  }) {
+    if (_reordering) {
+      return ReorderableListView.builder(
+        key: const Key('account-picker-reorder-list'),
+        shrinkWrap: true,
+        buildDefaultDragHandles: false,
+        padding: widget.isDesktop
+            ? const EdgeInsets.symmetric(horizontal: 8, vertical: 6)
+            : EdgeInsets.zero,
+        onReorderStart: (_) {
+          if (!widget.isDesktop) {
+            HapticFeedback.selectionClick();
+          }
+        },
+        proxyDecorator: (child, index, animation) => Material(
+          elevation: 6,
+          color: cs.surface,
+          borderRadius: BorderRadius.circular(12),
+          clipBehavior: Clip.antiAlias,
+          child: child,
+        ),
+        itemCount: _items.length,
+        onReorderItem: (oldIndex, newIndex) =>
+            unawaited(_handleReorder(oldIndex, newIndex)),
+        itemBuilder: (ctx, index) {
+          final a = _items[index];
+          final dragHandle = ReorderableDragStartListener(
+            index: index,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.grab,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                child: Icon(
+                  Icons.drag_handle_rounded,
+                  key: Key('account-picker-drag-${a.id}'),
+                  size: 20,
+                  color: cs.outline,
+                ),
+              ),
+            ),
+          );
+          final tile = ListTile(
+            shape: widget.isDesktop
+                ? RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  )
+                : null,
+            leading: AssetIconAvatar(
+              iconKey: a.icon,
+              colorHex: a.color,
+              name: a.name,
+              assetType: a.type,
+              subType: a.subType,
+              size: avatarSize,
+              selected: widget.currentId == a.id,
+            ),
+            title: _buildAccountTitle(ctx, a),
+            subtitle: Text(
+              _subtitleOf(a, hideGlobal: hideGlobal, hiddenIds: hiddenIds),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12),
+            ),
+            trailing: dragHandle,
+          );
+          if (widget.isDesktop) {
+            return KeyedSubtree(
+              key: ValueKey('picker-account-item-${a.id}'),
+              child: tile,
+            );
+          }
+          return ReorderableDelayedDragStartListener(
+            key: ValueKey('picker-account-item-${a.id}'),
+            index: index,
+            child: tile,
+          );
+        },
+      );
+    }
+
+    return ListView(
+      shrinkWrap: true,
+      padding: widget.isDesktop
+          ? const EdgeInsets.symmetric(horizontal: 8, vertical: 6)
+          : EdgeInsets.zero,
+      children: [
+        if (widget.allowNone)
+          ListTile(
+            shape: widget.isDesktop
+                ? RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  )
+                : null,
+            leading: Container(
+              width: avatarSize,
+              height: avatarSize,
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerHighest,
+                shape: BoxShape.circle,
+              ),
+              alignment: Alignment.center,
+              child: Icon(
+                Icons.remove_circle_outline_rounded,
+                size: 18,
+                color: cs.onSurfaceVariant,
+              ),
+            ),
+            title: Text(widget.noneLabel),
+            trailing: widget.currentId == noRef
+                ? Icon(Icons.check_rounded, color: cs.primary)
+                : null,
+            onTap: () => widget.onSelect(noRef),
+          ),
+        for (final a in _items)
+          ListTile(
+            key: ValueKey('picker-account-row-${a.id}'),
+            shape: widget.isDesktop
+                ? RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  )
+                : null,
+            leading: AssetIconAvatar(
+              iconKey: a.icon,
+              colorHex: a.color,
+              name: a.name,
+              assetType: a.type,
+              subType: a.subType,
+              size: avatarSize,
+              selected: widget.currentId == a.id,
+            ),
+            title: _buildAccountTitle(context, a),
+            subtitle: Text(
+              _subtitleOf(a, hideGlobal: hideGlobal, hiddenIds: hiddenIds),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12),
+            ),
+            trailing: widget.currentId == a.id
+                ? Icon(Icons.check_rounded, color: cs.primary)
+                : null,
+            onTap: () => widget.onSelect(a.id),
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final canReorder = widget.onReorderPersist != null && _items.length >= 2;
     final avatarSize = widget.isDesktop ? 34.0 : 36.0;
+    final hasScope = _hasProviderScope(context);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -311,149 +501,44 @@ class _AccountPickerBodyState extends State<_AccountPickerBody> {
         ),
         if (widget.isDesktop) const SizedBox(height: 4),
         Flexible(
-          child: _reordering
-              ? ReorderableListView.builder(
-                  key: const Key('account-picker-reorder-list'),
-                  shrinkWrap: true,
-                  buildDefaultDragHandles: false,
-                  padding: widget.isDesktop
-                      ? const EdgeInsets.symmetric(horizontal: 8, vertical: 6)
-                      : EdgeInsets.zero,
-                  onReorderStart: (_) {
-                    if (!widget.isDesktop) {
-                      HapticFeedback.selectionClick();
-                    }
-                  },
-                  proxyDecorator: (child, index, animation) => Material(
-                    elevation: 6,
-                    color: cs.surface,
-                    borderRadius: BorderRadius.circular(12),
-                    clipBehavior: Clip.antiAlias,
-                    child: child,
-                  ),
-                  itemCount: _items.length,
-                  onReorderItem: (oldIndex, newIndex) =>
-                      unawaited(_handleReorder(oldIndex, newIndex)),
-                  itemBuilder: (ctx, index) {
-                    final a = _items[index];
-                    final dragHandle = ReorderableDragStartListener(
-                      index: index,
-                      child: MouseRegion(
-                        cursor: SystemMouseCursors.grab,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 4,
-                            vertical: 6,
-                          ),
-                          child: Icon(
-                            Icons.drag_handle_rounded,
-                            key: Key('account-picker-drag-${a.id}'),
-                            size: 20,
-                            color: cs.outline,
-                          ),
-                        ),
-                      ),
-                    );
-                    final tile = ListTile(
-                      shape: widget.isDesktop
-                          ? RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            )
-                          : null,
-                      leading: AssetIconAvatar(
-                        iconKey: a.icon,
-                        colorHex: a.color,
-                        name: a.name,
-                        assetType: a.type,
-                        subType: a.subType,
-                        size: avatarSize,
-                        selected: widget.currentId == a.id,
-                      ),
-                      title: _buildAccountTitle(ctx, a),
-                      subtitle: Text(
-                        _subtitleOf(a),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                      trailing: dragHandle,
-                    );
-                    if (widget.isDesktop) {
-                      return KeyedSubtree(
-                        key: ValueKey('picker-account-item-${a.id}'),
-                        child: tile,
-                      );
-                    }
-                    return ReorderableDelayedDragStartListener(
-                      key: ValueKey('picker-account-item-${a.id}'),
-                      index: index,
-                      child: tile,
+          child: hasScope
+              ? Consumer(
+                  builder: (ctx, ref, _) {
+                    final hasSettings =
+                        ref.exists(databaseProvider) ||
+                        ref.exists(appSettingsProvider);
+                    final hideGlobal = hasSettings
+                        ? (ref
+                                  .watch(appSettingsProvider)
+                                  .value
+                                  ?.hideAssetMoney ??
+                              false)
+                        : false;
+                    final hasDisplayPrefs =
+                        ref.exists(databaseProvider) ||
+                        ref.exists(assetListDisplayPrefsProvider);
+                    final hiddenIds = hasDisplayPrefs
+                        ? (ref
+                                  .watch(assetListDisplayPrefsProvider)
+                                  .value
+                                  ?.hiddenAmountAssetIds ??
+                              const <int>{})
+                        : const <int>{};
+                    return _buildListArea(
+                      ctx,
+                      cs: cs,
+                      avatarSize: avatarSize,
+                      hideGlobal: hideGlobal,
+                      hiddenIds: hiddenIds,
                     );
                   },
                 )
-              : ListView(
-                  shrinkWrap: true,
-                  padding: widget.isDesktop
-                      ? const EdgeInsets.symmetric(horizontal: 8, vertical: 6)
-                      : EdgeInsets.zero,
-                  children: [
-                    if (widget.allowNone)
-                      ListTile(
-                        shape: widget.isDesktop
-                            ? RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
-                              )
-                            : null,
-                        leading: Container(
-                          width: avatarSize,
-                          height: avatarSize,
-                          decoration: BoxDecoration(
-                            color: cs.surfaceContainerHighest,
-                            shape: BoxShape.circle,
-                          ),
-                          alignment: Alignment.center,
-                          child: Icon(
-                            Icons.remove_circle_outline_rounded,
-                            size: 18,
-                            color: cs.onSurfaceVariant,
-                          ),
-                        ),
-                        title: Text(widget.noneLabel),
-                        trailing: widget.currentId == noRef
-                            ? Icon(Icons.check_rounded, color: cs.primary)
-                            : null,
-                        onTap: () => widget.onSelect(noRef),
-                      ),
-                    for (final a in _items)
-                      ListTile(
-                        key: ValueKey('picker-account-row-${a.id}'),
-                        shape: widget.isDesktop
-                            ? RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
-                              )
-                            : null,
-                        leading: AssetIconAvatar(
-                          iconKey: a.icon,
-                          colorHex: a.color,
-                          name: a.name,
-                          assetType: a.type,
-                          subType: a.subType,
-                          size: avatarSize,
-                          selected: widget.currentId == a.id,
-                        ),
-                        title: _buildAccountTitle(context, a),
-                        subtitle: Text(
-                          _subtitleOf(a),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                        trailing: widget.currentId == a.id
-                            ? Icon(Icons.check_rounded, color: cs.primary)
-                            : null,
-                        onTap: () => widget.onSelect(a.id),
-                      ),
-                  ],
+              : _buildListArea(
+                  context,
+                  cs: cs,
+                  avatarSize: avatarSize,
+                  hideGlobal: false,
+                  hiddenIds: const <int>{},
                 ),
         ),
       ],
@@ -605,10 +690,11 @@ class _NoneCategoryIcon extends StatelessWidget {
 List<TallySelectOption<int>> buildCategorySelectOptions(
   List<RecordCategory> categories,
 ) {
-  final byId = <int, RecordCategory>{for (final c in categories) c.id: c};
+  final visible = filterVisibleCategories(categories);
+  final byId = <int, RecordCategory>{for (final c in visible) c.id: c};
   final topLevel = <RecordCategory>[];
   final childrenByParent = <int, List<RecordCategory>>{};
-  for (final c in categories) {
+  for (final c in visible) {
     if (c.parentCatId <= 0) {
       topLevel.add(c);
     } else {
@@ -631,11 +717,6 @@ List<TallySelectOption<int>> buildCategorySelectOptions(
           ordered.add(child);
         }
       }
-    }
-  }
-  for (final c in categories) {
-    if (visited.add(c.id)) {
-      ordered.add(c);
     }
   }
 

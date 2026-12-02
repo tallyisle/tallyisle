@@ -202,6 +202,11 @@ class RecordEditorPage extends ConsumerStatefulWidget {
     this.initialTargetAmount,
     this.initialDiscount,
     this.initialSourceCurrency,
+    this.initialFee,
+    this.initialFeeFromTarget,
+    this.initialTagIds,
+    this.initialExcludeBudget,
+    this.initialExcludeExIn,
     this.initialRemark,
     this.initialRecordTimeMs,
     this.embeddedInDesktopDialog = false,
@@ -221,6 +226,11 @@ class RecordEditorPage extends ConsumerStatefulWidget {
   final String? initialTargetAmount;
   final String? initialDiscount;
   final String? initialSourceCurrency;
+  final String? initialFee;
+  final bool? initialFeeFromTarget;
+  final List<String>? initialTagIds;
+  final bool? initialExcludeBudget;
+  final bool? initialExcludeExIn;
   final String? initialRemark;
   final int? initialRecordTimeMs;
   final bool embeddedInDesktopDialog;
@@ -1521,6 +1531,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       toAssetId = nextToAssetId;
       _userTouchedAsset = nextUserTouchedAsset;
       _setAmountText(prefill.money.decimal);
+      sourceCurrency = prefill.type == RecordType.transfer
+          ? null
+          : normalizeCurrency(prefill.sourceCurrency);
       discount.text =
           (prefill.discount != null &&
               !prefill.discount!.isZero &&
@@ -1832,6 +1845,26 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         widget.initialSourceCurrency != null &&
         widget.initialSourceCurrency!.trim().isNotEmpty) {
       sourceCurrency = normalizeCurrency(widget.initialSourceCurrency);
+    }
+    if (!editing &&
+        widget.initialFee != null &&
+        widget.initialFee!.trim().isNotEmpty) {
+      fee.text = widget.initialFee!.trim();
+    }
+    if (!editing && widget.initialFeeFromTarget != null) {
+      feeFromTarget = widget.initialFeeFromTarget!;
+    }
+    if (!editing &&
+        widget.initialTagIds != null &&
+        widget.initialTagIds!.isNotEmpty) {
+      selectedTagIds = {...widget.initialTagIds!};
+    }
+    if (!editing && widget.initialExcludeBudget != null) {
+      excludeBudget = widget.initialExcludeBudget!;
+      _userTouchedExcludeBudget = true;
+    }
+    if (!editing && widget.initialExcludeExIn != null) {
+      excludeExIn = widget.initialExcludeExIn!;
     }
     if (widget.initialRemark != null) remark.text = widget.initialRemark!;
     if (!editing && widget.initialRecordTimeMs != null) {

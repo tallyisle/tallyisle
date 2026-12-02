@@ -1,6 +1,8 @@
 import 'package:drift/drift.dart';
 
 import '../../domain/model/codes.dart';
+import '../../domain/rules/app_settings_rules.dart'
+    show AppSettings, appSettingsPreferenceKey;
 import '../../domain/rules/auto_map_rules.dart' show autoMapDraftKey;
 import '../../domain/rules/billing_period.dart';
 import '../../domain/rules/budget_rules.dart' show BudgetMode, BudgetTypeCode;
@@ -52,10 +54,18 @@ final class WidgetSnapshotService {
             .map((row) => row.read(draftCountExpr) ?? 0)
             .getSingle();
 
+    final appSettingsRow = await (db.select(
+      db.preferences,
+    )..where((t) => t.key.equals(appSettingsPreferenceKey))).getSingleOrNull();
+    // Privacy policy: widgets mask amounts ONLY when global `hideAssetMoney` is
+    // enabled, and do NOT permanently mask merely because AppLock is configured.
+    final hideMoney = AppSettings.parse(appSettingsRow?.value).hideAssetMoney;
+
     if (book == null) {
       return WidgetSnapshotPayload.empty(
         updatedAtMs: moment.millisecondsSinceEpoch,
         pendingDraftCount: pendingDraftCount,
+        hideMoney: hideMoney,
       );
     }
 
@@ -196,6 +206,7 @@ final class WidgetSnapshotService {
       budgetRemainingMinor: budgetRemainingMinor,
       updatedAtMs: moment.millisecondsSinceEpoch,
       pendingDraftCount: pendingDraftCount,
+      hideMoney: hideMoney,
     );
   });
 

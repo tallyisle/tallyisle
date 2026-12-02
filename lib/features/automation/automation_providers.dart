@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
@@ -109,35 +110,95 @@ final ocrServiceProvider = FutureProvider<OcrService>((ref) async {
   );
 });
 
-/// Live widget snapshot reactive to current book & period record changes (`F-034`).
+/// Inherited marker injected by [TallyIsleApp] indicating that root-level
+/// auto-bill live capture and lifecycle resume ingestion are active (`F-03`).
+class TallyRootAutoBillLifecycleScope extends InheritedWidget {
+  const TallyRootAutoBillLifecycleScope({super.key, required super.child});
+
+  static bool isManaged(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<
+            TallyRootAutoBillLifecycleScope
+          >() !=
+      null;
+
+  @override
+  bool updateShouldNotify(TallyRootAutoBillLifecycleScope oldWidget) => false;
+}
+
+/// Live widget snapshot reactive to current book, period records, drafts & privacy settings (`F-034`, `F-11`).
 final widgetSnapshotProvider = FutureProvider<WidgetSnapshotPayload>((
   ref,
 ) async {
-  // Watch reactive book, period record, and pending draft streams so edits auto-recompute the preview.
+  // Watch reactive book, period record, pending draft, and privacy streams so edits auto-recompute the preview.
   ref.watch(currentBookProvider);
   ref.watch(periodRecordsProvider);
   ref.watch(autoBillDraftsProvider);
+  ref.watch(
+    appSettingsProvider.select((a) => a.value?.hideAssetMoney ?? false),
+  );
   final service = await ref.watch(widgetSnapshotServiceProvider.future);
   return service.computeCurrentSnapshot();
 });
 
-/// Transient queue holding an incoming external share (text or screenshot path)
-/// handed off from [TallyIsleApp] to `SmartQuickBillPage`.
+/// FIFO queue holding incoming external shares (text or screenshot paths)
+/// handed off from [TallyIsleApp] to `SmartQuickBillPage` (`F-17`).
 final class PendingSharedPayloadNotifier
     extends Notifier<AutoBillSharedPayload?> {
+  final List<AutoBillSharedPayload> _queue = <AutoBillSharedPayload>[];
+
   @override
-  AutoBillSharedPayload? build() => null;
+  AutoBillSharedPayload? build() {
+    _queue.clear();
+    return null;
+  }
 
   void push(AutoBillSharedPayload payload) {
-    state = payload;
+    if (!payload.isValid) return;
+    if (payload.kind == AutoBillSharedPayloadKind.text &&
+        _queue.isNotEmpty &&
+        _queue.last.kind == AutoBillSharedPayloadKind.text) {
+      final prev = _queue.removeLast();
+      final mergedText = [
+        if (prev.text != null && prev.text!.trim().isNotEmpty)
+          prev.text!.trim(),
+        if (payload.text != null && payload.text!.trim().isNotEmpty)
+          payload.text!.trim(),
+      ].join('\n');
+      _queue.add(
+        AutoBillSharedPayload(
+          kind: AutoBillSharedPayloadKind.text,
+          text: mergedText,
+          source: payload.source ?? prev.source,
+          receivedAtMs: payload.receivedAtMs,
+        ),
+      );
+    } else if (payload.kind == AutoBillSharedPayloadKind.image &&
+        _queue.isNotEmpty &&
+        _queue.last.kind == AutoBillSharedPayloadKind.image) {
+      final prev = _queue.removeLast();
+      _queue.add(
+        AutoBillSharedPayload(
+          kind: AutoBillSharedPayloadKind.image,
+          imagePaths: [...prev.imagePaths, ...payload.imagePaths],
+          source: payload.source ?? prev.source,
+          receivedAtMs: payload.receivedAtMs,
+        ),
+      );
+    } else {
+      _queue.add(payload);
+    }
+    state = _queue.firstOrNull;
   }
 
   AutoBillSharedPayload? consume() {
-    final current = state;
-    if (current != null) {
-      state = null;
+    if (_queue.isEmpty) {
+      if (state != null) state = null;
+      return null;
     }
-    return current;
+    final next = _queue.removeAt(0);
+    state = _queue.firstOrNull;
+    return next;
   }
 }
 
@@ -200,6 +261,12 @@ final autoBillDraftCountProvider = Provider<int>((ref) {
   final drafts = ref.watch(autoBillDraftsProvider).value;
   return drafts?.length ?? 0;
 });
+
+final recentAutoConfirmedBillsProvider =
+    StreamProvider<List<RecentAutoConfirmedBill>>((ref) async* {
+      final service = await ref.watch(autoBillServiceProvider.future);
+      yield* service.watchRecentAutoConfirmedBills();
+    });
 
 final ocrConfigProvider = StreamProvider<OcrEndpointConfig>((ref) async* {
   final service = await ref.watch(ocrServiceProvider.future);

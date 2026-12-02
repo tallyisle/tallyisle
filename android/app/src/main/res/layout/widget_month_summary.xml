@@ -21,7 +21,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="日常账本 · 本期"
-            android:textColor="#64748B"
+            android:textColor="@color/widget_text_subtle"
             android:textSize="11sp" />
 
         <TextView
@@ -33,7 +33,7 @@
             android:paddingEnd="4dp"
             android:paddingBottom="2dp"
             android:text="+ 记账"
-            android:textColor="#0F766E"
+            android:textColor="@color/widget_accent"
             android:textSize="11sp"
             android:textStyle="bold" />
     </LinearLayout>
@@ -44,7 +44,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
         android:text="本期支出"
-        android:textColor="#64748B"
+        android:textColor="@color/widget_text_subtle"
         android:textSize="11sp" />
 
     <TextView
@@ -55,7 +55,7 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:text="¥0.00"
-        android:textColor="#0F172A"
+        android:textColor="@color/widget_text_primary"
         android:textSize="20sp"
         android:textStyle="bold" />
 
@@ -74,7 +74,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="收入 ¥0.00"
-            android:textColor="#334155"
+            android:textColor="@color/widget_text_secondary"
             android:textSize="11sp" />
 
         <TextView
@@ -85,7 +85,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="结余 ¥0.00"
-            android:textColor="#0F766E"
+            android:textColor="@color/widget_accent"
             android:textSize="11sp" />
     </LinearLayout>
 </LinearLayout>

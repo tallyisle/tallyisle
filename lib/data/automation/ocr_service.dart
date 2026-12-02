@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
@@ -9,6 +10,7 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb;
 
 import '../../core/failure.dart';
+import '../../core/money.dart';
 import '../../domain/ledger/record_extra.dart';
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart'
@@ -24,7 +26,179 @@ import '../db/database.dart';
 import '../db/failures.dart';
 import '../ledger/ledger_service.dart';
 import 'url_scheme_service.dart'
-    show matchCategoryByRef, matchFundingAssetByHint;
+    show filterVisibleCategories, matchCategoryByRef, matchFundingAssetByHint;
+
+/// Detects the actual MIME type of [bytes] from binary magic numbers first,
+/// falling back to [fileName] extension only when no signature matches (`F-15`).
+String detectImageMimeType(Uint8List bytes, {String? fileName}) {
+  if (bytes.length >= 3 &&
+      bytes[0] == 0xFF &&
+      bytes[1] == 0xD8 &&
+      bytes[2] == 0xFF) {
+    return 'image/jpeg';
+  }
+  if (bytes.length >= 8 &&
+      bytes[0] == 0x89 &&
+      bytes[1] == 0x50 &&
+      bytes[2] == 0x4E &&
+      bytes[3] == 0x47 &&
+      bytes[4] == 0x0D &&
+      bytes[5] == 0x0A &&
+      bytes[6] == 0x1A &&
+      bytes[7] == 0x0A) {
+    return 'image/png';
+  }
+  if (bytes.length >= 12 &&
+      bytes[0] == 0x52 &&
+      bytes[1] == 0x49 &&
+      bytes[2] == 0x46 &&
+      bytes[3] == 0x46 &&
+      bytes[8] == 0x57 &&
+      bytes[9] == 0x45 &&
+      bytes[10] == 0x42 &&
+      bytes[11] == 0x50) {
+    return 'image/webp';
+  }
+  if (bytes.length >= 6 &&
+      bytes[0] == 0x47 &&
+      bytes[1] == 0x49 &&
+      bytes[2] == 0x46 &&
+      bytes[3] == 0x38) {
+    return 'image/gif';
+  }
+  if (bytes.length >= 12 &&
+      bytes[4] == 0x66 &&
+      bytes[5] == 0x74 &&
+      bytes[6] == 0x79 &&
+      bytes[7] == 0x70) {
+    final brand = String.fromCharCodes(bytes.sublist(8, 12)).toLowerCase();
+    if (const {'heic', 'heix', 'hevc', 'hevx'}.contains(brand)) {
+      return 'image/heic';
+    }
+    if (const {'mif1', 'msf1', 'heif'}.contains(brand)) {
+      return 'image/heif';
+    }
+    if (const {'avif', 'avis'}.contains(brand)) {
+      return 'image/avif';
+    }
+  }
+  final lower = (fileName ?? '').trim().toLowerCase();
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.heic')) return 'image/heic';
+  if (lower.endsWith('.heif')) return 'image/heif';
+  if (lower.endsWith('.avif')) return 'image/avif';
+  return 'image/png';
+}
+
+(int, int)? _probeRasterDimensions(Uint8List bytes, String mime) {
+  if (mime == 'image/png' && bytes.length >= 24) {
+    final w =
+        (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+    final h =
+        (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+    if (w > 0 && h > 0) return (w, h);
+  }
+  if (mime == 'image/jpeg' && bytes.length >= 4) {
+    var offset = 2;
+    while (offset + 8 < bytes.length) {
+      if (bytes[offset] != 0xFF) {
+        offset++;
+        continue;
+      }
+      final marker = bytes[offset + 1];
+      if (marker == 0xFF) {
+        offset++;
+        continue;
+      }
+      if (marker == 0xD8 || marker == 0xD9) {
+        offset += 2;
+        continue;
+      }
+      final segLen = (bytes[offset + 2] << 8) | bytes[offset + 3];
+      if (segLen < 2 || offset + 2 + segLen > bytes.length) break;
+      final isSof =
+          (marker >= 0xC0 && marker <= 0xC3) ||
+          (marker >= 0xC5 && marker <= 0xC7) ||
+          (marker >= 0xC9 && marker <= 0xCB) ||
+          (marker >= 0xCD && marker <= 0xCF);
+      if (isSof && segLen >= 7) {
+        final h = (bytes[offset + 5] << 8) | bytes[offset + 6];
+        final w = (bytes[offset + 7] << 8) | bytes[offset + 8];
+        if (w > 0 && h > 0) return (w, h);
+      }
+      offset += 2 + segLen;
+    }
+  }
+  return null;
+}
+
+/// Downscales oversized screenshots (`> maxDimension` or `> byteThreshold`) and
+/// transcodes `HEIC` / `HEIF` / `AVIF` inputs to `image/png` when supported by
+/// the platform codec so OpenAI-compatible vision endpoints avoid `400` / `413`
+/// rejections (`F-15`).
+Future<({Uint8List bytes, String mime})> prepareAiVisionImagePayload(
+  Uint8List imageBytes, {
+  String? fileName,
+  int maxDimension = 1920,
+  int byteThreshold = 1536 * 1024,
+}) async {
+  final mime = detectImageMimeType(imageBytes, fileName: fileName);
+  final needsFormatTranscode =
+      mime == 'image/heic' || mime == 'image/heif' || mime == 'image/avif';
+  final dims = _probeRasterDimensions(imageBytes, mime);
+  final exceedsDims =
+      dims != null && (dims.$1 > maxDimension || dims.$2 > maxDimension);
+  if (!needsFormatTranscode &&
+      !exceedsDims &&
+      imageBytes.length <= byteThreshold) {
+    return (bytes: imageBytes, mime: mime);
+  }
+
+  try {
+    int? targetWidth;
+    int? targetHeight;
+    if (dims != null && (dims.$1 > maxDimension || dims.$2 > maxDimension)) {
+      if (dims.$1 >= dims.$2) {
+        targetWidth = maxDimension;
+      } else {
+        targetHeight = maxDimension;
+      }
+    } else if (imageBytes.length > byteThreshold) {
+      targetWidth = maxDimension;
+    }
+    final codec = await ui.instantiateImageCodec(
+      imageBytes,
+      targetWidth: targetWidth,
+      targetHeight: targetHeight,
+    );
+    try {
+      final frame = await codec.getNextFrame();
+      try {
+        final data = await frame.image.toByteData(
+          format: ui.ImageByteFormat.png,
+        );
+        if (data != null) {
+          final encoded = data.buffer.asUint8List();
+          if (needsFormatTranscode ||
+              exceedsDims ||
+              encoded.length < imageBytes.length) {
+            return (bytes: encoded, mime: 'image/png');
+          }
+        }
+      } finally {
+        frame.image.dispose();
+      }
+    } finally {
+      codec.dispose();
+    }
+  } catch (_) {
+    // Fall back to original bytes when running in headless Dart VM tests or
+    // when the host OS lacks a decoder for the input container.
+  }
+  return (bytes: imageBytes, mime: mime);
+}
 
 /// Pluggable OCR provider contract (`F-021`, `ADR-017`).
 ///
@@ -184,12 +358,10 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
     if (imageBytes.isEmpty) {
       throw const Failure(FailureCode.validation, '所选图片内容为空');
     }
-    final lower = (fileName ?? '').toLowerCase();
-    final mime = lower.endsWith('.jpg') || lower.endsWith('.jpeg')
-        ? 'image/jpeg'
-        : lower.endsWith('.webp')
-        ? 'image/webp'
-        : 'image/png';
+    final prepared = await prepareAiVisionImagePayload(
+      imageBytes,
+      fileName: fileName,
+    );
     final text = await _chat(config, [
       {
         'role': 'user',
@@ -198,7 +370,8 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
           {
             'type': 'image_url',
             'image_url': {
-              'url': 'data:$mime;base64,${base64Encode(imageBytes)}',
+              'url':
+                  'data:${prepared.mime};base64,${base64Encode(prepared.bytes)}',
             },
           },
         ],
@@ -683,24 +856,13 @@ final class OcrService {
   }) => guardDatabase(() async {
     final moment = (now ?? DateTime.fromMillisecondsSinceEpoch(db.nowMs()))
         .toLocal();
-    final rawCandidates = parseOcrBillCandidates(
+    var rawCandidates = parseOcrBillCandidates(
       rawText,
       defaultYear: moment.year,
       fallbackTimeMs: moment.millisecondsSinceEpoch,
     );
-    if (rawCandidates.isEmpty) return const [];
 
     final book = await _resolveBook(bookId);
-    final autoRows = await db.select(db.autoMaps).get();
-    final rules = [
-      for (final row in autoRows)
-        if (isAutoMapRuleKey(row.key))
-          AutoMapRule(
-            id: row.id,
-            key: row.key,
-            info: AutoMapInfo.parse(row.mapInfo),
-          ),
-    ];
     final categories =
         await (db.select(db.recordCategories)
               ..where((t) => t.accountBookId.equals(book.id))
@@ -723,6 +885,69 @@ final class OcrService {
     bool visibleInBook(Asset a) =>
         boundBooks[a.id] == null || boundBooks[a.id]!.contains(book.id);
 
+    if (rawCandidates.isEmpty &&
+        _aiClient != null &&
+        rawText.trim().isNotEmpty &&
+        !isExplicitlyRejectedPaymentNoise(rawText)) {
+      final aiPref =
+          await (db.select(db.preferences)
+                ..where((t) => t.key.equals(aiBillParserConfigPreferenceKey)))
+              .getSingleOrNull();
+      final aiConfig = AiBillParserConfig.parse(aiPref?.value);
+      if (aiConfig.isConfigured) {
+        try {
+          final visibleAllCats = filterVisibleCategories(categories);
+          final aiBills = await _aiClient.parseText(
+            rawText,
+            config: aiConfig,
+            nowMs: moment.millisecondsSinceEpoch,
+            categoryNames: [for (final c in visibleAllCats) c.name],
+            assetNames: [
+              for (final a in assets)
+                if (a.type != AssetType.debt &&
+                    a.status == AssetStatus.active &&
+                    visibleInBook(a))
+                  a.name,
+            ],
+          );
+          rawCandidates = [
+            for (var i = 0; i < aiBills.length; i++)
+              if (aiBills[i].recordType == RecordType.expense ||
+                  aiBills[i].recordType == RecordType.income)
+                OcrBillCandidate(
+                  index: i,
+                  type: aiBills[i].recordType,
+                  money: aiBills[i].money,
+                  discount: aiBills[i].discount,
+                  sourceCurrency: detectExplicitPaymentCurrency(
+                    aiBills[i].rawText,
+                  ),
+                  recordTimeMs: aiBills[i].recordTimeMs,
+                  merchant: aiBills[i].remark,
+                  remark: aiBills[i].remark,
+                  categoryHint: aiBills[i].categoryHint,
+                  accountHint: aiBills[i].assetHint,
+                ),
+          ];
+        } on Failure {
+          // Keep offline result when AI fallback is unreachable.
+        }
+      }
+    }
+
+    if (rawCandidates.isEmpty) return const [];
+
+    final autoRows = await db.select(db.autoMaps).get();
+    final rules = [
+      for (final row in autoRows)
+        if (isAutoMapRuleKey(row.key))
+          AutoMapRule(
+            id: row.id,
+            key: row.key,
+            info: AutoMapInfo.parse(row.mapInfo),
+          ),
+    ];
+
     final enriched = <OcrBillCandidate>[];
     for (final item in rawCandidates) {
       final matched = matchAutoMapRules(rules, [
@@ -742,21 +967,27 @@ final class OcrService {
       final dirCategories = categories
           .where((c) => c.type == wantCatType)
           .toList(growable: false);
+      final visibleDirCategories = filterVisibleCategories(
+        categories,
+        type: wantCatType,
+      );
 
       int? catId;
       if (matched.categoryId != null) {
-        catId = dirCategories
+        catId = visibleDirCategories
             .where((c) => c.id == matched.categoryId)
             .firstOrNull
             ?.id;
       }
       if (catId == null && item.categoryHint != null) {
-        catId = matchCategoryByRef(dirCategories, item.categoryHint!)?.id;
+        catId = matchCategoryByRef(
+          visibleDirCategories,
+          item.categoryHint!,
+          includeHidden: false,
+        )?.id;
       }
       catId ??=
-          (dirCategories.where((c) => !c.isHide).firstOrNull ??
-                  dirCategories.firstOrNull)
-              ?.id;
+          (visibleDirCategories.firstOrNull ?? dirCategories.firstOrNull)?.id;
 
       int? resolvedAssetId;
       if (matched.assetId != null) {
@@ -815,6 +1046,7 @@ final class OcrService {
           c.remark,
           c.categoryId,
           c.assetId,
+          if (c.sourceCurrency != null) c.sourceCurrency,
         ],
     ];
 
@@ -863,11 +1095,18 @@ final class OcrService {
           final dirCats = categories
               .where((c) => c.type == type)
               .toList(growable: false);
+          final visibleDirCats = filterVisibleCategories(
+            categories,
+            type: type,
+          );
 
           final cat = item.categoryId != null
-              ? dirCats.where((c) => c.id == item.categoryId).firstOrNull
-              : (dirCats.where((c) => !c.isHide).firstOrNull ??
-                    dirCats.firstOrNull);
+              ? (visibleDirCats
+                        .where((c) => c.id == item.categoryId)
+                        .firstOrNull ??
+                    visibleDirCats.firstOrNull ??
+                    dirCats.where((c) => c.id == item.categoryId).firstOrNull)
+              : (visibleDirCats.firstOrNull ?? dirCats.firstOrNull);
           if (cat == null) {
             throw Failure(
               FailureCode.validation,
@@ -899,35 +1138,53 @@ final class OcrService {
           if (discount != null && discount.units > item.money.units) {
             throw Failure(FailureCode.validation, '第 ${i + 1} 条记录优惠金额不能大于账单金额');
           }
-          final netMoney = discount != null && !discount.isZero
-              ? item.money - discount
-              : item.money;
+          final hasDiscount = discount != null && !discount.isZero;
+          final netMoney = hasDiscount ? item.money - discount : item.money;
 
           final extra = RecordExtra();
           final ac = normalizeCurrency(asset?.currency) ?? baseCurrency;
-          if (ac != baseCurrency) {
+          final sc =
+              normalizeCurrency(
+                item.sourceCurrency ??
+                    detectExplicitPaymentCurrency(item.remark),
+              ) ??
+              ac;
+          final Money bookedMoney;
+          final Money? bookedDiscount = hasDiscount
+              ? Money.minor(discount.storageMinor, sc)
+              : null;
+          if (sc != baseCurrency || ac != baseCurrency) {
+            final assetNetMinor = sc == ac
+                ? netMoney.storageMinor
+                : (netMoney.storageMinor == BigInt.zero
+                      ? BigInt.zero
+                      : rates.convertStrict(netMoney.storageMinor, sc, ac));
+            if (assetNetMinor > maxKeypadAmountMinor) {
+              throw Failure(FailureCode.validation, '第 ${i + 1} 条记录折算后金额超出上限');
+            }
             extra.currency = billSnapshot(
-              source: ac,
+              source: sc,
               sourceMinor: item.money.storageMinor,
               account: ac,
-              assetMinor: netMoney.storageMinor,
-              discountMinor: discount != null && !discount.isZero
-                  ? discount.storageMinor
-                  : null,
+              assetMinor: assetNetMinor,
+              discountMinor: hasDiscount ? discount.storageMinor : null,
               rates: rates,
               strict: true,
             );
+            bookedMoney = Money.minor(assetNetMinor, ac);
+          } else {
+            bookedMoney = Money.minor(netMoney.storageMinor, ac);
           }
 
           final draft = RecordDraft(
             type: type,
-            money: netMoney,
+            money: bookedMoney,
             bookId: book.id,
             recordTime: item.recordTimeMs,
             categoryId: cat.id,
             assetId: effectiveAssetId,
             remark: item.remark.trim(),
-            discount: discount != null && !discount.isZero ? discount : null,
+            discount: bookedDiscount,
             extra: extra,
           );
 

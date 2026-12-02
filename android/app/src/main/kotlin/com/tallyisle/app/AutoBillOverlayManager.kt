@@ -20,6 +20,8 @@ import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.util.ArrayDeque
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Cross-app bottom-sheet bookkeeping card (`TYPE_APPLICATION_OVERLAY`), shown only when the user
@@ -27,18 +29,23 @@ import android.widget.TextView
  * Pure Kotlin views, Light / Dark aware, dismissed by back key or tapping outside.
  */
 object AutoBillOverlayManager {
+    private const val MAX_PENDING_OVERLAYS = 10
     private val mainHandler = Handler(Looper.getMainLooper())
     private var currentView: View? = null
     private var currentWindowManager: WindowManager? = null
+    private var lastAppContext: Context? = null
+    private val pendingQueue = ArrayDeque<AutoBillPromptRequest>()
 
-    /** Shows the card; returns `false` when the window could not be added. */
+    /** Shows the card (or queues it behind an active overlay); returns `false` on failure/timeout. */
     fun show(context: Context, request: AutoBillPromptRequest): Boolean {
         val appContext = context.applicationContext
         var shown = false
+        val timedOut = AtomicBoolean(false)
         val latch = java.util.concurrent.CountDownLatch(1)
         val task = Runnable {
+            if (timedOut.get()) return@Runnable
             shown = try {
-                showOnMain(appContext, request)
+                enqueueOrShowOnMain(appContext, request)
             } catch (_: Exception) {
                 false
             }
@@ -48,17 +55,37 @@ object AutoBillOverlayManager {
             task.run()
         } else {
             mainHandler.post(task)
-            latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+            val completed = latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+            if (!completed) {
+                timedOut.set(true)
+                return false
+            }
         }
         return shown
     }
 
     fun dismiss() {
-        val task = Runnable { dismissOnMain() }
+        val task = Runnable {
+            pendingQueue.clear()
+            dismissCurrentOnlyOnMain()
+        }
         if (Looper.myLooper() == Looper.getMainLooper()) task.run() else mainHandler.post(task)
     }
 
-    private fun dismissOnMain() {
+    private fun enqueueOrShowOnMain(context: Context, request: AutoBillPromptRequest): Boolean {
+        lastAppContext = context
+        if (currentView != null) {
+            if (pendingQueue.none { it.draftId != null && it.draftId == request.draftId } &&
+                pendingQueue.size < MAX_PENDING_OVERLAYS
+            ) {
+                pendingQueue.addLast(request)
+            }
+            return true
+        }
+        return showOnMain(context, request)
+    }
+
+    private fun dismissCurrentOnlyOnMain() {
         val view = currentView
         val wm = currentWindowManager
         currentView = null
@@ -69,6 +96,21 @@ object AutoBillOverlayManager {
             } catch (_: Exception) {
                 // Already detached.
             }
+        }
+    }
+
+    private fun dismissAndShowNextOnMain() {
+        dismissCurrentOnlyOnMain()
+        val ctx = lastAppContext ?: return
+        while (pendingQueue.isNotEmpty()) {
+            val next = pendingQueue.removeFirst()
+            val ok = try {
+                showOnMain(ctx, next)
+            } catch (_: Exception) {
+                false
+            }
+            if (ok) return
+            AutoBillPromptNotifier.postPrompt(ctx, next)
         }
     }
 
@@ -104,12 +146,13 @@ object AutoBillOverlayManager {
 
     @Suppress("DEPRECATION")
     private fun showOnMain(context: Context, request: AutoBillPromptRequest): Boolean {
-        dismissOnMain()
+        dismissCurrentOnlyOnMain()
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         val palette = Palette(night)
         val config = AutoBillNativeInbox.loadConfig(context)
+        val isTransfer = request.recordType == 2
 
         fun dp(value: Int): Int = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_DIP,
@@ -122,7 +165,7 @@ object AutoBillOverlayManager {
             cornerRadius = dp(radiusDp).toFloat()
         }
 
-        val root = OverlayRoot(context) { dismissOnMain() }
+        val root = OverlayRoot(context) { dismissAndShowNextOnMain() }
         root.orientation = LinearLayout.VERTICAL
         root.setPadding(dp(20), dp(16), dp(20), dp(20))
         root.background = GradientDrawable().apply {
@@ -137,7 +180,7 @@ object AutoBillOverlayManager {
             gravity = Gravity.CENTER_VERTICAL
         }
         val title = TextView(context).apply {
-            text = "待确认记账"
+            text = if (isTransfer) "待确认转账" else "待确认记账"
             setTextColor(palette.subtext)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTypeface(typeface, Typeface.BOLD)
@@ -149,7 +192,7 @@ object AutoBillOverlayManager {
             setTextColor(palette.subtext)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             setPadding(dp(10), dp(4), dp(10), dp(4))
-            setOnClickListener { dismissOnMain() }
+            setOnClickListener { dismissAndShowNextOnMain() }
         }
         header.addView(close)
         root.addView(header)
@@ -187,8 +230,9 @@ object AutoBillOverlayManager {
         )
 
         // Category / asset chip rows.
-        var selectedCategoryId: Int? = request.categoryId
+        var selectedCategoryId: Int? = if (isTransfer) null else request.categoryId
         var selectedAssetId: Int? = request.assetId
+        var selectedToAssetId: Int? = request.toAssetId
 
         fun chipRow(
             label: String,
@@ -241,15 +285,6 @@ object AutoBillOverlayManager {
             root.addView(scroll)
         }
 
-        val typedCategories = config.categories.filter { it.recordType == request.recordType }
-        var categories = typedCategories.ifEmpty { config.categories }
-        val promptCategoryId = request.categoryId
-        val promptCategoryName = request.categoryName
-        if (promptCategoryId != null && promptCategoryName != null &&
-            categories.none { it.id == promptCategoryId }
-        ) {
-            categories = listOf(PromptOption(promptCategoryId, promptCategoryName, null)) + categories
-        }
         var assets = config.assets
         val promptAssetId = request.assetId
         val promptAssetName = request.assetName
@@ -258,8 +293,29 @@ object AutoBillOverlayManager {
         ) {
             assets = listOf(PromptOption(promptAssetId, promptAssetName, null)) + assets
         }
-        chipRow("分类", categories, selectedCategoryId) { selectedCategoryId = it }
-        chipRow("账户", assets, selectedAssetId) { selectedAssetId = it }
+        val promptToAssetId = request.toAssetId
+        val promptToAssetName = request.toAssetName
+        if (promptToAssetId != null && promptToAssetName != null &&
+            assets.none { it.id == promptToAssetId }
+        ) {
+            assets = assets + listOf(PromptOption(promptToAssetId, promptToAssetName, null))
+        }
+        if (isTransfer) {
+            chipRow("转出账户", assets, selectedAssetId) { selectedAssetId = it }
+            chipRow("转入账户", assets, selectedToAssetId) { selectedToAssetId = it }
+        } else {
+            val typedCategories = config.categories.filter { it.recordType == request.recordType }
+            var categories = typedCategories.ifEmpty { config.categories }
+            val promptCategoryId = request.categoryId
+            val promptCategoryName = request.categoryName
+            if (promptCategoryId != null && promptCategoryName != null &&
+                categories.none { it.id == promptCategoryId }
+            ) {
+                categories = listOf(PromptOption(promptCategoryId, promptCategoryName, null)) + categories
+            }
+            chipRow("分类", categories, selectedCategoryId) { selectedCategoryId = it }
+            chipRow("账户", assets, selectedAssetId) { selectedAssetId = it }
+        }
 
         // Buttons.
         val buttons = LinearLayout(context).apply {
@@ -276,7 +332,7 @@ object AutoBillOverlayManager {
             background = pill(palette.chip, 14)
             setPadding(0, dp(13), 0, dp(13))
             setOnClickListener {
-                dismissOnMain()
+                dismissAndShowNextOnMain()
                 AutoBillPromptNotifier.handlePromptAction(
                     context = context,
                     action = AutoBillPromptNotifier.ACTION_IGNORE_DRAFT,
@@ -295,14 +351,15 @@ object AutoBillOverlayManager {
             setPadding(0, dp(13), 0, dp(13))
             setOnClickListener {
                 val remark = remarkField.text?.toString()?.trim().orEmpty()
-                dismissOnMain()
+                dismissAndShowNextOnMain()
                 AutoBillPromptNotifier.handlePromptAction(
                     context = context,
                     action = AutoBillPromptNotifier.ACTION_CONFIRM_DRAFT,
                     draftId = draftId,
                     recordId = null,
-                    categoryId = selectedCategoryId,
+                    categoryId = if (isTransfer) null else selectedCategoryId,
                     assetId = selectedAssetId,
+                    toAssetId = if (isTransfer) selectedToAssetId else null,
                     remark = remark,
                 )
             }

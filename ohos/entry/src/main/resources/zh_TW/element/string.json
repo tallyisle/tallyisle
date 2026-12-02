@@ -77,6 +77,14 @@
       "value": "結餘"
     },
     {
+      "name": "widget_today_expense",
+      "value": "今日支出"
+    },
+    {
+      "name": "widget_budget_remaining",
+      "value": "預算剩餘"
+    },
+    {
       "name": "widget_add_record",
       "value": "+ 記一筆"
     },

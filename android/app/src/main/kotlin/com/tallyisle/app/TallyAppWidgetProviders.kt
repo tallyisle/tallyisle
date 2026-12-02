@@ -203,6 +203,12 @@ object TallyWidgetStore {
         manager.updateAppWidget(appWidgetId, views)
     }
 
+    private fun formatWidgetAmount(sym: String, raw: String): String {
+        if (raw == "****") return "****"
+        if (raw.startsWith("-")) return "-$sym${raw.substring(1)}"
+        return "$sym$raw"
+    }
+
     internal fun renderMonthSummary(
         context: Context,
         manager: AppWidgetManager,
@@ -220,18 +226,18 @@ object TallyWidgetStore {
         }
         val expenseId = resId(context, "widget_summary_expense_value", "id")
         if (expenseId != 0) {
-            views.setTextViewText(expenseId, "$sym${snapshot.expenseFormatted}")
+            views.setTextViewText(expenseId, formatWidgetAmount(sym, snapshot.expenseFormatted))
         }
         val incomeId = resId(context, "widget_summary_income_value", "id")
         if (incomeId != 0) {
-            views.setTextViewText(incomeId, "收入 $sym${snapshot.incomeFormatted}")
+            views.setTextViewText(incomeId, "收入 ${formatWidgetAmount(sym, snapshot.incomeFormatted)}")
         }
         val balanceId = resId(context, "widget_summary_balance_value", "id")
         if (balanceId != 0) {
             val secondaryText = if (snapshot.budgetRemainingFormatted != null) {
-                "预算剩余 $sym${snapshot.budgetRemainingFormatted}"
+                "预算剩余 ${formatWidgetAmount(sym, snapshot.budgetRemainingFormatted)}"
             } else {
-                "结余 $sym${snapshot.balanceFormatted}"
+                "结余 ${formatWidgetAmount(sym, snapshot.balanceFormatted)}"
             }
             views.setTextViewText(balanceId, secondaryText)
         }
@@ -280,15 +286,15 @@ object TallyWidgetStore {
         }
         val expId = resId(context, "widget_bar_expense", "id")
         if (expId != 0) {
-            views.setTextViewText(expId, "$sym${snapshot.expenseFormatted}")
+            views.setTextViewText(expId, formatWidgetAmount(sym, snapshot.expenseFormatted))
         }
         val incId = resId(context, "widget_bar_income", "id")
         if (incId != 0) {
-            views.setTextViewText(incId, "$sym${snapshot.incomeFormatted}")
+            views.setTextViewText(incId, formatWidgetAmount(sym, snapshot.incomeFormatted))
         }
         val todayId = resId(context, "widget_bar_today", "id")
         if (todayId != 0) {
-            views.setTextViewText(todayId, "$sym${snapshot.todayExpenseFormatted}")
+            views.setTextViewText(todayId, formatWidgetAmount(sym, snapshot.todayExpenseFormatted))
         }
 
         val rootId = resId(context, "widget_bar_root", "id")

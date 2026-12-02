@@ -48,6 +48,10 @@ class AutomationBridge(
     private val eventListener: (CapturedPaymentEvent) -> Boolean = { event ->
         invokeFlutter("onCapturedEvent", event.toMap()) {
             AutoBillNativeInbox.persistEvent(appContext, event)
+            val cfg = AutoBillNativeInbox.loadConfig(appContext)
+            if (cfg.promptMode != AutoBillNativeInbox.PROMPT_MODE_SILENT) {
+                AutoBillPromptNotifier.postCaptureFallback(appContext, event)
+            }
         }
     }
     private val sharedListener: (Map<String, Any?>) -> Boolean = { payload ->
@@ -300,11 +304,15 @@ class AutomationBridge(
                     excludedKeywords = excludedKeywords,
                     monitoredPackages = monitoredPackages,
                 )
+                AutoBillAccessibilityService.syncActivePackageFilter(appContext)
                 result.success(true)
             }
             "showAutoBillPrompt" -> showAutoBillPrompt(call, result)
             "consumeCapturedEvents" -> {
                 val events = AutoBillNativeInbox.consumePersistedEvents(appContext)
+                for (ev in events) {
+                    AutoBillPromptNotifier.cancelCaptureNotification(appContext, ev.captureId)
+                }
                 result.success(events.map { it.toMap() })
             }
             "consumePendingSharedPayloads" -> {
@@ -428,6 +436,7 @@ class AutomationBridge(
         const val ACTION_SHORTCUT = "com.tallyisle.app.action.SHORTCUT"
         const val EXTRA_SHORTCUT_ACTION = "shortcut_action"
         const val EXTRA_SHORTCUT_SOURCE = "shortcut_source"
+        const val SHORTCUT_HOME = "home"
         const val SHORTCUT_NEW_RECORD = "new_record"
         const val SHORTCUT_SMART_BILL = "smart_bill"
         const val SHORTCUT_OCR_BILL = "ocr_bill"
@@ -437,6 +446,7 @@ class AutomationBridge(
         const val SOURCE_WIDGET = "widget"
 
         val SHORTCUT_ACTIONS: Set<String> = setOf(
+            SHORTCUT_HOME,
             SHORTCUT_NEW_RECORD,
             SHORTCUT_SMART_BILL,
             SHORTCUT_OCR_BILL,

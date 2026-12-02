@@ -137,6 +137,7 @@ final class AutoBillPermissionStatus {
 /// Capture channel tags sent by native (`channel` key).
 const String captureChannelNotification = 'notification';
 const String captureChannelAccessibility = 'accessibility';
+const String captureChannelAppIntent = 'app_intent';
 
 /// Raw payment notification/window text captured natively (`F-020`).
 final class CapturedPaymentEvent {
@@ -213,11 +214,12 @@ enum AutoBillSharedPayloadKind {
 
 /// Launcher shortcut / service-card actions (`shortcutAction`).
 abstract final class AutoBillShortcutAction {
+  static const home = 'home';
   static const newRecord = 'new_record';
   static const smartBill = 'smart_bill';
   static const ocrBill = 'ocr_bill';
   static const drafts = 'drafts';
-  static const values = {newRecord, smartBill, ocrBill, drafts};
+  static const values = {home, newRecord, smartBill, ocrBill, drafts};
 }
 
 /// Text / images / shortcut action handed to TallyIsle from outside
@@ -332,6 +334,7 @@ final class AutoBillPromptActionEvent {
     this.recordId,
     this.categoryId,
     this.assetId,
+    this.toAssetId,
     this.remark,
     required this.actionAtMs,
   });
@@ -354,6 +357,7 @@ final class AutoBillPromptActionEvent {
       recordId: recordId == null || recordId.isEmpty ? null : recordId,
       categoryId: optInt(map['categoryId']),
       assetId: optInt(map['assetId']),
+      toAssetId: optInt(map['toAssetId']),
       remark: remark == null || remark.isEmpty ? null : remark,
       actionAtMs: (map['actionAtMs'] as num?)?.toInt() ?? 0,
     );
@@ -365,6 +369,7 @@ final class AutoBillPromptActionEvent {
   final String? recordId;
   final int? categoryId;
   final int? assetId;
+  final int? toAssetId;
   final String? remark;
   final int actionAtMs;
 
@@ -381,6 +386,7 @@ final class AutoBillPromptActionEvent {
     'recordId': recordId,
     'categoryId': categoryId,
     'assetId': assetId,
+    'toAssetId': toAssetId,
     'remark': remark,
     'actionAtMs': actionAtMs,
   };
@@ -394,6 +400,7 @@ final class AutoBillPromptActionEvent {
           recordId == other.recordId &&
           categoryId == other.categoryId &&
           assetId == other.assetId &&
+          toAssetId == other.toAssetId &&
           remark == other.remark &&
           actionAtMs == other.actionAtMs;
 
@@ -404,6 +411,7 @@ final class AutoBillPromptActionEvent {
     recordId,
     categoryId,
     assetId,
+    toAssetId,
     remark,
     actionAtMs,
   );
@@ -424,6 +432,8 @@ final class AutoBillPromptRequest {
     this.categoryName,
     this.assetId,
     this.assetName,
+    this.toAssetId,
+    this.toAssetName,
   });
 
   static const String kindDraft = 'draft';
@@ -445,6 +455,8 @@ final class AutoBillPromptRequest {
   final String? categoryName;
   final int? assetId;
   final String? assetName;
+  final int? toAssetId;
+  final String? toAssetName;
 
   Map<String, Object?> toMap() => {
     'promptKind': promptKind,
@@ -459,6 +471,8 @@ final class AutoBillPromptRequest {
     'categoryName': categoryName,
     'assetId': assetId,
     'assetName': assetName,
+    'toAssetId': toAssetId,
+    'toAssetName': toAssetName,
   };
 }
 
@@ -602,9 +616,16 @@ AutoBillBridge createAutoBillBridge({bool? isOhosOverride}) {
   );
 }
 
+/// Optional extension for [AutoBillBridge] implementations that support
+/// returning `false` to native callbacks while `AppLock` is locked so events
+/// stay safely persisted in native storage across OS process kills (`F-09`).
+abstract interface class LiveGatedAutoBillBridge implements AutoBillBridge {
+  void setLiveDeliveryGate(FutureOr<bool> Function()? canAcceptLive);
+}
+
 /// Native implementation bridged via `MethodChannel('com.tallyisle/automation')`
 /// on Android, iOS and HarmonyOS.
-final class MethodChannelAutoBillBridge implements AutoBillBridge {
+final class MethodChannelAutoBillBridge implements LiveGatedAutoBillBridge {
   MethodChannelAutoBillBridge({MethodChannel? channel, bool? isOhosOverride})
     : _channel = channel ?? const MethodChannel(automationChannelName),
       _isOhosOverride = isOhosOverride {
@@ -619,6 +640,13 @@ final class MethodChannelAutoBillBridge implements AutoBillBridge {
   final MethodChannel _channel;
   final bool? _isOhosOverride;
   late final InMemoryAutoBillBridge _fallback;
+  FutureOr<bool> Function()? _canAcceptLive;
+
+  @override
+  void setLiveDeliveryGate(FutureOr<bool> Function()? canAcceptLive) {
+    _canAcceptLive = canAcceptLive;
+  }
+
   final StreamController<String> _deepLinkController =
       StreamController<String>.broadcast();
   final StreamController<CapturedPaymentEvent> _eventController =
@@ -681,8 +709,10 @@ final class MethodChannelAutoBillBridge implements AutoBillBridge {
 
   Future<Object?> _handleNativeCall(MethodCall call) async {
     final args = call.arguments;
+    final gate = _canAcceptLive;
     switch (call.method) {
       case 'onDeepLink':
+        if (gate != null && !(await gate())) return false;
         final uri = (args as String?)?.trim();
         return _emit(
           _deepLinkController,
@@ -690,13 +720,16 @@ final class MethodChannelAutoBillBridge implements AutoBillBridge {
         );
       case 'onCapturedEvent':
         if (args is! Map) return false;
+        if (gate != null && !(await gate())) return false;
         final event = CapturedPaymentEvent.fromMap(args);
         return _emit(_eventController, event.rawText.isEmpty ? null : event);
       case 'onSharedPayload':
         if (args is! Map) return false;
+        if (gate != null && !(await gate())) return false;
         return _emit(_sharedController, AutoBillSharedPayload.fromMap(args));
       case 'onPromptAction':
         if (args is! Map) return false;
+        if (gate != null && !(await gate())) return false;
         return _emit(
           _promptController,
           AutoBillPromptActionEvent.fromMap(args),
@@ -899,7 +932,7 @@ final class MethodChannelAutoBillBridge implements AutoBillBridge {
 }
 
 /// Deterministic in-memory [AutoBillBridge] for unsupported hosts and tests.
-final class InMemoryAutoBillBridge implements AutoBillBridge {
+final class InMemoryAutoBillBridge implements LiveGatedAutoBillBridge {
   InMemoryAutoBillBridge({
     this.capability = const Capability(CapabilityState.available, '内存自动记账桥接器'),
     this.status = const AccessibilityBridgeStatus.unsupported(),
@@ -937,6 +970,15 @@ final class InMemoryAutoBillBridge implements AutoBillBridge {
   AutoBillNativeConfig? lastSyncedConfig;
   final List<AutoBillPromptRequest> prompts = <AutoBillPromptRequest>[];
   int offlineOcrCalls = 0;
+  FutureOr<bool> Function()? _canAcceptLive;
+
+  /// Exposes the registered live-delivery gate for verification in tests.
+  FutureOr<bool> Function()? get liveDeliveryGate => _canAcceptLive;
+
+  @override
+  void setLiveDeliveryGate(FutureOr<bool> Function()? canAcceptLive) {
+    _canAcceptLive = canAcceptLive;
+  }
 
   final StreamController<String> _deepLinkController =
       StreamController<String>.broadcast();

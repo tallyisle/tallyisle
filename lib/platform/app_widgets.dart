@@ -45,6 +45,7 @@ final class WidgetSnapshotPayload {
     this.budgetRemainingMinor,
     required this.updatedAtMs,
     this.pendingDraftCount = 0,
+    this.hideMoney = false,
   });
 
   factory WidgetSnapshotPayload.empty({
@@ -52,6 +53,7 @@ final class WidgetSnapshotPayload {
     String periodLabel = '本期',
     int updatedAtMs = 0,
     int pendingDraftCount = 0,
+    bool hideMoney = false,
   }) => WidgetSnapshotPayload(
     bookName: bookName,
     periodLabel: periodLabel,
@@ -61,6 +63,7 @@ final class WidgetSnapshotPayload {
     todayExpenseMinor: BigInt.zero,
     updatedAtMs: updatedAtMs,
     pendingDraftCount: pendingDraftCount,
+    hideMoney: hideMoney,
   );
 
   factory WidgetSnapshotPayload.fromMap(Map<Object?, Object?> map) {
@@ -81,6 +84,7 @@ final class WidgetSnapshotPayload {
           : BigInt.tryParse(budgetText),
       updatedAtMs: (map['updatedAtMs'] as num?)?.toInt() ?? 0,
       pendingDraftCount: (map['pendingDraftCount'] as num?)?.toInt() ?? 0,
+      hideMoney: map['hideMoney'] == true,
     );
   }
 
@@ -97,13 +101,24 @@ final class WidgetSnapshotPayload {
   /// Pending `auto_map` `KEY_DRAFT` count (smart-quick widget badge).
   final int pendingDraftCount;
 
-  String get expenseFormatted => Money.minor(expenseMinor).decimal;
-  String get incomeFormatted => Money.minor(incomeMinor).decimal;
-  String get balanceFormatted => Money.minor(balanceMinor).decimal;
-  String get todayExpenseFormatted => Money.minor(todayExpenseMinor).decimal;
+  /// True when global `AppSettings.hideAssetMoney` is enabled (`****` mask).
+  final bool hideMoney;
+
+  static const String maskedPlaceholder = '****';
+
+  String get expenseFormatted =>
+      hideMoney ? maskedPlaceholder : Money.minor(expenseMinor).decimal;
+  String get incomeFormatted =>
+      hideMoney ? maskedPlaceholder : Money.minor(incomeMinor).decimal;
+  String get balanceFormatted =>
+      hideMoney ? maskedPlaceholder : Money.minor(balanceMinor).decimal;
+  String get todayExpenseFormatted =>
+      hideMoney ? maskedPlaceholder : Money.minor(todayExpenseMinor).decimal;
   String? get budgetRemainingFormatted => budgetRemainingMinor == null
       ? null
-      : Money.minor(budgetRemainingMinor!).decimal;
+      : (hideMoney
+            ? maskedPlaceholder
+            : Money.minor(budgetRemainingMinor!).decimal);
 
   Map<String, Object?> toMap() => {
     'bookName': bookName,
@@ -121,6 +136,7 @@ final class WidgetSnapshotPayload {
     'budgetRemainingFormatted': budgetRemainingFormatted,
     'updatedAtMs': updatedAtMs,
     'pendingDraftCount': pendingDraftCount,
+    'hideMoney': hideMoney,
   };
 
   @override
@@ -136,7 +152,8 @@ final class WidgetSnapshotPayload {
           todayExpenseMinor == other.todayExpenseMinor &&
           budgetRemainingMinor == other.budgetRemainingMinor &&
           updatedAtMs == other.updatedAtMs &&
-          pendingDraftCount == other.pendingDraftCount;
+          pendingDraftCount == other.pendingDraftCount &&
+          hideMoney == other.hideMoney;
 
   @override
   int get hashCode => Object.hash(
@@ -150,6 +167,7 @@ final class WidgetSnapshotPayload {
     budgetRemainingMinor,
     updatedAtMs,
     pendingDraftCount,
+    hideMoney,
   );
 }
 

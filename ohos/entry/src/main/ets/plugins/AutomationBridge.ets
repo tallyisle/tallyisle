@@ -70,7 +70,13 @@ function extractSupportedDeepLink(rawUri: string): string | null {
 }
 
 function isSupportedShortcutAction(action: string): boolean {
-  return action === 'new_record' || action === 'smart_bill' || action === 'ocr_bill' || action === 'drafts';
+  return (
+    action === 'home' ||
+    action === 'new_record' ||
+    action === 'smart_bill' ||
+    action === 'ocr_bill' ||
+    action === 'drafts'
+  );
 }
 
 function unsupportedStatusMap(): Map<string, Any> {
@@ -155,6 +161,7 @@ export class AutomationBridge implements MethodCallHandler {
   private pendingSharedPayloads: Array<Map<string, Any>> = new Array<Map<string, Any>>();
   private pendingCapturedEvents: Array<Map<string, Any>> = new Array<Map<string, Any>>();
   private pendingPromptActions: Array<Map<string, Any>> = new Array<Map<string, Any>>();
+  private ocrQueue: Promise<void> = Promise.resolve();
 
   constructor(context: common.Context) {
     this.context = context;
@@ -230,23 +237,43 @@ export class AutomationBridge implements MethodCallHandler {
     }
     let source: string = '';
     let action: string = '';
-    let consumedKey: string = '';
     const shortcutValue: Object = params[PARAM_SHORTCUT_ACTION];
     const cardValue: Object = params[PARAM_CARD_ACTION];
+    const nestedRaw: Object = params['params'];
     if (typeof shortcutValue === 'string' && isSupportedShortcutAction(shortcutValue)) {
       source = 'shortcut';
       action = shortcutValue;
-      consumedKey = PARAM_SHORTCUT_ACTION;
+      params[PARAM_SHORTCUT_ACTION] = '';
     } else if (typeof cardValue === 'string' && isSupportedShortcutAction(cardValue)) {
       source = 'card';
       action = cardValue;
-      consumedKey = PARAM_CARD_ACTION;
+      params[PARAM_CARD_ACTION] = '';
+    } else if (typeof nestedRaw === 'string' && nestedRaw.length > 0) {
+      try {
+        const parsedNested: Record<string, Object> = JSON.parse(nestedRaw) as Record<string, Object>;
+        if (parsedNested != null) {
+          const nestedCard: Object = parsedNested[PARAM_CARD_ACTION];
+          if (typeof nestedCard === 'string' && isSupportedShortcutAction(nestedCard)) {
+            source = 'card';
+            action = nestedCard;
+            params['params'] = '';
+          }
+        }
+      } catch (_err) {
+        // Ignore non-JSON params field.
+      }
+    } else if (typeof nestedRaw === 'object' && nestedRaw != null) {
+      const nestedObj: Record<string, Object> = nestedRaw as Record<string, Object>;
+      const nestedCard: Object = nestedObj[PARAM_CARD_ACTION];
+      if (typeof nestedCard === 'string' && isSupportedShortcutAction(nestedCard)) {
+        source = 'card';
+        action = nestedCard;
+        nestedObj[PARAM_CARD_ACTION] = '';
+      }
     }
-    if (consumedKey.length === 0) {
+    if (action.length === 0) {
       return false;
     }
-    // Clear so a later onNewWant replay of the same Want cannot enqueue twice.
-    params[consumedKey] = '';
 
     const payload: Map<string, Any> = this.newPayload('shortcut', source);
     payload.set('shortcutAction', action);
@@ -525,7 +552,7 @@ export class AutomationBridge implements MethodCallHandler {
       return;
     }
     const bytes: Uint8Array = bytesArg as Uint8Array;
-    this.runOfflineOcr(bytes).then((text: string): void => {
+    this.enqueueOfflineOcr(bytes).then((text: string): void => {
       const out: Map<string, Any> = new Map<string, Any>();
       out.set('supported', true);
       out.set('text', text);
@@ -534,6 +561,14 @@ export class AutomationBridge implements MethodCallHandler {
       Log.e(TAG, 'Offline OCR failed: ' + JSON.stringify(err));
       result.error(ERROR_OCR_FAILED, '本机离线文字识别失败', null);
     });
+  }
+
+  private enqueueOfflineOcr(bytes: Uint8Array): Promise<string> {
+    const run: Promise<string> = this.ocrQueue.then((): Promise<string> => {
+      return this.runOfflineOcr(bytes);
+    });
+    this.ocrQueue = run.then((): void => {}, (): void => {});
+    return run;
   }
 
   private async runOfflineOcr(bytes: Uint8Array): Promise<string> {

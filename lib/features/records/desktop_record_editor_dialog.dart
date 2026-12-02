@@ -175,6 +175,11 @@ class DesktopRecordDialogPage<T> extends Page<T> {
     this.initialTargetAmount,
     this.initialDiscount,
     this.initialSourceCurrency,
+    this.initialFee,
+    this.initialFeeFromTarget,
+    this.initialTagIds,
+    this.initialExcludeBudget,
+    this.initialExcludeExIn,
     this.initialRemark,
     this.initialRecordTimeMs,
     this.maxWidth = kDesktopRecordDialogMaxWidth,
@@ -195,6 +200,11 @@ class DesktopRecordDialogPage<T> extends Page<T> {
   final String? initialTargetAmount;
   final String? initialDiscount;
   final String? initialSourceCurrency;
+  final String? initialFee;
+  final bool? initialFeeFromTarget;
+  final List<String>? initialTagIds;
+  final bool? initialExcludeBudget;
+  final bool? initialExcludeExIn;
   final String? initialRemark;
   final int? initialRecordTimeMs;
   final double maxWidth;
@@ -219,6 +229,11 @@ class DesktopRecordDialogPage<T> extends Page<T> {
           initialTargetAmount: initialTargetAmount,
           initialDiscount: initialDiscount,
           initialSourceCurrency: initialSourceCurrency,
+          initialFee: initialFee,
+          initialFeeFromTarget: initialFeeFromTarget,
+          initialTagIds: initialTagIds,
+          initialExcludeBudget: initialExcludeBudget,
+          initialExcludeExIn: initialExcludeExIn,
           initialRemark: initialRemark,
           initialRecordTimeMs: initialRecordTimeMs,
         );

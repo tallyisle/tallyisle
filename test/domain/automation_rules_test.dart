@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/core/failure.dart';
 import 'package:tallyisle/core/money.dart';
@@ -1514,5 +1516,546 @@ void main() {
       ]);
       expect(n[2].categoryHint, '交通');
     });
+
+    test(
+      'audit regressions F-01, F-05, F-06, F-07, F-15, F-16: direction, 4-layer order, multiline coupon safety, foreign currency, wrapped OCR, and URL newbill params',
+      () {
+        const now = 1762845000000;
+
+        // F-01: Payee field with spaces/newline, 收款码, bare 退回 in product name, explicit negative sign, and 零钱提现/提现至
+        final spacedPayee = parsePaymentText(
+          '微信支付\n收款方  星巴克咖啡\n付款金额 ¥32.00',
+          packageOrApp: 'com.tencent.mm',
+          fallbackNowMs: now,
+        );
+        expect(spacedPayee, isNotNull);
+        expect(spacedPayee!.recordType, RecordType.expense);
+        expect(spacedPayee.merchant, '星巴克咖啡');
+
+        final qrCodePay = parsePaymentText(
+          '支付宝通知：通过收款码付款 ¥15.00，商户：早餐铺',
+          packageOrApp: 'com.eg.android.AlipayGphone',
+          fallbackNowMs: now,
+        );
+        expect(qrCodePay, isNotNull);
+        expect(qrCodePay!.recordType, RecordType.expense);
+
+        final nonReturnableItem = parsePaymentText(
+          '微信支付\n付款成功\n商品说明：特价盲盒拆封不退回\n实付金额：¥28.00',
+          packageOrApp: 'com.tencent.mm',
+          fallbackNowMs: now,
+        );
+        expect(nonReturnableItem, isNotNull);
+        expect(nonReturnableItem!.recordType, RecordType.expense);
+
+        final explicitNegativeWins = parsePaymentText(
+          '微信支付\n工资补贴餐卡扣费\n-¥18.50',
+          packageOrApp: 'com.tencent.mm',
+          fallbackNowMs: now,
+        );
+        expect(explicitNegativeWins, isNotNull);
+        expect(explicitNegativeWins!.recordType, RecordType.expense);
+
+        final cashOut = parsePaymentText(
+          '微信支付\n零钱提现到账通知\n提现金额：¥1000.00\n提现至：工商银行(8888)',
+          packageOrApp: 'com.tencent.mm',
+          fallbackNowMs: now,
+        );
+        expect(cashOut, isNotNull);
+        expect(cashOut!.recordType, RecordType.transfer);
+        expect(cashOut.accountHint1, '微信零钱');
+        expect(cashOut.accountHint2, contains('工商银行'));
+
+        // F-05: Real payment with 立减金/优惠券 deduction or post-checkout promo line is NOT killed
+        final withCouponDeduct = parsePaymentText(
+          '微信支付\n付款成功\n收款方：瑞幸咖啡\n订单金额：¥18.00\n支付立减金抵扣：-¥3.00\n实付金额：¥15.00',
+          packageOrApp: 'com.tencent.mm',
+          fallbackNowMs: now,
+        );
+        expect(withCouponDeduct, isNotNull);
+        expect(withCouponDeduct!.money.storageMinor, BigInt.from(1800));
+        expect(withCouponDeduct.discount?.storageMinor, BigInt.from(300));
+
+        final postCheckoutPromo = parsePaymentText(
+          '支付宝通知：付款成功 ¥28.50，商户：全家便利店，点击查看详情\n恭喜获得5元优惠券下次可用',
+          packageOrApp: 'com.eg.android.AlipayGphone',
+          fallbackNowMs: now,
+        );
+        expect(postCheckoutPromo, isNotNull);
+        expect(postCheckoutPromo!.money.storageMinor, BigInt.from(2850));
+
+        // F-05: Multiline suffix coupon scrub does NOT cross newline to swallow main amount
+        final multilineMainThenLabel = parsePaymentText(
+          '微信支付\n山姆会员商店\n-¥128.50\n支付方式：招商银行信用卡',
+          packageOrApp: 'com.tencent.mm',
+          fallbackNowMs: now,
+        );
+        expect(multilineMainThenLabel, isNotNull);
+        expect(multilineMainThenLabel!.money.storageMinor, BigInt.from(12850));
+        expect(multilineMainThenLabel.merchant, '山姆会员商店');
+
+        final cainiao = parsePaymentText(
+          '支付宝\n付款成功\n商户名称：菜鸟驿站寄件\n实付金额：12.00元',
+          packageOrApp: 'com.eg.android.AlipayGphone',
+          fallbackNowMs: now,
+        );
+        expect(cainiao, isNotNull);
+        expect(cainiao!.money.storageMinor, BigInt.from(1200));
+
+        // F-05 & F-07: Strict bank verbs, parenthesized channel, foreign currency, post-symbol sign, PSBC SMS
+        final strictWithdraw = parsePaymentText(
+          '【邮储】您尾号1234账户支取500.00元，余额1200.00元。',
+          fallbackNowMs: now,
+        );
+        expect(strictWithdraw, isNotNull);
+        expect(strictWithdraw!.money.storageMinor, BigInt.from(50000));
+        expect(strictWithdraw.sourceApp, '短信');
+
+        final parenthesizedChannel = parsePaymentText(
+          '您尾号8888卡11月11日(微信支付)¥-18.5，可用额度5000元',
+          packageOrApp: 'cmb.pb',
+          fallbackNowMs: now,
+        );
+        expect(parenthesizedChannel, isNotNull);
+        expect(parenthesizedChannel!.money.storageMinor, BigInt.from(1850));
+        expect(parenthesizedChannel.recordType, RecordType.expense);
+
+        final foreignBank = parsePaymentText(
+          '【招商银行】您尾号8888信用卡境外消费 USD 12.50，商户：OPENAI',
+          packageOrApp: 'cmb.pb',
+          fallbackNowMs: now,
+        );
+        expect(foreignBank, isNotNull);
+        expect(foreignBank!.money.storageMinor, BigInt.from(1250));
+        expect(detectExplicitPaymentCurrency(foreignBank.rawText), 'USD');
+        expect(detectExplicitPaymentCurrency(r'境外消费 $19.99'), 'USD');
+        expect(detectExplicitPaymentCurrency(r'八达通充值 HK$100.00'), 'HKD');
+        expect(detectExplicitPaymentCurrency('早饭 9块5'), 'CNY');
+        expect(detectExplicitPaymentCurrency('10.00'), isNull);
+        expect(friendlyAutoBillAppName('Shortcuts'), '快捷指令');
+
+        // F-06: Periodic summary digests and explicit payment noise guard
+        expect(
+          parsePaymentText(
+            '支付宝月度账单：上月共支出 3280.50 元',
+            packageOrApp: 'com.eg.android.AlipayGphone',
+            fallbackNowMs: now,
+          ),
+          isNull,
+        );
+        expect(
+          parsePaymentText(
+            '微信支付今日累计收款 560.00 元（共18笔）',
+            packageOrApp: 'com.tencent.mm',
+            fallbackNowMs: now,
+          ),
+          isNull,
+        );
+        expect(
+          parsePaymentText('2026年年度账单：2026年共消费 68000.00 元', fallbackNowMs: now),
+          isNull,
+        );
+        expect(
+          isExplicitlyRejectedPaymentNoise('【招商银行】验证码839201，消费288.00元'),
+          isTrue,
+        );
+        expect(isExplicitlyRejectedPaymentNoise('微信支付失败 88.00元'), isTrue);
+        expect(isExplicitlyRejectedPaymentNoise('午饭买煎饼 12块'), isFalse);
+
+        // F-15: Wrapped multi-line OCR detail fields + foreign currency
+        const wrappedDetail = '''
+OPENAI
+-USD 20.00
+当前状态
+支付成功
+商品说明
+ChatGPT Plus 订阅
+支付方式
+招商银行信用卡(8888)
+支付时间
+2026-11-11
+14:30:00
+交易单号
+4200001234567890
+''';
+        final wrappedCandidates = parseOcrBillCandidates(
+          wrappedDetail,
+          defaultYear: 2026,
+          fallbackTimeMs: now,
+        );
+        expect(wrappedCandidates, hasLength(1));
+        expect(wrappedCandidates.single.money.storageMinor, BigInt.from(2000));
+        expect(wrappedCandidates.single.sourceCurrency, 'USD');
+        expect(wrappedCandidates.single.accountHint, '招商银行信用卡(8888)');
+        expect(wrappedCandidates.single.merchant, 'OPENAI');
+        expect(wrappedCandidates.single.remark, contains('ChatGPT Plus'));
+
+        // F-10 & F-16: URL Scheme newbill / showsheet parameter passthrough & transfer discount
+        final newBill = parseUrlScheme(
+          'tallyisle://newbill?type=2&money=100&discount=5&fee=1.5&feefromtarget=1&asset1=微信&asset2=招行卡&currency=CNY&datetime=2026-11-11%2012:30&tags=还款,日常&exbudget=1&exstat=1&remark=信用卡还款',
+        );
+        final routeUri = Uri.parse(newBill.targetRoute!);
+        expect(routeUri.path, '/record/new');
+        expect(routeUri.queryParameters['from'], '微信');
+        expect(routeUri.queryParameters['to'], '招行卡');
+        expect(routeUri.queryParameters['discount'], '5.00');
+        expect(routeUri.queryParameters['fee'], '1.50');
+        expect(routeUri.queryParameters['feefromtarget'], '1');
+        expect(routeUri.queryParameters['sc'], 'CNY');
+        expect(routeUri.queryParameters['tags'], '还款,日常');
+        expect(routeUri.queryParameters['exbudget'], '1');
+        expect(routeUri.queryParameters['exstat'], '1');
+        expect(routeUri.queryParameters['time'], isNotNull);
+
+        final transferAdd = parseUrlScheme(
+          'tallyisle://addbill?type=2&money=100.00&discount=5.00&asset1=1&asset2=2&currency=CNY',
+        );
+        expect(transferAdd.addBill!.netMoney.storageMinor, BigInt.from(9500));
+        expect(transferAdd.addBill!.sourceCurrency, 'CNY');
+      },
+    );
+
+    test(
+      'Dart <-> Kotlin AutoBillNativeInbox.kt regex & pipeline symmetry vectors (F-01, F-05, F-06, F-07)',
+      () {
+        final ktSrc = File(
+          'android/app/src/main/kotlin/com/tallyisle/app/AutoBillNativeInbox.kt',
+        ).readAsStringSync();
+
+        RegExp ktRegex(String name) {
+          final m = RegExp(
+            'private val $name = Regex\\(\\s*"""([\\s\\S]*?)"""(\\s*,\\s*RegexOption\\.IGNORE_CASE)?\\s*,?\\s*\\)',
+          ).firstMatch(ktSrc);
+          expect(m, isNotNull, reason: 'Missing Kotlin regex $name');
+          return RegExp(m!.group(1)!, caseSensitive: m.group(2) == null);
+        }
+
+        final otpNoise = ktRegex('OTP_NOISE_REGEX');
+        final loyaltyTail = ktRegex('TRAILING_LOYALTY_TAIL_REGEX');
+        final checkoutAnchor = ktRegex('CHECKOUT_COMPLETION_ANCHOR_REGEX');
+        final postPromoLine = ktRegex('POST_CHECKOUT_PROMO_LINE_REGEX');
+        final nonLedgerTitle = ktRegex('NON_LEDGER_TITLE_REGEX');
+        final unpaidOrFailed = ktRegex('UNPAID_OR_FAILED_REGEX');
+        final generalizedCoupon = ktRegex('GENERALIZED_COUPON_FUND_REGEX');
+        final inventoryReminder = ktRegex('INVENTORY_REMINDER_REGEX');
+        final marketingPromo = ktRegex('MARKETING_PROMO_REGEX');
+        final repaymentCompleted = ktRegex('REPAYMENT_COMPLETED_REGEX');
+        final periodicSummary = ktRegex('PERIODIC_SUMMARY_DIGEST_REGEX');
+        final creditBillReminder = ktRegex('CREDIT_BILL_REMINDER_REGEX');
+        final wechatOfficial = ktRegex('WECHAT_OFFICIAL_CHANNEL_REGEX');
+        final bankHeader = ktRegex('BANK_CHANNEL_HEADER_OR_ACCOUNT_REGEX');
+        final ecommerceCompletion = ktRegex('ECOMMERCE_COMPLETION_REGEX');
+        final strictContext = ktRegex('STRICT_VOUCHER_CONTEXT_REGEX');
+        final balancedContext = ktRegex('BALANCED_PAYMENT_CONTEXT_REGEX');
+        final wechatConcise = ktRegex('WECHAT_CONCISE_ACTION_REGEX');
+        final scrubInterference = ktRegex('SCRUB_INTERFERENCE_REGEX');
+        final scrubSuffixCoupon = ktRegex('SCRUB_SUFFIX_COUPON_REGEX');
+        final scrubBalanceOnly = ktRegex('SCRUB_BALANCE_ONLY_REGEX');
+        final explicitActionAmt = ktRegex('EXPLICIT_ACTION_AMOUNT_REGEX');
+        final foreignAmt = ktRegex('FOREIGN_CURRENCY_AMOUNT_REGEX');
+        final amtBeforeAction = ktRegex('AMOUNT_BEFORE_ACTION_REGEX');
+        final amtAfterSymbol = ktRegex('AMOUNT_AFTER_SYMBOL');
+        final signedDecAmt = ktRegex('SIGNED_DECIMAL_AMOUNT_REGEX');
+        final amtBeforeYuan = ktRegex('AMOUNT_BEFORE_YUAN');
+        final strictStandalone = ktRegex('STRICT_STANDALONE_LINE_REGEX');
+        final strictStandaloneYuan = ktRegex(
+          'STRICT_STANDALONE_YUAN_LINE_REGEX',
+        );
+        final relaxedStandalone = ktRegex('RELAXED_STANDALONE_LINE_REGEX');
+        final refundCue = ktRegex('REFUND_CUE_REGEX');
+        final transferCue = ktRegex('TRANSFER_CUE_REGEX');
+        final incomeBeforeCue = ktRegex('INCOME_AMOUNT_BEFORE_CUE_REGEX');
+        final expenseBeforeCue = ktRegex('EXPENSE_AMOUNT_BEFORE_CUE_REGEX');
+        final incomeCue = ktRegex('INCOME_CUE_REGEX');
+        final payeeField = ktRegex('PAYEE_FIELD_REGEX');
+
+        String ktSanitize(String raw) {
+          var s = raw
+              .replaceAll('\r\n', '\n')
+              .trim()
+              .split('\n')
+              .map((l) => l.replaceAll(loyaltyTail, '').trimRight())
+              .where((l) => l.trim().isNotEmpty)
+              .join('\n')
+              .trim();
+          if (checkoutAnchor.hasMatch(s)) {
+            final kept = s.split('\n').where((rawLine) {
+              final line = rawLine.trim();
+              if (line.isEmpty) return false;
+              if (checkoutAnchor.hasMatch(line)) return true;
+              return !postPromoLine.hasMatch(line);
+            }).toList();
+            if (kept.isNotEmpty) s = kept.join('\n');
+          }
+          return s;
+        }
+
+        (String, bool, bool)? ktExtractAmount(
+          String sanitized,
+          List<String> lines,
+          AutoBillCaptureStrictness tier,
+        ) {
+          String? validDec(String? d) {
+            if (d == null || d.trim().isEmpty) return null;
+            final cleaned = d.replaceAll(',', '').trim();
+            try {
+              final m = Money.parse(cleaned, rounding: RoundingMode.halfUp);
+              if (m.units <= BigInt.zero ||
+                  m.storageMinor > BigInt.parse('8888888888800')) {
+                return null;
+              }
+              return m.decimal;
+            } on Failure {
+              return null;
+            }
+          }
+
+          final scrubbed = sanitized
+              .replaceAll(scrubInterference, ' ')
+              .replaceAll(scrubSuffixCoupon, ' ');
+          for (final r in [explicitActionAmt, amtBeforeAction]) {
+            final m = r.firstMatch(scrubbed);
+            if (m != null) {
+              final f = validDec(m.group(2));
+              if (f != null) {
+                final sign = m.group(1) ?? '';
+                return (f, sign == '-', sign == '+');
+              }
+            }
+          }
+          final hasStrict =
+              strictContext.hasMatch(sanitized) ||
+              wechatConcise.hasMatch(sanitized) ||
+              (lines.isNotEmpty &&
+                  lines.first == '微信支付' &&
+                  lines.any(
+                    (l) =>
+                        strictStandalone.hasMatch(l) ||
+                        strictStandaloneYuan.hasMatch(l),
+                  ));
+          final hasCtx = switch (tier) {
+            AutoBillCaptureStrictness.strict => hasStrict,
+            AutoBillCaptureStrictness.balanced =>
+              hasStrict || balancedContext.hasMatch(sanitized),
+            AutoBillCaptureStrictness.relaxed => true,
+          };
+          if (hasCtx) {
+            final sym = amtAfterSymbol.firstMatch(scrubbed);
+            if (sym != null) {
+              final f = validDec(sym.group(3));
+              if (f != null) {
+                final sign = sym.group(1) ?? sym.group(2) ?? '';
+                return (f, sign == '-', sign == '+');
+              }
+            }
+            final fx = foreignAmt.firstMatch(scrubbed);
+            if (fx != null) {
+              final digits = fx.group(3) ?? fx.group(6);
+              final f = validDec(digits);
+              if (f != null) {
+                final sign = fx.group(1) ?? fx.group(2) ?? fx.group(5) ?? '';
+                return (f, sign == '-', sign == '+');
+              }
+            }
+            final sd = signedDecAmt.firstMatch(scrubbed);
+            if (sd != null) {
+              final f = validDec(sd.group(2));
+              if (f != null) {
+                final sign = sd.group(1) ?? '';
+                return (f, sign == '-', sign == '+');
+              }
+            }
+            if (tier != AutoBillCaptureStrictness.strict) {
+              final b = amtBeforeYuan.firstMatch(scrubbed);
+              if (b != null) {
+                final f = validDec(b.group(1));
+                if (f != null) return (f, false, false);
+              }
+            }
+            for (final rawLine in scrubbed.split('\n')) {
+              final line = rawLine.trim();
+              if (line.isEmpty) continue;
+              if (tier != AutoBillCaptureStrictness.relaxed) {
+                final m1 = strictStandalone.firstMatch(line);
+                if (m1 != null) {
+                  final f = validDec(m1.group(3));
+                  if (f != null) {
+                    final sign = m1.group(1) ?? m1.group(2) ?? '';
+                    return (f, sign == '-', sign == '+');
+                  }
+                }
+                final m2 = strictStandaloneYuan.firstMatch(line);
+                if (m2 != null) {
+                  final f = validDec(m2.group(2));
+                  if (f != null) {
+                    final sign = m2.group(1) ?? '';
+                    return (f, sign == '-', sign == '+');
+                  }
+                }
+              } else {
+                final mr = relaxedStandalone.firstMatch(line);
+                if (mr != null) {
+                  final f = validDec(mr.group(2));
+                  if (f != null) {
+                    final sign = mr.group(1) ?? '';
+                    return (f, sign == '-', sign == '+');
+                  }
+                }
+              }
+            }
+          }
+          if (tier == AutoBillCaptureStrictness.relaxed) {
+            final bal = sanitized.replaceAll(scrubBalanceOnly, ' ');
+            final s = amtAfterSymbol.firstMatch(bal);
+            if (s != null) {
+              final f = validDec(s.group(3));
+              if (f != null) {
+                final sign = s.group(1) ?? s.group(2) ?? '';
+                return (f, sign == '-', sign == '+');
+              }
+            }
+            final y = amtBeforeYuan.firstMatch(bal);
+            if (y != null) {
+              final f = validDec(y.group(1));
+              if (f != null) return (f, false, false);
+            }
+          }
+          return null;
+        }
+
+        (bool, bool) evalKotlin(
+          String rawText,
+          String? pkg,
+          AutoBillCaptureStrictness tier,
+        ) {
+          final normalized = rawText.replaceAll('\r\n', '\n').trim();
+          if (normalized.isEmpty || otpNoise.hasMatch(normalized)) {
+            return (false, false);
+          }
+          final sanitized = ktSanitize(normalized);
+          if (sanitized.isEmpty || !RegExp(r'\d').hasMatch(sanitized)) {
+            return (false, false);
+          }
+          final lines = sanitized
+              .split('\n')
+              .map((l) => l.trim())
+              .where((l) => l.isNotEmpty)
+              .toList();
+          if (lines.isEmpty) return (false, false);
+          if (tier != AutoBillCaptureStrictness.relaxed) {
+            if (nonLedgerTitle.hasMatch(lines.first)) return (false, false);
+            final scrubbedGuard = sanitized
+                .replaceAll(scrubInterference, ' ')
+                .replaceAll(scrubSuffixCoupon, ' ');
+            if (unpaidOrFailed.hasMatch(sanitized) ||
+                generalizedCoupon.hasMatch(scrubbedGuard) ||
+                inventoryReminder.hasMatch(sanitized) ||
+                marketingPromo.hasMatch(sanitized)) {
+              return (false, false);
+            }
+            if (!repaymentCompleted.hasMatch(sanitized) &&
+                (periodicSummary.hasMatch(sanitized) ||
+                    creditBillReminder.hasMatch(sanitized))) {
+              return (false, false);
+            }
+            final p = pkg?.trim() ?? '';
+            if (p == 'com.tencent.mm' && !wechatOfficial.hasMatch(sanitized)) {
+              return (false, false);
+            }
+            if (autoBillBankAppPackages.contains(p) &&
+                !bankHeader.hasMatch(sanitized)) {
+              return (false, false);
+            }
+            if (autoBillEcommercePackages.contains(p) &&
+                !ecommerceCompletion.hasMatch(sanitized)) {
+              return (false, false);
+            }
+          }
+          final ext = ktExtractAmount(sanitized, lines, tier);
+          if (ext == null) return (false, false);
+          final (_, neg, pos) = ext;
+          bool isIncome = false;
+          if (!transferCue.hasMatch(sanitized)) {
+            if (neg && !pos) {
+              isIncome = false;
+            } else if (refundCue.hasMatch(sanitized) ||
+                incomeBeforeCue.hasMatch(sanitized)) {
+              isIncome = true;
+            } else if (expenseBeforeCue.hasMatch(sanitized)) {
+              isIncome = false;
+            } else if (incomeCue.hasMatch(sanitized) &&
+                (!payeeField.hasMatch(sanitized) || pos)) {
+              isIncome = true;
+            } else {
+              isIncome = pos && !neg;
+            }
+          }
+          return (true, isIncome);
+        }
+
+        const now = 1762845000000;
+        const vectors = <(String?, String)>[
+          ('com.tencent.mm', '微信支付\n收款方  星巴克咖啡\n付款金额 ¥32.00'),
+          ('com.eg.android.AlipayGphone', '支付宝通知：通过收款码付款 ¥15.00，商户：早餐铺'),
+          ('com.tencent.mm', '微信支付\n付款成功\n商品说明：特价盲盒拆封不退回\n实付金额：¥28.00'),
+          ('com.tencent.mm', '微信支付\n工资补贴餐卡扣费\n-¥18.50'),
+          ('com.tencent.mm', '微信支付\n零钱提现到账通知\n提现金额：¥1000.00\n提现至：工商银行(8888)'),
+          (
+            'com.tencent.mm',
+            '微信支付\n付款成功\n收款方：瑞幸咖啡\n订单金额：¥18.00\n支付立减金抵扣：-¥3.00\n实付金额：¥15.00',
+          ),
+          (
+            'com.eg.android.AlipayGphone',
+            '支付宝通知：付款成功 ¥28.50，商户：全家便利店，点击查看详情\n恭喜获得5元优惠券下次可用',
+          ),
+          ('com.tencent.mm', '微信支付\n山姆会员商店\n-¥128.50\n支付方式：招商银行信用卡'),
+          (
+            'com.eg.android.AlipayGphone',
+            '支付宝\n付款成功\n商户名称：菜鸟驿站寄件\n实付金额：12.00元',
+          ),
+          (null, '【邮储】您尾号1234账户支取500.00元，余额1200.00元。'),
+          ('cmb.pb', '您尾号8888卡11月11日(微信支付)¥-18.5，可用额度5000元'),
+          ('cmb.pb', '【招商银行】您尾号8888信用卡境外消费 USD 12.50，商户：OPENAI'),
+          ('com.tencent.mm', '微信红包\n收到红包 ¥8.88'),
+          ('com.tencent.mm', '微信支付\n退款到账\n商户：肯德基\n退款金额：¥28.50'),
+          ('com.eg.android.AlipayGphone', '支付宝月度账单：上月共支出 3280.50 元'),
+          ('com.tencent.mm', '微信支付今日累计收款 560.00 元（共18笔）'),
+          (null, '2026年年度账单：2026年共消费 68000.00 元'),
+          ('cmb.pb', '【招商银行】验证码839201，消费288.00元'),
+          ('com.eg.android.AlipayGphone', '支付宝卡包\n你有淘宝闪购无门槛5元红包今晚失效'),
+          ('cmb.pb', '招商银行\n您的奖品“0.8元消费返现券（满10元可用）”即将到期，请及时使用（如已使用，请忽略）'),
+          ('com.tencent.mm', '张三\n今晚聚餐我先付款 180.00 元，回头AA'),
+          ('com.eg.android.AlipayGphone', '交易提醒\n你有一笔13.20元的支出，点击领取2个支付宝积分。'),
+        ];
+
+        for (final (pkg, raw) in vectors) {
+          for (final tier in const [
+            AutoBillCaptureStrictness.strict,
+            AutoBillCaptureStrictness.balanced,
+          ]) {
+            final dartParsed = parsePaymentText(
+              raw,
+              packageOrApp: pkg,
+              fallbackNowMs: now,
+              strictness: tier,
+            );
+            final (ktAccepted, ktIncome) = evalKotlin(raw, pkg, tier);
+            expect(
+              ktAccepted,
+              dartParsed != null,
+              reason: 'Dart/Kotlin accept mismatch (${tier.wireKey}) on: $raw',
+            );
+            if (dartParsed != null) {
+              expect(
+                ktIncome,
+                dartParsed.recordType == RecordType.income,
+                reason:
+                    'Dart/Kotlin direction mismatch (${tier.wireKey}) on: $raw',
+              );
+            }
+          }
+        }
+      },
+    );
   });
 }

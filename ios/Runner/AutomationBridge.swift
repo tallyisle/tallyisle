@@ -434,11 +434,51 @@ final class AutomationBridge: NSObject {
       do {
         try handler.perform([request])
         let observations: [VNRecognizedTextObservation] = request.results ?? []
-        let lines = observations
-          .compactMap {
-            $0.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        struct PositionedText {
+          let text: String
+          let minX: CGFloat
+          let midY: CGFloat
+          let height: CGFloat
+        }
+        let positioned: [PositionedText] = observations.compactMap { obs in
+          guard
+            let raw = obs.topCandidates(1).first?.string
+              .trimmingCharacters(in: .whitespacesAndNewlines),
+            !raw.isEmpty
+          else {
+            return nil
           }
-          .filter { !$0.isEmpty }
+          let box = obs.boundingBox
+          return PositionedText(
+            text: raw,
+            minX: box.minX,
+            midY: box.midY,
+            height: box.height
+          )
+        }
+        let sortedByTop = positioned.sorted { a, b in
+          if abs(a.midY - b.midY) > 0.008 {
+            return a.midY > b.midY
+          }
+          return a.minX < b.minX
+        }
+        var rows: [[PositionedText]] = []
+        for item in sortedByTop {
+          if let lastIdx = rows.indices.last {
+            let anchor = rows[lastIdx][0]
+            let tolerance = max(max(anchor.height, item.height) * 0.55, 0.012)
+            if abs(item.midY - anchor.midY) <= tolerance {
+              rows[lastIdx].append(item)
+              continue
+            }
+          }
+          rows.append([item])
+        }
+        let lines: [String] = rows.map { row in
+          row.sorted { $0.minX < $1.minX }
+            .map { $0.text }
+            .joined(separator: "  ")
+        }
         let recognizedText = lines.joined(separator: "\n")
         DispatchQueue.main.async {
           result([

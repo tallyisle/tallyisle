@@ -112,12 +112,17 @@ final appSettingsProvider = StreamProvider<AppSettings>((ref) async* {
 });
 
 final periodRecordsProvider = StreamProvider<List<LedgerRecord>>((ref) async* {
-  final includeBalanceAdjust =
-      ref.watch(appSettingsProvider).value?.showBalanceChangeRecordOnHome ??
-      false;
+  final includeBalanceAdjust = ref.watch(
+    appSettingsProvider.select(
+      (a) => a.value?.showBalanceChangeRecordOnHome ?? false,
+    ),
+  );
   final q = await ref.watch(queriesProvider.future);
+  if (!ref.mounted) return;
   final bookId = await ref.watch(currentBookIdProvider.future);
+  if (!ref.mounted) return;
   final period = await ref.watch(currentPeriodProvider.future);
+  if (!ref.mounted) return;
   yield* q.watchRecords(
     bookId,
     period.startMs,

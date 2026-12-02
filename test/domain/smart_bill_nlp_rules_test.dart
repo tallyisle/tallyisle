@@ -292,5 +292,87 @@ void main() {
       expect(msgs.first['content'], contains('{"bills":[]}'));
       expect(msgs.last['content'], '早饭8元');
     });
+
+    test(
+      'F-13 regressions: 万/千 multipliers, 五角场 place-name guard, 零/半 fractions, and interest/advance directions',
+      () {
+        final bonus = parseNaturalLanguageBill('发年终奖3.5万元', nowMs: nowMs);
+        expect(bonus, isNotNull);
+        expect(bonus!.recordType, RecordType.income);
+        expect(bonus.money.storageMinor, BigInt.from(3500000));
+
+        final shorthandWan = parseNaturalLanguageBill('装修款付了3万5', nowMs: nowMs);
+        expect(shorthandWan, isNotNull);
+        expect(shorthandWan!.recordType, RecordType.expense);
+        expect(shorthandWan.money.storageMinor, BigInt.from(3500000));
+
+        final shorthandQian = parseNaturalLanguageBill(
+          '买手机花了2千5',
+          nowMs: nowMs,
+        );
+        expect(shorthandQian, isNotNull);
+        expect(shorthandQian!.money.storageMinor, BigInt.from(250000));
+
+        final decimalQian = parseNaturalLanguageBill('房租1.2千元', nowMs: nowMs);
+        expect(decimalQian, isNotNull);
+        expect(decimalQian!.money.storageMinor, BigInt.from(120000));
+
+        final wujiaochang = parseNaturalLanguageBill('五角场吃面 28', nowMs: nowMs);
+        expect(wujiaochang, isNotNull);
+        expect(wujiaochang!.money.storageMinor, BigInt.from(2800));
+        expect(wujiaochang.remark, contains('五角场'));
+
+        final starAnise = parseNaturalLanguageBill('买八角2.5元', nowMs: nowMs);
+        expect(starAnise, isNotNull);
+        expect(starAnise!.money.storageMinor, BigInt.from(250));
+
+        final zeroFen = parseNaturalLanguageBill('早饭9块零5分', nowMs: nowMs);
+        expect(zeroFen, isNotNull);
+        expect(zeroFen!.money.storageMinor, BigInt.from(905));
+
+        final chineseZeroFen = parseNaturalLanguageBill(
+          '买水九块零五分',
+          nowMs: nowMs,
+        );
+        expect(chineseZeroFen, isNotNull);
+        expect(chineseZeroFen!.money.storageMinor, BigInt.from(905));
+
+        final halfYuan = parseNaturalLanguageBill('煎饼9块半', nowMs: nowMs);
+        expect(halfYuan, isNotNull);
+        expect(halfYuan!.money.storageMinor, BigInt.from(950));
+
+        final chineseHalf = parseNaturalLanguageBill('豆浆九块半', nowMs: nowMs);
+        expect(chineseHalf, isNotNull);
+        expect(chineseHalf!.money.storageMinor, BigInt.from(950));
+
+        final mortgageInterest = parseNaturalLanguageBill(
+          '还房贷利息 1850元',
+          nowMs: nowMs,
+        );
+        expect(mortgageInterest, isNotNull);
+        expect(mortgageInterest!.recordType, RecordType.expense);
+
+        final advanceExpense = parseNaturalLanguageBill(
+          '出差垫付报销款 320元',
+          nowMs: nowMs,
+        );
+        expect(advanceExpense, isNotNull);
+        expect(advanceExpense!.recordType, RecordType.expense);
+
+        final sendRedPacket = parseNaturalLanguageBill(
+          '过年发红包 200元',
+          nowMs: nowMs,
+        );
+        expect(sendRedPacket, isNotNull);
+        expect(sendRedPacket!.recordType, RecordType.expense);
+
+        final taobaoRefund = parseNaturalLanguageBill(
+          '淘宝退回 23.5元',
+          nowMs: nowMs,
+        );
+        expect(taobaoRefund, isNotNull);
+        expect(taobaoRefund!.recordType, RecordType.income);
+      },
+    );
   });
 }
