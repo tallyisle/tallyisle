@@ -136,10 +136,15 @@ class AutoBillAccessibilityService : AccessibilityService() {
             """^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?$""",
         )
         private val FRACTION_TAIL_REGEX = Regex("""^\.\d{1,2}\s*元?$""")
+        private val PURE_TWO_FRACTION_DIGITS_REGEX = Regex("""^\d{1,2}\s*元?$""")
+        private val STANDALONE_TRAILING_UNIT_REGEX = Regex(
+            """^(?:元|圆|美元|港币|港元|欧元|英镑|日元)$""",
+        )
 
         /**
-         * Rejoins split cashier amount views (e.g. `["-"] + ["¥"] + ["18"] + [".50"]` -> `"-¥18.50"`)
-         * before passing the window text to the 4-layer payment parser (`F-08`).
+         * Rejoins split cashier amount views (e.g. `["-"] + ["¥"] + ["18"] + [".50"]` -> `"-¥18.50"`,
+         * `["支付成功", "18.50", "元"]` -> `["支付成功", "18.50元"]`) before passing the window text to
+         * the 4-layer payment parser (`F-08`).
          */
         internal fun mergeSplitAccessibilityNodes(rawLines: Collection<String>): List<String> {
             val items = rawLines.map { it.trim() }.filter { it.isNotEmpty() }
@@ -160,10 +165,21 @@ class AutoBillAccessibilityService : AccessibilityService() {
                         i += 1
                     }
                 }
+                if (Regex("""\d$""").containsMatchIn(cur) && !cur.contains('.')) {
+                    if (i + 1 < items.size && FRACTION_TAIL_REGEX.matches(items[i + 1])) {
+                        cur = "$cur${items[i + 1]}"
+                        i += 1
+                    } else if (i + 2 < items.size &&
+                        items[i + 1] == "." &&
+                        PURE_TWO_FRACTION_DIGITS_REGEX.matches(items[i + 2])
+                    ) {
+                        cur = "$cur.${items[i + 2]}"
+                        i += 2
+                    }
+                }
                 if (i + 1 < items.size &&
-                    FRACTION_TAIL_REGEX.matches(items[i + 1]) &&
-                    Regex("""\d$""").containsMatchIn(cur) &&
-                    !cur.contains('.')
+                    STANDALONE_TRAILING_UNIT_REGEX.matches(items[i + 1]) &&
+                    Regex("""\d$""").containsMatchIn(cur)
                 ) {
                     cur = "$cur${items[i + 1]}"
                     i += 1

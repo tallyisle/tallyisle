@@ -59,23 +59,6 @@ struct TallyWidgetCard {
   }
 
   @Builder
-  AmountColumn(label: Resource, value: string, color: ResourceColor) {
-    Column() {
-      Text(label)
-        .fontSize(11)
-        .fontColor($r('app.color.widget_text_subtle'))
-        .maxLines(1)
-      Text(value.length > 0 ? value : '--')
-        .fontSize(15)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(color)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-    }
-    .alignItems(HorizontalAlign.Start)
-  }
-
-  @Builder
   ActionPill(label: Resource, cardAction: string) {
     Text(label)
       .fontSize(12)
@@ -128,28 +111,60 @@ struct TallyWidgetCard {
       .alignItems(VerticalAlign.Center)
 
       if (this.hasData) {
-        this.AmountColumn(
-          $r('app.string.widget_expense'),
-          this.formatMoney(this.expenseFormatted),
-          $r('app.color.widget_expense')
-        )
-        this.AmountColumn(
-          $r('app.string.widget_income'),
-          this.formatMoney(this.incomeFormatted),
-          $r('app.color.widget_income')
-        )
+        Column() {
+          Text($r('app.string.widget_expense'))
+            .fontSize(11)
+            .fontColor($r('app.color.widget_text_subtle'))
+            .maxLines(1)
+          Text(this.formatMoney(this.expenseFormatted))
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.widget_expense'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(HorizontalAlign.Start)
+        Column() {
+          Text($r('app.string.widget_income'))
+            .fontSize(11)
+            .fontColor($r('app.color.widget_text_subtle'))
+            .maxLines(1)
+          Text(this.formatMoney(this.incomeFormatted))
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.widget_income'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(HorizontalAlign.Start)
         if (this.budgetRemainingFormatted.length > 0) {
-          this.AmountColumn(
-            $r('app.string.widget_budget_remaining'),
-            this.formatMoney(this.budgetRemainingFormatted),
-            $r('app.color.widget_text_primary')
-          )
+          Column() {
+            Text($r('app.string.widget_budget_remaining'))
+              .fontSize(11)
+              .fontColor($r('app.color.widget_text_subtle'))
+              .maxLines(1)
+            Text(this.formatMoney(this.budgetRemainingFormatted))
+              .fontSize(15)
+              .fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.widget_text_primary'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .alignItems(HorizontalAlign.Start)
         } else {
-          this.AmountColumn(
-            $r('app.string.widget_balance'),
-            this.formatMoney(this.balanceFormatted),
-            $r('app.color.widget_text_primary')
-          )
+          Column() {
+            Text($r('app.string.widget_balance'))
+              .fontSize(11)
+              .fontColor($r('app.color.widget_text_subtle'))
+              .maxLines(1)
+            Text(this.formatMoney(this.balanceFormatted))
+              .fontSize(15)
+              .fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.widget_text_primary'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .alignItems(HorizontalAlign.Start)
         }
       } else {
         Text($r('app.string.widget_no_data'))
@@ -185,29 +200,44 @@ struct TallyWidgetCard {
       if (this.hasData) {
         Row() {
           Column() {
-            this.AmountColumn(
-              $r('app.string.widget_expense'),
-              this.formatMoney(this.expenseFormatted),
-              $r('app.color.widget_expense')
-            )
+            Text($r('app.string.widget_expense'))
+              .fontSize(11)
+              .fontColor($r('app.color.widget_text_subtle'))
+              .maxLines(1)
+            Text(this.formatMoney(this.expenseFormatted))
+              .fontSize(15)
+              .fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.widget_expense'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
           Column() {
-            this.AmountColumn(
-              $r('app.string.widget_income'),
-              this.formatMoney(this.incomeFormatted),
-              $r('app.color.widget_income')
-            )
+            Text($r('app.string.widget_income'))
+              .fontSize(11)
+              .fontColor($r('app.color.widget_text_subtle'))
+              .maxLines(1)
+            Text(this.formatMoney(this.incomeFormatted))
+              .fontSize(15)
+              .fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.widget_income'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
           Column() {
-            this.AmountColumn(
-              $r('app.string.widget_today_expense'),
-              this.formatMoney(this.todayExpenseFormatted),
-              $r('app.color.widget_text_primary')
-            )
+            Text($r('app.string.widget_today_expense'))
+              .fontSize(11)
+              .fontColor($r('app.color.widget_text_subtle'))
+              .maxLines(1)
+            Text(this.formatMoney(this.todayExpenseFormatted))
+              .fontSize(15)
+              .fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.widget_text_primary'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)

@@ -1712,22 +1712,113 @@ ChatGPT Plus 订阅
         );
         expect(transferAdd.addBill!.netMoney.storageMinor, BigInt.from(9500));
         expect(transferAdd.addBill!.sourceCurrency, 'CNY');
+
+        final currAliasAdd = parseUrlScheme(
+          'tallyisle://addbill?type=0&money=20.00&curr=USD&asset1=1',
+        );
+        expect(currAliasAdd.addBill!.sourceCurrency, 'USD');
+
+        final currAliasNew = parseUrlScheme(
+          'tallyisle://newbill?type=0&money=20.00&curr=HKD&asset1=1',
+        );
+        expect(
+          Uri.parse(currAliasNew.targetRoute!).queryParameters['sc'],
+          'HKD',
+        );
       },
     );
 
     test(
       'Dart <-> Kotlin AutoBillNativeInbox.kt regex & pipeline symmetry vectors (F-01, F-05, F-06, F-07)',
       () {
+        final dartSrc = File(
+          'lib/domain/rules/auto_map_rules.dart',
+        ).readAsStringSync();
         final ktSrc = File(
           'android/app/src/main/kotlin/com/tallyisle/app/AutoBillNativeInbox.kt',
         ).readAsStringSync();
 
-        RegExp ktRegex(String name) {
+        (String, bool) extractDartRegex(String name) {
+          final m = RegExp(
+            "final RegExp $name = RegExp\\(\\s*r('''([\\s\\S]*?)'''|'([^']*?)')(\\s*,\\s*caseSensitive:\\s*false)?\\s*,?\\s*\\);",
+          ).firstMatch(dartSrc);
+          expect(m, isNotNull, reason: 'Missing Dart regex $name');
+          final pattern = m!.group(2) ?? m.group(3)!;
+          return (pattern, m.group(4) != null);
+        }
+
+        (String, bool) extractKtRegex(String name) {
           final m = RegExp(
             'private val $name = Regex\\(\\s*"""([\\s\\S]*?)"""(\\s*,\\s*RegexOption\\.IGNORE_CASE)?\\s*,?\\s*\\)',
           ).firstMatch(ktSrc);
           expect(m, isNotNull, reason: 'Missing Kotlin regex $name');
-          return RegExp(m!.group(1)!, caseSensitive: m.group(2) == null);
+          return (m!.group(1)!, m.group(2) != null);
+        }
+
+        const mirroredPairs = <(String, String)>[
+          ('_otpNoisePattern', 'OTP_NOISE_REGEX'),
+          ('_trailingLoyaltyTailPattern', 'TRAILING_LOYALTY_TAIL_REGEX'),
+          (
+            '_completedCheckoutAnchorPattern',
+            'CHECKOUT_COMPLETION_ANCHOR_REGEX',
+          ),
+          ('_postCheckoutPromoLinePattern', 'POST_CHECKOUT_PROMO_LINE_REGEX'),
+          ('_nonLedgerTitlePattern', 'NON_LEDGER_TITLE_REGEX'),
+          ('_unpaidOrFailedPattern', 'UNPAID_OR_FAILED_REGEX'),
+          ('_generalizedCouponOrFundPattern', 'GENERALIZED_COUPON_FUND_REGEX'),
+          ('_inventoryReminderPattern', 'INVENTORY_REMINDER_REGEX'),
+          ('_marketingOrLoanPromoPattern', 'MARKETING_PROMO_REGEX'),
+          ('_repaymentCompletedPattern', 'REPAYMENT_COMPLETED_REGEX'),
+          ('_periodicSummaryDigestPattern', 'PERIODIC_SUMMARY_DIGEST_REGEX'),
+          ('_creditBillReminderPattern', 'CREDIT_BILL_REMINDER_REGEX'),
+          ('_wechatOfficialChannelPattern', 'WECHAT_OFFICIAL_CHANNEL_REGEX'),
+          (
+            '_bankChannelHeaderOrAccountPattern',
+            'BANK_CHANNEL_HEADER_OR_ACCOUNT_REGEX',
+          ),
+          ('_ecommerceCompletionPattern', 'ECOMMERCE_COMPLETION_REGEX'),
+          ('_strictVoucherContextPattern', 'STRICT_VOUCHER_CONTEXT_REGEX'),
+          ('_balancedPaymentContextPattern', 'BALANCED_PAYMENT_CONTEXT_REGEX'),
+          ('_wechatConciseActionPattern', 'WECHAT_CONCISE_ACTION_REGEX'),
+          ('_scrubInterferencePattern', 'SCRUB_INTERFERENCE_REGEX'),
+          ('_scrubSuffixCouponPattern', 'SCRUB_SUFFIX_COUPON_REGEX'),
+          ('_scrubBalanceOnlyPattern', 'SCRUB_BALANCE_ONLY_REGEX'),
+          ('_explicitActionAmountPattern', 'EXPLICIT_ACTION_AMOUNT_REGEX'),
+          ('_foreignCurrencyAmountPattern', 'FOREIGN_CURRENCY_AMOUNT_REGEX'),
+          ('_amountBeforeActionPattern', 'AMOUNT_BEFORE_ACTION_REGEX'),
+          ('_currencySymbolAmountPattern', 'AMOUNT_AFTER_SYMBOL'),
+          ('_signedDecimalAmountPattern', 'SIGNED_DECIMAL_AMOUNT_REGEX'),
+          ('_broadYuanAmountPattern', 'AMOUNT_BEFORE_YUAN'),
+          ('_strictStandaloneLinePattern', 'STRICT_STANDALONE_LINE_REGEX'),
+          ('_relaxedStandaloneLinePattern', 'RELAXED_STANDALONE_LINE_REGEX'),
+          ('_refundCue', 'REFUND_CUE_REGEX'),
+          ('_transferCuePattern', 'TRANSFER_CUE_REGEX'),
+          ('_incomeAmountBeforeCuePattern', 'INCOME_AMOUNT_BEFORE_CUE_REGEX'),
+          ('_expenseAmountBeforeCuePattern', 'EXPENSE_AMOUNT_BEFORE_CUE_REGEX'),
+          ('_incomeCuePattern', 'INCOME_CUE_REGEX'),
+          ('_payeeFieldPattern', 'PAYEE_FIELD_REGEX'),
+        ];
+
+        for (final (dartName, ktName) in mirroredPairs) {
+          final (dartPat, dartIgnoreCase) = extractDartRegex(dartName);
+          final (ktPat, ktIgnoreCase) = extractKtRegex(ktName);
+          expect(
+            ktPat,
+            dartPat,
+            reason:
+                'Regex literal drift between Dart $dartName and Kotlin $ktName',
+          );
+          expect(
+            ktIgnoreCase,
+            dartIgnoreCase,
+            reason:
+                'Case-sensitivity drift between Dart $dartName and Kotlin $ktName',
+          );
+        }
+
+        RegExp ktRegex(String name) {
+          final (pat, ignoreCase) = extractKtRegex(name);
+          return RegExp(pat, caseSensitive: !ignoreCase);
         }
 
         final otpNoise = ktRegex('OTP_NOISE_REGEX');
@@ -1758,9 +1849,6 @@ ChatGPT Plus 订阅
         final signedDecAmt = ktRegex('SIGNED_DECIMAL_AMOUNT_REGEX');
         final amtBeforeYuan = ktRegex('AMOUNT_BEFORE_YUAN');
         final strictStandalone = ktRegex('STRICT_STANDALONE_LINE_REGEX');
-        final strictStandaloneYuan = ktRegex(
-          'STRICT_STANDALONE_YUAN_LINE_REGEX',
-        );
         final relaxedStandalone = ktRegex('RELAXED_STANDALONE_LINE_REGEX');
         final refundCue = ktRegex('REFUND_CUE_REGEX');
         final transferCue = ktRegex('TRANSFER_CUE_REGEX');
@@ -1770,24 +1858,21 @@ ChatGPT Plus 订阅
         final payeeField = ktRegex('PAYEE_FIELD_REGEX');
 
         String ktSanitize(String raw) {
-          var s = raw
-              .replaceAll('\r\n', '\n')
-              .trim()
-              .split('\n')
-              .map((l) => l.replaceAll(loyaltyTail, '').trimRight())
-              .where((l) => l.trim().isNotEmpty)
-              .join('\n')
-              .trim();
-          if (checkoutAnchor.hasMatch(s)) {
-            final kept = s.split('\n').where((rawLine) {
-              final line = rawLine.trim();
-              if (line.isEmpty) return false;
-              if (checkoutAnchor.hasMatch(line)) return true;
-              return !postPromoLine.hasMatch(line);
-            }).toList();
-            if (kept.isNotEmpty) s = kept.join('\n');
+          final normalized = raw.replaceAll('\r\n', '\n').trim();
+          final hasCompletedCheckout = checkoutAnchor.hasMatch(normalized);
+          final rawLines = normalized.split('\n');
+          final cleaned = <String>[];
+          for (var i = 0; i < rawLines.length; i++) {
+            final trimmed = rawLines[i].replaceAll(loyaltyTail, '').trimRight();
+            if (trimmed.trim().isEmpty) continue;
+            if (hasCompletedCheckout &&
+                i > 0 &&
+                postPromoLine.hasMatch(trimmed.trim())) {
+              continue;
+            }
+            cleaned.add(trimmed);
           }
-          return s;
+          return cleaned.join('\n').trim();
         }
 
         (String, bool, bool)? ktExtractAmount(
@@ -1828,11 +1913,7 @@ ChatGPT Plus 订阅
               wechatConcise.hasMatch(sanitized) ||
               (lines.isNotEmpty &&
                   lines.first == '微信支付' &&
-                  lines.any(
-                    (l) =>
-                        strictStandalone.hasMatch(l) ||
-                        strictStandaloneYuan.hasMatch(l),
-                  ));
+                  lines.any(strictStandalone.hasMatch));
           final hasCtx = switch (tier) {
             AutoBillCaptureStrictness.strict => hasStrict,
             AutoBillCaptureStrictness.balanced =>
@@ -1850,10 +1931,9 @@ ChatGPT Plus 订阅
             }
             final fx = foreignAmt.firstMatch(scrubbed);
             if (fx != null) {
-              final digits = fx.group(3) ?? fx.group(6);
-              final f = validDec(digits);
+              final f = validDec(fx.group(3));
               if (f != null) {
-                final sign = fx.group(1) ?? fx.group(2) ?? fx.group(5) ?? '';
+                final sign = fx.group(1) ?? fx.group(2) ?? '';
                 return (f, sign == '-', sign == '+');
               }
             }
@@ -1878,26 +1958,21 @@ ChatGPT Plus 订阅
               if (tier != AutoBillCaptureStrictness.relaxed) {
                 final m1 = strictStandalone.firstMatch(line);
                 if (m1 != null) {
-                  final f = validDec(m1.group(3));
+                  final digits = m1.group(3) ?? m1.group(5);
+                  final sign = m1.group(3) != null
+                      ? (m1.group(1) ?? m1.group(2) ?? '')
+                      : (m1.group(4) ?? '');
+                  final f = validDec(digits);
                   if (f != null) {
-                    final sign = m1.group(1) ?? m1.group(2) ?? '';
-                    return (f, sign == '-', sign == '+');
-                  }
-                }
-                final m2 = strictStandaloneYuan.firstMatch(line);
-                if (m2 != null) {
-                  final f = validDec(m2.group(2));
-                  if (f != null) {
-                    final sign = m2.group(1) ?? '';
                     return (f, sign == '-', sign == '+');
                   }
                 }
               } else {
                 final mr = relaxedStandalone.firstMatch(line);
                 if (mr != null) {
-                  final f = validDec(mr.group(2));
+                  final f = validDec(mr.group(3));
                   if (f != null) {
-                    final sign = mr.group(1) ?? '';
+                    final sign = mr.group(1) ?? mr.group(2) ?? '';
                     return (f, sign == '-', sign == '+');
                   }
                 }
@@ -1911,6 +1986,14 @@ ChatGPT Plus 订阅
               final f = validDec(s.group(3));
               if (f != null) {
                 final sign = s.group(1) ?? s.group(2) ?? '';
+                return (f, sign == '-', sign == '+');
+              }
+            }
+            final fx = foreignAmt.firstMatch(bal);
+            if (fx != null) {
+              final f = validDec(fx.group(3));
+              if (f != null) {
+                final sign = fx.group(1) ?? fx.group(2) ?? '';
                 return (f, sign == '-', sign == '+');
               }
             }
@@ -2004,6 +2087,12 @@ ChatGPT Plus 订阅
             'com.tencent.mm',
             '微信支付\n付款成功\n收款方：瑞幸咖啡\n订单金额：¥18.00\n支付立减金抵扣：-¥3.00\n实付金额：¥15.00',
           ),
+          ('com.tencent.mm', '微信支付\n支付成功\n使用立减金 ¥2.00，实付 ¥18.00'),
+          ('cmb.pb', '【招商银行】您有一笔在好利来礼品店的消费 ¥28.00，尾号1234信用卡'),
+          ('cmb.pb', '【招商银行】您尾号1234储蓄卡工资人民币8000.00元'),
+          ('com.icbc', '【工商银行】您尾号1234账户结息人民币3.25元'),
+          ('cmb.pb', r'【招商银行】您尾号8888信用卡Apple Store消费 $12.99'),
+          ('cmb.pb', '【招商银行】您尾号8888信用卡境外交易 USD -12.50'),
           (
             'com.eg.android.AlipayGphone',
             '支付宝通知：付款成功 ¥28.50，商户：全家便利店，点击查看详情\n恭喜获得5元优惠券下次可用',
@@ -2013,14 +2102,21 @@ ChatGPT Plus 订阅
             'com.eg.android.AlipayGphone',
             '支付宝\n付款成功\n商户名称：菜鸟驿站寄件\n实付金额：12.00元',
           ),
+          (null, '【妈妈驿站】您的包裹已到达妈妈驿站，请凭手机尾号1234领取，超时收费1元'),
           (null, '【邮储】您尾号1234账户支取500.00元，余额1200.00元。'),
           ('cmb.pb', '您尾号8888卡11月11日(微信支付)¥-18.5，可用额度5000元'),
           ('cmb.pb', '【招商银行】您尾号8888信用卡境外消费 USD 12.50，商户：OPENAI'),
           ('com.tencent.mm', '微信红包\n收到红包 ¥8.88'),
+          ('com.tencent.mm', '微信红包\n红包到账 ¥8.88'),
+          ('com.tencent.mm', '微信支付\n你有一笔50.00元的转账收款'),
           ('com.tencent.mm', '微信支付\n退款到账\n商户：肯德基\n退款金额：¥28.50'),
           ('com.eg.android.AlipayGphone', '支付宝月度账单：上月共支出 3280.50 元'),
+          ('com.eg.android.AlipayGphone', '支付宝账单：月度支出汇总 3250.00元'),
+          ('com.eg.android.AlipayGphone', '支付宝：季度消费总览，共支出 8800.00元'),
           ('com.tencent.mm', '微信支付今日累计收款 560.00 元（共18笔）'),
+          ('com.tencent.mm', '微信收款商业版：今日累计12笔，共358.00元'),
           (null, '2026年年度账单：2026年共消费 68000.00 元'),
+          (null, '2026年度累计支出 ¥12,345.00'),
           ('cmb.pb', '【招商银行】验证码839201，消费288.00元'),
           ('com.eg.android.AlipayGphone', '支付宝卡包\n你有淘宝闪购无门槛5元红包今晚失效'),
           ('cmb.pb', '招商银行\n您的奖品“0.8元消费返现券（满10元可用）”即将到期，请及时使用（如已使用，请忽略）'),
@@ -2029,10 +2125,7 @@ ChatGPT Plus 订阅
         ];
 
         for (final (pkg, raw) in vectors) {
-          for (final tier in const [
-            AutoBillCaptureStrictness.strict,
-            AutoBillCaptureStrictness.balanced,
-          ]) {
+          for (final tier in AutoBillCaptureStrictness.values) {
             final dartParsed = parsePaymentText(
               raw,
               packageOrApp: pkg,

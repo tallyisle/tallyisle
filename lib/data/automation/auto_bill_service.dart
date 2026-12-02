@@ -2050,12 +2050,13 @@ final class AutoBillService {
                 (t) => OrderingTerm.asc(t.id),
               ]))
             .get();
+    final visible = filterVisibleCategories(categories);
     if (explicitId != null) {
-      final byId = categories.where((c) => c.id == explicitId).firstOrNull;
+      final byId = visible.where((c) => c.id == explicitId).firstOrNull;
       if (byId != null) return byId.id;
     }
     if (hint != null && hint.trim().isNotEmpty) {
-      final byHint = matchCategoryByRef(categories, hint, includeHidden: false);
+      final byHint = matchCategoryByRef(visible, hint, includeHidden: false);
       if (byHint != null) return byHint.id;
     }
     return null;
@@ -2084,16 +2085,21 @@ final class AutoBillService {
               ]))
             .get();
 
+    final visible = filterVisibleCategories(categories);
     if (explicitId != null) {
-      final byId = categories.where((c) => c.id == explicitId).firstOrNull;
+      final byId = visible.where((c) => c.id == explicitId).firstOrNull;
       if (byId != null) return byId.id;
     }
     if (hint != null && hint.trim().isNotEmpty) {
-      final byHint = matchCategoryByRef(categories, hint, includeHidden: false);
+      final byHint = matchCategoryByRef(visible, hint, includeHidden: false);
       if (byHint != null) return byHint.id;
     }
-    final visible = filterVisibleCategories(categories);
-    final fallback = visible.firstOrNull ?? categories.firstOrNull;
+    final fallback =
+        visible.firstOrNull ??
+        (explicitId == null
+            ? null
+            : categories.where((c) => c.id == explicitId).firstOrNull) ??
+        categories.firstOrNull;
     if (fallback == null) {
       throw Failure(FailureCode.validation, '账本“${book.name}”下暂无可用分类');
     }

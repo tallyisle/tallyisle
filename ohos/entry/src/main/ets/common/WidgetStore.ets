@@ -143,23 +143,40 @@ function getFormsDirPath(context: common.Context): string {
   return dir;
 }
 
+let tmpSeq: number = 0;
+
 function writePerFormFile(context: common.Context, formId: string, kind: string): void {
   const safeName: string = sanitizeFormFileName(formId);
   if (safeName.length === 0) {
     return;
   }
   let file: fs.File | null = null;
+  let tmpPath: string = '';
   try {
-    const path: string = getFormsDirPath(context) + '/' + safeName;
-    file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+    const dir: string = getFormsDirPath(context);
+    const path: string = dir + '/' + safeName;
+    tmpSeq = (tmpSeq + 1) % 1000000;
+    tmpPath = dir + '/.tmp_' + safeName + '_' + Date.now() + '_' + tmpSeq;
+    file = fs.openSync(tmpPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
     fs.writeSync(file.fd, normalizeWidgetKind(kind));
+    fs.closeSync(file);
+    file = null;
+    fs.renameSync(tmpPath, path);
+    tmpPath = '';
   } catch (_err) {
-    // Best-effort per-form registration file.
+    // Best-effort atomic per-form registration file.
   } finally {
     if (file != null) {
       try {
         fs.closeSync(file);
       } catch (_closeErr) {}
+    }
+    if (tmpPath.length > 0) {
+      try {
+        if (fs.accessSync(tmpPath)) {
+          fs.unlinkSync(tmpPath);
+        }
+      } catch (_unlinkErr) {}
     }
   }
 }
@@ -184,7 +201,7 @@ function readPerFormFiles(context: common.Context, into: Map<string, string>): v
     const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
     for (let i: number = 0; i < names.length; i++) {
       const formId: string = names[i];
-      if (formId.length === 0) {
+      if (formId.length === 0 || formId.startsWith('.')) {
         continue;
       }
       let file: fs.File | null = null;
@@ -192,8 +209,12 @@ function readPerFormFiles(context: common.Context, into: Map<string, string>): v
         file = fs.openSync(dir + '/' + formId, fs.OpenMode.READ_ONLY);
         const buf: ArrayBuffer = new ArrayBuffer(64);
         const n: number = fs.readSync(file.fd, buf);
-        const kind: string = decoder.decodeToString(new Uint8Array(buf, 0, n)).trim();
-        into.set(formId, normalizeWidgetKind(kind));
+        if (n > 0) {
+          const kind: string = decoder.decodeToString(new Uint8Array(buf, 0, n)).trim();
+          if (kind.length > 0) {
+            into.set(formId, normalizeWidgetKind(kind));
+          }
+        }
       } catch (_readErr) {
       } finally {
         if (file != null) {

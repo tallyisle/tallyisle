@@ -570,9 +570,13 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
       return;
     }
 
-    // Fallback: try colloquial/payment/AI single-bill parser on extracted OCR text.
+    // Fallback: try colloquial/payment single-bill parser on extracted OCR text
+    // without re-triggering `parseTextToCandidates` / duplicate LLM requests.
     if (fullText.trim().isNotEmpty) {
-      await _parseInputText(sourceOverride: providerBadge);
+      await _parseInputText(
+        sourceOverride: providerBadge,
+        fromOcrFallback: true,
+      );
       return;
     }
 
@@ -608,7 +612,10 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
     });
   }
 
-  Future<void> _parseInputText({String? sourceOverride}) async {
+  Future<void> _parseInputText({
+    String? sourceOverride,
+    bool fromOcrFallback = false,
+  }) async {
     final raw = _textController.text.trim();
     if (raw.isEmpty) {
       setState(() {
@@ -630,7 +637,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
       final nowMs = db.nowMs();
 
       // 1. Multi-line ledger screenshot or multi-item note -> checklist mode
-      if (raw.contains('\n')) {
+      if (!fromOcrFallback && raw.contains('\n')) {
         final multi = await ocrService.parseTextToCandidates(
           raw,
           bookId: bookId,
@@ -735,7 +742,8 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
 
       // 4. Optional user-configured AI parser when enabled
       final aiConfig = await autoService.getAiParserConfig();
-      if (aiConfig.isConfigured &&
+      if (!fromOcrFallback &&
+          aiConfig.isConfigured &&
           (!aiConfig.fallbackOnly ||
               nlp == null ||
               nlp.confidence == SmartBillConfidence.low)) {

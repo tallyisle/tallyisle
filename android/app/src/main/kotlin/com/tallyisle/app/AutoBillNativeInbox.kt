@@ -222,20 +222,20 @@ object AutoBillNativeInbox {
         """[^\s，,。；;：:“”"''（）()【】]{0,8}(?:优惠券|代金券|消费券|立减券|折扣券|返现券|支付券|还款券|免息券|抵扣券|出行券|打车券|外卖券|话费券|流量券|酒店券|机票券|闪购券|神券|好券|礼券|卡券|券包|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)""",
     )
     private val INVENTORY_REMINDER_REGEX = Regex(
-        """(?:你|您)有(?!一笔\s*(?:人民币|CNY|RMB)?\s*[+-]?\s*[¥￥]?\s*[\d,.]+\s*元的?(?:转账)?(?:支出|消费|付款|扣款|转出|转账|收款|收入|入账|到账|退款|还款))[^\n。！!？?]{0,30}(?:红包(?!入账|到账|收款)|券|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|礼(?:包|券|金|品|物)|福利|权益|免单|津贴|失效|到期|过期|待领|待用|可用(?!余额|额度))""",
+        """(?:你|您)有(?!一笔\s*(?:人民币|CNY|RMB)?\s*[+-]?\s*[¥￥]?\s*[\d,.]+\s*元的?(?:转账)?(?:支出|消费|付款|扣款|转出|转账|收款|收入|入账|到账|退款|还款))[^\n。！!？?]{0,30}(?:红包(?!入账|到账|收款)|券|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|好礼|礼包|礼金|礼品卡|礼遇|新人礼|专属礼|礼券|福利|权益|免单|津贴|失效|到期|过期|待领|待用|可用(?!余额|额度))""",
     )
     private val MARKETING_PROMO_REGEX = Regex(
-        """玩赚中心|活动邀请|任务达标|抽奖|立抽|抽最高|赢最高|最高可?(?:抽|赢|减|领|享|得|借)|瓜分|中奖|您的?奖品|奖品|今晚失效|即将失效|已失效|到期失效|过期失效|即将到期|快到期|即将过期|已过期|无门槛|满\s*\d+(?:\.\d+)?\s*元?\s*(?:可用|使用|可抵|抵扣|立减|起用|减|返|赠|抽|送)|请及时使用|尽快使用|如已使用|请忽略|点我|点击领取|立即领取|免费领|待领取|快去领取|去使用|立即使用|限时抢|秒杀|拼团|0元购|免单机会|定金膨胀|膨胀|签到领|达标可领|积分兑|领券|送您一张|获得.{0,12}(?:券|红包|机会|资格)|消费满\s*\d|仅差\s*\d|低至\s*\d|\d+(?:\.\d+)?\s*折起|到手价|补贴价|降价\s*\d|最高可借|可借额度|授信额度|年化收益|七日年化|昨日收益|万份收益|免费保额|赠险|生意兴隆|财源不断|财源广进|已发货|派送中|已签收|取件码|套餐余量|剩余流量|通用流量|(?:\d+(?:\.\d+)?\s*元起)\s*(?:优惠券|代金券|消费券|立减券|折扣券|住|订|飞|游|抢|享)|(?:送您|赠送您?|送你|免费送).{0,12}(?:优惠券|代金券|消费券|立减券|折扣券|出行券|酒店券|机票券|红包)|真划算|限时特惠|拒收请?回复|退订请?回|回\s*[A-Za-z0-9]{1,4}\s*退订|回复\s*[A-Za-z0-9]{1,4}\s*(?:退订|拒收)?$""",
+        """玩赚中心|活动邀请|任务达标|抽奖|立抽|抽最高|赢最高|最高可?(?:抽|赢|减|领|享|得|借)|瓜分|中奖|您的?奖品|奖品|今晚失效|即将失效|已失效|到期失效|过期失效|即将到期|快到期|即将过期|已过期|无门槛|满\s*\d+(?:\.\d+)?\s*元?\s*(?:可用|使用|可抵|抵扣|立减|起用|减|返|赠|抽|送)|请及时使用|尽快使用|如已使用|请忽略|点我|点击领取|立即领取|免费领|待领取|快去领取|去使用|立即使用|限时抢|秒杀|拼团|0元购|免单机会|定金膨胀|膨胀|签到领|达标可领|积分兑|领券|送您一张|获得.{0,12}(?:券|红包|机会|资格)|消费满\s*\d|仅差\s*\d|低至\s*\d|\d+(?:\.\d+)?\s*折起|到手价|补贴价|降价\s*\d|最高可借|可借额度|授信额度|年化收益|七日年化|昨日收益|万份收益|免费保额|赠险|生意兴隆|财源不断|财源广进|已发货|派送中|已签收|取件码|(?:已到达|到达|放至|送至|存入).{0,10}驿站|待取件|套餐余量|剩余流量|通用流量|(?:\d+(?:\.\d+)?\s*元起)\s*(?:优惠券|代金券|消费券|立减券|折扣券|住|订|飞|游|抢|享)|(?:送您|赠送您?|送你|免费送).{0,12}(?:优惠券|代金券|消费券|立减券|折扣券|出行券|酒店券|机票券|红包)|真划算|限时特惠|拒收请?回复|退订请?回|回\s*[A-Za-z0-9]{1,4}\s*退订|回复\s*[A-Za-z0-9]{1,4}\s*(?:退订|拒收)?$""",
     )
     private val CHECKOUT_COMPLETION_ANCHOR_REGEX = Regex(
-        """付款成功|支付成功|成功付款|交易成功|扣款成功|消费成功|收款成功|收款到账|二维码收款到账|转账成功|退款成功|退款到账|已退款|还款成功|已自动还款|入账成功|到账成功|实付金额|付款金额|支付金额|扣款金额|消费金额|收款金额""",
+        """付款成功|支付成功|成功付款|交易成功|扣款成功|消费成功|收款成功|成功收款|收款到账|二维码收款到账|转账成功|还款成功|提现成功|充值成功""",
     )
     private val POST_CHECKOUT_PROMO_LINE_REGEX = Regex(
-        """获得|赠送|送您|送你|抽奖|立抽|抽最高|赢最高|瓜分|领券|点击领取|立即领取|去领取|去使用|立即使用|返现券|优惠券|代金券|消费券|立减券|立减金|奖励金|鼓励金|福利金|体验金|下次可用|满\s*\d+\s*减""",
+        """^(?:(?:恭喜(?:您|你)?[，,\s]*)?(?:本单|本次|支付)?(?:获得|赠送|返|得)[^\n]{0,20}(?:支付券|立减券|优惠券|代金券|消费券|返现券|券|立减金|奖励金|体验金|红包|积分|能量)[^\n]*|(?:立即领取|点击领取|去领取|快去领取|开心收下)[>》！!\s]*)$""",
     )
     private val REPAYMENT_COMPLETED_REGEX = Regex("""还款成功|已自动还款|已还款""")
     private val PERIODIC_SUMMARY_DIGEST_REGEX = Regex(
-        """周账单|月账单|月度账单|季度账单|年账单|年度账单|日账单|账单汇总|收款汇总|经营汇总|收款分析|经营分析|账单分析|消费分析|收支分析|资产分析|消费周报|消费月报|收支周报|收支月报|记账周报|记账月报|收款日报|收款周报|收款月报|经营日报|经营周报|经营月报|查看更多.{0,10}(?:分析|周报|月报|日报|年报|报表|账单|汇总)|(?:近|最近|过去)\s*(?:一?周|七天|7天|半个月|一?个月|30天|一年).{0,16}(?:月付|二维码|经营|商家|累计|共|总计)?(?:收款|消费|支出|入账|收入|账单)|(?:上周|上月|本周|本月|本季|本季度|今年|本年|今日|今天|昨日|昨天)[^\n，,。；;]{0,14}(?:(?:二维码|经营|商家|门店)(?:累计|共|合计|总计)?|(?:累计|共|合计|总计))(?:收款|消费|支出|收入|入账|收益|笔)|(?:上周|上月|本周|本月|本季|本季度)(?!\s*\d)[^\n\d，,。；;]{0,10}(?:收款|消费|支出|收入|入账|收益)|(?<!\d)\d{4}年(?!\d|\s*\d{1,2}月)[^\n，,。；;]{0,16}(?:累计|共|合计|总计|年度)?(?:收款|消费|支出|收入|入账|账单|汇总)|(?:\d{4}年)?(?<!\d)\d{1,2}月(?!\s*(?:\d|[日号]|份?(?:电费|水费|燃气|话费|宽带|物业|房租)))[^\n，,。；;！!？?]{0,16}(?:二维码|经营|商家|个人|门店)?(?:累计|共|合计|总计)?(?:收款(?!到账|成功)|消费|支出|收入|入账|进账|交易(?!成功|提醒)|账单|月报|汇总)""",
+        """周账单|月账单|月度账单|季度账单|年账单|年度账单|日账单|账单汇总|收款汇总|经营汇总|日汇总|(?:月度|季度|年度|今日|每日|昨日|本周|上周|本月|上月|本季|本年)[^\n，,。；;]{0,8}(?:汇总|总览|概览|统计|报表)|收款分析|经营分析|账单分析|消费分析|收支分析|资产分析|消费周报|消费月报|消费季报|消费年报|收支周报|收支月报|收支季报|收支年报|记账周报|记账月报|收款日报|收款周报|收款月报|经营日报|经营周报|经营月报|查看更多.{0,10}(?:分析|周报|月报|季报|日报|年报|报表|账单|汇总)|(?:近|最近|过去)\s*(?:一?周|七天|7天|半个月|一?个月|30天|一?个?季度|一年).{0,16}(?:月付|二维码|经营|商家|累计|共|总计)?(?:收款|消费|支出|入账|收入|账单)|(?:上周|上月|上季度|本季|本季度|本周|本月|今年|本年|昨日|昨天|今日|今天|月度|季度|年度|每日)[^\n，,。；;]{0,14}(?:(?:二维码|经营|商家|门店)(?:累计|共|合计|总计)?|(?:累计|共|合计|总计))(?:收款|消费|支出|收入|入账|收益|\d+\s*笔)|(?:上周|上月|本周|本月|本季|本季度)(?!\s*\d)[^\n\d，,。；;]{0,10}(?:收款|消费|支出|收入|入账|收益)|(?<!\d)\d{4}年度?(?!\d|\s*\d{1,2}月)[^\n，,。；;]{0,16}(?:累计|共|合计|总计|全年|年度)(?:收款|消费|支出|收入|入账|收益|账单|汇总)|(?:\d{4}年)?(?<!\d)\d{1,2}月(?!\s*(?:\d|[日号]|份?(?:电费|水费|燃气|话费|宽带|物业|房租)))[^\n，,。；;！!？?]{0,16}(?:二维码|经营|商家|个人|门店)?(?:累计|共|合计|总计)?(?:收款(?!到账|成功)|消费|支出|收入|入账|进账|交易(?!成功|提醒)|账单|月报|汇总)""",
     )
     private val CREDIT_BILL_REMINDER_REGEX = Regex(
         """(?:本期|当期|本月|\d{1,2}月)账单.{0,20}(?:应还|最低还款|已出)|月付.{0,8}账单提醒|花呗.{0,8}账单|白条.{0,8}账单|最低还款|距离还款日|最后还款日|到期还款日|还款提醒|账单日提醒""",
@@ -250,7 +250,7 @@ object AutoBillNativeInbox {
         """支付成功|付款成功|成功付款|交易成功|扣款成功|消费成功|免密支付|自动扣款|月付[^\n]{0,16}(?:成功|扣款|已付|支付)|白条[^\n]{0,16}(?:成功|扣款|已付|支付)|极速付|先用后付[^\n]{0,16}(?:扣款|成功|支付)|退款成功|退款到账|已退款|已原路退回""",
     )
     private val STRICT_VOUCHER_CONTEXT_REGEX = Regex(
-        """付款金额|支付金额|实付金额|消费金额|扣款金额|支出金额|收款金额|入账金额|到账金额|退款金额|转账金额|交易金额|微信支付凭证|付款成功|支付成功|成功付款|交易成功|扣款成功|消费成功|自动扣款|免密支付|收款成功|成功收款|收款到账|二维码收款到账|已收钱|收到红包|红包入账|红包到账|转账成功|提现成功|提现到账|充值成功|退款成功|退款到账|已退款|已原路退回|原路退回|还款成功|已自动还款|入账成功|到账成功|交易提醒|动账通知|动账提醒|付款方式|支付方式|扣款账户|收款账户|入账账户|收款方|商户名称|(?:[(（](?:微信支付|支付宝|云闪付|银联|京东支付|美团支付|抖音支付)[)）])|(?:USD|EUR|GBP|HKD|JPY|CAD|AUD|SGD|CHF|KRW|THB|MYR|TWD|MOP)\s*\d|(?:尾号|末四位|账户|卡号|一卡通|储蓄卡|借记卡|信用卡|活期)[^\n]{0,40}(?:消费(?!满|券|金|返)|扣款|支出|支取|付款|支付(?!宝|方式|券)|转出|转入|入账|存入|收款|到账|代发|工资|退款|退回|还款(?!券|日|提醒))""",
+        """付款金额|支付金额|实付金额|消费金额|扣款金额|支出金额|收款金额|入账金额|到账金额|退款金额|转账金额|交易金额|微信支付凭证|付款成功|支付成功|成功付款|交易成功|扣款成功|消费成功|自动扣款|免密支付|收款成功|成功收款|收款到账|二维码收款到账|已收钱|收到红包|红包入账|红包到账|转账成功|提现成功|提现到账|充值成功|退款成功|退款到账|已退款|已原路退回|原路退回|还款成功|已自动还款|入账成功|到账成功|交易提醒|动账通知|动账提醒|付款方式|支付方式|扣款账户|收款账户|入账账户|收款方|商户名称|(?:[(（](?:微信支付|支付宝|云闪付|银联|京东支付|美团支付|抖音支付)[)）])|(?:(?:HK\$|US\$|[€£])|(?<![A-Za-z])\$|(?:USD|EUR|GBP|HKD|JPY|CAD|AUD|SGD|CHF|KRW|THB|MYR|TWD|MOP)(?![A-Za-z]))[ \t]*[+-]?[ \t]*\d|(?:尾号|末四位|账户|卡号|一卡通|储蓄卡|借记卡|信用卡|活期)[^\n]{0,40}(?:消费(?!满|券|金|返)|扣款|支出|支取|付款|支付(?!宝|方式|券)|转出|转入|入账|存入|收款|到账|代发|工资|结息|退款|退回|还款(?!券|日|提醒))""",
         RegexOption.IGNORE_CASE,
     )
     private val BALANCED_PAYMENT_CONTEXT_REGEX = Regex(
@@ -261,49 +261,51 @@ object AutoBillNativeInbox {
         """(?:可用余额|账户余额|当前余额|余额|可用额度|信用额度|总额度|额度|保额|保障额度|最低还款额|最低还款金额|最低还款|[^\s，,。；;：:“”"''（）()【】\d]{0,6}(?:优惠券|代金券|消费券|立减券|折扣券|返现券|支付券|还款券|免息券|抵扣券|出行券|打车券|外卖券|话费券|流量券|酒店券|机票券|闪购券|神券|好券|礼券|卡券|券包|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)(?:抵扣|立减|优惠|减免|直减)?|随机立减|红包抵扣|立减|优惠|消费满|满减|立抽|抽最高|手续费)[：: \t]*(?:人民币|CNY|RMB)?[ \t]*[+-]?[¥￥]?[ \t]*\d[\d,]*(?:\.\d+)?[ \t]*元?""",
     )
     private val SCRUB_SUFFIX_COUPON_REGEX = Regex(
-        """[+-]?[ \t]*[¥￥]?[ \t]*\d[\d,]*(?:\.\d+)?[ \t]*(?:元|块)?[ \t]*(?:起|无门槛|专属|大额|闪购|通用)?[ \t]*(?:[^\s，,。；;：:“”"''（）()【】\d]{0,8}(?:券|卡券|券包|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)|红包(?!入账|到账|收款)|礼(?:包|金|券)|积分|能量|金币|京豆|淘金币|豆|折(?![算扣])|可用(?!余额|额度)|封顶|保额)""",
+        """[+-]?[ \t]*[¥￥]?[ \t]*\d[\d,]*(?:\.\d+)?[ \t]*(?:元|块)?[ \t]*(?:起|无门槛|专属|大额|闪购|通用)?[ \t]*(?:[^\s，,。；;：:“”"''（）()【】\d]{0,8}(?:券|卡券|券包|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)|红包(?!入账|到账|收款)|礼包|礼金|好礼|礼券|积分|能量|金币|京豆|淘金币|豆|折(?![算扣])|可用(?!余额|额度)|封顶|保额)""",
     )
     private val SCRUB_BALANCE_ONLY_REGEX = Regex(
-        """(?:可用余额|账户余额|当前余额|余额)[：:\s]*(?:人民币|CNY|RMB)?\s*[+-]?[¥￥]?\s*\d[\d,]*(?:\.\d+)?\s*元?""",
+        """(?:可用余额|账户余额|当前余额|余额)[：: \t]*(?:人民币|CNY|RMB)?[ \t]*[+-]?[¥￥]?[ \t]*\d[\d,]*(?:\.\d+)?[ \t]*元?""",
     )
     private val EXPLICIT_ACTION_AMOUNT_REGEX = Regex(
-        """(?<!累计|最高|预计|最低|满额|单笔|日均|待还|应还|可借|未还)(?:(?:付款|实付|消费(?!满|券|金|返)|支付(?!宝|方式|券)|扣款|支出|支取|转出|转入|转账|收款(?!方|人|码)|收到|收入|入账|到账|存入|代发(?:工资)?|还款(?!券|日|提醒)|提现|充值|退回|退款)(?:金额|成功|到账)?(?:[（(][^）)\n]{1,16}[)）])?|交易金额|入账金额|支付金额)[：:\s]*(?:人民币|CNY|RMB|美元|USD|港币|港元|HKD|欧元|EUR|英镑|GBP|日元|JPY)?[ \t]*([+-])?[ \t]*(?:HK\$|US\$|[¥￥$€£])?[ \t]*(?:USD|HKD|EUR|GBP|JPY|CNY|RMB)?[ \t]*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])(?:[ \t]*(?:元|美元|港币|港元|欧元|英镑|日元))?(?![ \t]*元|[ \t]*(?:起|无门槛|专属|大额|闪购|通用)?[ \t]*(?:[^\s，,。；;：:“”"''（）()【】\d]{0,8}(?:券|卡券|券包|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)|红包(?!入账|到账|收款)|礼(?:包|金|券)|积分|能量|金币|京豆|淘金币|豆|折(?![算扣])|可用(?!余额|额度)|封顶|保额)|起(?!点))""",
+        """(?<!累计|最高|预计|最低|满额|单笔|日均|待还|应还|可借|未还)(?:(?:付款|实付|消费(?!满|券|金|返)|支付(?!宝|方式|券)|扣款|支出|支取|转出|转入|转账|收款(?!方|人|码)|收到|收入|入账|到账|存入|代发(?:工资)?|工资|结息|充值|还款(?!券|日|提醒)|提现|退回|退款)(?:金额|成功|到账)?(?:[（(][^）)\n]{1,16}[)）])?|交易金额|入账金额|支付金额)[：:\s]*(?:人民币|CNY|RMB|美元|USD|港币|港元|HKD|欧元|EUR|英镑|GBP|日元|JPY)?[ \t]*([+-])?[ \t]*(?:HK\$|US\$|[¥￥$€£])?[ \t]*(?:USD|HKD|EUR|GBP|JPY|CNY|RMB)?[ \t]*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])(?:[ \t]*(?:元|美元|港币|港元|欧元|英镑|日元))?(?![ \t]*元|[ \t]*(?:起|无门槛|专属|大额|闪购|通用)?[ \t]*(?:[^\s，,。；;：:“”"''（）()【】\d]{0,8}(?:券|卡券|券包|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)|红包(?!入账|到账|收款)|礼包|礼金|好礼|礼券|积分|能量|金币|京豆|淘金币|豆|折(?![算扣])|可用(?!余额|额度)|封顶|保额)|起(?!点))""",
         RegexOption.IGNORE_CASE,
     )
     private val FOREIGN_CURRENCY_AMOUNT_REGEX = Regex(
-        """([+-])?\s*(?:(?:USD|US\$|HKD|HK\$|EUR|GBP|JPY|CAD|AUD|SGD|CHF|KRW|THB|MYR|TWD|MOP)\s*([+-])?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)|([€£$])\s*([+-])?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?))(?![\d.])""",
+        """([+-])?[ \t]*(?:HK\$|US\$|[€£]|(?<![A-Za-z])\$|(?:USD|HKD|EUR|GBP|JPY|CAD|AUD|SGD|CHF|KRW|THB|MYR|TWD|MOP)(?![A-Za-z]))[ \t]*([+-])?[ \t]*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])""",
         RegexOption.IGNORE_CASE,
     )
     private val AMOUNT_BEFORE_ACTION_REGEX = Regex(
-        """(?:有一笔|发生一笔|完成一笔|新增一笔)\s*(?:人民币|CNY|RMB)?\s*([+-])?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])\s*元的?(?:转账)?(?:支出|消费|付款|扣款|转出|转账|收款|收入|入账|到账|退款|还款)""",
+        """(?:有一笔|发生一笔|完成一笔|新增一笔)\s*(?:人民币|CNY|RMB|美元|USD|港币|港元|HKD|欧元|EUR|英镑|GBP|日元|JPY)?\s*([+-])?\s*(?:HK\$|US\$|[¥￥$€£])?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])\s*(?:元|美元|港币|港元|欧元|英镑|日元)的?(?:转账)?(?:支出|消费|付款|扣款|转出|转账|收款(?!方|人|码)|收入|入账|到账|退款|还款)""",
+        RegexOption.IGNORE_CASE,
     )
     private val AMOUNT_AFTER_SYMBOL = Regex(
-        """(?:([+-])\s*[¥￥]\s*|[¥￥]\s*([+-])\s*|[¥￥]\s*)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])""",
+        """(?:([+-])[ \t]*[¥￥]|[¥￥][ \t]*([+-])?)[ \t]*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])""",
     )
     private val SIGNED_DECIMAL_AMOUNT_REGEX = Regex(
-        """([+-])\s*((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})(?![\d.])""",
+        """([+-])[ \t]*((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})(?![\d.])""",
     )
     private val AMOUNT_BEFORE_YUAN = Regex(
-        """((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])\s*元(?!起(?!点))""",
+        """((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])[ \t]*(?:元|美元|港币|港元|欧元|英镑|日元)(?!起(?!点))""",
     )
     private val STRICT_STANDALONE_LINE_REGEX = Regex(
-        """^(?:([+-])\s*[¥￥]?|([+-])?\s*[¥￥])\s*((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{1,2})(?![\d.])$""",
-    )
-    private val STRICT_STANDALONE_YUAN_LINE_REGEX = Regex(
-        """^([+-])?\s*((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{1,2})\s*元$""",
+        """^(?:([+-])[ \t]*[¥￥]?|[¥￥][ \t]*([+-])?)[ \t]*((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{1,2})(?![\d.])[ \t]*元?$|^([+-])?[ \t]*((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{1,2})(?![\d.])[ \t]*元$""",
     )
     private val RELAXED_STANDALONE_LINE_REGEX = Regex(
-        """^([+-])?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{1,2})(?![\d.])$""",
+        """^(?:([+-])[ \t]*[¥￥]?|[¥￥][ \t]*([+-])?)?[ \t]*((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{1,2})(?![\d.])[ \t]*元?$""",
     )
 
     private val REFUND_CUE_REGEX = Regex(
-        """退款成功|退款到账|已退款|退款.{0,12}(?:到账|退回|原路)|原路退回|已退回|退回至|退货退款""",
+        """退款成功|退款到账|已退款|退货退款|已原路退回|原路退回|款项已?退回|已退回|退回(?:至|到|零钱|账户|卡|原支付)|退款.{0,12}(?:到账|退回|原路)""",
     )
     private val TRANSFER_CUE_REGEX = Regex(
         """信用卡还款|零钱提现|提现到|提现至|转入余额宝|转入零钱通|向.{1,20}转账.*转入|储蓄卡向.*转账""",
     )
-    private val INCOME_AMOUNT_BEFORE_CUE_REGEX = Regex("""元的?(?:转账)?(?:收款|收入|入账|到账|退款)""")
-    private val EXPENSE_AMOUNT_BEFORE_CUE_REGEX = Regex("""元的?(?:支出|消费|付款|扣款|转出)""")
+    private val INCOME_AMOUNT_BEFORE_CUE_REGEX = Regex(
+        """(?:元|美元|港币|港元|欧元|英镑|日元)的?(?:转账)?(?:收款(?!方|人|码)|收入|入账|到账|退款)""",
+    )
+    private val EXPENSE_AMOUNT_BEFORE_CUE_REGEX = Regex(
+        """(?:元|美元|港币|港元|欧元|英镑|日元)的?(?:支出|消费|付款|扣款|转出|支付)""",
+    )
     private val INCOME_CUE_REGEX = Regex(
         """收款(?!方|人|码)|收到|转入(?!余额宝|零钱通)|收入|代发(?:工资)?|工资|奖金|退款到账|收益|红包入账|红包到账|入账""",
     )
@@ -323,7 +325,10 @@ object AutoBillNativeInbox {
     )
     private val TRANSFER_TARGET_REGEX = Regex("""向(?!您)([^\n，,。；;0-9]{1,16})转账""")
     private val BRACKET_HEADER_REGEX = Regex("""^【[^】]+】""")
-    private val PURE_AMOUNT_LINE_REGEX = Regex("""^[+-]?[¥￥]?\s*\d[\d,]*(?:\.\d+)?\s*元?$""")
+    private val PURE_AMOUNT_LINE_REGEX = Regex(
+        """^(?:[+-]?\s*(?:HK\$|US\$|[¥￥$€£])?\s*[+-]?\s*|(?:USD|HKD|EUR|GBP|JPY)\s+)\d[\d,]*(?:\.\d+)?\s*(?:元|美元|港币|港元|欧元|英镑|日元)?$""",
+        RegexOption.IGNORE_CASE,
+    )
     private val METADATA_LINE_PREFIX_REGEX = Regex(
         """^(?:支付方式|付款方式|扣款账户|交易方式|收款账户|入账账户|交易时间|支付时间|创建时间|到账时间|订单号|交易单号|商户单号|当前状态|交易状态|账单分类|可用余额|账户余额|当前余额|余额|优惠|立减|随机立减|红包抵扣)""",
     )
@@ -349,7 +354,7 @@ object AutoBillNativeInbox {
     private val GENERIC_MERCHANT_NOISE_TOKENS: Set<String> = setOf(
         "微信支付", "微信", "微信红包", "微信转账", "微信卡包", "微信会员", "微信运动", "微信游戏", "视频号",
         "支付宝", "支付宝通知", "支付宝卡包", "支付宝会员", "支付宝积分", "支付宝运动", "支付宝生活号",
-        "卡包", "消费圈", "生活号", "芭芭农场", "蚂蚁森林", "蚂蚁庄园", "蚂蚁保", "菜鸟", "菜鸟驿站",
+        "卡包", "消费圈", "生活号", "芭芭农场", "蚂蚁森林", "蚂蚁庄园", "蚂蚁保", "菜鸟",
         "会员中心", "积分商城", "福利中心", "权益中心", "客服中心", "安全中心",
         "云闪付", "云闪付通知", "数字人民币", "抖音支付", "抖音月付", "京东支付", "美团支付", "多多支付",
         "自动识别", "短信", "支付助手", "玩赚中心", "消息通知", "消息中心", "交易提醒", "动账通知", "动账提醒",
@@ -369,7 +374,7 @@ object AutoBillNativeInbox {
 
     /** Live delivery hooks, non-null only while a Flutter engine is attached. */
     @Volatile
-    internal var eventListener: ((CapturedPaymentEvent) -> Boolean)? = null
+    internal var eventListener: ((CapturedPaymentEvent, Boolean) -> Boolean)? = null
 
     @Volatile
     internal var sharedListener: ((Map<String, Any?>) -> Boolean)? = null
@@ -598,32 +603,31 @@ object AutoBillNativeInbox {
     }
 
     private fun stripTrailingLoyaltyTail(text: String): String {
-        val stripped = text.split('\n')
-            .map { it.replace(TRAILING_LOYALTY_TAIL_REGEX, "").trimEnd() }
-            .filter { it.isNotBlank() }
-            .joinToString("\n")
-            .trim()
-        return stripPostCheckoutPromoLines(stripped)
+        return stripPostCheckoutPromoLines(text)
     }
 
     private fun stripPostCheckoutPromoLines(text: String): String {
-        if (!CHECKOUT_COMPLETION_ANCHOR_REGEX.containsMatchIn(text)) return text
-        val kept = text.split('\n').filter { rawLine ->
-            val line = rawLine.trim()
-            if (line.isEmpty()) return@filter false
-            if (CHECKOUT_COMPLETION_ANCHOR_REGEX.containsMatchIn(line)) return@filter true
-            !POST_CHECKOUT_PROMO_LINE_REGEX.containsMatchIn(line)
+        val hasCompletedCheckout = CHECKOUT_COMPLETION_ANCHOR_REGEX.containsMatchIn(text)
+        val rawLines = text.split('\n')
+        val cleanedLines = ArrayList<String>(rawLines.size)
+        for (i in rawLines.indices) {
+            val trimmed = rawLines[i].replace(TRAILING_LOYALTY_TAIL_REGEX, "").trimEnd()
+            if (trimmed.isBlank()) continue
+            if (hasCompletedCheckout &&
+                i > 0 &&
+                POST_CHECKOUT_PROMO_LINE_REGEX.containsMatchIn(trimmed.trim())
+            ) {
+                continue
+            }
+            cleanedLines.add(trimmed)
         }
-        return if (kept.isEmpty()) text else kept.joinToString("\n")
+        return cleanedLines.joinToString("\n").trim()
     }
 
     private fun isWeChatConciseVoucher(lines: List<String>, sanitized: String): Boolean {
         if (WECHAT_CONCISE_ACTION_REGEX.containsMatchIn(sanitized)) return true
         if (lines.isNotEmpty() && lines.first() == "微信支付") {
-            return lines.any {
-                STRICT_STANDALONE_LINE_REGEX.containsMatchIn(it) ||
-                    STRICT_STANDALONE_YUAN_LINE_REGEX.containsMatchIn(it)
-            }
+            return lines.any { STRICT_STANDALONE_LINE_REGEX.containsMatchIn(it) }
         }
         return false
     }
@@ -633,7 +637,7 @@ object AutoBillNativeInbox {
         lines: List<String>,
         mode: String,
     ): ExtractedAmount? {
-        val scrubbed = stripPostCheckoutPromoLines(sanitized)
+        val scrubbed = sanitized
             .replace(SCRUB_INTERFERENCE_REGEX, " ")
             .replace(SCRUB_SUFFIX_COUPON_REGEX, " ")
 
@@ -672,13 +676,9 @@ object AutoBillNativeInbox {
             val fxMatch = FOREIGN_CURRENCY_AMOUNT_REGEX.find(scrubbed)
             if (fxMatch != null) {
                 val sign = fxMatch.groupValues.getOrNull(1).orEmpty().ifEmpty {
-                    fxMatch.groupValues.getOrNull(2).orEmpty().ifEmpty {
-                        fxMatch.groupValues.getOrNull(5).orEmpty()
-                    }
+                    fxMatch.groupValues.getOrNull(2).orEmpty()
                 }
-                val digits = fxMatch.groupValues.getOrNull(3).orEmpty().ifEmpty {
-                    fxMatch.groupValues.getOrNull(6).orEmpty()
-                }
+                val digits = fxMatch.groupValues.getOrNull(3).orEmpty()
                 val formatted = parsePositiveDecimalFormatted(digits)
                 if (formatted != null) {
                     return ExtractedAmount(formatted, sign == "-", sign == "+")
@@ -692,7 +692,7 @@ object AutoBillNativeInbox {
                     return ExtractedAmount(formatted, sign == "-", sign == "+")
                 }
             }
-            if (mode != STRICTNESS_STRICT || hasStrictContext) {
+            if (mode != STRICTNESS_STRICT) {
                 val broad = AMOUNT_BEFORE_YUAN.find(scrubbed)
                 if (broad != null) {
                     val formatted = parsePositiveDecimalFormatted(broad.groupValues.getOrNull(1))
@@ -715,27 +715,25 @@ object AutoBillNativeInbox {
                     val sign: String
                     val digits: String?
                     if (useStrictLine) {
+                        val g3 = match.groupValues.getOrNull(3).orEmpty()
+                        if (g3.isNotEmpty()) {
+                            sign = match.groupValues.getOrNull(1).orEmpty().ifEmpty {
+                                match.groupValues.getOrNull(2).orEmpty()
+                            }
+                            digits = g3
+                        } else {
+                            sign = match.groupValues.getOrNull(4).orEmpty()
+                            digits = match.groupValues.getOrNull(5)
+                        }
+                    } else {
                         sign = match.groupValues.getOrNull(1).orEmpty().ifEmpty {
                             match.groupValues.getOrNull(2).orEmpty()
                         }
                         digits = match.groupValues.getOrNull(3)
-                    } else {
-                        sign = match.groupValues.getOrNull(1).orEmpty()
-                        digits = match.groupValues.getOrNull(2)
                     }
                     val formatted = parsePositiveDecimalFormatted(digits)
                     if (formatted != null) {
                         return ExtractedAmount(formatted, sign == "-", sign == "+")
-                    }
-                }
-                if (useStrictLine && hasStrictContext) {
-                    val yuanLine = STRICT_STANDALONE_YUAN_LINE_REGEX.find(line)
-                    if (yuanLine != null) {
-                        val sign = yuanLine.groupValues.getOrNull(1).orEmpty()
-                        val formatted = parsePositiveDecimalFormatted(yuanLine.groupValues.getOrNull(2))
-                        if (formatted != null) {
-                            return ExtractedAmount(formatted, sign == "-", sign == "+")
-                        }
                     }
                 }
             }
@@ -756,13 +754,9 @@ object AutoBillNativeInbox {
             val fx = FOREIGN_CURRENCY_AMOUNT_REGEX.find(balanceScrubbed)
             if (fx != null) {
                 val sign = fx.groupValues.getOrNull(1).orEmpty().ifEmpty {
-                    fx.groupValues.getOrNull(2).orEmpty().ifEmpty {
-                        fx.groupValues.getOrNull(5).orEmpty()
-                    }
+                    fx.groupValues.getOrNull(2).orEmpty()
                 }
-                val digits = fx.groupValues.getOrNull(3).orEmpty().ifEmpty {
-                    fx.groupValues.getOrNull(6).orEmpty()
-                }
+                val digits = fx.groupValues.getOrNull(3).orEmpty()
                 val formatted = parsePositiveDecimalFormatted(digits)
                 if (formatted != null) {
                     return ExtractedAmount(formatted, sign == "-", sign == "+")
@@ -811,7 +805,7 @@ object AutoBillNativeInbox {
             ) {
                 return false
             }
-            val scrubbedForCouponGate = stripPostCheckoutPromoLines(sanitized)
+            val scrubbedForCouponGate = sanitized
                 .replace(SCRUB_INTERFERENCE_REGEX, " ")
                 .replace(SCRUB_SUFFIX_COUPON_REGEX, " ")
             if (GENERALIZED_COUPON_FUND_REGEX.containsMatchIn(scrubbedForCouponGate)) {
@@ -893,7 +887,7 @@ object AutoBillNativeInbox {
         if (Regex("""(?:HK\$|HKD|港币|港元)""", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
             return "HK$"
         }
-        if (Regex("""(?:US\$|USD|美元|(?<!HK|CA|AU|SG|NT)\$\s*\d)""", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
+        if (Regex("""(?:US\$|USD|美元|(?<![A-Za-z])\$\s*\d)""", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
             return "$"
         }
         if (Regex("""(?:EUR|€|欧元)""", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
@@ -999,6 +993,7 @@ object AutoBillNativeInbox {
             var cleaned = line.replace(BRACKET_HEADER_REGEX, "").trim()
             if (cleaned.isEmpty() || isGenericTitleOrStatus(cleaned)) continue
             if (PURE_AMOUNT_LINE_REGEX.containsMatchIn(cleaned)) continue
+            if (cleaned.replace(SCRUB_INTERFERENCE_REGEX, "").trim().isEmpty()) continue
             if (METADATA_LINE_PREFIX_REGEX.containsMatchIn(cleaned)) continue
             if (isBankCardNarrativeWithoutMerchant(cleaned)) continue
             if (INLINE_AMOUNT_TOKEN_REGEX.containsMatchIn(cleaned)) {
@@ -1056,7 +1051,7 @@ object AutoBillNativeInbox {
         }
 
         val listener = eventListener
-        if (listener != null && listener(event)) return true
+        if (listener != null && listener(event, decision.suppressNotification)) return true
         persistEvent(appContext, event)
         if (listener == null &&
             !decision.suppressNotification &&
@@ -1081,7 +1076,7 @@ object AutoBillNativeInbox {
         if (lines.isNotEmpty()) {
             extractPrimaryAmount(sanitized, lines, strictness)?.let { out.add(it.formatted) }
         }
-        val scrubbed = stripPostCheckoutPromoLines(sanitized)
+        val scrubbed = sanitized
             .replace(SCRUB_INTERFERENCE_REGEX, " ")
             .replace(SCRUB_SUFFIX_COUPON_REGEX, " ")
         for (match in EXPLICIT_ACTION_AMOUNT_REGEX.findAll(scrubbed)) {
@@ -1094,10 +1089,7 @@ object AutoBillNativeInbox {
             parsePositiveDecimalFormatted(match.groupValues.getOrNull(3))?.let { out.add(it) }
         }
         for (match in FOREIGN_CURRENCY_AMOUNT_REGEX.findAll(scrubbed)) {
-            val digits = match.groupValues.getOrNull(3).orEmpty().ifEmpty {
-                match.groupValues.getOrNull(6).orEmpty()
-            }
-            parsePositiveDecimalFormatted(digits)?.let { out.add(it) }
+            parsePositiveDecimalFormatted(match.groupValues.getOrNull(3))?.let { out.add(it) }
         }
         for (match in SIGNED_DECIMAL_AMOUNT_REGEX.findAll(scrubbed)) {
             parsePositiveDecimalFormatted(match.groupValues.getOrNull(2))?.let { out.add(it) }

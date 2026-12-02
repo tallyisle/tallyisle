@@ -372,6 +372,57 @@ void main() {
         );
         expect(taobaoRefund, isNotNull);
         expect(taobaoRefund!.recordType, RecordType.income);
+
+        final cnCompoundWan = parseNaturalLanguageBill(
+          '发年终奖两万三千五',
+          nowMs: nowMs,
+        );
+        expect(cnCompoundWan, isNotNull);
+        expect(cnCompoundWan!.recordType, RecordType.income);
+        expect(cnCompoundWan.money.storageMinor, BigInt.from(2350000));
+
+        final mixedWanQian = parseNaturalLanguageBill(
+          '装修款付了1万2千5',
+          nowMs: nowMs,
+        );
+        expect(mixedWanQian, isNotNull);
+        expect(mixedWanQian!.money.storageMinor, BigInt.from(1250000));
+
+        final stepsNotMoney = parseNaturalLanguageBill(
+          '今天走了1.5万步买水花了3块',
+          nowMs: nowMs,
+        );
+        expect(stepsNotMoney, isNotNull);
+        expect(stepsNotMoney!.money.storageMinor, BigInt.from(300));
+
+        final wandaMall = parseNaturalLanguageBill('万达广场吃饭 120', nowMs: nowMs);
+        expect(wandaMall, isNotNull);
+        expect(wandaMall!.money.storageMinor, BigInt.from(12000));
+
+        final bareStarAnise = parseNaturalLanguageBill('买八角 12', nowMs: nowMs);
+        expect(bareStarAnise, isNotNull);
+        expect(bareStarAnise!.money.storageMinor, BigInt.from(1200));
+
+        final landlordRefundToMe = parseNaturalLanguageBill(
+          '房东退回押金给我 500',
+          nowMs: nowMs,
+        );
+        expect(landlordRefundToMe, isNotNull);
+        expect(landlordRefundToMe!.recordType, RecordType.income);
+
+        final refundDepositToTenant = parseNaturalLanguageBill(
+          '退回押金给租客 500',
+          nowMs: nowMs,
+        );
+        expect(refundDepositToTenant, isNotNull);
+        expect(refundDepositToTenant!.recordType, RecordType.expense);
+
+        final paySalaryOut = parseNaturalLanguageBill(
+          '发工资给阿姨 5000',
+          nowMs: nowMs,
+        );
+        expect(paySalaryOut, isNotNull);
+        expect(paySalaryOut!.recordType, RecordType.expense);
       },
     );
   });

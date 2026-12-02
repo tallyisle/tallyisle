@@ -250,8 +250,9 @@ export class AutomationBridge implements MethodCallHandler {
       params[PARAM_CARD_ACTION] = '';
     } else if (typeof nestedRaw === 'string' && nestedRaw.length > 0) {
       try {
-        const parsedNested: Record<string, Object> = JSON.parse(nestedRaw) as Record<string, Object>;
-        if (parsedNested != null) {
+        const parsedObj: Object = JSON.parse(nestedRaw);
+        if (typeof parsedObj === 'object' && parsedObj != null && !(parsedObj instanceof Array)) {
+          const parsedNested: Record<string, Object> = parsedObj as Record<string, Object>;
           const nestedCard: Object = parsedNested[PARAM_CARD_ACTION];
           if (typeof nestedCard === 'string' && isSupportedShortcutAction(nestedCard)) {
             source = 'card';
@@ -262,7 +263,7 @@ export class AutomationBridge implements MethodCallHandler {
       } catch (_err) {
         // Ignore non-JSON params field.
       }
-    } else if (typeof nestedRaw === 'object' && nestedRaw != null) {
+    } else if (typeof nestedRaw === 'object' && nestedRaw != null && !(nestedRaw instanceof Array)) {
       const nestedObj: Record<string, Object> = nestedRaw as Record<string, Object>;
       const nestedCard: Object = nestedObj[PARAM_CARD_ACTION];
       if (typeof nestedCard === 'string' && isSupportedShortcutAction(nestedCard)) {

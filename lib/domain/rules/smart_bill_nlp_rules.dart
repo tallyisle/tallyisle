@@ -598,12 +598,16 @@ const String _numPattern = r'(?<int>\d{1,3}(?:,\d{3})+|\d+)(?:\.(?<frac>\d+))?';
 const String _cnNumChars = '零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟';
 
 /// Place/object suffix characters that negate `角`/`毛` currency interpretation
-/// (e.g. `五角场`, `三角洲`, `五角星`, `毛衣`, `毛巾`, `毛肚`).
-const String _nonCurrencyJiaoMaoSuffix = '场星洲形度架楼院落色演币票衣巾毯线笔刷肚豆血虫病雨利';
+/// (e.g. `五角场`, `三角洲`, `五角星`, `八角笼`, `三角肌`, `毛衣`, `毛巾`, `毛肚`).
+const String _nonCurrencyJiaoMaoSuffix =
+    '场星洲形度架楼院落色演币票衣巾毯线笔刷肚豆血虫病雨利肌笼亭裤桂香椒桌椅柜塔门街巷路桥镇村湾湖山园寺店馆厅房包饼酥糖';
 const String _nonCurrencyJiaoMaoPrefix = '牛羊猪鸡鸭鹅眉眼嘴墙桌衣羽绒皮主配死广直锐钝视号第';
 
+const String _nonCurrencyBigUnitTail =
+    r'(?:步|卡|大卡|千卡|焦|米|公里|千米|字|人|粉丝|阅读|播放|赞|次|个|份|吨|斤|克|毫克|升|毫升|平|平米|岁|年|天|小时|分钟|里|瓦|度|像素|帧|伴|强)';
+
 final RegExp _arabicMultiplierPattern = RegExp(
-  '(?<int>\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(?<frac>\\d+))?\\s*(?<mult>万|千)(?:\\s*(?<subInt>\\d)(?![\\d.]))?(?:\\s*(?:元|块|圆|RMB|rmb|CNY))?',
+  '(?<int>\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(?<frac>\\d+))?\\s*(?<mult>万|千)(?:(?:\\s*(?<subQian>\\d)\\s*千(?:\\s*(?<subBai>\\d)(?![\\d.]))?)|(?:\\s*(?:零|0)\\s*(?<zeroTail>\\d{1,3})(?![\\d.]))|(?:\\s*(?<subInt>\\d)(?![\\d.])))?(?:\\s*(?:元|块|圆|RMB|rmb|CNY))?(?!\\s*$_nonCurrencyBigUnitTail)',
 );
 
 final List<RegExp> _arabicAmountPatterns = [
@@ -627,6 +631,9 @@ final RegExp _cnJiaoAmount = RegExp(
 );
 final RegExp _cnVerbAmount = RegExp(
   '(?:花了|花费|付了|付款|收了|收到|共计|一共|总共|合计|消费)\\s*(?<cn>[$_cnNumChars]{1,12})(?![$_cnNumChars个份杯件次斤瓶袋盒包张本支台只条位天小分钟年月日号人])',
+);
+final RegExp _cnCompoundMultiplierAmount = RegExp(
+  '(?<!第)(?<cn>[一二两三四五六七八九十壹贰叁肆伍陆柒捌玖拾][$_cnNumChars]*[百佰千仟万亿][$_cnNumChars]*)(?![$_cnNumChars个份杯件次斤公斤克米公里步卡字人岁天年号楼层瓶袋盒包张本支台只条位晚小分钟月日周期点时粉丝度瓦平里伴强])',
 );
 final RegExp _verbBareArabic = RegExp(
   '(?:花了|花费|付了|付款|支付|刷了|刷卡|消费|收了|收到|转到|转入|红包)\\s*(?<int>\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(?<frac>\\d{1,2}))?(?![\\d.]|\\s*(?:个|份|杯|件|次|斤|公斤|kg|KG|g|克|km|公里|折|%|岁|天|人|号|楼|层|瓶|袋|盒|包|张|本|支|台|只|条|位|晚|分钟|小时|年|月|日|周|期|点|时|:|：|万|千|亿))',
@@ -676,9 +683,12 @@ int _digitOrCn(String? raw) {
 BigInt? _multiplierUnits(
   String? intPart,
   String? fracPart,
-  String mult,
+  String mult, {
   String? subInt,
-) {
+  String? subQian,
+  String? subBai,
+  String? zeroTail,
+}) {
   if (intPart == null) return null;
   final cleanedInt = intPart.replaceAll(',', '');
   if (cleanedInt.length > 9) return null;
@@ -690,12 +700,19 @@ BigInt? _multiplierUnits(
     var units = DecimalValue.parse(
       text,
     ).unitsAt(scaleBoost, rounding: RoundingMode.halfUp);
-    if ((fracPart == null || fracPart.isEmpty) &&
-        subInt != null &&
-        subInt.isNotEmpty) {
-      final sub = int.tryParse(subInt) ?? 0;
-      // "3万5" = +5000 yuan = +500000 minor; "2千5" = +500 yuan = +50000 minor
-      units += BigInt.from(sub) * BigInt.from(mult == '万' ? 100000 : 10000);
+    if (fracPart == null || fracPart.isEmpty) {
+      if (mult == '万' && subQian != null && subQian.isNotEmpty) {
+        final q = int.tryParse(subQian) ?? 0;
+        final b = int.tryParse(subBai ?? '') ?? 0;
+        units += BigInt.from(q * 100000 + b * 10000);
+      } else if (zeroTail != null && zeroTail.isNotEmpty) {
+        final z = int.tryParse(zeroTail) ?? 0;
+        units += BigInt.from(z * 100);
+      } else if (subInt != null && subInt.isNotEmpty) {
+        final sub = int.tryParse(subInt) ?? 0;
+        // "3万5" = +5000 yuan = +500000 minor; "2千5" = +500 yuan = +50000 minor
+        units += BigInt.from(sub) * BigInt.from(mult == '万' ? 100000 : 10000);
+      }
     }
     return units;
   } on Failure {
@@ -704,13 +721,16 @@ BigInt? _multiplierUnits(
 }
 
 _AmountHit? _findAmount(String work) {
-  // 0. Arabic numerals with 万/千 multiplier (e.g. "3.5万", "3.5万元", "2千5").
+  // 0. Arabic numerals with 万/千 multiplier (e.g. "3.5万", "3.5万元", "2千5", "1万2千5").
   for (final m in _arabicMultiplierPattern.allMatches(work)) {
     final units = _multiplierUnits(
       _group(m, 'int'),
       _group(m, 'frac'),
       _group(m, 'mult')!,
-      _group(m, 'subInt'),
+      subInt: _group(m, 'subInt'),
+      subQian: _group(m, 'subQian'),
+      subBai: _group(m, 'subBai'),
+      zeroTail: _group(m, 'zeroTail'),
     );
     final money = _positiveMoney(units);
     if (money != null) return _AmountHit(money, m.start, m.end, 3);
@@ -769,6 +789,14 @@ _AmountHit? _findAmount(String work) {
       return _AmountHit(money, cnStart, m.end, 2);
     }
   }
+  for (final m in _cnCompoundMultiplierAmount.allMatches(work)) {
+    final cn = _group(m, 'cn')!;
+    final yuan = parseChineseInteger(cn);
+    final money = _positiveMoney(yuan == null ? null : yuan * BigInt.from(100));
+    if (money != null) {
+      return _AmountHit(money, m.start, m.end, 2);
+    }
+  }
   for (final m in _verbBareArabic.allMatches(work)) {
     final intStr = _group(m, 'int')!;
     final fracStr = _group(m, 'frac');
@@ -778,7 +806,12 @@ _AmountHit? _findAmount(String work) {
       return _AmountHit(money, m.end - numLen, m.end, 2);
     }
   }
+  final hasBareArabicCandidate = _bareArabic.hasMatch(work);
   for (final m in _cnJiaoAmount.allMatches(work)) {
+    if (hasBareArabicCandidate && m.start > 0) {
+      final prevChar = work[m.start - 1];
+      if ('买炒炖卤煮放加'.contains(prevChar)) continue;
+    }
     final jiao = _cnDigit[_group(m, 'cjiao')!] ?? 0;
     final fen = _cnDigit[_group(m, 'cfen') ?? ''] ?? 0;
     final money = _positiveMoney(BigInt.from(jiao * 10 + fen));
@@ -971,7 +1004,7 @@ final RegExp _transferCue = RegExp(
   r'转到|转入到|转账到|转存到|转存|还款到|还信用卡|信用卡还款|还花呗|还白条|提现到|提现至|零钱提现|转入余额宝|转入零钱通|充值到',
 );
 final RegExp _expenseOverrideCue = RegExp(
-  r'(?:还|付|交|扣|扣收|支付|偿还)[^\n，,。]{0,10}利息|(?:房贷|车贷|贷款|信用卡|分期|借款|花呗|白条)利息|(?:垫付|先垫|先付|代付|花了|付了|支付)[^\n，,。]{0,10}报销|(?:发|包|随|送)[^\n，,。]{0,8}红包|给[^\n，,。]{0,8}发(?:工资|薪水|薪资|奖金|红包)|退回[^\n，,。]{0,10}给',
+  r'(?:还|付|交|扣|扣收|支付|偿还)[^\n，,。]{0,10}利息|(?:房贷|车贷|贷款|信用卡|分期|借款|花呗|白条|借呗|微粒贷|网贷|透支|逾期)利息|利息(?:支出|扣款|费用)|罚息|(?:垫付|先垫|先付|代付|花了|付了|支付)[^\n，,。]{0,10}报销|(?:发|包|随|送)[^\n，,。]{0,8}红包|给[^\n，,。]{0,8}发(?:工资|薪水|薪资|奖金|红包)|发(?:工资|薪水|薪资|奖金)[^\n，,。]{0,6}给(?!我|自己|本人)|退回[^\n，,。]{0,10}给(?!我|自己|本人)',
 );
 final RegExp _incomeCue = RegExp(
   r'收款(?!方|人|码)|收到|收入|工资|薪水|薪资|奖金|年终奖|入账|到账|退回|退款|返现|报销款|收红包|红包收|利息|分红|赚了|进账|卖了|卖出',

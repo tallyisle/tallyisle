@@ -98,8 +98,9 @@ String _buildDuplicateRecordRoute(LedgerRecord r) {
   String? toAmountStr;
   String? scStr;
   if (targetType == RecordType.transfer) {
-    if (r.moneyMinor > BigInt.zero) {
-      amountStr = formatMinor(r.moneyMinor);
+    final grossTransfer = r.moneyMinor + discMinor;
+    if (grossTransfer > BigInt.zero) {
+      amountStr = formatMinor(grossTransfer);
     }
     if (snap != null && snap.isValid && snap.assetNet != null) {
       toAmountStr = formatMinor(snap.assetNet!);
@@ -107,17 +108,14 @@ String _buildDuplicateRecordRoute(LedgerRecord r) {
   } else if (snap != null && snap.isValid) {
     final sc = normalizeCurrency(snap.sourceCode);
     final ac = normalizeCurrency(snap.assetCode);
-    final netSource = snap.sourceGross > discMinor
-        ? snap.sourceGross - discMinor
-        : BigInt.zero;
-    if (netSource > BigInt.zero || discMinor > BigInt.zero) {
-      amountStr = formatMinor(netSource);
+    if (snap.sourceGross > BigInt.zero) {
+      amountStr = formatMinor(snap.sourceGross);
     }
     if (sc != null && ac != null && sc != ac) {
       scStr = sc;
     }
   } else if (r.moneyMinor > BigInt.zero || discMinor > BigInt.zero) {
-    amountStr = formatMinor(r.moneyMinor);
+    amountStr = formatMinor(r.moneyMinor + discMinor);
   }
 
   final query = <String, String>{
@@ -126,7 +124,9 @@ String _buildDuplicateRecordRoute(LedgerRecord r) {
     if (amountStr != null) 'amount': amountStr,
     if (toAmountStr != null) 'toAmount': toAmountStr,
     if (discMinor > BigInt.zero &&
-        (targetType == RecordType.expense || targetType == RecordType.income))
+        (targetType == RecordType.expense ||
+            targetType == RecordType.income ||
+            targetType == RecordType.transfer))
       'discount': formatMinor(discMinor),
     if (scStr != null) 'sc': scStr,
     if (r.remark.trim().isNotEmpty) 'remark': r.remark.trim(),

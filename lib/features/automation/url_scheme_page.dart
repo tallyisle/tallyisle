@@ -505,8 +505,9 @@ class _ParameterDocsCard extends StatelessWidget {
 
   static const _params = <(String, String)>[
     ('type', '账单类型：0 支出（默认）、1 收入、2 转账、3 报销、9 预收、16 预支'),
-    ('money', '金额（元，最多两位小数，如 25.50；使用整数分精确计算）'),
-    ('discount', '优惠金额（元，可选，仅支出/收入有效，不大于 money）'),
+    ('money', '金额（最多两位小数，如 25.50；使用整数分精确计算）'),
+    ('currency / curr', '原币种代码（如 CNY、USD、HKD；外币户自动按汇率折算）'),
+    ('discount', '优惠金额（可选，支持支出/收入/转账还款立减，不大于 money）'),
     ('fee', '转账手续费（元，可选，type=2 时生成关联手续费记录）'),
     ('book', '账本名称或数字 ID（省略时写入当前默认账本）'),
     ('category', '分类名称、“父分类>子分类”路径或数字 ID'),

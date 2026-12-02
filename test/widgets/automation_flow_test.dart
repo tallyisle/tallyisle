@@ -2447,4 +2447,72 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'URL newbill with gross money + discount + curr=CNY opens RecordEditorPage without double-adding discount and books exact net amount',
+    (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final ledger = LedgerService(db);
+      final autoBridge = InMemoryAutoBillBridge();
+      final widgetBridge = InMemoryAppWidgetBridge();
+
+      late final int walletId;
+      await tester.runAsync(() async {
+        walletId = await ledger.createAsset(
+          commandId: 'nb-wallet',
+          name: '微信钱包',
+          initial: Money.parse('100.00'),
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((_) async => db),
+            autoBillBridgeProvider.overrideWithValue(autoBridge),
+            appWidgetBridgeProvider.overrideWithValue(widgetBridge),
+          ],
+          child: const TallyIsleApp(),
+        ),
+      );
+      await settle(tester);
+
+      // Trigger tallyisle://newbill with gross money=30.00 & discount=4.50 & curr=CNY
+      autoBridge.simulateDeepLink(
+        'tallyisle://newbill?type=0&money=30.00&discount=4.50&curr=CNY&category=%E9%A4%90%E9%A5%AE&asset1=%E5%BE%AE%E4%BF%A1%E9%92%B1%E5%8C%85&remark=%E5%8D%88%E9%A4%90%E7%AB%8B%E5%87%8F',
+      );
+      await settle(tester);
+
+      expect(find.byType(RecordEditorPage), findsOneWidget);
+      // Save directly from keypad ('保存')
+      await tester.tap(find.text('保存').last);
+      await settle(tester);
+
+      final records = await tester.runAsync(() => db.select(db.records).get());
+      expect(records, hasLength(1));
+      expect(records!.single.moneyMinor, BigInt.from(2550));
+      expect(records.single.discountMinor, BigInt.from(450));
+      final updatedWallet = await tester.runAsync(
+        () => (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(walletId))).getSingle(),
+      );
+      expect(updatedWallet!.balanceMinor, BigInt.from(7450));
+
+      await tearDownWidgetDb(
+        tester,
+        db,
+        autoBridge: autoBridge,
+        widgetBridge: widgetBridge,
+      );
+    },
+  );
 }

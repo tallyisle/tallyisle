@@ -2390,23 +2390,6 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                   }
                 }
               }
-            } else if (!editing &&
-                type != RecordType.transfer &&
-                discount.text.trim().isNotEmpty &&
-                widget.initialAmount != null) {
-              // `_buildDuplicateRecordRoute` passes net `amount` + `discount`:
-              // keypad displays gross (`net + discount`) so `_save` subtracts
-              // `discount` once!
-              try {
-                final netParsed = parseAmount(widget.initialAmount!);
-                final discParsed = parseAmount(discount.text);
-                if (netParsed.storageMinor + discParsed.storageMinor <=
-                    maxKeypadAmountMinor) {
-                  _setAmountText((netParsed + discParsed).decimal);
-                }
-              } on Failure {
-                // Keep initial text on parse failure.
-              }
             }
             _autoConvert();
           }

@@ -939,6 +939,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     await safeStep(() async {
       if (await _isAppLockedNow()) return;
       if (_deferredLaunchRoutes.isNotEmpty) {
+        _didHandleStartupExternalLaunch = true;
         final queued = List<String>.of(_deferredLaunchRoutes);
         _deferredLaunchRoutes.clear();
         for (final route in queued) {
@@ -947,7 +948,10 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       }
       final scheduler = ref.read(reminderSchedulerProvider);
       final pending = await scheduler.consumePendingLaunchRoute();
-      _handleLaunchRoute(pending);
+      if (pending != null && pending.isNotEmpty) {
+        _didHandleStartupExternalLaunch = true;
+        _handleLaunchRoute(pending);
+      }
     });
     await safeStep(() async {
       if (await _isAppLockedNow()) return;
@@ -971,6 +975,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     await safeStep(() async {
       if (await _isAppLockedNow()) return;
       if (_deferredSharedPayloads.isNotEmpty) {
+        _didHandleStartupExternalLaunch = true;
         final queued = List<AutoBillSharedPayload>.of(_deferredSharedPayloads);
         _deferredSharedPayloads.clear();
         for (final payload in queued) {
@@ -981,6 +986,9 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       final autoBridge = ref.read(autoBillBridgeProvider);
       final shared = await autoBridge.consumePendingSharedPayloads();
       if (_disposed || !mounted) return;
+      if (shared.isNotEmpty) {
+        _didHandleStartupExternalLaunch = true;
+      }
       for (final payload in shared) {
         await _handleSharedPayload(payload);
       }
@@ -1068,6 +1076,15 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
 
     await safeStep(() async {
       if (await _isAppLockedNow()) return;
+      if (_deferredLaunchRoutes.isNotEmpty) {
+        handledExternal = true;
+        _didHandleStartupExternalLaunch = true;
+        final queued = List<String>.of(_deferredLaunchRoutes);
+        _deferredLaunchRoutes.clear();
+        for (final route in queued) {
+          _handleLaunchRoute(route);
+        }
+      }
       final scheduler = ref.read(reminderSchedulerProvider);
       final pending = await scheduler.consumePendingLaunchRoute();
       if (pending != null && pending.isNotEmpty) {

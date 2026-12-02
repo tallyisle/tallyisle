@@ -693,7 +693,12 @@ ParsedUrlSchemeCommand parseUrlScheme(String rawUri) {
 
       final explicitSourceCurrency =
           normalizeCurrency(
-            _firstNonBlank(q, const ['currency', 'sc', 'sourcecurrency']),
+            _firstNonBlank(q, const [
+              'currency',
+              'curr',
+              'sc',
+              'sourcecurrency',
+            ]),
           ) ??
           detectExplicitPaymentCurrency(moneyRaw);
 
@@ -802,7 +807,7 @@ ParsedUrlSchemeCommand _buildNewBillNavigation({
   }
   final explicitSc =
       normalizeCurrency(
-        _firstNonBlank(q, const ['currency', 'sc', 'sourcecurrency']),
+        _firstNonBlank(q, const ['currency', 'curr', 'sc', 'sourcecurrency']),
       ) ??
       detectExplicitPaymentCurrency(moneyRaw);
   if (explicitSc != null) {

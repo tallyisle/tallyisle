@@ -2645,6 +2645,55 @@ void main() {
         )..where((t) => t.recordId.equals(confirmedIds.single))).getSingle();
         expect(savedRec.recordCatId, isNot(equals(orphanChildId)));
 
+        // AutoBillService must also block auto-confirm and quick-confirm onto
+        // hidden categories or children of hidden parents!
+        final cnyFundingId = await ledger.createAsset(
+          commandId: cmd(),
+          name: '测试微信',
+          initial: Money.parse('200.00'),
+        );
+        final hiddenRuleSvc = AutoBillService(db, ledgerService: ledger);
+        await hiddenRuleSvc.saveSettings(
+          commandId: cmd(),
+          settings: const AutoBillSettings(
+            enableNotificationCapture: true,
+            autoConfirmMatchedRules: true,
+          ),
+        );
+        await hiddenRuleSvc.saveRule(
+          commandId: cmd(),
+          key: '孤儿分类咖啡',
+          info: AutoMapInfo(
+            bookId: 1,
+            recordType: RecordType.expense,
+            mapCategoryId: orphanChildId,
+            mapAssetId: cnyFundingId,
+            allowAutoConfirm: true,
+          ),
+        );
+        final hiddenRuleOutcome = await hiddenRuleSvc
+            .ingestPaymentTextWithOutcome(
+              commandId: cmd(),
+              rawText: '微信支付\n孤儿分类咖啡\n-¥16.00',
+              packageName: 'com.tencent.mm',
+              capturedAtMs: fixedNow.millisecondsSinceEpoch + 90000,
+              channel: captureChannelNotification,
+              allowAutoConfirm: true,
+              dispatchPrompt: false,
+            );
+        expect(hiddenRuleOutcome.kind, AutoBillIngestKind.draftQueued);
+        expect(hiddenRuleOutcome.recordId, isNull);
+        expect(hiddenRuleOutcome.draftId, isNotNull);
+        final quickRecId = await hiddenRuleSvc.confirmDraft(
+          commandId: cmd(),
+          draftId: hiddenRuleOutcome.draftId!,
+        );
+        final quickRec = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(quickRecId))).getSingle();
+        expect(quickRec.recordCatId, isNot(equals(orphanChildId)));
+        expect(quickRec.recordCatId, isNot(equals(parentId)));
+
         // F-15: Magic-byte MIME detection overrides misleading file extension
         expect(
           detectImageMimeType(

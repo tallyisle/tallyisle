@@ -45,12 +45,14 @@ class AutomationBridge(
     private var channel: MethodChannel? = null
     private var pendingDeepLinkUri: String? = null
 
-    private val eventListener: (CapturedPaymentEvent) -> Boolean = { event ->
+    private val eventListener: (CapturedPaymentEvent, Boolean) -> Boolean = { event, suppressFallback ->
         invokeFlutter("onCapturedEvent", event.toMap()) {
             AutoBillNativeInbox.persistEvent(appContext, event)
-            val cfg = AutoBillNativeInbox.loadConfig(appContext)
-            if (cfg.promptMode != AutoBillNativeInbox.PROMPT_MODE_SILENT) {
-                AutoBillPromptNotifier.postCaptureFallback(appContext, event)
+            if (!suppressFallback) {
+                val cfg = AutoBillNativeInbox.loadConfig(appContext)
+                if (cfg.promptMode != AutoBillNativeInbox.PROMPT_MODE_SILENT) {
+                    AutoBillPromptNotifier.postCaptureFallback(appContext, event)
+                }
             }
         }
     }
