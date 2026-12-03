@@ -424,15 +424,16 @@ class _FixedDepositEditorPageState
 
     final editableFinancials = !_busy && !_isSettled;
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
     return PopScope(
       canPop: !_busy,
       child: DesktopModalEscapeScope(
-        enabled: isDesktop,
+        enabled: isPopupModal,
         child: Scaffold(
           key: const Key('fixed_deposit_editor_page'),
           appBar: AppBar(
-            leading: isDesktop ? const CloseButton() : null,
+            leading: isPopupModal ? const CloseButton() : null,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: Text(
               _editing ? (_isSettled ? '编辑定存备注' : '编辑定期存款') : '新建定期存款',

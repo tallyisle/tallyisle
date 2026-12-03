@@ -74,7 +74,8 @@ class _NotesWishesHubPageState extends ConsumerState<NotesWishesHubPage>
   @override
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isDesktop && ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
+    final compactActions = isDesktop && MediaQuery.sizeOf(context).width < 480;
     final trashCount = ref.watch(trashedNotesProvider).value?.length ?? 0;
 
     final tabBar = TabBar(
@@ -107,13 +108,25 @@ class _NotesWishesHubPageState extends ConsumerState<NotesWishesHubPage>
           title: const Text('便签与心愿'),
           actions: [
             if (_activeTabIndex == 0) ...[
-              TallySoftButton.icon(
-                key: const Key('open_note_trash_button'),
-                compact: true,
-                onPressed: () => _notesBodyKey.currentState?.openTrash(),
-                icon: const Icon(Icons.delete_sweep_outlined, size: 18),
-                label: Text(trashCount > 0 ? '回收站 ($trashCount)' : '回收站'),
-              ),
+              if (compactActions)
+                IconButton(
+                  key: const Key('open_note_trash_button'),
+                  tooltip: trashCount > 0 ? '回收站 ($trashCount)' : '回收站',
+                  onPressed: () => _notesBodyKey.currentState?.openTrash(),
+                  icon: Badge(
+                    isLabelVisible: trashCount > 0,
+                    label: Text('$trashCount'),
+                    child: const Icon(Icons.delete_sweep_outlined, size: 20),
+                  ),
+                )
+              else
+                TallySoftButton.icon(
+                  key: const Key('open_note_trash_button'),
+                  compact: true,
+                  onPressed: () => _notesBodyKey.currentState?.openTrash(),
+                  icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+                  label: Text(trashCount > 0 ? '回收站 ($trashCount)' : '回收站'),
+                ),
               if (isDesktop) ...[
                 const SizedBox(width: 8),
                 TallySoftButton.icon(

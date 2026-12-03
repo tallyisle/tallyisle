@@ -23,6 +23,8 @@ struct _MyApplication {
   GdkWindowState window_state_flags;
   guint save_debounce_source_id;
   guint first_frame_timeout_source_id;
+  FlMethodChannel* automation_channel;
+  gchar* pending_deep_link;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -40,6 +42,8 @@ constexpr gint kTitleBarDragWidth = 120;
 constexpr gint kTitleBarDragHeight = 32;
 constexpr guint kSaveDebounceMs = 180;
 constexpr const gchar* kWindowStateGroup = "window";
+constexpr const gchar* kAutomationChannelName = "com.tallyisle/automation";
+constexpr gsize kMaxDeepLinkBytes = 4096;
 
 constexpr GdkWindowState kNonNormalWindowMask = static_cast<GdkWindowState>(
     GDK_WINDOW_STATE_MAXIMIZED | GDK_WINDOW_STATE_FULLSCREEN |
@@ -478,11 +482,11 @@ gboolean should_disable_impeller() {
   }
   const gchar* disable_impeller = g_getenv("TALLYISLE_DISABLE_IMPELLER");
   if (disable_impeller != nullptr &&
-      (g_strcmp0(disable_impeller, "1") == 0 ||
-       g_ascii_strcasecmp(disable_impeller, "true") == 0)) {
-    return TRUE;
+      (g_strcmp0(disable_impeller, "0") == 0 ||
+       g_ascii_strcasecmp(disable_impeller, "false") == 0)) {
+    return FALSE;
   }
-  return FALSE;
+  return TRUE;
 }
 
 void schedule_window_state_save(MyApplication* self) {
@@ -538,7 +542,107 @@ void window_destroy_cb(GtkWidget* widget, gpointer user_data) {
   (void)widget;
   MyApplication* self = MY_APPLICATION(user_data);
   cancel_pending_first_frame_timeout(self);
+  g_clear_object(&self->automation_channel);
   self->main_window = nullptr;
+}
+
+gboolean is_valid_tallyisle_uri(const gchar* raw) {
+  if (raw == nullptr) {
+    return FALSE;
+  }
+  const gsize len = strlen(raw);
+  if (len <= 12 || len > kMaxDeepLinkBytes ||
+      g_ascii_strncasecmp(raw, "tallyisle://", 12) != 0) {
+    return FALSE;
+  }
+  for (gsize i = 0; i < len; ++i) {
+    const guchar ch = static_cast<guchar>(raw[i]);
+    if (ch <= 0x1F || ch == 0x7F) {
+      return FALSE;
+    }
+  }
+  return TRUE;
+}
+
+struct DeepLinkInvokeData {
+  MyApplication* app;
+  gchar* uri;
+};
+
+void free_deep_link_invoke_data(DeepLinkInvokeData* data) {
+  if (data == nullptr) {
+    return;
+  }
+  g_clear_object(&data->app);
+  g_free(data->uri);
+  g_free(data);
+}
+
+void on_deep_link_response_cb(GObject* object,
+                              GAsyncResult* result,
+                              gpointer user_data) {
+  DeepLinkInvokeData* data = static_cast<DeepLinkInvokeData*>(user_data);
+  g_autoptr(GError) error = nullptr;
+  g_autoptr(FlMethodResponse) response = fl_method_channel_invoke_method_finish(
+      FL_METHOD_CHANNEL(object), result, &error);
+  if (response != nullptr && FL_IS_METHOD_SUCCESS_RESPONSE(response)) {
+    FlValue* value = fl_method_success_response_get_result(
+        FL_METHOD_SUCCESS_RESPONSE(response));
+    if (value != nullptr && fl_value_get_type(value) == FL_VALUE_TYPE_BOOL &&
+        fl_value_get_bool(value) &&
+        g_strcmp0(data->app->pending_deep_link, data->uri) == 0) {
+      g_clear_pointer(&data->app->pending_deep_link, g_free);
+    }
+  }
+  free_deep_link_invoke_data(data);
+}
+
+void automation_method_call_cb(FlMethodChannel* channel,
+                               FlMethodCall* method_call,
+                               gpointer user_data) {
+  (void)channel;
+  MyApplication* self = MY_APPLICATION(user_data);
+  const gchar* name = fl_method_call_get_name(method_call);
+  g_autoptr(FlMethodResponse) response = nullptr;
+
+  if (g_strcmp0(name, "peekPendingDeepLink") == 0) {
+    g_autoptr(FlValue) val =
+        self->pending_deep_link != nullptr
+            ? fl_value_new_string(self->pending_deep_link)
+            : fl_value_new_null();
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(val));
+  } else if (g_strcmp0(name, "consumePendingDeepLink") == 0) {
+    g_autoptr(FlValue) val =
+        self->pending_deep_link != nullptr
+            ? fl_value_new_string(self->pending_deep_link)
+            : fl_value_new_null();
+    g_clear_pointer(&self->pending_deep_link, g_free);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(val));
+  } else {
+    response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  }
+
+  g_autoptr(GError) error = nullptr;
+  if (!fl_method_call_respond(method_call, response, &error)) {
+    g_warning("Failed to respond on automation channel: %s", error->message);
+  }
+}
+
+void attach_automation_channel(MyApplication* self, FlView* view) {
+  g_clear_object(&self->automation_channel);
+  FlEngine* engine = fl_view_get_engine(view);
+  if (engine == nullptr) {
+    return;
+  }
+  FlBinaryMessenger* messenger = fl_engine_get_binary_messenger(engine);
+  if (messenger == nullptr) {
+    return;
+  }
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  self->automation_channel = fl_method_channel_new(
+      messenger, kAutomationChannelName, FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(
+      self->automation_channel, automation_method_call_cb, self, nullptr);
 }
 
 }  // namespace
@@ -621,6 +725,7 @@ static void my_application_activate(GApplication* application) {
       g_timeout_add(2500, first_frame_timeout_cb, self);
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  attach_automation_channel(self, view);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -632,9 +737,17 @@ static gboolean my_application_local_command_line(GApplication* application,
   MyApplication* self = MY_APPLICATION(application);
   // Strip out the first argument as it is the binary name.
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
+  g_autofree gchar* launch_deep_link = nullptr;
   if (arguments != nullptr && *arguments != nullptr &&
       (*arguments)[0] != nullptr) {
     self->dart_entrypoint_arguments = g_strdupv(*arguments + 1);
+    for (gchar** it = *arguments + 1; *it != nullptr; ++it) {
+      g_autofree gchar* candidate = g_strstrip(g_strdup(*it));
+      if (is_valid_tallyisle_uri(candidate)) {
+        launch_deep_link = g_steal_pointer(&candidate);
+        break;
+      }
+    }
   }
 
   g_autoptr(GError) error = nullptr;
@@ -644,10 +757,57 @@ static gboolean my_application_local_command_line(GApplication* application,
     return TRUE;
   }
 
-  g_application_activate(application);
+  if (launch_deep_link != nullptr) {
+    g_autoptr(GFile) uri_file = g_file_new_for_uri(launch_deep_link);
+    GFile* files[1] = {uri_file};
+    g_application_open(application, files, 1, "");
+  } else {
+    g_application_activate(application);
+  }
   *exit_status = 0;
 
   return TRUE;
+}
+
+// Implements GApplication::open (`tallyisle://` cold & warm single-instance).
+static void my_application_open(GApplication* application,
+                                GFile** files,
+                                gint n_files,
+                                const gchar* hint) {
+  (void)hint;
+  MyApplication* self = MY_APPLICATION(application);
+
+  g_autofree gchar* incoming_uri = nullptr;
+  for (gint i = 0; i < n_files; ++i) {
+    if (files[i] == nullptr) {
+      continue;
+    }
+    g_autofree gchar* raw = g_file_get_uri(files[i]);
+    if (is_valid_tallyisle_uri(raw)) {
+      incoming_uri = g_steal_pointer(&raw);
+      break;
+    }
+  }
+
+  const gboolean had_window =
+      gtk_application_get_windows(GTK_APPLICATION(application)) != nullptr;
+  if (incoming_uri != nullptr) {
+    g_free(self->pending_deep_link);
+    self->pending_deep_link = g_strdup(incoming_uri);
+  }
+
+  g_application_activate(application);
+
+  if (had_window && incoming_uri != nullptr &&
+      self->automation_channel != nullptr) {
+    g_autoptr(FlValue) args = fl_value_new_string(incoming_uri);
+    DeepLinkInvokeData* invoke_data = g_new0(DeepLinkInvokeData, 1);
+    invoke_data->app = MY_APPLICATION(g_object_ref(self));
+    invoke_data->uri = g_strdup(incoming_uri);
+    fl_method_channel_invoke_method(self->automation_channel, "onDeepLink",
+                                    args, nullptr, on_deep_link_response_cb,
+                                    invoke_data);
+  }
 }
 
 // Implements GApplication::startup.
@@ -671,6 +831,8 @@ static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
   cancel_pending_first_frame_timeout(self);
   cancel_pending_save_debounce(self);
+  g_clear_object(&self->automation_channel);
+  g_clear_pointer(&self->pending_deep_link, g_free);
   self->main_window = nullptr;
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
@@ -678,6 +840,7 @@ static void my_application_dispose(GObject* object) {
 
 static void my_application_class_init(MyApplicationClass* klass) {
   G_APPLICATION_CLASS(klass)->activate = my_application_activate;
+  G_APPLICATION_CLASS(klass)->open = my_application_open;
   G_APPLICATION_CLASS(klass)->local_command_line =
       my_application_local_command_line;
   G_APPLICATION_CLASS(klass)->startup = my_application_startup;
@@ -697,6 +860,8 @@ static void my_application_init(MyApplication* self) {
   self->window_state_flags = static_cast<GdkWindowState>(0);
   self->save_debounce_source_id = 0;
   self->first_frame_timeout_source_id = 0;
+  self->automation_channel = nullptr;
+  self->pending_deep_link = nullptr;
 }
 
 MyApplication* my_application_new() {
@@ -708,5 +873,6 @@ MyApplication* my_application_new() {
 
   return MY_APPLICATION(g_object_new(my_application_get_type(),
                                      "application-id", APPLICATION_ID,
+                                     "flags", G_APPLICATION_HANDLES_OPEN,
                                      nullptr));
 }

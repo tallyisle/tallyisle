@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../../app/providers.dart';
 import '../../core/failure.dart';
 import '../../core/money.dart';
+import '../../domain/rules/asset_overview.dart' show AssetListDisplayPrefs;
 import 'tally_button.dart';
 import 'tally_sheet_or_dialog.dart';
 
@@ -24,6 +25,43 @@ String safeMessage(Object error) =>
 
 /// "1234.50" from minor units.
 String formatMinor(BigInt minor) => Money.minor(minor).decimal;
+
+/// Formats signed minor units with currency symbol before magnitude (`¥12.34`
+/// or `-¥12.34`), preventing `¥-12.34` sign inversion.
+String formatCurrencyMinor(BigInt minor, [String symbol = '¥']) =>
+    minor.isNegative
+    ? '-$symbol${formatMinor(-minor)}'
+    : '$symbol${formatMinor(minor)}';
+
+/// Safely watches global `hideAssetMoney` without instantiating
+/// [databaseProvider] in mock-only widget tests.
+bool watchHideAssetMoney(WidgetRef ref) {
+  if (!ref.exists(databaseProvider) && !ref.exists(appSettingsProvider)) {
+    return false;
+  }
+  return ref.watch(
+    appSettingsProvider.select((v) => v.value?.hideAssetMoney ?? false),
+  );
+}
+
+/// Safely watches [AssetListDisplayPrefs] without instantiating
+/// [databaseProvider] in mock-only widget tests.
+AssetListDisplayPrefs watchAssetListDisplayPrefs(WidgetRef ref) {
+  if (!ref.exists(databaseProvider) &&
+      !ref.exists(assetListDisplayPrefsProvider)) {
+    return AssetListDisplayPrefs.defaults;
+  }
+  return ref.watch(assetListDisplayPrefsProvider).value ??
+      AssetListDisplayPrefs.defaults;
+}
+
+/// Returns `true` when [assetId] must be masked as `'***'` under either global
+/// `hideAssetMoney` or per-account `hiddenAmountAssetIds`.
+bool watchIsAssetAmountHidden(WidgetRef ref, int? assetId) {
+  if (watchHideAssetMoney(ref)) return true;
+  if (assetId == null || assetId <= 0) return false;
+  return watchAssetListDisplayPrefs(ref).hiddenAmountAssetIds.contains(assetId);
+}
 
 /// Keeps the same command id while the submitted payload is unchanged, so a
 /// retried submit is idempotent and an edited form gets a new id (ADR-009).

@@ -140,6 +140,7 @@ const List<Size> _desktopSizes = <Size>[
   Size(1080, 700),
   Size(900, 700),
   Size(520, 600),
+  Size(420, 600),
 ];
 
 /// Valid 1x1 PNG image bytes for seeding bill attachment thumbnails.
@@ -150,8 +151,8 @@ final Uint8List _onePixelPng = base64Decode(
 const List<String> _desktopCjkFontFallback = <String>[
   'PingFang SC',
   'Hiragino Sans GB',
-  'Microsoft YaHei UI',
   'Microsoft YaHei',
+  'Microsoft YaHei UI',
   'Noto Sans CJK SC',
   'Source Han Sans SC',
   'sans-serif',

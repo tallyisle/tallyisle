@@ -154,7 +154,7 @@ class _ReimbursePageState extends ConsumerState<ReimbursePage>
       return;
     }
     unawaited(
-      Navigator.of(context).push<void>(
+      Navigator.of(context, rootNavigator: true).push<void>(
         MaterialPageRoute<void>(
           builder: (_) =>
               const RecordEditorPage(initialType: RecordType.reimbursable),

@@ -78,6 +78,7 @@ class _InstallmentPageState extends ConsumerState<InstallmentPage> {
   @override
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isPopupModal = isCenteredModalPopupRoute(context);
     final showAllBooks = ref.watch(installmentAllBooksProvider);
     final currentBookName =
         ref.watch(currentBookProvider).value?.name ?? '当前账本';
@@ -90,115 +91,124 @@ class _InstallmentPageState extends ConsumerState<InstallmentPage> {
 
     return DefaultTabController(
       length: 2,
-      child: Scaffold(
-        key: const Key('installment_page'),
-        appBar: AppBar(
-          title: const Text('分期管理'),
-          actions: [
-            Center(
-              child: Padding(
-                padding: const EdgeInsets.only(right: 4),
-                child: TallyTopBarPill(
-                  key: const Key('installment_book_scope_button'),
-                  label: showAllBooks ? '全部账本' : currentBookName,
-                  highlighted: showAllBooks,
-                  onTap: () =>
-                      ref.read(installmentAllBooksProvider.notifier).toggle(),
+      child: DesktopModalEscapeScope(
+        enabled: isPopupModal,
+        child: Scaffold(
+          key: const Key('installment_page'),
+          appBar: AppBar(
+            leading: isPopupModal ? const CloseButton() : null,
+            title: const Text('分期管理'),
+            actions: [
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 4),
+                  child: TallyTopBarPill(
+                    key: const Key('installment_book_scope_button'),
+                    label: showAllBooks ? '全部账本' : currentBookName,
+                    highlighted: showAllBooks,
+                    onTap: () =>
+                        ref.read(installmentAllBooksProvider.notifier).toggle(),
+                  ),
                 ),
               ),
-            ),
-            IconButton(
-              key: const Key('installment_catchup_button'),
-              tooltip: '检查到期入账',
-              onPressed: _catchingUp ? null : () => _runCatchUp(silent: false),
-              icon: const Icon(Icons.sync),
-            ),
-            if (isDesktop)
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: TallySoftButton.icon(
+              IconButton(
+                key: const Key('installment_catchup_button'),
+                tooltip: '检查到期入账',
+                onPressed: _catchingUp
+                    ? null
+                    : () => _runCatchUp(silent: false),
+                icon: const Icon(Icons.sync),
+              ),
+              if (isDesktop)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: TallySoftButton.icon(
+                    key: const Key('add_installment_fab'),
+                    compact: true,
+                    onPressed: () => pushDesktopModalOrMaterialRoute<Object?>(
+                      context,
+                      child: const InstallmentEditorPage(),
+                    ),
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('新建分期'),
+                  ),
+                ),
+            ],
+            bottom: isDesktop
+                ? PreferredSize(
+                    preferredSize: const Size.fromHeight(46),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 800),
+                        child: const TabBar(
+                          tabs: [
+                            Tab(
+                              key: Key('installment_tab_active'),
+                              text: '进行中',
+                            ),
+                            Tab(
+                              key: Key('installment_tab_finished'),
+                              text: '已完结',
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  )
+                : const TabBar(
+                    tabs: [
+                      Tab(key: Key('installment_tab_active'), text: '进行中'),
+                      Tab(key: Key('installment_tab_finished'), text: '已完结'),
+                    ],
+                  ),
+          ),
+          body: TabBarView(
+            children: [
+              asyncBody(
+                activeAsync,
+                (items) => _InstallmentTabList(
+                  items: items,
+                  isFinishedTab: false,
+                  assets: assets,
+                  showAllBooks: showAllBooks,
+                  bookNamesById: bookNamesById,
+                  rates: rates,
+                  onRecordTap: widget.onRecordTap,
+                ),
+              ),
+              asyncBody(
+                finishedAsync,
+                (items) => _InstallmentTabList(
+                  items: items,
+                  isFinishedTab: true,
+                  assets: assets,
+                  showAllBooks: showAllBooks,
+                  bookNamesById: bookNamesById,
+                  rates: rates,
+                  onRecordTap: widget.onRecordTap,
+                ),
+              ),
+            ],
+          ),
+          floatingActionButton: isDesktop
+              ? null
+              : FloatingActionButton.extended(
                   key: const Key('add_installment_fab'),
-                  compact: true,
+                  heroTag: 'fab-installment',
                   onPressed: () => pushDesktopModalOrMaterialRoute<Object?>(
                     context,
                     child: const InstallmentEditorPage(),
                   ),
-                  icon: const Icon(Icons.add, size: 18),
+                  icon: const Icon(Icons.add),
                   label: const Text('新建分期'),
                 ),
-              ),
-          ],
-          bottom: isDesktop
-              ? PreferredSize(
-                  preferredSize: const Size.fromHeight(46),
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 800),
-                      child: const TabBar(
-                        tabs: [
-                          Tab(key: Key('installment_tab_active'), text: '进行中'),
-                          Tab(
-                            key: Key('installment_tab_finished'),
-                            text: '已完结',
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                )
-              : const TabBar(
-                  tabs: [
-                    Tab(key: Key('installment_tab_active'), text: '进行中'),
-                    Tab(key: Key('installment_tab_finished'), text: '已完结'),
-                  ],
-                ),
         ),
-        body: TabBarView(
-          children: [
-            asyncBody(
-              activeAsync,
-              (items) => _InstallmentTabList(
-                items: items,
-                isFinishedTab: false,
-                assets: assets,
-                showAllBooks: showAllBooks,
-                bookNamesById: bookNamesById,
-                rates: rates,
-                onRecordTap: widget.onRecordTap,
-              ),
-            ),
-            asyncBody(
-              finishedAsync,
-              (items) => _InstallmentTabList(
-                items: items,
-                isFinishedTab: true,
-                assets: assets,
-                showAllBooks: showAllBooks,
-                bookNamesById: bookNamesById,
-                rates: rates,
-                onRecordTap: widget.onRecordTap,
-              ),
-            ),
-          ],
-        ),
-        floatingActionButton: isDesktop
-            ? null
-            : FloatingActionButton.extended(
-                key: const Key('add_installment_fab'),
-                heroTag: 'fab-installment',
-                onPressed: () => pushDesktopModalOrMaterialRoute<Object?>(
-                  context,
-                  child: const InstallmentEditorPage(),
-                ),
-                icon: const Icon(Icons.add),
-                label: const Text('新建分期'),
-              ),
       ),
     );
   }
 }
 
-class _InstallmentTabList extends StatelessWidget {
+class _InstallmentTabList extends ConsumerWidget {
   const _InstallmentTabList({
     required this.items,
     required this.isFinishedTab,
@@ -218,7 +228,17 @@ class _InstallmentTabList extends StatelessWidget {
   final void Function(String recordId)? onRecordTap;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final hideGlobal = watchHideAssetMoney(ref);
+    final displayPrefs = watchAssetListDisplayPrefs(ref);
+    final hideSummary =
+        hideGlobal ||
+        displayPrefs.hideOverviewHeader ||
+        items.any(
+          (i) =>
+              i.installment.assetId > 0 &&
+              displayPrefs.hiddenAmountAssetIds.contains(i.installment.assetId),
+        );
     final totals = InstallmentTabTotals.fromItems(
       items,
       assetCurrenciesById: <int, String?>{
@@ -250,7 +270,11 @@ class _InstallmentTabList extends StatelessWidget {
     final list = ListView(
       padding: EdgeInsets.fromLTRB(16, 12, 16, isDesktop ? 24 : 88),
       children: [
-        _TabSummaryCard(totals: totals, isFinishedTab: isFinishedTab),
+        _TabSummaryCard(
+          totals: totals,
+          isFinishedTab: isFinishedTab,
+          masked: hideSummary,
+        ),
         const SizedBox(height: 8),
         for (final item in items)
           _InstallmentCard(
@@ -280,10 +304,15 @@ class _InstallmentTabList extends StatelessWidget {
 }
 
 class _TabSummaryCard extends StatelessWidget {
-  const _TabSummaryCard({required this.totals, required this.isFinishedTab});
+  const _TabSummaryCard({
+    required this.totals,
+    required this.isFinishedTab,
+    this.masked = false,
+  });
 
   final InstallmentTabTotals totals;
   final bool isFinishedTab;
+  final bool masked;
 
   @override
   Widget build(BuildContext context) {
@@ -315,7 +344,13 @@ class _TabSummaryCard extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              '¥${formatMinor(isFinishedTab ? totals.totalPrincipalMinor + totals.totalChargeMinor : totals.remainingTotalMinor)}',
+              masked
+                  ? '***'
+                  : formatCurrencyMinor(
+                      isFinishedTab
+                          ? totals.totalPrincipalMinor + totals.totalChargeMinor
+                          : totals.remainingTotalMinor,
+                    ),
               style: theme.textTheme.headlineSmall?.copyWith(
                 fontWeight: FontWeight.bold,
               ),
@@ -327,14 +362,14 @@ class _TabSummaryCard extends StatelessWidget {
               children: [
                 Text(
                   isFinishedTab
-                      ? '累计本金: ¥${formatMinor(totals.totalPrincipalMinor)}'
-                      : '剩余本金: ¥${formatMinor(totals.remainingPrincipalMinor)}',
+                      ? '累计本金: ${masked ? '***' : formatCurrencyMinor(totals.totalPrincipalMinor)}'
+                      : '剩余本金: ${masked ? '***' : formatCurrencyMinor(totals.remainingPrincipalMinor)}',
                   style: theme.textTheme.bodySmall,
                 ),
                 Text(
                   isFinishedTab
-                      ? '原总手续费: ¥${formatMinor(totals.totalChargeMinor)}'
-                      : '剩余手续费: ¥${formatMinor(totals.remainingFeeMinor)}',
+                      ? '原总手续费: ${masked ? '***' : formatCurrencyMinor(totals.totalChargeMinor)}'
+                      : '剩余手续费: ${masked ? '***' : formatCurrencyMinor(totals.remainingFeeMinor)}',
                   style: theme.textTheme.bodySmall,
                 ),
               ],
@@ -363,6 +398,7 @@ class _InstallmentCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final inst = item.installment;
+    final hideItem = watchIsAssetAmountHidden(ref, inst.assetId);
     final progress = item.progress;
     final categories =
         ref.watch(categoriesProvider(inst.bookId)).value ??
@@ -447,8 +483,8 @@ class _InstallmentCard extends ConsumerWidget {
                   Expanded(
                     child: Text(
                       item.isFinished
-                          ? '总本金 $currPrefix${formatMinor(inst.principalMinor)}'
-                          : '待还 $currPrefix${formatMinor(progress.remainingTotalMinor)}',
+                          ? '总本金 ${hideItem ? '***' : '$currPrefix${formatMinor(inst.principalMinor)}'}'
+                          : '待还 ${hideItem ? '***' : '$currPrefix${formatMinor(progress.remainingTotalMinor)}'}',
                       style: theme.textTheme.bodyMedium?.copyWith(
                         fontWeight: FontWeight.w600,
                       ),

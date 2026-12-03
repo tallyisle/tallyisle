@@ -752,7 +752,7 @@ class _StatsOverviewTrendCardState
                           ),
                           child: _MetricColumn(
                             label: '总支出',
-                            value: '¥${formatMinor(summary.expense)}',
+                            value: formatCurrencyMinor(summary.expense),
                             valueColor: expenseColor,
                             emphasized: isExpense,
                           ),
@@ -774,7 +774,7 @@ class _StatsOverviewTrendCardState
                           ),
                           child: _MetricColumn(
                             label: '总收入',
-                            value: '¥${formatMinor(summary.income)}',
+                            value: formatCurrencyMinor(summary.income),
                             valueColor: incomeColor,
                             emphasized: !isExpense,
                           ),
@@ -809,23 +809,16 @@ class _StatsOverviewTrendCardState
               data: (result) {
                 final String growthText;
                 if (result.growthBasisPoints != null) {
-                  final bp = result.growthBasisPoints!;
-                  final whole = bp.abs() ~/ 100;
-                  final tenth = (bp.abs() % 100) ~/ 10;
-                  if (bp > 0) {
-                    growthText = '+$whole.$tenth%';
-                  } else if (bp < 0) {
-                    growthText = '-$whole.$tenth%';
-                  } else {
-                    growthText = '0.0%';
-                  }
+                  growthText = formatSignedTenthsPercentFromBasisPoints(
+                    result.growthBasisPoints!,
+                  );
                 } else {
                   growthText = '--';
                 }
 
                 final dimLabel = isExpense ? '支出' : '收入';
                 final metricStrip =
-                    '$dimLabel共 ${result.headerCount} 笔 · 日均 ¥${formatMinor(result.dailyAverageMinor)} · 较上期 $growthText';
+                    '$dimLabel共 ${result.headerCount} 笔 · 日均 ${formatCurrencyMinor(result.dailyAverageMinor)} · 较上期 $growthText';
 
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1099,7 +1092,7 @@ class _StatsHubTrendPainter extends CustomPainter {
               ),
             ),
             TextSpan(
-              text: '¥${formatMinor(bucket.actualMinor)}',
+              text: formatCurrencyMinor(bucket.actualMinor),
               style: theme.textTheme.labelMedium?.copyWith(
                 color: Colors.white,
                 fontWeight: FontWeight.bold,
@@ -1326,8 +1319,9 @@ class _StatsCategoryOverviewCardState
                               slices: slices,
                               totalSliceMinor: totalSliceMinor,
                               centerLabel: isExpense ? '总支出' : '总收入',
-                              centerAmountText:
-                                  '¥${formatMinor(result.headerTotalMinor)}',
+                              centerAmountText: formatCurrencyMinor(
+                                result.headerTotalMinor,
+                              ),
                               textColor: scheme.onSurface,
                               trackColor: scheme.surfaceContainerHighest,
                             ),
@@ -1442,7 +1436,7 @@ class _StatsCategoryOverviewCardState
                                     fit: BoxFit.scaleDown,
                                     alignment: Alignment.centerRight,
                                     child: Text(
-                                      '¥${formatMinor(uncat.moneyMinor)} (${uncat.ratioText})',
+                                      '${formatCurrencyMinor(uncat.moneyMinor)} (${uncat.ratioText})',
                                       maxLines: 1,
                                       style: theme.textTheme.bodySmall
                                           ?.copyWith(
@@ -1560,7 +1554,7 @@ class _StatsCategoryOverviewCardState
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerRight,
                     child: Text(
-                      '¥${formatMinor(row.moneyMinor)} (${row.ratioText})',
+                      '${formatCurrencyMinor(row.moneyMinor)} (${row.ratioText})',
                       maxLines: 1,
                       style: theme.textTheme.bodySmall?.copyWith(
                         fontWeight: FontWeight.w600,
@@ -1943,7 +1937,7 @@ class _StatsTopBillsCardState extends ConsumerState<_StatsTopBillsCard> {
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerRight,
                     child: Text(
-                      '¥${formatMinor(bill.netMinor)}',
+                      formatCurrencyMinor(bill.netMinor),
                       maxLines: 1,
                       style: theme.textTheme.bodyMedium?.copyWith(
                         fontWeight: FontWeight.bold,
@@ -2114,7 +2108,7 @@ class _StatsMonthlyBillsCardState
                           Expanded(
                             child: _CompactAnnualTotalCell(
                               label: '年收入',
-                              value: '¥${formatMinor(report.totalIncome)}',
+                              value: formatCurrencyMinor(report.totalIncome),
                               color: incomeColor,
                             ),
                           ),
@@ -2122,7 +2116,7 @@ class _StatsMonthlyBillsCardState
                           Expanded(
                             child: _CompactAnnualTotalCell(
                               label: '年支出',
-                              value: '¥${formatMinor(report.totalExpense)}',
+                              value: formatCurrencyMinor(report.totalExpense),
                               color: expenseColor,
                             ),
                           ),
@@ -2527,7 +2521,7 @@ class _TagStatsOverviewCard extends ConsumerWidget {
                                   fit: BoxFit.scaleDown,
                                   alignment: Alignment.centerRight,
                                   child: Text(
-                                    '¥${formatMinor(item.moneyMinor)} (${item.ratioText})',
+                                    '${formatCurrencyMinor(item.moneyMinor)} (${item.ratioText})',
                                     maxLines: 1,
                                     style: theme.textTheme.bodySmall?.copyWith(
                                       fontWeight: FontWeight.w600,
@@ -2719,7 +2713,7 @@ class _StatsAccountRankingCard extends ConsumerWidget {
                                       fit: BoxFit.scaleDown,
                                       alignment: Alignment.centerRight,
                                       child: Text(
-                                        '¥${formatMinor(row.amountMinor)} (${row.ratioText})',
+                                        '${formatCurrencyMinor(row.amountMinor)} (${row.ratioText})',
                                         maxLines: 1,
                                         style: theme.textTheme.bodySmall
                                             ?.copyWith(

@@ -2142,7 +2142,25 @@ void main() {
         );
         final desktop = createAutoBillBridge(isOhosOverride: false);
         addTearDown(desktop.dispose);
-        expect(desktop, isA<InMemoryAutoBillBridge>());
+        expect(desktop, isA<MethodChannelAutoBillBridge>());
+        expect(desktop.capability.reason, contains('tallyisle://'));
+        expect(
+          await desktop.getAccessibilityStatus(),
+          const AccessibilityBridgeStatus.unsupported(),
+        );
+        expect(
+          await desktop.getNotificationListenerStatus(),
+          const AutoBillPermissionStatus.unsupported(),
+        );
+        expect(
+          await desktop.getOverlayPermissionStatus(),
+          const AutoBillPermissionStatus.unsupported(),
+        );
+
+        debugDefaultTargetPlatformOverride = TargetPlatform.fuchsia;
+        final fallbackBridge = createAutoBillBridge(isOhosOverride: false);
+        addTearDown(fallbackBridge.dispose);
+        expect(fallbackBridge, isA<InMemoryAutoBillBridge>());
       },
     );
 

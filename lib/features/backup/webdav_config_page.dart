@@ -386,14 +386,15 @@ class _WebDavConfigPageState extends ConsumerState<WebDavConfigPage> {
       ),
     );
 
+    final isPopupModal = isCenteredModalPopupRoute(context);
     return PopScope(
       canPop: !_busy,
       child: DesktopModalEscapeScope(
-        enabled: isDesktop,
+        enabled: isPopupModal,
         child: Scaffold(
           key: const Key('webdav_config_page'),
           appBar: AppBar(
-            leading: isDesktop ? const CloseButton() : null,
+            leading: isPopupModal ? const CloseButton() : null,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: const Text('WebDAV 配置'),
             actions: [

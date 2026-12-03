@@ -77,8 +77,23 @@ class SavingsBodyView extends ConsumerStatefulWidget {
   ConsumerState<SavingsBodyView> createState() => SavingsBodyViewState();
 }
 
-class SavingsBodyViewState extends ConsumerState<SavingsBodyView> {
+bool _isSavingsPlanHidden(
+  MoneySavePlan plan, {
+  required bool hideGlobal,
+  required Set<int> hiddenAssetIds,
+}) {
+  if (hideGlobal) return true;
+  if (hiddenAssetIds.isEmpty) return false;
+  return (plan.fromAssetId > 0 && hiddenAssetIds.contains(plan.fromAssetId)) ||
+      (plan.toAssetId > 0 && hiddenAssetIds.contains(plan.toAssetId));
+}
+
+class SavingsBodyViewState extends ConsumerState<SavingsBodyView>
+    with AutomaticKeepAliveClientMixin {
   int _statusIndex = 0;
+
+  @override
+  bool get wantKeepAlive => true;
 
   @override
   void initState() {
@@ -117,7 +132,10 @@ class SavingsBodyViewState extends ConsumerState<SavingsBodyView> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final hideGlobal = watchHideAssetMoney(ref);
+    final displayPrefs = watchAssetListDisplayPrefs(ref);
     final activeAsync = ref.watch(activeSavingsPlansProvider);
     final archivedAsync = ref.watch(archivedSavingsPlansProvider);
     final summaryAsync = ref.watch(savingsActiveSummaryProvider);
@@ -156,11 +174,16 @@ class SavingsBodyViewState extends ConsumerState<SavingsBodyView> {
                     plansAsync: activeAsync,
                     summaryAsync: summaryAsync,
                     currencies: currencies,
+                    hideGlobal: hideGlobal,
+                    hideOverviewHeader: displayPrefs.hideOverviewHeader,
+                    hiddenAssetIds: displayPrefs.hiddenAmountAssetIds,
                     onTapPlan: _openDetail,
                   )
                 : _ArchivedPlansTab(
                     plansAsync: archivedAsync,
                     currencies: currencies,
+                    hideGlobal: hideGlobal,
+                    hiddenAssetIds: displayPrefs.hiddenAmountAssetIds,
                     onTapPlan: _openDetail,
                   ),
           ),
@@ -265,22 +288,38 @@ class _ActivePlansTab extends StatelessWidget {
     required this.plansAsync,
     required this.summaryAsync,
     required this.currencies,
+    required this.hideGlobal,
+    required this.hideOverviewHeader,
+    required this.hiddenAssetIds,
     required this.onTapPlan,
   });
 
   final AsyncValue<List<MoneySavePlan>> plansAsync;
   final AsyncValue<SavingsActiveSummary> summaryAsync;
   final List<Currency> currencies;
+  final bool hideGlobal;
+  final bool hideOverviewHeader;
+  final Set<int> hiddenAssetIds;
   final ValueChanged<int> onTapPlan;
 
   @override
   Widget build(BuildContext context) => asyncBody(plansAsync, (plans) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final today = LocalCalendarDate.fromDateTime(DateTime.now());
+    final hideSummary =
+        hideGlobal ||
+        hideOverviewHeader ||
+        plans.any(
+          (p) => _isSavingsPlanHidden(
+            p,
+            hideGlobal: hideGlobal,
+            hiddenAssetIds: hiddenAssetIds,
+          ),
+        );
     final list = ListView(
       padding: EdgeInsets.fromLTRB(16, 12, 16, isDesktop ? 24 : 88),
       children: [
-        _ActiveSummaryCard(summaryAsync: summaryAsync),
+        _ActiveSummaryCard(summaryAsync: summaryAsync, masked: hideSummary),
         const SizedBox(height: 12),
         if (plans.isEmpty)
           const TallyEmptyState(
@@ -295,6 +334,11 @@ class _ActivePlansTab extends StatelessWidget {
               plan: plan,
               currencies: currencies,
               today: today,
+              masked: _isSavingsPlanHidden(
+                plan,
+                hideGlobal: hideGlobal,
+                hiddenAssetIds: hiddenAssetIds,
+              ),
               onTap: () => onTapPlan(plan.id),
             ),
             const SizedBox(height: 10),
@@ -315,11 +359,15 @@ class _ArchivedPlansTab extends StatelessWidget {
   const _ArchivedPlansTab({
     required this.plansAsync,
     required this.currencies,
+    required this.hideGlobal,
+    required this.hiddenAssetIds,
     required this.onTapPlan,
   });
 
   final AsyncValue<List<MoneySavePlan>> plansAsync;
   final List<Currency> currencies;
+  final bool hideGlobal;
+  final Set<int> hiddenAssetIds;
   final ValueChanged<int> onTapPlan;
 
   @override
@@ -345,6 +393,11 @@ class _ArchivedPlansTab extends StatelessWidget {
           plan: plan,
           currencies: currencies,
           today: today,
+          masked: _isSavingsPlanHidden(
+            plan,
+            hideGlobal: hideGlobal,
+            hiddenAssetIds: hiddenAssetIds,
+          ),
           onTap: () => onTapPlan(plan.id),
         );
       },
@@ -360,9 +413,10 @@ class _ArchivedPlansTab extends StatelessWidget {
 }
 
 class _ActiveSummaryCard extends StatelessWidget {
-  const _ActiveSummaryCard({required this.summaryAsync});
+  const _ActiveSummaryCard({required this.summaryAsync, this.masked = false});
 
   final AsyncValue<SavingsActiveSummary> summaryAsync;
+  final bool masked;
 
   @override
   Widget build(BuildContext context) {
@@ -392,7 +446,9 @@ class _ActiveSummaryCard extends StatelessWidget {
                 fit: BoxFit.scaleDown,
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  '¥${formatMinor(summary.totalSavedBaseMinor)}',
+                  masked
+                      ? '***'
+                      : formatCurrencyMinor(summary.totalSavedBaseMinor),
                   key: const Key('savings_total_saved_text'),
                   maxLines: 1,
                   softWrap: false,
@@ -446,12 +502,14 @@ class _SavingsPlanCard extends StatelessWidget {
     required this.plan,
     required this.currencies,
     required this.today,
+    this.masked = false,
     required this.onTap,
   });
 
   final MoneySavePlan plan;
   final List<Currency> currencies;
   final LocalCalendarDate today;
+  final bool masked;
   final VoidCallback onTap;
 
   @override
@@ -533,7 +591,7 @@ class _SavingsPlanCard extends StatelessWidget {
               const SizedBox(height: 12),
               SavingsProgressBar(
                 barKey: Key('savings_plan_progress_${plan.id}'),
-                permille: permille,
+                permille: masked ? 0 : permille,
               ),
               const SizedBox(height: 8),
               Row(
@@ -543,7 +601,9 @@ class _SavingsPlanCard extends StatelessWidget {
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
                       child: Text(
-                        '已存 $symbol${formatMinor(plan.savedMoneyMinor)} / 目标 $symbol${formatMinor(plan.planMoneyMinor)}',
+                        masked
+                            ? '已存 *** / 目标 ***'
+                            : '已存 $symbol${formatMinor(plan.savedMoneyMinor)} / 目标 $symbol${formatMinor(plan.planMoneyMinor)}',
                         maxLines: 1,
                         softWrap: false,
                         style: theme.textTheme.bodyMedium,
@@ -552,7 +612,7 @@ class _SavingsPlanCard extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    percentText,
+                    masked ? '***' : percentText,
                     style: theme.textTheme.bodyMedium?.copyWith(
                       fontWeight: FontWeight.bold,
                     ),

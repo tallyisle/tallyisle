@@ -13,7 +13,7 @@ import 'asset_flow_providers.dart';
 
 /// Shared single-record tile used across `AssetFlowSection`,
 /// `FundMonthlySection` accordion cards, and `CreditSection` accordion cards.
-class AssetFlowRecordTile extends StatelessWidget {
+class AssetFlowRecordTile extends ConsumerWidget {
   const AssetFlowRecordTile({
     super.key,
     required this.asset,
@@ -41,10 +41,11 @@ class AssetFlowRecordTile extends StatelessWidget {
   final EdgeInsetsGeometry contentPadding;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
+    final hideAmount = watchIsAssetAmountHidden(ref, asset.id);
     final r = record;
 
     final label = recordLabel(
@@ -54,11 +55,15 @@ class AssetFlowRecordTile extends StatelessWidget {
       omitRedundantAssetId: asset.id,
     );
     final reconText = reconMode && afterBalance != null
-        ? (asset.type == AssetType.credit
-              ? creditBalanceLabel(afterBalance!)
-              : (asset.type == AssetType.debt
-                    ? '剩余本金：${formatMinor(afterBalance!)}'
-                    : '余额：${formatMinor(afterBalance!)}'))
+        ? (hideAmount
+              ? (asset.type == AssetType.credit
+                    ? '***'
+                    : (asset.type == AssetType.debt ? '剩余本金：***' : '余额：***'))
+              : (asset.type == AssetType.credit
+                    ? creditBalanceLabel(afterBalance!)
+                    : (asset.type == AssetType.debt
+                          ? '剩余本金：${formatMinor(afterBalance!)}'
+                          : '余额：${formatMinor(afterBalance!)}')))
         : null;
 
     final cat = r.recordCatId == noRef ? null : catById[r.recordCatId];
@@ -239,6 +244,7 @@ class AssetFlowSection extends ConsumerWidget {
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
 
+    final hideAmount = watchIsAssetAmountHidden(ref, asset.id);
     final recordsAsync = ref.watch(assetRecordsProvider(asset.id));
     final categories = ref.watch(crossBookCategoriesProvider).value ?? const [];
     final assets = ref.watch(assetsProvider).value ?? const [];
@@ -315,9 +321,13 @@ class AssetFlowSection extends ConsumerWidget {
                             child: FittedBox(
                               fit: BoxFit.scaleDown,
                               child: Text(
-                                asset.type == AssetType.debt
-                                    ? '本金增加 ${formatMinor(group.inflow)}  本金归还 ${formatMinor(group.outflow)}'
-                                    : '流入 ${formatMinor(group.inflow)}  流出 ${formatMinor(group.outflow)}',
+                                hideAmount
+                                    ? (asset.type == AssetType.debt
+                                          ? '本金增加 ***  本金归还 ***'
+                                          : '流入 ***  流出 ***')
+                                    : (asset.type == AssetType.debt
+                                          ? '本金增加 ${formatMinor(group.inflow)}  本金归还 ${formatMinor(group.outflow)}'
+                                          : '流入 ${formatMinor(group.inflow)}  流出 ${formatMinor(group.outflow)}'),
                                 maxLines: 1,
                                 softWrap: false,
                                 style: theme.textTheme.bodySmall?.copyWith(

@@ -284,15 +284,16 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
     final crossCurrency = _fundingAssetId != noRef && debtCurr != fundingCurr;
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
     return PopScope(
       canPop: !_busy,
       child: DesktopModalEscapeScope(
-        enabled: isDesktop,
+        enabled: isPopupModal,
         child: Scaffold(
           key: const Key('debt_editor_page'),
           appBar: AppBar(
-            leading: isDesktop ? const CloseButton() : null,
+            leading: isPopupModal ? const CloseButton() : null,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: Text(_editing ? '编辑借贷' : '新建借贷'),
           ),

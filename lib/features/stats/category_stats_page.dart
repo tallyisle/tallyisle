@@ -573,14 +573,12 @@ class _HeaderSummaryCard extends StatelessWidget {
     final Color? growthColor;
     if (result.growthBasisPoints != null) {
       final bp = result.growthBasisPoints!;
-      if (bp > 0) {
-        growthText = '+${(bp / 100.0).toStringAsFixed(1)}%';
+      growthText = formatSignedTenthsPercentFromBasisPoints(bp);
+      if (growthText.startsWith('+')) {
         growthColor = isDark ? Colors.red.shade300 : Colors.red.shade700;
-      } else if (bp < 0) {
-        growthText = '${(bp / 100.0).toStringAsFixed(1)}%';
+      } else if (growthText.startsWith('-')) {
         growthColor = isDark ? Colors.green.shade300 : Colors.green.shade700;
       } else {
-        growthText = '0.0%';
         growthColor = theme.colorScheme.onSurfaceVariant;
       }
     } else {
@@ -619,7 +617,7 @@ class _HeaderSummaryCard extends StatelessWidget {
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
                         child: Text(
-                          '¥${formatMinor(result.headerTotalMinor)}',
+                          formatCurrencyMinor(result.headerTotalMinor),
                           key: const Key('header-total-amount'),
                           maxLines: 1,
                           style: theme.textTheme.headlineMedium?.copyWith(
@@ -683,7 +681,7 @@ class _HeaderSummaryCard extends StatelessWidget {
                       FittedBox(
                         fit: BoxFit.scaleDown,
                         child: Text(
-                          '¥${formatMinor(result.dailyAverageMinor)}',
+                          formatCurrencyMinor(result.dailyAverageMinor),
                           key: const Key('header-daily-average'),
                           maxLines: 1,
                           style: theme.textTheme.titleSmall?.copyWith(
@@ -851,7 +849,7 @@ class _CategoryDonutChartCard extends ConsumerWidget {
           slices: slices,
           totalSliceMinor: totalSliceMinor,
           centerLabel: isExpense ? '总支出' : '总收入',
-          centerAmountText: '¥${formatMinor(result.headerTotalMinor)}',
+          centerAmountText: formatCurrencyMinor(result.headerTotalMinor),
           textColor: theme.colorScheme.onSurface,
           trackColor: theme.colorScheme.surfaceContainerHighest,
         ),
@@ -1379,7 +1377,7 @@ class _TrendChartPainter extends CustomPainter {
             ),
           ),
           TextSpan(
-            text: '¥${formatMinor(bucket.actualMinor)}',
+            text: formatCurrencyMinor(bucket.actualMinor),
             style: theme.textTheme.labelMedium?.copyWith(
               color: Colors.white,
               fontWeight: FontWeight.bold,
@@ -1524,7 +1522,7 @@ class _CategoryRankingsCard extends ConsumerWidget {
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Text(
-                  '平铺保留分母: ¥${formatMinor(result.flattenDenominatorMinor)} (F01)',
+                  '平铺保留分母: ${formatCurrencyMinor(result.flattenDenominatorMinor)}',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                     fontStyle: FontStyle.italic,
@@ -1753,7 +1751,7 @@ class _CategoryRowWidgetState extends State<_CategoryRowWidget> {
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerRight,
                         child: Text(
-                          '¥${formatMinor(row.moneyMinor)}',
+                          formatCurrencyMinor(row.moneyMinor),
                           maxLines: 1,
                           style: theme.textTheme.bodyMedium?.copyWith(
                             fontWeight: FontWeight.bold,
@@ -1868,7 +1866,7 @@ class _CategoryRowWidgetState extends State<_CategoryRowWidget> {
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     Text(
-                                      '¥${formatMinor(child.moneyMinor)}',
+                                      formatCurrencyMinor(child.moneyMinor),
                                       maxLines: 1,
                                       style: theme.textTheme.bodySmall,
                                     ),
@@ -1988,7 +1986,7 @@ class _UncategorizedRowWidget extends StatelessWidget {
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerRight,
                     child: Text(
-                      '¥${formatMinor(uncategorized.moneyMinor)}',
+                      formatCurrencyMinor(uncategorized.moneyMinor),
                       maxLines: 1,
                       style: theme.textTheme.bodyMedium?.copyWith(
                         fontWeight: FontWeight.bold,
@@ -2352,7 +2350,7 @@ class _CategoryDrilldownPageState extends State<CategoryDrilldownPage> {
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      '¥${formatMinor(totalAmount)}',
+                      formatCurrencyMinor(totalAmount),
                       maxLines: 1,
                       style: theme.textTheme.headlineSmall?.copyWith(
                         fontWeight: FontWeight.bold,
@@ -2473,7 +2471,7 @@ class _CategoryDrilldownPageState extends State<CategoryDrilldownPage> {
                                   fit: BoxFit.scaleDown,
                                   alignment: Alignment.centerRight,
                                   child: Text(
-                                    '¥${formatMinor(child.moneyMinor)} (${child.ratioText})',
+                                    '${formatCurrencyMinor(child.moneyMinor)} (${child.ratioText})',
                                     maxLines: 1,
                                     style: theme.textTheme.bodySmall?.copyWith(
                                       fontWeight: FontWeight.bold,
@@ -2599,7 +2597,7 @@ class _CategoryDrilldownPageState extends State<CategoryDrilldownPage> {
               fit: BoxFit.scaleDown,
               alignment: Alignment.centerRight,
               child: Text(
-                '¥${formatMinor(bill.netMinor)}',
+                formatCurrencyMinor(bill.netMinor),
                 maxLines: 1,
                 style: theme.textTheme.titleSmall?.copyWith(
                   fontWeight: FontWeight.bold,
@@ -2852,7 +2850,7 @@ class CategoryStatsOverviewCard extends ConsumerWidget {
                                         fit: BoxFit.scaleDown,
                                         alignment: Alignment.centerRight,
                                         child: Text(
-                                          '¥${formatMinor(row.moneyMinor)} (${row.ratioText})',
+                                          '${formatCurrencyMinor(row.moneyMinor)} (${row.ratioText})',
                                           maxLines: 1,
                                           style: theme.textTheme.bodySmall
                                               ?.copyWith(

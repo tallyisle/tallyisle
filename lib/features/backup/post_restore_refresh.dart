@@ -10,7 +10,6 @@ import '../../domain/rules/category_stats.dart'
     show StatDimension, StatRangeKind;
 import '../../domain/rules/periodic_records.dart';
 import '../assets/asset_flow_providers.dart';
-import '../assets/assets_page.dart' show assetListDisplayPrefsProvider;
 import '../assets/credit_providers.dart';
 import '../attachments/attachment_providers.dart';
 import '../automation/automation_providers.dart';

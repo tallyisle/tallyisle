@@ -111,6 +111,32 @@ final appSettingsProvider = StreamProvider<AppSettings>((ref) async* {
   yield* svc.watchSettings();
 });
 
+/// Reactive stream of [AssetListDisplayPrefs] from `ti_preference`
+/// (`'asset_list_display_prefs'`).
+final assetListDisplayPrefsProvider = StreamProvider<AssetListDisplayPrefs>((
+  ref,
+) async* {
+  final db = await ref.watch(databaseProvider.future);
+  yield* (db.select(db.preferences)
+        ..where((t) => t.key.equals(prefKeyAssetListDisplayPrefs)))
+      .watchSingleOrNull()
+      .map((row) => AssetListDisplayPrefs.parse(row?.value));
+});
+
+Future<void> saveAssetListDisplayPrefs(
+  AppDatabase db,
+  AssetListDisplayPrefs prefs,
+) async {
+  await db
+      .into(db.preferences)
+      .insertOnConflictUpdate(
+        PreferencesCompanion.insert(
+          key: prefKeyAssetListDisplayPrefs,
+          value: prefs.encode(),
+        ),
+      );
+}
+
 final periodRecordsProvider = StreamProvider<List<LedgerRecord>>((ref) async* {
   final includeBalanceAdjust = ref.watch(
     appSettingsProvider.select(

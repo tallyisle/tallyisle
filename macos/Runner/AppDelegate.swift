@@ -4,19 +4,75 @@ import FlutterMacOS
 @main
 class AppDelegate: FlutterAppDelegate {
   private var fileChannel: FlutterMethodChannel?
+  private var automationChannel: FlutterMethodChannel?
+  private var pendingDeepLinkUri: String?
 
   override func applicationDidFinishLaunching(_ notification: Notification) {
     if let controller = mainFlutterWindow?.contentViewController as? FlutterViewController {
+      let messenger = controller.engine.binaryMessenger
       let channel = FlutterMethodChannel(
         name: "com.tallyisle/files",
-        binaryMessenger: controller.engine.binaryMessenger
+        binaryMessenger: messenger
       )
       channel.setMethodCallHandler { [weak self] call, result in
         self?.handleFileMethodCall(call, result: result)
       }
       self.fileChannel = channel
+
+      let autoChannel = FlutterMethodChannel(
+        name: "com.tallyisle/automation",
+        binaryMessenger: messenger
+      )
+      autoChannel.setMethodCallHandler { [weak self] call, result in
+        self?.handleAutomationMethodCall(call, result: result)
+      }
+      self.automationChannel = autoChannel
     }
     super.applicationDidFinishLaunching(notification)
+  }
+
+  override func application(_ application: NSApplication, open urls: [URL]) {
+    guard let targetUrl = urls.first(where: { $0.scheme?.lowercased() == "tallyisle" }) else {
+      return
+    }
+    let rawUri = targetUrl.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !rawUri.isEmpty,
+      rawUri.utf8.count <= 4096,
+      rawUri.rangeOfCharacter(from: .controlCharacters) == nil
+    else {
+      return
+    }
+
+    pendingDeepLinkUri = rawUri
+    NSApp.activate(ignoringOtherApps: true)
+    if let window = mainFlutterWindow {
+      if window.isMiniaturized {
+        window.deminiaturize(nil)
+      }
+      window.makeKeyAndOrderFront(nil)
+    }
+
+    automationChannel?.invokeMethod("onDeepLink", arguments: rawUri) { [weak self] reply in
+      if let accepted = reply as? Bool, accepted, self?.pendingDeepLinkUri == rawUri {
+        self?.pendingDeepLinkUri = nil
+      }
+    }
+  }
+
+  private func handleAutomationMethodCall(
+    _ call: FlutterMethodCall,
+    result: @escaping FlutterResult
+  ) {
+    switch call.method {
+    case "peekPendingDeepLink":
+      result(pendingDeepLinkUri)
+    case "consumePendingDeepLink":
+      let uri = pendingDeepLinkUri
+      pendingDeepLinkUri = nil
+      result(uri)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
   }
 
   private func handleFileMethodCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {

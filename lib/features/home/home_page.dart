@@ -1241,7 +1241,35 @@ class _DesktopExpandedOverviewHeader extends ConsumerWidget {
   }
 }
 
-class _DesktopAssetSummaryPill extends StatelessWidget {
+OverviewAccount _homeOverviewAccountOf(Asset a) => OverviewAccount(
+  id: a.id,
+  type: a.type,
+  subType: a.subType,
+  balanceMinor: a.balanceMinor,
+  isEffectiveAsset: a.isEffectiveAsset,
+  status: a.status,
+  currency: a.currency,
+  creditInfo: a.creditInfo,
+);
+
+bool _watchShouldMaskHomeAssetSummary(WidgetRef ref, bool explicitHideMoney) {
+  if (explicitHideMoney || watchHideAssetMoney(ref)) return true;
+  final prefs = watchAssetListDisplayPrefs(ref);
+  if (prefs.hideOverviewHeader) return true;
+  if (prefs.hiddenAmountAssetIds.isEmpty) return false;
+  if (!ref.exists(databaseProvider) && !ref.exists(bookAssetsProvider)) {
+    return false;
+  }
+  final bookAssets = ref.watch(bookAssetsProvider).value ?? const <Asset>[];
+  return shouldMaskAssetOverviewSummary(
+    accounts: bookAssets.map(_homeOverviewAccountOf),
+    hideAssetMoney: false,
+    hideOverviewHeader: false,
+    hiddenAmountAssetIds: prefs.hiddenAmountAssetIds,
+  );
+}
+
+class _DesktopAssetSummaryPill extends ConsumerWidget {
   const _DesktopAssetSummaryPill({
     required this.overview,
     this.hideMoney = false,
@@ -1253,15 +1281,16 @@ class _DesktopAssetSummaryPill extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final masked = _watchShouldMaskHomeAssetSummary(ref, hideMoney);
     final net = overview?.netAsset ?? BigInt.zero;
     final totalAsset = overview?.totalAsset ?? BigInt.zero;
     final totalLiability = overview?.totalLiabilities ?? BigInt.zero;
-    final summaryText = hideMoney
+    final summaryText = masked
         ? '净资产 ***  ·  资产 *** · 负债 ***'
-        : '净资产 ¥${formatMinor(net)}  ·  资产 ¥${formatMinor(totalAsset)} · 负债 ¥${formatMinor(totalLiability)}';
+        : '净资产 ${formatCurrencyMinor(net)}  ·  资产 ${formatCurrencyMinor(totalAsset)} · 负债 ${formatCurrencyMinor(totalLiability)}';
 
     return Material(
       key: const Key('home-asset-summary-banner'),
@@ -1835,7 +1864,7 @@ class _SummaryCard extends StatelessWidget {
   }
 }
 
-class _HomeAssetSummaryBanner extends StatelessWidget {
+class _HomeAssetSummaryBanner extends ConsumerWidget {
   const _HomeAssetSummaryBanner({
     required this.overview,
     this.hideMoney = false,
@@ -1847,8 +1876,9 @@ class _HomeAssetSummaryBanner extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
+    final masked = _watchShouldMaskHomeAssetSummary(ref, hideMoney);
     final net = overview?.netAsset ?? BigInt.zero;
     final totalAsset = overview?.totalAsset ?? BigInt.zero;
     final totalLiability = overview?.totalLiabilities ?? BigInt.zero;
@@ -1877,7 +1907,7 @@ class _HomeAssetSummaryBanner extends StatelessWidget {
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      hideMoney ? '净资产 ***' : '净资产 ¥${formatMinor(net)}',
+                      masked ? '净资产 ***' : '净资产 ${formatCurrencyMinor(net)}',
                       maxLines: 1,
                       softWrap: false,
                       style: theme.textTheme.bodyMedium?.copyWith(
@@ -1896,9 +1926,9 @@ class _HomeAssetSummaryBanner extends StatelessWidget {
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerRight,
                     child: Text(
-                      hideMoney
+                      masked
                           ? '资产 *** · 负债 ***'
-                          : '资产 ¥${formatMinor(totalAsset)} · 负债 ¥${formatMinor(totalLiability)}',
+                          : '资产 ${formatCurrencyMinor(totalAsset)} · 负债 ${formatCurrencyMinor(totalLiability)}',
                       maxLines: 1,
                       softWrap: false,
                       textAlign: TextAlign.end,

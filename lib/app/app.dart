@@ -858,6 +858,13 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
           return parsed;
         }
       }
+      final settings =
+          (ref.exists(databaseProvider) || ref.exists(appSettingsProvider))
+          ? (ref.read(appSettingsProvider).value ?? AppSettings.defaults)
+          : AppSettings.defaults;
+      final pinned = settings.effectiveSidebarPinnedRoutes(isTablet: false);
+      final fallback = pinned.isNotEmpty ? pinned.first : '/budget';
+      return Uri.parse(fallback);
     }
     return top;
   }
@@ -1462,6 +1469,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
 
         // ⑥ Platform Widget Snapshot Sync:
         await safeStep(() async {
+          if (await _isAppLockedNow()) return;
           final service = await ref.read(widgetSnapshotServiceProvider.future);
           if (_disposed || !mounted) return;
           await service.syncToPlatform();

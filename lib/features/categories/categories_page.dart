@@ -377,7 +377,7 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
   void _openCategoryTransfer(int bookId) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final route = ModalRoute.of(context);
-    final isPopupModal = route is PopupRoute;
+    final isPopupModal = isActivePopupModalRoute(context);
     final isImperativeRoute = route != null && route.settings is! Page;
     if (isDesktop ||
         isPopupModal ||

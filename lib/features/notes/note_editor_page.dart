@@ -186,14 +186,15 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage> {
       ],
     );
 
+    final isPopupModal = isCenteredModalPopupRoute(context);
     return PopScope(
       canPop: !_busy,
       child: DesktopModalEscapeScope(
-        enabled: isDesktop,
+        enabled: isPopupModal,
         child: Scaffold(
           key: const Key('note_editor_page'),
           appBar: AppBar(
-            leading: isDesktop ? const CloseButton() : null,
+            leading: isPopupModal ? const CloseButton() : null,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: Text(_editing ? '编辑便签' : '新建便签'),
             actions: [

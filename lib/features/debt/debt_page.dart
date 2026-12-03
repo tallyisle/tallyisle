@@ -92,207 +92,227 @@ class _DebtPageState extends ConsumerState<DebtPage> {
     final selectedStatus = ref.watch(debtStatusTabProvider);
     final viewAsync = ref.watch(debtListViewProvider);
 
-    return Scaffold(
-      key: const Key('debt_page'),
-      appBar: AppBar(
-        title: const Text('借贷管理'),
-        actions: [
-          Center(
-            child: Padding(
-              padding: EdgeInsets.only(right: isDesktop ? 8 : 12),
-              child: TallyTopBarPill(
-                key: const Key('debt_scope_toggle'),
-                label: allBooks ? '全部账本' : currentBookName,
-                highlighted: allBooks,
-                onTap: () =>
-                    ref.read(debtAllBooksScopeProvider.notifier).toggle(),
+    final isPopupModal = isCenteredModalPopupRoute(context);
+    final hideGlobal = watchHideAssetMoney(ref);
+    final displayPrefs = watchAssetListDisplayPrefs(ref);
+
+    return DesktopModalEscapeScope(
+      enabled: isPopupModal,
+      child: Scaffold(
+        key: const Key('debt_page'),
+        appBar: AppBar(
+          leading: isPopupModal ? const CloseButton() : null,
+          title: const Text('借贷管理'),
+          actions: [
+            Center(
+              child: Padding(
+                padding: EdgeInsets.only(right: isDesktop ? 8 : 12),
+                child: TallyTopBarPill(
+                  key: const Key('debt_scope_toggle'),
+                  label: allBooks ? '全部账本' : currentBookName,
+                  highlighted: allBooks,
+                  onTap: () =>
+                      ref.read(debtAllBooksScopeProvider.notifier).toggle(),
+                ),
               ),
             ),
-          ),
-          if (isDesktop)
-            Padding(
-              padding: const EdgeInsets.only(right: 12),
-              child: TallySoftButton.icon(
+            if (isDesktop)
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: TallySoftButton.icon(
+                  key: const Key('add_debt_button'),
+                  compact: true,
+                  onPressed: () async {
+                    await pushDesktopModalOrMaterialRoute<bool>(
+                      context,
+                      child: const DebtEditorPage(),
+                    );
+                  },
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('新建借贷'),
+                ),
+              ),
+          ],
+        ),
+        body: asyncBody(viewAsync, (view) {
+          final activeTab = selectedStatus == AssetStatus.settled
+              ? AssetStatus.settled
+              : AssetStatus.active;
+          final wantPage = _pageForStatus(activeTab);
+          if (!_pageController.hasClients &&
+              _pageController.initialPage != wantPage) {
+            _pageController.dispose();
+            _pageController = PageController(initialPage: wantPage);
+          }
+
+          final hideSummary =
+              hideGlobal ||
+              displayPrefs.hideOverviewHeader ||
+              view.activeItems.any(
+                (i) => displayPrefs.hiddenAmountAssetIds.contains(i.debt.id),
+              );
+          final content = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Card(
+                      key: const Key('debt_summary_card'),
+                      elevation: 0,
+                      surfaceTintColor: Colors.transparent,
+                      clipBehavior: Clip.antiAlias,
+                      color: _tonalCardColor(Theme.of(context)),
+                      shape: _tonalCardShape,
+                      margin: EdgeInsets.zero,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 16,
+                          horizontal: 12,
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: _SummaryCell(
+                                label: '借出应收',
+                                value: hideSummary
+                                    ? '***'
+                                    : formatMinor(
+                                        view.summary.totalReceivableMinor,
+                                      ),
+                                valueKey: const Key('debt_total_receivable'),
+                              ),
+                            ),
+                            Expanded(
+                              child: _SummaryCell(
+                                label: '借入应付',
+                                value: hideSummary
+                                    ? '***'
+                                    : formatMinor(
+                                        view.summary.totalPayableMinor,
+                                      ),
+                                valueKey: const Key('debt_total_payable'),
+                              ),
+                            ),
+                            Expanded(
+                              child: _SummaryCell(
+                                label: '净债权',
+                                value: hideSummary
+                                    ? '***'
+                                    : formatMinor(
+                                        view.summary.netReceivableMinor,
+                                      ),
+                                valueKey: const Key('debt_net_receivable'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<int>(
+                        key: const Key('debt_state_tabs'),
+                        showSelectedIcon: false,
+                        style: isDesktop
+                            ? const ButtonStyle(
+                                padding: WidgetStatePropertyAll(
+                                  EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 6,
+                                  ),
+                                ),
+                              )
+                            : const ButtonStyle(
+                                visualDensity: VisualDensity.compact,
+                                padding: WidgetStatePropertyAll(
+                                  EdgeInsets.symmetric(horizontal: 10),
+                                ),
+                              ),
+                        segments: [
+                          ButtonSegment<int>(
+                            value: AssetStatus.active,
+                            label: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                '进行中 (${view.activeItems.length})',
+                                key: const Key('debt_tab_active'),
+                                maxLines: 1,
+                                softWrap: false,
+                              ),
+                            ),
+                          ),
+                          ButtonSegment<int>(
+                            value: AssetStatus.settled,
+                            label: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                '已结清 (${view.settledItems.length})',
+                                key: const Key('debt_tab_settled'),
+                                maxLines: 1,
+                                softWrap: false,
+                              ),
+                            ),
+                          ),
+                        ],
+                        selected: {activeTab},
+                        onSelectionChanged: (selection) => ref
+                            .read(debtStatusTabProvider.notifier)
+                            .select(selection.first),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: PageView(
+                  key: const Key('debt_page_view'),
+                  controller: _pageController,
+                  onPageChanged: _onPageChanged,
+                  children: [
+                    _DebtTabList(
+                      items: view.activeItems,
+                      isSettledTab: false,
+                      isDesktop: isDesktop,
+                    ),
+                    _DebtTabList(
+                      items: view.settledItems,
+                      isSettledTab: true,
+                      isDesktop: isDesktop,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+
+          return Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: isDesktop ? 800 : double.infinity,
+              ),
+              child: content,
+            ),
+          );
+        }),
+        floatingActionButton: isDesktop
+            ? null
+            : FloatingActionButton.extended(
                 key: const Key('add_debt_button'),
-                compact: true,
+                heroTag: 'fab-debt',
                 onPressed: () async {
                   await pushDesktopModalOrMaterialRoute<bool>(
                     context,
                     child: const DebtEditorPage(),
                   );
                 },
-                icon: const Icon(Icons.add, size: 18),
+                icon: const Icon(Icons.add),
                 label: const Text('新建借贷'),
               ),
-            ),
-        ],
       ),
-      body: asyncBody(viewAsync, (view) {
-        final activeTab = selectedStatus == AssetStatus.settled
-            ? AssetStatus.settled
-            : AssetStatus.active;
-        final wantPage = _pageForStatus(activeTab);
-        if (!_pageController.hasClients &&
-            _pageController.initialPage != wantPage) {
-          _pageController.dispose();
-          _pageController = PageController(initialPage: wantPage);
-        }
-
-        final content = Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Card(
-                    key: const Key('debt_summary_card'),
-                    elevation: 0,
-                    surfaceTintColor: Colors.transparent,
-                    clipBehavior: Clip.antiAlias,
-                    color: _tonalCardColor(Theme.of(context)),
-                    shape: _tonalCardShape,
-                    margin: EdgeInsets.zero,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        vertical: 16,
-                        horizontal: 12,
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: _SummaryCell(
-                              label: '借出应收',
-                              value: formatMinor(
-                                view.summary.totalReceivableMinor,
-                              ),
-                              valueKey: const Key('debt_total_receivable'),
-                            ),
-                          ),
-                          Expanded(
-                            child: _SummaryCell(
-                              label: '借入应付',
-                              value: formatMinor(
-                                view.summary.totalPayableMinor,
-                              ),
-                              valueKey: const Key('debt_total_payable'),
-                            ),
-                          ),
-                          Expanded(
-                            child: _SummaryCell(
-                              label: '净债权',
-                              value: formatMinor(
-                                view.summary.netReceivableMinor,
-                              ),
-                              valueKey: const Key('debt_net_receivable'),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: SegmentedButton<int>(
-                      key: const Key('debt_state_tabs'),
-                      showSelectedIcon: false,
-                      style: isDesktop
-                          ? const ButtonStyle(
-                              padding: WidgetStatePropertyAll(
-                                EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 6,
-                                ),
-                              ),
-                            )
-                          : const ButtonStyle(
-                              visualDensity: VisualDensity.compact,
-                              padding: WidgetStatePropertyAll(
-                                EdgeInsets.symmetric(horizontal: 10),
-                              ),
-                            ),
-                      segments: [
-                        ButtonSegment<int>(
-                          value: AssetStatus.active,
-                          label: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              '进行中 (${view.activeItems.length})',
-                              key: const Key('debt_tab_active'),
-                              maxLines: 1,
-                              softWrap: false,
-                            ),
-                          ),
-                        ),
-                        ButtonSegment<int>(
-                          value: AssetStatus.settled,
-                          label: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              '已结清 (${view.settledItems.length})',
-                              key: const Key('debt_tab_settled'),
-                              maxLines: 1,
-                              softWrap: false,
-                            ),
-                          ),
-                        ),
-                      ],
-                      selected: {activeTab},
-                      onSelectionChanged: (selection) => ref
-                          .read(debtStatusTabProvider.notifier)
-                          .select(selection.first),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: PageView(
-                key: const Key('debt_page_view'),
-                controller: _pageController,
-                onPageChanged: _onPageChanged,
-                children: [
-                  _DebtTabList(
-                    items: view.activeItems,
-                    isSettledTab: false,
-                    isDesktop: isDesktop,
-                  ),
-                  _DebtTabList(
-                    items: view.settledItems,
-                    isSettledTab: true,
-                    isDesktop: isDesktop,
-                  ),
-                ],
-              ),
-            ),
-          ],
-        );
-
-        return Center(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: isDesktop ? 800 : double.infinity,
-            ),
-            child: content,
-          ),
-        );
-      }),
-      floatingActionButton: isDesktop
-          ? null
-          : FloatingActionButton.extended(
-              key: const Key('add_debt_button'),
-              heroTag: 'fab-debt',
-              onPressed: () async {
-                await pushDesktopModalOrMaterialRoute<bool>(
-                  context,
-                  child: const DebtEditorPage(),
-                );
-              },
-              icon: const Icon(Icons.add),
-              label: const Text('新建借贷'),
-            ),
     );
   }
 }
@@ -378,16 +398,17 @@ class _SummaryCell extends StatelessWidget {
   }
 }
 
-class _DebtItemCard extends StatelessWidget {
+class _DebtItemCard extends ConsumerWidget {
   const _DebtItemCard({required this.item});
 
   final DebtListItem item;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final debt = item.debt;
+    final hideDebt = watchIsAssetAmountHidden(ref, debt.id);
     final isBorrow = debt.subType == AssetType.debtBorrow;
     final dueText = item.loanInfo.endDate != noRef && item.loanInfo.endDate > 0
         ? '到期 ${formatDate(DateTime.fromMillisecondsSinceEpoch(item.loanInfo.endDate))}'
@@ -428,7 +449,9 @@ class _DebtItemCard extends StatelessWidget {
                     child: Text(debt.name, style: theme.textTheme.titleMedium),
                   ),
                   Text(
-                    formatMinor(item.remainingPrincipalMinor),
+                    hideDebt
+                        ? '***'
+                        : formatMinor(item.remainingPrincipalMinor),
                     key: Key('debt_item_balance_${debt.id}'),
                     style: theme.textTheme.titleMedium,
                   ),
@@ -442,7 +465,7 @@ class _DebtItemCard extends StatelessWidget {
                     child: Text(
                       [
                         isBorrow ? '借入' : '借出',
-                        '总额 ${formatMinor(item.totalPrincipalMinor)}',
+                        '总额 ${hideDebt ? '***' : formatMinor(item.totalPrincipalMinor)}',
                         if (debt.currency != null) debt.currency!,
                         if (!item.countedInNetWorth) '不计入资产',
                         ?dueText,
@@ -454,7 +477,7 @@ class _DebtItemCard extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    '进度 ${item.progressLabel}',
+                    '进度 ${hideDebt ? '***' : item.progressLabel}',
                     key: Key('debt_item_progress_${debt.id}'),
                     style: theme.textTheme.labelMedium?.copyWith(
                       color: colorScheme.onSurfaceVariant,

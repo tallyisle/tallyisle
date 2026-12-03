@@ -188,8 +188,7 @@ if has_format "deb"; then
     "$DEB_STAGE/opt/tallyisle" \
     "$DEB_STAGE/usr/bin" \
     "$DEB_STAGE/usr/share/applications" \
-    "$DEB_STAGE/usr/share/metainfo" \
-    "$DEB_STAGE/usr/share/mime/packages"
+    "$DEB_STAGE/usr/share/metainfo"
 
   cp -a "$BUNDLE_DIR/." "$DEB_STAGE/opt/tallyisle/"
   chmod +x "$DEB_STAGE/opt/tallyisle/tallyisle"
@@ -199,8 +198,6 @@ if has_format "deb"; then
     "$DEB_STAGE/usr/share/applications/${APP_ID}.desktop"
   install -Dm644 "$SCRIPT_DIR/${APP_ID}.metainfo.xml" \
     "$DEB_STAGE/usr/share/metainfo/${APP_ID}.metainfo.xml"
-  install -Dm644 "$SCRIPT_DIR/${APP_ID}.mime.xml" \
-    "$DEB_STAGE/usr/share/mime/packages/${APP_ID}.mime.xml"
 
   for size in "${ICON_SIZES[@]}"; do
     install -Dm644 "$ICON_DIR/app_icon_${size}.png" \
@@ -229,9 +226,6 @@ set -e
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database -q /usr/share/applications || true
 fi
-if command -v update-mime-database >/dev/null 2>&1; then
-  update-mime-database /usr/share/mime >/dev/null 2>&1 || true
-fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
 fi
@@ -242,9 +236,6 @@ EOF
 set -e
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database -q /usr/share/applications || true
-fi
-if command -v update-mime-database >/dev/null 2>&1; then
-  update-mime-database /usr/share/mime >/dev/null 2>&1 || true
 fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
@@ -287,25 +278,21 @@ mkdir -p %{buildroot}/opt/tallyisle
 mkdir -p %{buildroot}/usr/bin
 mkdir -p %{buildroot}/usr/share/applications
 mkdir -p %{buildroot}/usr/share/metainfo
-mkdir -p %{buildroot}/usr/share/mime/packages
 cp -a "${BUNDLE_DIR}/." %{buildroot}/opt/tallyisle/
 chmod +x %{buildroot}/opt/tallyisle/tallyisle
 ln -sf /opt/tallyisle/tallyisle %{buildroot}/usr/bin/tallyisle
 install -Dm644 "${SCRIPT_DIR}/${APP_ID}.desktop" %{buildroot}/usr/share/applications/${APP_ID}.desktop
 install -Dm644 "${SCRIPT_DIR}/${APP_ID}.metainfo.xml" %{buildroot}/usr/share/metainfo/${APP_ID}.metainfo.xml
-install -Dm644 "${SCRIPT_DIR}/${APP_ID}.mime.xml" %{buildroot}/usr/share/mime/packages/${APP_ID}.mime.xml
 for s in 16 32 64 128 256 512; do
   install -Dm644 "${ICON_DIR}/app_icon_\${s}.png" "%{buildroot}/usr/share/icons/hicolor/\${s}x\${s}/apps/${APP_ID}.png"
 done
 
 %post
 update-desktop-database -q /usr/share/applications 2>/dev/null || true
-update-mime-database /usr/share/mime >/dev/null 2>&1 || true
 gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
 
 %postun
 update-desktop-database -q /usr/share/applications 2>/dev/null || true
-update-mime-database /usr/share/mime >/dev/null 2>&1 || true
 gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
 
 %files
@@ -313,7 +300,6 @@ gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
 /usr/bin/tallyisle
 /usr/share/applications/${APP_ID}.desktop
 /usr/share/metainfo/${APP_ID}.metainfo.xml
-/usr/share/mime/packages/${APP_ID}.mime.xml
 /usr/share/icons/hicolor/*/apps/${APP_ID}.png
 EOF
 
@@ -337,8 +323,7 @@ if has_format "appimage"; then
     "$APPDIR/usr/opt/tallyisle" \
     "$APPDIR/usr/bin" \
     "$APPDIR/usr/share/applications" \
-    "$APPDIR/usr/share/metainfo" \
-    "$APPDIR/usr/share/mime/packages"
+    "$APPDIR/usr/share/metainfo"
 
   cp -a "$BUNDLE_DIR/." "$APPDIR/usr/opt/tallyisle/"
   chmod +x "$APPDIR/usr/opt/tallyisle/tallyisle"
@@ -348,8 +333,6 @@ if has_format "appimage"; then
     "$APPDIR/usr/share/applications/${APP_ID}.desktop"
   install -Dm644 "$SCRIPT_DIR/${APP_ID}.metainfo.xml" \
     "$APPDIR/usr/share/metainfo/${APP_ID}.metainfo.xml"
-  install -Dm644 "$SCRIPT_DIR/${APP_ID}.mime.xml" \
-    "$APPDIR/usr/share/mime/packages/${APP_ID}.mime.xml"
 
   for size in "${ICON_SIZES[@]}"; do
     install -Dm644 "$ICON_DIR/app_icon_${size}.png" \

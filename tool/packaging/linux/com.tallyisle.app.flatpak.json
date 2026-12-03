@@ -31,7 +31,6 @@
         "chmod +x /app/bin/tallyisle",
         "install -Dm644 com.tallyisle.app.desktop /app/share/applications/com.tallyisle.app.desktop",
         "install -Dm644 com.tallyisle.app.metainfo.xml /app/share/metainfo/com.tallyisle.app.metainfo.xml",
-        "install -Dm644 com.tallyisle.app.mime.xml /app/share/mime/packages/com.tallyisle.app.mime.xml",
         "for s in 16 32 64 128 256 512; do install -Dm644 icons/app_icon_${s}.png /app/share/icons/hicolor/${s}x${s}/apps/com.tallyisle.app.png; done"
       ],
       "sources": [
@@ -52,10 +51,6 @@
         {
           "type": "file",
           "path": "com.tallyisle.app.metainfo.xml"
-        },
-        {
-          "type": "file",
-          "path": "com.tallyisle.app.mime.xml"
         }
       ]
     }

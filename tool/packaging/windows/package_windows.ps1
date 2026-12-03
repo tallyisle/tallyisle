@@ -244,10 +244,6 @@ $AppTreeXml        <Component Id="ProtocolAndAssoc" Guid="A3B8F2C1-4D5E-4F6A-9B7
           <RegistryValue Root="HKCU" Key="Software\Classes\tallyisle" Name="URL Protocol" Type="string" Value="" />
           <RegistryValue Root="HKCU" Key="Software\Classes\tallyisle\DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]tallyisle.exe&quot;,0" />
           <RegistryValue Root="HKCU" Key="Software\Classes\tallyisle\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]tallyisle.exe&quot; &quot;%1&quot;" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\.tally" Type="string" Value="TallyIsle.Backup" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\TallyIsle.Backup" Type="string" Value="TallyIsle Backup Archive" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\TallyIsle.Backup\DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]tallyisle.exe&quot;,0" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\TallyIsle.Backup\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]tallyisle.exe&quot; &quot;%1&quot;" />
         </Component>
       </Directory>
     </StandardDirectory>

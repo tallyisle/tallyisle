@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/adaptive.dart';
+import '../common/desktop_modal_page.dart';
 import 'record_editor_page.dart';
 
 /// Default width constraint for the desktop centered record editor modal dialog.
@@ -185,6 +186,8 @@ class DesktopRecordDialogPage<T> extends Page<T> {
     this.maxWidth = kDesktopRecordDialogMaxWidth,
     this.maxHeight,
     this.barrierDismissible = false,
+    this.modalPredicate,
+    this.noPageTransition = false,
   });
 
   final Widget? child;
@@ -210,13 +213,15 @@ class DesktopRecordDialogPage<T> extends Page<T> {
   final double maxWidth;
   final double? maxHeight;
   final bool barrierDismissible;
+  final bool Function(BuildContext context)? modalPredicate;
+  final bool noPageTransition;
 
   @override
   Route<T> createRoute(BuildContext context) {
     final effectiveChild =
         child ??
         RecordEditorPage(
-          embeddedInDesktopDialog: true,
+          embeddedInDesktopDialog: modalPredicate == null,
           recordId: recordId,
           copyFromRecordId: copyFromRecordId,
           initialType: initialType,
@@ -237,16 +242,19 @@ class DesktopRecordDialogPage<T> extends Page<T> {
           initialRemark: initialRemark,
           initialRecordTimeMs: initialRecordTimeMs,
         );
-    return DialogRoute<T>(
-      context: context,
+    return AdaptiveModalPopupRoute<T>(
       settings: this,
+      modalPredicate: modalPredicate,
       barrierDismissible: barrierDismissible,
-      builder: (dialogContext) => _buildDesktopRecordDialogShell(
-        dialogContext,
-        maxWidth: maxWidth,
-        maxHeight: maxHeight,
-        child: effectiveChild,
-      ),
+      noPageTransition: noPageTransition,
+      modalShellBuilder: (dialogContext, keyedChild) =>
+          _buildDesktopRecordDialogShell(
+            dialogContext,
+            maxWidth: maxWidth,
+            maxHeight: maxHeight,
+            child: keyedChild,
+          ),
+      child: effectiveChild,
     );
   }
 }

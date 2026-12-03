@@ -254,15 +254,16 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
         : (_sourceCurrency ?? accountCurr);
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
     return PopScope(
       canPop: !_busy,
       child: DesktopModalEscapeScope(
-        enabled: isDesktop,
+        enabled: isPopupModal,
         child: Scaffold(
           key: const Key('template_editor_page'),
           appBar: AppBar(
-            leading: isDesktop ? const CloseButton() : null,
+            leading: isPopupModal ? const CloseButton() : null,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: Text(_editing ? '编辑模板' : '新建模板'),
           ),

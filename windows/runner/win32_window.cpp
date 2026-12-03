@@ -29,7 +29,9 @@ namespace {
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
-constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
+constexpr const wchar_t kWindowClassName[] = L"TALLYISLE_WIN32_WINDOW";
+static_assert(sizeof(kWindowClassName) == sizeof(kTallyIsleWindowClassName),
+              "Window class name must match kTallyIsleWindowClassName");
 
 /// Registry key for app theme preference.
 ///

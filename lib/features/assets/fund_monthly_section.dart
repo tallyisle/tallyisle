@@ -248,7 +248,7 @@ class _FundMonthlySectionState extends ConsumerState<FundMonthlySection> {
   }
 }
 
-class _FundMonthlyAccordionCard extends StatelessWidget {
+class _FundMonthlyAccordionCard extends ConsumerWidget {
   const _FundMonthlyAccordionCard({
     required this.asset,
     required this.item,
@@ -268,10 +268,11 @@ class _FundMonthlyAccordionCard extends StatelessWidget {
   final ValueChanged<String>? onOpenRecord;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
+    final hideAmount = watchIsAssetAmountHidden(ref, asset.id);
     final p = item.period;
     final net = item.netDelta;
     final isCreditFallback = asset.type == AssetType.credit;
@@ -279,7 +280,11 @@ class _FundMonthlyAccordionCard extends StatelessWidget {
     final String netText;
     final Color netBg;
     final Color netFg;
-    if (net > BigInt.zero) {
+    if (hideAmount) {
+      netText = '***';
+      netBg = scheme.surfaceContainerHighest;
+      netFg = scheme.onSurfaceVariant;
+    } else if (net > BigInt.zero) {
       netText = '+${formatMinor(net)}';
       netBg = isDark
           ? Colors.green.shade900.withValues(alpha: 0.45)
@@ -295,15 +300,17 @@ class _FundMonthlyAccordionCard extends StatelessWidget {
       netFg = scheme.onSurfaceVariant;
     }
 
-    final inflowColor = item.inflow > BigInt.zero
+    final inflowColor = !hideAmount && item.inflow > BigInt.zero
         ? (isDark ? Colors.green.shade300 : Colors.green.shade700)
         : null;
 
     final endingValue = item.endingBalance == null
         ? '—'
-        : (isCreditFallback
-              ? creditBalanceLabel(item.endingBalance!)
-              : formatMinor(item.endingBalance!));
+        : (hideAmount
+              ? '***'
+              : (isCreditFallback
+                    ? creditBalanceLabel(item.endingBalance!)
+                    : formatMinor(item.endingBalance!)));
 
     return Card(
       key: Key('fund-statement-card-${p.year}-${p.month}'),
@@ -415,7 +422,9 @@ class _FundMonthlyAccordionCard extends StatelessWidget {
                         Expanded(
                           child: _FundMetricCell(
                             label: '本月流入',
-                            value: formatMinor(item.inflow),
+                            value: hideAmount
+                                ? '***'
+                                : formatMinor(item.inflow),
                             valueColor: inflowColor,
                           ),
                         ),
@@ -423,7 +432,9 @@ class _FundMonthlyAccordionCard extends StatelessWidget {
                         Expanded(
                           child: _FundMetricCell(
                             label: '本月流出',
-                            value: formatMinor(item.outflow),
+                            value: hideAmount
+                                ? '***'
+                                : formatMinor(item.outflow),
                           ),
                         ),
                         const SizedBox(width: 6),

@@ -469,14 +469,15 @@ class _S3ConfigPageState extends ConsumerState<S3ConfigPage> {
       ),
     );
 
+    final isPopupModal = isCenteredModalPopupRoute(context);
     return PopScope(
       canPop: !_busy,
       child: DesktopModalEscapeScope(
-        enabled: isDesktop,
+        enabled: isPopupModal,
         child: Scaffold(
           key: const Key('s3_config_page'),
           appBar: AppBar(
-            leading: isDesktop ? const CloseButton() : null,
+            leading: isPopupModal ? const CloseButton() : null,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: const Text('S3 对象存储配置'),
             actions: [

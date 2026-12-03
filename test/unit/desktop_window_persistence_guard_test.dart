@@ -349,5 +349,111 @@ void main() {
         expect(macSrc, contains('"TallyIsle"'));
       },
     );
+
+    test(
+      'Desktop single-instance, tallyisle:// deep-link bridges, default Linux Impeller disable & CI SHA256SUMS guards (A-06, A-11)',
+      () {
+        // 1. Windows: _HAS_EXCEPTIONS=0 clean across main.cpp & flutter_window.*,
+        //    single-instance mutex + WM_COPYDATA + automation channel.
+        final winMain = _readRepoFile('windows/runner/main.cpp');
+        final winFlutterH = _readRepoFile('windows/runner/flutter_window.h');
+        final winFlutterCpp = _readRepoFile(
+          'windows/runner/flutter_window.cpp',
+        );
+        for (final entry in <String, String>{
+          'main.cpp': _stripCppComments(winMain),
+          'flutter_window.h': _stripCppComments(winFlutterH),
+          'flutter_window.cpp': _stripCppComments(winFlutterCpp),
+        }.entries) {
+          for (final forbiddenPattern in <RegExp>[
+            RegExp(r'\btry\b'),
+            RegExp(r'\bcatch\b'),
+            RegExp(r'\bthrow\b'),
+            RegExp(r'\bstd::sto[a-z]+\b'),
+            RegExp(r'\bstd::filesystem\b'),
+          ]) {
+            expect(
+              forbiddenPattern.hasMatch(entry.value),
+              isFalse,
+              reason:
+                  '${entry.key} must not match ${forbiddenPattern.pattern} under _HAS_EXCEPTIONS=0',
+            );
+          }
+        }
+        expect(winMain, contains(r'Local\\TallyIsle_SingleInstance_Mutex'));
+        expect(winMain, contains('CreateMutexW'));
+        expect(winMain, contains('ERROR_ALREADY_EXISTS'));
+        expect(winMain, contains('WM_COPYDATA'));
+        expect(winFlutterCpp, contains('"com.tallyisle/automation"'));
+        expect(winFlutterCpp, contains('"peekPendingDeepLink"'));
+        expect(winFlutterCpp, contains('"consumePendingDeepLink"'));
+        expect(winFlutterCpp, contains('"onDeepLink"'));
+        expect(winFlutterCpp, contains('WM_COPYDATA'));
+
+        // 2. macOS: FlutterDeepLinkingEnabled=false & AppDelegate automation bridge,
+        //    zero .tally CFBundleDocumentTypes.
+        final macPlist = _readRepoFile('macos/Runner/Info.plist');
+        final macDelegate = _readRepoFile('macos/Runner/AppDelegate.swift');
+        expect(
+          RegExp(
+            r'<key>FlutterDeepLinkingEnabled</key>\s*<false/>',
+          ).hasMatch(macPlist),
+          isTrue,
+        );
+        expect(macPlist.contains('CFBundleDocumentTypes'), isFalse);
+        expect(macPlist.contains('*.tally'), isFalse);
+        expect(macPlist.contains('x-tallyisle-backup'), isFalse);
+        expect(macDelegate, contains('"com.tallyisle/automation"'));
+        expect(macDelegate, contains('"peekPendingDeepLink"'));
+        expect(macDelegate, contains('"consumePendingDeepLink"'));
+        expect(macDelegate, contains('"onDeepLink"'));
+        expect(
+          macDelegate,
+          contains('func application(_ application: NSApplication, open urls:'),
+        );
+
+        // 3. Linux: Impeller disabled by default unless TALLYISLE_DISABLE_IMPELLER=0/false,
+        //    G_APPLICATION_HANDLES_OPEN + my_application_open + StartupWMClass=com.tallyisle.app.
+        final linuxApp = _stripCppComments(
+          _readRepoFile('linux/runner/my_application.cc'),
+        );
+        final shouldDisableMatch = RegExp(
+          r'gboolean\s+should_disable_impeller\s*\(\s*\)\s*\{([\s\S]*?)\n\}',
+        ).firstMatch(linuxApp);
+        expect(shouldDisableMatch, isNotNull);
+        final shouldDisableBody = shouldDisableMatch!.group(1)!;
+        expect(shouldDisableBody, contains('"0"'));
+        expect(shouldDisableBody, contains('"false"'));
+        expect(
+          RegExp(r'return\s+TRUE\s*;\s*$').hasMatch(shouldDisableBody.trim()),
+          isTrue,
+          reason:
+              'should_disable_impeller() must default to returning TRUE on Linux GTK3',
+        );
+        expect(linuxApp, contains('G_APPLICATION_HANDLES_OPEN'));
+        expect(linuxApp, contains('G_APPLICATION_CLASS(klass)->open ='));
+        expect(linuxApp, contains('"com.tallyisle/automation"'));
+        expect(linuxApp, contains('"peekPendingDeepLink"'));
+        expect(linuxApp, contains('"consumePendingDeepLink"'));
+        expect(linuxApp, contains('"onDeepLink"'));
+
+        // 4. Dual CI SHA256SUMS.txt clobber verification & 25-entry gate.
+        for (final wf in const <String>[
+          '.github/workflows/build.yml',
+          '.github/workflows/build-ohos.yml',
+        ]) {
+          final yml = _readRepoFile(wf);
+          expect(yml, contains('VERIFY_SUMS='));
+          expect(yml, contains('Concurrent SHA256SUMS.txt clobber detected'));
+          expect(
+            yml,
+            contains(
+              'All 25 binary SHA-256 entries verified in SHA256SUMS.txt',
+            ),
+          );
+          expect(yml, contains('len(parsed) >= 25'));
+        }
+      },
+    );
   });
 }

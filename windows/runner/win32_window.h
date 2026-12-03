@@ -7,6 +7,11 @@
 #include <memory>
 #include <string>
 
+inline constexpr const wchar_t kTallyIsleWindowClassName[] =
+    L"TALLYISLE_WIN32_WINDOW";
+inline constexpr ULONG_PTR kTallyIsleCopyDataDeepLinkMagic = 0x54495552;
+inline constexpr size_t kTallyIsleMaxDeepLinkBytes = 4096;
+
 // A class abstraction for a high DPI-aware Win32 Window. Intended to be
 // inherited from by classes that wish to specialize with custom
 // rendering and input handling

@@ -23,7 +23,8 @@ import '../common/catalog_icons.dart';
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import '../receipt/receipt_diy_providers.dart';
-import '../security/app_lock_providers.dart' show appLockSessionProvider;
+import '../security/app_lock_providers.dart'
+    show AppLockSessionState, appLockSessionProvider;
 import 'automation_providers.dart';
 import 'ocr_ai_settings_page.dart';
 import 'smart_quick_sheet.dart';
@@ -74,7 +75,10 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
 
   late final TabController _tabController;
   ProviderSubscription<AsyncValue<List<AutoBillDraft>>>? _firstDraftSnapshotSub;
+  ProviderSubscription<AppLockSessionState>? _appLockSub;
   StreamSubscription<CapturedPaymentEvent>? _liveSub;
+  final List<CapturedPaymentEvent> _deferredLiveEvents =
+      <CapturedPaymentEvent>[];
 
   bool _openedInitialDraft = false;
   bool _userChangedTab = false;
@@ -150,6 +154,14 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
         _invalidatePermissionProviders();
         return;
       }
+      _appLockSub = ref.listenManual<AppLockSessionState>(
+        appLockSessionProvider,
+        (prev, next) {
+          if ((prev?.isLocked ?? false) && !next.isLocked && mounted) {
+            unawaited(_flushDeferredLiveEventsAndPull());
+          }
+        },
+      );
       unawaited(_pullCapturedEvents());
       _subscribeLiveEvents();
     });
@@ -198,19 +210,63 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
     _liveSub = bridge.onCapturedEvent.listen((event) async {
       if (!mounted) return;
       try {
-        final lifecycle = WidgetsBinding.instance.lifecycleState;
-        final isBackground =
-            lifecycle != null && lifecycle != AppLifecycleState.resumed;
+        final startedInBackground =
+            WidgetsBinding.instance.lifecycleState != null &&
+            WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
+        final isLocked = await ref
+            .read(appLockSessionProvider.notifier)
+            .evaluateEffectiveLockedAsync();
+        if (!mounted) return;
+        if (isLocked) {
+          if (_deferredLiveEvents.length < 64) {
+            _deferredLiveEvents.add(event);
+          }
+          return;
+        }
         final service = await ref.read(autoBillServiceProvider.future);
+        if (!mounted) return;
+        final lifecycleNow = WidgetsBinding.instance.lifecycleState;
+        final forceDraftOnly =
+            startedInBackground ||
+            (lifecycleNow != null && lifecycleNow != AppLifecycleState.resumed);
         await service.ingestCapturedEvent(
           event,
           index: _nonce++,
-          forceDraftOnly: isBackground,
+          forceDraftOnly: forceDraftOnly,
         );
       } catch (_) {
         // Non-payment capture noise is safely ignored.
       }
     });
+  }
+
+  Future<void> _flushDeferredLiveEventsAndPull() async {
+    if (!mounted) return;
+    final isLocked = await ref
+        .read(appLockSessionProvider.notifier)
+        .evaluateEffectiveLockedAsync();
+    if (isLocked || !mounted) return;
+    if (_deferredLiveEvents.isNotEmpty) {
+      final queued = List<CapturedPaymentEvent>.of(_deferredLiveEvents);
+      _deferredLiveEvents.clear();
+      try {
+        final service = await ref.read(autoBillServiceProvider.future);
+        for (final event in queued) {
+          if (!mounted) return;
+          final lifecycleNow = WidgetsBinding.instance.lifecycleState;
+          final forceDraftOnly =
+              lifecycleNow != null && lifecycleNow != AppLifecycleState.resumed;
+          await service.ingestCapturedEvent(
+            event,
+            index: _nonce++,
+            forceDraftOnly: forceDraftOnly,
+          );
+        }
+      } catch (_) {
+        // Non-blocking replay of deferred standalone capture events.
+      }
+    }
+    await _pullCapturedEvents();
   }
 
   Future<void> _pullCapturedEvents() async {
@@ -237,6 +293,7 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _firstDraftSnapshotSub?.close();
+    _appLockSub?.close();
     unawaited(_liveSub?.cancel());
     _tabController.dispose();
     super.dispose();
@@ -634,7 +691,7 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
     }
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
     final bridgeReason = ref.watch(autoBillBridgeProvider).capability.reason;
     final isOhos =
         DesktopAdaptive.isOhos(context) || bridgeReason.contains('HarmonyOS');

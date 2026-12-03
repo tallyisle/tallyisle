@@ -205,19 +205,18 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
   @override
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isPopupModal = isCenteredModalPopupRoute(context);
+    final hideGlobal = watchHideAssetMoney(ref);
+    final hiddenAssetIds = watchAssetListDisplayPrefs(ref).hiddenAmountAssetIds;
     final detailAsync = ref.watch(savingsDetailViewProvider(widget.planId));
 
     return detailAsync.when(
       loading: () => isDesktop
           ? DesktopModalEscapeScope(
-              enabled: true,
+              enabled: isPopupModal,
               child: Scaffold(
                 appBar: AppBar(
-                  leading:
-                      ModalRoute.of(context) is PopupRoute &&
-                          Navigator.of(context).canPop()
-                      ? const CloseButton()
-                      : null,
+                  leading: isPopupModal ? const CloseButton() : null,
                   scrolledUnderElevation: 0,
                   title: const Text('存钱详情'),
                 ),
@@ -226,15 +225,10 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
             )
           : const Scaffold(body: Loading()),
       error: (e, _) => DesktopModalEscapeScope(
-        enabled: isDesktop,
+        enabled: isPopupModal,
         child: Scaffold(
           appBar: AppBar(
-            leading:
-                isDesktop &&
-                    ModalRoute.of(context) is PopupRoute &&
-                    Navigator.of(context).canPop()
-                ? const CloseButton()
-                : null,
+            leading: isPopupModal ? const CloseButton() : null,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: const Text('存钱详情'),
           ),
@@ -244,15 +238,10 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
       data: (detail) {
         if (detail == null) {
           return DesktopModalEscapeScope(
-            enabled: isDesktop,
+            enabled: isPopupModal,
             child: Scaffold(
               appBar: AppBar(
-                leading:
-                    isDesktop &&
-                        ModalRoute.of(context) is PopupRoute &&
-                        Navigator.of(context).canPop()
-                    ? const CloseButton()
-                    : null,
+                leading: isPopupModal ? const CloseButton() : null,
                 scrolledUnderElevation: isDesktop ? 0 : null,
                 title: const Text('存钱详情'),
               ),
@@ -261,6 +250,11 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
           );
         }
         final plan = detail.plan;
+        final masked =
+            hideGlobal ||
+            (plan.fromAssetId > 0 &&
+                hiddenAssetIds.contains(plan.fromAssetId)) ||
+            (plan.toAssetId > 0 && hiddenAssetIds.contains(plan.toAssetId));
         final isArchived = plan.status == SavingsPlanStatus.archived;
         final today = LocalCalendarDate.fromDateTime(DateTime.now());
         final tip = formatConductTip(
@@ -284,8 +278,9 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
             _DetailHeaderCard(
               detail: detail,
               tip: tip,
-              permille: permille,
-              percentText: percentText,
+              permille: masked ? 0 : permille,
+              percentText: masked ? '***' : percentText,
+              masked: masked,
             ),
             const SizedBox(height: 16),
             if (plan.planType == SavingsPlanType.free) ...[
@@ -320,6 +315,7 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
                   _FreeRecordTile(
                     row: row,
                     symbol: detail.currencySymbol,
+                    masked: masked,
                     hasLiveTransfer:
                         row.record.recordId != null &&
                         detail.liveTransferIds.contains(row.record.recordId),
@@ -337,6 +333,7 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
                 _ScheduleSlotTile(
                   merged: merged,
                   symbol: detail.currencySymbol,
+                  masked: masked,
                   onCheckIn: () => _showSlotCheckInDialog(detail, merged.slot),
                   onCancel: merged.matchedRecord == null
                       ? null
@@ -373,7 +370,9 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
                             key: Key('out_of_schedule_record_${rec.id}'),
                             contentPadding: EdgeInsets.zero,
                             title: Text(
-                              '${detail.currencySymbol}${formatMinor(rec.recordMoneyMinor)}',
+                              masked
+                                  ? '***'
+                                  : '${detail.currencySymbol}${formatMinor(rec.recordMoneyMinor)}',
                             ),
                             subtitle: Text(
                               '${formatDate(DateTime.fromMillisecondsSinceEpoch(rec.recordDate))}'
@@ -395,16 +394,11 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
         );
 
         return DesktopModalEscapeScope(
-          enabled: isDesktop,
+          enabled: isPopupModal,
           child: Scaffold(
             key: const Key('savings_detail_page'),
             appBar: AppBar(
-              leading:
-                  isDesktop &&
-                      ModalRoute.of(context) is PopupRoute &&
-                      Navigator.of(context).canPop()
-                  ? const CloseButton()
-                  : null,
+              leading: isPopupModal ? const CloseButton() : null,
               scrolledUnderElevation: isDesktop ? 0 : null,
               title: Text(plan.name),
               actions: [
@@ -778,12 +772,14 @@ class _DetailHeaderCard extends StatelessWidget {
     required this.tip,
     required this.permille,
     required this.percentText,
+    this.masked = false,
   });
 
   final SavingsPlanDetailView detail;
   final String tip;
   final int permille;
   final String percentText;
+  final bool masked;
 
   @override
   Widget build(BuildContext context) {
@@ -844,7 +840,7 @@ class _DetailHeaderCard extends StatelessWidget {
               fit: BoxFit.scaleDown,
               alignment: Alignment.centerLeft,
               child: Text(
-                '$symbol${formatMinor(plan.savedMoneyMinor)}',
+                masked ? '***' : '$symbol${formatMinor(plan.savedMoneyMinor)}',
                 key: const Key('savings_detail_saved_text'),
                 maxLines: 1,
                 softWrap: false,
@@ -855,7 +851,9 @@ class _DetailHeaderCard extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              '目标金额 $symbol${formatMinor(plan.planMoneyMinor)} · 进度 $percentText',
+              masked
+                  ? '目标金额 *** · 进度 ***'
+                  : '目标金额 $symbol${formatMinor(plan.planMoneyMinor)} · 进度 $percentText',
               key: const Key('savings_detail_target_text'),
               style: theme.textTheme.bodyMedium,
             ),
@@ -886,12 +884,14 @@ class _ScheduleSlotTile extends StatelessWidget {
   const _ScheduleSlotTile({
     required this.merged,
     required this.symbol,
+    this.masked = false,
     required this.onCheckIn,
     required this.onCancel,
   });
 
   final MergedSavingsSlot<MoneySavePlanRecord> merged;
   final String symbol;
+  final bool masked;
   final VoidCallback onCheckIn;
   final VoidCallback? onCancel;
 
@@ -933,13 +933,15 @@ class _ScheduleSlotTile extends StatelessWidget {
           fit: BoxFit.scaleDown,
           alignment: Alignment.centerLeft,
           child: Text(
-            '第${slot.periodNumber}期 · $symbol${formatMinor(displayMinor)}',
+            masked
+                ? '第${slot.periodNumber}期 · ***'
+                : '第${slot.periodNumber}期 · $symbol${formatMinor(displayMinor)}',
             maxLines: 1,
             softWrap: false,
           ),
         ),
         subtitle: Text(
-          '${slot.date.dateKey} · 累计 $symbol${formatMinor(slot.plannedCumulativeMinor)}'
+          '${slot.date.dateKey} · 累计 ${masked ? '***' : '$symbol${formatMinor(slot.plannedCumulativeMinor)}'}'
           '${rec != null && rec.remark.isNotEmpty ? ' · ${rec.remark}' : ''}',
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
@@ -970,12 +972,14 @@ class _FreeRecordTile extends StatelessWidget {
   const _FreeRecordTile({
     required this.row,
     required this.symbol,
+    this.masked = false,
     required this.hasLiveTransfer,
     required this.onCancel,
   });
 
   final FreePlanRecordRow<MoneySavePlanRecord> row;
   final String symbol;
+  final bool masked;
   final bool hasLiveTransfer;
   final VoidCallback onCancel;
 
@@ -991,10 +995,12 @@ class _FreeRecordTile extends StatelessWidget {
       shape: _tonalCardShape,
       margin: const EdgeInsets.only(bottom: 8),
       child: ListTile(
-        title: Text('+$symbol${formatMinor(rec.recordMoneyMinor)}'),
+        title: Text(
+          masked ? '***' : '+$symbol${formatMinor(rec.recordMoneyMinor)}',
+        ),
         subtitle: Text(
           '${formatDate(DateTime.fromMillisecondsSinceEpoch(rec.recordDate))} · '
-          '累计 $symbol${formatMinor(row.runningCumulativeMinor)}'
+          '累计 ${masked ? '***' : '$symbol${formatMinor(row.runningCumulativeMinor)}'}'
           '${hasLiveTransfer ? ' · 已生成转账' : ''}'
           '${rec.remark.isEmpty ? '' : ' · ${rec.remark}'}',
         ),

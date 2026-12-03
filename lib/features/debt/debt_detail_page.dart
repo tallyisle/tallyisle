@@ -257,23 +257,20 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
   @override
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isPopupModal = isCenteredModalPopupRoute(context);
     final viewAsync = ref.watch(debtDetailViewProvider(widget.debtId));
     ref.watch(debtFundingAccountsProvider);
     ref.watch(booksProvider);
+    final hideDebt = watchIsAssetAmountHidden(ref, widget.debtId);
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
     return DesktopModalEscapeScope(
-      enabled: isDesktop,
+      enabled: isPopupModal,
       child: Scaffold(
         key: const Key('debt_detail_page'),
         appBar: AppBar(
-          leading:
-              isDesktop &&
-                  ModalRoute.of(context) is PopupRoute &&
-                  Navigator.of(context).canPop()
-              ? const CloseButton()
-              : null,
+          leading: isPopupModal ? const CloseButton() : null,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: Text(viewAsync.value?.debt.name ?? '借贷详情'),
           actions: [
@@ -325,7 +322,7 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
           final m = view.metrics;
           final isBorrow = debt.subType == AssetType.debtBorrow;
           final settled = debt.status == AssetStatus.settled;
-          final permille = m.progressPermille;
+          final permille = hideDebt ? 0 : m.progressPermille;
 
           final list = ListView(
             padding: const EdgeInsets.all(16),
@@ -393,7 +390,9 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
                         child: Text(
-                          formatMinor(m.remainingPrincipalMinor),
+                          hideDebt
+                              ? '***'
+                              : formatMinor(m.remainingPrincipalMinor),
                           key: const Key('debt_remaining_principal'),
                           maxLines: 1,
                           softWrap: false,
@@ -409,7 +408,7 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                             style: theme.textTheme.bodySmall,
                           ),
                           Text(
-                            m.progressLabel,
+                            hideDebt ? '***' : m.progressLabel,
                             key: const Key('debt_progress_label'),
                             style: theme.textTheme.labelLarge,
                           ),
@@ -449,21 +448,27 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                           Expanded(
                             child: _MetricColumn(
                               label: '总本金',
-                              value: formatMinor(m.totalPrincipalMinor),
+                              value: hideDebt
+                                  ? '***'
+                                  : formatMinor(m.totalPrincipalMinor),
                               valueKey: const Key('debt_total_principal'),
                             ),
                           ),
                           Expanded(
                             child: _MetricColumn(
                               label: isBorrow ? '已还本金' : '已收本金',
-                              value: formatMinor(m.repaidPrincipalMinor),
+                              value: hideDebt
+                                  ? '***'
+                                  : formatMinor(m.repaidPrincipalMinor),
                               valueKey: const Key('debt_repaid_principal'),
                             ),
                           ),
                           Expanded(
                             child: _MetricColumn(
                               label: '累计利息',
-                              value: formatMinor(m.totalInterestMinor),
+                              value: hideDebt
+                                  ? '***'
+                                  : formatMinor(m.totalInterestMinor),
                               valueKey: const Key('debt_total_interest'),
                             ),
                           ),
@@ -627,6 +632,9 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
   Widget _buildRecordTile(DebtDetailView view, LedgerRecord rec) {
     final debtId = view.debt.id;
     final fundingId = _fundingIdOfRecord(rec, debtId);
+    final hideRecord =
+        watchIsAssetAmountHidden(ref, debtId) ||
+        (fundingId != noRef && watchIsAssetAmountHidden(ref, fundingId));
     final fundingName = fundingId == noRef
         ? '无关联账户'
         : (view.accountNames[fundingId] ?? '账户#$fundingId');
@@ -684,9 +692,11 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
                     child: Text(
-                      showCurrTag
-                          ? '优惠 $fundingCurr ${formatMinor(discountMinor)} · 实扣 $fundingCurr ${formatMinor(actualFundingMinor)}'
-                          : '优惠 ${formatMinor(discountMinor)} · 实扣 ${formatMinor(actualFundingMinor)}',
+                      hideRecord
+                          ? '优惠 *** · 实扣 ***'
+                          : (showCurrTag
+                                ? '优惠 $fundingCurr ${formatMinor(discountMinor)} · 实扣 $fundingCurr ${formatMinor(actualFundingMinor)}'
+                                : '优惠 ${formatMinor(discountMinor)} · 实扣 ${formatMinor(actualFundingMinor)}'),
                       key: Key('debt_record_discount_${rec.recordId}'),
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: Theme.of(context).colorScheme.primary,
@@ -700,7 +710,7 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              formatMinor(displayMinor),
+              hideRecord ? '***' : formatMinor(displayMinor),
               style: Theme.of(context).textTheme.titleMedium,
             ),
             IconButton(

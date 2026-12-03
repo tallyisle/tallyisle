@@ -537,25 +537,46 @@ Widget _buildEmbeddedMePage(
 Widget buildEmbeddedWorkspaceModule(
   BuildContext context,
   String? rawTarget, {
-  String fallbackRoute = '/budget',
+  String? fallbackRoute,
 }) {
-  final showAndroidWidgets = DesktopAdaptive.supportsMobileHomeWidgets(context);
-  final resolved =
-      _resolveEmbeddedTarget(
-        rawTarget,
-        showAndroidWidgets: showAndroidWidgets,
-      ) ??
-      _resolveEmbeddedTarget(
-        fallbackRoute,
-        showAndroidWidgets: showAndroidWidgets,
-      ) ??
-      const _NormalizedEmbeddedTarget(route: '/budget');
-  return KeyedSubtree(
-    key: ValueKey<String>('workspace:${resolved.route}'),
-    child: HeroMode(
-      enabled: false,
-      child: _buildEmbeddedMePage(context, resolved),
-    ),
+  return Consumer(
+    builder: (context, ref, _) {
+      final showAndroidWidgets = DesktopAdaptive.supportsMobileHomeWidgets(
+        context,
+      );
+      String effectiveFallback = fallbackRoute ?? '/budget';
+      if (fallbackRoute == null &&
+          (rawTarget == null || rawTarget.trim().isEmpty)) {
+        final hasSettings =
+            ref.exists(databaseProvider) || ref.exists(appSettingsProvider);
+        final settings = hasSettings
+            ? (ref.watch(appSettingsProvider).value ?? AppSettings.defaults)
+            : AppSettings.defaults;
+        final pinned = settings.effectiveSidebarPinnedRoutes(
+          isTablet: DesktopAdaptive.isTablet(context),
+        );
+        if (pinned.isNotEmpty) {
+          effectiveFallback = pinned.first;
+        }
+      }
+      final resolved =
+          _resolveEmbeddedTarget(
+            rawTarget,
+            showAndroidWidgets: showAndroidWidgets,
+          ) ??
+          _resolveEmbeddedTarget(
+            effectiveFallback,
+            showAndroidWidgets: showAndroidWidgets,
+          ) ??
+          const _NormalizedEmbeddedTarget(route: '/budget');
+      return KeyedSubtree(
+        key: ValueKey<String>('workspace:${resolved.route}'),
+        child: HeroMode(
+          enabled: false,
+          child: _buildEmbeddedMePage(context, resolved),
+        ),
+      );
+    },
   );
 }
 
@@ -571,6 +592,7 @@ class _MePageState extends ConsumerState<MePage> {
     route: '/books',
   );
   String? _lastSyncedSectionParam;
+  String? _lastRedirectedNarrowSectionParam;
   final ScrollController _directoryScrollController = ScrollController();
 
   static String? _normalizeSectionRoute(
@@ -789,7 +811,8 @@ class _MePageState extends ConsumerState<MePage> {
     final rawSection = _currentRouterUri(context)?.queryParameters['section'];
     final hasExplicitSection =
         rawSection != null && rawSection.trim().isNotEmpty;
-    if (rawSection != _lastSyncedSectionParam) {
+    final isFreshSectionParam = rawSection != _lastSyncedSectionParam;
+    if (isFreshSectionParam) {
       _lastSyncedSectionParam = rawSection;
       final target = _resolveEmbeddedTarget(
         rawSection,
@@ -808,6 +831,37 @@ class _MePageState extends ConsumerState<MePage> {
       excludedRoutes: excludedRoutes,
     );
 
+    if (hasExplicitSection) {
+      final resolvedExplicit = _resolveEmbeddedTarget(
+        rawSection,
+        showAndroidWidgets: showAndroidWidgets,
+      );
+      if (resolvedExplicit != null) {
+        if (useSideNav && excludedRoutes.contains(resolvedExplicit.route)) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || GoRouter.maybeOf(context) == null) return;
+            context.go(
+              Uri(
+                path: '/workspace',
+                queryParameters: <String, String>{'target': rawSection.trim()},
+              ).toString(),
+            );
+          });
+        } else if (!isExpandedDesktop &&
+            isFreshSectionParam &&
+            _lastRedirectedNarrowSectionParam != rawSection) {
+          _lastRedirectedNarrowSectionParam = rawSection;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || GoRouter.maybeOf(context) == null) return;
+            context.go('/me');
+            context.push(rawSection.trim());
+          });
+        }
+      }
+    } else {
+      _lastRedirectedNarrowSectionParam = null;
+    }
+
     if (isExpandedDesktop) {
       final directoryBg = isDark
           ? scheme.surfaceContainerLowest
@@ -818,8 +872,7 @@ class _MePageState extends ConsumerState<MePage> {
           for (final entry in section.entries) entry.route,
       };
       var effectiveTarget = _selectedTarget;
-      if (!hasExplicitSection &&
-          !visibleDirectoryRoutes.contains(effectiveTarget.route) &&
+      if (!visibleDirectoryRoutes.contains(effectiveTarget.route) &&
           !_meHeaderSystemRoutes.contains(effectiveTarget.route)) {
         final fallbackRoute = sections.isNotEmpty
             ? sections.first.entries.first.route

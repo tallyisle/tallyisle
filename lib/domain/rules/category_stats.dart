@@ -281,12 +281,26 @@ final class CategoryStatsResult {
   final List<CategoryBill> bills;
 }
 
-/// Helper to format basis points to percentage text (e.g. 9662 -> "96.62%").
+/// Helper to format basis points to percentage text (e.g. 9662 -> "96.62%", -30 -> "-0.30%").
 String formatBasisPoints(int basisPoints) {
-  final whole = basisPoints ~/ 100;
-  final fraction = (basisPoints % 100).abs();
+  final sign = basisPoints < 0 ? '-' : '';
+  final absBp = basisPoints.abs();
+  final whole = absBp ~/ 100;
+  final fraction = absBp % 100;
   final fractionStr = fraction < 10 ? '0$fraction' : '$fraction';
-  return '$whole.$fractionStr%';
+  return '$sign$whole.$fractionStr%';
+}
+
+/// Formats basis points as a signed 1-decimal percentage text using integer
+/// HALF_UP rounding (`15 -> "+0.2%"`, `-30 -> "-0.3%"`, `-4 -> "0.0%"`,
+/// `0 -> "0.0%"`).
+String formatSignedTenthsPercentFromBasisPoints(int basisPoints) {
+  final absTenths = (basisPoints.abs() + 5) ~/ 10;
+  if (absTenths == 0) return '0.0%';
+  final sign = basisPoints > 0 ? '+' : '-';
+  final whole = absTenths ~/ 10;
+  final tenth = absTenths % 10;
+  return '$sign$whole.$tenth%';
 }
 
 BigInt _linkedTotal(BillLinks? links, String target) {

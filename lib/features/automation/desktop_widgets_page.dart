@@ -66,9 +66,12 @@ class DesktopWidgetsBodyView extends ConsumerStatefulWidget {
       DesktopWidgetsBodyViewState();
 }
 
-class DesktopWidgetsBodyViewState
-    extends ConsumerState<DesktopWidgetsBodyView> {
+class DesktopWidgetsBodyViewState extends ConsumerState<DesktopWidgetsBodyView>
+    with AutomaticKeepAliveClientMixin {
   bool _syncing = false;
+
+  @override
+  bool get wantKeepAlive => true;
 
   void _setSyncing(bool value) {
     _syncing = value;
@@ -144,6 +147,7 @@ class DesktopWidgetsBodyViewState
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final snapshotAsync = ref.watch(widgetSnapshotProvider);
     final countsAsync = ref.watch(activeWidgetCountsProvider);
     final bridge = ref.watch(appWidgetBridgeProvider);

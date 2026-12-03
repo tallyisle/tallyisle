@@ -326,9 +326,10 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
     final currenciesAsync = ref.watch(currenciesProvider);
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
     if (_loading) {
-      if (!isDesktop) {
+      if (!isDesktop && !isPopupModal) {
         return PopScope(
           canPop: !_busy,
           child: const Scaffold(body: Loading()),
@@ -337,10 +338,10 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
       return PopScope(
         canPop: !_busy,
         child: DesktopModalEscapeScope(
-          enabled: true,
+          enabled: isPopupModal,
           child: Scaffold(
             appBar: AppBar(
-              leading: const CloseButton(),
+              leading: isPopupModal ? const CloseButton() : null,
               scrolledUnderElevation: 0,
               title: Text(_editing ? '编辑存钱计划' : '新建存钱计划'),
             ),
@@ -747,11 +748,11 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
     return PopScope(
       canPop: !_busy,
       child: DesktopModalEscapeScope(
-        enabled: isDesktop,
+        enabled: isPopupModal,
         child: Scaffold(
           key: const Key('savings_editor_page'),
           appBar: AppBar(
-            leading: isDesktop ? const CloseButton() : null,
+            leading: isPopupModal ? const CloseButton() : null,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: Text(_editing ? '编辑存钱计划' : '新建存钱计划'),
           ),

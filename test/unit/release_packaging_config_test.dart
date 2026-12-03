@@ -9,7 +9,6 @@ const List<String> _packagingFiles = <String>[
   'tool/build_android.sh',
   'tool/packaging/linux/com.tallyisle.app.desktop',
   'tool/packaging/linux/com.tallyisle.app.metainfo.xml',
-  'tool/packaging/linux/com.tallyisle.app.mime.xml',
   'tool/packaging/linux/com.tallyisle.app.flatpak.json',
   'tool/packaging/linux/package_linux.sh',
   'tool/packaging/windows/tallyisle.iss',
@@ -153,19 +152,13 @@ void main() {
       expect(desktop, contains('Exec=tallyisle %u'));
       expect(desktop, contains('Icon=com.tallyisle.app'));
       expect(desktop, contains('Categories=Office;Finance;'));
+      expect(desktop, contains('MimeType=x-scheme-handler/tallyisle;'));
+      expect(desktop, isNot(contains('application/x-tallyisle-backup')));
+      expect(desktop, contains('StartupWMClass=com.tallyisle.app'));
       expect(
-        desktop,
-        contains(
-          'MimeType=x-scheme-handler/tallyisle;application/x-tallyisle-backup;',
-        ),
+        File('tool/packaging/linux/com.tallyisle.app.mime.xml').existsSync(),
+        isFalse,
       );
-      expect(desktop, contains('StartupWMClass=tallyisle'));
-
-      final mime = File(
-        'tool/packaging/linux/com.tallyisle.app.mime.xml',
-      ).readAsStringSync();
-      expect(mime, contains('application/x-tallyisle-backup'));
-      expect(mime, contains('*.tally'));
 
       final metainfo = File(
         'tool/packaging/linux/com.tallyisle.app.metainfo.xml',
@@ -173,6 +166,7 @@ void main() {
       expect(metainfo, contains('<id>com.tallyisle.app</id>'));
       expect(metainfo, contains('com.tallyisle.app.desktop'));
       expect(metainfo, contains('x-scheme-handler/tallyisle'));
+      expect(metainfo, isNot(contains('application/x-tallyisle-backup')));
 
       final flatpak =
           jsonDecode(
@@ -343,7 +337,9 @@ void main() {
         expect(iss, contains('ArchitecturesAllowed=x64compatible'));
         expect(iss, contains(r'windows\runner\resources\app_icon.ico'));
         expect(iss, contains(r'Software\Classes\tallyisle'));
-        expect(iss, contains(r'Software\Classes\.tally'));
+        expect(iss, isNot(contains(r'Software\Classes\.tally')));
+        expect(iss, isNot(contains('TallyIsle.Backup')));
+        expect(iss, isNot(contains('ChangesAssociations=yes')));
         expect(
           iss,
           contains('OutputBaseFilename=TallyIsle-Windows-{#MyArch}-setup'),
@@ -372,6 +368,9 @@ void main() {
         expect(ps1, contains('Scope="perUser"'));
         expect(ps1, contains('New-DeterministicGuid'));
         expect(ps1, contains('CompFile_'));
+        expect(ps1, contains(r'Software\Classes\tallyisle'));
+        expect(ps1, isNot(contains(r'Software\Classes\.tally')));
+        expect(ps1, isNot(contains('TallyIsle.Backup')));
         expect(
           ps1,
           contains(
@@ -635,7 +634,9 @@ void main() {
           );
           expect(
             contentsText,
-            contains('./usr/share/mime/packages/com.tallyisle.app.mime.xml'),
+            isNot(
+              contains('./usr/share/mime/packages/com.tallyisle.app.mime.xml'),
+            ),
           );
           for (final size in const <int>[16, 32, 64, 128, 256, 512]) {
             expect(

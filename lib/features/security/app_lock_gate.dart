@@ -27,6 +27,9 @@ class AppLockGate extends ConsumerStatefulWidget {
 
 class _AppLockGateState extends ConsumerState<AppLockGate>
     with WidgetsBindingObserver {
+  final GlobalKey<NavigatorState> _shieldNavigatorKey =
+      GlobalKey<NavigatorState>();
+  bool _hideLedgerActive = true;
   String _enteredPin = '';
   bool _verifying = false;
   String? _localMessage;
@@ -41,6 +44,18 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  @override
+  Future<bool> didPopRoute() async {
+    if (!_hideLedgerActive) {
+      return super.didPopRoute();
+    }
+    final shieldNav = _shieldNavigatorKey.currentState;
+    if (shieldNav != null && shieldNav.canPop()) {
+      await shieldNav.maybePop();
+    }
+    return true;
   }
 
   @override
@@ -183,68 +198,84 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
         hasConfigError ||
         isResolvingConfig ||
         (config.isConfigured && session.isLocked);
+    _hideLedgerActive = hideLedger;
 
-    return Stack(
-      children: [
-        Visibility(
-          visible: !hideLedger,
-          maintainState: true,
-          child: widget.child,
-        ),
-        if (hasConfigError)
-          Positioned.fill(
-            child: Navigator(
-              pages: [
-                MaterialPage<void>(
-                  key: const ValueKey<String>('app_lock_error_shield_page'),
-                  child: Builder(
-                    builder: (navContext) => _LockErrorShieldScreen(
-                      onForgotHelp: () =>
-                          unawaited(_showForgotPinHelpDialog(navContext)),
-                    ),
-                  ),
-                ),
-              ],
-              onDidRemovePage: (_) {},
-            ),
-          )
-        else if (isResolvingConfig)
-          const Positioned.fill(
-            child: Material(
-              key: Key('app_lock_loading_shield'),
-              child: Loading(),
-            ),
-          )
-        else if (config.isConfigured && session.isLocked)
-          Positioned.fill(
-            child: Navigator(
-              pages: [
-                MaterialPage<void>(
-                  key: const ValueKey<String>('app_lock_shield_page'),
-                  child: Builder(
-                    builder: (navContext) => _LockOverlayScreen(
-                      config: config,
-                      enteredLength: _enteredPin.length,
-                      verifying: _verifying,
-                      message: _localMessage ?? session.feedbackMessage,
-                      nowMs: ref.read(appLockClockProvider)(),
-                      canUseBiometric:
-                          config.biometricEnabled &&
-                          (bioAvailAsync.value?.canAuthenticate ?? false),
-                      onDigit: (d) => unawaited(_onDigitPressed(d, config)),
-                      onBackspace: _onBackspace,
-                      onClear: _onClear,
-                      onBiometric: () => unawaited(_triggerBiometricUnlock()),
-                      onForgotHelp: () =>
-                          unawaited(_showForgotPinHelpDialog(navContext)),
-                    ),
-                  ),
-                ),
-              ],
-              onDidRemovePage: (_) {},
-            ),
+    return PopScope(
+      canPop: !hideLedger,
+      child: Stack(
+        children: [
+          Visibility(
+            visible: !hideLedger,
+            maintainState: true,
+            child: widget.child,
           ),
-      ],
+          if (hasConfigError)
+            Positioned.fill(
+              child: Navigator(
+                key: _shieldNavigatorKey,
+                pages: [
+                  MaterialPage<void>(
+                    key: const ValueKey<String>('app_lock_error_shield_page'),
+                    child: PopScope(
+                      canPop: false,
+                      child: Builder(
+                        builder: (navContext) => _LockErrorShieldScreen(
+                          onForgotHelp: () =>
+                              unawaited(_showForgotPinHelpDialog(navContext)),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                onDidRemovePage: (_) {},
+              ),
+            )
+          else if (isResolvingConfig)
+            const Positioned.fill(
+              child: PopScope(
+                canPop: false,
+                child: Material(
+                  key: Key('app_lock_loading_shield'),
+                  child: Loading(),
+                ),
+              ),
+            )
+          else if (config.isConfigured && session.isLocked)
+            Positioned.fill(
+              child: Navigator(
+                key: _shieldNavigatorKey,
+                pages: [
+                  MaterialPage<void>(
+                    key: const ValueKey<String>('app_lock_shield_page'),
+                    child: PopScope(
+                      canPop: false,
+                      child: Builder(
+                        builder: (navContext) => _LockOverlayScreen(
+                          config: config,
+                          enteredLength: _enteredPin.length,
+                          verifying: _verifying,
+                          message: _localMessage ?? session.feedbackMessage,
+                          nowMs: ref.read(appLockClockProvider)(),
+                          canUseBiometric:
+                              config.biometricEnabled &&
+                              (bioAvailAsync.value?.canAuthenticate ?? false),
+                          onDigit: (d) => unawaited(_onDigitPressed(d, config)),
+                          onBackspace: _onBackspace,
+                          onClear: _onClear,
+                          onBiometric: () =>
+                              unawaited(_triggerBiometricUnlock()),
+                          onForgotHelp: () =>
+                              unawaited(_showForgotPinHelpDialog(navContext)),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                onDidRemovePage: (_) {},
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

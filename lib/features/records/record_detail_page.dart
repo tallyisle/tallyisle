@@ -453,11 +453,11 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
 
   void _openEditRecord(String recordId) {
     if (_isImperativeRoute(context)) {
-      if (DesktopAdaptive.isDesktop(context)) {
+      if (DesktopAdaptive.useCenteredModalDialog(context)) {
         unawaited(showDesktopRecordEditorDialog(context, recordId: recordId));
       } else {
         unawaited(
-          Navigator.of(context).push<void>(
+          Navigator.of(context, rootNavigator: true).push<void>(
             MaterialPageRoute<void>(
               builder: (_) => RecordEditorPage(recordId: recordId),
             ),
@@ -1514,7 +1514,7 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
         ? Navigator.of(context).canPop()
         : ((GoRouter.maybeOf(context)?.canPop() ?? false) ||
               Navigator.of(context).canPop());
-    final isDesktopModal = isDesktop && route is PopupRoute && canPopModal;
+    final isDesktopModal = isCenteredModalPopupRoute(context) && canPopModal;
     return Scaffold(
       appBar: AppBar(
         leading: isDesktopModal

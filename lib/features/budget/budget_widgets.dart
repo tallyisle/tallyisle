@@ -561,7 +561,7 @@ class _BudgetSummaryCardState extends ConsumerState<BudgetSummaryCard> {
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
                         child: Text(
-                          '已用: ¥${formatMinor(totalUsage.displayUsedMinor)}',
+                          '已用: ${formatCurrencyMinor(totalUsage.displayUsedMinor)}',
                           key: const Key('budget_used_text'),
                           maxLines: 1,
                           style: TextStyle(
@@ -673,8 +673,13 @@ class RecordBudgetHintBar extends ConsumerWidget {
         final Color bgColor;
 
         if (isSaving) {
+          final savingRemainText = usage.remainingMinor < BigInt.zero
+              ? '超额 ${formatCurrencyMinor(-usage.remainingMinor)}'
+              : (usage.remainingMinor == BigInt.zero
+                    ? '已达成目标'
+                    : '待存 ${formatCurrencyMinor(usage.remainingMinor)}');
           text =
-              '$label: 目标 ¥${formatMinor(usage.amountMinor)}，已存 ¥${formatMinor(usage.displayUsedMinor)}，待存 ¥${formatMinor(usage.remainingMinor)}';
+              '$label: 目标 ${formatCurrencyMinor(usage.amountMinor)}，已存 ${formatCurrencyMinor(usage.displayUsedMinor)}，$savingRemainText';
           textColor = isDark ? Colors.teal.shade200 : Colors.teal.shade800;
           bgColor = Colors.teal.withAlpha(bgAlpha);
         } else if (usage.isOverspent) {

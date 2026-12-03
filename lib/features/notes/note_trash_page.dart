@@ -126,12 +126,13 @@ class NoteTrashPage extends ConsumerWidget {
       );
     });
 
+    final isPopupModal = isCenteredModalPopupRoute(context);
     return DesktopModalEscapeScope(
-      enabled: isDesktop,
+      enabled: isPopupModal,
       child: Scaffold(
         key: const Key('note_trash_page'),
         appBar: AppBar(
-          leading: isDesktop ? const CloseButton() : null,
+          leading: isPopupModal ? const CloseButton() : null,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: const Text('便签回收站'),
           actions: [

@@ -513,6 +513,32 @@ final class AssetListDisplayPrefs {
   );
 }
 
+/// Returns `true` when the global/book net-worth, total-asset, and
+/// total-liability summary must be masked as `'***'`.
+///
+/// Anti-deduction rule (`docs/modules/asset-overview.md` R6, `A-03`):
+/// Masked whenever global [hideAssetMoney] is enabled, [hideOverviewHeader] is
+/// enabled, OR **any** active counted account in [accounts] has its ID in
+/// [hiddenAmountAssetIds] (preventing subtraction from revealing the hidden
+/// account's balance).
+bool shouldMaskAssetOverviewSummary({
+  required Iterable<OverviewAccount> accounts,
+  required bool hideAssetMoney,
+  required bool hideOverviewHeader,
+  required Set<int> hiddenAmountAssetIds,
+}) {
+  if (hideAssetMoney || hideOverviewHeader) return true;
+  if (hiddenAmountAssetIds.isEmpty) return false;
+  for (final a in accounts) {
+    if (a.status == AssetStatus.active &&
+        a.counted &&
+        hiddenAmountAssetIds.contains(a.id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /// Returns `true` when a group header subtotal must be masked as `'***'`.
 ///
 /// Anti-deduction rule (`docs/modules/asset-overview.md` R6):

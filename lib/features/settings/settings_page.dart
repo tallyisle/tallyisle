@@ -25,8 +25,8 @@ const List<String> _shortcutMonoFallback = <String>[
   'Noto Sans Mono',
   'PingFang SC',
   'Hiragino Sans GB',
-  'Microsoft YaHei UI',
   'Microsoft YaHei',
+  'Microsoft YaHei UI',
   'Noto Sans CJK SC',
   'Source Han Sans SC',
   'monospace',
@@ -286,21 +286,16 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         title: '记账工具栏自定义',
                         subtitle: '调整工具栏顺序，管理模板、常用备注、乘除运算与预算提示',
                         onTap: () {
-                          if (DesktopAdaptive.isDesktop(context)) {
+                          if (DesktopAdaptive.useCenteredModalDialog(context) ||
+                              GoRouter.maybeOf(context) == null) {
                             pushDesktopModalOrMaterialRoute<void>(
                               context,
                               maxWidth: 760,
                               maxHeight: 700,
                               child: const DiyToolbarSettingsPage(),
                             );
-                          } else if (GoRouter.maybeOf(context) != null) {
-                            context.push('/settings/diy-toolbar');
                           } else {
-                            Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) => const DiyToolbarSettingsPage(),
-                              ),
-                            );
+                            context.push('/settings/diy-toolbar');
                           }
                         },
                       ),

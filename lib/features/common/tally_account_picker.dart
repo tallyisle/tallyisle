@@ -20,7 +20,8 @@ import '../../domain/rules/currency_rates.dart' show baseCurrency;
 import '../assets/assets_page.dart'
     show AssetsPage, assetListDisplayPrefsProvider;
 import 'catalog_icons.dart';
-import 'desktop_modal_page.dart' show pushDesktopModalOrMaterialRoute;
+import 'desktop_modal_page.dart'
+    show isActivePopupModalRoute, pushDesktopModalOrMaterialRoute;
 import 'tally_form_fields.dart';
 
 export '../../data/automation/url_scheme_service.dart'
@@ -139,7 +140,7 @@ showTallyAccountPickerSheetOrDialog(
   if (openedManager) {
     if (onOpenManager != null) {
       await onOpenManager();
-    } else if (ModalRoute.of(context) is! PopupRoute &&
+    } else if (!isActivePopupModalRoute(context) &&
         GoRouter.maybeOf(context) != null) {
       await GoRouter.of(context).push<void>('/assets/manage');
     } else if (DesktopAdaptive.useCenteredModalDialog(context)) {

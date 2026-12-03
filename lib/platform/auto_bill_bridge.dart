@@ -604,13 +604,17 @@ abstract interface class AutoBillBridge {
 bool _isOhosPlatform(bool? override) =>
     !kIsWeb && (override ?? (defaultTargetPlatform.name == 'ohos'));
 
-/// Creates the platform-appropriate [AutoBillBridge]: native channel on
-/// Android, iOS and HarmonyOS; honest in-memory fallback elsewhere.
+/// Creates the platform-appropriate [AutoBillBridge]: native channel across
+/// all 6 supported platforms (Android, iOS, HarmonyOS, macOS, Windows, Linux);
+/// honest in-memory fallback elsewhere.
 AutoBillBridge createAutoBillBridge({bool? isOhosOverride}) {
   if (!kIsWeb) {
     final isOhos = _isOhosPlatform(isOhosOverride);
     if (defaultTargetPlatform == TargetPlatform.android ||
         defaultTargetPlatform == TargetPlatform.iOS ||
+        defaultTargetPlatform == TargetPlatform.macOS ||
+        defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.linux ||
         isOhos) {
       return MethodChannelAutoBillBridge(isOhosOverride: isOhosOverride);
     }
@@ -682,8 +686,9 @@ final class MethodChannelAutoBillBridge implements LiveGatedAutoBillBridge {
   bool get _isIos =>
       !kIsWeb && !_isOhos && defaultTargetPlatform == TargetPlatform.iOS;
 
-  /// Android-only capture services; iOS & HarmonyOS are honestly unsupported.
-  bool get _androidCapture => !_isOhos && !_isIos;
+  /// Android-only capture services; iOS, HarmonyOS & desktop are honestly unsupported.
+  bool get _androidCapture =>
+      !kIsWeb && !_isOhos && defaultTargetPlatform == TargetPlatform.android;
 
   AccessibilityBridgeStatus get _defaultStatus => _androidCapture
       ? const AccessibilityBridgeStatus.android(enabled: false)
@@ -704,7 +709,9 @@ final class MethodChannelAutoBillBridge implements LiveGatedAutoBillBridge {
         ? 'HarmonyOS 外部链接（tallyisle://）、系统分享与本机离线识图桥接已接入'
         : _isIos
         ? 'iOS 外部链接（tallyisle://）、快捷指令与本机离线识图桥接已接入'
-        : 'Android 原生自动记账与外部链接桥接已接入',
+        : _androidCapture
+        ? 'Android 原生自动记账与外部链接桥接已接入'
+        : '桌面外部链接（tallyisle://）桥接已接入',
   );
 
   @override

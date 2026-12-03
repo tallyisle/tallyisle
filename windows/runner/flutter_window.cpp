@@ -2,12 +2,14 @@
 
 #include <flutter/encodable_value.h>
 #include <flutter/method_channel.h>
+#include <flutter/method_result_functions.h>
 #include <flutter/standard_method_codec.h>
 #include <shellapi.h>
 
 #include <cctype>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -18,6 +20,28 @@
 namespace {
 
 constexpr const char kFilesChannelName[] = "com.tallyisle/files";
+constexpr const char kAutomationChannelName[] = "com.tallyisle/automation";
+constexpr const char kDeepLinkSchemePrefix[] = "tallyisle://";
+constexpr size_t kDeepLinkSchemePrefixLen = sizeof(kDeepLinkSchemePrefix) - 1;
+
+bool IsValidIncomingDeepLink(const std::string& raw) noexcept {
+  if (raw.size() <= kDeepLinkSchemePrefixLen ||
+      raw.size() > kTallyIsleMaxDeepLinkBytes) {
+    return false;
+  }
+  for (size_t i = 0; i < kDeepLinkSchemePrefixLen; ++i) {
+    const auto ch = static_cast<unsigned char>(raw[i]);
+    if (std::tolower(ch) != kDeepLinkSchemePrefix[i]) {
+      return false;
+    }
+  }
+  for (unsigned char ch : raw) {
+    if (ch <= 0x1F || ch == 0x7F) {
+      return false;
+    }
+  }
+  return true;
+}
 
 bool IsValidMailtoAddress(const std::string& addr) {
   if (addr.empty()) {
@@ -113,8 +137,9 @@ std::optional<std::wstring> WideFromUtf8(const std::string& utf8) {
 
 }  // namespace
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project)
-    : project_(project) {}
+FlutterWindow::FlutterWindow(const flutter::DartProject& project,
+                             std::string initial_deep_link)
+    : project_(project), pending_deep_link_(std::move(initial_deep_link)) {}
 
 FlutterWindow::~FlutterWindow() {}
 
@@ -135,10 +160,15 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
 
-  flutter::MethodChannel<flutter::EncodableValue> files_channel(
-      flutter_controller_->engine()->messenger(), kFilesChannelName,
-      &flutter::StandardMethodCodec::GetInstance());
-  files_channel.SetMethodCallHandler(
+  if (HWND hwnd = GetHandle(); hwnd != nullptr) {
+    ::ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
+  }
+
+  files_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), kFilesChannelName,
+          &flutter::StandardMethodCodec::GetInstance());
+  files_channel_->SetMethodCallHandler(
       [](const flutter::MethodCall<flutter::EncodableValue>& call,
          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
              result) {
@@ -219,6 +249,35 @@ bool FlutterWindow::OnCreate() {
         result->NotImplemented();
       });
 
+  automation_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), kAutomationChannelName,
+          &flutter::StandardMethodCodec::GetInstance());
+  automation_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() == "peekPendingDeepLink") {
+          if (pending_deep_link_.empty()) {
+            result->Success();
+          } else {
+            result->Success(flutter::EncodableValue(pending_deep_link_));
+          }
+          return;
+        }
+        if (call.method_name() == "consumePendingDeepLink") {
+          if (pending_deep_link_.empty()) {
+            result->Success();
+          } else {
+            const std::string uri = pending_deep_link_;
+            pending_deep_link_.clear();
+            result->Success(flutter::EncodableValue(uri));
+          }
+          return;
+        }
+        result->NotImplemented();
+      });
+
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -234,6 +293,14 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (automation_channel_) {
+    automation_channel_->SetMethodCallHandler(nullptr);
+    automation_channel_ = nullptr;
+  }
+  if (files_channel_) {
+    files_channel_->SetMethodCallHandler(nullptr);
+    files_channel_ = nullptr;
+  }
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -241,10 +308,51 @@ void FlutterWindow::OnDestroy() {
   Win32Window::OnDestroy();
 }
 
+void FlutterWindow::DispatchIncomingDeepLink(HWND hwnd,
+                                             const std::string& uri) {
+  if (hwnd != nullptr) {
+    if (::IsIconic(hwnd)) {
+      ::ShowWindow(hwnd, SW_RESTORE);
+    }
+    ::SetForegroundWindow(hwnd);
+  }
+  pending_deep_link_ = uri;
+  if (!automation_channel_) {
+    return;
+  }
+  automation_channel_->InvokeMethod(
+      "onDeepLink", std::make_unique<flutter::EncodableValue>(uri),
+      std::make_unique<flutter::MethodResultFunctions<flutter::EncodableValue>>(
+          [this, uri](const flutter::EncodableValue* reply) {
+            if (reply != nullptr) {
+              if (const auto* accepted = std::get_if<bool>(reply);
+                  accepted != nullptr && *accepted &&
+                  pending_deep_link_ == uri) {
+                pending_deep_link_.clear();
+              }
+            }
+          },
+          nullptr, nullptr));
+}
+
 LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_COPYDATA && lparam != 0) {
+    const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+    if (cds->dwData == kTallyIsleCopyDataDeepLinkMagic &&
+        cds->lpData != nullptr && cds->cbData > 0 &&
+        cds->cbData <= kTallyIsleMaxDeepLinkBytes) {
+      const std::string raw(static_cast<const char*>(cds->lpData),
+                            static_cast<size_t>(cds->cbData));
+      if (IsValidIncomingDeepLink(raw)) {
+        DispatchIncomingDeepLink(hwnd, raw);
+        return TRUE;
+      }
+    }
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

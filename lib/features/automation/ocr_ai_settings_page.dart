@@ -665,7 +665,7 @@ class _OcrAiSettingsPageState extends ConsumerState<OcrAiSettingsPage> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
     final hasCustomConfig =
         !_baseOcr.isDefault || _baseAi != const AiBillParserConfig();
     final showAiFields = _aiEnabled || _mode == OcrModePreference.aiVision;

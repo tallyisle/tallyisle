@@ -20,42 +20,19 @@ import '../common/desktop_modal_page.dart';
 import '../debt/debt_detail_page.dart';
 import '../debt/debt_editor_page.dart';
 import '../debt/debt_page.dart';
-import '../deposit/fixed_deposit_page.dart';
 import '../installment/installment_page.dart';
 import '../records/record_editor_page.dart';
+import '../savings/savings_deposit_hub_page.dart';
 import '../stats/asset_trend_page.dart';
 import 'archived_assets_sheet.dart';
 import 'asset_detail_page.dart' show AssetDetailPage, creditBalanceLabel;
 import 'asset_editor_page.dart';
 import 'credit_providers.dart';
 
+export '../../app/providers.dart'
+    show assetListDisplayPrefsProvider, saveAssetListDisplayPrefs;
+
 const _uuid = Uuid();
-
-/// Reactive stream of [AssetListDisplayPrefs] from `ti_preference`
-/// (`'asset_list_display_prefs'`).
-final assetListDisplayPrefsProvider = StreamProvider<AssetListDisplayPrefs>((
-  ref,
-) async* {
-  final db = await ref.watch(databaseProvider.future);
-  yield* (db.select(db.preferences)
-        ..where((t) => t.key.equals(prefKeyAssetListDisplayPrefs)))
-      .watchSingleOrNull()
-      .map((row) => AssetListDisplayPrefs.parse(row?.value));
-});
-
-Future<void> saveAssetListDisplayPrefs(
-  AppDatabase db,
-  AssetListDisplayPrefs prefs,
-) async {
-  await db
-      .into(db.preferences)
-      .insertOnConflictUpdate(
-        PreferencesCompanion.insert(
-          key: prefKeyAssetListDisplayPrefs,
-          value: prefs.encode(),
-        ),
-      );
-}
 
 String _assetGroupTitle(String groupKey) => switch (groupKey) {
   'normal' => '资金账户',
@@ -184,21 +161,31 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
 
   Future<void> _reorderGroup(
     String groupKey,
-    List<Asset> currentGroup,
+    List<Asset> fullGroup,
+    List<Asset> visibleGroup,
     int oldIndex,
     int newIndex,
   ) async {
     if (oldIndex < 0 ||
-        oldIndex >= currentGroup.length ||
+        oldIndex >= visibleGroup.length ||
         newIndex < 0 ||
-        newIndex >= currentGroup.length ||
+        newIndex >= visibleGroup.length ||
         oldIndex == newIndex) {
       return;
     }
-    final updated = List<Asset>.of(currentGroup);
-    final moved = updated.removeAt(oldIndex);
-    updated.insert(newIndex, moved);
-    final orderedIds = <int>[for (final a in updated) a.id];
+    final reorderedVisible = List<Asset>.of(visibleGroup);
+    final moved = reorderedVisible.removeAt(oldIndex);
+    reorderedVisible.insert(newIndex, moved);
+    final visibleIdSet = <int>{for (final a in visibleGroup) a.id};
+    var visibleCursor = 0;
+    final updatedFull = <Asset>[
+      for (final a in fullGroup)
+        if (visibleIdSet.contains(a.id))
+          reorderedVisible[visibleCursor++]
+        else
+          a,
+    ];
+    final orderedIds = <int>[for (final a in updatedFull) a.id];
     setState(() => _optimisticOrderByGroup[groupKey] = orderedIds);
     try {
       final service = await ref.read(ledgerServiceProvider.future);
@@ -221,7 +208,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
 
   bool get _isDesktopPopupModal =>
       DesktopAdaptive.useCenteredModalDialog(context) &&
-      ModalRoute.of(context) is PopupRoute;
+      isActivePopupModalRoute(context);
 
   Future<void> _openCreateAsset({int? initialType}) {
     if (!_isDesktopPopupModal && _hasPageRouteRouter) {
@@ -339,13 +326,20 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
     final isExpandedDesktop = DesktopAdaptive.isExpandedDesktop(context);
     final isPopupModal =
         DesktopAdaptive.useCenteredModalDialog(context) &&
-        ModalRoute.of(context) is PopupRoute;
+        isActivePopupModalRoute(context);
+    final showModalCloseButton = isCenteredModalPopupRoute(context);
     final isManagementMode = widget.standaloneManagement || isPopupModal;
     final useMasterDetail = isExpandedDesktop && !isManagementMode;
 
-    final headerHidden = isManagementMode
-        ? hidden
-        : prefs.isOverviewHeaderHidden(globalHideAssetMoney: hidden);
+    final overviewAccountsForMask = (assets.value ?? const <Asset>[]).map(
+      _overviewAccountOf,
+    );
+    final headerHidden = shouldMaskAssetOverviewSummary(
+      accounts: overviewAccountsForMask,
+      hideAssetMoney: hidden,
+      hideOverviewHeader: prefs.hideOverviewHeader,
+      hiddenAmountAssetIds: prefs.hiddenAmountAssetIds,
+    );
 
     String showHeaderVal(BigInt v) => headerHidden ? '***' : formatMinor(v);
     Widget cell(String label, BigInt? v, Key key) => Expanded(
@@ -383,7 +377,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
         backgroundColor: theme.colorScheme.surface,
         surfaceTintColor: Colors.transparent,
         scrolledUnderElevation: 0,
-        leading: isPopupModal ? const CloseButton() : null,
+        leading: showModalCloseButton ? const CloseButton() : null,
         title: Text(isManagementMode ? '账户管理' : '资产'),
         actions: [
           TallyAppBarIconButton(
@@ -480,6 +474,26 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
           final allVisibleEmpty =
               normal.isEmpty && credit.isEmpty && debts.isEmpty;
 
+          bool isZeroIdleAccount(Asset a, {bool isDebtSection = false}) {
+            if (prefs.hiddenAmountAssetIds.contains(a.id)) {
+              return false;
+            }
+            if (isDebtSection || a.type == AssetType.debt) {
+              if (a.status == AssetStatus.settled) return true;
+              if (normalizeCurrency(a.currency) != null) {
+                return a.balanceMinor <= BigInt.zero;
+              }
+              return a.balanceMinor == BigInt.zero;
+            }
+            if (a.type == AssetType.credit) {
+              final summary = ref.watch(creditCardListSummaryProvider(a));
+              return a.balanceMinor == BigInt.zero &&
+                  summary.issuedRemainingAmount == BigInt.zero &&
+                  uncreditedInstallment(a.creditInfo) == BigInt.zero;
+            }
+            return a.balanceMinor == BigInt.zero;
+          }
+
           final orderedSelectable = <Asset>[
             for (final key in prefs.groupOrder)
               if (key == 'normal')
@@ -490,11 +504,32 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
           final selectableAssets = isManagementMode
               ? spendable
               : orderedSelectable;
-          final int? effectiveSelectedAssetId = selectableAssets.isEmpty
-              ? null
-              : (selectableAssets.any((a) => a.id == _selectedAssetId)
-                    ? _selectedAssetId
-                    : selectableAssets.first.id);
+          int? pickDefaultSelectedAssetId() {
+            if (selectableAssets.isEmpty) return null;
+            if (_selectedAssetId != null &&
+                selectableAssets.any((a) => a.id == _selectedAssetId)) {
+              return _selectedAssetId;
+            }
+            if (!isManagementMode) {
+              for (final a in selectableAssets) {
+                final gKey = a.type == AssetType.credit ? 'credit' : 'normal';
+                if (prefs.isGroupCollapsed(gKey)) continue;
+                final zeroFolded =
+                    !hidden &&
+                    prefs.collapseZeroBalanceAssets &&
+                    !_expandedZeroGroups.contains(gKey) &&
+                    isZeroIdleAccount(a);
+                if (!zeroFolded) return a.id;
+              }
+              for (final a in selectableAssets) {
+                final gKey = a.type == AssetType.credit ? 'credit' : 'normal';
+                if (!prefs.isGroupCollapsed(gKey)) return a.id;
+              }
+            }
+            return selectableAssets.first.id;
+          }
+
+          final int? effectiveSelectedAssetId = pickDefaultSelectedAssetId();
 
           final cardColor = _tonalCardColor(theme);
           final cardShape = RoundedRectangleBorder(
@@ -627,8 +662,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
             final isDebt = isDebtSection || a.type == AssetType.debt;
             final isSelectedInPane =
                 useMasterDetail && !isDebt && effectiveSelectedAssetId == a.id;
-            final isCustomHidden =
-                !isManagementMode && prefs.hiddenAmountAssetIds.contains(a.id);
+            final isCustomHidden = prefs.hiddenAmountAssetIds.contains(a.id);
             final effectiveHidden = hidden || isCustomHidden;
             final creditSummary = a.type == AssetType.credit
                 ? ref.watch(creditCardListSummaryProvider(a))
@@ -736,24 +770,6 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
           }) {
             final collapsed = collapsible && prefs.isGroupCollapsed(groupKey);
 
-            bool isZeroIdleAsset(Asset a) {
-              if (!isManagementMode &&
-                  prefs.hiddenAmountAssetIds.contains(a.id)) {
-                return false;
-              }
-              if (isDebtSection || a.type == AssetType.debt) {
-                return a.status == AssetStatus.settled ||
-                    a.balanceMinor <= BigInt.zero;
-              }
-              if (a.type == AssetType.credit) {
-                final summary = ref.watch(creditCardListSummaryProvider(a));
-                return a.balanceMinor == BigInt.zero &&
-                    summary.issuedRemainingAmount == BigInt.zero &&
-                    uncreditedInstallment(a.creditInfo) == BigInt.zero;
-              }
-              return a.balanceMinor == BigInt.zero;
-            }
-
             final checkZeroFold =
                 collapsible &&
                 !collapsed &&
@@ -763,7 +779,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
             final nonZeroItems = <Asset>[];
             if (checkZeroFold) {
               for (final item in items) {
-                if (isZeroIdleAsset(item)) {
+                if (isZeroIdleAccount(item, isDebtSection: isDebtSection)) {
                   zeroCount++;
                 } else {
                   nonZeroItems.add(item);
@@ -774,6 +790,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
             final isZeroGroupExpanded = _expandedZeroGroups.contains(groupKey);
             final showFilteredNonZero =
                 hasZeroFoldToggle && !isZeroGroupExpanded;
+            final visibleItems = showFilteredNonZero ? nonZeroItems : items;
 
             return <Widget>[
               SliverToBoxAdapter(
@@ -798,25 +815,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                       else
                         staticHeader(title, subtitle: subtitle),
                       if (!collapsed) ...[
-                        if (showFilteredNonZero) ...[
-                          if (nonZeroItems.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 2),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  for (var i = 0; i < nonZeroItems.length; i++)
-                                    buildAccountTile(
-                                      nonZeroItems[i],
-                                      index: i,
-                                      isDebtSection: isDebtSection,
-                                      showCreditBadge: showCreditBadge,
-                                      reorderEnabled: false,
-                                    ),
-                                ],
-                              ),
-                            ),
-                        ] else
+                        if (visibleItems.isNotEmpty)
                           ReorderableListView.builder(
                             key: Key('assets-reorder-$groupKey'),
                             shrinkWrap: true,
@@ -825,7 +824,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                             padding: EdgeInsets.only(
                               bottom: hasZeroFoldToggle ? 2 : 4,
                             ),
-                            itemCount: items.length,
+                            itemCount: visibleItems.length,
                             onReorderStart: (_) {
                               if (!isDesktop) {
                                 HapticFeedback.selectionClick();
@@ -836,11 +835,12 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                                 _reorderGroup(
                                   groupKey,
                                   items,
+                                  visibleItems,
                                   oldIndex,
                                   newIndex,
                                 ),
                             itemBuilder: (context, index) => buildAccountTile(
-                              items[index],
+                              visibleItems[index],
                               index: index,
                               isDebtSection: isDebtSection,
                               showCreditBadge: showCreditBadge,
@@ -977,7 +977,8 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                               label: '定期存款',
                               onTap: () => _pushFullPageOrModal(
                                 '/deposits',
-                                () => const FixedDepositPage(),
+                                () =>
+                                    const SavingsDepositHubPage(initialTab: 1),
                               ),
                             ),
                           ],
@@ -1654,7 +1655,9 @@ Widget _buildRightAmountColumn({
   final BigInt? debtDisplayMinor;
   if (isDebt) {
     final displayMinor =
-        asset.status == AssetStatus.settled || asset.balanceMinor < BigInt.zero
+        asset.status == AssetStatus.settled ||
+            (normalizeCurrency(asset.currency) != null &&
+                asset.balanceMinor < BigInt.zero)
         ? BigInt.zero
         : asset.balanceMinor;
     debtDisplayMinor = displayMinor;
@@ -1871,7 +1874,8 @@ class _DesktopAssetTileState extends State<_DesktopAssetTile> {
         final route = ModalRoute.of(context);
         final useImperativeModal =
             (route != null &&
-                (route is PopupRoute || route.settings is! Page)) ||
+                (isActivePopupModalRoute(context) ||
+                    route.settings is! Page)) ||
             GoRouter.maybeOf(context) == null;
         if (!useImperativeModal) {
           await context.push(

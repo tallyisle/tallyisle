@@ -246,8 +246,8 @@ void main() {
       expect(uncreditedInstallment(cardAfterSettle!.creditInfo), BigInt.zero);
       expect(cardAfterSettle.balanceMinor, BigInt.from(-122000));
 
-      // 6. Back to InstallmentPage -> Active tab empty, Finished tab has item!
-      await tester.tap(find.byType(BackButton));
+      // 6. Close centered tablet modal back to InstallmentPage -> Active tab empty, Finished tab has item!
+      await tester.tap(find.byType(CloseButton));
       await settle(tester);
       expect(find.byKey(const Key('installment_empty_active')), findsOneWidget);
 

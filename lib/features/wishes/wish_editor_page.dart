@@ -350,14 +350,15 @@ class _WishEditorPageState extends ConsumerState<WishEditorPage> {
       ],
     );
 
+    final isPopupModal = isCenteredModalPopupRoute(context);
     return PopScope(
       canPop: !_busy,
       child: DesktopModalEscapeScope(
-        enabled: isDesktop,
+        enabled: isPopupModal,
         child: Scaffold(
           key: const Key('wish_editor_page'),
           appBar: AppBar(
-            leading: isDesktop ? const CloseButton() : null,
+            leading: isPopupModal ? const CloseButton() : null,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: Text(_editing ? '编辑心愿' : '新建心愿'),
             actions: [

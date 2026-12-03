@@ -862,14 +862,22 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
                                       maxWidth: 64,
                                     ),
                                     child: Text(
-                                      '-${formatMinor(summary.incomeExpense.expense)}',
+                                      summary.incomeExpense.expense.isNegative
+                                          ? '+${formatMinor(-summary.incomeExpense.expense)}'
+                                          : '-${formatMinor(summary.incomeExpense.expense)}',
                                       textAlign: TextAlign.center,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
                                         fontSize: 9,
                                         height: 1.1,
-                                        color: cellExpenseColor,
+                                        color:
+                                            summary
+                                                .incomeExpense
+                                                .expense
+                                                .isNegative
+                                            ? cellIncomeColor
+                                            : cellExpenseColor,
                                         fontWeight: FontWeight.w500,
                                       ),
                                     ),
@@ -887,14 +895,22 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
                                       maxWidth: 64,
                                     ),
                                     child: Text(
-                                      '+${formatMinor(summary.incomeExpense.income)}',
+                                      summary.incomeExpense.income.isNegative
+                                          ? '-${formatMinor(-summary.incomeExpense.income)}'
+                                          : '+${formatMinor(summary.incomeExpense.income)}',
                                       textAlign: TextAlign.center,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
                                         fontSize: 9,
                                         height: 1.1,
-                                        color: cellIncomeColor,
+                                        color:
+                                            summary
+                                                .incomeExpense
+                                                .income
+                                                .isNegative
+                                            ? cellExpenseColor
+                                            : cellIncomeColor,
                                         fontWeight: FontWeight.w500,
                                       ),
                                     ),
@@ -978,7 +994,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
                       children: [
                         if (summary.expense != BigInt.zero)
                           Text(
-                            '支出 ¥${formatMinor(summary.expense)}',
+                            '支出 ${formatCurrencyMinor(summary.expense)}',
                             maxLines: 1,
                             style: TextStyle(fontSize: 12, color: expenseColor),
                           ),
@@ -987,7 +1003,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
                           const SizedBox(width: 10),
                         if (summary.income != BigInt.zero)
                           Text(
-                            '收入 ¥${formatMinor(summary.income)}',
+                            '收入 ${formatCurrencyMinor(summary.income)}',
                             maxLines: 1,
                             style: TextStyle(fontSize: 12, color: incomeColor),
                           ),
@@ -1062,7 +1078,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
                     children: [
                       if (summary.expense != BigInt.zero)
                         Text(
-                          '支出 ¥${formatMinor(summary.expense)}',
+                          '支出 ${formatCurrencyMinor(summary.expense)}',
                           maxLines: 1,
                           style: TextStyle(fontSize: 12, color: expenseColor),
                         ),
@@ -1071,7 +1087,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
                         const SizedBox(width: 8),
                       if (summary.income != BigInt.zero)
                         Text(
-                          '收入 ¥${formatMinor(summary.income)}',
+                          '收入 ${formatCurrencyMinor(summary.income)}',
                           maxLines: 1,
                           style: TextStyle(fontSize: 12, color: incomeColor),
                         ),

@@ -20,8 +20,8 @@ const List<String> _monoFontFallbackChain = <String>[
   'Noto Sans Mono',
   'PingFang SC',
   'Hiragino Sans GB',
-  'Microsoft YaHei UI',
   'Microsoft YaHei',
+  'Microsoft YaHei UI',
   'Noto Sans CJK SC',
   'Source Han Sans SC',
   'monospace',
@@ -87,7 +87,8 @@ class McpSettingsBodyView extends ConsumerStatefulWidget {
       _McpSettingsBodyViewState();
 }
 
-class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView> {
+class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView>
+    with AutomaticKeepAliveClientMixin {
   final CommandIds _commandIds = CommandIds();
   int _nonce = 0;
   bool _busy = false;
@@ -95,6 +96,9 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView> {
   McpClientConfigFormat _clientFormat = McpClientConfigFormat.http;
   String? _selectedLanIp;
   String? _error;
+
+  @override
+  bool get wantKeepAlive => true;
 
   String _nextCommandId(String op, Object? arg) =>
       _commandIds.forPayload(<Object?>['mcp-ui', op, _nonce++, arg]);
@@ -180,6 +184,7 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final configAsync = ref.watch(mcpServerConfigProvider);
     final statusAsync = ref.watch(mcpRuntimeStatusProvider);
     final isDesktop = DesktopAdaptive.isDesktop(context);

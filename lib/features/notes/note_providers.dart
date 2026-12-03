@@ -18,27 +18,27 @@ final class NoteSearchQuery extends Notifier<String> {
   void clear() => state = '';
 }
 
-final noteSearchQueryProvider = NotifierProvider<NoteSearchQuery, String>(
-  NoteSearchQuery.new,
-);
+final noteSearchQueryProvider =
+    NotifierProvider.autoDispose<NoteSearchQuery, String>(NoteSearchQuery.new);
 
 final allActiveNotesProvider = StreamProvider<List<Note>>((ref) async* {
   final service = await ref.watch(noteServiceProvider.future);
   yield* service.watchActiveNotes();
 });
 
-final filteredActiveNotesProvider = Provider<AsyncValue<List<Note>>>((ref) {
-  final query = ref.watch(noteSearchQueryProvider);
-  final notesAsync = ref.watch(allActiveNotesProvider);
-  return notesAsync.whenData(
-    (notes) => filterNotesByQuery(
-      notes,
-      query,
-      titleOf: (n) => n.title,
-      contentOf: (n) => n.content,
-    ),
-  );
-});
+final filteredActiveNotesProvider =
+    Provider.autoDispose<AsyncValue<List<Note>>>((ref) {
+      final query = ref.watch(noteSearchQueryProvider);
+      final notesAsync = ref.watch(allActiveNotesProvider);
+      return notesAsync.whenData(
+        (notes) => filterNotesByQuery(
+          notes,
+          query,
+          titleOf: (n) => n.title,
+          contentOf: (n) => n.content,
+        ),
+      );
+    });
 
 final trashedNotesProvider = StreamProvider<List<Note>>((ref) async* {
   final service = await ref.watch(noteServiceProvider.future);

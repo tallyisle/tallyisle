@@ -5361,7 +5361,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                   Text(
                     asset == null
                         ? '点击选择'
-                        : '${normalizeCurrency(asset.currency) ?? baseCurrency} ${formatMinor(asset.balanceMinor)}',
+                        : '${normalizeCurrency(asset.currency) ?? baseCurrency} ${watchIsAssetAmountHidden(ref, asset.id) ? '***' : formatMinor(asset.balanceMinor)}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),

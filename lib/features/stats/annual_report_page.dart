@@ -646,15 +646,19 @@ class _YearlyBillView extends StatelessWidget {
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerRight,
                         child: Text(
-                          m.income > BigInt.zero
-                              ? '+¥${formatMinor(m.income)}'
-                              : '-',
+                          m.income == BigInt.zero
+                              ? '-'
+                              : (m.income.isNegative
+                                    ? '-¥${formatMinor(-m.income)}'
+                                    : '+¥${formatMinor(m.income)}'),
                           textAlign: TextAlign.right,
                           maxLines: 1,
                           style: TextStyle(
-                            color: m.income > BigInt.zero
-                                ? incomeColor
-                                : theme.disabledColor,
+                            color: m.income == BigInt.zero
+                                ? theme.disabledColor
+                                : (m.income.isNegative
+                                      ? expenseColor
+                                      : incomeColor),
                             fontSize: 13,
                           ),
                         ),
@@ -667,15 +671,19 @@ class _YearlyBillView extends StatelessWidget {
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerRight,
                         child: Text(
-                          m.expense > BigInt.zero
-                              ? '-¥${formatMinor(m.expense)}'
-                              : '-',
+                          m.expense == BigInt.zero
+                              ? '-'
+                              : (m.expense.isNegative
+                                    ? '+¥${formatMinor(-m.expense)}'
+                                    : '-¥${formatMinor(m.expense)}'),
                           textAlign: TextAlign.right,
                           maxLines: 1,
                           style: TextStyle(
-                            color: m.expense > BigInt.zero
-                                ? expenseColor
-                                : theme.disabledColor,
+                            color: m.expense == BigInt.zero
+                                ? theme.disabledColor
+                                : (m.expense.isNegative
+                                      ? incomeColor
+                                      : expenseColor),
                             fontSize: 13,
                           ),
                         ),
@@ -1259,7 +1267,7 @@ class _AnnualReportHighlightView extends StatelessWidget {
                               fit: BoxFit.scaleDown,
                               alignment: Alignment.centerRight,
                               child: Text(
-                                '¥${formatMinor(cat.amount)}',
+                                formatCurrencyMinor(cat.amount),
                                 maxLines: 1,
                                 style: const TextStyle(
                                   fontWeight: FontWeight.bold,
@@ -1786,8 +1794,12 @@ class AnnualReportOverviewCard extends ConsumerWidget {
                   Expanded(
                     child: _buildMetricCol(
                       '支出',
-                      '-¥${formatMinor(totalExpense)}',
-                      expenseColor,
+                      totalExpense == BigInt.zero
+                          ? '¥0.00'
+                          : (totalExpense.isNegative
+                                ? '+¥${formatMinor(-totalExpense)}'
+                                : '-¥${formatMinor(totalExpense)}'),
+                      totalExpense.isNegative ? incomeColor : expenseColor,
                       mutedColor,
                     ),
                   ),
@@ -1795,8 +1807,12 @@ class AnnualReportOverviewCard extends ConsumerWidget {
                   Expanded(
                     child: _buildMetricCol(
                       '收入',
-                      '+¥${formatMinor(totalIncome)}',
-                      incomeColor,
+                      totalIncome == BigInt.zero
+                          ? '¥0.00'
+                          : (totalIncome.isNegative
+                                ? '-¥${formatMinor(-totalIncome)}'
+                                : '+¥${formatMinor(totalIncome)}'),
+                      totalIncome.isNegative ? expenseColor : incomeColor,
                       mutedColor,
                     ),
                   ),

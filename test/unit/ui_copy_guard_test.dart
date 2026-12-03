@@ -236,6 +236,8 @@ void main() {
       '（默认关闭）',
       '离线绝不',
       '秒开',
+      '(F01)',
+      '（F01）',
     ];
 
     test('lib/features/ non-comment code contains no forbidden UI terms', () {

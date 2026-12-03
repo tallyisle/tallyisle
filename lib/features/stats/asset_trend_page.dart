@@ -4,12 +4,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/adaptive.dart';
-import '../../app/providers.dart' show appSettingsProvider, databaseProvider;
+import '../../app/providers.dart'
+    show appSettingsProvider, assetListDisplayPrefsProvider, databaseProvider;
 import '../../core/money.dart';
 import '../../domain/model/codes.dart';
-import '../../domain/rules/asset_overview.dart' show normalizeCurrency;
+import '../../domain/rules/asset_overview.dart'
+    show
+        AssetListDisplayPrefs,
+        OverviewAccount,
+        normalizeCurrency,
+        shouldMaskAssetOverviewSummary;
 import '../../domain/rules/asset_trend.dart';
 import '../budget/budget_widgets.dart' show tonalCardColor;
+import '../common/common.dart'
+    show formatCurrencyMinor, watchAssetListDisplayPrefs, watchHideAssetMoney;
+import '../common/desktop_modal_page.dart'
+    show DesktopModalEscapeScope, isCenteredModalPopupRoute;
 import '../common/tally_sheet_or_dialog.dart';
 import 'asset_trend_providers.dart';
 
@@ -67,6 +77,33 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
     final accounts = accountsAsync.value ?? const [];
     final distribution = ref.watch(assetDistributionProvider);
     final trendResult = ref.watch(assetTrendResultProvider);
+    final hideGlobal = watchHideAssetMoney(ref);
+    final displayPrefs = watchAssetListDisplayPrefs(ref);
+    final hiddenIds = displayPrefs.hiddenAmountAssetIds;
+
+    final isDistributionMasked = shouldMaskAssetOverviewSummary(
+      accounts: [
+        for (final a in accounts)
+          OverviewAccount(
+            id: a.id,
+            type: a.type,
+            subType: a.subType,
+            balanceMinor: a.balanceMinor,
+            isEffectiveAsset: a.isEffectiveAsset,
+            status: a.status,
+            currency: a.currency,
+            creditInfo: a.creditInfo,
+          ),
+      ],
+      hideAssetMoney: hideGlobal,
+      hideOverviewHeader: displayPrefs.hideOverviewHeader,
+      hiddenAmountAssetIds: hiddenIds,
+    );
+    final isScopeMasked =
+        hideGlobal ||
+        (filter is AssetTrendFilterAllEffective &&
+            displayPrefs.hideOverviewHeader) ||
+        accounts.any((a) => filter.matches(a) && hiddenIds.contains(a.id));
 
     TrendAccount? singleAccount;
     if (filter is AssetTrendFilterSingleAsset) {
@@ -86,9 +123,14 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
     final pageTitle = _buildPageTitle(filter, singleAccount);
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final isExpandedDesktop = DesktopAdaptive.isExpandedDesktop(context);
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
     final distributionWidget = distribution != null
-        ? _buildDistributionCard(context, distribution)
+        ? _buildDistributionCard(
+            context,
+            distribution,
+            masked: isDistributionMasked,
+          )
         : const Center(
             child: Padding(
               padding: EdgeInsets.all(16),
@@ -97,7 +139,12 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
           );
 
     final chartWidget = trendResult != null
-        ? _buildTrendChartCard(context, trendResult, perspective)
+        ? _buildTrendChartCard(
+            context,
+            trendResult,
+            perspective,
+            masked: isScopeMasked,
+          )
         : const Center(
             child: Padding(
               padding: EdgeInsets.all(16),
@@ -106,7 +153,7 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
           );
 
     final flowTableWidget = trendResult != null
-        ? _buildFlowTableCard(context, trendResult)
+        ? _buildFlowTableCard(context, trendResult, masked: isScopeMasked)
         : const SizedBox.shrink();
 
     final stackedScrollContent = SingleChildScrollView(
@@ -143,101 +190,118 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
       ),
     );
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(pageTitle),
-        actions: [
-          IconButton(
-            key: const Key('trend-filter-button'),
-            tooltip: '筛选账户范围',
-            icon: const Icon(Icons.tune),
-            onPressed: () => _showScopePickerDialog(context, accounts, filter),
-          ),
-        ],
-      ),
-      body: isExpandedDesktop
-          ? Column(
-              children: [
-                Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1440),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 8,
+    return DesktopModalEscapeScope(
+      enabled: isPopupModal,
+      child: Scaffold(
+        appBar: AppBar(
+          leading: isPopupModal ? const CloseButton() : null,
+          title: Text(pageTitle),
+          actions: [
+            IconButton(
+              key: const Key('trend-filter-button'),
+              tooltip: '筛选账户范围',
+              icon: const Icon(Icons.tune),
+              onPressed: () =>
+                  _showScopePickerDialog(context, accounts, filter),
+            ),
+          ],
+        ),
+        body: isExpandedDesktop
+            ? Column(
+                children: [
+                  Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 1440),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: _buildYearSelector(context, selectedYear),
+                            ),
+                            if (filter is! AssetTrendFilterSingleAsset) ...[
+                              const SizedBox(width: 16),
+                              SizedBox(
+                                width: 280,
+                                child: _buildPerspectiveSegment(
+                                  context,
+                                  perspective,
+                                ),
+                              ),
+                            ] else if (isForeignCurrency) ...[
+                              const SizedBox(width: 16),
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 340,
+                                ),
+                                child: _buildCurrencySwitchRow(
+                                  context,
+                                  singleAccount,
+                                  useOriginalCurrency,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: _buildYearSelector(context, selectedYear),
-                          ),
-                          if (filter is! AssetTrendFilterSingleAsset) ...[
-                            const SizedBox(width: 16),
-                            SizedBox(
-                              width: 280,
-                              child: _buildPerspectiveSegment(
-                                context,
-                                perspective,
+                    ),
+                  ),
+                  Expanded(
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 1440),
+                        child: Row(
+                          key: const Key('asset-trend-desktop-split'),
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              flex: 48,
+                              child: ListView(
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  14,
+                                  8,
+                                  24,
+                                ),
+                                children: [
+                                  distributionWidget,
+                                  const SizedBox(height: 16),
+                                  chartWidget,
+                                ],
                               ),
                             ),
-                          ] else if (isForeignCurrency) ...[
-                            const SizedBox(width: 16),
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 340),
-                              child: _buildCurrencySwitchRow(
-                                context,
-                                singleAccount,
-                                useOriginalCurrency,
+                            const VerticalDivider(width: 1),
+                            Expanded(
+                              flex: 52,
+                              child: ListView(
+                                padding: const EdgeInsets.fromLTRB(
+                                  8,
+                                  14,
+                                  16,
+                                  24,
+                                ),
+                                children: [flowTableWidget],
                               ),
                             ),
                           ],
-                        ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-                Expanded(
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 1440),
-                      child: Row(
-                        key: const Key('asset-trend-desktop-split'),
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Expanded(
-                            flex: 48,
-                            child: ListView(
-                              padding: const EdgeInsets.fromLTRB(16, 14, 8, 24),
-                              children: [
-                                distributionWidget,
-                                const SizedBox(height: 16),
-                                chartWidget,
-                              ],
-                            ),
-                          ),
-                          const VerticalDivider(width: 1),
-                          Expanded(
-                            flex: 52,
-                            child: ListView(
-                              padding: const EdgeInsets.fromLTRB(8, 14, 16, 24),
-                              children: [flowTableWidget],
-                            ),
-                          ),
-                        ],
+                ],
+              )
+            : (isDesktop
+                  ? Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 760),
+                        child: stackedScrollContent,
                       ),
-                    ),
-                  ),
-                ),
-              ],
-            )
-          : (isDesktop
-                ? Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 760),
-                      child: stackedScrollContent,
-                    ),
-                  )
-                : stackedScrollContent),
+                    )
+                  : stackedScrollContent),
+      ),
     );
   }
 
@@ -436,8 +500,9 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
 
   Widget _buildDistributionCard(
     BuildContext context,
-    AssetDistributionResult dist,
-  ) {
+    AssetDistributionResult dist, {
+    bool masked = false,
+  }) {
     final theme = Theme.of(context);
     final isLiab = _showLiabilitiesInCard1;
     final items = isLiab ? dist.liabilityItems : dist.positiveItems;
@@ -528,6 +593,7 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
                     colors: colors,
                     totalMinor: totalMinor,
                     totalLabel: totalLabel,
+                    masked: masked,
                     textColor: theme.colorScheme.onSurface,
                     trackColor: theme.colorScheme.surfaceContainerHighest,
                   ),
@@ -573,7 +639,7 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
                       ),
                       const SizedBox(width: 8),
                       Text(
-                        '$pct%',
+                        masked ? '***' : '$pct%',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
@@ -585,7 +651,9 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
                           fit: BoxFit.scaleDown,
                           alignment: Alignment.centerRight,
                           child: Text(
-                            '¥${Money.minor(item.amountMinor).decimal}',
+                            masked
+                                ? '***'
+                                : formatCurrencyMinor(item.amountMinor),
                             maxLines: 1,
                             style: theme.textTheme.bodyMedium?.copyWith(
                               fontWeight: FontWeight.bold,
@@ -606,8 +674,9 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
   Widget _buildTrendChartCard(
     BuildContext context,
     AssetTrendResult result,
-    AssetTrendPerspective perspective,
-  ) {
+    AssetTrendPerspective perspective, {
+    bool masked = false,
+  }) {
     final theme = Theme.of(context);
     final cardTitle = result.isCredit
         ? '欠款趋势'
@@ -699,6 +768,7 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
                           selectedIndex: _selectedChartIndex,
                           isCredit: result.isCredit,
                           symbol: result.currencySymbol,
+                          masked: masked,
                           lineColor: theme.colorScheme.primary,
                           gridColor: theme.colorScheme.outlineVariant,
                           textColor: theme.colorScheme.onSurfaceVariant,
@@ -755,7 +825,11 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
     setState(() => _selectedChartIndex = index);
   }
 
-  Widget _buildFlowTableCard(BuildContext context, AssetTrendResult result) {
+  Widget _buildFlowTableCard(
+    BuildContext context,
+    AssetTrendResult result, {
+    bool masked = false,
+  }) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final inflowColor = isDark ? Colors.green.shade300 : Colors.green.shade700;
@@ -797,11 +871,13 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
                 separatorBuilder: (_, __) => const SizedBox(height: 8),
                 itemBuilder: (context, index) {
                   final row = rows[index];
-                  final formattedBal = formatTrendBalance(
-                    row.balanceMinor,
-                    isCredit: result.isCredit,
-                    symbol: result.currencySymbol,
-                  );
+                  final formattedBal = masked
+                      ? (result.isCredit ? '欠款：***' : '余额：***')
+                      : formatTrendBalance(
+                          row.balanceMinor,
+                          isCredit: result.isCredit,
+                          symbol: result.currencySymbol,
+                        );
                   final inflowStr = Money.minor(row.inflowMinor).decimal;
                   final outflowStr = Money.minor(row.outflowMinor).decimal;
 
@@ -846,18 +922,22 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Text(
-                                    '流入：${result.currencySymbol}$inflowStr',
+                                    masked
+                                        ? '流入：***'
+                                        : '流入：${result.currencySymbol}$inflowStr',
                                     maxLines: 1,
                                     style: theme.textTheme.bodySmall?.copyWith(
-                                      color: inflowColor,
+                                      color: masked ? null : inflowColor,
                                     ),
                                   ),
                                   const SizedBox(width: 8),
                                   Text(
-                                    '流出：${result.currencySymbol}$outflowStr',
+                                    masked
+                                        ? '流出：***'
+                                        : '流出：${result.currencySymbol}$outflowStr',
                                     maxLines: 1,
                                     style: theme.textTheme.bodySmall?.copyWith(
-                                      color: outflowColor,
+                                      color: masked ? null : outflowColor,
                                     ),
                                   ),
                                 ],
@@ -1049,39 +1129,68 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
             padding: EdgeInsets.symmetric(horizontal: 16, vertical: 6),
             child: Text('单个账户', style: TextStyle(fontWeight: FontWeight.bold)),
           ),
-          for (final a in accounts)
-            ListTile(
-              leading: Icon(
-                a.isCredit
-                    ? Icons.credit_card
-                    : Icons.account_balance_wallet_outlined,
-              ),
-              title: Text(a.name),
-              subtitle: a.status == AssetStatus.hidden
-                  ? Text(
-                      '已隐藏',
-                      style: TextStyle(
-                        color: sheetIsDark
-                            ? Colors.orange.shade300
-                            : Colors.orange.shade800,
-                      ),
-                    )
-                  : (a.currency != null ? Text(a.currency!) : null),
-              trailing: Text(
-                a.isCredit
-                    ? formatTrendBalance(a.balanceMinor, isCredit: true)
-                    : '¥${Money.minor(a.balanceMinor).decimal}',
-              ),
-              selected:
-                  currentFilter is AssetTrendFilterSingleAsset &&
-                  currentFilter.assetId == a.id,
-              onTap: () {
-                ref
-                    .read(trendFilterProvider.notifier)
-                    .setFilter(AssetTrendFilter.singleAsset(a.id));
-                Navigator.pop(pickerContext);
-              },
-            ),
+          Consumer(
+            builder: (ctx, modalRef, _) {
+              final hideGlobal = watchHideAssetMoney(modalRef);
+              final hiddenIds = watchAssetListDisplayPrefs(
+                modalRef,
+              ).hiddenAmountAssetIds;
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final a in accounts)
+                    Builder(
+                      builder: (_) {
+                        final accSymbol = currencySymbolOf(a.currency);
+                        final isAccMasked =
+                            hideGlobal || hiddenIds.contains(a.id);
+                        return ListTile(
+                          leading: Icon(
+                            a.isCredit
+                                ? Icons.credit_card
+                                : Icons.account_balance_wallet_outlined,
+                          ),
+                          title: Text(a.name),
+                          subtitle: a.status == AssetStatus.hidden
+                              ? Text(
+                                  '已隐藏',
+                                  style: TextStyle(
+                                    color: sheetIsDark
+                                        ? Colors.orange.shade300
+                                        : Colors.orange.shade800,
+                                  ),
+                                )
+                              : (a.currency != null ? Text(a.currency!) : null),
+                          trailing: Text(
+                            isAccMasked
+                                ? '***'
+                                : (a.isCredit
+                                      ? formatTrendBalance(
+                                          a.balanceMinor,
+                                          isCredit: true,
+                                          symbol: accSymbol,
+                                        )
+                                      : formatCurrencyMinor(
+                                          a.balanceMinor,
+                                          accSymbol,
+                                        )),
+                          ),
+                          selected:
+                              currentFilter is AssetTrendFilterSingleAsset &&
+                              currentFilter.assetId == a.id,
+                          onTap: () {
+                            ref
+                                .read(trendFilterProvider.notifier)
+                                .setFilter(AssetTrendFilter.singleAsset(a.id));
+                            Navigator.pop(pickerContext);
+                          },
+                        );
+                      },
+                    ),
+                ],
+              );
+            },
+          ),
         ],
       );
     }
@@ -1110,6 +1219,7 @@ class _DonutChartPainter extends CustomPainter {
     required this.colors,
     required this.totalMinor,
     required this.totalLabel,
+    this.masked = false,
     required this.textColor,
     required this.trackColor,
   });
@@ -1118,6 +1228,7 @@ class _DonutChartPainter extends CustomPainter {
   final List<Color> colors;
   final BigInt totalMinor;
   final String totalLabel;
+  final bool masked;
   final Color textColor;
   final Color trackColor;
 
@@ -1134,7 +1245,7 @@ class _DonutChartPainter extends CustomPainter {
 
     canvas.drawCircle(center, radius, basePaint);
 
-    if (items.isNotEmpty && totalMinor > BigInt.zero) {
+    if (!masked && items.isNotEmpty && totalMinor > BigInt.zero) {
       var startAngle = -math.pi / 2;
       for (var i = 0; i < items.length; i++) {
         final item = items[i];
@@ -1171,7 +1282,7 @@ class _DonutChartPainter extends CustomPainter {
             ),
           ),
           TextSpan(
-            text: '¥${Money.minor(totalMinor).decimal}',
+            text: masked ? '***' : formatCurrencyMinor(totalMinor),
             style: TextStyle(
               color: textColor,
               fontSize: 16,
@@ -1205,6 +1316,7 @@ class _LineChartPainter extends CustomPainter {
     required this.selectedIndex,
     required this.isCredit,
     required this.symbol,
+    this.masked = false,
     required this.lineColor,
     required this.gridColor,
     required this.textColor,
@@ -1215,6 +1327,7 @@ class _LineChartPainter extends CustomPainter {
   final int? selectedIndex;
   final bool isCredit;
   final String symbol;
+  final bool masked;
   final Color lineColor;
   final Color gridColor;
   final Color textColor;
@@ -1232,9 +1345,9 @@ class _LineChartPainter extends CustomPainter {
     final width = size.width - paddingLeft - paddingRight;
     final height = size.height - paddingTop - paddingBottom;
 
-    final balances = points
-        .map((p) => p.balanceMinor.toDouble() / 100.0)
-        .toList();
+    final balances = masked
+        ? List<double>.filled(points.length, 0.0)
+        : points.map((p) => p.balanceMinor.toDouble() / 100.0).toList();
     var minBal = balances.reduce(math.min);
     var maxBal = balances.reduce(math.max);
 
@@ -1275,7 +1388,7 @@ class _LineChartPainter extends CustomPainter {
 
       final labelPainter = TextPainter(
         text: TextSpan(
-          text: yBal.toStringAsFixed(0),
+          text: masked ? '***' : yBal.toStringAsFixed(0),
           style: TextStyle(
             color: textColor.withValues(alpha: 0.6),
             fontSize: 10,
@@ -1399,11 +1512,13 @@ class _LineChartPainter extends CustomPainter {
       canvas.drawCircle(Offset(selX, selY), 5, Paint()..color = lineColor);
 
       // Tooltip Text
-      final formatted = formatTrendBalance(
-        selPoint.balanceMinor,
-        isCredit: isCredit,
-        symbol: symbol,
-      );
+      final formatted = masked
+          ? (isCredit ? '欠款：***' : '余额：***')
+          : formatTrendBalance(
+              selPoint.balanceMinor,
+              isCredit: isCredit,
+              symbol: symbol,
+            );
       final tipSpan = TextSpan(
         text: '${selPoint.yearMonth}\n$formatted',
         style: const TextStyle(
@@ -1463,7 +1578,7 @@ class AssetTrendOverviewCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final dist = ref.watch(assetDistributionProvider);
-    final hideMoney =
+    final hideGlobal =
         (ref.exists(databaseProvider) || ref.exists(appSettingsProvider))
         ? ref.watch(
             appSettingsProvider.select(
@@ -1471,12 +1586,40 @@ class AssetTrendOverviewCard extends ConsumerWidget {
             ),
           )
         : false;
+    final displayPrefs =
+        (ref.exists(databaseProvider) ||
+            ref.exists(assetListDisplayPrefsProvider))
+        ? (ref.watch(assetListDisplayPrefsProvider).value ??
+              AssetListDisplayPrefs.defaults)
+        : AssetListDisplayPrefs.defaults;
+    final trendAccounts =
+        (ref.exists(databaseProvider) || ref.exists(trendAccountsProvider))
+        ? (ref.watch(trendAccountsProvider).value ?? const <TrendAccount>[])
+        : const <TrendAccount>[];
+    final hideMoney = shouldMaskAssetOverviewSummary(
+      accounts: [
+        for (final a in trendAccounts)
+          OverviewAccount(
+            id: a.id,
+            type: a.type,
+            subType: a.subType,
+            balanceMinor: a.balanceMinor,
+            isEffectiveAsset: a.isEffectiveAsset,
+            status: a.status,
+            currency: a.currency,
+            creditInfo: a.creditInfo,
+          ),
+      ],
+      hideAssetMoney: hideGlobal,
+      hideOverviewHeader: displayPrefs.hideOverviewHeader,
+      hiddenAmountAssetIds: displayPrefs.hiddenAmountAssetIds,
+    );
 
     final netWorth = dist?.netAssetMinor ?? BigInt.zero;
     final totalAsset = dist?.positiveTotalMinor ?? BigInt.zero;
     final totalLiability = dist?.liabilityTotalMinor ?? BigInt.zero;
 
-    final ratio = totalAsset > BigInt.zero
+    final ratio = !hideMoney && totalAsset > BigInt.zero
         ? (netWorth.toDouble() / totalAsset.toDouble()).clamp(0.0, 1.0)
         : 0.0;
     // Cap at 0.98 if between 0.98 and 1.0 to preserve ring gap
@@ -1513,7 +1656,7 @@ class AssetTrendOverviewCard extends ConsumerWidget {
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
                       child: Text(
-                        hideMoney ? '***' : '¥${Money.minor(netWorth).decimal}',
+                        hideMoney ? '***' : formatCurrencyMinor(netWorth),
                         maxLines: 1,
                         style: theme.textTheme.headlineSmall?.copyWith(
                           fontWeight: FontWeight.bold,
@@ -1530,19 +1673,21 @@ class AssetTrendOverviewCard extends ConsumerWidget {
                           Text(
                             hideMoney
                                 ? '总资产 ***'
-                                : '总资产 ¥${Money.minor(totalAsset).decimal}',
+                                : '总资产 ${formatCurrencyMinor(totalAsset)}',
                             maxLines: 1,
                             style: theme.textTheme.bodySmall,
                           ),
-                          if (totalLiability > BigInt.zero) ...[
+                          if (hideMoney || totalLiability > BigInt.zero) ...[
                             const SizedBox(width: 12),
                             Text(
                               hideMoney
                                   ? '总负债 ***'
-                                  : '总负债 ¥${Money.minor(totalLiability).decimal}',
+                                  : '总负债 ${formatCurrencyMinor(totalLiability)}',
                               maxLines: 1,
                               style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.error,
+                                color: hideMoney
+                                    ? theme.colorScheme.onSurfaceVariant
+                                    : theme.colorScheme.error,
                               ),
                             ),
                           ],

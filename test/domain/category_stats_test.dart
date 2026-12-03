@@ -1008,5 +1008,31 @@ void main() {
       expect(resNoUnlinked.rows.map((r) => r.assetId).toList(), [3, 1, 2, 4]);
       expect(resNoUnlinked.totalMinor, BigInt.from(63000));
     });
+
+    test(
+      'formatBasisPoints and formatSignedTenthsPercentFromBasisPoints handle negative non-hundred basis points and HALF_UP zero rounding (A-09)',
+      () {
+        expect(formatBasisPoints(0), '0.00%');
+        expect(formatBasisPoints(5), '0.05%');
+        expect(formatBasisPoints(9662), '96.62%');
+        expect(formatBasisPoints(-1), '-0.01%');
+        expect(formatBasisPoints(-30), '-0.30%');
+        expect(formatBasisPoints(-99), '-0.99%');
+        expect(formatBasisPoints(-100), '-1.00%');
+        expect(formatBasisPoints(-130), '-1.30%');
+        expect(formatBasisPoints(-1005), '-10.05%');
+
+        expect(formatSignedTenthsPercentFromBasisPoints(0), '0.0%');
+        expect(formatSignedTenthsPercentFromBasisPoints(4), '0.0%');
+        expect(formatSignedTenthsPercentFromBasisPoints(-4), '0.0%');
+        expect(formatSignedTenthsPercentFromBasisPoints(5), '+0.1%');
+        expect(formatSignedTenthsPercentFromBasisPoints(-5), '-0.1%');
+        expect(formatSignedTenthsPercentFromBasisPoints(15), '+0.2%');
+        expect(formatSignedTenthsPercentFromBasisPoints(-15), '-0.2%');
+        expect(formatSignedTenthsPercentFromBasisPoints(-30), '-0.3%');
+        expect(formatSignedTenthsPercentFromBasisPoints(1234), '+12.3%');
+        expect(formatSignedTenthsPercentFromBasisPoints(-1235), '-12.4%');
+      },
+    );
   });
 }

@@ -37,7 +37,7 @@ Color _tonalCardColor(ThemeData theme) {
 /// Prominent banner for the earliest issued unpaid/overdue credit statement
 /// (docs/modules/credit-account.md R5). Rendered right beneath the compact
 /// header card when present, and takes zero space otherwise.
-class CreditPendingBanner extends StatelessWidget {
+class CreditPendingBanner extends ConsumerWidget {
   const CreditPendingBanner({
     super.key,
     required this.asset,
@@ -50,8 +50,9 @@ class CreditPendingBanner extends StatelessWidget {
   final ValueChanged<BigInt>? onRepay;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
+    final hideAmount = watchIsAssetAmountHidden(ref, asset.id);
     final isOverdue = banner.isOverdue;
     final bgColor = isOverdue
         ? theme.colorScheme.errorContainer
@@ -84,7 +85,7 @@ class CreditPendingBanner extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    '第 ${banner.period.periodIndex} 期账单待还 ${formatMinor(banner.remainingAmount)}',
+                    '第 ${banner.period.periodIndex} 期账单待还 ${hideAmount ? '***' : formatMinor(banner.remainingAmount)}',
                     style: theme.textTheme.titleSmall?.copyWith(
                       color: fgColor,
                       fontWeight: FontWeight.bold,
@@ -426,7 +427,7 @@ class _CreditSectionState extends ConsumerState<CreditSection> {
   }
 }
 
-class _CreditStatementAccordionCard extends StatelessWidget {
+class _CreditStatementAccordionCard extends ConsumerWidget {
   const _CreditStatementAccordionCard({
     required this.asset,
     required this.item,
@@ -450,9 +451,10 @@ class _CreditStatementAccordionCard extends StatelessWidget {
   final ValueChanged<String>? onOpenRecord;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final hideAmount = watchIsAssetAmountHidden(ref, asset.id);
     final p = item.period;
     final hasUnpaidIssued = item.isIssued && item.remainingAmount > BigInt.zero;
 
@@ -579,14 +581,20 @@ class _CreditStatementAccordionCard extends StatelessWidget {
                             fit: BoxFit.scaleDown,
                             alignment: Alignment.centerRight,
                             child: Text(
-                              formatMinor(item.statementAmount),
+                              hideAmount
+                                  ? '***'
+                                  : formatMinor(item.statementAmount),
                               maxLines: 1,
                               softWrap: false,
                               style: theme.textTheme.bodyMedium?.copyWith(
-                                fontWeight: item.statementAmount == BigInt.zero
+                                fontWeight:
+                                    !hideAmount &&
+                                        item.statementAmount == BigInt.zero
                                     ? FontWeight.normal
                                     : FontWeight.w600,
-                                color: item.statementAmount == BigInt.zero
+                                color:
+                                    hideAmount ||
+                                        item.statementAmount == BigInt.zero
                                     ? scheme.onSurfaceVariant
                                     : scheme.onSurface,
                                 fontFeatures: const [
@@ -618,10 +626,12 @@ class _CreditStatementAccordionCard extends StatelessWidget {
                         Expanded(
                           child: _StatementMetricCell(
                             label: '账单金额',
-                            value: formatMinor(item.statementAmount),
+                            value: hideAmount
+                                ? '***'
+                                : formatMinor(item.statementAmount),
                             bold: true,
                             footnote: item.installmentAmount > BigInt.zero
-                                ? '含分期 ${formatMinor(item.installmentAmount)}'
+                                ? '含分期 ${hideAmount ? '***' : formatMinor(item.installmentAmount)}'
                                 : null,
                           ),
                         ),
@@ -629,16 +639,22 @@ class _CreditStatementAccordionCard extends StatelessWidget {
                         Expanded(
                           child: _StatementMetricCell(
                             label: '已还金额',
-                            value: formatMinor(item.repaidAmount),
+                            value: hideAmount
+                                ? '***'
+                                : formatMinor(item.repaidAmount),
                           ),
                         ),
                         const SizedBox(width: 6),
                         Expanded(
                           child: _StatementMetricCell(
                             label: '剩余待还',
-                            value: formatMinor(item.remainingAmount),
+                            value: hideAmount
+                                ? '***'
+                                : formatMinor(item.remainingAmount),
                             bold: item.remainingAmount > BigInt.zero,
-                            valueColor: item.remainingAmount > BigInt.zero
+                            valueColor:
+                                !hideAmount &&
+                                    item.remainingAmount > BigInt.zero
                                 ? scheme.error
                                 : null,
                           ),

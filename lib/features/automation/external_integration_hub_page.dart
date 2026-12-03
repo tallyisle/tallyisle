@@ -36,7 +36,9 @@ class _ExternalIntegrationHubPageState
   bool _widgetsSyncing = false;
 
   void _syncController({required int nextCount, required int desiredIndex}) {
-    final clampedIndex = desiredIndex.clamp(0, nextCount - 1);
+    final clampedIndex = (desiredIndex < 0 || desiredIndex >= nextCount)
+        ? 0
+        : desiredIndex;
     if (_tabController != null && _tabCount == nextCount) {
       if (_tabController!.index != clampedIndex) {
         _tabController!.animateTo(clampedIndex);
@@ -94,7 +96,7 @@ class _ExternalIntegrationHubPageState
   @override
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isDesktop && ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
     final showWidgets = _tabCount == 3;
     final controller = _tabController!;
 

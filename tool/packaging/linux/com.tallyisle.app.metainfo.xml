@@ -16,7 +16,6 @@
   <provides>
     <binary>tallyisle</binary>
     <mediatype>x-scheme-handler/tallyisle</mediatype>
-    <mediatype>application/x-tallyisle-backup</mediatype>
   </provides>
   <categories>
     <category>Office</category>

@@ -10,6 +10,7 @@ import '../../domain/model/codes.dart';
 import '../../domain/rules/fixed_deposit.dart';
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
+import '../backup/backup_providers.dart' show initialStartupSyncPendingProvider;
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import '../records/record_detail_page.dart';
@@ -41,50 +42,55 @@ class _FixedDepositPageState extends ConsumerState<FixedDepositPage> {
   @override
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    return Scaffold(
-      appBar: AppBar(
-        scrolledUnderElevation: isDesktop ? 0 : null,
-        title: const Text('定期存款'),
-        actions: [
-          IconButton(
-            key: const Key('deposit_refresh_button'),
-            tooltip: '结算并刷新',
-            onPressed: _settling
-                ? null
-                : () => _bodyKey.currentState?.triggerSettle(),
-            icon: const Icon(Icons.refresh),
-          ),
-          if (isDesktop)
-            Padding(
-              padding: const EdgeInsets.only(right: 12),
-              child: TallySoftButton.icon(
+    final isPopupModal = isCenteredModalPopupRoute(context);
+    return DesktopModalEscapeScope(
+      enabled: isPopupModal,
+      child: Scaffold(
+        appBar: AppBar(
+          leading: isPopupModal ? const CloseButton() : null,
+          scrolledUnderElevation: isDesktop ? 0 : null,
+          title: const Text('定期存款'),
+          actions: [
+            IconButton(
+              key: const Key('deposit_refresh_button'),
+              tooltip: '结算并刷新',
+              onPressed: _settling
+                  ? null
+                  : () => _bodyKey.currentState?.triggerSettle(),
+              icon: const Icon(Icons.refresh),
+            ),
+            if (isDesktop)
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: TallySoftButton.icon(
+                  key: const Key('add_deposit_fab'),
+                  compact: true,
+                  onPressed: () => _bodyKey.currentState?.openCreate(),
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('新建定存'),
+                ),
+              ),
+          ],
+        ),
+        floatingActionButton: isDesktop
+            ? null
+            : FloatingActionButton.extended(
                 key: const Key('add_deposit_fab'),
-                compact: true,
+                heroTag: 'fab-fixed-deposit',
                 onPressed: () => _bodyKey.currentState?.openCreate(),
-                icon: const Icon(Icons.add, size: 18),
+                icon: const Icon(Icons.add),
                 label: const Text('新建定存'),
               ),
-            ),
-        ],
-      ),
-      floatingActionButton: isDesktop
-          ? null
-          : FloatingActionButton.extended(
-              key: const Key('add_deposit_fab'),
-              heroTag: 'fab-fixed-deposit',
-              onPressed: () => _bodyKey.currentState?.openCreate(),
-              icon: const Icon(Icons.add),
-              label: const Text('新建定存'),
-            ),
-      body: FixedDepositBodyView(
-        key: _bodyKey,
-        initialAssetId: widget.initialAssetId,
-        onRecordTap: widget.onRecordTap,
-        onSettlingChanged: (v) {
-          if (_settling != v && mounted) {
-            setState(() => _settling = v);
-          }
-        },
+        body: FixedDepositBodyView(
+          key: _bodyKey,
+          initialAssetId: widget.initialAssetId,
+          onRecordTap: widget.onRecordTap,
+          onSettlingChanged: (v) {
+            if (_settling != v && mounted) {
+              setState(() => _settling = v);
+            }
+          },
+        ),
       ),
     );
   }
@@ -109,16 +115,21 @@ class FixedDepositBodyView extends ConsumerStatefulWidget {
       FixedDepositBodyViewState();
 }
 
-class FixedDepositBodyViewState extends ConsumerState<FixedDepositBodyView> {
+class FixedDepositBodyViewState extends ConsumerState<FixedDepositBodyView>
+    with AutomaticKeepAliveClientMixin {
   final _ids = CommandIds();
   int? _selectedAssetId;
   bool _settling = false;
+
+  @override
+  bool get wantKeepAlive => true;
 
   @override
   void initState() {
     super.initState();
     _selectedAssetId = widget.initialAssetId;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || ref.read(initialStartupSyncPendingProvider)) return;
       unawaited(triggerSettle());
     });
   }
@@ -126,8 +137,7 @@ class FixedDepositBodyViewState extends ConsumerState<FixedDepositBodyView> {
   @override
   void didUpdateWidget(covariant FixedDepositBodyView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.initialAssetId != widget.initialAssetId &&
-        widget.initialAssetId != null) {
+    if (oldWidget.initialAssetId != widget.initialAssetId) {
       _selectedAssetId = widget.initialAssetId;
     }
   }
@@ -250,16 +260,26 @@ class FixedDepositBodyViewState extends ConsumerState<FixedDepositBodyView> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final hideGlobal = watchHideAssetMoney(ref);
+    final displayPrefs = watchAssetListDisplayPrefs(ref);
     final overviewAsync = ref.watch(
       fixedDepositOverviewProvider(_selectedAssetId),
     );
 
     return KeyedSubtree(
       key: const Key('fixed_deposit_page'),
-      child: asyncBody(
-        overviewAsync,
-        (overview) => Center(
+      child: asyncBody(overviewAsync, (overview) {
+        final hideSummary =
+            hideGlobal ||
+            displayPrefs.hideOverviewHeader ||
+            (_selectedAssetId != null &&
+                displayPrefs.hiddenAmountAssetIds.contains(_selectedAssetId)) ||
+            overview.entries.any(
+              (e) => displayPrefs.hiddenAmountAssetIds.contains(e.asset.id),
+            );
+        return Center(
           child: ConstrainedBox(
             constraints: BoxConstraints(maxWidth: isDesktop ? 800 : 720),
             child: ListView(
@@ -275,7 +295,10 @@ class FixedDepositBodyViewState extends ConsumerState<FixedDepositBodyView> {
                     },
                   ),
                 const SizedBox(height: 8),
-                _DepositSummaryCard(header: overview.header),
+                _DepositSummaryCard(
+                  header: overview.header,
+                  masked: hideSummary,
+                ),
                 const SizedBox(height: 16),
                 if (overview.entries.isEmpty)
                   const _EmptyDepositView()
@@ -285,6 +308,11 @@ class FixedDepositBodyViewState extends ConsumerState<FixedDepositBodyView> {
                       padding: const EdgeInsets.only(bottom: 12),
                       child: _DepositEntryCard(
                         entry: entry,
+                        masked:
+                            hideGlobal ||
+                            displayPrefs.hiddenAmountAssetIds.contains(
+                              entry.asset.id,
+                            ),
                         onEdit: () => _openEdit(entry),
                         onDelete: () => _deleteDeposit(entry),
                         onTapIncomeChip: () => _onTapIncomeChip(entry),
@@ -293,8 +321,8 @@ class FixedDepositBodyViewState extends ConsumerState<FixedDepositBodyView> {
               ],
             ),
           ),
-        ),
-      ),
+        );
+      }),
     );
   }
 }
@@ -333,9 +361,10 @@ class _AssetFilterBar extends StatelessWidget {
 }
 
 class _DepositSummaryCard extends StatelessWidget {
-  const _DepositSummaryCard({required this.header});
+  const _DepositSummaryCard({required this.header, this.masked = false});
 
   final FixedDepositHeaderSummary header;
+  final bool masked;
 
   @override
   Widget build(BuildContext context) {
@@ -356,7 +385,9 @@ class _DepositSummaryCard extends StatelessWidget {
               child: _MetricColumn(
                 label: '累计定存本金',
                 valueKey: const Key('deposit_total_principal'),
-                valueText: '¥${formatMinor(header.totalPrincipalMinor)}',
+                valueText: masked
+                    ? '***'
+                    : formatCurrencyMinor(header.totalPrincipalMinor),
                 style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.bold,
                 ),
@@ -366,7 +397,9 @@ class _DepositSummaryCard extends StatelessWidget {
               child: _MetricColumn(
                 label: '待收利息收益',
                 valueKey: const Key('deposit_pending_income'),
-                valueText: '¥${formatMinor(header.pendingIncomeMinor)}',
+                valueText: masked
+                    ? '***'
+                    : formatCurrencyMinor(header.pendingIncomeMinor),
                 style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.bold,
                   color: theme.colorScheme.primary,
@@ -377,7 +410,9 @@ class _DepositSummaryCard extends StatelessWidget {
               child: _MetricColumn(
                 label: '已获结清收益',
                 valueKey: const Key('deposit_settled_income'),
-                valueText: '¥${formatMinor(header.settledIncomeMinor)}',
+                valueText: masked
+                    ? '***'
+                    : formatCurrencyMinor(header.settledIncomeMinor),
                 style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.bold,
                   color: theme.colorScheme.tertiary,
@@ -444,12 +479,14 @@ class _EmptyDepositView extends StatelessWidget {
 class _DepositEntryCard extends StatelessWidget {
   const _DepositEntryCard({
     required this.entry,
+    this.masked = false,
     required this.onEdit,
     required this.onDelete,
     required this.onTapIncomeChip,
   });
 
   final FixedDepositEntry entry;
+  final bool masked;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
   final VoidCallback onTapIncomeChip;
@@ -542,7 +579,9 @@ class _DepositEntryCard extends StatelessWidget {
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
                       child: Text(
-                        '本金 $currPrefix${formatMinor(item.moneyMinor)}',
+                        masked
+                            ? '本金 ***'
+                            : '本金 $currPrefix${formatMinor(item.moneyMinor)}',
                         maxLines: 1,
                         softWrap: false,
                         style: theme.textTheme.bodyLarge?.copyWith(
@@ -569,7 +608,9 @@ class _DepositEntryCard extends StatelessWidget {
                             child: FittedBox(
                               fit: BoxFit.scaleDown,
                               child: Text(
-                                '预期收益 $currPrefix${formatMinor(item.expectedIncomeMinor)}',
+                                masked
+                                    ? '预期收益 ***'
+                                    : '预期收益 $currPrefix${formatMinor(item.expectedIncomeMinor)}',
                                 maxLines: 1,
                                 softWrap: false,
                                 style: theme.textTheme.labelMedium?.copyWith(
@@ -590,8 +631,12 @@ class _DepositEntryCard extends StatelessWidget {
                               fit: BoxFit.scaleDown,
                               child: Text(
                                 item.isSettled
-                                    ? '已结收益 $currPrefix${formatMinor(item.expectedIncomeMinor)}'
-                                    : '预期收益 $currPrefix${formatMinor(item.expectedIncomeMinor)}',
+                                    ? (masked
+                                          ? '已结收益 ***'
+                                          : '已结收益 $currPrefix${formatMinor(item.expectedIncomeMinor)}')
+                                    : (masked
+                                          ? '预期收益 ***'
+                                          : '预期收益 $currPrefix${formatMinor(item.expectedIncomeMinor)}'),
                                 maxLines: 1,
                                 softWrap: false,
                               ),

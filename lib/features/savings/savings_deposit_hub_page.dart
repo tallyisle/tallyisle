@@ -58,8 +58,13 @@ class _SavingsDepositHubPageState extends ConsumerState<SavingsDepositHubPage>
   @override
   void didUpdateWidget(covariant SavingsDepositHubPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.initialTab != widget.initialTab) {
-      final next = widget.initialTab.clamp(0, 1);
+    final tabChanged = oldWidget.initialTab != widget.initialTab;
+    final assetChanged =
+        oldWidget.initialDepositAssetId != widget.initialDepositAssetId;
+    if (tabChanged || (assetChanged && widget.initialDepositAssetId != null)) {
+      final next = (assetChanged && widget.initialDepositAssetId != null)
+          ? 1
+          : widget.initialTab.clamp(0, 1);
       if (_tabController.index != next) {
         _tabController.animateTo(next);
       }
@@ -79,7 +84,7 @@ class _SavingsDepositHubPageState extends ConsumerState<SavingsDepositHubPage>
   @override
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isDesktop && ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
     final tabBar = TabBar(
       controller: _tabController,

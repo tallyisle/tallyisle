@@ -218,7 +218,7 @@ class _TagRankingsPageState extends ConsumerState<TagRankingsPage> {
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
                       child: Text(
-                        '¥${formatMinor(rankings.totalMinor)}',
+                        formatCurrencyMinor(rankings.totalMinor),
                         key: const Key('tag-rankings-total-amount'),
                         maxLines: 1,
                         style: theme.textTheme.headlineSmall?.copyWith(
@@ -656,7 +656,7 @@ class _TagRankingRow extends StatelessWidget {
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerRight,
                         child: Text(
-                          '¥${formatMinor(item.moneyMinor)}',
+                          formatCurrencyMinor(item.moneyMinor),
                           maxLines: 1,
                           style: theme.textTheme.bodyMedium?.copyWith(
                             fontWeight: FontWeight.bold,
@@ -921,7 +921,7 @@ class _TagDetailStatsPageState extends ConsumerState<TagDetailStatsPage> {
                       Expanded(
                         child: _MetricTile(
                           label: '总支出',
-                          value: '¥${formatMinor(stats.totalExpense)}',
+                          value: formatCurrencyMinor(stats.totalExpense),
                           valueKey: const Key('tag-detail-total-expense'),
                           valueColor: theme.colorScheme.error,
                         ),
@@ -930,7 +930,7 @@ class _TagDetailStatsPageState extends ConsumerState<TagDetailStatsPage> {
                       Expanded(
                         child: _MetricTile(
                           label: '总收入',
-                          value: '¥${formatMinor(stats.totalIncome)}',
+                          value: formatCurrencyMinor(stats.totalIncome),
                           valueKey: const Key('tag-detail-total-income'),
                           valueColor: semanticIncomeColor,
                         ),
@@ -1199,7 +1199,7 @@ class _TagDetailStatsPageState extends ConsumerState<TagDetailStatsPage> {
                                                 alignment:
                                                     Alignment.centerRight,
                                                 child: Text(
-                                                  '¥${formatMinor(cat.moneyMinor)} (${cat.ratioText})',
+                                                  '${formatCurrencyMinor(cat.moneyMinor)} (${cat.ratioText})',
                                                   maxLines: 1,
                                                   style: theme
                                                       .textTheme
@@ -1762,7 +1762,7 @@ class _TagProportionOverviewCard extends StatelessWidget {
           colors: colors,
           totalSliceMinor: totalSliceMinor,
           centerLabel: isExpense ? '总支出' : '总收入',
-          centerAmount: '¥${formatMinor(rankings.totalMinor)}',
+          centerAmount: formatCurrencyMinor(rankings.totalMinor),
           textColor: theme.colorScheme.onSurface,
           trackColor: theme.colorScheme.surfaceContainerHighest,
         ),
@@ -2034,11 +2034,19 @@ class _ChildTagBreakdownChip extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final tint = parseTagColor(item.color);
     final amountParts = <String>[];
-    if (item.expenseMinor > BigInt.zero) {
-      amountParts.add('-¥${formatMinor(item.expenseMinor)}');
+    if (item.expenseMinor != BigInt.zero) {
+      amountParts.add(
+        item.expenseMinor.isNegative
+            ? '+¥${formatMinor(-item.expenseMinor)}'
+            : '-¥${formatMinor(item.expenseMinor)}',
+      );
     }
-    if (item.incomeMinor > BigInt.zero) {
-      amountParts.add('+¥${formatMinor(item.incomeMinor)}');
+    if (item.incomeMinor != BigInt.zero) {
+      amountParts.add(
+        item.incomeMinor.isNegative
+            ? '-¥${formatMinor(-item.incomeMinor)}'
+            : '+¥${formatMinor(item.incomeMinor)}',
+      );
     }
     final amountLabel = amountParts.isEmpty ? '¥0.00' : amountParts.join(' ');
 
@@ -2046,9 +2054,7 @@ class _ChildTagBreakdownChip extends StatelessWidget {
       key: Key('tag-detail-child-${item.tagId}'),
       avatar: TagColorDot(colorHex: item.color, size: 8),
       backgroundColor: tint?.withValues(alpha: isDark ? 0.20 : 0.12),
-      side: tint == null
-          ? null
-          : BorderSide(color: tint.withValues(alpha: 0.45)),
+      side: BorderSide.none,
       label: ConstrainedBox(
         constraints: BoxConstraints(
           maxWidth: (MediaQuery.sizeOf(context).width - 104).clamp(

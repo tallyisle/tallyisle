@@ -434,9 +434,10 @@ jobs:
             sha256sum "${files[@]}" > "$LOCAL_SUMS"
           )
 
+          VERIFY_SUMS="$MERGE_WORK/verify.sha256"
           uploaded=0
-          for attempt in 1 2 3; do
-            rm -f "$EXISTING_SUMS" "$MERGE_WORK/SHA256SUMS.txt"
+          for attempt in 1 2 3 4 5 6; do
+            rm -f "$EXISTING_SUMS" "$VERIFY_SUMS" "$MERGE_WORK/SHA256SUMS.txt"
             if gh release download "${GITHUB_REF_NAME}" \
                 --pattern 'SHA256SUMS.txt' \
                 --output "$EXISTING_SUMS" \
@@ -449,9 +450,11 @@ jobs:
 
             python3 - "$EXISTING_SUMS" "$LOCAL_SUMS" "$MERGE_WORK/SHA256SUMS.txt" <<'PY'
           import pathlib
+          import re
           import sys
 
           existing_path, local_path, out_path = map(pathlib.Path, sys.argv[1:4])
+          hex64 = re.compile(r'^[0-9a-f]{64}$')
           entries = {}
           for path in (existing_path, local_path):
               if not path.is_file():
@@ -463,10 +466,10 @@ jobs:
                   parts = line.split(None, 1)
                   if len(parts) != 2:
                       continue
-                  digest, name = parts[0], parts[1].lstrip('*')
+                  digest, name = parts[0].lower(), parts[1].lstrip('*')
                   if name.startswith('./'):
                       name = name[2:]
-                  if name == 'SHA256SUMS.txt':
+                  if name == 'SHA256SUMS.txt' or not hex64.match(digest):
                       continue
                   entries[name] = digest
 
@@ -477,18 +480,50 @@ jobs:
 
             cp "$MERGE_WORK/SHA256SUMS.txt" SHA256SUMS.txt
             if gh release upload "${GITHUB_REF_NAME}" SHA256SUMS.txt --clobber; then
-              uploaded=1
-              break
+              sleep $((2 + RANDOM % 4))
+              rm -f "$VERIFY_SUMS"
+              if gh release download "${GITHUB_REF_NAME}" \
+                  --pattern 'SHA256SUMS.txt' \
+                  --output "$VERIFY_SUMS" \
+                  --clobber 2>/dev/null; then
+                VERIFIED="$(python3 - "$MERGE_WORK/SHA256SUMS.txt" "$VERIFY_SUMS" <<'PY'
+          import pathlib
+          import sys
+
+          expected_path, live_path = map(pathlib.Path, sys.argv[1:3])
+          def parse(p):
+              out = {}
+              if not p.is_file():
+                  return out
+              for raw in p.read_text(encoding='utf-8').splitlines():
+                  parts = raw.strip().split(None, 1)
+                  if len(parts) == 2:
+                      out[parts[1].lstrip('*')] = parts[0].lower()
+              return out
+
+          expected = parse(expected_path)
+          live = parse(live_path)
+          ok = bool(expected) and all(live.get(k) == v for k, v in expected.items())
+          print('true' if ok else 'false')
+          PY
+                )"
+                if [ "$VERIFIED" = "true" ]; then
+                  cp "$VERIFY_SUMS" SHA256SUMS.txt
+                  uploaded=1
+                  break
+                fi
+                echo "::warning::Concurrent SHA256SUMS.txt clobber detected on attempt ${attempt}/6; re-merging..."
+              fi
             fi
-            if [ "$attempt" -lt 3 ]; then
-              backoff=$((attempt * 5))
-              echo "::warning::gh release upload failed (attempt ${attempt}/3), retrying in ${backoff}s..."
+            if [ "$attempt" -lt 6 ]; then
+              backoff=$((attempt * 3 + RANDOM % 4))
+              echo "::warning::SHA256SUMS.txt merge/verify incomplete (attempt ${attempt}/6), retrying in ${backoff}s..."
               sleep "$backoff"
             fi
           done
 
           if [ "$uploaded" -ne 1 ]; then
-            echo "::error::Failed to upload merged SHA256SUMS.txt after 3 attempts."
+            echo "::error::Failed to upload and verify merged SHA256SUMS.txt after 6 attempts."
             exit 1
           fi
           cat SHA256SUMS.txt
@@ -500,6 +535,7 @@ jobs:
         run: |
           set -euo pipefail
           RELEASE_JSON_FILE="$RUNNER_TEMP/release-assets.json"
+          LIVE_SUMS_FILE="$RUNNER_TEMP/live-SHA256SUMS.txt"
           gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" > "$RELEASE_JSON_FILE"
 
           READY="$(python3 - "$RELEASE_JSON_FILE" <<'PY'
@@ -562,6 +598,88 @@ jobs:
 
           if [ "$READY" != "true" ]; then
             exit 0
+          fi
+
+          sums_complete=0
+          for check_idx in 1 2 3 4 5 6; do
+            rm -f "$LIVE_SUMS_FILE"
+            if gh release download "${GITHUB_REF_NAME}" \
+                --pattern 'SHA256SUMS.txt' \
+                --output "$LIVE_SUMS_FILE" \
+                --clobber 2>/dev/null; then
+              SUMS_OK="$(python3 - "$LIVE_SUMS_FILE" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          expected_binaries = [
+              "TallyIsle-Android-arm64.apk",
+              "TallyIsle-Android-x64.apk",
+              "TallyIsle-Windows-x64-setup.exe",
+              "TallyIsle-Windows-x64.msi",
+              "TallyIsle-Windows-x64-portable.zip",
+              "TallyIsle-Windows-arm64-setup.exe",
+              "TallyIsle-Windows-arm64.msi",
+              "TallyIsle-Windows-arm64-portable.zip",
+              "TallyIsle-Linux-x64.deb",
+              "TallyIsle-Linux-x64.rpm",
+              "TallyIsle-Linux-x64.AppImage",
+              "TallyIsle-Linux-x64.flatpak",
+              "TallyIsle-Linux-x64-portable.tar.gz",
+              "TallyIsle-Linux-arm64.deb",
+              "TallyIsle-Linux-arm64.rpm",
+              "TallyIsle-Linux-arm64.AppImage",
+              "TallyIsle-Linux-arm64.flatpak",
+              "TallyIsle-Linux-arm64-portable.tar.gz",
+              "TallyIsle-macOS.dmg",
+              "TallyIsle-macOS.pkg",
+              "TallyIsle-macOS-portable.zip",
+              "TallyIsle-iOS-unsigned.ipa",
+              "TallyIsle-HarmonyOS-arm64-unsigned.hap",
+              "TallyIsle-HarmonyOS-x64-unsigned.hap",
+              "TallyIsle-HarmonyOS-installer-kit.zip",
+          ]
+          line_re = re.compile(r"^([0-9a-f]{64})  ([A-Za-z0-9._-]+)$")
+          lines = [
+              raw.strip()
+              for raw in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+              if raw.strip()
+          ]
+          parsed = {}
+          valid_syntax = True
+          for line in lines:
+              m = line_re.match(line)
+              if not m or m.group(2) in parsed:
+                  valid_syntax = False
+                  break
+              parsed[m.group(2)] = m.group(1)
+
+          missing = [b for b in expected_binaries if b not in parsed]
+          if valid_syntax and not missing and len(parsed) >= 25:
+              print("All 25 binary SHA-256 entries verified in SHA256SUMS.txt.", file=sys.stderr)
+              print("true")
+          else:
+              print(
+                  f"SHA256SUMS.txt has {len(parsed)} valid entries; missing: {', '.join(missing)}",
+                  file=sys.stderr,
+              )
+              print("false")
+          PY
+              )"
+              if [ "$SUMS_OK" = "true" ]; then
+                sums_complete=1
+                break
+              fi
+            fi
+            if [ "$check_idx" -lt 6 ]; then
+              echo "Waiting 5s for companion SHA256SUMS.txt merge (${check_idx}/6)..."
+              sleep 5
+            fi
+          done
+
+          if [ "$sums_complete" -ne 1 ]; then
+            echo "::error::All 26 release assets exist on ${GITHUB_REF_NAME}, but SHA256SUMS.txt does not contain all 25 valid binary checksums."
+            exit 1
           fi
 
           if [ -z "$SITE_DISPATCH_TOKEN" ]; then

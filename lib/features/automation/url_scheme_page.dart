@@ -20,8 +20,8 @@ const List<String> _monoFontFallbackChain = <String>[
   'Noto Sans Mono',
   'PingFang SC',
   'Hiragino Sans GB',
-  'Microsoft YaHei UI',
   'Microsoft YaHei',
+  'Microsoft YaHei UI',
   'Noto Sans CJK SC',
   'Source Han Sans SC',
   'monospace',
@@ -74,7 +74,8 @@ class UrlSchemeBodyView extends ConsumerStatefulWidget {
   ConsumerState<UrlSchemeBodyView> createState() => _UrlSchemeBodyViewState();
 }
 
-class _UrlSchemeBodyViewState extends ConsumerState<UrlSchemeBodyView> {
+class _UrlSchemeBodyViewState extends ConsumerState<UrlSchemeBodyView>
+    with AutomaticKeepAliveClientMixin {
   late final TextEditingController _uriController;
   final CommandIds _commandIds = CommandIds();
   int _nonce = 0;
@@ -82,6 +83,9 @@ class _UrlSchemeBodyViewState extends ConsumerState<UrlSchemeBodyView> {
   bool _executing = false;
   UrlSchemeExecutionResult? _lastResult;
   String? _lastError;
+
+  @override
+  bool get wantKeepAlive => true;
 
   @override
   void initState() {
@@ -155,6 +159,7 @@ class _UrlSchemeBodyViewState extends ConsumerState<UrlSchemeBodyView> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDesktop = DesktopAdaptive.isDesktop(context);
@@ -212,7 +217,7 @@ class _UrlSchemeBodyViewState extends ConsumerState<UrlSchemeBodyView> {
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  '帐屿支持外部协议头 tallyisle://（Android / iOS / HarmonyOS 系统级协议唤起均已原生接入），'
+                  '帐屿全平台支持外部协议头 tallyisle://（Android / iOS / HarmonyOS / Windows / macOS / Linux 系统级协议唤起均已原生接入），'
                   '可通过快捷指令、用机场景自动化、桌面自动化脚本或外部应用一键跳转页面或直接静默记账。',
                 ),
               ],

@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../../data/db/database.dart';
 import '../../data/repo/ledger_queries.dart' show statEntryOf;
 import '../../domain/rules/income_expense.dart';
-import 'common.dart' show formatDate, formatMinor;
+import 'common.dart' show formatCurrencyMinor, formatDate;
 
 /// Outer horizontal page gutter shared by every borderless tonal card.
 const double kTallyPageHorizontalPadding = 16.0;
@@ -264,7 +264,7 @@ class TallyDailyRecordCard extends StatelessWidget {
                     Padding(
                       padding: const EdgeInsets.only(left: 10),
                       child: Text(
-                        '支 ¥${formatMinor(summary.expense)}',
+                        '支 ${formatCurrencyMinor(summary.expense)}',
                         key: Key('daily-card-expense-$dayKey'),
                         maxLines: 1,
                         style: subtotalStyle,
@@ -274,7 +274,7 @@ class TallyDailyRecordCard extends StatelessWidget {
                     Padding(
                       padding: const EdgeInsets.only(left: 10),
                       child: Text(
-                        '收 ¥${formatMinor(summary.income)}',
+                        '收 ${formatCurrencyMinor(summary.income)}',
                         key: Key('daily-card-income-$dayKey'),
                         maxLines: 1,
                         style: subtotalStyle,

@@ -8,6 +8,7 @@ import '../../app/adaptive.dart';
 import '../../app/providers.dart';
 import '../../data/db/database.dart';
 import '../../domain/model/codes.dart';
+import '../../domain/rules/asset_overview.dart' show normalizeCurrency;
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
 import '../common/catalog_icons.dart';
@@ -204,6 +205,9 @@ class _ArchivedAssetsSheetState extends ConsumerState<ArchivedAssetsSheet> {
   @override
   Widget build(BuildContext context) {
     final assetsAsync = ref.watch(bookAssetsProvider);
+    final effectiveHiddenAmounts =
+        widget.hiddenAmounts || watchHideAssetMoney(ref);
+    final hiddenAssetIds = watchAssetListDisplayPrefs(ref).hiddenAmountAssetIds;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
@@ -330,7 +334,8 @@ class _ArchivedAssetsSheetState extends ConsumerState<ArchivedAssetsSheet> {
                         _ArchivedTabList(
                           items: hiddenAssets,
                           emptyText: '暂无已隐藏账户',
-                          hiddenAmounts: widget.hiddenAmounts,
+                          hiddenAmounts: effectiveHiddenAmounts,
+                          hiddenAssetIds: hiddenAssetIds,
                           restoringIds: _restoringIds,
                           onTapItem: _openDetail,
                           onRestore: _restoreAsset,
@@ -338,7 +343,8 @@ class _ArchivedAssetsSheetState extends ConsumerState<ArchivedAssetsSheet> {
                         _ArchivedTabList(
                           items: settledAssets,
                           emptyText: '暂无已结清账户',
-                          hiddenAmounts: widget.hiddenAmounts,
+                          hiddenAmounts: effectiveHiddenAmounts,
+                          hiddenAssetIds: hiddenAssetIds,
                           restoringIds: _restoringIds,
                           onTapItem: _openDetail,
                           onRestore: _restoreAsset,
@@ -361,6 +367,7 @@ class _ArchivedTabList extends StatelessWidget {
     required this.items,
     required this.emptyText,
     required this.hiddenAmounts,
+    required this.hiddenAssetIds,
     required this.restoringIds,
     required this.onTapItem,
     required this.onRestore,
@@ -369,6 +376,7 @@ class _ArchivedTabList extends StatelessWidget {
   final List<Asset> items;
   final String emptyText;
   final bool hiddenAmounts;
+  final Set<int> hiddenAssetIds;
   final Set<int> restoringIds;
   final ValueChanged<Asset> onTapItem;
   final ValueChanged<Asset> onRestore;
@@ -412,7 +420,8 @@ class _ArchivedTabList extends StatelessWidget {
                 for (final a in items)
                   _ArchivedAssetRow(
                     asset: a,
-                    hiddenAmounts: hiddenAmounts,
+                    hiddenAmounts:
+                        hiddenAmounts || hiddenAssetIds.contains(a.id),
                     restoring: restoringIds.contains(a.id),
                     onTap: () => onTapItem(a),
                     onRestore: () => onRestore(a),
@@ -462,7 +471,8 @@ class _ArchivedAssetRow extends StatelessWidget {
     } else if (isDebt) {
       final displayMinor =
           asset.status == AssetStatus.settled ||
-              asset.balanceMinor < BigInt.zero
+              (normalizeCurrency(asset.currency) != null &&
+                  asset.balanceMinor < BigInt.zero)
           ? BigInt.zero
           : asset.balanceMinor;
       balanceText = formatMinor(displayMinor);

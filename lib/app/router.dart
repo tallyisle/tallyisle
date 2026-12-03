@@ -44,7 +44,6 @@ import '../features/periodic/periodic_page.dart';
 import '../features/receipt/diy_toolbar_settings_page.dart';
 import '../features/records/desktop_record_editor_dialog.dart';
 import '../features/records/record_detail_page.dart';
-import '../features/records/record_editor_page.dart';
 import '../features/reimburse/reimburse_page.dart';
 import '../features/reminder/reminder_page.dart';
 import '../features/savings/savings_deposit_hub_page.dart';
@@ -93,23 +92,16 @@ Page<Object?> _adaptiveRecordDetailPage(
     ...state.pathParameters,
     ...state.uri.queryParameters,
   };
-  if (DesktopAdaptive.isExpandedDesktop(context)) {
-    return buildDesktopModalOrMaterialPage<Object?>(
-      context: context,
-      key: ValueKey<String>('${state.pageKey.value}:${state.uri}'),
-      name: state.name ?? state.path,
-      arguments: args,
-      restorationId: state.pageKey.value,
-      maxWidth: 560,
-      maxHeight: 740,
-      child: child,
-    );
-  }
-  return NoTransitionPage<Object?>(
-    key: state.pageKey,
+  return buildDesktopModalOrMaterialPage<Object?>(
+    context: context,
+    key: ValueKey<String>('${state.pageKey.value}:${state.uri}'),
     name: state.name ?? state.path,
     arguments: args,
     restorationId: state.pageKey.value,
+    maxWidth: 560,
+    maxHeight: 740,
+    modalPredicate: DesktopAdaptive.isExpandedDesktop,
+    noPageTransition: true,
     child: child,
   );
 }
@@ -254,57 +246,31 @@ GoRouter buildRouter({
         final initialRemark = q['remark'] ?? q['note'];
         final initialRecordTimeMs = int.tryParse(q['time'] ?? '');
         final args = <String, String>{...state.pathParameters, ...q};
-        if (DesktopAdaptive.useCenteredModalDialog(context)) {
-          return DesktopRecordDialogPage<Object?>(
-            key: ValueKey<String>('${state.pageKey.value}:${state.uri}'),
-            name: state.name ?? state.path,
-            arguments: args,
-            restorationId: state.pageKey.value,
-            copyFromRecordId: copyFromRecordId,
-            initialType: initialType,
-            initialCategory: initialCategory,
-            initialTemplateId: initialTemplateId,
-            initialAssetId: initialAsset,
-            initialFrom: initialFrom,
-            initialTo: initialTo,
-            initialAmount: initialAmount,
-            initialTargetAmount: initialTargetAmount,
-            initialDiscount: initialDiscount,
-            initialSourceCurrency: initialSourceCurrency,
-            initialFee: initialFee,
-            initialFeeFromTarget: initialFeeFromTarget,
-            initialTagIds: initialTagIds,
-            initialExcludeBudget: initialExcludeBudget,
-            initialExcludeExIn: initialExcludeExIn,
-            initialRemark: initialRemark,
-            initialRecordTimeMs: initialRecordTimeMs,
-          );
-        }
-        return NoTransitionPage<Object?>(
-          key: state.pageKey,
+        return DesktopRecordDialogPage<Object?>(
+          key: ValueKey<String>('${state.pageKey.value}:${state.uri}'),
           name: state.name ?? state.path,
           arguments: args,
           restorationId: state.pageKey.value,
-          child: RecordEditorPage(
-            copyFromRecordId: copyFromRecordId,
-            initialType: initialType,
-            initialCategory: initialCategory,
-            initialTemplateId: initialTemplateId,
-            initialAsset: initialAsset,
-            initialFrom: initialFrom,
-            initialTo: initialTo,
-            initialAmount: initialAmount,
-            initialTargetAmount: initialTargetAmount,
-            initialDiscount: initialDiscount,
-            initialSourceCurrency: initialSourceCurrency,
-            initialFee: initialFee,
-            initialFeeFromTarget: initialFeeFromTarget,
-            initialTagIds: initialTagIds,
-            initialExcludeBudget: initialExcludeBudget,
-            initialExcludeExIn: initialExcludeExIn,
-            initialRemark: initialRemark,
-            initialRecordTimeMs: initialRecordTimeMs,
-          ),
+          modalPredicate: DesktopAdaptive.useCenteredModalDialog,
+          noPageTransition: true,
+          copyFromRecordId: copyFromRecordId,
+          initialType: initialType,
+          initialCategory: initialCategory,
+          initialTemplateId: initialTemplateId,
+          initialAssetId: initialAsset,
+          initialFrom: initialFrom,
+          initialTo: initialTo,
+          initialAmount: initialAmount,
+          initialTargetAmount: initialTargetAmount,
+          initialDiscount: initialDiscount,
+          initialSourceCurrency: initialSourceCurrency,
+          initialFee: initialFee,
+          initialFeeFromTarget: initialFeeFromTarget,
+          initialTagIds: initialTagIds,
+          initialExcludeBudget: initialExcludeBudget,
+          initialExcludeExIn: initialExcludeExIn,
+          initialRemark: initialRemark,
+          initialRecordTimeMs: initialRecordTimeMs,
         );
       },
     ),
@@ -324,21 +290,14 @@ GoRouter buildRouter({
           ...state.pathParameters,
           ...state.uri.queryParameters,
         };
-        if (DesktopAdaptive.useCenteredModalDialog(context)) {
-          return DesktopRecordDialogPage<Object?>(
-            key: ValueKey<String>('${state.pageKey.value}:${state.uri}'),
-            name: state.name ?? state.path,
-            arguments: args,
-            restorationId: state.pageKey.value,
-            recordId: recordId,
-          );
-        }
-        return NoTransitionPage<Object?>(
-          key: state.pageKey,
+        return DesktopRecordDialogPage<Object?>(
+          key: ValueKey<String>('${state.pageKey.value}:${state.uri}'),
           name: state.name ?? state.path,
           arguments: args,
           restorationId: state.pageKey.value,
-          child: RecordEditorPage(recordId: recordId),
+          modalPredicate: DesktopAdaptive.useCenteredModalDialog,
+          noPageTransition: true,
+          recordId: recordId,
         );
       },
     ),

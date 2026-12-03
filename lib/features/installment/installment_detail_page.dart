@@ -239,7 +239,12 @@ class _InstallmentDetailPageState extends ConsumerState<InstallmentDetailPage> {
     final books = ref.watch(booksProvider).value ?? const <AccountBook>[];
     final allTags = ref.watch(tagsProvider).value ?? const <Tag>[];
 
+    final isPopupModal = isCenteredModalPopupRoute(context);
     final loaded = detailAsync.value;
+    final hideAmount = watchIsAssetAmountHidden(
+      ref,
+      loaded?.summary.installment.assetId,
+    );
     final bookId = loaded?.summary.installment.bookId ?? 1;
     final categories =
         ref.watch(categoriesProvider(bookId)).value ?? const <RecordCategory>[];
@@ -247,16 +252,11 @@ class _InstallmentDetailPageState extends ConsumerState<InstallmentDetailPage> {
     return PopScope(
       canPop: !_busy,
       child: DesktopModalEscapeScope(
-        enabled: isDesktop,
+        enabled: isPopupModal,
         child: Scaffold(
           key: const Key('installment_detail_page'),
           appBar: AppBar(
-            leading:
-                isDesktop &&
-                    ModalRoute.of(context) is PopupRoute &&
-                    Navigator.of(context).canPop()
-                ? const CloseButton()
-                : null,
+            leading: isPopupModal ? const CloseButton() : null,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: Text(loaded?.summary.installment.name ?? '分期详情'),
             actions: [
@@ -307,6 +307,7 @@ class _InstallmentDetailPageState extends ConsumerState<InstallmentDetailPage> {
                       categories: categories,
                       allTags: allTags,
                       busy: _busy,
+                      masked: hideAmount,
                       onPostNext: nextItem == null
                           ? null
                           : () => _postSinglePeriod(
@@ -332,6 +333,7 @@ class _InstallmentDetailPageState extends ConsumerState<InstallmentDetailPage> {
                         summary: summary,
                         records: detail.recordsForPeriod(item.period),
                         categories: categories,
+                        masked: hideAmount,
                         currencyPrefix:
                             (normalizeCurrency(
                                       assets
@@ -369,6 +371,7 @@ class _DetailSummaryCard extends StatelessWidget {
     required this.categories,
     required this.allTags,
     required this.busy,
+    this.masked = false,
     required this.onPostNext,
     required this.onEarlySettle,
   });
@@ -379,6 +382,7 @@ class _DetailSummaryCard extends StatelessWidget {
   final List<RecordCategory> categories;
   final List<Tag> allTags;
   final bool busy;
+  final bool masked;
   final VoidCallback? onPostNext;
   final VoidCallback? onEarlySettle;
 
@@ -445,9 +449,11 @@ class _DetailSummaryCard extends StatelessWidget {
               fit: BoxFit.scaleDown,
               alignment: Alignment.centerLeft,
               child: Text(
-                summary.isFinished
-                    ? '${currPrefix}0.00'
-                    : '$currPrefix${formatMinor(progress.remainingTotalMinor)}',
+                masked
+                    ? '***'
+                    : (summary.isFinished
+                          ? '${currPrefix}0.00'
+                          : '$currPrefix${formatMinor(progress.remainingTotalMinor)}'),
                 maxLines: 1,
                 softWrap: false,
                 style: theme.textTheme.headlineMedium?.copyWith(
@@ -465,13 +471,17 @@ class _DetailSummaryCard extends StatelessWidget {
               spacing: 16,
               runSpacing: 6,
               children: [
-                Text('总本金: $currPrefix${formatMinor(inst.principalMinor)}'),
-                Text('总手续费: $currPrefix${formatMinor(inst.chargeMinor)}'),
                 Text(
-                  '剩余本金: $currPrefix${formatMinor(progress.remainingPrincipalMinor)}',
+                  '总本金: ${masked ? '***' : '$currPrefix${formatMinor(inst.principalMinor)}'}',
                 ),
                 Text(
-                  '剩余手续费: $currPrefix${formatMinor(progress.remainingFeeMinor)}',
+                  '总手续费: ${masked ? '***' : '$currPrefix${formatMinor(inst.chargeMinor)}'}',
+                ),
+                Text(
+                  '剩余本金: ${masked ? '***' : '$currPrefix${formatMinor(progress.remainingPrincipalMinor)}'}',
+                ),
+                Text(
+                  '剩余手续费: ${masked ? '***' : '$currPrefix${formatMinor(progress.remainingFeeMinor)}'}',
                 ),
               ],
             ),
@@ -518,10 +528,12 @@ class _DetailSummaryCard extends StatelessWidget {
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
-                        '已于第 ${extra.settledPeriod ?? '-'} 期提前结清：'
-                        '结清本金 $currPrefix${formatMinor(extra.settledPrincipalMinor ?? BigInt.zero)}，'
-                        '实收结清手续费 $currPrefix${formatMinor(extra.settledFeeMinor ?? BigInt.zero)}'
-                        '${(extra.waivedFeeMinor ?? BigInt.zero) > BigInt.zero ? '（已免除手续费 $currPrefix${formatMinor(extra.waivedFeeMinor!)}）' : ''}',
+                        masked
+                            ? '已于第 ${extra.settledPeriod ?? '-'} 期提前结清：结清本金 ***，实收结清手续费 ***'
+                            : '已于第 ${extra.settledPeriod ?? '-'} 期提前结清：'
+                                  '结清本金 $currPrefix${formatMinor(extra.settledPrincipalMinor ?? BigInt.zero)}，'
+                                  '实收结清手续费 $currPrefix${formatMinor(extra.settledFeeMinor ?? BigInt.zero)}'
+                                  '${(extra.waivedFeeMinor ?? BigInt.zero) > BigInt.zero ? '（已免除手续费 $currPrefix${formatMinor(extra.waivedFeeMinor!)}）' : ''}',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onTertiaryContainer,
                         ),
@@ -582,6 +594,7 @@ class _PeriodScheduleCard extends StatelessWidget {
     required this.categories,
     required this.currencyPrefix,
     required this.busy,
+    this.masked = false,
     required this.onPost,
     required this.onRepost,
     required this.onRecordTap,
@@ -593,6 +606,7 @@ class _PeriodScheduleCard extends StatelessWidget {
   final List<RecordCategory> categories;
   final String currencyPrefix;
   final bool busy;
+  final bool masked;
   final VoidCallback onPost;
   final VoidCallback onRepost;
   final void Function(String recordId) onRecordTap;
@@ -660,14 +674,20 @@ class _PeriodScheduleCard extends StatelessWidget {
               children: [
                 Expanded(
                   child: Text(
-                    item.feeMinor == BigInt.zero
-                        ? '计划本金 $currencyPrefix${formatMinor(item.principalMinor)}'
-                        : '计划本金 $currencyPrefix${formatMinor(item.principalMinor)} + 手续费 $currencyPrefix${formatMinor(item.feeMinor)}',
+                    masked
+                        ? (item.feeMinor == BigInt.zero
+                              ? '计划本金 ***'
+                              : '计划本金 *** + 手续费 ***')
+                        : (item.feeMinor == BigInt.zero
+                              ? '计划本金 $currencyPrefix${formatMinor(item.principalMinor)}'
+                              : '计划本金 $currencyPrefix${formatMinor(item.principalMinor)} + 手续费 $currencyPrefix${formatMinor(item.feeMinor)}'),
                     style: theme.textTheme.bodySmall,
                   ),
                 ),
                 Text(
-                  '$currencyPrefix${formatMinor(item.totalMinor)}',
+                  masked
+                      ? '***'
+                      : '$currencyPrefix${formatMinor(item.totalMinor)}',
                   style: theme.textTheme.bodyMedium?.copyWith(
                     fontWeight: FontWeight.w600,
                   ),
@@ -720,9 +740,11 @@ class _PeriodScheduleCard extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        r.moneyMinor.isNegative
-                            ? '+$currencyPrefix${formatMinor(-r.moneyMinor)}'
-                            : '-$currencyPrefix${formatMinor(r.moneyMinor)}',
+                        masked
+                            ? '***'
+                            : (r.moneyMinor.isNegative
+                                  ? '+$currencyPrefix${formatMinor(-r.moneyMinor)}'
+                                  : '-$currencyPrefix${formatMinor(r.moneyMinor)}'),
                         style: theme.textTheme.bodyMedium?.copyWith(
                           fontWeight: FontWeight.w600,
                         ),

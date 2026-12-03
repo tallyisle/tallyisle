@@ -32,19 +32,32 @@ class _NotesPageState extends ConsumerState<NotesPage> {
   Widget build(BuildContext context) {
     final trashCount = ref.watch(trashedNotesProvider).value?.length ?? 0;
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final compactActions = isDesktop && MediaQuery.sizeOf(context).width < 480;
 
     return Scaffold(
       appBar: AppBar(
         scrolledUnderElevation: isDesktop ? 0 : null,
         title: const Text('便签'),
         actions: [
-          TallySoftButton.icon(
-            key: const Key('open_note_trash_button'),
-            compact: true,
-            onPressed: () => _bodyKey.currentState?.openTrash(),
-            icon: const Icon(Icons.delete_sweep_outlined, size: 18),
-            label: Text(trashCount > 0 ? '回收站 ($trashCount)' : '回收站'),
-          ),
+          if (compactActions)
+            IconButton(
+              key: const Key('open_note_trash_button'),
+              tooltip: trashCount > 0 ? '回收站 ($trashCount)' : '回收站',
+              onPressed: () => _bodyKey.currentState?.openTrash(),
+              icon: Badge(
+                isLabelVisible: trashCount > 0,
+                label: Text('$trashCount'),
+                child: const Icon(Icons.delete_sweep_outlined, size: 20),
+              ),
+            )
+          else
+            TallySoftButton.icon(
+              key: const Key('open_note_trash_button'),
+              compact: true,
+              onPressed: () => _bodyKey.currentState?.openTrash(),
+              icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+              label: Text(trashCount > 0 ? '回收站 ($trashCount)' : '回收站'),
+            ),
           if (isDesktop) ...[
             const SizedBox(width: 8),
             TallySoftButton.icon(
@@ -81,8 +94,12 @@ class NotesBodyView extends ConsumerStatefulWidget {
   ConsumerState<NotesBodyView> createState() => NotesBodyViewState();
 }
 
-class NotesBodyViewState extends ConsumerState<NotesBodyView> {
+class NotesBodyViewState extends ConsumerState<NotesBodyView>
+    with AutomaticKeepAliveClientMixin {
   late final TextEditingController _searchCtrl;
+
+  @override
+  bool get wantKeepAlive => true;
 
   @override
   void initState() {
@@ -132,6 +149,7 @@ class NotesBodyViewState extends ConsumerState<NotesBodyView> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final query = ref.watch(noteSearchQueryProvider);
     final notesAsync = ref.watch(filteredActiveNotesProvider);
 

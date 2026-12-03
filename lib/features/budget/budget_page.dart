@@ -880,7 +880,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                                                 child: FittedBox(
                                                   fit: BoxFit.scaleDown,
                                                   child: Text(
-                                                    '已用: ¥${formatMinor(usage.displayUsedMinor)} (${percent.toStringAsFixed(1)}%)',
+                                                    '已用: ${formatCurrencyMinor(usage.displayUsedMinor)} (${percent.toStringAsFixed(1)}%)',
                                                     maxLines: 1,
                                                     style: TextStyle(
                                                       fontSize: 12,
@@ -1093,7 +1093,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                                                 child: FittedBox(
                                                   fit: BoxFit.scaleDown,
                                                   child: Text(
-                                                    '已存: ¥${formatMinor(usage.displayUsedMinor)} (${percent.toStringAsFixed(1)}%)',
+                                                    '已存: ${formatCurrencyMinor(usage.displayUsedMinor)} (${percent.toStringAsFixed(1)}%)',
                                                     maxLines: 1,
                                                     style: TextStyle(
                                                       fontSize: 12,
@@ -1114,7 +1114,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                                                   child: Text(
                                                     isReached
                                                         ? '已达成目标'
-                                                        : '待存: ¥${formatMinor(usage.remainingMinor)}',
+                                                        : '待存: ${formatCurrencyMinor(usage.remainingMinor)}',
                                                     maxLines: 1,
                                                     style: TextStyle(
                                                       fontSize: 12,
@@ -1258,8 +1258,8 @@ class BudgetDrilldownPage extends ConsumerWidget {
                           alignment: Alignment.centerLeft,
                           child: Text(
                             isSaving
-                                ? '已存 ¥${formatMinor(usedMinor)} / 目标 ¥${formatMinor(amountMinor)}'
-                                : '已用 ¥${formatMinor(usedMinor)} / 预算 ¥${formatMinor(amountMinor)}',
+                                ? '已存 ${formatCurrencyMinor(usedMinor)} / 目标 ${formatCurrencyMinor(amountMinor)}'
+                                : '已用 ${formatCurrencyMinor(usedMinor)} / 预算 ${formatCurrencyMinor(amountMinor)}',
                             maxLines: 1,
                             style: const TextStyle(
                               fontSize: 15,

@@ -54,7 +54,6 @@ UninstallDisplayIcon={app}\tallyisle.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-ChangesAssociations=yes
 VersionInfoVersion={#MyAppVersion}.{#MyBuildNumber}
 VersionInfoProductName=TallyIsle
 VersionInfoDescription=TallyIsle Setup
@@ -84,12 +83,6 @@ Root: HKCU; Subkey: "Software\Classes\tallyisle"; ValueType: string; ValueName: 
 Root: HKCU; Subkey: "Software\Classes\tallyisle"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\tallyisle\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\tallyisle.exe"",0"
 Root: HKCU; Subkey: "Software\Classes\tallyisle\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\tallyisle.exe"" ""%1"""
-
-; Register .tally backup file association
-Root: HKCU; Subkey: "Software\Classes\.tally"; ValueType: string; ValueName: ""; ValueData: "TallyIsle.Backup"; Flags: uninsdeletevalue
-Root: HKCU; Subkey: "Software\Classes\TallyIsle.Backup"; ValueType: string; ValueName: ""; ValueData: "TallyIsle Backup Archive"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\TallyIsle.Backup\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\tallyisle.exe"",0"
-Root: HKCU; Subkey: "Software\Classes\TallyIsle.Backup\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\tallyisle.exe"" ""%1"""
 
 [Run]
 Filename: "{app}\tallyisle.exe"; Description: "{cm:LaunchProgram,TallyIsle}"; Flags: nowait postinstall skipifsilent

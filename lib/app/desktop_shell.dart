@@ -369,13 +369,12 @@ class _DesktopGlobalShortcutsState
 
     // Yield completely while AppLockGate is resolving config, locked, or fail-closed on error.
     final lockConfigAsync = ref.read(appLockConfigProvider);
-    final lockSession = ref.read(appLockSessionProvider);
     final isResolvingConfig =
         !lockConfigAsync.hasError && !lockConfigAsync.hasValue;
-    final lockConfig = lockConfigAsync.value;
-    if (lockConfigAsync.hasError ||
-        isResolvingConfig ||
-        ((lockConfig?.isConfigured ?? false) && lockSession.isLocked)) {
+    final effectiveLocked = ref
+        .read(appLockSessionProvider.notifier)
+        .evaluateEffectiveLocked();
+    if (lockConfigAsync.hasError || isResolvingConfig || effectiveLocked) {
       return false;
     }
 
@@ -386,9 +385,20 @@ class _DesktopGlobalShortcutsState
     final noExtraMod = !hw.isAltPressed && !hw.isShiftPressed;
 
     final currentPath = topmostRouterLocation(widget.router);
+    final appSettings =
+        (ref.exists(databaseProvider) || ref.exists(appSettingsProvider))
+        ? (ref.read(appSettingsProvider).value ?? AppSettings.defaults)
+        : AppSettings.defaults;
+    final pinnedRoutes = appSettings.effectiveSidebarPinnedRoutes(
+      isTablet: DesktopAdaptive.isTablet(context),
+    );
+    final defaultWorkspaceRoute = pinnedRoutes.isNotEmpty
+        ? pinnedRoutes.first
+        : '/budget';
     final effectiveShortcutPath = _resolveEffectiveShortcutPath(
       widget.router,
       currentPath,
+      defaultWorkspaceRoute: defaultWorkspaceRoute,
     );
     final key = event.logicalKey;
 
@@ -464,8 +474,9 @@ class _DesktopGlobalShortcutsState
 
   static String _resolveEffectiveShortcutPath(
     GoRouter router,
-    String currentPath,
-  ) {
+    String currentPath, {
+    String defaultWorkspaceRoute = '/budget',
+  }) {
     if (currentPath == '/workspace') {
       final rawTarget = router
           .routerDelegate
@@ -473,9 +484,7 @@ class _DesktopGlobalShortcutsState
           .uri
           .queryParameters['target'];
       final canonical = canonicalizeSidebarPinnedRoute(rawTarget);
-      if (canonical != null) {
-        return canonical;
-      }
+      return canonical ?? defaultWorkspaceRoute;
     }
     return currentPath;
   }
@@ -854,20 +863,83 @@ class _DesktopNavigationScaffoldState
 Future<void> showCustomizeSidebarPinsSheet(
   BuildContext context,
   WidgetRef ref,
-) {
+) async {
   final isTablet = DesktopAdaptive.isTablet(context);
-  return showTallyAdaptiveSheetOrDialog<void>(
+  List<String>? latestPinned;
+  await showTallyAdaptiveSheetOrDialog<void>(
     context: context,
     maxDialogWidth: 520,
     maxDialogHeight: 680,
-    builder: (_) => _CustomizeSidebarPinsSheet(isTablet: isTablet),
+    builder: (_) => _CustomizeSidebarPinsSheet(
+      isTablet: isTablet,
+      onPinnedChanged: (next) {
+        latestPinned = next;
+      },
+    ),
   );
+  if (latestPinned != null && context.mounted) {
+    _syncActiveRouteForPinnedChange(context, latestPinned!);
+  }
+}
+
+void _syncActiveRouteForPinnedChange(
+  BuildContext context,
+  List<String> nextPinned,
+) {
+  final router = GoRouter.maybeOf(context);
+  if (router == null || !DesktopAdaptive.useSideNavigation(context)) return;
+  final uri = router.routerDelegate.currentConfiguration.uri;
+  final isExpanded = DesktopAdaptive.isExpandedDesktop(context);
+  if (uri.path == '/workspace') {
+    final rawTarget = uri.queryParameters['target'];
+    final currentTarget =
+        canonicalizeSidebarPinnedRoute(rawTarget) ??
+        (nextPinned.isNotEmpty ? nextPinned.first : '/budget');
+    if (!nextPinned.contains(currentTarget)) {
+      if (isExpanded) {
+        router.go(
+          Uri(
+            path: '/me',
+            queryParameters: <String, String>{
+              'section': rawTarget?.trim().isNotEmpty == true
+                  ? rawTarget!.trim()
+                  : currentTarget,
+            },
+          ).toString(),
+        );
+      } else if (nextPinned.isNotEmpty) {
+        router.go(
+          Uri(
+            path: '/workspace',
+            queryParameters: <String, String>{'target': nextPinned.first},
+          ).toString(),
+        );
+      } else {
+        router.go('/me');
+      }
+    }
+  } else if (uri.path == '/me') {
+    final rawSection = uri.queryParameters['section'];
+    final canonical = canonicalizeSidebarPinnedRoute(rawSection);
+    if (canonical != null && nextPinned.contains(canonical)) {
+      router.go(
+        Uri(
+          path: '/workspace',
+          queryParameters: <String, String>{'target': rawSection!.trim()},
+        ).toString(),
+      );
+    }
+  }
 }
 
 class _CustomizeSidebarPinsSheet extends ConsumerStatefulWidget {
-  const _CustomizeSidebarPinsSheet({required this.isTablet});
+  const _CustomizeSidebarPinsSheet({
+    required this.isTablet,
+    this.onPinnedChanged,
+  });
 
   final bool isTablet;
+  final ValueChanged<List<String>>? onPinnedChanged;
 
   @override
   ConsumerState<_CustomizeSidebarPinsSheet> createState() =>
@@ -930,6 +1002,7 @@ class _CustomizeSidebarPinsSheetState
       next.remove(route);
     }
     setState(() => _pinned = next);
+    widget.onPinnedChanged?.call(next);
     _enqueueSave(explicitRoutes: next);
   }
 
@@ -945,6 +1018,7 @@ class _CustomizeSidebarPinsSheetState
     final moved = next.removeAt(oldIndex);
     next.insert(newIndex, moved);
     setState(() => _pinned = next);
+    widget.onPinnedChanged?.call(next);
     _enqueueSave(explicitRoutes: next);
   }
 
@@ -952,7 +1026,9 @@ class _CustomizeSidebarPinsSheetState
     final defaults = widget.isTablet
         ? defaultTabletSidebarPinnedRoutes
         : defaultDesktopSidebarPinnedRoutes;
-    setState(() => _pinned = List<String>.of(defaults));
+    final next = List<String>.of(defaults);
+    setState(() => _pinned = next);
+    widget.onPinnedChanged?.call(next);
     _enqueueSave(resetToDefault: true);
   }
 
@@ -1390,9 +1466,10 @@ class _ExpandedDesktopSidebar extends StatelessWidget {
           ),
         ),
         Expanded(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _SidebarNavTile(
@@ -1464,53 +1541,40 @@ class _ExpandedDesktopSidebar extends StatelessWidget {
                     ],
                   ),
                 ),
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (final route in pinnedRoutes) ...[
-                          _SidebarNavTile(
-                            slotKey: Key('nav-pinned-$route'),
-                            icon: _sidebarIconPairForRoute(route).icon,
-                            selectedIcon: _sidebarIconPairForRoute(
-                              route,
-                            ).selectedIcon,
-                            label:
-                                sidebarPinnableItemForRoute(route)?.title ??
-                                route,
-                            badgeCount: route == '/automation/auto-bill'
-                                ? pinnedAutoBillBadgeCount
-                                : 0,
-                            selected:
-                                selectedIndex == 4 &&
-                                currentWorkspaceTarget == route,
-                            compact: true,
-                            onTap: () => onSelectPinned(route),
-                          ),
-                          const SizedBox(height: 2),
-                        ],
-                      ],
-                    ),
+                for (final route in pinnedRoutes) ...[
+                  _SidebarNavTile(
+                    slotKey: Key('nav-pinned-$route'),
+                    icon: _sidebarIconPairForRoute(route).icon,
+                    selectedIcon: _sidebarIconPairForRoute(route).selectedIcon,
+                    label: sidebarPinnableItemForRoute(route)?.title ?? route,
+                    badgeCount: route == '/automation/auto-bill'
+                        ? pinnedAutoBillBadgeCount
+                        : 0,
+                    selected:
+                        selectedIndex == 4 && currentWorkspaceTarget == route,
+                    compact: true,
+                    onTap: () => onSelectPinned(route),
                   ),
-                ),
-                const SizedBox(height: 6),
-                _SidebarNavTile(
-                  slotKey: const Key('nav-slot-more'),
-                  icon: Icons.grid_view_outlined,
-                  selectedIcon: Icons.grid_view_rounded,
-                  label: '更多',
-                  shortcutHint: showShortcutHints ? '$modLabel+4' : null,
-                  badgeCount: moreBadgeCount,
-                  selected: selectedIndex == 3,
-                  onTap: () => onSelectBranch(3),
-                ),
+                  const SizedBox(height: 2),
+                ],
               ],
             ),
           ),
         ),
-        const SizedBox(height: 8),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 4, 10, 2),
+          child: _SidebarNavTile(
+            slotKey: const Key('nav-slot-more'),
+            icon: Icons.grid_view_outlined,
+            selectedIcon: Icons.grid_view_rounded,
+            label: '更多',
+            shortcutHint: showShortcutHints ? '$modLabel+4' : null,
+            badgeCount: moreBadgeCount,
+            selected: selectedIndex == 3,
+            onTap: () => onSelectBranch(3),
+          ),
+        ),
+        const SizedBox(height: 4),
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
           child: Column(
@@ -1680,9 +1744,10 @@ class _CompactDesktopRail extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         Expanded(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.symmetric(vertical: 4),
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
                 _RailSlot(
                   slotKey: const Key('nav-slot-home'),
@@ -1722,57 +1787,43 @@ class _CompactDesktopRail extends StatelessWidget {
                     color: scheme.onSurfaceVariant,
                   ),
                 ),
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (final route in pinnedRoutes) ...[
-                          Tooltip(
-                            message:
-                                sidebarPinnableItemForRoute(route)?.title ??
-                                route,
-                            child: _RailSlot(
-                              slotKey: Key('nav-pinned-$route'),
-                              icon: _sidebarIconPairForRoute(route).icon,
-                              selectedIcon: _sidebarIconPairForRoute(
-                                route,
-                              ).selectedIcon,
-                              label:
-                                  sidebarPinnableItemForRoute(
-                                    route,
-                                  )?.shortLabel ??
-                                  route,
-                              badgeCount: route == '/automation/auto-bill'
-                                  ? pinnedAutoBillBadgeCount
-                                  : 0,
-                              selected:
-                                  selectedIndex == 4 &&
-                                  currentWorkspaceTarget == route,
-                              onTap: () => onSelectPinned(route),
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                        ],
-                      ],
+                for (final route in pinnedRoutes) ...[
+                  Tooltip(
+                    message: sidebarPinnableItemForRoute(route)?.title ?? route,
+                    child: _RailSlot(
+                      slotKey: Key('nav-pinned-$route'),
+                      icon: _sidebarIconPairForRoute(route).icon,
+                      selectedIcon: _sidebarIconPairForRoute(
+                        route,
+                      ).selectedIcon,
+                      label:
+                          sidebarPinnableItemForRoute(route)?.shortLabel ??
+                          route,
+                      badgeCount: route == '/automation/auto-bill'
+                          ? pinnedAutoBillBadgeCount
+                          : 0,
+                      selected:
+                          selectedIndex == 4 && currentWorkspaceTarget == route,
+                      onTap: () => onSelectPinned(route),
                     ),
                   ),
-                ),
-                const SizedBox(height: 4),
-                _RailSlot(
-                  slotKey: const Key('nav-slot-more'),
-                  icon: Icons.grid_view_outlined,
-                  selectedIcon: Icons.grid_view_rounded,
-                  label: '更多',
-                  badgeCount: moreBadgeCount,
-                  selected: selectedIndex == 3,
-                  onTap: () => onSelectBranch(3),
-                ),
+                  const SizedBox(height: 2),
+                ],
               ],
             ),
           ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 4),
+        _RailSlot(
+          slotKey: const Key('nav-slot-more'),
+          icon: Icons.grid_view_outlined,
+          selectedIcon: Icons.grid_view_rounded,
+          label: '更多',
+          badgeCount: moreBadgeCount,
+          selected: selectedIndex == 3,
+          onTap: () => onSelectBranch(3),
+        ),
+        const SizedBox(height: 4),
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: Column(

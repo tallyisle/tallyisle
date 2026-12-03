@@ -1484,10 +1484,14 @@ final class McpToolDispatcher {
     }
     if (toolName == 'create_record') {
       final settings = await _loadAppSettings();
-      if (settings.hideAssetMoney &&
-          copy.containsKey('asset_balance_decimal')) {
+      final displayPrefs = await _loadAssetDisplayPrefs();
+      final hideBal =
+          settings.hideAssetMoney ||
+          (rawAid is int && displayPrefs.hiddenAmountAssetIds.contains(rawAid));
+      if (hideBal && copy.containsKey('asset_balance_decimal')) {
         copy['asset_balance_minor'] = null;
         copy['asset_balance_decimal'] = '***';
+        copy['money_hidden'] = true;
       }
     }
     return copy;
@@ -1540,6 +1544,24 @@ final class McpToolDispatcher {
     }
   }
 
+  Future<AssetListDisplayPrefs> _loadAssetDisplayPrefs() async {
+    final row =
+        await (db.select(db.preferences)
+              ..where((t) => t.key.equals(prefKeyAssetListDisplayPrefs)))
+            .getSingleOrNull();
+    return AssetListDisplayPrefs.parse(row?.value);
+  }
+
+  bool _isAssetAmountHidden(
+    int? assetId,
+    AppSettings settings,
+    AssetListDisplayPrefs displayPrefs,
+  ) =>
+      settings.hideAssetMoney ||
+      (assetId != null &&
+          assetId > 0 &&
+          displayPrefs.hiddenAmountAssetIds.contains(assetId));
+
   // ===========================================================================
   // Resource Helpers
   // ===========================================================================
@@ -1563,6 +1585,7 @@ final class McpToolDispatcher {
 
   Future<Map<String, Object?>> _readAssetsResource() => guardDatabase(() async {
     final settings = await _loadAppSettings();
+    final displayPrefs = await _loadAssetDisplayPrefs();
     final targetBook = await _resolveBook(null);
     final activeAssets = await _queries.getAssets(includeArchived: false);
     final links = await _queries.getAssetBooks();
@@ -1575,7 +1598,7 @@ final class McpToolDispatcher {
     final rates = RateTable.usable([
       for (final c in currencies) (code: c.code, rateToAnchor: c.rateToAnchor),
     ]);
-    final overview = computeAssetOverview([
+    final overviewAccounts = <OverviewAccount>[
       for (final a in visibleAssets)
         OverviewAccount(
           id: a.id,
@@ -1587,24 +1610,31 @@ final class McpToolDispatcher {
           currency: a.currency,
           creditInfo: a.creditInfo,
         ),
-    ], rates);
+    ];
+    final overview = computeAssetOverview(overviewAccounts, rates);
+    final hideOverview = shouldMaskAssetOverviewSummary(
+      accounts: overviewAccounts,
+      hideAssetMoney: settings.hideAssetMoney,
+      hideOverviewHeader: displayPrefs.hideOverviewHeader,
+      hiddenAmountAssetIds: displayPrefs.hiddenAmountAssetIds,
+    );
 
     return <String, Object?>{
       'book_id': targetBook.id,
       'book_name': targetBook.name,
       'base_currency': baseCurrency,
-      'money_hidden': settings.hideAssetMoney,
+      'money_hidden': hideOverview,
       'overview': settings.showHomeAssetSummaryBanner
-          ? _serializeAssetOverview(
-              overview,
-              hideMoney: settings.hideAssetMoney,
-            )
+          ? _serializeAssetOverview(overview, hideMoney: hideOverview)
           : null,
       if (!settings.showHomeAssetSummaryBanner) 'asset_summary_hidden': true,
       'accounts': <Object>[
         for (final a in visibleAssets)
           if (a.status == AssetStatus.active)
-            _serializeAsset(a, hideMoney: settings.hideAssetMoney),
+            _serializeAsset(
+              a,
+              hideMoney: _isAssetAmountHidden(a.id, settings, displayPrefs),
+            ),
       ],
     };
   });
@@ -1616,40 +1646,49 @@ final class McpToolDispatcher {
   Future<Map<String, Object?>> _toolGetOverview(Map<String, Object?> args) =>
       guardDatabase(() async {
         final settings = await _loadAppSettings();
+        final displayPrefs = await _loadAssetDisplayPrefs();
         final activeBookId = await _queries.getCurrentBookId();
         final books = await _queries.getBooks();
         final targetBook = await _resolveBook(_optRefStr(args['book'], 'book'));
 
+        final activeAssets = await _queries.getAssets(includeArchived: false);
+        final links = await _queries.getAssetBooks();
+        final visibleAssets = _filterAssetsForBook(
+          activeAssets,
+          links,
+          targetBook.id,
+        );
+        final overviewAccounts = <OverviewAccount>[
+          for (final a in visibleAssets)
+            OverviewAccount(
+              id: a.id,
+              type: a.type,
+              subType: a.subType,
+              balanceMinor: a.balanceMinor,
+              isEffectiveAsset: a.isEffectiveAsset,
+              status: a.status,
+              currency: a.currency,
+              creditInfo: a.creditInfo,
+            ),
+        ];
+        final hideOverview = shouldMaskAssetOverviewSummary(
+          accounts: overviewAccounts,
+          hideAssetMoney: settings.hideAssetMoney,
+          hideOverviewHeader: displayPrefs.hideOverviewHeader,
+          hiddenAmountAssetIds: displayPrefs.hiddenAmountAssetIds,
+        );
+
         Map<String, Object?>? serializedAssetOverview;
         if (settings.showHomeAssetSummaryBanner) {
-          final activeAssets = await _queries.getAssets(includeArchived: false);
-          final links = await _queries.getAssetBooks();
-          final visibleAssets = _filterAssetsForBook(
-            activeAssets,
-            links,
-            targetBook.id,
-          );
           final currencies = await _queries.getCurrencies();
           final rates = RateTable.usable([
             for (final c in currencies)
               (code: c.code, rateToAnchor: c.rateToAnchor),
           ]);
-          final assetOverview = computeAssetOverview([
-            for (final a in visibleAssets)
-              OverviewAccount(
-                id: a.id,
-                type: a.type,
-                subType: a.subType,
-                balanceMinor: a.balanceMinor,
-                isEffectiveAsset: a.isEffectiveAsset,
-                status: a.status,
-                currency: a.currency,
-                creditInfo: a.creditInfo,
-              ),
-          ], rates);
+          final assetOverview = computeAssetOverview(overviewAccounts, rates);
           serializedAssetOverview = _serializeAssetOverview(
             assetOverview,
-            hideMoney: settings.hideAssetMoney,
+            hideMoney: hideOverview,
           );
         }
 
@@ -1693,7 +1732,7 @@ final class McpToolDispatcher {
           'asset_overview': serializedAssetOverview,
           if (!settings.showHomeAssetSummaryBanner)
             'asset_summary_hidden': true,
-          if (settings.hideAssetMoney) 'money_hidden': true,
+          if (hideOverview) 'money_hidden': true,
           'current_period': <String, Object?>{
             'section': period.monthlySection,
             'start_date': _formatDate(period.start),
@@ -1718,6 +1757,7 @@ final class McpToolDispatcher {
     required McpPermissionTier permissionTier,
   }) => guardDatabase(() async {
     final settings = await _loadAppSettings();
+    final displayPrefs = await _loadAssetDisplayPrefs();
     final book = await _resolveBook(_optRefStr(args['book'], 'book'));
     final includeHidden =
         _optBool(args['include_hidden'], 'include_hidden') ?? false;
@@ -1790,14 +1830,21 @@ final class McpToolDispatcher {
         'name': book.name,
         'start_day': book.startDay,
       },
-      'money_hidden': settings.hideAssetMoney,
+      'money_hidden':
+          settings.hideAssetMoney ||
+          visibleAssets.any(
+            (a) => displayPrefs.hiddenAmountAssetIds.contains(a.id),
+          ),
       'categories': <String, Object?>{
         'expense': buildTree(RecordType.expense),
         'income': buildTree(RecordType.income),
       },
       'accounts': <Object>[
         for (final a in visibleAssets)
-          _serializeAsset(a, hideMoney: settings.hideAssetMoney),
+          _serializeAsset(
+            a,
+            hideMoney: _isAssetAmountHidden(a.id, settings, displayPrefs),
+          ),
       ],
       'tags': <Object>[
         for (final t in visibleTags)
@@ -2804,6 +2851,8 @@ final class McpToolDispatcher {
     Map<String, Object?> args,
   ) => guardDatabase(() async {
     final settings = await _loadAppSettings();
+    final displayPrefs = await _loadAssetDisplayPrefs();
+    final maskedAmountAssetIds = displayPrefs.hiddenAmountAssetIds;
     final allBooks = _optBool(args['all_books'], 'all_books') ?? false;
     final book = await _resolveBook(_optRefStr(args['book'], 'book'));
     final rawLimit = _optInt(args['limit'], 'limit');
@@ -2992,38 +3041,89 @@ final class McpToolDispatcher {
                 ..limit(limit, offset: offset))
               .get();
 
+    final hideReimbSummary =
+        settings.hideAssetMoney ||
+        displayPrefs.hideOverviewHeader ||
+        reimbOverview.pendingItems.any(
+          (i) =>
+              i.fundingAssetId > 0 &&
+              maskedAmountAssetIds.contains(i.fundingAssetId),
+        );
+    final anyItemMoneyHidden =
+        settings.hideAssetMoney ||
+        hideReimbSummary ||
+        pagedDebts.any((d) => maskedAmountAssetIds.contains(d.id)) ||
+        pagedInstallments.any(
+          (inst) =>
+              inst.assetId > 0 && maskedAmountAssetIds.contains(inst.assetId),
+        ) ||
+        pagedPeriodicRules.any(
+          (p) =>
+              (p.assetId > 0 && maskedAmountAssetIds.contains(p.assetId)) ||
+              (p.assetId2 > 0 && maskedAmountAssetIds.contains(p.assetId2)),
+        ) ||
+        pagedSavingsPlans.any(
+          (s) =>
+              (s.fromAssetId > 0 &&
+                  maskedAmountAssetIds.contains(s.fromAssetId)) ||
+              (s.toAssetId > 0 && maskedAmountAssetIds.contains(s.toAssetId)),
+        );
+
     return <String, Object?>{
       'limit': limit,
       'offset': offset,
-      'money_hidden': settings.hideAssetMoney,
+      'money_hidden': anyItemMoneyHidden,
       'pending_reimbursements': <String, Object?>{
         'pending_count': reimbOverview.pendingCount,
         'has_more':
             offset + pagedReimbItems.length < reimbOverview.pendingCount,
-        'pending_total_minor': reimbOverview.pendingTotalMinor.toString(),
-        'pending_total_decimal': Money.minor(
-          reimbOverview.pendingTotalMinor,
-        ).decimal,
+        'pending_total_minor': hideReimbSummary
+            ? null
+            : reimbOverview.pendingTotalMinor.toString(),
+        'pending_total_decimal': hideReimbSummary
+            ? '***'
+            : Money.minor(reimbOverview.pendingTotalMinor).decimal,
+        if (hideReimbSummary) 'money_hidden': true,
         'items': <Object>[
           for (final item in pagedReimbItems)
-            <String, Object?>{
-              'record_id': item.recordId,
-              'book_id': item.bookId,
-              'currency': item.currencyCode,
-              'origin_minor': item.originMinor.toString(),
-              'origin_decimal': Money.minor(
-                item.originMinor,
-                item.currencyCode,
-              ).decimal,
-              'reimbursed_minor': item.reimbursedMinor.toString(),
-              'remaining_minor': item.remainingMinor.toString(),
-              'remaining_decimal': Money.minor(
-                item.remainingMinor,
-                item.currencyCode,
-              ).decimal,
-              'remark': item.remark,
-              'record_time': _formatEpochMs(item.recordTime),
-            },
+            () {
+              final hideReimbItem =
+                  settings.hideAssetMoney ||
+                  (item.fundingAssetId > 0 &&
+                      maskedAmountAssetIds.contains(item.fundingAssetId));
+              return <String, Object?>{
+                'record_id': item.recordId,
+                'book_id': item.bookId,
+                'currency': item.currencyCode,
+                'origin_minor': hideReimbItem
+                    ? null
+                    : item.originMinor.toString(),
+                'origin_decimal': hideReimbItem
+                    ? '***'
+                    : Money.minor(item.originMinor, item.currencyCode).decimal,
+                'reimbursed_minor': hideReimbItem
+                    ? null
+                    : item.reimbursedMinor.toString(),
+                'reimbursed_decimal': hideReimbItem
+                    ? '***'
+                    : Money.minor(
+                        item.reimbursedMinor,
+                        item.currencyCode,
+                      ).decimal,
+                'remaining_minor': hideReimbItem
+                    ? null
+                    : item.remainingMinor.toString(),
+                'remaining_decimal': hideReimbItem
+                    ? '***'
+                    : Money.minor(
+                        item.remainingMinor,
+                        item.currencyCode,
+                      ).decimal,
+                if (hideReimbItem) 'money_hidden': true,
+                'remark': item.remark,
+                'record_time': _formatEpochMs(item.recordTime),
+              };
+            }(),
         ],
       },
       'debts_total_count': allVisibleDebts.length,
@@ -3032,19 +3132,19 @@ final class McpToolDispatcher {
         for (final d in pagedDebts)
           () {
             final code = normalizeCurrency(d.currency) ?? baseCurrency;
+            final hideDebt =
+                settings.hideAssetMoney || maskedAmountAssetIds.contains(d.id);
             return <String, Object?>{
               'id': d.id,
               'name': d.name,
               'direction': d.subType == AssetType.debtBorrow ? '借入' : '借出',
               'status': d.status == AssetStatus.settled ? 'settled' : 'active',
               'currency': code,
-              'balance_minor': settings.hideAssetMoney
-                  ? null
-                  : d.balanceMinor.toString(),
-              'balance_decimal': settings.hideAssetMoney
+              'balance_minor': hideDebt ? null : d.balanceMinor.toString(),
+              'balance_decimal': hideDebt
                   ? '***'
                   : Money.minor(d.balanceMinor, code).decimal,
-              if (settings.hideAssetMoney) 'money_hidden': true,
+              if (hideDebt) 'money_hidden': true,
               'remark': d.remark,
             };
           }(),
@@ -3058,22 +3158,27 @@ final class McpToolDispatcher {
             final instCurrency =
                 normalizeCurrency(assetById[inst.assetId]?.currency) ??
                 baseCurrency;
+            final hideInst =
+                settings.hideAssetMoney ||
+                (inst.assetId > 0 &&
+                    maskedAmountAssetIds.contains(inst.assetId));
             return <String, Object?>{
               'id': inst.id,
               'name': inst.name,
               'book_id': inst.bookId,
               'asset_id': inst.assetId,
               'currency': instCurrency,
-              'principal_minor': inst.principalMinor.toString(),
-              'principal_decimal': Money.minor(
-                inst.principalMinor,
-                instCurrency,
-              ).decimal,
-              'charge_minor': inst.chargeMinor.toString(),
-              'charge_decimal': Money.minor(
-                inst.chargeMinor,
-                instCurrency,
-              ).decimal,
+              'principal_minor': hideInst
+                  ? null
+                  : inst.principalMinor.toString(),
+              'principal_decimal': hideInst
+                  ? '***'
+                  : Money.minor(inst.principalMinor, instCurrency).decimal,
+              'charge_minor': hideInst ? null : inst.chargeMinor.toString(),
+              'charge_decimal': hideInst
+                  ? '***'
+                  : Money.minor(inst.chargeMinor, instCurrency).decimal,
+              if (hideInst) 'money_hidden': true,
               'periods': inst.periods,
               'next_period': inst.nextPeriod,
               'next_period_date': _formatEpochMs(inst.nextPeriodDate),
@@ -3089,14 +3194,21 @@ final class McpToolDispatcher {
             final pCurrency =
                 normalizeCurrency(assetById[p.assetId]?.currency) ??
                 baseCurrency;
+            final hidePeriodic =
+                settings.hideAssetMoney ||
+                (p.assetId > 0 && maskedAmountAssetIds.contains(p.assetId)) ||
+                (p.assetId2 > 0 && maskedAmountAssetIds.contains(p.assetId2));
             return <String, Object?>{
               'id': p.id,
               'book_id': p.bookId,
               'record_type': p.recordType,
               'record_type_name': RecordType.names[p.recordType] ?? '账单',
               'currency': pCurrency,
-              'money_minor': p.moneyMinor.toString(),
-              'money_decimal': Money.minor(p.moneyMinor, pCurrency).decimal,
+              'money_minor': hidePeriodic ? null : p.moneyMinor.toString(),
+              'money_decimal': hidePeriodic
+                  ? '***'
+                  : Money.minor(p.moneyMinor, pCurrency).decimal,
+              if (hidePeriodic) 'money_hidden': true,
               'period_type':
                   PeriodType.labels[p.periodType] ?? '${p.periodType}',
               'state': PeriodState.labels[p.state] ?? '${p.state}',
@@ -3118,6 +3230,11 @@ final class McpToolDispatcher {
               s.extraInfo,
               base: fallbackCurr,
             ).currency;
+            final hideSavings =
+                settings.hideAssetMoney ||
+                (s.fromAssetId > 0 &&
+                    maskedAmountAssetIds.contains(s.fromAssetId)) ||
+                (s.toAssetId > 0 && maskedAmountAssetIds.contains(s.toAssetId));
             return <String, Object?>{
               'id': s.id,
               'name': s.name,
@@ -3127,19 +3244,19 @@ final class McpToolDispatcher {
                   ? 'archived'
                   : 'active',
               'currency': sCurrency,
-              'plan_money_minor': settings.hideAssetMoney
+              'plan_money_minor': hideSavings
                   ? null
                   : s.planMoneyMinor.toString(),
-              'plan_money_decimal': settings.hideAssetMoney
+              'plan_money_decimal': hideSavings
                   ? '***'
                   : Money.minor(s.planMoneyMinor, sCurrency).decimal,
-              'saved_money_minor': settings.hideAssetMoney
+              'saved_money_minor': hideSavings
                   ? null
                   : s.savedMoneyMinor.toString(),
-              'saved_money_decimal': settings.hideAssetMoney
+              'saved_money_decimal': hideSavings
                   ? '***'
                   : Money.minor(s.savedMoneyMinor, sCurrency).decimal,
-              if (settings.hideAssetMoney) 'money_hidden': true,
+              if (hideSavings) 'money_hidden': true,
             };
           }(),
       ],
@@ -3172,8 +3289,13 @@ final class McpToolDispatcher {
           <String, Object?>{
             'id': w.id,
             'content': w.content,
-            'value_minor': w.valueMinor.toString(),
-            'value_decimal': Money.minor(w.valueMinor).decimal,
+            'value_minor': settings.hideAssetMoney
+                ? null
+                : w.valueMinor.toString(),
+            'value_decimal': settings.hideAssetMoney
+                ? '***'
+                : Money.minor(w.valueMinor).decimal,
+            if (settings.hideAssetMoney) 'money_hidden': true,
             'is_realized': w.isRealized,
             'target_date_ms': w.targetDate > 0 ? w.targetDate : null,
           },
@@ -3190,6 +3312,7 @@ final class McpToolDispatcher {
     required String commandId,
   }) async {
     final settings = await _loadAppSettings();
+    final displayPrefs = await _loadAssetDisplayPrefs();
     final recordType = _parseCreateRecordType(args['type']);
     final book = await _resolveBook(_optRefStr(args['book'], 'book'));
 
@@ -3414,15 +3537,19 @@ final class McpToolDispatcher {
       if (refreshedPrimary != null) ...<String, Object?>{
         'asset_id': refreshedPrimary.id,
         'asset_name': refreshedPrimary.name,
-        'asset_balance_minor': settings.hideAssetMoney
+        'asset_balance_minor':
+            _isAssetAmountHidden(refreshedPrimary.id, settings, displayPrefs)
             ? null
             : refreshedPrimary.balanceMinor.toString(),
-        'asset_balance_decimal': settings.hideAssetMoney
+        'asset_balance_decimal':
+            _isAssetAmountHidden(refreshedPrimary.id, settings, displayPrefs)
             ? '***'
             : Money.minor(
                 refreshedPrimary.balanceMinor,
                 primaryCurrency,
               ).decimal,
+        if (_isAssetAmountHidden(refreshedPrimary.id, settings, displayPrefs))
+          'money_hidden': true,
       },
     };
   }

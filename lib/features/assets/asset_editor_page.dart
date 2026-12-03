@@ -555,12 +555,13 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
         : (editing ? '编辑账户' : '新建账户');
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
     return DesktopModalEscapeScope(
-      enabled: isDesktop,
+      enabled: isPopupModal,
       child: Scaffold(
         appBar: AppBar(
-          leading: isDesktop ? const CloseButton() : null,
+          leading: isPopupModal ? const CloseButton() : null,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: Text(titleText),
         ),

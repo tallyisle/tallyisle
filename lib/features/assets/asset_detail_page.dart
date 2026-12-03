@@ -25,13 +25,13 @@ import '../common/year_month_picker_dialog.dart';
 import '../debt/debt_detail_page.dart';
 import '../debt/debt_editor_page.dart';
 import '../debt/debt_providers.dart' show debtServiceProvider;
-import '../deposit/fixed_deposit_page.dart';
 import '../installment/installment_page.dart';
 import '../receipt/receipt_diy_providers.dart' show diyToolbarConfigProvider;
 import '../records/desktop_record_editor_dialog.dart'
     show showDesktopRecordEditorDialog;
 import '../records/record_detail_page.dart';
 import '../records/record_editor_page.dart';
+import '../savings/savings_deposit_hub_page.dart';
 import '../stats/asset_trend_page.dart';
 import 'asset_editor_page.dart';
 import 'asset_flow_providers.dart';
@@ -51,7 +51,8 @@ Future<void> _pushRouteOrModal(
 }) {
   final route = ModalRoute.of(context);
   final useImperativeModal =
-      (route != null && (route is PopupRoute || route.settings is! Page)) ||
+      (route != null &&
+          (isActivePopupModalRoute(context) || route.settings is! Page)) ||
       GoRouter.maybeOf(context) == null;
   if (!useImperativeModal) {
     if (replaceIfPageCanPop &&
@@ -279,9 +280,12 @@ class _AssetDetailPageState extends ConsumerState<AssetDetailPage> {
       );
     }
 
-    final balanceSummary = asset.type == AssetType.credit
-        ? creditBalanceLabel(asset.balanceMinor)
-        : '余额 ${formatMinor(asset.balanceMinor)}';
+    final hideAmount = watchIsAssetAmountHidden(ref, asset.id);
+    final balanceSummary = hideAmount
+        ? (asset.type == AssetType.credit ? '***' : '余额 ***')
+        : (asset.type == AssetType.credit
+              ? creditBalanceLabel(asset.balanceMinor)
+              : '余额 ${formatMinor(asset.balanceMinor)}');
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -538,10 +542,7 @@ class _AssetDetailPageState extends ConsumerState<AssetDetailPage> {
     }
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isDesktopModal =
-        isDesktop &&
-        ModalRoute.of(context) is PopupRoute &&
-        Navigator.of(context).canPop();
+    final isDesktopModal = isCenteredModalPopupRoute(context);
     final standaloneAsset = asset.value;
     final showCollapsedNewRecord =
         _headerCollapsed &&
@@ -710,6 +711,34 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
       }
     }
 
+    final hideGlobal = watchHideAssetMoney(ref);
+    final hiddenAssetIds = watchAssetListDisplayPrefs(ref).hiddenAmountAssetIds;
+    final hideAmount = hideGlobal || hiddenAssetIds.contains(asset.id);
+    var hideSharedLimit = hideAmount;
+    if (!hideSharedLimit &&
+        credit &&
+        info != null &&
+        sharedLimit != null &&
+        sharedLimit.isShared) {
+      final allAssets = ref.watch(assetsProvider).value ?? const <Asset>[];
+      final rootId = info.sharedLimitAssetId ?? asset.id;
+      for (final cand in allAssets) {
+        if (cand.status != AssetStatus.active ||
+            cand.type != AssetType.credit) {
+          continue;
+        }
+        final candInfo = CreditInfo.parse(cand.creditInfo);
+        if ((cand.id == rootId || candInfo.sharedLimitAssetId == rootId) &&
+            hiddenAssetIds.contains(cand.id)) {
+          hideSharedLimit = true;
+          break;
+        }
+      }
+    }
+    if (hideAmount && fxBaseSummary != null) {
+      fxBaseSummary = '折合 $baseCurrency ***';
+    }
+
     final actionButtons = <Widget>[
       if (credit)
         TallySoftButton.icon(
@@ -756,7 +785,10 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
           onPressed: () => _pushRouteOrModal(
             context,
             '/deposits?assetId=${asset.id}',
-            () => FixedDepositPage(initialAssetId: asset.id),
+            () => SavingsDepositHubPage(
+              initialTab: 1,
+              initialDepositAssetId: asset.id,
+            ),
             maxWidth: 860,
             maxHeight: 740,
           ),
@@ -885,11 +917,13 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
                   Expanded(
                     flex: 11,
                     child: _HeaderMetricBlock(
-                      label: asset.balanceMinor > BigInt.zero
+                      label: !hideAmount && asset.balanceMinor > BigInt.zero
                           ? '当前溢存款'
                           : '当前欠款',
                       valueKey: const Key('credit-current-debt'),
-                      value: formatMinor(asset.balanceMinor.abs()),
+                      value: hideAmount
+                          ? '***'
+                          : formatMinor(asset.balanceMinor.abs()),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -898,7 +932,9 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
                     child: _HeaderMetricBlock(
                       label: sharedLimit.isShared ? '共享剩余额度' : '可用额度',
                       valueKey: const Key('credit-usable-limit'),
-                      value: formatMinor(sharedLimit.usableLimit),
+                      value: hideSharedLimit
+                          ? '***'
+                          : formatMinor(sharedLimit.usableLimit),
                     ),
                   ),
                 ],
@@ -912,7 +948,9 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
                     child: _HeaderMetricBlock(
                       label: '当前余额',
                       valueKey: const Key('asset-detail-balance'),
-                      value: formatMinor(asset.balanceMinor),
+                      value: hideAmount
+                          ? '***'
+                          : formatMinor(asset.balanceMinor),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -941,12 +979,16 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Text(
-                                  '+${formatMinor(monthInflow)}',
+                                  hideAmount
+                                      ? '***'
+                                      : '+${formatMinor(monthInflow)}',
                                   style: theme.textTheme.titleMedium?.copyWith(
                                     fontWeight: FontWeight.w700,
-                                    color: isDark
-                                        ? Colors.green.shade300
-                                        : Colors.green.shade700,
+                                    color: hideAmount
+                                        ? null
+                                        : (isDark
+                                              ? Colors.green.shade300
+                                              : Colors.green.shade700),
                                   ),
                                 ),
                                 Text(
@@ -956,7 +998,9 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
                                   ),
                                 ),
                                 Text(
-                                  '-${formatMinor(monthOutflow)}',
+                                  hideAmount
+                                      ? '***'
+                                      : '-${formatMinor(monthOutflow)}',
                                   style: theme.textTheme.titleMedium?.copyWith(
                                     fontWeight: FontWeight.w700,
                                   ),
@@ -974,7 +1018,7 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
               _HeaderMetricBlock(
                 label: '当前余额',
                 valueKey: const Key('asset-detail-balance'),
-                value: formatMinor(asset.balanceMinor),
+                value: hideAmount ? '***' : formatMinor(asset.balanceMinor),
               ),
 
             const SizedBox(height: 8),
@@ -986,7 +1030,7 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
                 runSpacing: 2,
                 children: [
                   Text(
-                    '${hasActiveTemp ? '总额度(含临额)' : '总额度'} ${formatMinor(sharedLimit.effectiveTotalLimit)}',
+                    '${hasActiveTemp ? '总额度(含临额)' : '总额度'} ${hideAmount ? '***' : formatMinor(sharedLimit.effectiveTotalLimit)}',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
@@ -1001,7 +1045,7 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
                   ),
                   if (totalInstallments > BigInt.zero)
                     Text(
-                      '分期未入账 ${formatMinor(totalInstallments)}',
+                      '分期未入账 ${hideAmount ? '***' : formatMinor(totalInstallments)}',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: scheme.error,
                         fontWeight: FontWeight.w500,

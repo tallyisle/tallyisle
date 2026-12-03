@@ -190,7 +190,8 @@ void main() {
       // Flatten denominator: 30 + 120 = 150.00
       // 正餐: 120 / 150 = 80.00%
       // 餐饮直属: 30 / 150 = 20.00%
-      expect(find.text('平铺保留分母: ¥150.00 (F01)'), findsOneWidget);
+      expect(find.text('平铺保留分母: ¥150.00'), findsOneWidget);
+      expect(find.textContaining('(F01)'), findsNothing);
       expect(find.text('80.00%'), findsOneWidget);
       expect(find.text('20.00%'), findsOneWidget);
 

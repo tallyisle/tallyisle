@@ -72,8 +72,12 @@ class WishesBodyView extends ConsumerStatefulWidget {
   ConsumerState<WishesBodyView> createState() => WishesBodyViewState();
 }
 
-class WishesBodyViewState extends ConsumerState<WishesBodyView> {
+class WishesBodyViewState extends ConsumerState<WishesBodyView>
+    with AutomaticKeepAliveClientMixin {
   int _statusIndex = 0;
+
+  @override
+  bool get wantKeepAlive => true;
 
   Future<void> openEditor({String? wishId}) async {
     await pushDesktopModalOrMaterialRoute<void>(
@@ -145,6 +149,7 @@ class WishesBodyViewState extends ConsumerState<WishesBodyView> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final summaryAsync = ref.watch(wishSummaryProvider);
     final unrealizedAsync = ref.watch(unrealizedWishesProvider);
     final realizedAsync = ref.watch(realizedWishesProvider);

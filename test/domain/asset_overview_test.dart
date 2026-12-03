@@ -381,5 +381,95 @@ void main() {
         );
       },
     );
+
+    test(
+      'shouldMaskAssetOverviewSummary prevents subtraction deduction when any active counted account is hidden (A-03)',
+      () {
+        final candidates = <OverviewAccount>[
+          acc(1, 1000), // active counted normal
+          acc(2, 500, eff: 0), // active uncounted normal
+          acc(
+            3,
+            300,
+            type: AssetType.debt,
+            sub: AssetType.debtBorrow,
+            eff: 0,
+          ), // active counted debt
+          acc(
+            4,
+            200,
+            type: AssetType.debt,
+            sub: AssetType.debtLend,
+            eff: 1,
+          ), // active uncounted debt
+          acc(5, 800, status: AssetStatus.hidden), // archived
+          acc(6, 400, status: AssetStatus.settled), // settled
+        ];
+
+        // Clean baseline -> visible
+        expect(
+          shouldMaskAssetOverviewSummary(
+            accounts: candidates,
+            hideAssetMoney: false,
+            hideOverviewHeader: false,
+            hiddenAmountAssetIds: const <int>{},
+          ),
+          isFalse,
+        );
+
+        // Global hideAssetMoney -> masked
+        expect(
+          shouldMaskAssetOverviewSummary(
+            accounts: candidates,
+            hideAssetMoney: true,
+            hideOverviewHeader: false,
+            hiddenAmountAssetIds: const <int>{},
+          ),
+          isTrue,
+        );
+
+        // Explicit hideOverviewHeader -> masked
+        expect(
+          shouldMaskAssetOverviewSummary(
+            accounts: candidates,
+            hideAssetMoney: false,
+            hideOverviewHeader: true,
+            hiddenAmountAssetIds: const <int>{},
+          ),
+          isTrue,
+        );
+
+        // Active counted normal (id=1) or active counted debt (id=3) in hiddenAmountAssetIds -> masked
+        expect(
+          shouldMaskAssetOverviewSummary(
+            accounts: candidates,
+            hideAssetMoney: false,
+            hideOverviewHeader: false,
+            hiddenAmountAssetIds: const <int>{1},
+          ),
+          isTrue,
+        );
+        expect(
+          shouldMaskAssetOverviewSummary(
+            accounts: candidates,
+            hideAssetMoney: false,
+            hideOverviewHeader: false,
+            hiddenAmountAssetIds: const <int>{3},
+          ),
+          isTrue,
+        );
+
+        // Uncounted (id=2, 4) or archived/settled (id=5, 6) do NOT contribute to net worth -> not masked
+        expect(
+          shouldMaskAssetOverviewSummary(
+            accounts: candidates,
+            hideAssetMoney: false,
+            hideOverviewHeader: false,
+            hiddenAmountAssetIds: const <int>{2, 4, 5, 6, 999},
+          ),
+          isFalse,
+        );
+      },
+    );
   });
 }
