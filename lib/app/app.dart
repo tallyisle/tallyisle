@@ -255,6 +255,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   bool _disposed = false;
   bool _syncRunning = false;
   bool _pendingResync = false;
+  bool _initialCloudAndFxSyncPending = true;
   bool _didEvaluateStartupQuickRecord = false;
   bool _startupQuickRecordEvaluating = false;
   bool _autoOpenedStartupRecordEditor = false;
@@ -783,33 +784,41 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       case AutoBillSharedPayloadKind.text:
       case AutoBillSharedPayloadKind.image:
         ref.read(pendingSharedPayloadProvider.notifier).push(payload);
-        final currentPath = router.routeInformationProvider.value.uri.path;
+        final currentPath = _currentTopRouteUri.path;
         if (currentPath != '/automation/smart-bill') {
           _handleLaunchRoute('/automation/smart-bill');
         }
     }
   }
 
-  Future<void> _handlePromptAction(AutoBillPromptActionEvent event) async {
-    if (_disposed || !mounted || !event.isValid) return;
-    if (await _isAppLockedNow()) {
+  Future<bool> _handlePromptAction(AutoBillPromptActionEvent event) async {
+    if (_disposed || !mounted || !event.isValid) return false;
+    final locked = await _isAppLockedNow();
+    if (locked || (_initialCloudAndFxSyncPending && event.mutatesDatabase)) {
       if (_deferredPromptActions.length < _maxDeferredExternalItems) {
         _deferredPromptActions.add(event);
       }
-      return;
+      if (!locked) {
+        _didHandleStartupExternalLaunch = true;
+      }
+      return false;
     }
     _didHandleStartupExternalLaunch = true;
     try {
       final service = await ref.read(autoBillServiceProvider.future);
-      if (_disposed || !mounted) return;
+      if (_disposed || !mounted) return false;
       final res = await service.executePromptAction(event);
-      if (_disposed || !mounted) return;
+      if (_disposed || !mounted) return false;
+      var navigated = false;
       if (res.targetRoute != null) {
         _handleLaunchRoute(res.targetRoute);
+        navigated = true;
       }
       await _refreshWidgetSnapshotBestEffort();
+      return navigated;
     } on Failure catch (f) {
-      if (_disposed || !mounted) return;
+      if (_disposed || !mounted) return false;
+      var navigated = false;
       if (event.draftId != null) {
         _handleLaunchRoute(
           Uri(
@@ -817,6 +826,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
             queryParameters: {'draftId': '${event.draftId}'},
           ).toString(),
         );
+        navigated = true;
       }
       final navContext = router.routerDelegate.navigatorKey.currentContext;
       if (navContext != null && navContext.mounted) {
@@ -824,8 +834,10 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
           navContext,
         )?.showSnackBar(SnackBar(content: Text(f.message)));
       }
+      return navigated;
     } catch (_) {
       // Non-blocking prompt action execution.
+      return false;
     }
   }
 
@@ -872,39 +884,57 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     unawaited(router.push(route));
   }
 
-  Future<void> _handleDeepLink(String rawUri) async {
-    if (_disposed || !mounted || rawUri.trim().isEmpty) return;
-    if (await _isAppLockedNow()) {
+  void _dismissAutoOpenedStartupEditorIfNeeded() {
+    if (_disposed || !mounted) return;
+    if (_autoOpenedStartupRecordEditor &&
+        _currentTopRouteUri.path == '/record/new' &&
+        router.canPop()) {
+      _autoOpenedStartupRecordEditor = false;
+      router.pop();
+    }
+  }
+
+  Future<bool> _handleDeepLink(String rawUri) async {
+    if (_disposed || !mounted || rawUri.trim().isEmpty) return false;
+    final locked = await _isAppLockedNow();
+    if (locked || _initialCloudAndFxSyncPending) {
       if (_deferredDeepLinks.length < _maxDeferredExternalItems) {
         _deferredDeepLinks.add(rawUri);
       }
-      return;
+      if (!locked) {
+        _didHandleStartupExternalLaunch = true;
+      }
+      return false;
     }
     _didHandleStartupExternalLaunch = true;
     try {
       final service = await ref.read(urlSchemeServiceProvider.future);
-      if (_disposed || !mounted) return;
+      if (_disposed || !mounted) return false;
       final seq = _deepLinkSeq++;
       final result = await service.executeUri(
         rawUri,
         commandId:
             'live-deeplink:$seq:${DateTime.now().microsecondsSinceEpoch}',
       );
-      if (_disposed || !mounted) return;
+      if (_disposed || !mounted) return false;
+      var navigated = false;
       if (result.targetRoute != null) {
         _handleLaunchRoute(result.targetRoute);
+        navigated = true;
       }
       if (result.wroteRecord || result.createdDraftId != null) {
         await _refreshWidgetSnapshotBestEffort();
       }
+      return navigated;
     } catch (_) {
       // Non-blocking external deep-link handling.
+      return false;
     }
   }
 
   Future<void> _handleCapturedEvent(CapturedPaymentEvent event) async {
     if (_disposed || !mounted) return;
-    if (await _isAppLockedNow()) {
+    if (await _isAppLockedNow() || _initialCloudAndFxSyncPending) {
       if (_deferredCapturedEvents.length < _maxDeferredExternalItems) {
         _deferredCapturedEvents.add(event);
       }
@@ -934,8 +964,9 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   }
 
   Future<void> _consumeUnlockedExternalInputs(
-    Future<void> Function(Future<void> Function() action) safeStep,
-  ) async {
+    Future<void> Function(Future<void> Function() action) safeStep, {
+    bool isInitialStartup = false,
+  }) async {
     await safeStep(() async {
       if (await _isAppLockedNow()) return;
       if (_deferredLaunchRoutes.isNotEmpty) {
@@ -959,7 +990,10 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
         final queued = List<String>.of(_deferredDeepLinks);
         _deferredDeepLinks.clear();
         for (final uri in queued) {
-          await _handleDeepLink(uri);
+          final navigated = await _handleDeepLink(uri);
+          if (isInitialStartup && !navigated) {
+            _dismissAutoOpenedStartupEditorIfNeeded();
+          }
         }
       }
       if (await _isAppLockedNow()) return;
@@ -970,6 +1004,8 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       _didHandleStartupExternalLaunch = true;
       if (res.targetRoute != null) {
         _handleLaunchRoute(res.targetRoute);
+      } else if (isInitialStartup) {
+        _dismissAutoOpenedStartupEditorIfNeeded();
       }
     });
     await safeStep(() async {
@@ -1000,8 +1036,14 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
           _deferredPromptActions,
         );
         _deferredPromptActions.clear();
+        var navigatedAny = false;
         for (final act in queued) {
-          await _handlePromptAction(act);
+          if (await _handlePromptAction(act)) {
+            navigatedAny = true;
+          }
+        }
+        if (isInitialStartup && !navigatedAny) {
+          _dismissAutoOpenedStartupEditorIfNeeded();
         }
       }
       if (await _isAppLockedNow()) return;
@@ -1013,9 +1055,11 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       if (actionResults.isNotEmpty) {
         _didHandleStartupExternalLaunch = true;
       }
+      var navigatedResult = false;
       for (final r in actionResults) {
         if (r.targetRoute != null) {
           _handleLaunchRoute(r.targetRoute);
+          navigatedResult = true;
         } else if (!r.succeeded && r.draftId != null) {
           _handleLaunchRoute(
             Uri(
@@ -1023,7 +1067,11 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
               queryParameters: {'draftId': '${r.draftId}'},
             ).toString(),
           );
+          navigatedResult = true;
         }
+      }
+      if (isInitialStartup && actionResults.isNotEmpty && !navigatedResult) {
+        _dismissAutoOpenedStartupEditorIfNeeded();
       }
       if (_deferredCapturedEvents.isNotEmpty) {
         final queued = List<CapturedPaymentEvent>.of(_deferredCapturedEvents);
@@ -1065,7 +1113,10 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     });
   }
 
-  Future<bool> _consumePendingExternalLaunchTargets() async {
+  /// Drains pure-UI external launch routes and shared payloads (widget/card
+  /// shortcuts, reminder route taps, system shares) on cold start without
+  /// touching DB-mutating deep links or prompt actions before Cloud Sync / FX.
+  Future<bool> _consumePendingUiExternalLaunchTargets() async {
     var handledExternal = false;
     Future<void> safeStep(Future<void> Function() action) async {
       if (_disposed || !mounted) return;
@@ -1095,28 +1146,6 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     });
     await safeStep(() async {
       if (await _isAppLockedNow()) return;
-      if (_deferredDeepLinks.isNotEmpty) {
-        handledExternal = true;
-        _didHandleStartupExternalLaunch = true;
-        final queued = List<String>.of(_deferredDeepLinks);
-        _deferredDeepLinks.clear();
-        for (final uri in queued) {
-          await _handleDeepLink(uri);
-        }
-      }
-      if (await _isAppLockedNow()) return;
-      final service = await ref.read(urlSchemeServiceProvider.future);
-      if (_disposed || !mounted || await _isAppLockedNow()) return;
-      final res = await service.consumeAndExecutePendingDeepLink();
-      if (_disposed || !mounted || res == null) return;
-      handledExternal = true;
-      _didHandleStartupExternalLaunch = true;
-      if (res.targetRoute != null) {
-        _handleLaunchRoute(res.targetRoute);
-      }
-    });
-    await safeStep(() async {
-      if (await _isAppLockedNow()) return;
       if (_deferredSharedPayloads.isNotEmpty) {
         handledExternal = true;
         _didHandleStartupExternalLaunch = true;
@@ -1136,42 +1165,6 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       }
       for (final payload in shared) {
         await _handleSharedPayload(payload);
-      }
-    });
-    await safeStep(() async {
-      if (await _isAppLockedNow()) return;
-      if (_deferredPromptActions.isNotEmpty) {
-        handledExternal = true;
-        _didHandleStartupExternalLaunch = true;
-        final queued = List<AutoBillPromptActionEvent>.of(
-          _deferredPromptActions,
-        );
-        _deferredPromptActions.clear();
-        for (final act in queued) {
-          await _handlePromptAction(act);
-        }
-      }
-      if (await _isAppLockedNow()) return;
-      final service = await ref.read(autoBillServiceProvider.future);
-      if (_disposed || !mounted || await _isAppLockedNow()) return;
-      final actionResults = await service
-          .consumeAndExecutePendingPromptActions();
-      if (_disposed || !mounted) return;
-      if (actionResults.isNotEmpty) {
-        handledExternal = true;
-        _didHandleStartupExternalLaunch = true;
-      }
-      for (final r in actionResults) {
-        if (r.targetRoute != null) {
-          _handleLaunchRoute(r.targetRoute);
-        } else if (!r.succeeded && r.draftId != null) {
-          _handleLaunchRoute(
-            Uri(
-              path: autoBillHubRoute,
-              queryParameters: {'draftId': '${r.draftId}'},
-            ).toString(),
-          );
-        }
       }
     });
     return handledExternal;
@@ -1195,18 +1188,16 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       if (await _isAppLockedNow()) return;
       if (_disposed || !mounted || _didEvaluateStartupQuickRecord) return;
 
-      final settings =
-          ref.read(appSettingsProvider).value ?? settingsAsync.value!;
-      if (!settings.launchToQuickRecord) {
-        _didEvaluateStartupQuickRecord = true;
-        return;
-      }
-
-      final handledExternal = await _consumePendingExternalLaunchTargets();
+      final handledExternal = await _consumePendingUiExternalLaunchTargets();
       if (_disposed || !mounted || _didEvaluateStartupQuickRecord) return;
       if (await _isAppLockedNow()) return;
 
+      final settings =
+          ref.read(appSettingsProvider).value ?? settingsAsync.value!;
       _didEvaluateStartupQuickRecord = true;
+      if (!settings.launchToQuickRecord) {
+        return;
+      }
       if (handledExternal || _didHandleStartupExternalLaunch) return;
 
       final currentUri = _currentTopRouteUri;
@@ -1239,7 +1230,11 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       } catch (_) {}
     }
 
-    await _consumeUnlockedExternalInputs(safeStep);
+    if (_initialCloudAndFxSyncPending) {
+      await _consumePendingUiExternalLaunchTargets();
+    } else {
+      await _consumeUnlockedExternalInputs(safeStep);
+    }
     await _evaluateStartupQuickRecordIfNeeded();
     await _refreshWidgetSnapshotBestEffort();
   }
@@ -1334,8 +1329,12 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
           // ③ External Deep-Link / Share / Notification Capture (`P1-09` + App Lock Gate):
           // Blocked while App Lock is locked so external URIs cannot silently write
           // records or jump routes without PIN/biometric unlock!
+          _initialCloudAndFxSyncPending = false;
           if (!await _isAppLockedNow()) {
-            await _consumeUnlockedExternalInputs(safeStep);
+            await _consumeUnlockedExternalInputs(
+              safeStep,
+              isInitialStartup: passInitial,
+            );
           }
 
           // ④ Periodic / Installment / Auto-Savings / Fixed-Deposit Due Catch-ups:
@@ -1360,10 +1359,13 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
             await service.settleDueDeposits();
           });
         } finally {
-          if (passInitial && !_disposed && mounted) {
-            ref
-                .read(initialStartupSyncPendingProvider.notifier)
-                .setPending(false);
+          if (passInitial) {
+            _initialCloudAndFxSyncPending = false;
+            if (!_disposed && mounted) {
+              ref
+                  .read(initialStartupSyncPendingProvider.notifier)
+                  .setPending(false);
+            }
           }
         }
 

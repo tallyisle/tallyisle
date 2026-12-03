@@ -378,6 +378,11 @@ final class AutoBillPromptActionEvent {
       action == AutoBillPromptActionKind.ignoreDraft ||
       action == AutoBillPromptActionKind.editDraft;
 
+  bool get mutatesDatabase =>
+      action == AutoBillPromptActionKind.confirmDraft ||
+      action == AutoBillPromptActionKind.ignoreDraft ||
+      action == AutoBillPromptActionKind.undoRecord;
+
   bool get isValid => targetsDraft ? draftId != null : recordId != null;
 
   Map<String, Object?> toMap() => {

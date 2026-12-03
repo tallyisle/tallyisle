@@ -66,9 +66,9 @@ struct TallyWidgetCard {
       .fontWeight(FontWeight.Medium)
       .maxLines(1)
       .textOverflow({ overflow: TextOverflow.Ellipsis })
-      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+      .padding({ left: 9, right: 9, top: 4, bottom: 4 })
       .backgroundColor($r('app.color.widget_pill_bg'))
-      .borderRadius(14)
+      .borderRadius(12)
       .onClick((): void => {
         this.post(cardAction);
       })
@@ -97,169 +97,205 @@ struct TallyWidgetCard {
 
   @Builder
   MonthSummaryLayout() {
-    Column({ space: 6 }) {
+    Column() {
       Row() {
         Text(this.headerTitle())
-          .fontSize(12)
+          .fontSize(11)
           .fontColor($r('app.color.widget_text_subtle'))
           .maxLines(1)
           .layoutWeight(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ right: 4, top: 2, bottom: 2 })
+          .onClick((): void => {
+            this.post('home');
+          })
         this.ActionPill($r('app.string.widget_add_record'), 'new_record')
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      if (this.hasData) {
-        Column() {
-          Text($r('app.string.widget_expense'))
-            .fontSize(11)
-            .fontColor($r('app.color.widget_text_subtle'))
-            .maxLines(1)
-          Text(this.formatMoney(this.expenseFormatted))
-            .fontSize(15)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.widget_expense'))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-        .alignItems(HorizontalAlign.Start)
-        Column() {
-          Text($r('app.string.widget_income'))
-            .fontSize(11)
-            .fontColor($r('app.color.widget_text_subtle'))
-            .maxLines(1)
-          Text(this.formatMoney(this.incomeFormatted))
-            .fontSize(15)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.widget_income'))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-        .alignItems(HorizontalAlign.Start)
-        if (this.budgetRemainingFormatted.length > 0) {
-          Column() {
-            Text($r('app.string.widget_budget_remaining'))
-              .fontSize(11)
-              .fontColor($r('app.color.widget_text_subtle'))
-              .maxLines(1)
-            Text(this.formatMoney(this.budgetRemainingFormatted))
-              .fontSize(15)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.widget_text_primary'))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          .alignItems(HorizontalAlign.Start)
-        } else {
-          Column() {
-            Text($r('app.string.widget_balance'))
-              .fontSize(11)
-              .fontColor($r('app.color.widget_text_subtle'))
-              .maxLines(1)
-            Text(this.formatMoney(this.balanceFormatted))
-              .fontSize(15)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.widget_text_primary'))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          .alignItems(HorizontalAlign.Start)
-        }
-      } else {
-        Text($r('app.string.widget_no_data'))
-          .fontSize(13)
-          .fontColor($r('app.color.widget_text_subtle'))
-          .maxLines(2)
-      }
-    }
-    .width('100%')
-    .height('100%')
-    .alignItems(HorizontalAlign.Start)
-    .justifyContent(FlexAlign.Center)
-    .onClick((): void => {
-      this.post('home');
-    })
-  }
-
-  @Builder
-  MonthBarLayout() {
-    Column({ space: 8 }) {
-      Row() {
-        Text(this.headerTitle())
-          .fontSize(12)
-          .fontColor($r('app.color.widget_text_subtle'))
-          .maxLines(1)
-          .layoutWeight(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        this.ActionPill($r('app.string.widget_add_record'), 'new_record')
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
-
-      if (this.hasData) {
-        Row() {
+      Column() {
+        if (this.hasData) {
           Column() {
             Text($r('app.string.widget_expense'))
               .fontSize(11)
               .fontColor($r('app.color.widget_text_subtle'))
               .maxLines(1)
             Text(this.formatMoney(this.expenseFormatted))
-              .fontSize(15)
+              .fontSize(17)
               .fontWeight(FontWeight.Bold)
               .fontColor($r('app.color.widget_expense'))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
-          .layoutWeight(1)
+          .width('100%')
           .alignItems(HorizontalAlign.Start)
-          Column() {
-            Text($r('app.string.widget_income'))
-              .fontSize(11)
-              .fontColor($r('app.color.widget_text_subtle'))
-              .maxLines(1)
-            Text(this.formatMoney(this.incomeFormatted))
-              .fontSize(15)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.widget_income'))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+          Column({ space: 2 }) {
+            Row() {
+              Text($r('app.string.widget_income'))
+                .fontSize(11)
+                .fontColor($r('app.color.widget_text_subtle'))
+                .maxLines(1)
+                .margin({ right: 4 })
+              Text(this.formatMoney(this.incomeFormatted))
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.widget_income'))
+                .layoutWeight(1)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            if (this.budgetRemainingFormatted.length > 0) {
+              Row() {
+                Text($r('app.string.widget_budget_remaining'))
+                  .fontSize(11)
+                  .fontColor($r('app.color.widget_text_subtle'))
+                  .maxLines(1)
+                  .margin({ right: 4 })
+                Text(this.formatMoney(this.budgetRemainingFormatted))
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.widget_text_primary'))
+                  .layoutWeight(1)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+            } else {
+              Row() {
+                Text($r('app.string.widget_balance'))
+                  .fontSize(11)
+                  .fontColor($r('app.color.widget_text_subtle'))
+                  .maxLines(1)
+                  .margin({ right: 4 })
+                Text(this.formatMoney(this.balanceFormatted))
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.widget_text_primary'))
+                  .layoutWeight(1)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+            }
           }
-          .layoutWeight(1)
+          .width('100%')
           .alignItems(HorizontalAlign.Start)
-          Column() {
-            Text($r('app.string.widget_today_expense'))
-              .fontSize(11)
-              .fontColor($r('app.color.widget_text_subtle'))
-              .maxLines(1)
-            Text(this.formatMoney(this.todayExpenseFormatted))
-              .fontSize(15)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.widget_text_primary'))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
+        } else {
+          Text($r('app.string.widget_no_data'))
+            .fontSize(13)
+            .fontColor($r('app.color.widget_text_subtle'))
+            .maxLines(2)
         }
-        .width('100%')
-      } else {
-        Text($r('app.string.widget_no_data'))
-          .fontSize(13)
-          .fontColor($r('app.color.widget_text_subtle'))
       }
+      .width('100%')
+      .layoutWeight(1)
+      .padding({ top: 6 })
+      .alignItems(HorizontalAlign.Start)
+      .justifyContent(this.hasData ? FlexAlign.SpaceBetween : FlexAlign.Center)
+      .onClick((): void => {
+        this.post('home');
+      })
     }
     .width('100%')
     .height('100%')
-    .justifyContent(FlexAlign.Center)
-    .onClick((): void => {
-      this.post('home');
-    })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  MonthBarLayout() {
+    Column() {
+      Row() {
+        Text(this.headerTitle())
+          .fontSize(12)
+          .fontColor($r('app.color.widget_text_subtle'))
+          .maxLines(1)
+          .layoutWeight(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ right: 6, top: 2, bottom: 2 })
+          .onClick((): void => {
+            this.post('home');
+          })
+        this.ActionPill($r('app.string.widget_add_record'), 'new_record')
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Column() {
+        if (this.hasData) {
+          Row() {
+            Column() {
+              Text($r('app.string.widget_expense'))
+                .fontSize(11)
+                .fontColor($r('app.color.widget_text_subtle'))
+                .maxLines(1)
+              Text(this.formatMoney(this.expenseFormatted))
+                .fontSize(15)
+                .fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.widget_expense'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Column() {
+              Text($r('app.string.widget_income'))
+                .fontSize(11)
+                .fontColor($r('app.color.widget_text_subtle'))
+                .maxLines(1)
+              Text(this.formatMoney(this.incomeFormatted))
+                .fontSize(15)
+                .fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.widget_income'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Column() {
+              Text($r('app.string.widget_today_expense'))
+                .fontSize(11)
+                .fontColor($r('app.color.widget_text_subtle'))
+                .maxLines(1)
+              Text(this.formatMoney(this.todayExpenseFormatted))
+                .fontSize(15)
+                .fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.widget_text_primary'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+          }
+          .width('100%')
+        } else {
+          Text($r('app.string.widget_no_data'))
+            .fontSize(13)
+            .fontColor($r('app.color.widget_text_subtle'))
+        }
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .padding({ top: 6 })
+      .alignItems(HorizontalAlign.Start)
+      .justifyContent(FlexAlign.Center)
+      .onClick((): void => {
+        this.post('home');
+      })
+    }
+    .width('100%')
+    .height('100%')
   }
 
   @Builder
   SmartQuickLayout() {
-    Column({ space: 8 }) {
+    Column({ space: 6 }) {
       Row() {
         Text($r('app.string.widget_smart_title'))
           .fontSize(14)
@@ -267,6 +303,9 @@ struct TallyWidgetCard {
           .fontColor($r('app.color.widget_text_primary'))
           .layoutWeight(1)
           .maxLines(1)
+          .onClick((): void => {
+            this.post('home');
+          })
         if (this.pendingDraftCount > 0) {
           Text($r('app.string.widget_pending_count', this.pendingDraftCount))
             .fontSize(11)

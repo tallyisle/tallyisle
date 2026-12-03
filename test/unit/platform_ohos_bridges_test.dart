@@ -646,5 +646,159 @@ void main() {
         expect(iosBridgeSwift, contains('sortedByTop'));
       },
     );
+
+    test(
+      'TallyWidgetCard.ets separates sibling click targets (no ClickEvent bubbling) and fits MonthSummaryLayout inside 2*2 height',
+      () {
+        final src = File(
+          'ohos/entry/src/main/ets/widget/pages/TallyWidgetCard.ets',
+        ).readAsStringSync();
+
+        String extractBuilderBody(String builderName) {
+          final marker = '$builderName()';
+          final start = src.indexOf(marker);
+          expect(start, greaterThanOrEqualTo(0), reason: 'Missing $marker');
+          final openBrace = src.indexOf('{', start);
+          expect(openBrace, greaterThan(start));
+          var depth = 0;
+          for (var i = openBrace; i < src.length; i++) {
+            final ch = src[i];
+            if (ch == '{') {
+              depth++;
+            } else if (ch == '}') {
+              depth--;
+              if (depth == 0) {
+                return src.substring(openBrace + 1, i);
+              }
+            }
+          }
+          fail('Unclosed builder block for $builderName');
+        }
+
+        // In HarmonyOS ArkUI, ClickEvent has no stopPropagation(): any Column/Row
+        // whose chained modifiers bind `.onClick(...)` MUST NOT wrap a child that
+        // also binds `.onClick(...)` or `this.ActionPill(...)`.
+        final containerHead = RegExp(r'\b(Column|Row)\s*\([^)]*\)\s*\{');
+        for (final match in containerHead.allMatches(src)) {
+          final openIdx = src.indexOf('{', match.start);
+          var depth = 0;
+          var closeIdx = -1;
+          for (var i = openIdx; i < src.length; i++) {
+            if (src[i] == '{') {
+              depth++;
+            } else if (src[i] == '}') {
+              depth--;
+              if (depth == 0) {
+                closeIdx = i;
+                break;
+              }
+            }
+          }
+          expect(closeIdx, greaterThan(openIdx));
+          final body = src.substring(openIdx + 1, closeIdx);
+
+          // Scan chained `.modifier(...)` calls immediately attached to this container's `}`.
+          var cursor = closeIdx + 1;
+          final modifiersBuf = StringBuffer();
+          while (cursor < src.length) {
+            while (cursor < src.length &&
+                (src[cursor] == ' ' ||
+                    src[cursor] == '\t' ||
+                    src[cursor] == '\r' ||
+                    src[cursor] == '\n')) {
+              cursor++;
+            }
+            if (cursor >= src.length || src[cursor] != '.') break;
+            final modStart = cursor;
+            cursor++; // skip '.'
+            while (cursor < src.length &&
+                RegExp(r'[A-Za-z0-9_]').hasMatch(src[cursor])) {
+              cursor++;
+            }
+            if (cursor >= src.length || src[cursor] != '(') break;
+            var parenDepth = 0;
+            while (cursor < src.length) {
+              if (src[cursor] == '(') {
+                parenDepth++;
+              } else if (src[cursor] == ')') {
+                parenDepth--;
+                if (parenDepth == 0) {
+                  cursor++;
+                  break;
+                }
+              }
+              cursor++;
+            }
+            modifiersBuf.write(src.substring(modStart, cursor));
+          }
+          final chainedModifiers = modifiersBuf.toString();
+          if (chainedModifiers.contains('.onClick(')) {
+            expect(
+              body.contains('.onClick(') || body.contains('this.ActionPill('),
+              isFalse,
+              reason:
+                  'Container ${match.group(1)} at offset ${match.start} binds .onClick '
+                  'while wrapping a clickable child, which causes ClickEvent bubbling',
+            );
+          }
+        }
+
+        // Verify both MonthSummaryLayout and MonthBarLayout expose sibling 'new_record'
+        // and 'home' click regions with direct @LocalStorageProp Text(...) bindings.
+        final summaryBody = extractBuilderBody('MonthSummaryLayout');
+        expect(
+          summaryBody,
+          contains(
+            "this.ActionPill(\$r('app.string.widget_add_record'), 'new_record')",
+          ),
+        );
+        expect(
+          RegExp(r"this\.post\('home'\)").allMatches(summaryBody).length,
+          greaterThanOrEqualTo(2),
+        );
+        expect(summaryBody, contains('.layoutWeight(1)'));
+        expect(
+          summaryBody,
+          contains('Text(this.formatMoney(this.expenseFormatted))'),
+        );
+        expect(
+          summaryBody,
+          contains('Text(this.formatMoney(this.incomeFormatted))'),
+        );
+        expect(
+          summaryBody,
+          contains('Text(this.formatMoney(this.budgetRemainingFormatted))'),
+        );
+        expect(
+          summaryBody,
+          contains('Text(this.formatMoney(this.balanceFormatted))'),
+        );
+        // Secondary metrics (income + budgetRemaining/balance) must use compact single-line
+        // Row() items so the 2*2 card (150vp x 150vp, 126vp inner height after padding(12))
+        // never overflows vertically.
+        expect(
+          RegExp(r'\bRow\s*\(\s*\)\s*\{').allMatches(summaryBody).length,
+          4,
+          reason:
+              'Expected 1 header Row + 3 single-line secondary metric Rows (income, budgetRemaining, balance)',
+        );
+
+        final barBody = extractBuilderBody('MonthBarLayout');
+        expect(
+          barBody,
+          contains(
+            "this.ActionPill(\$r('app.string.widget_add_record'), 'new_record')",
+          ),
+        );
+        expect(
+          RegExp(r"this\.post\('home'\)").allMatches(barBody).length,
+          greaterThanOrEqualTo(2),
+        );
+        expect(
+          barBody,
+          contains('Text(this.formatMoney(this.todayExpenseFormatted))'),
+        );
+      },
+    );
   });
 }

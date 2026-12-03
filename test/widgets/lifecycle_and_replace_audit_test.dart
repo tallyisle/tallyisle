@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:path/path.dart' as p;
+import 'package:tallyisle/app/adaptive.dart';
 import 'package:tallyisle/app/app.dart';
 import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/core/money.dart';
@@ -22,9 +23,11 @@ import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/data/periodic/periodic_service.dart';
 import 'package:tallyisle/data/reminder/reminder_service.dart';
 import 'package:tallyisle/data/settings/app_lock_service.dart';
+import 'package:tallyisle/data/settings/app_settings_service.dart';
 import 'package:tallyisle/data/tools/bank_card_service.dart';
 import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/app_settings_rules.dart';
 import 'package:tallyisle/domain/rules/cloud_sync_rules.dart';
 import 'package:tallyisle/domain/rules/online_rate_rules.dart';
 import 'package:tallyisle/domain/rules/periodic_records.dart';
@@ -35,6 +38,7 @@ import 'package:tallyisle/features/backup/backup_providers.dart';
 import 'package:tallyisle/features/bank_cards/bank_card_providers.dart';
 import 'package:tallyisle/features/currencies/currencies_page.dart';
 import 'package:tallyisle/features/currencies/currency_rate_providers.dart';
+import 'package:tallyisle/features/records/record_editor_page.dart';
 import 'package:tallyisle/features/reminder/reminder_providers.dart';
 import 'package:tallyisle/features/security/app_lock_providers.dart';
 import 'package:tallyisle/platform/app_widgets.dart';
@@ -49,6 +53,7 @@ final class _LifecycleS3Server {
   final HttpServer _server;
   final Map<String, Uint8List> objects = <String, Uint8List>{};
   final Map<String, String> etags = <String, String>{};
+  Future<void> Function(String key)? onBeforeGet;
 
   static const String bucket = 'lifecycle-audit-bucket';
   static const String accessKey = 'AKIA_LIFECYCLE';
@@ -147,6 +152,7 @@ final class _LifecycleS3Server {
           }
           await req.response.close();
         case 'GET':
+          await onBeforeGet?.call(key);
           final data = objects[key];
           if (data == null) {
             req.response.statusCode = HttpStatus.notFound;
@@ -1189,6 +1195,162 @@ void main() {
         await _unmountAppCleanly(tester);
         fxClosed = true;
         await tester.runAsync(fxDb.close);
+      },
+    );
+
+    testWidgets(
+      'A-10 + F-03: launchToQuickRecord=true never executes smartbill/addbill ahead of in-flight Step ① Cloud Sync S3 pull',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(390, 844));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final s3 = (await tester.runAsync(_LifecycleS3Server.start))!;
+        final tempRoot = (await tester.runAsync(
+          () => Directory.systemTemp.createTemp('lifecycle_qlaunch_s3_'),
+        ))!;
+        var now = DateTime(2026, 12, 1, 9).millisecondsSinceEpoch;
+        final peerDb = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
+        final appDb = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
+        var dbsClosed = false;
+        addTearDown(() async {
+          if (!dbsClosed) {
+            dbsClosed = true;
+            await _unmountAppCleanly(tester);
+            await tester.runAsync(peerDb.close);
+            await tester.runAsync(appDb.close);
+          }
+          await tester.runAsync(s3.close);
+          await tester.runAsync(() async {
+            if (tempRoot.existsSync()) {
+              await tempRoot.delete(recursive: true);
+            }
+          });
+        });
+
+        await tester.runAsync(() async {
+          await peerDb.select(peerDb.accountBooks).get();
+          await LedgerService(peerDb).createAsset(
+            commandId: 'peer-remote-card',
+            name: '云端储蓄卡',
+            initial: Money.parse('1000.00'),
+          );
+          final peerSvc = TallyBackupService(
+            peerDb,
+            reminderService: ReminderService(
+              peerDb,
+              scheduler: InMemoryReminderScheduler(),
+            ),
+            localBackupsDirectoryProvider: () async =>
+                Directory(p.join(tempRoot.path, 'peer_bk')),
+            attachmentsDirectoryProvider: () async =>
+                Directory(p.join(tempRoot.path, 'peer_att')),
+          );
+          await peerSvc.saveS3Config(s3.buildConfig());
+          await peerSvc.setAutoArchiveBackupEnabled(false);
+          expect((await peerSvc.syncNow()).revision, 1);
+
+          await appDb.select(appDb.accountBooks).get();
+          await AppSettingsService(appDb).saveSettings(
+            commandId: 'enable-quick-launch-s3',
+            settings: AppSettings.defaults.copyWith(launchToQuickRecord: true),
+          );
+          final appSvc = TallyBackupService(
+            appDb,
+            reminderService: ReminderService(
+              appDb,
+              scheduler: InMemoryReminderScheduler(),
+            ),
+            localBackupsDirectoryProvider: () async =>
+                Directory(p.join(tempRoot.path, 'app_bk')),
+            attachmentsDirectoryProvider: () async =>
+                Directory(p.join(tempRoot.path, 'app_att')),
+          );
+          await appSvc.saveS3Config(s3.buildConfig());
+          await appSvc.setAutoArchiveBackupEnabled(false);
+          await appSvc.updateCloudSyncTriggers(syncOnStartup: true);
+        });
+
+        final s3PullEntered = Completer<void>();
+        final releaseS3Pull = Completer<void>();
+        s3.onBeforeGet = (key) async {
+          if (key.endsWith('.tally') && !s3PullEntered.isCompleted) {
+            s3PullEntered.complete();
+            await releaseS3Pull.future;
+          }
+        };
+
+        // `addbill` references `云端储蓄卡`, which ONLY exists after Step ① S3 pull completes!
+        // If `launchToQuickRecord=true` ran `consumeAndExecutePendingDeepLink()` ahead of Step ①,
+        // `addbill` would fail with "找不到可用账户：云端储蓄卡" and drop the bill!
+        final autoBridge = InMemoryAutoBillBridge(
+          initialPendingDeepLink:
+              'tallyisle://addbill?type=0&money=36.00&asset1=云端储蓄卡&remark=云端拉取后入账',
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [
+              databaseProvider.overrideWith((ref) async => appDb),
+              autoBillBridgeProvider.overrideWithValue(autoBridge),
+              desktopModeOverrideProvider.overrideWithValue(false),
+              backupLocalDirectoryOverrideProvider.overrideWithValue(
+                () async => Directory(p.join(tempRoot.path, 'app_bk')),
+              ),
+              backupAttachmentsDirectoryOverrideProvider.overrideWithValue(
+                () async => Directory(p.join(tempRoot.path, 'app_att')),
+              ),
+            ],
+            child: const TallyIsleApp(),
+          ),
+        );
+
+        for (var i = 0; i < 60 && !s3PullEntered.isCompleted; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump(const Duration(milliseconds: 25));
+        }
+        expect(s3PullEntered.isCompleted, isTrue);
+
+        // While Step ① S3 pull is paused mid-flight, zero records have been written to appDb!
+        final midPullRecords = (await tester.runAsync(
+          () => appDb.select(appDb.records).get(),
+        ))!;
+        expect(midPullRecords, isEmpty);
+
+        // Release Step ① S3 pull and verify `addbill` runs AFTER `云端储蓄卡` is merged,
+        // and dismisses the auto-opened blank RecordEditorPage!
+        releaseS3Pull.complete();
+        List<LedgerRecord> postPullRecords = const <LedgerRecord>[];
+        for (var i = 0; i < 60; i++) {
+          postPullRecords = (await tester.runAsync(
+            () => appDb.select(appDb.records).get(),
+          ))!;
+          if (postPullRecords.any((r) => r.remark == '云端拉取后入账')) {
+            break;
+          }
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 30)),
+          );
+          await tester.pump(const Duration(milliseconds: 40));
+        }
+        await _pumpAppFrames(tester, count: 6);
+
+        expect(postPullRecords.any((r) => r.remark == '云端拉取后入账'), isTrue);
+        final remoteCard = (await tester.runAsync(
+          () => (appDb.select(
+            appDb.assets,
+          )..where((t) => t.name.equals('云端储蓄卡'))).getSingle(),
+        ))!;
+        // 1000.00 - 36.00 = 964.00 (96400 minor)
+        expect(remoteCard.balanceMinor, BigInt.from(96400));
+        expect(find.byType(RecordEditorPage), findsNothing);
+
+        await _unmountAppCleanly(tester);
+        dbsClosed = true;
+        await tester.runAsync(peerDb.close);
+        await tester.runAsync(appDb.close);
       },
     );
   });
