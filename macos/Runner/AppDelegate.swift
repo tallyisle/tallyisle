@@ -3,30 +3,47 @@ import FlutterMacOS
 
 @main
 class AppDelegate: FlutterAppDelegate {
+  private weak var attachedController: FlutterViewController?
   private var fileChannel: FlutterMethodChannel?
   private var automationChannel: FlutterMethodChannel?
   private var pendingDeepLinkUri: String?
 
+  func attachChannelsIfNeeded(to controller: FlutterViewController) {
+    guard attachedController !== controller else {
+      return
+    }
+    attachedController = controller
+    let messenger = controller.engine.binaryMessenger
+    let channel = FlutterMethodChannel(
+      name: "com.tallyisle/files",
+      binaryMessenger: messenger
+    )
+    channel.setMethodCallHandler { [weak self] call, result in
+      self?.handleFileMethodCall(call, result: result)
+    }
+    self.fileChannel = channel
+
+    let autoChannel = FlutterMethodChannel(
+      name: "com.tallyisle/automation",
+      binaryMessenger: messenger
+    )
+    autoChannel.setMethodCallHandler { [weak self] call, result in
+      self?.handleAutomationMethodCall(call, result: result)
+    }
+    self.automationChannel = autoChannel
+
+    if let pending = pendingDeepLinkUri {
+      autoChannel.invokeMethod("onDeepLink", arguments: pending) { [weak self] reply in
+        if let accepted = reply as? Bool, accepted, self?.pendingDeepLinkUri == pending {
+          self?.pendingDeepLinkUri = nil
+        }
+      }
+    }
+  }
+
   override func applicationDidFinishLaunching(_ notification: Notification) {
     if let controller = mainFlutterWindow?.contentViewController as? FlutterViewController {
-      let messenger = controller.engine.binaryMessenger
-      let channel = FlutterMethodChannel(
-        name: "com.tallyisle/files",
-        binaryMessenger: messenger
-      )
-      channel.setMethodCallHandler { [weak self] call, result in
-        self?.handleFileMethodCall(call, result: result)
-      }
-      self.fileChannel = channel
-
-      let autoChannel = FlutterMethodChannel(
-        name: "com.tallyisle/automation",
-        binaryMessenger: messenger
-      )
-      autoChannel.setMethodCallHandler { [weak self] call, result in
-        self?.handleAutomationMethodCall(call, result: result)
-      }
-      self.automationChannel = autoChannel
+      attachChannelsIfNeeded(to: controller)
     }
     super.applicationDidFinishLaunching(notification)
   }

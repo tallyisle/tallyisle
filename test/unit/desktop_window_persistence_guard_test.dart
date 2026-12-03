@@ -411,6 +411,11 @@ void main() {
           macDelegate,
           contains('func application(_ application: NSApplication, open urls:'),
         );
+        expect(macDelegate, contains('func attachChannelsIfNeeded('));
+        final macMainWindow = _readRepoFile(
+          'macos/Runner/MainFlutterWindow.swift',
+        );
+        expect(macMainWindow, contains('attachChannelsIfNeeded('));
 
         // 3. Linux: Impeller disabled by default unless TALLYISLE_DISABLE_IMPELLER=0/false,
         //    G_APPLICATION_HANDLES_OPEN + my_application_open + StartupWMClass=com.tallyisle.app.
@@ -437,13 +442,15 @@ void main() {
         expect(linuxApp, contains('"consumePendingDeepLink"'));
         expect(linuxApp, contains('"onDeepLink"'));
 
-        // 4. Dual CI SHA256SUMS.txt clobber verification & 25-entry gate.
+        // 4. Dual CI SHA256SUMS.txt clobber verification, release-meta download guard & exact 25-entry gate.
         for (final wf in const <String>[
           '.github/workflows/build.yml',
           '.github/workflows/build-ohos.yml',
         ]) {
           final yml = _readRepoFile(wf);
           expect(yml, contains('VERIFY_SUMS='));
+          expect(yml, contains('RELEASE_META='));
+          expect(yml, contains('companion_pending_sums'));
           expect(yml, contains('Concurrent SHA256SUMS.txt clobber detected'));
           expect(
             yml,
@@ -451,7 +458,7 @@ void main() {
               'All 25 binary SHA-256 entries verified in SHA256SUMS.txt',
             ),
           );
-          expect(yml, contains('len(parsed) >= 25'));
+          expect(yml, contains('len(lines) == 25 and len(parsed) == 25'));
         }
       },
     );

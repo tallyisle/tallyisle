@@ -63,6 +63,10 @@ std::string ExtractInitialDeepLink(
 
 void ForwardToExistingInstance(const std::string& deep_link) noexcept {
   HWND existing = ::FindWindowW(kTallyIsleWindowClassName, nullptr);
+  for (int attempt = 0; existing == nullptr && attempt < 20; ++attempt) {
+    ::Sleep(50);
+    existing = ::FindWindowW(kTallyIsleWindowClassName, nullptr);
+  }
   if (existing == nullptr) {
     return;
   }

@@ -144,9 +144,9 @@ class AdaptiveModalPopupRoute<T> extends PopupRoute<T> {
       _isModalActive = nextModal;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!isActive || overlayEntries.isEmpty) return;
-        if (this.animation?.isCompleted ?? false) {
-          overlayEntries.first.opaque = opaque;
-        }
+        overlayEntries.first.opaque =
+            (this.animation?.isCompleted ?? false) && opaque;
+        changedInternalState();
         for (final entry in overlayEntries) {
           entry.markNeedsBuild();
         }

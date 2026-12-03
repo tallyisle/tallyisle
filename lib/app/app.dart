@@ -222,6 +222,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
         },
       );
 
+  final GlobalKey _appLockGateKey = GlobalKey();
   final DesktopPopupRouteObserver _popupObserver = DesktopPopupRouteObserver();
   late final router = buildRouter(
     observers: <NavigatorObserver>[_popupObserver],
@@ -862,7 +863,9 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
           (ref.exists(databaseProvider) || ref.exists(appSettingsProvider))
           ? (ref.read(appSettingsProvider).value ?? AppSettings.defaults)
           : AppSettings.defaults;
-      final pinned = settings.effectiveSidebarPinnedRoutes(isTablet: false);
+      final navCtx = router.routerDelegate.navigatorKey.currentContext;
+      final isTablet = navCtx != null && DesktopAdaptive.isTablet(navCtx);
+      final pinned = settings.effectiveSidebarPinnedRoutes(isTablet: isTablet);
       final fallback = pinned.isNotEmpty ? pinned.first : '/budget';
       return Uri.parse(fallback);
     }
@@ -1668,6 +1671,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
                 );
               }
               return AppLockGate(
+                key: _appLockGateKey,
                 child: Listener(
                   behavior: HitTestBehavior.translucent,
                   onPointerDown: (_) {
@@ -1688,10 +1692,10 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
           ),
         );
         final rootScoped = TallyRootAutoBillLifecycleScope(child: scoped);
-        if (!isDesktop) {
-          return rootScoped;
-        }
-        return Theme(data: _buildDesktopTheme(baseTheme), child: rootScoped);
+        return Theme(
+          data: isDesktop ? _buildDesktopTheme(baseTheme) : baseTheme,
+          child: rootScoped,
+        );
       },
       routerConfig: router,
     );

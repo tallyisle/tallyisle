@@ -663,17 +663,13 @@ class PeriodicHistoryPage extends ConsumerWidget {
         const <RecordCategory>[];
     final assets = ref.watch(assetsProvider).value ?? const <Asset>[];
 
+    final isPopupModal = isCenteredModalPopupRoute(context);
     return DesktopModalEscapeScope(
-      enabled: isDesktop,
+      enabled: isPopupModal,
       child: Scaffold(
         key: const Key('periodic_history_page'),
         appBar: AppBar(
-          leading:
-              isDesktop &&
-                  ModalRoute.of(context) is PopupRoute &&
-                  Navigator.of(context).canPop()
-              ? const CloseButton()
-              : null,
+          leading: isPopupModal ? const CloseButton() : null,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: const Text('周期历史账单'),
         ),

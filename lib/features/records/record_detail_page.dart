@@ -362,20 +362,24 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
     if (route != null && route.settings is! Page) {
       final nav = Navigator.of(context);
       final navContext = nav.context;
-      if (DesktopAdaptive.isDesktop(context) || route is PopupRoute) {
+      if (route is AdaptiveModalPopupRoute<dynamic> ||
+          DesktopAdaptive.isDesktop(context) ||
+          isActivePopupModalRoute(context)) {
         final dismissible = route is PopupRoute
             ? route.barrierDismissible
             : true;
         unawaited(
           nav.pushReplacement<void, Object?>(
-            DialogRoute<void>(
-              context: navContext,
+            AdaptiveModalPopupRoute<void>(
+              modalPredicate: route is AdaptiveModalPopupRoute<dynamic>
+                  ? route.modalPredicate
+                  : DesktopAdaptive.useCenteredModalDialog,
               barrierDismissible: dismissible,
-              barrierColor: Colors.black54,
+              modalBarrierColor: Colors.black54,
               barrierLabel: MaterialLocalizations.of(
                 navContext,
               ).modalBarrierDismissLabel,
-              builder: (dialogContext) => Focus(
+              modalShellBuilder: (dialogContext, keyedChild) => Focus(
                 autofocus: true,
                 onKeyEvent: (_, event) {
                   if (event is KeyDownEvent &&
@@ -401,10 +405,11 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
                       maxWidth: 560,
                       maxHeight: 740,
                     ),
-                    child: RecordDetailPage(recordId: feeParent),
+                    child: keyedChild,
                   ),
                 ),
               ),
+              child: RecordDetailPage(recordId: feeParent),
             ),
           ),
         );

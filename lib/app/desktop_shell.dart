@@ -15,6 +15,8 @@ import '../features/backup/backup_providers.dart';
 import '../features/books/book_switcher_modal.dart';
 import '../features/budget/budget_providers.dart' show budgetOffsetProvider;
 import '../features/common/common.dart';
+import '../features/common/desktop_modal_page.dart'
+    show AdaptiveModalPopupRoute;
 import '../features/records/desktop_record_editor_dialog.dart';
 import '../features/security/app_lock_providers.dart';
 import '../features/stats/annual_report_page.dart'
@@ -46,7 +48,10 @@ String topmostRouterLocation(GoRouter router) {
 class DesktopPopupRouteObserver extends NavigatorObserver {
   final Set<PopupRoute<dynamic>> _activePopups = <PopupRoute<dynamic>>{};
 
-  bool get hasActivePopup => _activePopups.isNotEmpty;
+  bool get hasActivePopup => _activePopups.any(
+    (route) =>
+        route is! AdaptiveModalPopupRoute<dynamic> || route.isCurrentlyModal(),
+  );
 
   /// Creates a distinct [NavigatorObserver] instance for a nested shell branch
   /// [Navigator] that reports popup lifecycle events into this root observer.

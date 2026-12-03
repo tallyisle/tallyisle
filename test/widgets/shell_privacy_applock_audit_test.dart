@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:tallyisle/app/adaptive.dart' show desktopModeOverrideProvider;
 import 'package:tallyisle/app/app.dart';
 import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/core/money.dart';
@@ -14,8 +15,10 @@ import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/db/seed.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/data/settings/app_lock_service.dart';
+import 'package:tallyisle/domain/ledger/asset_json.dart' show CreditInfo;
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/asset_overview.dart';
+import 'package:tallyisle/domain/rules/savings_plan.dart' show SavingsPlanType;
 import 'package:tallyisle/features/assets/asset_detail_page.dart';
 import 'package:tallyisle/features/assets/assets_page.dart';
 import 'package:tallyisle/features/automation/automation_providers.dart';
@@ -27,7 +30,9 @@ import 'package:tallyisle/features/home/home_page.dart';
 import 'package:tallyisle/features/notes/note_providers.dart';
 import 'package:tallyisle/features/notes/note_trash_page.dart';
 import 'package:tallyisle/features/notes/notes_wishes_hub_page.dart';
+import 'package:tallyisle/features/records/desktop_record_editor_dialog.dart';
 import 'package:tallyisle/features/reminder/reminder_providers.dart';
+import 'package:tallyisle/features/savings/savings_detail_page.dart';
 import 'package:tallyisle/features/security/app_lock_providers.dart';
 import 'package:tallyisle/features/stats/asset_trend_page.dart';
 import 'package:tallyisle/platform/app_widgets.dart';
@@ -514,6 +519,288 @@ void main() {
       );
       await tester.pump();
       expect(hubContainer.read(noteSearchQueryProvider), '');
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'A-03 Shared credit-limit pool peer masking on AssetsPage, masked free-savings check-in anti-oracle, and AssetTrendPage distribution masking',
+    (tester) async {
+      final nowMs = DateTime(2026, 8, 12, 10, 0).millisecondsSinceEpoch;
+      final db = AppDatabase(NativeDatabase.memory(), nowMs: () => nowMs);
+      final ledger = LedgerService(db);
+
+      late int rootCardId;
+      late int peerHiddenCardId;
+      await tester.runAsync(() async {
+        rootCardId = await ledger.createAsset(
+          commandId: 'mk-root-card',
+          name: '主信用卡',
+          type: AssetType.credit,
+          initial: Money.parse('-1000.00'),
+          limit: Money.parse('50000.00'),
+          creditInfo: (CreditInfo()..billDay = 10).encode(),
+        );
+        peerHiddenCardId = await ledger.createAsset(
+          commandId: 'mk-peer-card',
+          name: '附属隐藏卡',
+          type: AssetType.credit,
+          initial: Money.parse('-12345.00'),
+          limit: Money.parse('50000.00'),
+          creditInfo:
+              (CreditInfo()
+                    ..billDay = 10
+                    ..sharedLimitAssetId = rootCardId)
+                  .encode(),
+        );
+        await db
+            .into(db.moneySavePlans)
+            .insert(
+              MoneySavePlansCompanion.insert(
+                id: const Value(91),
+                name: '私密自由存',
+                planType: SavingsPlanType.free,
+                cycleType: 0,
+                startDate: nowMs,
+                endDate: nowMs + 86400000 * 30,
+                planMoneyMinor: BigInt.from(2000000),
+                savedMoneyMinor: BigInt.from(765500),
+                toAssetId: Value(peerHiddenCardId),
+                startMoneyMinor: BigInt.zero,
+                incrementalMinor: BigInt.zero,
+                createDate: nowMs,
+                nextSaveDate: 0,
+              ),
+            );
+        await db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              Preference(
+                key: prefKeyAssetListDisplayPrefs,
+                value: AssetListDisplayPrefs.defaults
+                    .copyWith(hiddenAmountAssetIds: <int>{peerHiddenCardId})
+                    .encode(),
+              ),
+            );
+      });
+
+      // 1. AssetsPage: rootCardId MUST NOT expose '36655.00' (50000 - 1000 - 12345) in its shared limit subtitle!
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey<String>('shared-credit-assets-scope'),
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: const MaterialApp(home: AssetsPage()),
+        ),
+      );
+      await settle(tester);
+      expect(find.textContaining('36655.00'), findsNothing);
+      expect(find.textContaining('12345.00'), findsNothing);
+      expect(find.textContaining('共享剩余 ***'), findsWidgets);
+
+      // 2. SavingsDetailPage free check-in dialog: when masked, neither '7655.00' nor cumulative back-calc chip leaks!
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey<String>('masked-free-savings-scope'),
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: const MaterialApp(home: SavingsDetailPage(planId: 91)),
+        ),
+      );
+      await settle(tester);
+      expect(find.textContaining('7655.00'), findsNothing);
+      await tester.tap(find.byKey(const Key('free_plan_checkin_button')));
+      await settle(tester);
+      expect(find.byKey(const Key('free_checkin_dialog')), findsOneWidget);
+      expect(find.textContaining('7655.00'), findsNothing);
+      expect(find.byKey(const Key('free_mode_cumulative')), findsNothing);
+      expect(find.byKey(const Key('free_amount_input')), findsOneWidget);
+
+      // 3. AssetTrendPage distribution card hides category breakdown & liability presence when masked!
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey<String>('masked-trend-dist-scope'),
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: const MaterialApp(home: AssetTrendPage()),
+        ),
+      );
+      await settle(tester);
+      expect(find.text('金额已隐藏'), findsOneWidget);
+      expect(find.textContaining('暂无相关'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'A-04 & A-05 <720px -> >=720px AdaptiveModalPopupRoute overlay opacity, imperative showDesktopRecordEditorDialog resize + tablet CloseButton, non-modal shortcut pass-through, and AppLock desktopModeOverride toggle',
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+    (tester) async {
+      // Start narrow (< 720px)!
+      tester.view.physicalSize = const Size(500, 700);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final nowMs = DateTime(2026, 8, 12, 12, 0).millisecondsSinceEpoch;
+      final db = AppDatabase(NativeDatabase.memory(), nowMs: () => nowMs);
+      final lockSvc = AppLockService(
+        db,
+        authenticator: InMemoryBiometricAuthenticator(),
+      );
+      await tester.runAsync(() async {
+        final cats = await db.select(db.recordCategories).get();
+        final expCat = cats.firstWhere(
+          (c) => c.type == RecordDirection.expense,
+        );
+        await db
+            .into(db.records)
+            .insert(
+              RecordsCompanion.insert(
+                recordId: 'rec-shortcut-probe',
+                recordTime: nowMs,
+                createDate: Value(nowMs),
+                type: RecordType.expense,
+                moneyMinor: BigInt.from(2500),
+                recordCatId: Value(expCat.id),
+                accountBookId: defaultBookId,
+              ),
+            );
+      });
+
+      bool? desktopOverride;
+      final container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [
+          databaseProvider.overrideWith((ref) async => db),
+          desktopModeOverrideProvider.overrideWith((ref) => desktopOverride),
+          biometricAuthenticatorProvider.overrideWithValue(
+            InMemoryBiometricAuthenticator(),
+          ),
+          reminderSchedulerProvider.overrideWithValue(
+            InMemoryReminderScheduler(),
+          ),
+          autoBillBridgeProvider.overrideWithValue(InMemoryAutoBillBridge()),
+          appWidgetBridgeProvider.overrideWithValue(InMemoryAppWidgetBridge()),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const TallyIsleApp(),
+        ),
+      );
+      await settle(tester);
+
+      // 1. Push '/assets/new' at 500x700 (< 720px, opaque full-screen) -> resize to 900x700 (>= 720px, centered modal):
+      //    Verify _modalScope.opaque flips from true -> false so HomePage behind the modal is painted!
+      final router = activeRouter(tester);
+      unawaited(router.push('/assets/new'));
+      await settle(tester);
+      await tester.pump(const Duration(milliseconds: 250));
+      final formField = find.byType(TextField).first;
+      await tester.enterText(formField, '窄到宽不黑屏账户');
+      await tester.pump();
+
+      final modalRoute500 =
+          ModalRoute.of(tester.element(formField))!
+              as AdaptiveModalPopupRoute<dynamic>;
+      expect(modalRoute500.overlayEntries.first.opaque, isTrue);
+      // While opaque (< 720px), HomePage behind the route is offstage/occluded.
+      expect(find.byType(HomePage), findsNothing);
+
+      tester.view.physicalSize = const Size(900, 700);
+      await settle(tester);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('窄到宽不黑屏账户'), findsOneWidget);
+      expect(modalRoute500.overlayEntries.first.opaque, isFalse);
+      // HomePage behind the centered modal dialog is now onstage and painted!
+      expect(find.byType(HomePage), findsOneWidget);
+
+      router.pop();
+      await settle(tester);
+      await tester.pump(const Duration(milliseconds: 250));
+
+      // 2. Imperative showDesktopRecordEditorDialog on tablet landscape (900x700):
+      //    Opens AdaptiveModalPopupRoute with touch BackButton, and unwraps cleanly when resized < 720px!
+      final homeCtx = tester.element(find.byType(HomePage));
+      unawaited(showDesktopRecordEditorDialog(homeCtx));
+      await settle(tester);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(
+        find.byKey(const Key('desktop-record-editor-dialog')),
+        findsOneWidget,
+      );
+      expect(find.byType(BackButton), findsOneWidget);
+
+      tester.view.physicalSize = const Size(500, 700);
+      await settle(tester);
+      expect(
+        find.byKey(const Key('desktop-record-editor-dialog')),
+        findsNothing,
+      );
+      expect(find.byType(BackButton), findsOneWidget);
+      await tester.tap(find.byType(BackButton));
+      await settle(tester);
+
+      // 3. Desktop mode override at 800x700 (non-expanded desktop):
+      //    Pushing '/record/rec-shortcut-probe' (non-modal AdaptiveModalPopupRoute) must NOT block Ctrl+N!
+      desktopOverride = true;
+      container.invalidate(desktopModeOverrideProvider);
+      tester.view.physicalSize = const Size(800, 700);
+      await settle(tester);
+
+      unawaited(router.push('/record/rec-shortcut-probe'));
+      await settle(tester);
+      expect(find.text('账单详情'), findsOneWidget);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyN);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyN);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await settle(tester);
+      expect(
+        find.byKey(const Key('desktop-record-editor-dialog')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('desktop-editor-close-btn')));
+      await settle(tester);
+
+      // 4. Toggle desktopModeOverride false -> true, enable & lock AppLock, and verify handlePopRoute() is STILL intercepted!
+      desktopOverride = false;
+      container.invalidate(desktopModeOverrideProvider);
+      await settle(tester);
+      desktopOverride = true;
+      container.invalidate(desktopModeOverrideProvider);
+      await settle(tester);
+
+      await tester.runAsync(() async {
+        await lockSvc.enableAppLock(
+          commandId: 'enable-lock-after-toggle',
+          pin: '2468',
+          timeoutSeconds: 30,
+        );
+      });
+      container.invalidate(appLockConfigProvider);
+      await settle(tester);
+      container.read(appLockSessionProvider.notifier).lockNow();
+      await settle(tester);
+      expect(find.byKey(const Key('app_lock_overlay')), findsOneWidget);
+
+      final intercepted = await WidgetsBinding.instance.handlePopRoute();
+      await settle(tester);
+      expect(intercepted, isTrue);
+      expect(
+        router.routerDelegate.currentConfiguration.last.matchedLocation,
+        '/record/rec-shortcut-probe',
+      );
 
       await tester.pumpWidget(const SizedBox.shrink());
       await settle(tester);

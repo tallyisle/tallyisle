@@ -601,7 +601,19 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
               ),
             ),
             const SizedBox(height: 16),
-            if (items.isEmpty)
+            if (masked)
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Text(
+                    '金额已隐藏',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              )
+            else if (items.isEmpty)
               Center(
                 child: Padding(
                   padding: const EdgeInsets.all(12),

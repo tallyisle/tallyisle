@@ -267,7 +267,7 @@ class _BankCardsPageState extends ConsumerState<BankCardsPage> {
     final assetMap = <int, Asset>{for (final a in assets) a.id: a};
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isDesktop && ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
     final activePageIndex = _pageIndexForFilter(filterType);
 
     return DesktopModalEscapeScope(

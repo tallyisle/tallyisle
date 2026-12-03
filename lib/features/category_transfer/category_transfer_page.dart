@@ -292,7 +292,7 @@ class _CategoryTransferPageState extends ConsumerState<CategoryTransferPage>
     final activeBookId = ref.watch(currentBookIdProvider).value ?? 1;
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isDesktop && ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
     final tabBar = TabBar(
       controller: _tabController,
       tabs: const [

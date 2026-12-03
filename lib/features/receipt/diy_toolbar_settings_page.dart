@@ -7,6 +7,7 @@ import '../../domain/rules/app_settings_rules.dart';
 import '../attachments/attachment_providers.dart'
     show billAttachmentServiceProvider;
 import '../common/common.dart';
+import '../common/desktop_modal_page.dart';
 import '../settings/settings_providers.dart'
     show appSettingsProvider, appSettingsServiceProvider;
 import 'receipt_diy_providers.dart';
@@ -419,10 +420,7 @@ class _DiyToolbarSettingsPageState
   Widget build(BuildContext context) {
     final configAsync = ref.watch(diyToolbarConfigProvider);
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isDesktopModal =
-        isDesktop &&
-        ModalRoute.of(context) is PopupRoute &&
-        Navigator.of(context).canPop();
+    final isDesktopModal = isCenteredModalPopupRoute(context);
 
     return Scaffold(
       appBar: AppBar(

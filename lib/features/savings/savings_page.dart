@@ -603,7 +603,7 @@ class _SavingsPlanCard extends StatelessWidget {
                       child: Text(
                         masked
                             ? '已存 *** / 目标 ***'
-                            : '已存 $symbol${formatMinor(plan.savedMoneyMinor)} / 目标 $symbol${formatMinor(plan.planMoneyMinor)}',
+                            : '已存 ${formatCurrencyMinor(plan.savedMoneyMinor, symbol)} / 目标 ${formatCurrencyMinor(plan.planMoneyMinor, symbol)}',
                         maxLines: 1,
                         softWrap: false,
                         style: theme.textTheme.bodyMedium,

@@ -21,7 +21,7 @@ class ImportBatchesPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isDesktop && ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
     return DesktopModalEscapeScope(
       enabled: isPopupModal,
       child: Scaffold(
@@ -365,14 +365,11 @@ class _ImportBatchDetailPageState extends ConsumerState<ImportBatchDetailPage> {
     return PopScope(
       canPop: !_busy,
       child: DesktopModalEscapeScope(
-        enabled: isDesktop,
+        enabled: isCenteredModalPopupRoute(context),
         child: Scaffold(
           key: const Key('import_batch_detail_page'),
           appBar: AppBar(
-            leading:
-                isDesktop &&
-                    ModalRoute.of(context) is PopupRoute &&
-                    Navigator.of(context).canPop()
+            leading: isCenteredModalPopupRoute(context)
                 ? const CloseButton()
                 : null,
             scrolledUnderElevation: isDesktop ? 0 : null,

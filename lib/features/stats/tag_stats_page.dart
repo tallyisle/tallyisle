@@ -125,7 +125,7 @@ class _TagRankingsPageState extends ConsumerState<TagRankingsPage> {
     final theme = Theme.of(context);
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final isExpandedDesktop = DesktopAdaptive.isExpandedDesktop(context);
-    final isPopupModal = isDesktop && ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
     final bucketSwitch = SegmentedButton<StatBucket>(
       key: const Key('tag-rankings-bucket-switch'),
@@ -773,7 +773,7 @@ class _TagDetailStatsPageState extends ConsumerState<TagDetailStatsPage> {
     final viewAsync = ref.watch(tagDetailViewProvider(query));
     final theme = Theme.of(context);
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isDesktop && ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
     void openSiblingTag(String targetTagId) {
       if (GoRouter.maybeOf(context) != null &&

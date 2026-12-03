@@ -480,7 +480,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
     final budgetOffset = ref.watch(budgetOffsetProvider);
     final startDay = currentBook?.startDay ?? 1;
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isDesktop && ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
     return Scaffold(
       key: const Key('budget_page'),
@@ -1215,8 +1215,7 @@ class BudgetDrilldownPage extends ConsumerWidget {
             colorScheme.surfaceContainer,
             0.55,
           )!;
-    final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isDesktop && ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
     return Scaffold(
       key: const Key('budget_drilldown_page'),

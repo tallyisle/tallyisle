@@ -58,7 +58,7 @@ class AboutHelpPage extends StatelessWidget {
     final scheme = theme.colorScheme;
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isDesktop && ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
     final listView = ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
       children: [

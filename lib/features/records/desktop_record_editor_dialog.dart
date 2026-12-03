@@ -63,10 +63,11 @@ Widget _buildDesktopRecordDialogShell(
   );
 }
 
-/// Builds an imperative [DialogRoute] hosting [RecordEditorPage] in desktop
-/// modal dialog mode (`600×760`, `20px` borderless rounded corners,
-/// `barrierDismissible: false`).
-DialogRoute<String> createDesktopRecordEditorDialogRoute(
+/// Builds an imperative [AdaptiveModalPopupRoute] hosting [RecordEditorPage]
+/// in centered modal dialog mode (`600×760` / `600×820`, `20px` borderless
+/// rounded corners, `barrierDismissible: false`) at `>= 720px` while adapting
+/// seamlessly to an opaque full-screen page at `< 720px` without losing state.
+PopupRoute<String> createDesktopRecordEditorDialogRoute(
   BuildContext context, {
   String? recordId,
   String? copyFromRecordId,
@@ -83,28 +84,28 @@ DialogRoute<String> createDesktopRecordEditorDialogRoute(
   String? initialRemark,
   int? initialRecordTimeMs,
 }) {
-  return DialogRoute<String>(
-    context: context,
+  return AdaptiveModalPopupRoute<String>(
+    modalPredicate: DesktopAdaptive.useCenteredModalDialog,
     barrierDismissible: false,
-    builder: (dialogContext) => _buildDesktopRecordDialogShell(
-      dialogContext,
-      child: RecordEditorPage(
-        embeddedInDesktopDialog: true,
-        recordId: recordId,
-        copyFromRecordId: copyFromRecordId,
-        initialType: initialType,
-        initialCategory: initialCategory,
-        initialTemplateId: initialTemplateId,
-        initialAsset: initialAssetId,
-        initialFrom: initialFrom,
-        initialTo: initialTo,
-        initialAmount: initialAmount,
-        initialTargetAmount: initialTargetAmount,
-        initialDiscount: initialDiscount,
-        initialSourceCurrency: initialSourceCurrency,
-        initialRemark: initialRemark,
-        initialRecordTimeMs: initialRecordTimeMs,
-      ),
+    modalBarrierColor: Colors.black54,
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    modalShellBuilder: (dialogContext, keyedChild) =>
+        _buildDesktopRecordDialogShell(dialogContext, child: keyedChild),
+    child: RecordEditorPage(
+      recordId: recordId,
+      copyFromRecordId: copyFromRecordId,
+      initialType: initialType,
+      initialCategory: initialCategory,
+      initialTemplateId: initialTemplateId,
+      initialAsset: initialAssetId,
+      initialFrom: initialFrom,
+      initialTo: initialTo,
+      initialAmount: initialAmount,
+      initialTargetAmount: initialTargetAmount,
+      initialDiscount: initialDiscount,
+      initialSourceCurrency: initialSourceCurrency,
+      initialRemark: initialRemark,
+      initialRecordTimeMs: initialRecordTimeMs,
     ),
   );
 }

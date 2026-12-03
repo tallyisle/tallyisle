@@ -160,10 +160,13 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
     );
   }
 
-  Future<void> _showFreePlanCheckInDialog(SavingsPlanDetailView detail) async {
+  Future<void> _showFreePlanCheckInDialog(
+    SavingsPlanDetailView detail, {
+    required bool masked,
+  }) async {
     await showTallyAdaptiveSheetOrDialog<bool>(
       context: context,
-      builder: (_) => _FreePlanCheckInDialog(detail: detail),
+      builder: (_) => _FreePlanCheckInDialog(detail: detail, masked: masked),
     );
   }
 
@@ -296,7 +299,8 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
                   TallySoftButton.icon(
                     key: const Key('free_plan_checkin_button'),
                     compact: true,
-                    onPressed: () => _showFreePlanCheckInDialog(detail),
+                    onPressed: () =>
+                        _showFreePlanCheckInDialog(detail, masked: masked),
                     icon: const Icon(Icons.savings_outlined, size: 18),
                     label: const Text('打卡存钱'),
                   ),
@@ -372,7 +376,10 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
                             title: Text(
                               masked
                                   ? '***'
-                                  : '${detail.currencySymbol}${formatMinor(rec.recordMoneyMinor)}',
+                                  : formatCurrencyMinor(
+                                      rec.recordMoneyMinor,
+                                      detail.currencySymbol,
+                                    ),
                             ),
                             subtitle: Text(
                               '${formatDate(DateTime.fromMillisecondsSinceEpoch(rec.recordDate))}'
@@ -561,9 +568,10 @@ class _SlotCheckInDialogState extends ConsumerState<_SlotCheckInDialog> {
 }
 
 class _FreePlanCheckInDialog extends ConsumerStatefulWidget {
-  const _FreePlanCheckInDialog({required this.detail});
+  const _FreePlanCheckInDialog({required this.detail, this.masked = false});
 
   final SavingsPlanDetailView detail;
+  final bool masked;
 
   @override
   ConsumerState<_FreePlanCheckInDialog> createState() =>
@@ -669,35 +677,37 @@ class _FreePlanCheckInDialogState
             ),
             const SizedBox(height: 8),
           ],
-          Wrap(
-            spacing: 8,
-            children: [
-              ChoiceChip(
-                key: const Key('free_mode_direct'),
-                label: const Text('按本次金额'),
-                selected: !_cumulativeMode,
-                onSelected: _submitting
-                    ? null
-                    : (_) => setState(() {
-                        _cumulativeMode = false;
-                        _error = null;
-                      }),
-              ),
-              ChoiceChip(
-                key: const Key('free_mode_cumulative'),
-                label: const Text('按累计目标额'),
-                selected: _cumulativeMode,
-                onSelected: _submitting
-                    ? null
-                    : (_) => setState(() {
-                        _cumulativeMode = true;
-                        _error = null;
-                      }),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          if (!_cumulativeMode)
+          if (!widget.masked) ...[
+            Wrap(
+              spacing: 8,
+              children: [
+                ChoiceChip(
+                  key: const Key('free_mode_direct'),
+                  label: const Text('按本次金额'),
+                  selected: !_cumulativeMode,
+                  onSelected: _submitting
+                      ? null
+                      : (_) => setState(() {
+                          _cumulativeMode = false;
+                          _error = null;
+                        }),
+                ),
+                ChoiceChip(
+                  key: const Key('free_mode_cumulative'),
+                  label: const Text('按累计目标额'),
+                  selected: _cumulativeMode,
+                  onSelected: _submitting
+                      ? null
+                      : (_) => setState(() {
+                          _cumulativeMode = true;
+                          _error = null;
+                        }),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (widget.masked || !_cumulativeMode)
             TextField(
               key: const Key('free_amount_input'),
               controller: _directCtrl,
@@ -712,7 +722,7 @@ class _FreePlanCheckInDialogState
             )
           else ...[
             Text(
-              '当前已存：$symbol${formatMinor(widget.detail.plan.savedMoneyMinor)}',
+              '当前已存：${formatCurrencyMinor(widget.detail.plan.savedMoneyMinor, symbol)}',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 8),
@@ -733,7 +743,7 @@ class _FreePlanCheckInDialogState
             Text(
               delta == null
                   ? '请输入大于当前已存的目标累计金额'
-                  : '本次反算存入：$symbol${formatMinor(delta)}',
+                  : '本次反算存入：${formatCurrencyMinor(delta, symbol)}',
               key: const Key('free_backcalc_preview'),
               style: Theme.of(
                 context,
@@ -840,7 +850,9 @@ class _DetailHeaderCard extends StatelessWidget {
               fit: BoxFit.scaleDown,
               alignment: Alignment.centerLeft,
               child: Text(
-                masked ? '***' : '$symbol${formatMinor(plan.savedMoneyMinor)}',
+                masked
+                    ? '***'
+                    : formatCurrencyMinor(plan.savedMoneyMinor, symbol),
                 key: const Key('savings_detail_saved_text'),
                 maxLines: 1,
                 softWrap: false,
@@ -853,7 +865,7 @@ class _DetailHeaderCard extends StatelessWidget {
             Text(
               masked
                   ? '目标金额 *** · 进度 ***'
-                  : '目标金额 $symbol${formatMinor(plan.planMoneyMinor)} · 进度 $percentText',
+                  : '目标金额 ${formatCurrencyMinor(plan.planMoneyMinor, symbol)} · 进度 $percentText',
               key: const Key('savings_detail_target_text'),
               style: theme.textTheme.bodyMedium,
             ),
@@ -935,13 +947,13 @@ class _ScheduleSlotTile extends StatelessWidget {
           child: Text(
             masked
                 ? '第${slot.periodNumber}期 · ***'
-                : '第${slot.periodNumber}期 · $symbol${formatMinor(displayMinor)}',
+                : '第${slot.periodNumber}期 · ${formatCurrencyMinor(displayMinor, symbol)}',
             maxLines: 1,
             softWrap: false,
           ),
         ),
         subtitle: Text(
-          '${slot.date.dateKey} · 累计 ${masked ? '***' : '$symbol${formatMinor(slot.plannedCumulativeMinor)}'}'
+          '${slot.date.dateKey} · 累计 ${masked ? '***' : formatCurrencyMinor(slot.plannedCumulativeMinor, symbol)}'
           '${rec != null && rec.remark.isNotEmpty ? ' · ${rec.remark}' : ''}',
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
@@ -996,11 +1008,15 @@ class _FreeRecordTile extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 8),
       child: ListTile(
         title: Text(
-          masked ? '***' : '+$symbol${formatMinor(rec.recordMoneyMinor)}',
+          masked
+              ? '***'
+              : (rec.recordMoneyMinor.isNegative
+                    ? '-$symbol${formatMinor(-rec.recordMoneyMinor)}'
+                    : '+$symbol${formatMinor(rec.recordMoneyMinor)}'),
         ),
         subtitle: Text(
           '${formatDate(DateTime.fromMillisecondsSinceEpoch(rec.recordDate))} · '
-          '累计 ${masked ? '***' : '$symbol${formatMinor(row.runningCumulativeMinor)}'}'
+          '累计 ${masked ? '***' : formatCurrencyMinor(row.runningCumulativeMinor, symbol)}'
           '${hasLiveTransfer ? ' · 已生成转账' : ''}'
           '${rec.remark.isEmpty ? '' : ' · ${rec.remark}'}',
         ),

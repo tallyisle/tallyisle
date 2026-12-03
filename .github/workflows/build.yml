@@ -435,28 +435,93 @@ jobs:
           )
 
           VERIFY_SUMS="$MERGE_WORK/verify.sha256"
+          RELEASE_META="$MERGE_WORK/release-meta.json"
+          API_SUMS="$MERGE_WORK/api.sha256"
           uploaded=0
-          for attempt in 1 2 3 4 5 6; do
-            rm -f "$EXISTING_SUMS" "$VERIFY_SUMS" "$MERGE_WORK/SHA256SUMS.txt"
-            if gh release download "${GITHUB_REF_NAME}" \
-                --pattern 'SHA256SUMS.txt' \
-                --output "$EXISTING_SUMS" \
-                --clobber 2>/dev/null; then
-              echo "Downloaded existing SHA256SUMS.txt (attempt ${attempt})."
-            else
-              echo "No existing SHA256SUMS.txt on release ${GITHUB_REF_NAME} yet (attempt ${attempt})."
-              rm -f "$EXISTING_SUMS"
+          for attempt in 1 2 3 4 5 6 7 8; do
+            rm -f "$EXISTING_SUMS" "$VERIFY_SUMS" "$RELEASE_META" "$API_SUMS" "$MERGE_WORK/SHA256SUMS.txt"
+            if ! gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" > "$RELEASE_META" 2>/dev/null; then
+              if [ "$attempt" -lt 8 ]; then
+                backoff=$((attempt * 3 + RANDOM % 4))
+                echo "::warning::Failed to query release metadata on attempt ${attempt}/8; retrying in ${backoff}s..."
+                sleep "$backoff"
+              fi
+              continue
             fi
 
-            python3 - "$EXISTING_SUMS" "$LOCAL_SUMS" "$MERGE_WORK/SHA256SUMS.txt" <<'PY'
+            META_STATUS="$(python3 - "$RELEASE_META" "$API_SUMS" <<'PY'
+          import json
           import pathlib
           import re
           import sys
 
-          existing_path, local_path, out_path = map(pathlib.Path, sys.argv[1:4])
+          meta_path, api_sums_path = map(pathlib.Path, sys.argv[1:3])
+          data = json.loads(meta_path.read_text(encoding='utf-8'))
+          hex64 = re.compile(r'^[0-9a-f]{64}$')
+          has_sums = False
+          companion_missing_digest = False
+          api_entries = {}
+          for asset in data.get('assets', []):
+              if asset.get('state', 'uploaded') != 'uploaded' or asset.get('size', 0) <= 0:
+                  continue
+              name = asset.get('name', '')
+              if name == 'SHA256SUMS.txt':
+                  has_sums = True
+                  continue
+              raw_digest = (asset.get('digest') or '').strip().lower()
+              if raw_digest.startswith('sha256:'):
+                  cand = raw_digest.split(':', 1)[1]
+                  if hex64.match(cand):
+                      api_entries[name] = cand
+                      continue
+              if name.startswith('TallyIsle-HarmonyOS-'):
+                  companion_missing_digest = True
+
+          with api_sums_path.open('w', encoding='utf-8', newline='\n') as f:
+              for name in sorted(api_entries):
+                  f.write(f'{api_entries[name]}  {name}\n')
+
+          if has_sums:
+              print('has_sums')
+          elif companion_missing_digest:
+              print('companion_pending_sums')
+          else:
+              print('no_sums')
+          PY
+            )"
+
+            if [ "$META_STATUS" = "has_sums" ]; then
+              if gh release download "${GITHUB_REF_NAME}" \
+                  --pattern 'SHA256SUMS.txt' \
+                  --output "$EXISTING_SUMS" \
+                  --clobber 2>/dev/null; then
+                echo "Downloaded existing SHA256SUMS.txt (attempt ${attempt})."
+              else
+                backoff=$((attempt * 3 + RANDOM % 4))
+                echo "::warning::SHA256SUMS.txt exists on release ${GITHUB_REF_NAME} but download failed (attempt ${attempt}/8, likely mid-clobber); retrying in ${backoff}s..."
+                if [ "$attempt" -lt 8 ]; then
+                  sleep "$backoff"
+                fi
+                continue
+              fi
+            elif [ "$META_STATUS" = "companion_pending_sums" ] && [ "$attempt" -lt 4 ]; then
+              backoff=$((2 + RANDOM % 3))
+              echo "Companion HarmonyOS binaries present without SHA256SUMS.txt yet (attempt ${attempt}/8); waiting ${backoff}s..."
+              sleep "$backoff"
+              continue
+            else
+              echo "No existing SHA256SUMS.txt on release ${GITHUB_REF_NAME} yet (attempt ${attempt})."
+            fi
+
+            python3 - "$API_SUMS" "$EXISTING_SUMS" "$LOCAL_SUMS" "$MERGE_WORK/SHA256SUMS.txt" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          api_path, existing_path, local_path, out_path = map(pathlib.Path, sys.argv[1:5])
           hex64 = re.compile(r'^[0-9a-f]{64}$')
           entries = {}
-          for path in (existing_path, local_path):
+          for path in (api_path, existing_path, local_path):
               if not path.is_file():
                   continue
               for raw in path.read_text(encoding='utf-8').splitlines():
@@ -512,18 +577,18 @@ jobs:
                   uploaded=1
                   break
                 fi
-                echo "::warning::Concurrent SHA256SUMS.txt clobber detected on attempt ${attempt}/6; re-merging..."
+                echo "::warning::Concurrent SHA256SUMS.txt clobber detected on attempt ${attempt}/8; re-merging..."
               fi
             fi
-            if [ "$attempt" -lt 6 ]; then
+            if [ "$attempt" -lt 8 ]; then
               backoff=$((attempt * 3 + RANDOM % 4))
-              echo "::warning::SHA256SUMS.txt merge/verify incomplete (attempt ${attempt}/6), retrying in ${backoff}s..."
+              echo "::warning::SHA256SUMS.txt merge/verify incomplete (attempt ${attempt}/8), retrying in ${backoff}s..."
               sleep "$backoff"
             fi
           done
 
           if [ "$uploaded" -ne 1 ]; then
-            echo "::error::Failed to upload and verify merged SHA256SUMS.txt after 6 attempts."
+            echo "::error::Failed to upload and verify merged SHA256SUMS.txt after 8 attempts."
             exit 1
           fi
           cat SHA256SUMS.txt
@@ -655,7 +720,7 @@ jobs:
               parsed[m.group(2)] = m.group(1)
 
           missing = [b for b in expected_binaries if b not in parsed]
-          if valid_syntax and not missing and len(parsed) >= 25:
+          if valid_syntax and not missing and len(lines) == 25 and len(parsed) == 25:
               print("All 25 binary SHA-256 entries verified in SHA256SUMS.txt.", file=sys.stderr)
               print("true")
           else:

@@ -187,7 +187,7 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
     final theme = Theme.of(context);
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isDesktop && ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
     return DesktopModalEscapeScope(
       enabled: isPopupModal,

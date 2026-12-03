@@ -45,6 +45,9 @@ class MainFlutterWindow: NSWindow {
     registerWindowStateObservers()
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    (NSApplication.shared.delegate as? AppDelegate)?.attachChannelsIfNeeded(
+      to: flutterViewController
+    )
 
     super.awakeFromNib()
     let preferredLanguage = (Locale.preferredLanguages.first ?? "").lowercased()

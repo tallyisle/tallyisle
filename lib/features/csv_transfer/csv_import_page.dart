@@ -426,7 +426,7 @@ class _CsvImportPageState extends ConsumerState<CsvImportPage>
   @override
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isDesktop && ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
     final busy = _loadingPreview || _committing;
 
     final tabBar = TabBar(

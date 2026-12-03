@@ -2629,7 +2629,7 @@ class _CategoryDrilldownPageState extends State<CategoryDrilldownPage> {
     }
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isDesktop && ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isDesktop && isActivePopupModalRoute(context);
     final stackedDrilldownList = ListView(
       padding: const EdgeInsets.all(16),
       children: [

@@ -489,7 +489,7 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
     );
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isDesktop && ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
     final tabBar = TabBar(
       controller: _tabController,

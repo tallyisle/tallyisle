@@ -8,6 +8,7 @@ import '../../data/db/database.dart';
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
 import '../common/common.dart';
+import '../common/desktop_modal_page.dart';
 
 class BooksPage extends ConsumerStatefulWidget {
   const BooksPage({super.key});
@@ -159,7 +160,7 @@ class _BooksPageState extends ConsumerState<BooksPage> {
     final booksAsync = ref.watch(booksProvider);
     final currentBookIdAsync = ref.watch(currentBookIdProvider);
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isDesktop && ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
     return Scaffold(
       appBar: AppBar(

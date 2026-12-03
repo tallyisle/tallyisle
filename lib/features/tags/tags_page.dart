@@ -403,7 +403,7 @@ class _TagsPageState extends ConsumerState<TagsPage> {
     final counts =
         ref.watch(tagRecordCountsProvider).value ?? const <String, int>{};
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isDesktop && ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
     return DesktopModalEscapeScope(
       enabled: isPopupModal,

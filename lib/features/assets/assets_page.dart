@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 import '../../app/adaptive.dart';
 import '../../app/providers.dart';
 import '../../data/db/database.dart';
+import '../../domain/ledger/asset_json.dart' show CreditInfo;
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart';
 import '../../domain/rules/currency_rates.dart';
@@ -667,6 +668,30 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
             final creditSummary = a.type == AssetType.credit
                 ? ref.watch(creditCardListSummaryProvider(a))
                 : null;
+            var hideSharedLimit = effectiveHidden;
+            if (!hideSharedLimit &&
+                a.type == AssetType.credit &&
+                creditSummary != null &&
+                creditSummary.isSharedLimit &&
+                prefs.hiddenAmountAssetIds.isNotEmpty) {
+              final allCards =
+                  ref.watch(allCreditCardsProvider).value ?? credit;
+              final info = CreditInfo.parse(a.creditInfo);
+              final rootId = info.sharedLimitAssetId ?? a.id;
+              for (final cand in allCards) {
+                if (cand.status != AssetStatus.active ||
+                    cand.type != AssetType.credit) {
+                  continue;
+                }
+                final candInfo = CreditInfo.parse(cand.creditInfo);
+                if ((cand.id == rootId ||
+                        candInfo.sharedLimitAssetId == rootId) &&
+                    prefs.hiddenAmountAssetIds.contains(cand.id)) {
+                  hideSharedLimit = true;
+                  break;
+                }
+              }
+            }
 
             void openAssetOrDebtDetail() {
               if (isDebt) {
@@ -701,6 +726,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
               final tile = _AssetTile(
                 asset: a,
                 hidden: effectiveHidden,
+                hideSharedLimit: hideSharedLimit,
                 selected: isSelectedInPane,
                 isDebtSection: isDebtSection,
                 showCreditBadge: showCreditBadge,
@@ -724,6 +750,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
               index: index,
               asset: a,
               hidden: effectiveHidden,
+              hideSharedLimit: hideSharedLimit,
               customHidden: isCustomHidden,
               isDebtSection: isDebt,
               showCreditBadge: showCreditBadge,
@@ -1560,6 +1587,7 @@ Widget? _buildAssetSubtitle({
   required Asset asset,
   required bool isDebt,
   required bool hidden,
+  bool hideSharedLimit = false,
   required CreditCardListSummary? creditSummary,
   required ColorScheme scheme,
   required TextStyle baseStyle,
@@ -1614,7 +1642,9 @@ Widget? _buildAssetSubtitle({
     }
     if (creditSummary.effectiveTotalLimit > BigInt.zero) {
       final prefix = creditSummary.isSharedLimit ? '共享剩余' : '剩余';
-      final limitStr = hidden ? '***' : formatMinor(creditSummary.usableLimit);
+      final limitStr = (hidden || hideSharedLimit)
+          ? '***'
+          : formatMinor(creditSummary.usableLimit);
       appendPlain('$prefix $limitStr');
     }
     final normCurr = normalizeCurrency(asset.currency);
@@ -1756,6 +1786,7 @@ class _DesktopAssetTile extends StatefulWidget {
     required this.index,
     required this.asset,
     required this.hidden,
+    this.hideSharedLimit = false,
     required this.customHidden,
     required this.onCustomizeIcon,
     required this.onToggleHideAmount,
@@ -1774,6 +1805,7 @@ class _DesktopAssetTile extends StatefulWidget {
   final int index;
   final Asset asset;
   final bool hidden;
+  final bool hideSharedLimit;
   final bool customHidden;
   final VoidCallback onCustomizeIcon;
   final VoidCallback onToggleHideAmount;
@@ -1924,6 +1956,7 @@ class _DesktopAssetTileState extends State<_DesktopAssetTile> {
       asset: asset,
       isDebt: isDebt,
       hidden: widget.hidden,
+      hideSharedLimit: widget.hideSharedLimit,
       creditSummary: widget.creditSummary,
       scheme: scheme,
       baseStyle: (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
@@ -2065,6 +2098,7 @@ class _AssetTile extends StatelessWidget {
   const _AssetTile({
     required this.asset,
     required this.hidden,
+    this.hideSharedLimit = false,
     required this.onTap,
     this.creditSummary,
     this.selected = false,
@@ -2074,6 +2108,7 @@ class _AssetTile extends StatelessWidget {
 
   final Asset asset;
   final bool hidden;
+  final bool hideSharedLimit;
   final VoidCallback onTap;
   final CreditCardListSummary? creditSummary;
   final bool selected;
@@ -2091,6 +2126,7 @@ class _AssetTile extends StatelessWidget {
       asset: asset,
       isDebt: isDebt,
       hidden: hidden,
+      hideSharedLimit: hideSharedLimit,
       creditSummary: creditSummary,
       scheme: scheme,
       baseStyle: TextStyle(

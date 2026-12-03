@@ -16,6 +16,7 @@ import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
 import '../backup/backup_providers.dart' show tallyBackupServiceProvider;
 import '../common/common.dart';
+import '../common/desktop_modal_page.dart';
 import 'currency_rate_providers.dart';
 
 /// Currencies, manual exchange rates, and optional privacy-first online rate
@@ -176,7 +177,7 @@ class _CurrenciesPageState extends ConsumerState<CurrenciesPage> {
         ref.watch(onlineRateSettingsProvider).value ??
         OnlineRateSettings.defaults;
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isDesktop && ModalRoute.of(context) is PopupRoute;
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
     void openAddCurrency() {
       _edit(
