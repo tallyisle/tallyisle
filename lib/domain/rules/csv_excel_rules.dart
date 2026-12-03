@@ -689,6 +689,7 @@ final class _ResolvedSheetBinding {
     this.excludeBudgetCol,
     this.excludeExInCol,
     this.slashIsEmpty = false,
+    this.isOfficialTemplate = false,
   });
 
   final String platformName;
@@ -712,6 +713,7 @@ final class _ResolvedSheetBinding {
   final int? excludeBudgetCol;
   final int? excludeExInCol;
   final bool slashIsEmpty;
+  final bool isOfficialTemplate;
 
   bool get hasBookColumn => bookCol != null;
   bool get hasCurrencyColumn => currencyCol != null;
@@ -827,10 +829,17 @@ SpreadsheetImportAnalysis analyzeSpreadsheetImport({
         lockedFormats[sheet.sheetNo] = dateParser.lockedPattern!.pattern;
       }
 
-      // 3. Amount check
+      // 3. Amount check (`P1-1`: official templates allow negative amounts on
+      //    `支出` / `收入` rows for refund/offset round-trip conservation).
+      final maxCsvAmountMinor = BigInt.from(8888888888800);
       final rawMoney = cell(binding.moneyCol);
       final moneyMinor = parseImportAmountMinor(rawMoney);
-      if (moneyMinor == null || moneyMinor.isNegative) {
+      final allowsNegativeOffset =
+          binding.isOfficialTemplate &&
+          (recordType == RecordType.expense || recordType == RecordType.income);
+      if (moneyMinor == null ||
+          moneyMinor.abs() > maxCsvAmountMinor ||
+          (moneyMinor.isNegative && !allowsNegativeOffset)) {
         failRows.add(
           ImportFailItem(
             sheetNo: sheet.sheetNo,
@@ -936,12 +945,25 @@ SpreadsheetImportAnalysis analyzeSpreadsheetImport({
           );
           continue;
         }
-        if (parsedDiscount.isNegative) {
+        if (parsedDiscount.isNegative || parsedDiscount > maxCsvAmountMinor) {
           failRows.add(
             ImportFailItem(
               sheetNo: sheet.sheetNo,
               rowNo: rowNo,
-              reason: '支出账单优惠不合法，优惠金额不能小于0',
+              reason: parsedDiscount.isNegative
+                  ? '支出账单优惠不合法，优惠金额不能小于0'
+                  : '优惠金额超出上限',
+              rawRow: rawCsv,
+            ),
+          );
+          continue;
+        }
+        if (moneyMinor.isNegative && parsedDiscount > BigInt.zero) {
+          failRows.add(
+            ImportFailItem(
+              sheetNo: sheet.sheetNo,
+              rowNo: rowNo,
+              reason: '负金额冲减账单不支持同时设置优惠金额',
               rawRow: rawCsv,
             ),
           );
@@ -953,6 +975,19 @@ SpreadsheetImportAnalysis analyzeSpreadsheetImport({
             parsedDiscount > BigInt.zero) {
           discountMinor = parsedDiscount;
         }
+      }
+      if (!moneyMinor.isNegative &&
+          discountMinor != null &&
+          moneyMinor + discountMinor > maxCsvAmountMinor) {
+        failRows.add(
+          ImportFailItem(
+            sheetNo: sheet.sheetNo,
+            rowNo: rowNo,
+            reason: '账单原价金额超出上限',
+            rawRow: rawCsv,
+          ),
+        );
+        continue;
       }
       if (recordType == RecordType.transfer &&
           moneyMinor + (discountMinor ?? BigInt.zero) <= BigInt.zero) {
@@ -982,12 +1017,12 @@ SpreadsheetImportAnalysis analyzeSpreadsheetImport({
           );
           continue;
         }
-        if (parsedFee.isNegative) {
+        if (parsedFee.isNegative || parsedFee > maxCsvAmountMinor) {
           failRows.add(
             ImportFailItem(
               sheetNo: sheet.sheetNo,
               rowNo: rowNo,
-              reason: '转账手续费不能小于0',
+              reason: parsedFee.isNegative ? '转账手续费不能小于0' : '转账手续费超出上限',
               rawRow: rawCsv,
             ),
           );
@@ -1141,6 +1176,7 @@ _ResolvedSheetBinding? _matchSheetConverter(List<List<String>> rows) {
       discountCol: 12,
       excludeBudgetCol: 13,
       excludeExInCol: 14,
+      isOfficialTemplate: true,
     );
   }
 
@@ -1165,6 +1201,7 @@ _ResolvedSheetBinding? _matchSheetConverter(List<List<String>> rows) {
       discountCol: 11,
       excludeBudgetCol: 12,
       excludeExInCol: 13,
+      isOfficialTemplate: true,
     );
   }
 
@@ -1188,6 +1225,7 @@ _ResolvedSheetBinding? _matchSheetConverter(List<List<String>> rows) {
       discountCol: 10,
       excludeBudgetCol: 11,
       excludeExInCol: 12,
+      isOfficialTemplate: true,
     );
   }
 
@@ -1207,6 +1245,7 @@ _ResolvedSheetBinding? _matchSheetConverter(List<List<String>> rows) {
       toAssetCol: 5,
       remarkCols: const [6],
       imageCol: 7,
+      isOfficialTemplate: true,
     );
   }
 
@@ -1226,6 +1265,7 @@ _ResolvedSheetBinding? _matchSheetConverter(List<List<String>> rows) {
       assetCol: 4,
       toAssetCol: 5,
       remarkCols: const [6],
+      isOfficialTemplate: true,
     );
   }
 

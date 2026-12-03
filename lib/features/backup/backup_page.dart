@@ -783,10 +783,27 @@ class _BackupPageState extends ConsumerState<BackupPage>
     });
     try {
       final service = await ref.read(tallyBackupServiceProvider.future);
-      final manifest = await service.restoreFromBytes(
-        selected.bytes,
-        sourceFileName: selected.name,
-      );
+      TallyManifest manifest;
+      try {
+        manifest = await service.restoreFromBytes(
+          selected.bytes,
+          sourceFileName: selected.name,
+        );
+      } catch (e) {
+        if (!isRestoreProtectionArchiveFailure(e) || !mounted) rethrow;
+        final forceOk = await confirm(
+          context,
+          title: '保护包保存失败，仍要强制恢复？',
+          message: '${safeMessage(e)}\n\n如选择“强制覆盖”，当前本机未备份的增量数据将无法找回。',
+          ok: '强制覆盖',
+        );
+        if (!forceOk || !mounted) return;
+        manifest = await service.restoreFromBytes(
+          selected.bytes,
+          sourceFileName: selected.name,
+          allowOverwriteWithoutProtection: true,
+        );
+      }
       if (!mounted) return;
       setState(_clearPendingConflict);
       await _refreshAfterRestore();
@@ -837,7 +854,23 @@ class _BackupPageState extends ConsumerState<BackupPage>
     });
     try {
       final service = await ref.read(tallyBackupServiceProvider.future);
-      final manifest = await service.restoreLocalBackup(item.fileName);
+      TallyManifest manifest;
+      try {
+        manifest = await service.restoreLocalBackup(item.fileName);
+      } catch (e) {
+        if (!isRestoreProtectionArchiveFailure(e) || !mounted) rethrow;
+        final forceOk = await confirm(
+          context,
+          title: '保护包保存失败，仍要强制恢复？',
+          message: '${safeMessage(e)}\n\n如选择“强制覆盖”，当前本机未备份的增量数据将无法找回。',
+          ok: '强制覆盖',
+        );
+        if (!forceOk || !mounted) return;
+        manifest = await service.restoreLocalBackup(
+          item.fileName,
+          allowOverwriteWithoutProtection: true,
+        );
+      }
       if (!mounted) return;
       setState(_clearPendingConflict);
       await _refreshAfterRestore();
@@ -986,16 +1019,39 @@ class _BackupPageState extends ConsumerState<BackupPage>
     });
     try {
       final service = await ref.read(tallyBackupServiceProvider.future);
-      final manifest = await service.restoreActiveCloudBackup(
-        item.fileName,
-        onProgress: (received, total) {
-          if (!mounted) return;
-          setState(() {
-            _transferredBytes = received;
-            _totalBytes = total;
-          });
-        },
-      );
+      TallyManifest manifest;
+      try {
+        manifest = await service.restoreActiveCloudBackup(
+          item.fileName,
+          onProgress: (received, total) {
+            if (!mounted) return;
+            setState(() {
+              _transferredBytes = received;
+              _totalBytes = total;
+            });
+          },
+        );
+      } catch (e) {
+        if (!isRestoreProtectionArchiveFailure(e) || !mounted) rethrow;
+        final forceOk = await confirm(
+          context,
+          title: '保护包保存失败，仍要强制恢复？',
+          message: '${safeMessage(e)}\n\n如选择“强制覆盖”，当前本机未备份的增量数据将无法找回。',
+          ok: '强制覆盖',
+        );
+        if (!forceOk || !mounted) return;
+        manifest = await service.restoreActiveCloudBackup(
+          item.fileName,
+          allowOverwriteWithoutProtection: true,
+          onProgress: (received, total) {
+            if (!mounted) return;
+            setState(() {
+              _transferredBytes = received;
+              _totalBytes = total;
+            });
+          },
+        );
+      }
       if (!mounted) return;
       setState(_clearPendingConflict);
       await _refreshAfterRestore();

@@ -793,6 +793,8 @@ ReceiptViewModel buildReceiptViewModel({
   required String categoryLabel,
   required String accountLabel,
   String currencyCode = 'CNY',
+  String? targetCurrencyCode,
+  String? installment,
   String remark = '',
   bool excludeBudget = false,
   bool excludeExIn = false,
@@ -805,7 +807,10 @@ ReceiptViewModel buildReceiptViewModel({
       ? 'CNY'
       : currencyCode.trim().toUpperCase();
 
+  final isInstallmentBill =
+      installment != null && installment.trim().isNotEmpty;
   final isRefund =
+      !isInstallmentBill &&
       (type == RecordType.expense || type == RecordType.income) &&
       moneyMinor < BigInt.zero;
   final typeName = isRefund
@@ -855,34 +860,92 @@ ReceiptViewModel buildReceiptViewModel({
     lines.add(ReceiptLineItem('账户', accountLabel.trim()));
   }
   final fx = effectiveExtra.currency;
-  final isCrossCurrency =
-      fx != null && fx.isValid && fx.sourceCode.trim().toUpperCase() != code;
-  if (discountMinor != null && discountMinor > BigInt.zero) {
-    if (isCrossCurrency) {
-      if (fx.assetDiscount != null && fx.assetDiscount! > BigInt.zero) {
-        final discMinor = fx.assetDiscount!;
-        final gross = Money.minor(moneyMinor.abs() + discMinor, code).decimal;
-        final disc = Money.minor(discMinor, code).decimal;
-        lines.add(ReceiptLineItem('原价 / 优惠', '$gross / -$disc'));
-      } else {
-        final srcCode = fx.sourceCode.trim().toUpperCase();
-        final gross = Money.minor(fx.sourceGross.abs(), srcCode).decimal;
-        final disc = Money.minor(discountMinor, srcCode).decimal;
-        lines.add(
-          ReceiptLineItem('原价 / 优惠', '$srcCode $gross / -$srcCode $disc'),
-        );
-      }
-    } else {
-      final gross = Money.minor(moneyMinor.abs() + discountMinor, code).decimal;
-      final disc = Money.minor(discountMinor, code).decimal;
-      lines.add(ReceiptLineItem('原价 / 优惠', '$gross / -$disc'));
-    }
-  }
+  final disc = discountMinor != null && discountMinor > BigInt.zero
+      ? discountMinor
+      : BigInt.zero;
+  final isDebtPrincipalBill =
+      type == RecordType.borrowIn ||
+      type == RecordType.lendOut ||
+      type == RecordType.repay ||
+      type == RecordType.collect;
 
-  if (isCrossCurrency) {
-    final srcCode = fx.sourceCode.trim().toUpperCase();
-    final srcDec = Money.minor(fx.sourceGross.abs(), srcCode).decimal;
-    lines.add(ReceiptLineItem('外币原额', '$srcCode $srcDec'));
+  if (type == RecordType.transfer) {
+    final resolvedTargetCode =
+        (targetCurrencyCode != null && targetCurrencyCode.trim().isNotEmpty)
+        ? targetCurrencyCode.trim().toUpperCase()
+        : ((fx != null &&
+                  fx.isValid &&
+                  fx.assetCode != null &&
+                  fx.assetCode!.trim().isNotEmpty)
+              ? fx.assetCode!.trim().toUpperCase()
+              : code);
+    final targetMinor = (fx != null && fx.isValid && fx.assetNet != null)
+        ? fx.assetNet!
+        : (moneyMinor.abs() + disc);
+    if (disc > BigInt.zero) {
+      final gross = Money.minor(moneyMinor.abs() + disc, code).decimal;
+      final discDec = Money.minor(disc, code).decimal;
+      lines.add(ReceiptLineItem('应付 / 优惠', '$gross / -$discDec'));
+    }
+    if (resolvedTargetCode != code) {
+      final targetDec = Money.minor(
+        targetMinor.abs(),
+        resolvedTargetCode,
+      ).decimal;
+      lines.add(ReceiptLineItem('转入到账', '$resolvedTargetCode $targetDec'));
+    } else if (disc > BigInt.zero || moneyMinor == BigInt.zero) {
+      final targetDec = Money.minor(
+        targetMinor.abs(),
+        resolvedTargetCode,
+      ).decimal;
+      lines.add(ReceiptLineItem('实际到账', '$resolvedTargetCode $targetDec'));
+    }
+  } else if (isDebtPrincipalBill) {
+    if (disc > BigInt.zero) {
+      final gross = Money.minor(moneyMinor.abs() + disc, code).decimal;
+      final discDec = Money.minor(disc, code).decimal;
+      lines.add(ReceiptLineItem('应付 / 优惠', '$gross / -$discDec'));
+    }
+    if (fx != null &&
+        fx.isValid &&
+        fx.sourceCode.trim().toUpperCase() != code) {
+      final debtCode = fx.sourceCode.trim().toUpperCase();
+      final debtDec = Money.minor(fx.sourceGross.abs(), debtCode).decimal;
+      final label = (type == RecordType.repay || type == RecordType.collect)
+          ? '冲抵本金'
+          : '借贷本金';
+      lines.add(ReceiptLineItem(label, '$debtCode $debtDec'));
+    }
+  } else {
+    final isCrossCurrency =
+        fx != null && fx.isValid && fx.sourceCode.trim().toUpperCase() != code;
+    if (disc > BigInt.zero) {
+      if (isCrossCurrency) {
+        if (fx.assetDiscount != null && fx.assetDiscount! > BigInt.zero) {
+          final discAsset = fx.assetDiscount!;
+          final gross = Money.minor(moneyMinor.abs() + discAsset, code).decimal;
+          final discDec = Money.minor(discAsset, code).decimal;
+          lines.add(ReceiptLineItem('原价 / 优惠', '$gross / -$discDec'));
+        } else {
+          final srcCode = fx.sourceCode.trim().toUpperCase();
+          final gross = Money.minor(fx.sourceGross.abs(), srcCode).decimal;
+          final discDec = Money.minor(disc, srcCode).decimal;
+          lines.add(
+            ReceiptLineItem('原价 / 优惠', '$srcCode $gross / -$srcCode $discDec'),
+          );
+        }
+      } else {
+        final gross = Money.minor(moneyMinor.abs() + disc, code).decimal;
+        final discDec = Money.minor(disc, code).decimal;
+        lines.add(ReceiptLineItem('原价 / 优惠', '$gross / -$discDec'));
+      }
+    }
+
+    if (isCrossCurrency) {
+      final srcCode = fx.sourceCode.trim().toUpperCase();
+      final srcDec = Money.minor(fx.sourceGross.abs(), srcCode).decimal;
+      lines.add(ReceiptLineItem('外币原额', '$srcCode $srcDec'));
+    }
   }
 
   final loc = effectiveExtra.location;

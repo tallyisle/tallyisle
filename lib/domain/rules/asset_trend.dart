@@ -434,6 +434,10 @@ BigInt _selectTrendAmount({
 }) {
   final target = normalizeCurrency(targetCurrency) ?? rates.base;
   final curr = record.currency;
+  final discMinor =
+      record.discountMinor != null && record.discountMinor! > BigInt.zero
+      ? record.discountMinor!
+      : BigInt.zero;
 
   if (curr != null && curr.isValid) {
     if (isDebtPrincipalSide) {
@@ -460,46 +464,78 @@ BigInt _selectTrendAmount({
         }
         return rates.convert(curr.sourceGross, curr.sourceCode, target);
       } else {
-        if (normalizeCurrency(curr.assetCode) == target &&
-            curr.assetNet != null) {
+        final sc = normalizeCurrency(curr.sourceCode);
+        final ac = normalizeCurrency(curr.assetCode);
+        final bc = normalizeCurrency(curr.baseCode);
+        if (ac == target && curr.assetNet != null) {
           return curr.assetNet!;
         }
-        if (normalizeCurrency(curr.baseCode) == target &&
-            curr.baseAmount != null) {
-          return curr.baseAmount!;
+        if (sc == ac && bc == target && curr.baseAmount != null) {
+          final discBase =
+              curr.baseDiscount ??
+              (discMinor > BigInt.zero
+                  ? rates.convert(discMinor, curr.sourceCode, target)
+                  : BigInt.zero);
+          return curr.baseAmount! + discBase;
         }
-        if (normalizeCurrency(curr.sourceCode) == target) {
-          return curr.sourceGross - (record.discountMinor ?? BigInt.zero);
+        if (curr.assetNet != null && curr.assetCode != null) {
+          return rates.convert(curr.assetNet!, curr.assetCode, target);
         }
+        if (sc == target) {
+          return curr.sourceGross + discMinor;
+        }
+        if (bc == target && curr.baseAmount != null) {
+          final discBase =
+              curr.baseDiscount ??
+              (discMinor > BigInt.zero
+                  ? rates.convert(discMinor, curr.sourceCode, target)
+                  : BigInt.zero);
+          return curr.baseAmount! + discBase;
+        }
+        if (curr.baseAmount != null && curr.baseCode != null) {
+          return rates.convert(
+            curr.baseAmount! + (curr.baseDiscount ?? BigInt.zero),
+            curr.baseCode,
+            target,
+          );
+        }
+        return rates.convert(
+          curr.sourceGross + discMinor,
+          curr.sourceCode,
+          target,
+        );
+      }
+    } else {
+      final isDebtFundingBill =
+          record.type == RecordType.borrowIn ||
+          record.type == RecordType.lendOut ||
+          record.type == RecordType.repay ||
+          record.type == RecordType.collect;
+      if (normalizeCurrency(curr.assetCode) == target &&
+          curr.assetNet != null) {
+        return curr.assetNet!;
+      }
+      if (normalizeCurrency(curr.baseCode) == target &&
+          curr.baseAmount != null) {
+        return curr.baseAmount!;
+      }
+      if (isDebtFundingBill) {
         if (curr.assetNet != null && curr.assetCode != null) {
           return rates.convert(curr.assetNet!, curr.assetCode, target);
         }
         if (curr.baseAmount != null && curr.baseCode != null) {
           return rates.convert(curr.baseAmount!, curr.baseCode, target);
         }
-        return rates.convert(
-          curr.sourceGross - (record.discountMinor ?? BigInt.zero),
-          curr.sourceCode,
-          target,
-        );
-      }
-    } else {
-      if (normalizeCurrency(curr.assetCode) == target &&
-          curr.assetNet != null) {
-        return curr.assetNet!;
+        return rates.convert(curr.sourceGross, curr.sourceCode, target);
       }
       if (normalizeCurrency(curr.sourceCode) == target) {
-        return curr.sourceGross - (record.discountMinor ?? BigInt.zero);
-      }
-      if (normalizeCurrency(curr.baseCode) == target &&
-          curr.baseAmount != null) {
-        return curr.baseAmount!;
+        return curr.sourceGross - discMinor;
       }
       if (curr.baseAmount != null && curr.baseCode != null) {
         return rates.convert(curr.baseAmount!, curr.baseCode, target);
       }
       return rates.convert(
-        curr.sourceGross - (record.discountMinor ?? BigInt.zero),
+        curr.sourceGross - discMinor,
         curr.sourceCode,
         target,
       );
@@ -507,12 +543,16 @@ BigInt _selectTrendAmount({
   }
 
   // `record.moneyMinor` is already the booked net amount in the account's
-  // currency (discount has already been deducted before storage). Convert from
-  // [accountCurrency] to [targetCurrency] when historical rows lack `curr` (`P-03`).
+  // currency (except transfer target side without `curr`, where gross inflow is
+  // `moneyMinor + discountMinor`). Convert from [accountCurrency] to
+  // [targetCurrency] when historical rows lack `curr` (`P-03`).
+  final rawMinor = (record.type == RecordType.transfer && !isFromSide)
+      ? record.moneyMinor + discMinor
+      : record.moneyMinor;
   if (accountCurrency != null) {
-    return rates.convert(record.moneyMinor, accountCurrency, targetCurrency);
+    return rates.convert(rawMinor, accountCurrency, targetCurrency);
   }
-  return record.moneyMinor;
+  return rawMinor;
 }
 
 /// Card 2 & Card 3 monthly backward walk engine (R2/R4/R5/R6).

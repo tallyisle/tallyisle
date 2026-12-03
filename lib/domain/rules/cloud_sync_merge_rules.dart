@@ -3655,6 +3655,9 @@ DataHealthReport _runHealthCheckOnTables(
         type: _asInt(r['type']),
         subType: _asInt(r['sub_type'], RecordDirection.none),
         moneyMinor: _asMinor(r['money_minor']),
+        discountMinor: r['discount_minor'] == null
+            ? null
+            : _asMinor(r['discount_minor']),
         recordTime: _asInt(r['record_time']),
         createDate: r['create_date'] == null ? null : _asInt(r['create_date']),
         recordCatId: _asInt(r['record_cat_id'], noRef),
@@ -3662,6 +3665,7 @@ DataHealthReport _runHealthCheckOnTables(
         fromAssetId: _asInt(r['from_asset_id'], noRef),
         toAssetId: _asInt(r['to_asset_id'], noRef),
         accountBookId: _asInt(r['account_book_id'], 1),
+        installment: _asNullableString(r['installment']),
         relInfo: _asNullableString(r['rel_info']),
         extraInfo: _asNullableString(r['extra_info']),
       ),
@@ -3715,6 +3719,43 @@ DataHealthReport _runHealthCheckOnTables(
         rawJson: _asNullableString(p['extra_info']),
       ),
   ];
+  final savingsPlans = <HealthSavingsPlanRow>[
+    for (final p in tables['money_save_plan'] ?? const <Map<String, Object?>>[])
+      HealthSavingsPlanRow(
+        id: _asInt(p['id']),
+        name: '${p['name'] ?? ''}',
+        savedMoneyMinor: _asMinor(p['saved_money_minor']),
+        extraInfo: _asNullableString(p['extra_info']),
+      ),
+  ];
+  final savingsPlanRecords = <HealthSavingsPlanRecordRow>[
+    for (final pr
+        in tables['money_save_plan_record'] ?? const <Map<String, Object?>>[])
+      HealthSavingsPlanRecordRow(
+        id: _asInt(pr['id']),
+        planId: _asInt(pr['plan_id']),
+        recordMoneyMinor: _asMinor(pr['record_money_minor']),
+        recordId: _asNullableString(pr['record_id']),
+      ),
+  ];
+  final installments = <HealthInstallmentRow>[
+    for (final inst in tables['installment'] ?? const <Map<String, Object?>>[])
+      HealthInstallmentRow(
+        id: _asInt(inst['id']),
+        name: '${inst['name'] ?? ''}',
+        assetId: _asInt(inst['asset_id'], noRef),
+        principalMinor: _asMinor(inst['principal_minor']),
+        chargeMinor: _asMinor(inst['charge_minor']),
+        periods: _asInt(inst['periods'], 1),
+        chargeWay: _asInt(inst['charge_way']),
+        calWay: _asInt(inst['cal_way']),
+        remainderIn: _asInt(inst['remainder_in']),
+        startDate: _asInt(inst['start_date']),
+        nextPeriod: _asInt(inst['next_period'], 1),
+        credited: _asNullableString(inst['credited']),
+        exi: _asNullableString(inst['exi']),
+      ),
+  ];
   return evaluateDataHealth(
     assets: assets,
     records: records,
@@ -3723,6 +3764,9 @@ DataHealthReport _runHealthCheckOnTables(
     tags: tags,
     tagRecords: tagRecords,
     auxJsonRows: auxRows,
+    savingsPlans: savingsPlans,
+    savingsPlanRecords: savingsPlanRecords,
+    installments: installments,
     rates: rates,
     nowMs: nowMs,
   );

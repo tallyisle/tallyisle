@@ -6,29 +6,41 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/failure.dart';
 import '../../core/money.dart';
+import '../../domain/ledger/asset_json.dart' show AssetExtra, CreditInfo;
 import '../../domain/ledger/effects.dart';
 import '../../domain/ledger/record_extra.dart';
 import '../../domain/ledger/record_relations.dart';
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart'
-    show RateTable, normalizeCurrency;
+    show
+        AssetListDisplayPrefs,
+        RateTable,
+        normalizeCurrency,
+        prefKeyAssetListDisplayPrefs;
+import '../../domain/rules/auto_map_rules.dart'
+    show AutoMapInfo, autoMapConfigKey, isAutoMapRuleKey;
 import '../../domain/rules/batch_edit_rules.dart'
     show isAdvanceSettlementChildRecord, isInstallmentGeneratedRecord;
-import '../../domain/rules/currency_rates.dart' show baseCurrency, billSnapshot;
+import '../../domain/rules/currency_rates.dart'
+    show
+        baseCurrency,
+        billSnapshot,
+        computeAnchoredLinkedBaseMinor,
+        transferSnapshot;
 import '../../domain/rules/debt_rules.dart'
     show DebtRecordEntry, LoanInfo, recomputeDebtPrincipal;
 import '../../domain/rules/fixed_deposit.dart' show decodeFixedDepositList;
 import '../../domain/rules/installment_rules.dart'
     show
         InstallmentExtra,
-        buildInstallmentSchedule,
-        computeInstallmentProgress,
+        computeEffectiveLiveInstallmentLiability,
         parseCreditedPeriods,
         parseInstallmentRecordKey,
         syncCreditInfoInstallment;
 import '../../domain/rules/record_keypad_calc.dart' show maxKeypadAmountMinor;
 import '../../domain/rules/receipt_diy_rules.dart'
     show DiyToolbarConfig, encodeRecordImages, prefKeyRecordDiyToolbar;
+import '../../domain/rules/template_card_rules.dart' show TemplateExtra;
 import '../db/database.dart';
 import '../db/failures.dart';
 
@@ -250,8 +262,25 @@ final class LedgerService {
           ? draft.discount!.storageMinor
           : null;
 
+      final effectiveReimbFromId = draft.type == RecordType.reimbursable
+          ? effectiveReimburseAssetId(draft.fromAssetId, draft.assetId)
+          : draft.fromAssetId;
+      final canonicalAssetId =
+          (draft.type == RecordType.transfer ||
+              draft.type == RecordType.reimbursable)
+          ? noRef
+          : draft.assetId;
+      final canonicalFromAssetId = draft.type == RecordType.transfer
+          ? draft.fromAssetId
+          : (draft.type == RecordType.reimbursable
+                ? effectiveReimbFromId
+                : noRef);
+      final canonicalToAssetId = draft.type == RecordType.transfer
+          ? draft.toAssetId
+          : noRef;
+
       // L-08: Guard edits to parent bills that already have linked refunds or
-      // reimbursements (type/currency lock + minimum net >= total refunds).
+      // reimbursements (type/currency lock + minimum net >= total settled).
       final oldRel = old == null ? null : RecordRelations.parse(old.relInfo);
       final hasLinkedRefunds = oldRel?.refunds?.children.isNotEmpty == true;
       final hasLinkedReimbursements =
@@ -262,8 +291,8 @@ final class LedgerService {
         }
         final oldAc = await _recordAccountCurrency(old);
         final nextAssetId = draft.type == RecordType.reimbursable
-            ? draft.fromAssetId
-            : draft.assetId;
+            ? effectiveReimbFromId
+            : canonicalAssetId;
         final nextAc =
             normalizeCurrency(draft.extra.currency?.assetCode) ??
             await _currencyOfAsset(nextAssetId);
@@ -273,25 +302,37 @@ final class LedgerService {
             '已关联退款或报销的账单不能切换币种（当前为 $oldAc）',
           );
         }
-        if (hasLinkedRefunds) {
-          var totalRefunded = BigInt.zero;
-          for (final link in oldRel!.refunds!.children) {
-            final amt =
-                (normalizeCurrency(link.assetCode) == oldAc &&
-                    link.assetAmount != null)
-                ? link.assetAmount!.abs()
-                : link.amount.abs();
-            totalRefunded += amt;
-          }
-          final newNet =
-              (draft.extra.currency != null &&
-                  draft.extra.currency!.isValid &&
-                  draft.extra.currency!.assetNet != null)
-              ? draft.extra.currency!.assetNet!
-              : draft.money.storageMinor;
-          if (newNet < totalRefunded) {
-            throw const Failure(FailureCode.validation, '账单金额不能小于已退款总额');
-          }
+        var totalSettled = BigInt.zero;
+        for (final link in <LinkedBill>[
+          ...?oldRel?.refunds?.children,
+          ...?oldRel?.reimbursements?.children,
+        ]) {
+          final amt =
+              (normalizeCurrency(link.assetCode) == oldAc &&
+                  link.assetAmount != null)
+              ? link.assetAmount!.abs()
+              : link.amount.abs();
+          totalSettled += amt;
+        }
+        final oldSnapForFloor = RecordExtra.parse(old.extraInfo).currency;
+        final oldNet =
+            (oldSnapForFloor != null &&
+                oldSnapForFloor.isValid &&
+                oldSnapForFloor.assetNet != null)
+            ? oldSnapForFloor.assetNet!.abs()
+            : old.moneyMinor.abs();
+        final minAllowedNet = oldNet < totalSettled ? oldNet : totalSettled;
+        final newNet =
+            (draft.extra.currency != null &&
+                draft.extra.currency!.isValid &&
+                draft.extra.currency!.assetNet != null)
+            ? draft.extra.currency!.assetNet!
+            : draft.money.storageMinor;
+        if (newNet < minAllowedNet) {
+          throw Failure(
+            FailureCode.validation,
+            hasLinkedReimbursements ? '账单金额不能小于已退款及已报销总额' : '账单金额不能小于已退款总额',
+          );
         }
       }
 
@@ -299,10 +340,10 @@ final class LedgerService {
       // ensure foreign-currency bills always carry a valid CurrencySnapshot.
       final effectiveExtra = RecordExtra(draft.extra.raw);
       final primaryAssetId = draft.type == RecordType.transfer
-          ? draft.toAssetId
+          ? canonicalToAssetId
           : (draft.type == RecordType.reimbursable
-                ? draft.fromAssetId
-                : draft.assetId);
+                ? effectiveReimbFromId
+                : canonicalAssetId);
       final primaryAc = await _currencyOfAsset(primaryAssetId);
 
       if (old != null && old.type == draft.type) {
@@ -394,10 +435,8 @@ final class LedgerService {
               old != null &&
               old.type == RecordType.transfer &&
               effectiveExtra.currency != null &&
-              identical(
-                effectiveExtra.currency,
-                RecordExtra.parse(old.extraInfo).currency,
-              );
+              RecordExtra.parse(old.extraInfo).currency?.toJson().toString() ==
+                  effectiveExtra.currency!.toJson().toString();
           if (!preservedOld) {
             final snap = effectiveExtra.currency;
             final hasCompleteExplicitSnap =
@@ -412,8 +451,7 @@ final class LedgerService {
                     (snap.assetDiscount != null && snap.baseDiscount != null));
             if (hasCompleteExplicitSnap) {
               if (snap.assetNet! <= BigInt.zero ||
-                  (actualOut > BigInt.zero &&
-                      snap.baseAmount! <= BigInt.zero)) {
+                  snap.baseAmount! < BigInt.zero) {
                 throw const Failure(
                   FailureCode.validation,
                   '跨币种折算后入账金额过小（0.00），请调整金额或汇率',
@@ -452,52 +490,14 @@ final class LedgerService {
               } else {
                 targetMinor = rates.convertStrict(grossOut, fromAc, toAc);
               }
-              final BigInt baseMinor;
-              if (fromAc == baseCurrency) {
-                baseMinor = actualOut;
-              } else if (toAc == baseCurrency && discMinor <= BigInt.zero) {
-                baseMinor = targetMinor;
-              } else {
-                baseMinor = actualOut == BigInt.zero
-                    ? BigInt.zero
-                    : rates.convertStrict(
-                        actualOut,
-                        fromAc,
-                        baseCurrency,
-                        requirePositiveWhenNonZero: false,
-                      );
-              }
-              BigInt? dam;
-              BigInt? dbm;
-              if (discMinor > BigInt.zero) {
-                dam = fromAc == toAc
-                    ? discMinor
-                    : rates.convertStrict(
-                        discMinor,
-                        fromAc,
-                        toAc,
-                        requirePositiveWhenNonZero: false,
-                      );
-                dbm = fromAc == baseCurrency
-                    ? discMinor
-                    : (toAc == baseCurrency
-                          ? dam
-                          : rates.convertStrict(
-                              discMinor,
-                              fromAc,
-                              baseCurrency,
-                              requirePositiveWhenNonZero: false,
-                            ));
-              }
-              effectiveExtra.currency = CurrencySnapshot(
-                sourceCode: fromAc,
-                sourceGross: actualOut,
-                assetCode: toAc,
-                assetNet: targetMinor,
-                baseCode: baseCurrency,
-                baseAmount: baseMinor,
-                assetDiscount: dam,
-                baseDiscount: dbm,
+              effectiveExtra.currency = transferSnapshot(
+                source: fromAc,
+                actualOutMinor: actualOut,
+                target: toAc,
+                targetInMinor: targetMinor,
+                discountMinor: discMinor,
+                rates: rates,
+                strict: true,
               );
             }
           }
@@ -505,13 +505,23 @@ final class LedgerService {
       } else if (effectiveExtra.currency != null &&
           effectiveExtra.currency!.isValid) {
         final snap = effectiveExtra.currency!;
+        final explicitSnapAc = normalizeCurrency(snap.assetCode);
         final sc = normalizeCurrency(snap.sourceCode) ?? primaryAc;
-        final ac = normalizeCurrency(snap.assetCode) ?? primaryAc;
+        final ac = explicitSnapAc ?? primaryAc;
         final preservedOld =
             old != null &&
             old.type == draft.type &&
             RecordExtra.parse(old.extraInfo).currency?.toJson().toString() ==
                 snap.toJson().toString();
+        if (!preservedOld &&
+            primaryAssetId != noRef &&
+            explicitSnapAc != null &&
+            explicitSnapAc != primaryAc) {
+          throw Failure(
+            FailureCode.validation,
+            '账单多币种快照账户币种（$explicitSnapAc）与所选账户币种（$primaryAc）不一致',
+          );
+        }
         if (!preservedOld && (sc != baseCurrency || ac != baseCurrency)) {
           final discMinor = effectiveDiscountMinor ?? BigInt.zero;
           final netSource = snap.sourceGross > discMinor
@@ -531,7 +541,7 @@ final class LedgerService {
               (discMinor <= BigInt.zero ||
                   (snap.assetDiscount != null && snap.baseDiscount != null));
           if (hasCompleteExplicitSnap) {
-            if (netSource > BigInt.zero && snap.baseAmount! <= BigInt.zero) {
+            if (snap.baseAmount! < BigInt.zero) {
               throw const Failure(
                 FailureCode.validation,
                 '跨币种折算后入账金额过小（0.00），请调整金额或汇率',
@@ -586,10 +596,20 @@ final class LedgerService {
       }
 
       final relations = RecordRelations(draft.relations.raw);
+      List<({String recordId, bool isRefund, BigInt baseAmount})>
+      reanchoredChildSnaps = const [];
       if (old != null) {
         // Child links are owned by addRefund/addReimbursement, never by the form.
         relations.refunds = oldRel!.refunds;
         relations.reimbursements = oldRel.reimbursements;
+        if (hasLinkedRefunds || hasLinkedReimbursements) {
+          reanchoredChildSnaps = await _reanchorLinkedChildrenIfParentChanged(
+            old: old,
+            newMoneyMinor: draft.money.storageMinor,
+            newSnap: effectiveExtra.currency,
+            relations: relations,
+          );
+        }
       } else {
         relations.refunds = null;
         relations.reimbursements = null;
@@ -608,9 +628,9 @@ final class LedgerService {
         remark: Value(draft.remark),
         recordTime: Value(parentTime),
         recordCatId: Value(draft.categoryId),
-        assetId: Value(draft.assetId),
-        fromAssetId: Value(draft.fromAssetId),
-        toAssetId: Value(draft.toAssetId),
+        assetId: Value(canonicalAssetId),
+        fromAssetId: Value(canonicalFromAssetId),
+        toAssetId: Value(canonicalToAssetId),
         accountBookId: Value(draft.bookId),
         excludeBudget: Value(draft.excludeBudget),
         excludeExIn: Value(draft.excludeExIn),
@@ -630,7 +650,9 @@ final class LedgerService {
 
       RecordsCompanion? feeRow;
       if (hasFee) {
-        final payer = draft.feeFromTarget ? draft.toAssetId : draft.fromAssetId;
+        final payer = draft.feeFromTarget
+            ? canonicalToAssetId
+            : canonicalFromAssetId;
         final feeId = oldFee?.recordId ?? _uuid.v4();
         final feeRel = RecordRelations()
           ..transferFee = TransferFeeLink(
@@ -701,6 +723,28 @@ final class LedgerService {
       if (feeRow != null) {
         await _replaceTags(feeRow.recordId.value, draft.tagIds);
       }
+      for (final item in reanchoredChildSnaps) {
+        final childRow = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(item.recordId))).getSingleOrNull();
+        if (childRow == null) continue;
+        final childExtra = RecordExtra.parse(childRow.extraInfo);
+        final curSnap = childExtra.currency;
+        if (curSnap == null || !curSnap.isValid) continue;
+        childExtra.currency = CurrencySnapshot(
+          sourceCode: curSnap.sourceCode,
+          sourceGross: curSnap.sourceGross,
+          assetCode: curSnap.assetCode,
+          assetNet: curSnap.assetNet,
+          baseCode: baseCurrency,
+          baseAmount: item.isRefund ? -item.baseAmount : item.baseAmount,
+          assetDiscount: curSnap.assetDiscount,
+          baseDiscount: curSnap.baseDiscount,
+        );
+        await (db.update(db.records)
+              ..where((t) => t.recordId.equals(item.recordId)))
+            .write(RecordsCompanion(extraInfo: Value(childExtra.encode())));
+      }
       if (old != null &&
           (old.accountBookId != draft.bookId ||
               old.recordCatId != draft.categoryId ||
@@ -732,6 +776,7 @@ final class LedgerService {
     required String recordId,
   }) => _command(commandId, ['delete-record-v1', recordId], () async {
     final old = await _liveRecord(recordId);
+    await ensureRecordDeletableInLedger(db, old);
     if (await hasSiblingInstallmentRecord(db, old)) {
       throw const Failure(
         FailureCode.validation,
@@ -1090,11 +1135,13 @@ final class LedgerService {
           throw Failure(FailureCode.validation, reason);
         }
 
+        await _cleanDanglingAssetReferencesInTx(assetId);
         await (db.delete(
           db.assetBooks,
         )..where((t) => t.assetId.equals(assetId))).go();
         await (db.delete(db.assets)..where((t) => t.id.equals(assetId))).go();
         await _clearDefaultAccountIfMatches(assetId);
+        await removeDeletedAssetFromDisplayPrefs(db, assetId);
         return '$assetId';
       }, (_) {});
 
@@ -1197,6 +1244,10 @@ final class LedgerService {
       if (isAdvanceSettlementChildRecord(RecordExtra.parse(origin.extraInfo))) {
         throw const Failure(FailureCode.validation, '预收/预支结算生成的账单不支持添加退款');
       }
+      if (await findSavingsPlanIdForRecord(db, origin.recordId) != null ||
+          await findFixedDepositHostForRecord(db, origin.recordId) != null) {
+        throw const Failure(FailureCode.validation, '计划关联账单不支持添加退款');
+      }
       if (amount.units <= BigInt.zero) {
         throw const Failure(FailureCode.validation, '退款金额须大于 0');
       }
@@ -1220,13 +1271,16 @@ final class LedgerService {
         }
       }
 
-      // L-03: Attach signed FX snapshot on foreign-currency refund child and
-      // populate LinkedBill foreign currency fields on parent.
+      // L-03 & P1-4: Attach signed FX snapshot on foreign-currency refund child
+      // and populate LinkedBill foreign currency fields anchored to origin's
+      // historical base rate with 100% tail cap.
       final originSnap = RecordExtra.parse(origin.extraInfo).currency;
       final originSourceCode = (originSnap != null && originSnap.isValid)
           ? (normalizeCurrency(originSnap.sourceCode) ?? originCurrency)
           : originCurrency;
+      final rel = RecordRelations.parse(origin.relInfo);
       CurrencySnapshot? childSnap;
+      BigInt? linkedBaseAmount;
       if (originCurrency != baseCurrency ||
           originSourceCode != originCurrency) {
         final rates = await _loadRates();
@@ -1253,13 +1307,21 @@ final class LedgerService {
               : amount.storageMinor;
           childSourceMinor = -scaledSource;
         }
-        childSnap = billSnapshot(
-          source: originSourceCode,
-          sourceMinor: childSourceMinor,
-          account: originCurrency,
-          assetMinor: -amount.storageMinor,
+        linkedBaseAmount = _computeOriginAnchoredChildBaseMinor(
+          origin: origin,
+          originCurrency: originCurrency,
+          originSnap: originSnap,
+          existingRel: rel,
+          childAssetMinor: amount.storageMinor,
           rates: rates,
-          strict: originCurrency != baseCurrency,
+        );
+        childSnap = CurrencySnapshot(
+          sourceCode: originSourceCode,
+          sourceGross: childSourceMinor,
+          assetCode: originCurrency,
+          assetNet: -amount.storageMinor,
+          baseCode: baseCurrency,
+          baseAmount: -linkedBaseAmount,
         );
       }
       final childExtra = childSnap == null
@@ -1291,7 +1353,6 @@ final class LedgerService {
       await _applyNet(netEffects(after: [_factsOfCompanion(row)]));
       await _touchAssets([_factsOfCompanion(row)]);
       await db.into(db.records).insert(row);
-      final rel = RecordRelations.parse(origin.relInfo);
       final links = rel.refunds ?? const BillLinks();
       rel.refunds = BillLinks(
         children: [
@@ -1302,7 +1363,7 @@ final class LedgerService {
             assetCode: childSnap?.assetCode,
             assetAmount: childSnap?.assetNet?.abs(),
             baseCode: childSnap?.baseCode,
-            baseAmount: childSnap?.baseAmount?.abs(),
+            baseAmount: linkedBaseAmount,
           ),
         ],
         originId: links.originId,
@@ -1365,6 +1426,19 @@ final class LedgerService {
       if (items.isEmpty) {
         throw const Failure(FailureCode.validation, '请至少选择一笔待报销账单');
       }
+      String? batchOriginCurrency;
+      for (final item in items) {
+        final origin = await _liveRecord(item.originId);
+        final ccy = await _recordAccountCurrency(origin);
+        if (batchOriginCurrency == null) {
+          batchOriginCurrency = ccy;
+        } else if (batchOriginCurrency != ccy) {
+          throw Failure(
+            FailureCode.validation,
+            '不同币种的报销账单（$batchOriginCurrency 与 $ccy）不能合并报销，请分币种操作',
+          );
+        }
+      }
       final createdIds = <String>[];
       for (final item in items) {
         final id = await _addSingleReimbursementInTx(
@@ -1415,18 +1489,30 @@ final class LedgerService {
       }
     }
 
-    // L-03: Attach FX snapshot on foreign-currency reimbursement receipt and
-    // populate LinkedBill foreign currency fields on parent.
+    // L-03 & P1-4: Attach FX snapshot on foreign-currency reimbursement receipt
+    // and populate LinkedBill foreign currency fields anchored to origin's
+    // historical base rate with 100% tail cap.
+    final originSnap = RecordExtra.parse(origin.extraInfo).currency;
+    final rel = RecordRelations.parse(origin.relInfo);
     CurrencySnapshot? childSnap;
+    BigInt? linkedBaseAmount;
     if (originCurrency != baseCurrency) {
       final rates = await _loadRates();
-      childSnap = billSnapshot(
-        source: originCurrency,
-        sourceMinor: amount.storageMinor,
-        account: originCurrency,
-        assetMinor: amount.storageMinor,
+      linkedBaseAmount = _computeOriginAnchoredChildBaseMinor(
+        origin: origin,
+        originCurrency: originCurrency,
+        originSnap: originSnap,
+        existingRel: rel,
+        childAssetMinor: amount.storageMinor,
         rates: rates,
-        strict: true,
+      );
+      childSnap = CurrencySnapshot(
+        sourceCode: originCurrency,
+        sourceGross: amount.storageMinor,
+        assetCode: originCurrency,
+        assetNet: amount.storageMinor,
+        baseCode: baseCurrency,
+        baseAmount: linkedBaseAmount,
       );
     }
     final childExtra = childSnap == null
@@ -1460,7 +1546,6 @@ final class LedgerService {
     await _applyNet(netEffects(after: [_factsOfCompanion(row)]));
     await _touchAssets([_factsOfCompanion(row)]);
     await db.into(db.records).insert(row);
-    final rel = RecordRelations.parse(origin.relInfo);
     final links = rel.reimbursements ?? const BillLinks();
     rel.reimbursements = BillLinks(
       children: [
@@ -1471,7 +1556,7 @@ final class LedgerService {
           assetCode: childSnap?.assetCode,
           assetAmount: childSnap?.assetNet,
           baseCode: childSnap?.baseCode,
-          baseAmount: childSnap?.baseAmount,
+          baseAmount: linkedBaseAmount,
         ),
       ],
       originId: links.originId,
@@ -1846,6 +1931,12 @@ final class LedgerService {
         if (d.money.units <= BigInt.zero) {
           throw const Failure(FailureCode.validation, '报销金额须大于 0');
         }
+        if (d.discount != null && !d.discount!.isZero) {
+          throw const Failure(FailureCode.validation, '报销账单不支持设置优惠');
+        }
+        if (d.fee != null && !d.fee!.isZero) {
+          throw const Failure(FailureCode.validation, '仅转账账单支持设置手续费');
+        }
         final cat = await (db.select(
           db.recordCategories,
         )..where((t) => t.id.equals(d.categoryId))).getSingleOrNull();
@@ -1855,7 +1946,7 @@ final class LedgerService {
           throw const Failure(FailureCode.validation, '请选择当前账本的支出分类');
         }
         await checkAccount(
-          d.fromAssetId,
+          effectiveReimburseAssetId(d.fromAssetId, d.assetId),
           requiredSelection: false,
           label: '垫付账户',
         );
@@ -1863,6 +1954,9 @@ final class LedgerService {
       case RecordType.income:
         if (d.money.isNegative) {
           throw const Failure(FailureCode.validation, '金额不能为负数');
+        }
+        if (d.fee != null && !d.fee!.isZero) {
+          throw const Failure(FailureCode.validation, '仅转账账单支持设置手续费');
         }
         final cat = await (db.select(
           db.recordCategories,
@@ -1902,6 +1996,12 @@ final class LedgerService {
       case RecordType.advanceExpense:
         if (d.money.units <= BigInt.zero) {
           throw const Failure(FailureCode.validation, '预收/预支金额须大于 0');
+        }
+        if (d.discount != null && !d.discount!.isZero) {
+          throw const Failure(FailureCode.validation, '预收/预支账单不支持设置优惠');
+        }
+        if (d.fee != null && !d.fee!.isZero) {
+          throw const Failure(FailureCode.validation, '仅转账账单支持设置手续费');
         }
         final wantCatType = d.type == RecordType.advanceIncome
             ? RecordType.income
@@ -2128,6 +2228,379 @@ final class LedgerService {
           .insert(TagRecordsCompanion.insert(tagId: tag, recordId: recordId));
     }
   }
+
+  BigInt _computeOriginAnchoredChildBaseMinor({
+    required LedgerRecord origin,
+    required String originCurrency,
+    required CurrencySnapshot? originSnap,
+    required RecordRelations existingRel,
+    required BigInt childAssetMinor,
+    required RateTable rates,
+  }) {
+    final originAssetNet =
+        (originSnap != null &&
+            originSnap.isValid &&
+            normalizeCurrency(originSnap.assetCode) == originCurrency &&
+            originSnap.assetNet != null)
+        ? originSnap.assetNet!.abs()
+        : origin.moneyMinor.abs();
+    final BigInt originBaseNet;
+    if (originCurrency == baseCurrency) {
+      originBaseNet = originAssetNet;
+    } else if (originSnap != null &&
+        originSnap.isValid &&
+        normalizeCurrency(originSnap.baseCode) == baseCurrency &&
+        originSnap.baseAmount != null) {
+      originBaseNet = originSnap.baseAmount!.abs();
+    } else {
+      originBaseNet = rates.convertStrict(
+        originAssetNet,
+        originCurrency,
+        baseCurrency,
+        requirePositiveWhenNonZero: false,
+      );
+    }
+
+    var prevSettledAsset = BigInt.zero;
+    var prevSettledBase = BigInt.zero;
+    for (final link in <LinkedBill>[
+      ...?existingRel.refunds?.children,
+      ...?existingRel.reimbursements?.children,
+    ]) {
+      final linkAsset =
+          (normalizeCurrency(link.assetCode) == originCurrency &&
+              link.assetAmount != null)
+          ? link.assetAmount!.abs()
+          : link.amount.abs();
+      final BigInt linkBase;
+      if (originCurrency == baseCurrency) {
+        linkBase = linkAsset;
+      } else if (normalizeCurrency(link.baseCode) == baseCurrency &&
+          link.baseAmount != null) {
+        linkBase = link.baseAmount!.abs();
+      } else if (originAssetNet > BigInt.zero) {
+        linkBase = divideRounded(
+          originBaseNet * linkAsset,
+          originAssetNet,
+          RoundingMode.halfUp,
+        );
+      } else {
+        linkBase = rates.convertStrict(
+          linkAsset,
+          originCurrency,
+          baseCurrency,
+          requirePositiveWhenNonZero: false,
+        );
+      }
+      prevSettledAsset += linkAsset;
+      prevSettledBase += linkBase;
+    }
+
+    final fallbackLiveBaseMinor =
+        originAssetNet <= BigInt.zero && originCurrency != baseCurrency
+        ? rates.convertStrict(
+            childAssetMinor,
+            originCurrency,
+            baseCurrency,
+            requirePositiveWhenNonZero: false,
+          )
+        : childAssetMinor;
+
+    return computeAnchoredLinkedBaseMinor(
+      childAssetMinor: childAssetMinor,
+      originAssetNet: originAssetNet,
+      originBaseNet: originBaseNet,
+      prevSettledAssetMinor: prevSettledAsset,
+      prevSettledBaseMinor: prevSettledBase,
+      fallbackLiveBaseMinor: fallbackLiveBaseMinor,
+    );
+  }
+
+  /// Re-anchors existing refund/reimbursement `LinkedBill.baseAmount` entries
+  /// in chronological order when editing a foreign-currency parent bill alters
+  /// its net or base amount (`P1-4`).
+  Future<List<({String recordId, bool isRefund, BigInt baseAmount})>>
+  _reanchorLinkedChildrenIfParentChanged({
+    required LedgerRecord old,
+    required BigInt newMoneyMinor,
+    required CurrencySnapshot? newSnap,
+    required RecordRelations relations,
+  }) async {
+    final originCurrency = await _recordAccountCurrency(old);
+    final oldSnap = RecordExtra.parse(old.extraInfo).currency;
+    final hasFxSnap =
+        originCurrency != baseCurrency ||
+        (newSnap != null && newSnap.isValid && newSnap.baseAmount != null);
+    if (!hasFxSnap) return const [];
+
+    final oldAssetNet =
+        (oldSnap != null &&
+            oldSnap.isValid &&
+            normalizeCurrency(oldSnap.assetCode) == originCurrency &&
+            oldSnap.assetNet != null)
+        ? oldSnap.assetNet!.abs()
+        : old.moneyMinor.abs();
+    final newAssetNet =
+        (newSnap != null &&
+            newSnap.isValid &&
+            normalizeCurrency(newSnap.assetCode) == originCurrency &&
+            newSnap.assetNet != null)
+        ? newSnap.assetNet!.abs()
+        : newMoneyMinor.abs();
+
+    BigInt? resolveBaseNet(CurrencySnapshot? snap, BigInt fallbackAssetNet) {
+      if (snap != null &&
+          snap.isValid &&
+          normalizeCurrency(snap.baseCode) == baseCurrency &&
+          snap.baseAmount != null) {
+        return snap.baseAmount!.abs();
+      }
+      if (originCurrency == baseCurrency) return fallbackAssetNet;
+      return null;
+    }
+
+    final oldBaseNet = resolveBaseNet(oldSnap, oldAssetNet);
+    final newBaseNet = resolveBaseNet(newSnap, newAssetNet);
+    if (newBaseNet == null ||
+        (newAssetNet == oldAssetNet && newBaseNet == oldBaseNet)) {
+      return const [];
+    }
+
+    final refundList = List<LinkedBill>.of(
+      relations.refunds?.children ?? const [],
+    );
+    final reimbList = List<LinkedBill>.of(
+      relations.reimbursements?.children ?? const [],
+    );
+    final allChildIds = <String>[
+      for (final l in refundList)
+        if (l.billId.trim().isNotEmpty) l.billId.trim(),
+      for (final l in reimbList)
+        if (l.billId.trim().isNotEmpty) l.billId.trim(),
+    ];
+    final childTimeById = <String, int>{};
+    if (allChildIds.isNotEmpty) {
+      final rows = await (db.select(
+        db.records,
+      )..where((t) => t.recordId.isIn(allChildIds))).get();
+      for (final r in rows) {
+        childTimeById[r.recordId] = r.recordTime;
+      }
+    }
+
+    final ordered =
+        <({bool isRefund, int idx, int time, int order})>[
+          for (var i = 0; i < refundList.length; i++)
+            (
+              isRefund: true,
+              idx: i,
+              time: childTimeById[refundList[i].billId.trim()] ?? 0,
+              order: i,
+            ),
+          for (var i = 0; i < reimbList.length; i++)
+            (
+              isRefund: false,
+              idx: i,
+              time: childTimeById[reimbList[i].billId.trim()] ?? 0,
+              order: refundList.length + i,
+            ),
+        ]..sort((a, b) {
+          final cmp = a.time.compareTo(b.time);
+          return cmp != 0 ? cmp : a.order.compareTo(b.order);
+        });
+
+    var prevAsset = BigInt.zero;
+    var prevBase = BigInt.zero;
+    final updates = <({String recordId, bool isRefund, BigInt baseAmount})>[];
+    for (final slot in ordered) {
+      final link = slot.isRefund ? refundList[slot.idx] : reimbList[slot.idx];
+      final linkAsset =
+          (normalizeCurrency(link.assetCode) == originCurrency &&
+              link.assetAmount != null)
+          ? link.assetAmount!.abs()
+          : link.amount.abs();
+      final anchoredBm = computeAnchoredLinkedBaseMinor(
+        childAssetMinor: linkAsset,
+        originAssetNet: newAssetNet,
+        originBaseNet: newBaseNet,
+        prevSettledAssetMinor: prevAsset,
+        prevSettledBaseMinor: prevBase,
+        fallbackLiveBaseMinor: link.baseAmount?.abs(),
+      );
+      prevAsset += linkAsset;
+      prevBase += anchoredBm;
+      final updatedLink = LinkedBill(
+        billId: link.billId,
+        amount: link.amount,
+        assetCode: link.assetCode ?? originCurrency,
+        assetAmount: link.assetAmount ?? linkAsset,
+        baseCode: baseCurrency,
+        baseAmount: anchoredBm,
+      );
+      if (slot.isRefund) {
+        refundList[slot.idx] = updatedLink;
+      } else {
+        reimbList[slot.idx] = updatedLink;
+      }
+      if (link.billId.trim().isNotEmpty) {
+        updates.add((
+          recordId: link.billId.trim(),
+          isRefund: slot.isRefund,
+          baseAmount: anchoredBm,
+        ));
+      }
+    }
+
+    if (relations.refunds != null) {
+      relations.refunds = BillLinks(
+        children: refundList,
+        originId: relations.refunds!.originId,
+      );
+    }
+    if (relations.reimbursements != null) {
+      relations.reimbursements = BillLinks(
+        children: reimbList,
+        originId: relations.reimbursements!.originId,
+      );
+    }
+    return updates;
+  }
+
+  /// Cleans optional non-blocking references (`P3-1`: `bank_card`,
+  /// `record_template`, `auto_map`, and other credit cards' `repay_asset` /
+  /// `share_amt_asset`) before deleting [assetId] inside a transaction.
+  Future<void> _cleanDanglingAssetReferencesInTx(int assetId) async {
+    await (db.update(db.bankCards)..where((t) => t.cardAssetId.equals(assetId)))
+        .write(const BankCardsCompanion(cardAssetId: Value(noRef)));
+
+    final templates =
+        await (db.select(db.recordTemplates)..where(
+              (t) => t.assetId.equals(assetId) | t.assetId2.equals(assetId),
+            ))
+            .get();
+    for (final tpl in templates) {
+      final nextA1 = tpl.assetId == assetId ? noRef : tpl.assetId;
+      final nextA2 = tpl.assetId2 == assetId ? noRef : tpl.assetId2;
+      String? nextExi = tpl.exi;
+      try {
+        final ex = TemplateExtra.parse(tpl.exi)..unboundAsset = true;
+        nextExi = ex.encode();
+      } on Failure {
+        // Preserve unparseable legacy exi untouched.
+      }
+      await (db.update(
+        db.recordTemplates,
+      )..where((t) => t.id.equals(tpl.id))).write(
+        RecordTemplatesCompanion(
+          assetId: Value(nextA1),
+          assetId2: Value(nextA2),
+          autoSave: tpl.autoSave ? const Value(false) : const Value.absent(),
+          exi: Value(nextExi),
+        ),
+      );
+    }
+
+    final autoRows = await db.select(db.autoMaps).get();
+    for (final row in autoRows) {
+      if (row.key.trim().toUpperCase() == autoMapConfigKey) continue;
+      String? cleanAssetJson(String? raw) {
+        if (raw == null || raw.trim().isEmpty) return null;
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is! Map) return null;
+          final map = <String, Object?>{
+            for (final e in decoded.entries) '${e.key}': e.value,
+          };
+          var changed = false;
+          for (final key in const [
+            'mapAssetId',
+            'assetId',
+            'toAssetId',
+            'mapAssetId2',
+          ]) {
+            final v = map[key];
+            final parsed = v is int
+                ? v
+                : (v is String ? int.tryParse(v.trim()) : null);
+            if (parsed == assetId) {
+              map.remove(key);
+              changed = true;
+            }
+          }
+          return changed ? jsonEncode(map) : null;
+        } on FormatException {
+          return null;
+        }
+      }
+
+      final nextMapInfo = cleanAssetJson(row.mapInfo);
+      final nextDraft = cleanAssetJson(row.draft);
+      if (nextMapInfo == null && nextDraft == null) continue;
+      if (isAutoMapRuleKey(row.key)) {
+        final effectiveInfo = AutoMapInfo.parse(nextMapInfo ?? row.mapInfo);
+        if (!effectiveInfo.hasAnyMapping) {
+          await (db.delete(
+            db.autoMaps,
+          )..where((t) => t.id.equals(row.id))).go();
+          continue;
+        }
+      }
+      await (db.update(db.autoMaps)..where((t) => t.id.equals(row.id))).write(
+        AutoMapsCompanion(
+          mapInfo: nextMapInfo != null
+              ? Value(nextMapInfo)
+              : const Value.absent(),
+          draft: nextDraft != null ? Value(nextDraft) : const Value.absent(),
+        ),
+      );
+    }
+
+    final otherAssets = await (db.select(
+      db.assets,
+    )..where((t) => t.id.isNotValue(assetId))).get();
+    for (final other in otherAssets) {
+      String? nextExtraInfo;
+      var extraChanged = false;
+      if (other.extraInfo != null && other.extraInfo!.trim().isNotEmpty) {
+        try {
+          final ex = AssetExtra.parse(other.extraInfo);
+          if (ex.repayAssetId == assetId) {
+            ex.repayAssetId = null;
+            nextExtraInfo = ex.encode();
+            extraChanged = true;
+          }
+        } on Failure {
+          // Leave malformed legacy JSON untouched.
+        }
+      }
+      String? nextCreditInfo;
+      var creditChanged = false;
+      if (other.creditInfo != null && other.creditInfo!.trim().isNotEmpty) {
+        try {
+          final ci = CreditInfo.parse(other.creditInfo);
+          if (ci.sharedLimitAssetId == assetId) {
+            ci.sharedLimitAssetId = null;
+            nextCreditInfo = ci.encode();
+            creditChanged = true;
+          }
+        } on Failure {
+          // Leave malformed legacy JSON untouched.
+        }
+      }
+      if (extraChanged || creditChanged) {
+        await (db.update(db.assets)..where((t) => t.id.equals(other.id))).write(
+          AssetsCompanion(
+            extraInfo: extraChanged
+                ? Value(nextExtraInfo)
+                : const Value.absent(),
+            creditInfo: creditChanged
+                ? Value(nextCreditInfo)
+                : const Value.absent(),
+          ),
+        );
+      }
+    }
+  }
 }
 
 /// Computes parent transfer and fee child timestamps (`02o §2.2`):
@@ -2258,6 +2731,70 @@ Future<bool> hasSiblingInstallmentRecord(AppDatabase db, LedgerRecord r) async {
       )
       .get();
   return rows.isNotEmpty;
+}
+
+/// Returns `true` when [r] is the early-settlement bill of a `settled_early`
+/// installment plan (`P1-5`).
+Future<bool> isEarlySettledInstallmentRecord(
+  AppDatabase db,
+  LedgerRecord r,
+) async {
+  final parsed = parseInstallmentRecordKey(r.installment);
+  if (parsed == null) return false;
+  final inst = await (db.select(
+    db.installments,
+  )..where((t) => t.id.equals(parsed.installmentId))).getSingleOrNull();
+  if (inst == null) return false;
+  try {
+    final exi = InstallmentExtra.parse(inst.exi);
+    if (!exi.settledEarly) return false;
+    return exi.settledPeriod == null || parsed.period >= exi.settledPeriod!;
+  } on Failure {
+    return false;
+  }
+}
+
+/// Enforces plan-derived deletion locks (`P1-5`, `P1-6`) across single delete
+/// and batch delete: blocks early-settled installment bills, savings check-in
+/// transfers, and fixed-deposit linked bills.
+Future<void> ensureRecordDeletableInLedger(
+  AppDatabase db,
+  LedgerRecord r,
+) async {
+  if (await isEarlySettledInstallmentRecord(db, r)) {
+    throw const Failure(FailureCode.validation, '提前结清生成的分期账单不支持直接删除，请前往分期详情管理');
+  }
+  if (await findSavingsPlanIdForRecord(db, r.recordId) != null) {
+    throw const Failure(FailureCode.validation, '存钱计划打卡转账单不支持直接删除，请前往存钱计划管理');
+  }
+  if (await findFixedDepositHostForRecord(db, r.recordId) != null) {
+    throw const Failure(FailureCode.validation, '定期存款关联账单不支持直接删除，请前往定期存款详情管理');
+  }
+}
+
+/// Removes [assetId] from `hiddenAmountAssetIds` in
+/// `prefKeyAssetListDisplayPrefs` when an account/debt is deleted (`P2-3`).
+Future<void> removeDeletedAssetFromDisplayPrefs(
+  AppDatabase db,
+  int assetId,
+) async {
+  final pref =
+      await (db.select(db.preferences)
+            ..where((t) => t.key.equals(prefKeyAssetListDisplayPrefs)))
+          .getSingleOrNull();
+  if (pref == null) return;
+  final parsed = AssetListDisplayPrefs.parse(pref.value);
+  if (!parsed.hiddenAmountAssetIds.contains(assetId)) return;
+  final nextHidden = Set<int>.of(parsed.hiddenAmountAssetIds)..remove(assetId);
+  final nextPrefs = parsed.copyWith(hiddenAmountAssetIds: nextHidden);
+  await db
+      .into(db.preferences)
+      .insertOnConflictUpdate(
+        PreferencesCompanion.insert(
+          key: prefKeyAssetListDisplayPrefs,
+          value: nextPrefs.encode(),
+        ),
+      );
 }
 
 /// Returns a user-facing rejection message if [assetId] is referenced by any
@@ -2656,7 +3193,6 @@ Future<void> syncAffectedInstallmentCreditInfoAfterDelete(
     } on Failure {
       continue;
     }
-    if (exi.settledEarly) continue;
     final asset = await (db.select(
       db.assets,
     )..where((t) => t.id.equals(inst.assetId))).getSingleOrNull();
@@ -2680,11 +3216,7 @@ Future<void> syncAffectedInstallmentCreditInfoAfterDelete(
     } on Failure {
       continue;
     }
-    final effectiveCredited = <int>[
-      for (final p in credited)
-        if (livePeriods.contains(p)) p,
-    ];
-    final schedule = buildInstallmentSchedule(
+    final effective = computeEffectiveLiveInstallmentLiability(
       installmentId: inst.id,
       principalMinor: inst.principalMinor,
       periods: inst.periods,
@@ -2693,22 +3225,17 @@ Future<void> syncAffectedInstallmentCreditInfoAfterDelete(
       calWay: inst.calWay,
       remainderIn: inst.remainderIn,
       startDateMs: inst.startDate,
-      creditedPeriods: effectiveCredited,
-    );
-    final progress = computeInstallmentProgress(
-      schedule: schedule,
-      principalMinor: inst.principalMinor,
-      chargeMinor: inst.chargeMinor,
-      startDateMs: inst.startDate,
-      currentNextPeriod: 1,
+      creditedPeriods: credited,
+      livePeriods: livePeriods,
+      extra: exi,
     );
     try {
       final nextCreditInfo = syncCreditInfoInstallment(
         currentCreditInfoJson: asset.creditInfo,
         installmentId: inst.id,
-        remainingPrincipalMinor: progress.remainingPrincipalMinor,
-        remainingFeeMinor: progress.remainingFeeMinor,
-        isFinished: progress.isFinished,
+        remainingPrincipalMinor: effective.remainingPrincipalMinor,
+        remainingFeeMinor: effective.remainingFeeMinor,
+        isFinished: effective.isFinished,
         principalCounted: exi.principalCounted,
         interestCounted: exi.interestCounted,
       );

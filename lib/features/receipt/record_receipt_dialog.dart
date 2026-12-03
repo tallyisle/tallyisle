@@ -67,33 +67,85 @@ class _RecordReceiptDialogState extends ConsumerState<RecordReceiptDialog> {
         r.type == RecordType.borrowIn ||
         r.type == RecordType.lendOut ||
         r.type == RecordType.repay ||
-        r.type == RecordType.collect) {
+        r.type == RecordType.collect ||
+        r.type == RecordType.debtInterest) {
       final from = nameOf(r.fromAssetId);
       final to = nameOf(r.toAssetId);
       if (from.isNotEmpty && to.isNotEmpty) return '$from → $to';
-      return from.isNotEmpty ? from : to;
+      if (from.isNotEmpty) return from;
+      if (to.isNotEmpty) return to;
+      return nameOf(r.assetId);
     }
     if (r.type == RecordType.reimbursable) {
       return nameOf(effectiveReimburseAssetId(r.fromAssetId, r.assetId));
     }
     if (r.type == RecordType.balanceAdjust) {
-      return nameOf(r.fromAssetId);
+      return nameOf(r.fromAssetId != noRef ? r.fromAssetId : r.assetId);
     }
     return nameOf(r.assetId);
   }
 
-  static String _resolveCurrency(LedgerRecord r, List<Asset> assets) {
-    final primaryAssetId = switch (r.type) {
-      RecordType.transfer || RecordType.balanceAdjust => r.fromAssetId,
-      RecordType.reimbursable => effectiveReimburseAssetId(
-        r.fromAssetId,
-        r.assetId,
-      ),
-      _ => r.assetId,
-    };
-    if (primaryAssetId == noRef) return baseCurrency;
-    final found = assets.where((a) => a.id == primaryAssetId).firstOrNull;
-    return normalizeCurrency(found?.currency) ?? baseCurrency;
+  static String _resolveCurrency(
+    LedgerRecord r,
+    List<Asset> assets,
+    RecordExtra extra,
+  ) {
+    Asset? findAsset(int id) =>
+        id == noRef ? null : assets.where((a) => a.id == id).firstOrNull;
+    final rawSnap = extra.currency;
+    final snap = (rawSnap != null && rawSnap.isValid) ? rawSnap : null;
+
+    switch (r.type) {
+      case RecordType.transfer:
+        return normalizeCurrency(snap?.sourceCode) ??
+            normalizeCurrency(findAsset(r.fromAssetId)?.currency) ??
+            normalizeCurrency(snap?.assetCode) ??
+            baseCurrency;
+      case RecordType.borrowIn:
+      case RecordType.collect:
+        return normalizeCurrency(snap?.assetCode) ??
+            (r.toAssetId != noRef
+                ? normalizeCurrency(findAsset(r.toAssetId)?.currency)
+                : null) ??
+            normalizeCurrency(snap?.sourceCode) ??
+            normalizeCurrency(findAsset(r.fromAssetId)?.currency) ??
+            baseCurrency;
+      case RecordType.lendOut:
+      case RecordType.repay:
+        return normalizeCurrency(snap?.assetCode) ??
+            (r.fromAssetId != noRef
+                ? normalizeCurrency(findAsset(r.fromAssetId)?.currency)
+                : null) ??
+            normalizeCurrency(snap?.sourceCode) ??
+            normalizeCurrency(findAsset(r.toAssetId)?.currency) ??
+            baseCurrency;
+      case RecordType.debtInterest:
+        final aid = r.subType == RecordDirection.expense
+            ? (r.fromAssetId != noRef ? r.fromAssetId : r.toAssetId)
+            : (r.toAssetId != noRef ? r.toAssetId : r.fromAssetId);
+        final effAid = aid != noRef ? aid : r.assetId;
+        return normalizeCurrency(snap?.assetCode) ??
+            normalizeCurrency(snap?.sourceCode) ??
+            normalizeCurrency(findAsset(effAid)?.currency) ??
+            baseCurrency;
+      case RecordType.reimbursable:
+        final aid = effectiveReimburseAssetId(r.fromAssetId, r.assetId);
+        return normalizeCurrency(snap?.assetCode) ??
+            normalizeCurrency(findAsset(aid)?.currency) ??
+            normalizeCurrency(snap?.sourceCode) ??
+            baseCurrency;
+      case RecordType.balanceAdjust:
+        final aid = r.fromAssetId != noRef ? r.fromAssetId : r.assetId;
+        return normalizeCurrency(snap?.assetCode) ??
+            normalizeCurrency(snap?.sourceCode) ??
+            normalizeCurrency(findAsset(aid)?.currency) ??
+            baseCurrency;
+      default:
+        return normalizeCurrency(snap?.assetCode) ??
+            normalizeCurrency(findAsset(r.assetId)?.currency) ??
+            normalizeCurrency(snap?.sourceCode) ??
+            baseCurrency;
+    }
   }
 
   Future<void> _exportPng(ReceiptViewModel vm, {required bool share}) async {
@@ -191,6 +243,18 @@ class _RecordReceiptDialogState extends ConsumerState<RecordReceiptDialog> {
       attCount = 0;
     }
 
+    final resolvedCurrency = _resolveCurrency(record, assets, extra);
+    final resolvedTargetCurrency = record.type == RecordType.transfer
+        ? (normalizeCurrency(extra.currency?.assetCode) ??
+              normalizeCurrency(
+                assets
+                    .where((a) => a.id == record.toAssetId)
+                    .firstOrNull
+                    ?.currency,
+              ) ??
+              resolvedCurrency)
+        : null;
+
     final vm = buildReceiptViewModel(
       recordId: record.recordId,
       type: record.type,
@@ -201,7 +265,9 @@ class _RecordReceiptDialogState extends ConsumerState<RecordReceiptDialog> {
       bookName: bookName,
       categoryLabel: _catName(cats, record.recordCatId),
       accountLabel: _assetLabel(record, assets),
-      currencyCode: _resolveCurrency(record, assets),
+      currencyCode: resolvedCurrency,
+      targetCurrencyCode: resolvedTargetCurrency,
+      installment: record.installment,
       remark: record.remark,
       excludeBudget: record.excludeBudget,
       excludeExIn: record.excludeExIn,

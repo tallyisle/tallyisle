@@ -9,7 +9,8 @@ import '../../domain/ledger/record_extra.dart';
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart'
     show RateTable, normalizeCurrency;
-import '../../domain/rules/currency_rates.dart' show baseCurrency, billSnapshot;
+import '../../domain/rules/currency_rates.dart'
+    show baseCurrency, billSnapshot, transferSnapshot;
 import '../../domain/rules/template_card_rules.dart';
 import '../db/database.dart';
 import '../db/failures.dart';
@@ -239,7 +240,9 @@ final class TemplateRemarkService {
           : await _requireTemplate(templateId);
       final sanitizedTags = await _validateDraft(draft);
 
-      final extra = TemplateExtra.parse(old?.exi)..name = draft.name;
+      final extra = TemplateExtra.parse(old?.exi)
+        ..name = draft.name
+        ..unboundAsset = false;
       if (draft.type == RecordType.transfer) {
         extra.feeFromTarget = draft.feeFromTarget;
         extra.sourceCurrency = null;
@@ -409,21 +412,21 @@ final class TemplateRemarkService {
         if (sc != ac) {
           final rates = await _loadRateTable();
           final targetMinor = rates.convertStrict(row.moneyMinor, sc, ac);
-          extra.currency = billSnapshot(
+          extra.currency = transferSnapshot(
             source: sc,
-            sourceMinor: row.moneyMinor,
-            account: ac,
-            assetMinor: targetMinor,
+            actualOutMinor: row.moneyMinor,
+            target: ac,
+            targetInMinor: targetMinor,
             rates: rates,
             strict: true,
           );
         } else if (sc != baseCurrency) {
           final rates = await _loadRateTable();
-          extra.currency = billSnapshot(
+          extra.currency = transferSnapshot(
             source: sc,
-            sourceMinor: row.moneyMinor,
-            account: ac,
-            assetMinor: row.moneyMinor,
+            actualOutMinor: row.moneyMinor,
+            target: ac,
+            targetInMinor: row.moneyMinor,
             rates: rates,
             strict: true,
           );
@@ -878,6 +881,9 @@ final class TemplateRemarkService {
   ) async {
     if (!isSupportedTemplateType(row.type)) {
       throw Failure(FailureCode.validation, '不支持的模板类型 ${row.type}');
+    }
+    if (TemplateExtra.parse(row.exi).unboundAsset) {
+      throw const Failure(FailureCode.validation, '模板关联的账户已删除，请重新选择账户');
     }
     if (row.moneyMinor.isNegative || row.moneyMinor > maxTemplateAmountMinor) {
       throw const Failure(FailureCode.validation, '模板金额无效');

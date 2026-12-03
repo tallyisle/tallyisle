@@ -631,6 +631,12 @@ ParsedUrlSchemeCommand parseUrlScheme(String rawUri) {
           fieldLabel: '优惠金额',
           allowZero: true,
         );
+        if (!discount.isZero &&
+            type != RecordType.expense &&
+            type != RecordType.income &&
+            type != RecordType.transfer) {
+          throw const Failure(FailureCode.validation, '仅支出、收入或转账账单支持设置优惠金额');
+        }
         if (discount.units > money.units) {
           throw const Failure(FailureCode.validation, '优惠金额不能大于账单金额');
         }
@@ -641,6 +647,9 @@ ParsedUrlSchemeCommand parseUrlScheme(String rawUri) {
       Money? fee;
       if (feeRaw != null) {
         fee = parseUrlMoney(feeRaw, fieldLabel: '手续费', allowZero: true);
+        if (!fee.isZero && type != RecordType.transfer) {
+          throw const Failure(FailureCode.validation, '仅转账账单支持设置手续费');
+        }
         if (fee.isZero) fee = null;
       }
 
@@ -820,9 +829,14 @@ ParsedUrlSchemeCommand _buildNewBillNavigation({
       fieldLabel: '优惠金额',
       allowZero: true,
     );
-    if (parsedMoney != null &&
-        !parsedMoney.isZero &&
-        parsedDiscount.units > parsedMoney.units) {
+    if (!parsedDiscount.isZero &&
+        resolvedType != null &&
+        resolvedType != RecordType.expense &&
+        resolvedType != RecordType.income &&
+        resolvedType != RecordType.transfer) {
+      throw const Failure(FailureCode.validation, '仅支出、收入或转账账单支持设置优惠金额');
+    }
+    if (parsedMoney != null && parsedDiscount.units > parsedMoney.units) {
       throw const Failure(FailureCode.validation, '优惠金额不能大于账单金额');
     }
     if (!parsedDiscount.isZero) {
@@ -832,6 +846,11 @@ ParsedUrlSchemeCommand _buildNewBillNavigation({
   final feeRaw = _firstNonBlank(q, const ['fee']);
   if (feeRaw != null) {
     final parsedFee = parseUrlMoney(feeRaw, fieldLabel: '手续费', allowZero: true);
+    if (!parsedFee.isZero &&
+        resolvedType != null &&
+        resolvedType != RecordType.transfer) {
+      throw const Failure(FailureCode.validation, '仅转账账单支持设置手续费');
+    }
     if (!parsedFee.isZero) {
       routeParams['fee'] = parsedFee.decimal;
     }

@@ -639,3 +639,109 @@ String? syncCreditInfoInstallment({
   }
   return info.encode();
 }
+
+/// Computes effective uncredited principal/fee liability for an installment
+/// plan after reconciling `creditedPeriods` against surviving `livePeriods`
+/// (`P1-5` / `盲区 2 ③`).
+///
+/// - Normal plans (`!extra.settledEarly`): only periods present in [livePeriods]
+///   count as posted;
+/// - Early-settled plans with a recorded `settledPeriod`: when `settledPeriod`
+///   has a surviving bill in [livePeriods], merged periods `>= settledPeriod`
+///   remain covered while earlier periods `< settledPeriod` still require a
+///   surviving bill; when `settledPeriod`'s bill is missing, unposted principal
+///   and non-waived fee are restored into uncredited liability;
+/// - Legacy migrated early-settled plans without `settledPeriod` (`null`):
+///   treated as finished so historical `.penny` rows without `settled_period`
+///   do not trigger false positives.
+({
+  List<int> effectiveCredited,
+  BigInt remainingPrincipalMinor,
+  BigInt remainingFeeMinor,
+  BigInt remainingTotalMinor,
+  bool isFinished,
+})
+computeEffectiveLiveInstallmentLiability({
+  required int installmentId,
+  required BigInt principalMinor,
+  required int periods,
+  required BigInt chargeMinor,
+  required int chargeWay,
+  required int calWay,
+  required int remainderIn,
+  required int startDateMs,
+  required Iterable<int> creditedPeriods,
+  required Set<int> livePeriods,
+  required InstallmentExtra extra,
+}) {
+  final sp = extra.settledPeriod;
+  final List<int> effectiveCredited;
+  if (extra.settledEarly) {
+    if (sp == null) {
+      effectiveCredited = creditedPeriods.toList(growable: false);
+    } else if (livePeriods.contains(sp)) {
+      effectiveCredited = <int>[
+        for (final p in creditedPeriods)
+          if (p >= sp || livePeriods.contains(p)) p,
+      ];
+    } else {
+      effectiveCredited = <int>[
+        for (final p in creditedPeriods)
+          if (livePeriods.contains(p)) p,
+      ];
+    }
+  } else {
+    effectiveCredited = <int>[
+      for (final p in creditedPeriods)
+        if (livePeriods.contains(p)) p,
+    ];
+  }
+
+  final schedule = buildInstallmentSchedule(
+    installmentId: installmentId,
+    principalMinor: principalMinor,
+    periods: periods,
+    chargeMinor: chargeMinor,
+    chargeWay: chargeWay,
+    calWay: calWay,
+    remainderIn: remainderIn,
+    startDateMs: startDateMs,
+    creditedPeriods: effectiveCredited,
+  );
+  final progress = computeInstallmentProgress(
+    schedule: schedule,
+    principalMinor: principalMinor,
+    chargeMinor: chargeMinor,
+    startDateMs: startDateMs,
+    currentNextPeriod: 1,
+  );
+
+  if (extra.settledEarly && sp == null) {
+    return (
+      effectiveCredited: effectiveCredited,
+      remainingPrincipalMinor: BigInt.zero,
+      remainingFeeMinor: BigInt.zero,
+      remainingTotalMinor: BigInt.zero,
+      isFinished: true,
+    );
+  }
+
+  var remFee = progress.remainingFeeMinor;
+  if (extra.settledEarly &&
+      sp != null &&
+      !livePeriods.contains(sp) &&
+      extra.waivedFeeMinor != null &&
+      extra.waivedFeeMinor! > BigInt.zero) {
+    final adjusted = remFee - extra.waivedFeeMinor!;
+    remFee = adjusted > BigInt.zero ? adjusted : BigInt.zero;
+  }
+  final remPrincipal = progress.remainingPrincipalMinor;
+  final finished = progress.isFinished;
+  return (
+    effectiveCredited: effectiveCredited,
+    remainingPrincipalMinor: remPrincipal,
+    remainingFeeMinor: remFee,
+    remainingTotalMinor: remPrincipal + remFee,
+    isFinished: finished,
+  );
+}

@@ -1318,3 +1318,171 @@ CurrencySnapshot? billSnapshot({
     baseDiscount: dbm,
   );
 }
+
+/// Builds the canonical dual-side `CurrencySnapshot` for a transfer or credit
+/// repayment (`type == 2`, `data-contract.md` §2.1):
+/// - `sourceGross` (`sm`) stores outgoing actual net amount [actualOutMinor] in [source];
+/// - `assetNet` (`am`) stores incoming target gross arrival [targetInMinor] in [target];
+/// - `baseAmount` (`bm`) stores outgoing actual net amount converted from [source]
+///   (or [targetInMinor] when `target == baseCurrency` and `discount == 0`);
+/// - `assetDiscount` (`dam`) / `baseDiscount` (`dbm`) store converted [discountMinor].
+///
+/// Returns `null` when both currencies are [baseCurrency] and [discountMinor] is 0.
+CurrencySnapshot? transferSnapshot({
+  required String source,
+  required BigInt actualOutMinor,
+  required String target,
+  required BigInt targetInMinor,
+  required RateTable rates,
+  BigInt? discountMinor,
+  bool strict = false,
+}) {
+  final sc = normalizeCurrency(source) ?? baseCurrency;
+  final ac = normalizeCurrency(target) ?? baseCurrency;
+  final disc = discountMinor != null && discountMinor > BigInt.zero
+      ? discountMinor
+      : BigInt.zero;
+  if (sc == baseCurrency && ac == baseCurrency && disc <= BigInt.zero) {
+    return null;
+  }
+  if (strict) {
+    rates.requireValidRate(sc);
+    rates.requireValidRate(ac);
+    if (actualOutMinor.abs() > _maxStrictBillAmountMinor ||
+        targetInMinor.abs() > _maxStrictBillAmountMinor ||
+        (actualOutMinor + disc).abs() > _maxStrictBillAmountMinor) {
+      throw const Failure(FailureCode.validation, '金额不能超过 88888888888.00');
+    }
+    if (targetInMinor <= BigInt.zero) {
+      throw const Failure(
+        FailureCode.validation,
+        '跨币种折算后入账金额过小（0.00），请调整金额或汇率',
+      );
+    }
+  }
+  if (sc == baseCurrency && ac == baseCurrency) {
+    return CurrencySnapshot(
+      sourceCode: sc,
+      sourceGross: actualOutMinor,
+      assetCode: ac,
+      assetNet: targetInMinor,
+      baseCode: baseCurrency,
+      baseAmount: actualOutMinor,
+      assetDiscount: disc > BigInt.zero ? disc : null,
+      baseDiscount: disc > BigInt.zero ? disc : null,
+    );
+  }
+  final BigInt bm;
+  if (sc == baseCurrency) {
+    bm = actualOutMinor;
+  } else if (ac == baseCurrency && disc <= BigInt.zero) {
+    bm = targetInMinor;
+  } else if (actualOutMinor == BigInt.zero) {
+    bm = BigInt.zero;
+  } else {
+    bm = strict
+        ? rates.convertStrict(
+            actualOutMinor,
+            sc,
+            baseCurrency,
+            requirePositiveWhenNonZero: false,
+          )
+        : rates.convert(actualOutMinor, sc, baseCurrency);
+  }
+  BigInt? dam;
+  BigInt? dbm;
+  if (disc > BigInt.zero) {
+    dam = sc == ac
+        ? disc
+        : (strict
+              ? rates.convertStrict(
+                  disc,
+                  sc,
+                  ac,
+                  requirePositiveWhenNonZero: false,
+                )
+              : rates.convert(disc, sc, ac));
+    dbm = sc == baseCurrency
+        ? disc
+        : (ac == baseCurrency
+              ? dam
+              : (strict
+                    ? rates.convertStrict(
+                        disc,
+                        sc,
+                        baseCurrency,
+                        requirePositiveWhenNonZero: false,
+                      )
+                    : rates.convert(disc, sc, baseCurrency)));
+  }
+  return CurrencySnapshot(
+    sourceCode: sc,
+    sourceGross: actualOutMinor,
+    assetCode: ac,
+    assetNet: targetInMinor,
+    baseCode: baseCurrency,
+    baseAmount: bm,
+    assetDiscount: dam,
+    baseDiscount: dbm,
+  );
+}
+
+/// Computes the anchored base-currency amount (`LinkedBill.baseAmount`, >= 0)
+/// for a refund or reimbursement child of [childAssetMinor] (> 0) against an
+/// origin bill whose historical net amount is [originAssetNet] in its account
+/// currency and [originBaseNet] in [baseCurrency] (`P1-4`):
+/// - Proportional to `originBaseNet / originAssetNet` (`HALF_UP`), clamped to
+///   remaining `originBaseNet - prevSettledBaseMinor` while cumulative `< 100%`;
+/// - Exact tail cap `originBaseNet - prevSettledBaseMinor` when cumulative
+///   reaches `100%` (`prevSettledAssetMinor + childAssetMinor == originAssetNet`);
+/// - When cumulative exceeds `100%` (over-refund / over-reimbursement), settles
+///   remaining principal up to `100%` with `originBaseNet - prevSettledBaseMinor`
+///   plus proportional historical rate on the excess portion.
+BigInt computeAnchoredLinkedBaseMinor({
+  required BigInt childAssetMinor,
+  required BigInt originAssetNet,
+  required BigInt originBaseNet,
+  required BigInt prevSettledAssetMinor,
+  required BigInt prevSettledBaseMinor,
+  BigInt? fallbackLiveBaseMinor,
+}) {
+  if (childAssetMinor <= BigInt.zero) return BigInt.zero;
+  if (originAssetNet <= BigInt.zero) {
+    return fallbackLiveBaseMinor != null && fallbackLiveBaseMinor > BigInt.zero
+        ? fallbackLiveBaseMinor
+        : BigInt.zero;
+  }
+  if (originBaseNet <= BigInt.zero) return BigInt.zero;
+
+  final remBase = originBaseNet > prevSettledBaseMinor
+      ? originBaseNet - prevSettledBaseMinor
+      : BigInt.zero;
+  final newTotalAsset = prevSettledAssetMinor + childAssetMinor;
+
+  if (newTotalAsset < originAssetNet) {
+    final rawProp = divideRounded(
+      originBaseNet * childAssetMinor,
+      originAssetNet,
+      RoundingMode.halfUp,
+    );
+    return rawProp > remBase ? remBase : rawProp;
+  }
+  if (newTotalAsset == originAssetNet) {
+    return remBase;
+  }
+  if (prevSettledAssetMinor >= originAssetNet) {
+    return divideRounded(
+      originBaseNet * childAssetMinor,
+      originAssetNet,
+      RoundingMode.halfUp,
+    );
+  }
+  final principalPart = originAssetNet - prevSettledAssetMinor;
+  final excessPart = childAssetMinor - principalPart;
+  final excessBase = divideRounded(
+    originBaseNet * excessPart,
+    originAssetNet,
+    RoundingMode.halfUp,
+  );
+  return remBase + excessBase;
+}

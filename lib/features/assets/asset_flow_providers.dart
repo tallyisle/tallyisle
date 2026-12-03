@@ -4,6 +4,7 @@ import '../../app/providers.dart';
 import '../../data/db/database.dart';
 import '../../data/repo/asset_flow_queries.dart';
 import '../../domain/ledger/record_extra.dart';
+import '../../domain/model/codes.dart';
 import '../../domain/rules/reconciliation.dart';
 
 final assetFlowQueriesProvider = FutureProvider<AssetFlowQueries>((ref) async {
@@ -60,6 +61,7 @@ final reconciliationBalancesProvider =
         currentBalance: asset.balanceMinor,
         accountId: asset.id,
         accountCurrency: asset.currency,
+        isDebtAccount: asset.type == AssetType.debt,
         records: records.map(reconRecordOf).toList(),
       );
     });
@@ -84,6 +86,7 @@ final assetMonthGroupsProvider =
           record: reconRecordOf(r),
           accountId: asset.id,
           accountCurrency: asset.currency,
+          isDebtAccount: asset.type == AssetType.debt,
         ),
       );
     });

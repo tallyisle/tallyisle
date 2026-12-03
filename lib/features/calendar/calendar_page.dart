@@ -120,10 +120,24 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
     }
   }
 
-  Set<int> _getRepaymentDays(int year, int month, List<Asset> assets) {
+  Set<int> _getRepaymentDays(
+    int year,
+    int month,
+    List<Asset> assets,
+    int bookId,
+    List<AssetBook> assetBooks,
+  ) {
+    final boundBooksByAsset = <int, Set<int>>{};
+    for (final link in assetBooks) {
+      (boundBooksByAsset[link.assetId] ??= <int>{}).add(link.bookId);
+    }
     final days = <int>{};
     for (final a in assets) {
       if (a.type == AssetType.credit && a.status == 0) {
+        final bound = boundBooksByAsset[a.id];
+        if (bound != null && bound.isNotEmpty && !bound.contains(bookId)) {
+          continue;
+        }
         final fromCredit = parseRepaymentDays(a.creditInfo, year, month);
         if (fromCredit.isNotEmpty) {
           days.addAll(fromCredit);
@@ -450,6 +464,9 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
     required int clampedSelectedDay,
     bool isDesktopPane = false,
   }) {
+    final bookId = ref.watch(currentBookIdProvider).value ?? 1;
+    final assetBooks =
+        ref.watch(assetBooksProvider).value ?? const <AssetBook>[];
     final activeRowCount = _rowCountForMonth(activeMonth);
     final activeCellHeight = _cellHeightForContext(
       context,
@@ -500,6 +517,8 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
                 pageMonth.year,
                 pageMonth.month,
                 assets,
+                bookId,
+                assetBooks,
               );
               final pageSelectedDay = clampedSelectedDay.clamp(
                 1,

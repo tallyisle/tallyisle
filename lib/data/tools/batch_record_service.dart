@@ -17,6 +17,7 @@ import '../db/database.dart';
 import '../db/failures.dart';
 import '../ledger/ledger_service.dart'
     show
+        ensureRecordDeletableInLedger,
         factsOf,
         findAdvanceSettlementChildIds,
         findFixedDepositHostForRecord,
@@ -733,6 +734,11 @@ final class BatchRecordService {
       }
 
       final allDeletedRows = toDeleteById.values.toList(growable: false);
+
+      // Enforce plan-derived deletion locks (`P1-5`, `P1-6`).
+      for (final row in allDeletedRows) {
+        await ensureRecordDeletableInLedger(db, row);
+      }
 
       // Guard against half-period installment deletion (`盲区 2 ③`).
       final checkedInstKeys = <String>{};

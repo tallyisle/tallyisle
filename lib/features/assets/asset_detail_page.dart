@@ -23,6 +23,7 @@ import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import '../common/year_month_picker_dialog.dart';
 import '../debt/debt_detail_page.dart';
+import '../debt/debt_editor_page.dart';
 import '../debt/debt_providers.dart' show debtServiceProvider;
 import '../deposit/fixed_deposit_page.dart';
 import '../installment/installment_page.dart';
@@ -1419,22 +1420,38 @@ class _AssetMenuState extends ConsumerState<_AssetMenu> {
           }
         case _Action.edit:
           if (mounted) {
-            await _pushRouteOrModal(
-              context,
-              '/assets/${a.id}/edit',
-              () => AssetEditorPage(assetId: a.id),
-            );
+            if (a.type == AssetType.debt) {
+              await _pushRouteOrModal(
+                context,
+                '/debts/${a.id}/edit',
+                () => DebtEditorPage(debtId: a.id),
+              );
+            } else {
+              await _pushRouteOrModal(
+                context,
+                '/assets/${a.id}/edit',
+                () => AssetEditorPage(assetId: a.id),
+              );
+            }
           }
         case _Action.customizeIcon:
           await _customizeIcon(a);
         case _Action.adjust:
-          await _adjust(a);
+          if (a.type != AssetType.debt) {
+            await _adjust(a);
+          }
         case _Action.hide ||
             _Action.unhide ||
             _Action.settle ||
             _Action.unsettle:
           final seq = _actionSeq++;
-          if (a.type == AssetType.debt && action == _Action.unsettle) {
+          if (a.type == AssetType.debt && action == _Action.settle) {
+            final debtService = await ref.read(debtServiceProvider.future);
+            await debtService.settleDebt(
+              commandId: ids.forPayload(['settle-debt', a.id, seq]),
+              debtId: a.id,
+            );
+          } else if (a.type == AssetType.debt && action == _Action.unsettle) {
             final debtService = await ref.read(debtServiceProvider.future);
             await debtService.reopenDebt(
               commandId: ids.forPayload(['reopen-debt', a.id, seq]),
@@ -1455,17 +1472,28 @@ class _AssetMenuState extends ConsumerState<_AssetMenu> {
           await syncDesktopWidgetsBestEffort(ref);
         case _Action.delete:
           if (!mounted) return;
+          final isDebt = a.type == AssetType.debt;
           final ok = await confirm(
             context,
             title: '删除“${a.name}”？',
-            message: '只有没有任何账单的账户可以删除。',
+            message: isDebt
+                ? '删除该借贷将同时删除其关联的借贷流水，并回滚关联资金账户余额。此操作不可恢复。'
+                : '只有没有任何账单的账户可以删除。',
             ok: '删除',
           );
           if (!ok) return;
-          await service.deleteAsset(
-            commandId: ids.forPayload(['delete', a.id]),
-            assetId: a.id,
-          );
+          if (isDebt) {
+            final debtService = await ref.read(debtServiceProvider.future);
+            await debtService.deleteDebt(
+              commandId: ids.forPayload(['delete-debt', a.id]),
+              debtId: a.id,
+            );
+          } else {
+            await service.deleteAsset(
+              commandId: ids.forPayload(['delete', a.id]),
+              assetId: a.id,
+            );
+          }
           await syncDesktopWidgetsBestEffort(ref);
           if (mounted) {
             if (widget.embeddedInPane) {
@@ -1546,11 +1574,12 @@ class _AssetMenuState extends ConsumerState<_AssetMenu> {
           value: _Action.customizeIcon,
           child: Text('更换图标'),
         ),
-        const PopupMenuItem(
-          key: Key('menu-adjust'),
-          value: _Action.adjust,
-          child: Text('调整余额'),
-        ),
+        if (a.type != AssetType.debt)
+          const PopupMenuItem(
+            key: Key('menu-adjust'),
+            value: _Action.adjust,
+            child: Text('调整余额'),
+          ),
         if (a.status == AssetStatus.hidden)
           const PopupMenuItem(value: _Action.unhide, child: Text('取消隐藏'))
         else

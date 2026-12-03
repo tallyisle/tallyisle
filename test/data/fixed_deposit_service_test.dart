@@ -439,10 +439,21 @@ void main() {
             (await assetRow(hostId)).fixedDepositInfo,
           ).single;
 
-          // User manually deletes the 60.00 interest bill in LedgerService FIRST!
-          await ledger.deleteRecord(
-            commandId: cmd(),
-            recordId: item.incomeRecordId!,
+          // P1-6: Direct LedgerService.deleteRecord on FD interest bill is blocked!
+          await expectLater(
+            ledger.deleteRecord(
+              commandId: cmd(),
+              recordId: item.incomeRecordId!,
+            ),
+            throwsA(isA<Failure>()),
+          );
+
+          // Simulate legacy/imported DB where the 60.00 interest bill row was missing
+          await (db.delete(
+            db.records,
+          )..where((t) => t.recordId.equals(item.incomeRecordId!))).go();
+          await (db.update(db.assets)..where((t) => t.id.equals(hostId))).write(
+            AssetsCompanion(balanceMinor: Value(y('13000.00'))),
           );
           expect((await assetRow(hostId)).balanceMinor, y('13000.00'));
 

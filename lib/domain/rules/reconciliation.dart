@@ -42,18 +42,49 @@ BigInt selectReconAmount({
   required ReconRecord record,
   required int accountId,
   String? accountCurrency,
+  bool isDebtAccount = false,
 }) {
   final target = (accountCurrency != null && accountCurrency.trim().isNotEmpty)
       ? accountCurrency.trim().toUpperCase()
       : 'CNY';
   final curr = record.currency;
+  final discMinor =
+      record.discountMinor != null && record.discountMinor! > BigInt.zero
+      ? record.discountMinor!
+      : BigInt.zero;
   if (curr == null || !curr.isValid) {
-    return record.moneyMinor;
+    final isGrossInflowWithoutSnap =
+        (isDebtAccount && record.type == RecordType.repay) ||
+        (record.type == RecordType.transfer && record.toAssetId == accountId);
+    return isGrossInflowWithoutSnap
+        ? record.moneyMinor + discMinor
+        : record.moneyMinor;
   }
 
   final sc = normalizeCurrency(curr.sourceCode);
   final bc = normalizeCurrency(curr.baseCode);
   final ac = normalizeCurrency(curr.assetCode);
+
+  if (isDebtAccount) {
+    if (sc == target) return curr.sourceGross;
+    if (ac == target && curr.assetNet != null) {
+      if (record.type == RecordType.repay &&
+          curr.assetDiscount != null &&
+          curr.assetDiscount! > BigInt.zero) {
+        return curr.assetNet! + curr.assetDiscount!;
+      }
+      return curr.assetNet!;
+    }
+    if (bc == target && curr.baseAmount != null) {
+      if (record.type == RecordType.repay &&
+          curr.baseDiscount != null &&
+          curr.baseDiscount! > BigInt.zero) {
+        return curr.baseAmount! + curr.baseDiscount!;
+      }
+      return curr.baseAmount!;
+    }
+    return curr.sourceGross;
+  }
 
   final isTransferSource =
       record.type == RecordType.transfer && record.fromAssetId == accountId;
@@ -74,12 +105,12 @@ BigInt selectReconAmount({
       return curr.assetNet!;
     }
     if (bc == target && curr.baseAmount != null) {
-      return curr.baseAmount!;
+      return curr.baseAmount! + (curr.baseDiscount ?? BigInt.zero);
     }
     if (sc == target) {
-      return curr.sourceGross;
+      return curr.sourceGross + discMinor;
     }
-    return record.moneyMinor;
+    return record.moneyMinor + discMinor;
   } else {
     if (ac == target && curr.assetNet != null) {
       return curr.assetNet!;
@@ -96,17 +127,36 @@ BigInt selectReconAmount({
 
 /// Returns the forward balance delta applied to [accountId] by [record].
 ///
-/// Aligned with `balanceEffects` in `lib/domain/ledger/effects.dart`.
+/// Aligned with `balanceEffects` in `lib/domain/ledger/effects.dart` for
+/// ordinary/credit accounts, and with debt remaining principal (`>= 0`) when
+/// [isDebtAccount] is `true`.
 BigInt recordForwardDelta({
   required ReconRecord record,
   required int accountId,
   String? accountCurrency,
+  bool isDebtAccount = false,
 }) {
   final amt = selectReconAmount(
     record: record,
     accountId: accountId,
     accountCurrency: accountCurrency,
+    isDebtAccount: isDebtAccount,
   );
+
+  if (isDebtAccount) {
+    switch (record.type) {
+      case RecordType.borrowIn: // 5 (debt is fromAssetId)
+        return record.fromAssetId == accountId ? amt : BigInt.zero;
+      case RecordType.lendOut: // 6 (debt is toAssetId)
+        return record.toAssetId == accountId ? amt : BigInt.zero;
+      case RecordType.repay: // 7 (debt is toAssetId)
+        return record.toAssetId == accountId ? -amt : BigInt.zero;
+      case RecordType.collect: // 8 (debt is fromAssetId)
+        return record.fromAssetId == accountId ? -amt : BigInt.zero;
+      default:
+        return BigInt.zero;
+    }
+  }
 
   switch (record.type) {
     case RecordType.expense: // 0
@@ -201,16 +251,34 @@ BigInt recordForwardDelta({
   }
 }
 
-/// Computes the balance AFTER each record by walking backward from [currentBalance] (R2).
+/// Computes the balance AFTER each record by walking backward from [currentBalance] (R2),
+/// or forward across principal bills when [isDebtAccount] is `true`.
 /// [records] must be sorted newest-first (`record_time DESC, record_id DESC`).
 /// Returns a map from `record.id` to the balance immediately after that record occurred.
 Map<String, BigInt> computeReconciliationBalances({
   required BigInt currentBalance,
   required int accountId,
   String? accountCurrency,
+  bool isDebtAccount = false,
   required List<ReconRecord> records,
 }) {
   final result = <String, BigInt>{};
+  if (isDebtAccount) {
+    var running = BigInt.zero;
+    for (final record in records.reversed) {
+      final delta = recordForwardDelta(
+        record: record,
+        accountId: accountId,
+        accountCurrency: accountCurrency,
+        isDebtAccount: true,
+      );
+      running = running + delta;
+      if (running < BigInt.zero) running = BigInt.zero;
+      result[record.id] = running;
+    }
+    return result;
+  }
+
   var running = currentBalance;
 
   for (final record in records) {

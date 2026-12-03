@@ -13,7 +13,8 @@ import '../../domain/ledger/record_relations.dart';
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart'
     show RateTable, normalizeCurrency;
-import '../../domain/rules/currency_rates.dart' show baseCurrency, billSnapshot;
+import '../../domain/rules/currency_rates.dart'
+    show baseCurrency, billSnapshot, transferSnapshot;
 import '../../domain/rules/periodic_records.dart';
 import '../../domain/rules/record_keypad_calc.dart' show maxKeypadAmountMinor;
 import '../db/database.dart';
@@ -560,11 +561,11 @@ final class PeriodicService {
                 final targetMinor = fromCode == toCode
                     ? rule.moneyMinor
                     : rateTable.convert(rule.moneyMinor, fromCode, toCode);
-                parentExtra.currency = billSnapshot(
+                parentExtra.currency = transferSnapshot(
                   source: fromCode,
-                  sourceMinor: rule.moneyMinor,
-                  account: toCode,
-                  assetMinor: targetMinor,
+                  actualOutMinor: rule.moneyMinor,
+                  target: toCode,
+                  targetInMinor: targetMinor,
                   rates: rateTable,
                 );
               }

@@ -17,7 +17,8 @@ import '../../data/ledger/ledger_service.dart'
         findAdvanceSettlementChildIds,
         findFixedDepositHostForRecord,
         findSavingsPlanIdForRecord,
-        hasSiblingInstallmentRecord;
+        hasSiblingInstallmentRecord,
+        isEarlySettledInstallmentRecord;
 import '../../domain/ledger/effects.dart' show effectiveReimburseAssetId;
 import '../../domain/ledger/record_extra.dart';
 import '../../domain/ledger/record_relations.dart';
@@ -144,6 +145,7 @@ typedef RecordDetailLinkState = ({
   FixedDepositRecordHost? fixedDepositHost,
   List<String> advanceSettlementChildIds,
   bool hasSiblingInstallment,
+  bool isDeleteLocked,
 });
 
 const RecordDetailLinkState emptyRecordDetailLinkState = (
@@ -151,6 +153,7 @@ const RecordDetailLinkState emptyRecordDetailLinkState = (
   fixedDepositHost: null,
   advanceSettlementChildIds: <String>[],
   hasSiblingInstallment: false,
+  isDeleteLocked: false,
 );
 
 final recordDetailLinkStateProvider =
@@ -191,11 +194,20 @@ final recordDetailLinkStateProvider =
             final siblingInst = row == null
                 ? false
                 : await hasSiblingInstallmentRecord(db, row);
+            final earlySettledInst = row == null
+                ? false
+                : await isEarlySettledInstallmentRecord(db, row);
+            final deleteLocked =
+                siblingInst ||
+                earlySettledInst ||
+                savingsPlanId != null ||
+                fixedDepositHost != null;
             return (
               savingsPlanId: savingsPlanId,
               fixedDepositHost: fixedDepositHost,
               advanceSettlementChildIds: advanceChildIds,
               hasSiblingInstallment: siblingInst,
+              isDeleteLocked: deleteLocked,
             );
           });
     });
@@ -1443,7 +1455,7 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
               ),
               const SizedBox(height: 10),
             ],
-            if (!linkState.hasSiblingInstallment)
+            if (!linkState.isDeleteLocked)
               TextButton(
                 key: const Key('delete'),
                 onPressed: busy ? null : () => _delete(r),

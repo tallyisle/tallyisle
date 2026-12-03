@@ -2935,7 +2935,7 @@ void main() {
         expect(eurSnap.sourceCode, 'EUR');
         expect(eurSnap.sourceGross, BigInt.from(9300));
 
-        // 2. update_record validation parity: non-zero discount on transfer/reimbursable, zero amount, and gross > 88888888888.00
+        // 2. update_record validation parity: transfer supports discount (crediting gross = 55.00), while non-zero discount on reimbursable, zero amount+discount, and gross > 88888888888.00 are rejected
         final txRes = await call('create_record', <String, Object?>{
           'type': 'transfer',
           'amount': '50.00',
@@ -2946,6 +2946,20 @@ void main() {
         expect(
           (await call('update_record', <String, Object?>{
             'record_id': txRecId,
+            'discount': '5.00',
+          }))['isError'],
+          isFalse,
+        );
+        final reimbRes = await call('create_record', <String, Object?>{
+          'type': 'reimbursable',
+          'amount': '50.00',
+          'category': '餐饮',
+          'from_asset': '招行人民币卡',
+        });
+        final reimbRecId = _decodeToolPayload(reimbRes)['record_id']! as String;
+        expect(
+          (await call('update_record', <String, Object?>{
+            'record_id': reimbRecId,
             'discount': '5.00',
           }))['isError'],
           isTrue,

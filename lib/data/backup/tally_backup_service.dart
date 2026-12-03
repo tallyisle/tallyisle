@@ -13,12 +13,16 @@ import '../../core/app_version.dart';
 import '../../core/failure.dart';
 import '../../core/zip_archive.dart';
 import '../../domain/model/codes.dart';
+import '../../domain/rules/asset_overview.dart'
+    show AssetListDisplayPrefs, prefKeyAssetListDisplayPrefs;
 import '../../domain/rules/cloud_sync_merge_rules.dart';
 import '../../domain/rules/cloud_sync_rules.dart';
 import '../../domain/rules/online_rate_rules.dart';
 import '../../domain/rules/s3_sigv4_rules.dart';
 import '../../domain/rules/tally_backup.dart';
 import '../../platform/files.dart';
+import '../automation/auto_bill_service.dart'
+    show prefKeyAutoBillRecentCaptures;
 import '../db/database.dart';
 import '../db/failures.dart';
 import '../reminder/reminder_service.dart';
@@ -34,6 +38,11 @@ const String prefKeyExternalBackupDirNeedsRebind =
     'backup_external_dir_needs_rebind';
 const int defaultIsolateOffloadRowThreshold = 1000;
 const int defaultMaxInlineConflictAttachmentBytes = 120 * 1024 * 1024;
+const String restoreProtectionArchiveErrorPrefix = '恢复前生成本机未备份增量保护包失败';
+
+bool isRestoreProtectionArchiveFailure(Object error) =>
+    error is Failure &&
+    error.message.startsWith(restoreProtectionArchiveErrorPrefix);
 
 class _LocalWriteRaceRetrySignal implements Exception {
   const _LocalWriteRaceRetrySignal();
@@ -2307,7 +2316,10 @@ final class TallyBackupService {
     throw const Failure(FailureCode.storageUnavailable, '当前平台不支持导出文件');
   }
 
-  Future<TallyManifest> restoreLocalBackup(String fileName) async {
+  Future<TallyManifest> restoreLocalBackup(
+    String fileName, {
+    bool allowOverwriteWithoutProtection = false,
+  }) async {
     final clean = _validateSafeBackupFileName(fileName);
     return _runExclusive(() async {
       final resolved = await _resolveActiveLocalTarget();
@@ -2316,6 +2328,7 @@ final class TallyBackupService {
         bytes,
         sourceFileName: clean,
         protectUnbackedUpLocalDelta: true,
+        allowOverwriteWithoutProtection: allowOverwriteWithoutProtection,
       );
     });
   }
@@ -2324,6 +2337,7 @@ final class TallyBackupService {
   /// 3-stage safe restore pipeline.
   Future<TallyManifest> restoreFromFilePicker({
     required FileAccess fileAccess,
+    bool allowOverwriteWithoutProtection = false,
   }) async {
     final selected = await fileAccess.pickBytes(
       allowedExtensions: const <String>['tally', 'tallyzip', 'zip'],
@@ -2332,6 +2346,7 @@ final class TallyBackupService {
       selected.bytes,
       sourceFileName: selected.name,
       protectUnbackedUpLocalDelta: true,
+      allowOverwriteWithoutProtection: allowOverwriteWithoutProtection,
     );
   }
 
@@ -2496,6 +2511,7 @@ final class TallyBackupService {
   Future<TallyManifest> restoreWebDavBackup(
     String fileName, {
     BackupProgressCallback? onProgress,
+    bool allowOverwriteWithoutProtection = false,
   }) async {
     final clean = _validateSafeBackupFileName(fileName);
     return _runExclusive(() async {
@@ -2506,6 +2522,7 @@ final class TallyBackupService {
         sourceFileName: clean,
         explicitHydrationStore: target,
         protectUnbackedUpLocalDelta: true,
+        allowOverwriteWithoutProtection: allowOverwriteWithoutProtection,
       );
     });
   }
@@ -2515,6 +2532,7 @@ final class TallyBackupService {
   Future<TallyManifest> restoreS3Backup(
     String fileName, {
     BackupProgressCallback? onProgress,
+    bool allowOverwriteWithoutProtection = false,
   }) async {
     final clean = _validateSafeBackupFileName(fileName);
     return _runExclusive(() async {
@@ -2525,6 +2543,7 @@ final class TallyBackupService {
         sourceFileName: clean,
         explicitHydrationStore: target,
         protectUnbackedUpLocalDelta: true,
+        allowOverwriteWithoutProtection: allowOverwriteWithoutProtection,
       );
     });
   }
@@ -2533,13 +2552,19 @@ final class TallyBackupService {
   Future<TallyManifest> restoreActiveCloudBackup(
     String fileName, {
     BackupProgressCallback? onProgress,
+    bool allowOverwriteWithoutProtection = false,
   }) async {
     final settings = await getCloudSyncSettings();
     return switch (settings.backend) {
-      CloudBackendType.s3 => restoreS3Backup(fileName, onProgress: onProgress),
+      CloudBackendType.s3 => restoreS3Backup(
+        fileName,
+        onProgress: onProgress,
+        allowOverwriteWithoutProtection: allowOverwriteWithoutProtection,
+      ),
       CloudBackendType.webdav => restoreWebDavBackup(
         fileName,
         onProgress: onProgress,
+        allowOverwriteWithoutProtection: allowOverwriteWithoutProtection,
       ),
       CloudBackendType.none => throw const Failure(
         FailureCode.validation,
@@ -3989,11 +4014,13 @@ final class TallyBackupService {
             await (db.delete(db.preferences)..where(
                   (t) =>
                       t.key.equals('periodic_last_check_ms') |
+                      t.key.equals(prefKeyAutoBillRecentCaptures) |
                       t.key.like('budget_mode_%'),
                 ))
                 .go();
             await _insertAll22TablesInTransaction(parsedRows);
             await _sanitizeDiyDefaultAccountInTransaction(parsedRows.assets);
+            await _sanitizeAssetDisplayPrefsInTransaction(parsedRows.assets);
             await _alignOnlineRateCooldownInTransaction(parsedRows.currencies);
 
             final activeBookId = resolveRestoredActiveBookId(
@@ -5709,11 +5736,13 @@ final class TallyBackupService {
             await (db.delete(db.preferences)..where(
                   (t) =>
                       t.key.equals('periodic_last_check_ms') |
+                      t.key.equals(prefKeyAutoBillRecentCaptures) |
                       t.key.like('budget_mode_%'),
                 ))
                 .go();
             await _insertAll22TablesInTransaction(parsedRows);
             await _sanitizeDiyDefaultAccountInTransaction(parsedRows.assets);
+            await _sanitizeAssetDisplayPrefsInTransaction(parsedRows.assets);
             await _alignOnlineRateCooldownInTransaction(parsedRows.currencies);
 
             final activeBookId = resolveRestoredActiveBookId(
@@ -6267,12 +6296,16 @@ final class TallyBackupService {
     Uint8List archiveBytes, {
     String? sourceFileName,
     bool protectUnbackedUpLocalDelta = true,
+    bool allowOverwriteWithoutProtection = false,
+    Future<void> Function()? beforeRestoreTransactionForTest,
     void Function()? beforeTransactionCommitForTest,
   }) => _runExclusive(
     () => _restoreFromBytesUnlocked(
       archiveBytes,
       sourceFileName: sourceFileName,
       protectUnbackedUpLocalDelta: protectUnbackedUpLocalDelta,
+      allowOverwriteWithoutProtection: allowOverwriteWithoutProtection,
+      beforeRestoreTransactionForTest: beforeRestoreTransactionForTest,
       beforeTransactionCommitForTest: beforeTransactionCommitForTest,
     ),
   );
@@ -6282,6 +6315,8 @@ final class TallyBackupService {
     String? sourceFileName,
     CloudSyncObjectStore? explicitHydrationStore,
     bool protectUnbackedUpLocalDelta = true,
+    bool allowOverwriteWithoutProtection = false,
+    Future<void> Function()? beforeRestoreTransactionForTest,
     void Function()? beforeTransactionCommitForTest,
   }) async {
     final stagingDir = await LocalDirectoryBackupTarget._runRootIo(
@@ -6405,11 +6440,16 @@ final class TallyBackupService {
           ],
       };
 
-      // P2-01: Before replacing all 22 tables on a manual restore, automatically
+      // P2-01 & P1-4: Before replacing all 22 tables on a manual restore,
       // preserve any unbacked-up / unsynced local ledger delta into a local
-      // `conflict_*.tally` safety archive!
-      if (protectUnbackedUpLocalDelta) {
-        try {
+      // `conflict_*.tally` safety archive (passing active `store` for >120 MiB
+      // attachments, aborting on archive write failure unless explicitly
+      // overridden, and enforcing `db.writeGeneration` inside Stage 3 with
+      // bounded retry if a concurrent write lands before transaction start).
+      const maxWriteRaceRetries = 3;
+      for (var attempt = 0; attempt < maxWriteRaceRetries; attempt++) {
+        final expectedWriteGen = db.writeGeneration;
+        if (protectUnbackedUpLocalDelta) {
           final currentSummary = await _computeLocalSyncSnapshotSummary();
           if (!currentSummary.isFreshSeed) {
             final targetAttChecksums = manifest.includeAttachments
@@ -6442,145 +6482,216 @@ final class TallyBackupService {
                   curCursor.lastSyncedDataSha256?.toLowerCase() == currentSha ||
                   curCursor.lastConflictSha256?.toLowerCase() == currentSha;
               if (!alreadyProtected) {
-                final Map<String, List<Map<String, Object?>>> tablesToArchive =
-                    currentSummary.tables ??
-                    await guardDatabase(
-                      () => db.transaction(_exportAll22Tables),
+                try {
+                  final Map<String, List<Map<String, Object?>>>
+                  tablesToArchive =
+                      currentSummary.tables ??
+                      await guardDatabase(
+                        () => db.transaction(_exportAll22Tables),
+                      );
+                  final settings = await getCloudSyncSettings();
+                  final activeStore =
+                      explicitHydrationStore ??
+                      await _getActiveObjectStoreOrNull();
+                  String archivedName;
+                  if (activeStore != null) {
+                    try {
+                      archivedName =
+                          await _archiveLocalSnapshotAsConflictProtection(
+                            settings: settings,
+                            store: activeStore,
+                            localTables: tablesToArchive,
+                            localAttChecksums: currentSummary.attChecksums,
+                          );
+                    } catch (_) {
+                      // Fall back to pure local archive if remote store is offline.
+                      archivedName =
+                          await _archiveLocalSnapshotAsConflictProtection(
+                            settings: settings,
+                            store: null,
+                            localTables: tablesToArchive,
+                            localAttChecksums: currentSummary.attChecksums,
+                          );
+                    }
+                  } else {
+                    archivedName =
+                        await _archiveLocalSnapshotAsConflictProtection(
+                          settings: settings,
+                          store: null,
+                          localTables: tablesToArchive,
+                          localAttChecksums: currentSummary.attChecksums,
+                        );
+                  }
+                  if (archivedName.isNotEmpty) {
+                    await _saveSyncCursor(
+                      curCursor.copyWith(
+                        lastConflictFileName: archivedName,
+                        lastConflictSha256: currentSha,
+                      ),
                     );
-                await _archiveLocalSnapshotAsConflictProtection(
-                  settings: await getCloudSyncSettings(),
-                  localTables: tablesToArchive,
-                  localAttChecksums: currentSummary.attChecksums,
-                );
+                  }
+                } catch (e) {
+                  if (!allowOverwriteWithoutProtection) {
+                    final detail = e is Failure ? e.message : '$e';
+                    throw Failure(
+                      FailureCode.storageUnavailable,
+                      '$restoreProtectionArchiveErrorPrefix（$detail），已中止恢复以保护本机未备份数据',
+                    );
+                  }
+                }
               }
             }
           }
-        } catch (_) {
-          // Best-effort pre-restore local delta protection.
         }
-      }
 
-      if (manifest.includeAttachments) {
-        final referencedArchivePaths =
-            extractReferencedAttachmentArchivePathsFromTables(
-              typedRestoredTables,
-            );
-        final filteredExpectedChecksums = <String, String>{
-          for (final e in manifest.filesChecksum.entries)
-            if (referencedArchivePaths.contains(
-              normalizeAttachmentArchivePath(e.key),
-            ))
-              e.key: e.value,
-        };
-        attSwapDirs = await _prepareSiblingAttachmentStagingDir();
-        await _stageAndVerifyAttachmentsOnSameFs(
-          stagingDir: attSwapDirs.stagingDir,
-          attachments: rawAttEntries,
-          expectedChecksums: filteredExpectedChecksums,
-        );
-      }
+        if (manifest.includeAttachments && attSwapDirs == null) {
+          final referencedArchivePaths =
+              extractReferencedAttachmentArchivePathsFromTables(
+                typedRestoredTables,
+              );
+          final filteredExpectedChecksums = <String, String>{
+            for (final e in manifest.filesChecksum.entries)
+              if (referencedArchivePaths.contains(
+                normalizeAttachmentArchivePath(e.key),
+              ))
+                e.key: e.value,
+          };
+          attSwapDirs = await _prepareSiblingAttachmentStagingDir();
+          await _stageAndVerifyAttachmentsOnSameFs(
+            stagingDir: attSwapDirs.stagingDir,
+            attachments: rawAttEntries,
+            expectedChecksums: filteredExpectedChecksums,
+          );
+        }
 
-      // Stage 3: Single atomic SQLite transaction replacing all 22 tables.
-      _internalRestoreDepth++;
-      try {
-        await guardDatabase(
-          () => db.transaction(() async {
-            await _clearAll22TablesInTransaction();
-            await db.delete(db.writeCommands).go();
-            await (db.delete(db.preferences)..where(
-                  (t) =>
-                      t.key.equals('periodic_last_check_ms') |
-                      t.key.like('budget_mode_%'),
-                ))
-                .go();
-            await _insertAll22TablesInTransaction(parsedRows);
-            await _sanitizeDiyDefaultAccountInTransaction(parsedRows.assets);
-            await _alignOnlineRateCooldownInTransaction(parsedRows.currencies);
+        if (beforeRestoreTransactionForTest != null) {
+          await beforeRestoreTransactionForTest();
+        }
 
-            final activeBookId = resolveRestoredActiveBookId(
-              parsedRows.accountBooks.map((b) => (id: b.id, sort: b.sort)),
-            );
-            await db
-                .into(db.preferences)
-                .insertOnConflictUpdate(
-                  PreferencesCompanion.insert(
-                    key: prefKeyCurrentBookId,
-                    value: '$activeBookId',
-                  ),
+        // Stage 3: Single atomic SQLite transaction replacing all 22 tables.
+        _internalRestoreDepth++;
+        try {
+          try {
+            await guardDatabase(
+              () => db.transaction(() async {
+                if (db.writeGeneration != expectedWriteGen) {
+                  throw const _LocalWriteRaceRetrySignal();
+                }
+                await _clearAll22TablesInTransaction();
+                await db.delete(db.writeCommands).go();
+                await (db.delete(db.preferences)..where(
+                      (t) =>
+                          t.key.equals('periodic_last_check_ms') |
+                          t.key.equals(prefKeyAutoBillRecentCaptures) |
+                          t.key.like('budget_mode_%'),
+                    ))
+                    .go();
+                await _insertAll22TablesInTransaction(parsedRows);
+                await _sanitizeDiyDefaultAccountInTransaction(
+                  parsedRows.assets,
+                );
+                await _sanitizeAssetDisplayPrefsInTransaction(
+                  parsedRows.assets,
+                );
+                await _alignOnlineRateCooldownInTransaction(
+                  parsedRows.currencies,
                 );
 
-            beforeTransactionCommitForTest?.call();
-          }),
-        );
+                final activeBookId = resolveRestoredActiveBookId(
+                  parsedRows.accountBooks.map((b) => (id: b.id, sort: b.sort)),
+                );
+                await db
+                    .into(db.preferences)
+                    .insertOnConflictUpdate(
+                      PreferencesCompanion.insert(
+                        key: prefKeyCurrentBookId,
+                        value: '$activeBookId',
+                      ),
+                    );
 
-        // Same-filesystem atomic swap of verified attachments (`S-02`), OR
-        // single-lock remote hydration / orphan cleanup on pure-data restore (`P0-04`, `P1-07`).
-        if (attSwapDirs != null) {
-          await _swapStagedAttachmentsAtomically(
-            targetDir: attSwapDirs.targetDir,
-            stagingDir: attSwapDirs.stagingDir,
-            backupDir: attSwapDirs.backupDir,
-          );
-        } else {
-          final shouldTryHydrate =
-              manifest.remoteAttachmentManifest.isNotEmpty ||
-              (sourceFileName != null &&
-                  isConflictBackupFileName(sourceFileName));
-          var didHydrateViaLock = false;
-          if (shouldTryHydrate) {
-            final hydration = await _hydrateConflictAttachmentsUnlocked(
-              manifest: manifest,
-              sourceFileName: sourceFileName,
-              explicitStore: explicitHydrationStore,
+                beforeTransactionCommitForTest?.call();
+              }),
             );
-            if (hydration.hydratedCount > 0 || hydration.missingCount > 0) {
-              didHydrateViaLock = true;
-              manifest = manifest.copyWithHydrationResult(
-                hydratedCount: hydration.hydratedCount,
-                missingCount: hydration.missingCount,
+          } on _LocalWriteRaceRetrySignal {
+            if (attempt >= maxWriteRaceRetries - 1) {
+              throw const Failure(
+                FailureCode.conflict,
+                '恢复期间检测到本机持续写入新账单，已安全中止恢复，请稍后重试',
+              );
+            }
+            continue;
+          }
+
+          // Same-filesystem atomic swap of verified attachments (`S-02`), OR
+          // single-lock remote hydration / orphan cleanup on pure-data restore (`P0-04`, `P1-07`).
+          if (attSwapDirs != null) {
+            await _swapStagedAttachmentsAtomically(
+              targetDir: attSwapDirs.targetDir,
+              stagingDir: attSwapDirs.stagingDir,
+              backupDir: attSwapDirs.backupDir,
+            );
+          } else {
+            final shouldTryHydrate =
+                manifest.remoteAttachmentManifest.isNotEmpty ||
+                (sourceFileName != null &&
+                    isConflictBackupFileName(sourceFileName));
+            var didHydrateViaLock = false;
+            if (shouldTryHydrate) {
+              final hydration = await _hydrateConflictAttachmentsUnlocked(
+                manifest: manifest,
+                sourceFileName: sourceFileName,
+                explicitStore: explicitHydrationStore,
+              );
+              if (hydration.hydratedCount > 0 || hydration.missingCount > 0) {
+                didHydrateViaLock = true;
+                manifest = manifest.copyWithHydrationResult(
+                  hydratedCount: hydration.hydratedCount,
+                  missingCount: hydration.missingCount,
+                );
+              }
+            }
+            if (!didHydrateViaLock) {
+              final referencedArchivePaths =
+                  extractReferencedAttachmentArchivePathsFromTables(
+                    typedRestoredTables,
+                  );
+              final referencedRestoredNames = <String>{
+                for (final ap in referencedArchivePaths) ...<String>[
+                  ap.substring(tallyAttachmentsPrefix.length),
+                  p.posix.basename(ap),
+                ],
+              };
+              await _cleanUnreferencedAttachmentsAfterPureDataRestore(
+                referencedRestoredNames,
               );
             }
           }
-          if (!didHydrateViaLock) {
-            final referencedArchivePaths =
-                extractReferencedAttachmentArchivePathsFromTables(
-                  typedRestoredTables,
-                );
-            final referencedRestoredNames = <String>{
-              for (final ap in referencedArchivePaths) ...<String>[
-                ap.substring(tallyAttachmentsPrefix.length),
-                p.posix.basename(ap),
-              ],
-            };
-            await _cleanUnreferencedAttachmentsAfterPureDataRestore(
-              referencedRestoredNames,
+
+          _invalidateLocalTableDigestCache();
+
+          // Mark `localFullReplaceSinceLastSync` so subsequent sync never
+          // misinterprets restored-away rows as incremental deletions (`S-05`, `P0-02`).
+          final existingCursor = await getSyncCursor();
+          if (!existingCursor.isNeverSynced ||
+              existingCursor.lastConflictFileName != null ||
+              existingCursor.lastConflictSha256 != null ||
+              existingCursor.lastConflictSummaryJson != null) {
+            await _saveSyncCursor(
+              existingCursor.copyWith(
+                localFullReplaceSinceLastSync: !existingCursor.isNeverSynced,
+                clearConflictRecord: true,
+              ),
             );
           }
+
+          await reminderService.resyncAll();
+          db.notifyDatabaseReplaced(isFullReplace: true);
+          break;
+        } finally {
+          await Future<void>.microtask(() {});
+          await Future<void>.microtask(() {});
+          _internalRestoreDepth--;
         }
-
-        _invalidateLocalTableDigestCache();
-
-        // Mark `localFullReplaceSinceLastSync` so subsequent sync never
-        // misinterprets restored-away rows as incremental deletions (`S-05`, `P0-02`).
-        final existingCursor = await getSyncCursor();
-        if (!existingCursor.isNeverSynced ||
-            existingCursor.lastConflictFileName != null ||
-            existingCursor.lastConflictSha256 != null ||
-            existingCursor.lastConflictSummaryJson != null) {
-          await _saveSyncCursor(
-            existingCursor.copyWith(
-              localFullReplaceSinceLastSync: !existingCursor.isNeverSynced,
-              clearConflictRecord: true,
-            ),
-          );
-        }
-
-        await reminderService.resyncAll();
-        db.notifyDatabaseReplaced(isFullReplace: true);
-      } finally {
-        await Future<void>.microtask(() {});
-        await Future<void>.microtask(() {});
-        _internalRestoreDepth--;
       }
 
       return manifest;
@@ -7914,6 +8025,32 @@ final class TallyBackupService {
     }
   }
 
+  Future<void> _sanitizeAssetDisplayPrefsInTransaction(
+    List<Asset> restoredAssets,
+  ) async {
+    final pref =
+        await (db.select(db.preferences)
+              ..where((t) => t.key.equals(prefKeyAssetListDisplayPrefs)))
+            .getSingleOrNull();
+    if (pref == null || pref.value.isEmpty) return;
+    final parsed = AssetListDisplayPrefs.parse(pref.value);
+    if (parsed.hiddenAmountAssetIds.isEmpty) return;
+    final validIds = <int>{for (final a in restoredAssets) a.id};
+    final pruned = <int>{
+      for (final id in parsed.hiddenAmountAssetIds)
+        if (validIds.contains(id)) id,
+    };
+    if (pruned.length == parsed.hiddenAmountAssetIds.length) return;
+    await db
+        .into(db.preferences)
+        .insertOnConflictUpdate(
+          PreferencesCompanion.insert(
+            key: prefKeyAssetListDisplayPrefs,
+            value: parsed.copyWith(hiddenAmountAssetIds: pruned).encode(),
+          ),
+        );
+  }
+
   Future<void> _alignOnlineRateCooldownInTransaction(
     Iterable<Currency> currencies,
   ) async {
@@ -8215,6 +8352,7 @@ final class TallyBackupService {
     });
 
     await _sanitizeDiyDefaultAccountInTransaction(metaRows.assets);
+    await _sanitizeAssetDisplayPrefsInTransaction(metaRows.assets);
     await _alignOnlineRateCooldownInTransaction(metaRows.currencies);
 
     final curBookRow = await (db.select(

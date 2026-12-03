@@ -272,12 +272,16 @@ export class FileBridge implements MethodCallHandler {
   }
 
   private async checkDirectoryAccessibleAsync(dirPath: string): Promise<boolean> {
-    const exists: boolean = await fs.access(dirPath);
-    if (!exists) {
+    const rwOk: boolean = await fs.access(dirPath, fs.AccessModeType.READ_WRITE);
+    if (!rwOk) {
       return false;
     }
     const stat: fs.Stat = await fs.stat(dirPath);
-    return stat.isDirectory();
+    if (!stat.isDirectory()) {
+      return false;
+    }
+    await fs.listFile(dirPath);
+    return true;
   }
 
   private handleListDirectoryBackups(call: MethodCall, result: MethodResult): void {

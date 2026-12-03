@@ -6,8 +6,11 @@ import 'package:flutter_riverpod/misc.dart'
 import '../../app/providers.dart';
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_trend.dart';
+import '../../domain/rules/category_stats.dart'
+    show StatDimension, StatRangeKind;
 import '../../domain/rules/periodic_records.dart';
 import '../assets/asset_flow_providers.dart';
+import '../assets/assets_page.dart' show assetListDisplayPrefsProvider;
 import '../assets/credit_providers.dart';
 import '../attachments/attachment_providers.dart';
 import '../automation/automation_providers.dart';
@@ -139,10 +142,31 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
   safeReset(categoryStatsOffsetProvider.notifier, (n) => n.reset());
   safeReset(categoryStatsCustomRangeProvider.notifier, (n) => n.clear());
   safeReset(categoryStatsFilterConfigProvider.notifier, (n) => n.reset());
+  safeReset(statsHubOffsetProvider.notifier, (n) => n.reset());
+  safeReset(
+    statsHubGranularityProvider.notifier,
+    (n) => n.setGranularity(StatRangeKind.month),
+  );
+  safeReset(
+    statsHubDimensionProvider.notifier,
+    (n) => n.setDimension(StatDimension.expense),
+  );
   safeReset(tagStatsOffsetProvider.notifier, (n) => n.reset());
   safeReset(
     trendFilterProvider.notifier,
     (n) => n.setFilter(const AssetTrendFilter.allEffective()),
+  );
+  safeReset(
+    trendPerspectiveProvider.notifier,
+    (n) => n.setPerspective(AssetTrendPerspective.netWorth),
+  );
+  safeReset(
+    trendSelectedYearProvider.notifier,
+    (n) => n.setYear(DateTime.now().year),
+  );
+  safeReset(
+    trendUseOriginalCurrencyProvider.notifier,
+    (n) => n.setUseOriginalCurrency(false),
   );
   safeReset(creditSelectedYearProvider.notifier, (n) => n.reset());
   safeReset(fundSelectedYearProvider.notifier, (n) => n.reset());
@@ -155,6 +179,10 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
   safeReset(
     debtStatusTabProvider.notifier,
     (n) => n.select(AssetStatus.active),
+  );
+  safeReset(
+    reimburseScopeAllBooksProvider.notifier,
+    (n) => n.setAllBooks(false),
   );
 
   final providersToInvalidate = <ProviderOrFamily>[
@@ -174,6 +202,7 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     assetBooksProvider,
     bookAssetsProvider,
     assetOverviewProvider,
+    assetListDisplayPrefsProvider,
     assetRecordsProvider,
     crossBookCategoriesProvider,
     creditCardRecordsProvider,
@@ -189,6 +218,7 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     tagsProvider,
     activeTagsProvider,
     recordTagsProvider,
+    recordProvider,
     // Home & calendar records
     currentPeriodProvider,
     periodRecordsProvider,
@@ -298,6 +328,7 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     activeWidgetCountsProvider,
     autoMapRulesProvider,
     autoBillDraftsProvider,
+    recentAutoConfirmedBillsProvider,
     mcpServerConfigProvider,
     mcpRuntimeStatusProvider,
   ];

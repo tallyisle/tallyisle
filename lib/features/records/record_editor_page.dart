@@ -689,6 +689,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     if (_isEnterKey(key) &&
         _isPrimarySubmitModifierPressed(hw) &&
         !hw.isShiftPressed) {
+      if (isTextFieldComposing) return KeyEventResult.ignored;
       _triggerDesktopSaveAndAgain();
       return KeyEventResult.handled;
     }

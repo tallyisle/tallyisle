@@ -359,22 +359,13 @@ ModeATransferPlan buildModeATransferPlan({
     rates,
   );
   final baseMinor = strictConvertMinor(principalMinor, depCurr, base, rates);
-
-  final allBase =
-      fromCurr == base &&
-      targetCurr == base &&
-      depCurr == base &&
-      sourceMinor == targetMinor;
-  final snapshot = allBase
-      ? null
-      : CurrencySnapshot(
-          sourceCode: fromCurr,
-          sourceGross: sourceMinor,
-          assetCode: targetCurr,
-          assetNet: targetMinor,
-          baseCode: base,
-          baseAmount: baseMinor,
-        );
+  final snapshot = transferSnapshot(
+    source: fromCurr,
+    actualOutMinor: sourceMinor,
+    target: targetCurr,
+    targetInMinor: targetMinor,
+    rates: rates,
+  );
 
   return ModeATransferPlan(
     depositCurrency: depCurr,

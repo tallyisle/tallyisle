@@ -14,7 +14,8 @@ import '../../domain/rules/currency_rates.dart';
 import '../../domain/rules/debt_rules.dart';
 import '../db/database.dart';
 import '../db/failures.dart';
-import '../ledger/ledger_service.dart' show factsOf, isAssetVisibleInBook;
+import '../ledger/ledger_service.dart'
+    show factsOf, isAssetVisibleInBook, removeDeletedAssetFromDisplayPrefs;
 
 const _uuid = Uuid();
 final _maxAmountMinor = BigInt.parse('8888888888800');
@@ -772,6 +773,7 @@ final class DebtService {
           db.assetBooks,
         )..where((t) => t.assetId.equals(debtId))).go();
         await (db.delete(db.assets)..where((t) => t.id.equals(debtId))).go();
+        await removeDeletedAssetFromDisplayPrefs(db, debtId);
         return '$debtId';
       }, (_) {});
 
@@ -963,11 +965,21 @@ final class DebtService {
       );
     }
 
-    final baseMinor = sc == baseCurrency
-        ? sourceMinor
-        : ac == baseCurrency
-        ? fundingGross
-        : rates.convertStrict(sourceMinor, sc, baseCurrency);
+    final BigInt baseMinor;
+    if (ac == baseCurrency) {
+      baseMinor = fundingGross;
+    } else if (explicitFundingAmount != null) {
+      baseMinor = rates.convertStrict(
+        fundingGross,
+        ac,
+        baseCurrency,
+        requirePositiveWhenNonZero: false,
+      );
+    } else if (sc == baseCurrency) {
+      baseMinor = sourceMinor;
+    } else {
+      baseMinor = rates.convertStrict(sourceMinor, sc, baseCurrency);
+    }
 
     final snap = CurrencySnapshot(
       sourceCode: sc,

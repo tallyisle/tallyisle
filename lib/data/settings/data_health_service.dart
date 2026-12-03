@@ -139,6 +139,7 @@ final class DataHealthService {
             type: r.type,
             subType: r.subType,
             moneyMinor: r.moneyMinor,
+            discountMinor: r.discountMinor,
             recordTime: r.recordTime,
             createDate: r.createDate,
             recordCatId: r.recordCatId,

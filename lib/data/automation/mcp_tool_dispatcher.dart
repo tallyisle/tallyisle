@@ -19,7 +19,8 @@ import '../../domain/rules/batch_edit_rules.dart'
 import '../../domain/rules/billing_period.dart';
 import '../../domain/rules/budget_rules.dart';
 import '../../domain/rules/category_stats.dart';
-import '../../domain/rules/currency_rates.dart' show baseCurrency, billSnapshot;
+import '../../domain/rules/currency_rates.dart'
+    show baseCurrency, billSnapshot, transferSnapshot;
 import '../../domain/rules/debt_rules.dart' show isDebtVisibleInBook;
 import '../../domain/rules/income_expense.dart';
 import '../../domain/rules/mcp_rules.dart';
@@ -377,7 +378,7 @@ const List<McpToolSpec> mcpToolCatalog = <McpToolSpec>[
         'discount': <String, Object?>{
           'type': 'string',
           'description':
-              '可选优惠减免金额十进制字符串（仅支出/收入有效，>= 0，原价毛额 = amount + discount <= 88888888888.00）。',
+              '可选优惠/立减金额十进制字符串（支出/收入/转账有效，>= 0，原价毛额或到账额 = amount + discount <= 88888888888.00；支持 amount 为 "0.00" 的全额立减券）。',
         },
         'remark': <String, Object?>{
           'type': 'string',
@@ -433,7 +434,7 @@ const List<McpToolSpec> mcpToolCatalog = <McpToolSpec>[
         'discount': <String, Object?>{
           'type': 'string',
           'description':
-              '可选优惠减免金额十进制字符串（仅支出/收入有效，>= 0，amount + discount <= 88888888888.00）。',
+              '可选优惠/立减金额十进制字符串（支出/收入/转账有效，>= 0，amount + discount <= 88888888888.00）。',
         },
         'book': <String, Object?>{
           'type': 'string',
@@ -617,7 +618,7 @@ const List<McpToolSpec> mcpToolCatalog = <McpToolSpec>[
         'discount': <String, Object?>{
           'type': 'string',
           'description':
-              '优惠减免金额（传 "0" 或 "0.00" 清空优惠；原价毛额 = amount + discount）。',
+              '优惠/立减金额（支出/收入/转账有效；传 "0" 或 "0.00" 清空优惠；原价毛额或到账额 = amount + discount）。',
         },
         'remark': <String, Object?>{'type': 'string'},
         'record_time': <String, Object?>{'type': 'string'},
@@ -3246,20 +3247,26 @@ final class McpToolDispatcher {
     );
 
     final discountRaw = _optMoneyInputStr(args['discount'], 'discount');
-    final discount = discountRaw == null
+    final parsedDiscount = discountRaw == null
         ? null
         : _parseStrictMoney(
             discountRaw,
             fieldName: 'discount',
             currency: primaryCurrency,
           );
-    if (discount != null &&
-        !discount.isZero &&
+    if (parsedDiscount != null &&
+        !parsedDiscount.isZero &&
         recordType != RecordType.expense &&
-        recordType != RecordType.income) {
-      throw const Failure(FailureCode.validation, '仅支出或收入账单支持设置优惠金额');
+        recordType != RecordType.income &&
+        recordType != RecordType.transfer) {
+      throw const Failure(FailureCode.validation, '仅支出、收入或转账账单支持设置优惠金额');
     }
-    if (recordType == RecordType.expense || recordType == RecordType.income) {
+    final discount = (parsedDiscount != null && !parsedDiscount.isZero)
+        ? parsedDiscount
+        : null;
+    if (recordType == RecordType.expense ||
+        recordType == RecordType.income ||
+        recordType == RecordType.transfer) {
       final discUnits = discount?.units ?? BigInt.zero;
       if (money.units + discUnits <= BigInt.zero) {
         throw const Failure(FailureCode.validation, '金额须大于 0');
@@ -3362,6 +3369,21 @@ final class McpToolDispatcher {
         ? null
         : await _queries.getAsset(primaryAsset.id);
 
+    final savedSnap = RecordExtra.parse(saved.extraInfo).currency;
+    final createTargetCurrency = recordType == RecordType.transfer
+        ? (normalizeCurrency(savedSnap?.assetCode) ??
+              normalizeCurrency(secondaryAsset?.currency) ??
+              primaryCurrency)
+        : null;
+    final createTargetMinor = recordType == RecordType.transfer
+        ? (savedSnap?.assetNet ??
+              (saved.moneyMinor +
+                  (saved.discountMinor != null &&
+                          saved.discountMinor! > BigInt.zero
+                      ? saved.discountMinor!
+                      : BigInt.zero)))
+        : null;
+
     return <String, Object?>{
       'record_id': recordId,
       'book_id': book.id,
@@ -3370,7 +3392,25 @@ final class McpToolDispatcher {
       'type_name': RecordType.names[recordType],
       'money_minor': saved.moneyMinor.toString(),
       'money_decimal': Money.minor(saved.moneyMinor, primaryCurrency).decimal,
+      if (saved.discountMinor != null) ...<String, Object?>{
+        'discount_minor': saved.discountMinor.toString(),
+        'discount_decimal': Money.minor(
+          saved.discountMinor!,
+          primaryCurrency,
+        ).decimal,
+      },
       'currency': primaryCurrency,
+      if (createTargetCurrency != null &&
+          createTargetMinor != null &&
+          (createTargetCurrency != primaryCurrency ||
+              createTargetMinor != saved.moneyMinor)) ...<String, Object?>{
+        'target_currency': createTargetCurrency,
+        'target_money_minor': createTargetMinor.toString(),
+        'target_money_decimal': Money.minor(
+          createTargetMinor,
+          createTargetCurrency,
+        ).decimal,
+      },
       if (refreshedPrimary != null) ...<String, Object?>{
         'asset_id': refreshedPrimary.id,
         'asset_name': refreshedPrimary.name,
@@ -3495,11 +3535,6 @@ final class McpToolDispatcher {
             fieldName: 'discount',
             currency: primaryCurrency,
           );
-    if (discount != null &&
-        !discount.isZero &&
-        recordType == RecordType.transfer) {
-      throw const Failure(FailureCode.validation, '转账待确认账单不支持设置优惠金额');
-    }
     if (money.units <= BigInt.zero &&
         (discount == null || discount.units <= BigInt.zero)) {
       throw const Failure(FailureCode.validation, '待确认账单金额须大于 0');
@@ -3508,7 +3543,8 @@ final class McpToolDispatcher {
         (discount != null &&
             !discount.isZero &&
             (recordType == RecordType.expense ||
-                recordType == RecordType.income))
+                recordType == RecordType.income ||
+                recordType == RecordType.transfer))
         ? money + discount
         : money;
     if (grossMoney.units <= BigInt.zero) {
@@ -3526,13 +3562,17 @@ final class McpToolDispatcher {
         for (final c in currencies)
           (code: c.code, rateToAnchor: c.rateToAnchor),
       ]);
-      rates.requireValidRate(primaryCurrency);
+      if (primaryCurrency != baseCurrency) {
+        rates.requireValidRate(primaryCurrency);
+      }
       if (recordType == RecordType.transfer) {
-        rates.requireValidRate(secondaryCurrency);
+        if (secondaryCurrency != baseCurrency) {
+          rates.requireValidRate(secondaryCurrency);
+        }
         if (primaryCurrency != secondaryCurrency &&
-            money.storageMinor > BigInt.zero) {
+            grossMoney.storageMinor > BigInt.zero) {
           final converted = rates.convertStrict(
-            money.storageMinor,
+            grossMoney.storageMinor,
             primaryCurrency,
             secondaryCurrency,
           );
@@ -4239,8 +4279,9 @@ final class McpToolDispatcher {
         );
         if (!parsedDisc.isZero &&
             nextType != RecordType.expense &&
-            nextType != RecordType.income) {
-          throw const Failure(FailureCode.validation, '仅支出或收入账单支持设置优惠金额');
+            nextType != RecordType.income &&
+            nextType != RecordType.transfer) {
+          throw const Failure(FailureCode.validation, '仅支出、收入或转账账单支持设置优惠金额');
         }
         explicitDiscount = parsedDisc.isZero ? null : parsedDisc;
       }
@@ -4307,7 +4348,8 @@ final class McpToolDispatcher {
     if (args.containsKey('discount')) {
       discount = explicitDiscount;
     } else if (nextType != RecordType.expense &&
-        nextType != RecordType.income) {
+        nextType != RecordType.income &&
+        nextType != RecordType.transfer) {
       discount = null;
     } else if (existing.discountMinor == null ||
         existing.discountMinor! <= BigInt.zero) {
@@ -4343,7 +4385,9 @@ final class McpToolDispatcher {
       discount = Money.minor(existing.discountMinor!, primaryCurrency);
     }
 
-    if (nextType == RecordType.expense || nextType == RecordType.income) {
+    if (nextType == RecordType.expense ||
+        nextType == RecordType.income ||
+        nextType == RecordType.transfer) {
       if (!preserveSameCurrencySnap) {
         final discMinor = discount?.storageMinor ?? BigInt.zero;
         if (money.storageMinor + discMinor <= BigInt.zero) {
@@ -4481,17 +4525,26 @@ final class McpToolDispatcher {
     if (nextType == RecordType.transfer) {
       final secondaryCurrency =
           normalizeCurrency(secondaryAsset?.currency) ?? baseCurrency;
+      final nextDiscMinor = discount?.storageMinor ?? BigInt.zero;
+      final prevDiscMinor =
+          (existing.discountMinor != null &&
+              existing.discountMinor! > BigInt.zero)
+          ? existing.discountMinor!
+          : BigInt.zero;
       if (primaryCurrency == baseCurrency &&
-          secondaryCurrency == baseCurrency) {
+          secondaryCurrency == baseCurrency &&
+          nextDiscMinor <= BigInt.zero) {
         existingExtra.currency = null;
       } else if (existing.type == RecordType.transfer &&
           existing.fromAssetId == nextFromAssetId &&
           existing.toAssetId == nextToAssetId &&
           money.storageMinor == existing.moneyMinor &&
+          nextDiscMinor == prevDiscMinor &&
           existingSnap != null &&
           normalizeCurrency(existingSnap.sourceCode) == primaryCurrency &&
           normalizeCurrency(existingSnap.assetCode) == secondaryCurrency) {
-        // Preserve historical FX snapshot on non-monetary transfer edits.
+        // Preserve historical snapshot (including custom cross-currency rate
+        // and same-currency transfer discount snapshot) on non-monetary edits.
       } else {
         final freshExtra = await _buildWriteCurrencyExtra(
           recordType: nextType,
@@ -4545,6 +4598,16 @@ final class McpToolDispatcher {
         existing,
         originCurrency,
       );
+      final oldNetMinor =
+          (existingSnap != null &&
+              existingSnap.isValid &&
+              existingSnap.assetNet != null &&
+              normalizeCurrency(existingSnap.assetCode) == originCurrency)
+          ? existingSnap.assetNet!.abs()
+          : existing.moneyMinor.abs();
+      final minAllowedNet = oldNetMinor < alreadySettled
+          ? oldNetMinor
+          : alreadySettled;
       final newNetMinor =
           (finalSnap != null &&
               finalSnap.isValid &&
@@ -4552,10 +4615,10 @@ final class McpToolDispatcher {
               normalizeCurrency(finalSnap.assetCode) == originCurrency)
           ? finalSnap.assetNet!.abs()
           : money.storageMinor.abs();
-      if (newNetMinor < alreadySettled) {
+      if (newNetMinor < minAllowedNet) {
         throw Failure(
           FailureCode.validation,
-          '账单金额不能小于累计已退款与已报销金额（${Money.minor(alreadySettled, originCurrency).decimal}）',
+          '账单金额不能小于累计已退款与已报销金额（${Money.minor(minAllowedNet, originCurrency).decimal}）',
         );
       }
     }
@@ -5423,8 +5486,13 @@ final class McpToolDispatcher {
         normalizeCurrency(secondaryAsset?.currency) ?? baseCurrency;
 
     if (recordType == RecordType.transfer) {
+      final discMinor = discount != null && discount.storageMinor > BigInt.zero
+          ? discount.storageMinor
+          : BigInt.zero;
+      final grossOutMinor = netMoney.storageMinor + discMinor;
       if (primaryCurrency == baseCurrency &&
-          secondaryCurrency == baseCurrency) {
+          secondaryCurrency == baseCurrency &&
+          discMinor <= BigInt.zero) {
         return extra;
       }
       final currencies = await _queries.getCurrencies();
@@ -5432,8 +5500,12 @@ final class McpToolDispatcher {
         for (final c in currencies)
           (code: c.code, rateToAnchor: c.rateToAnchor),
       ]);
-      rates.requireValidRate(primaryCurrency);
-      rates.requireValidRate(secondaryCurrency);
+      if (primaryCurrency != baseCurrency) {
+        rates.requireValidRate(primaryCurrency);
+      }
+      if (secondaryCurrency != baseCurrency) {
+        rates.requireValidRate(secondaryCurrency);
+      }
       if (fee != null &&
           fee.storageMinor > BigInt.zero &&
           feeCurrency != null &&
@@ -5441,14 +5513,13 @@ final class McpToolDispatcher {
         rates.convertStrict(fee.storageMinor, feeCurrency, baseCurrency);
       }
       final convertedMinor = primaryCurrency == secondaryCurrency
-          ? netMoney.storageMinor
+          ? grossOutMinor
           : rates.convertStrict(
-              netMoney.storageMinor,
+              grossOutMinor,
               primaryCurrency,
               secondaryCurrency,
             );
-      if (netMoney.storageMinor > BigInt.zero &&
-          convertedMinor <= BigInt.zero) {
+      if (grossOutMinor > BigInt.zero && convertedMinor <= BigInt.zero) {
         throw const Failure(
           FailureCode.validation,
           '跨币种折算后入账金额过小（0.00），请调整金额或汇率',
@@ -5457,11 +5528,12 @@ final class McpToolDispatcher {
       if (convertedMinor > maxKeypadAmountMinor) {
         throw const Failure(FailureCode.validation, '折算后目标金额超出上限');
       }
-      extra.currency = billSnapshot(
+      extra.currency = transferSnapshot(
         source: primaryCurrency,
-        sourceMinor: netMoney.storageMinor,
-        account: secondaryCurrency,
-        assetMinor: convertedMinor,
+        actualOutMinor: netMoney.storageMinor,
+        target: secondaryCurrency,
+        targetInMinor: convertedMinor,
+        discountMinor: discMinor,
         rates: rates,
         strict: true,
       );
@@ -5668,17 +5740,25 @@ final class McpToolDispatcher {
 
       case RecordType.borrowIn:
       case RecordType.collect:
-        return normalizeCurrency(snap?.sourceCode) ??
-            normalizeCurrency(snap?.assetCode) ??
-            normalizeCurrency(assetById[r.toAssetId]?.currency) ??
+        // `moneyMinor` on debt principal bills is denominated in the funding
+        // account currency (`snap.assetCode` / `toAssetId`).
+        return normalizeCurrency(snap?.assetCode) ??
+            (r.toAssetId != noRef
+                ? normalizeCurrency(assetById[r.toAssetId]?.currency)
+                : null) ??
+            normalizeCurrency(snap?.sourceCode) ??
             normalizeCurrency(assetById[r.fromAssetId]?.currency) ??
             baseCurrency;
 
       case RecordType.lendOut:
       case RecordType.repay:
-        return normalizeCurrency(snap?.sourceCode) ??
-            normalizeCurrency(snap?.assetCode) ??
-            normalizeCurrency(assetById[r.fromAssetId]?.currency) ??
+        // `moneyMinor` and `discountMinor` are denominated in the funding
+        // account currency (`snap.assetCode` / `fromAssetId`).
+        return normalizeCurrency(snap?.assetCode) ??
+            (r.fromAssetId != noRef
+                ? normalizeCurrency(assetById[r.fromAssetId]?.currency)
+                : null) ??
+            normalizeCurrency(snap?.sourceCode) ??
             normalizeCurrency(assetById[r.toAssetId]?.currency) ??
             baseCurrency;
 
@@ -5711,7 +5791,8 @@ final class McpToolDispatcher {
     final rawSnap = RecordExtra.parse(r.extraInfo).currency;
     final snap = (rawSnap != null && rawSnap.isValid) ? rawSnap : null;
     final currency = _resolveRecordPrimaryCurrency(r, assetById);
-    final discountCurrency = r.type == RecordType.transfer
+    final discountCurrency =
+        (r.type == RecordType.transfer || r.type == RecordType.repay)
         ? currency
         : (normalizeCurrency(snap?.sourceCode) ?? currency);
     final targetCurrency = r.type == RecordType.transfer
@@ -5720,7 +5801,11 @@ final class McpToolDispatcher {
               currency)
         : null;
     final targetMinor = r.type == RecordType.transfer
-        ? (snap?.assetNet ?? r.moneyMinor)
+        ? (snap?.assetNet ??
+              (r.moneyMinor +
+                  (r.discountMinor != null && r.discountMinor! > BigInt.zero
+                      ? r.discountMinor!
+                      : BigInt.zero)))
         : null;
 
     final assetObj = r.assetId == noRef ? null : assetById[r.assetId];
@@ -5747,7 +5832,8 @@ final class McpToolDispatcher {
       'currency': currency,
       if (targetCurrency != null &&
           targetMinor != null &&
-          targetCurrency != currency) ...<String, Object?>{
+          (targetCurrency != currency ||
+              targetMinor != r.moneyMinor)) ...<String, Object?>{
         'target_currency': targetCurrency,
         'target_money_minor': targetMinor.toString(),
         'target_money_decimal': Money.minor(

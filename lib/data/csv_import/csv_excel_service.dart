@@ -18,7 +18,8 @@ import '../../domain/rules/asset_overview.dart'
 import '../../domain/rules/bank_icon_catalog.dart';
 import '../../domain/rules/csv_excel_codec.dart';
 import '../../domain/rules/csv_excel_rules.dart';
-import '../../domain/rules/currency_rates.dart' show baseCurrency;
+import '../../domain/rules/currency_rates.dart'
+    show baseCurrency, transferSnapshot;
 import '../../domain/rules/debt_rules.dart';
 import '../db/database.dart';
 import '../db/failures.dart';
@@ -276,756 +277,812 @@ final class CsvExcelService {
     required int selectedBookId,
     bool restoreFileBooks = false,
     bool? autoCreateMissingAccounts,
-  }) {
+  }) async {
     final effectiveAutoCreate =
         autoCreateMissingAccounts ?? preview.defaultAutoCreateAccounts;
-    return _command(
-      commandId,
-      [
-        'csv-commit-import-v2',
-        preview.fileName,
-        preview.platformName,
-        preview.totalRecordCount,
-        preview.validRows.length,
-        selectedBookId,
-        restoreFileBooks,
-        effectiveAutoCreate,
-        if (preview.validRows.isNotEmpty) ...[
-          preview.validRows.first.recordTime,
-          preview.validRows.first.moneyMinor.toString(),
-          preview.validRows.last.recordTime,
-          preview.validRows.last.moneyMinor.toString(),
+    final newlySavedAttachmentNames = <String>[];
+    try {
+      return await _command(
+        commandId,
+        [
+          'csv-commit-import-v2',
+          preview.fileName,
+          preview.platformName,
+          preview.totalRecordCount,
+          preview.validRows.length,
+          selectedBookId,
+          restoreFileBooks,
+          effectiveAutoCreate,
+          if (preview.validRows.isNotEmpty) ...[
+            preview.validRows.first.recordTime,
+            preview.validRows.first.moneyMinor.toString(),
+            preview.validRows.last.recordTime,
+            preview.validRows.last.moneyMinor.toString(),
+          ],
         ],
-      ],
-      () async {
-        if (preview.validRows.isEmpty) {
-          throw const Failure(FailureCode.validation, '没有可导入的有效账单记录');
-        }
+        () async {
+          if (preview.validRows.isEmpty) {
+            throw const Failure(FailureCode.validation, '没有可导入的有效账单记录');
+          }
 
-        final now = _now();
-        final allBooks = await db.select(db.accountBooks).get();
-        final booksById = <int, AccountBook>{for (final b in allBooks) b.id: b};
-        final booksByName = <String, int>{
-          for (final b in allBooks) b.name.trim(): b.id,
-        };
-        if (!booksById.containsKey(selectedBookId)) {
-          throw const Failure(FailureCode.validation, '目标账本不存在');
-        }
+          final now = _now();
+          final allBooks = await db.select(db.accountBooks).get();
+          final booksById = <int, AccountBook>{
+            for (final b in allBooks) b.id: b,
+          };
+          final booksByName = <String, int>{
+            for (final b in allBooks) b.name.trim(): b.id,
+          };
+          if (!booksById.containsKey(selectedBookId)) {
+            throw const Failure(FailureCode.validation, '目标账本不存在');
+          }
 
-        // 1. Resolve target books (auto-creating missing books when `restoreFileBooks` is enabled).
-        var maxBookId = 0;
-        var maxBookSort = 0;
-        for (final b in allBooks) {
-          if (b.id > maxBookId) maxBookId = b.id;
-          if (b.sort > maxBookSort) maxBookSort = b.sort;
-        }
-        var createdBookCount = 0;
-        final useFileBooks = restoreFileBooks && preview.hasBookColumn;
-        final involvedBookIds = <int>{selectedBookId};
+          // 1. Resolve target books (auto-creating missing books when `restoreFileBooks` is enabled).
+          var maxBookId = 0;
+          var maxBookSort = 0;
+          for (final b in allBooks) {
+            if (b.id > maxBookId) maxBookId = b.id;
+            if (b.sort > maxBookSort) maxBookSort = b.sort;
+          }
+          var createdBookCount = 0;
+          final useFileBooks = restoreFileBooks && preview.hasBookColumn;
+          final involvedBookIds = <int>{selectedBookId};
 
-        if (useFileBooks) {
-          for (final r in preview.validRows) {
-            final bName = r.bookName.trim();
-            if (bName.isEmpty) continue;
-            var bId = booksByName[bName];
-            if (bId == null) {
-              bId = ++maxBookId;
-              final bSort = ++maxBookSort;
-              await db
-                  .into(db.accountBooks)
-                  .insert(
-                    AccountBooksCompanion.insert(
-                      id: Value(bId),
-                      name: bName,
-                      startDay: const Value(1),
-                      sort: Value(bSort),
-                      createDate: now,
-                    ),
-                  );
-              var presetSort = 0;
-              for (final (cType, names) in [
-                (0, presetExpenseCategories),
-                (1, presetIncomeCategories),
-              ]) {
-                for (final presetName in names) {
-                  await db
-                      .into(db.recordCategories)
-                      .insert(
-                        RecordCategoriesCompanion.insert(
-                          name: presetName,
-                          type: cType,
-                          sort: Value(presetSort++),
-                          accountBookId: bId,
-                          parentCatId: const Value(noRef),
-                        ),
-                      );
+          if (useFileBooks) {
+            for (final r in preview.validRows) {
+              final bName = r.bookName.trim();
+              if (bName.isEmpty) continue;
+              var bId = booksByName[bName];
+              if (bId == null) {
+                bId = ++maxBookId;
+                final bSort = ++maxBookSort;
+                await db
+                    .into(db.accountBooks)
+                    .insert(
+                      AccountBooksCompanion.insert(
+                        id: Value(bId),
+                        name: bName,
+                        startDay: const Value(1),
+                        sort: Value(bSort),
+                        createDate: now,
+                      ),
+                    );
+                var presetSort = 0;
+                for (final (cType, names) in [
+                  (0, presetExpenseCategories),
+                  (1, presetIncomeCategories),
+                ]) {
+                  for (final presetName in names) {
+                    await db
+                        .into(db.recordCategories)
+                        .insert(
+                          RecordCategoriesCompanion.insert(
+                            name: presetName,
+                            type: cType,
+                            sort: Value(presetSort++),
+                            accountBookId: bId,
+                            parentCatId: const Value(noRef),
+                          ),
+                        );
+                  }
                 }
+                booksByName[bName] = bId;
+                createdBookCount++;
               }
-              booksByName[bName] = bId;
-              createdBookCount++;
+              involvedBookIds.add(bId);
             }
-            involvedBookIds.add(bId);
-          }
-        }
-
-        // 2. Load & auto-create categories per target book (`import_category_count`).
-        final existingCats = await (db.select(
-          db.recordCategories,
-        )..where((t) => t.accountBookId.isIn(involvedBookIds.toList()))).get();
-
-        final topLevelCats = <(int, int, String), int>{};
-        final subCats = <(int, int, int, String), int>{};
-        final anyCats = <(int, int, String), int>{};
-        final maxCatSort = <(int, int, int), int>{};
-
-        for (final c in existingCats) {
-          final trimmed = c.name.trim();
-          final sortKey = (c.accountBookId, c.parentCatId, c.type);
-          final curMax = maxCatSort[sortKey] ?? -1;
-          if (c.sort > curMax) maxCatSort[sortKey] = c.sort;
-          if (c.parentCatId == noRef) {
-            topLevelCats.putIfAbsent((
-              c.accountBookId,
-              c.type,
-              trimmed,
-            ), () => c.id);
-            anyCats[(c.accountBookId, c.type, trimmed)] = c.id;
-          } else {
-            subCats.putIfAbsent((
-              c.accountBookId,
-              c.type,
-              c.parentCatId,
-              trimmed,
-            ), () => c.id);
-            anyCats.putIfAbsent((c.accountBookId, c.type, trimmed), () => c.id);
-          }
-        }
-
-        var createdCategoryCount = 0;
-
-        Future<int> ensureCategory({
-          required int bookId,
-          required int catType,
-          required String cat1,
-          required String cat2,
-        }) async {
-          if (cat2.isEmpty) {
-            final existingId =
-                topLevelCats[(bookId, catType, cat1)] ??
-                anyCats[(bookId, catType, cat1)];
-            if (existingId != null) return existingId;
-
-            final sortKey = (bookId, noRef, catType);
-            final nextSort = (maxCatSort[sortKey] ?? -1) + 1;
-            maxCatSort[sortKey] = nextSort;
-            final newId = await db
-                .into(db.recordCategories)
-                .insert(
-                  RecordCategoriesCompanion.insert(
-                    name: cat1,
-                    type: catType,
-                    sort: Value(nextSort),
-                    parentCatId: const Value(noRef),
-                    platformId: const Value(noRef),
-                    accountBookId: bookId,
-                  ),
-                );
-            topLevelCats[(bookId, catType, cat1)] = newId;
-            anyCats[(bookId, catType, cat1)] = newId;
-            createdCategoryCount++;
-            return newId;
           }
 
-          var parentId = topLevelCats[(bookId, catType, cat1)];
-          if (parentId == null) {
-            final pSortKey = (bookId, noRef, catType);
-            final pSort = (maxCatSort[pSortKey] ?? -1) + 1;
-            maxCatSort[pSortKey] = pSort;
-            parentId = await db
-                .into(db.recordCategories)
-                .insert(
-                  RecordCategoriesCompanion.insert(
-                    name: cat1,
-                    type: catType,
-                    sort: Value(pSort),
-                    parentCatId: const Value(noRef),
-                    platformId: const Value(noRef),
-                    accountBookId: bookId,
-                  ),
-                );
-            topLevelCats[(bookId, catType, cat1)] = parentId;
-            anyCats[(bookId, catType, cat1)] = parentId;
-            createdCategoryCount++;
+          // 2. Load & auto-create categories per target book (`import_category_count`).
+          final existingCats =
+              await (db.select(db.recordCategories)..where(
+                    (t) => t.accountBookId.isIn(involvedBookIds.toList()),
+                  ))
+                  .get();
+
+          final topLevelCats = <(int, int, String), int>{};
+          final subCats = <(int, int, int, String), int>{};
+          final anyCats = <(int, int, String), int>{};
+          final maxCatSort = <(int, int, int), int>{};
+
+          for (final c in existingCats) {
+            final trimmed = c.name.trim();
+            final sortKey = (c.accountBookId, c.parentCatId, c.type);
+            final curMax = maxCatSort[sortKey] ?? -1;
+            if (c.sort > curMax) maxCatSort[sortKey] = c.sort;
+            if (c.parentCatId == noRef) {
+              topLevelCats.putIfAbsent((
+                c.accountBookId,
+                c.type,
+                trimmed,
+              ), () => c.id);
+              anyCats[(c.accountBookId, c.type, trimmed)] = c.id;
+            } else {
+              subCats.putIfAbsent((
+                c.accountBookId,
+                c.type,
+                c.parentCatId,
+                trimmed,
+              ), () => c.id);
+              anyCats.putIfAbsent((
+                c.accountBookId,
+                c.type,
+                trimmed,
+              ), () => c.id);
+            }
           }
 
-          var childId = subCats[(bookId, catType, parentId, cat2)];
-          if (childId == null) {
-            final cSortKey = (bookId, parentId, catType);
-            final cSort = (maxCatSort[cSortKey] ?? -1) + 1;
-            maxCatSort[cSortKey] = cSort;
-            childId = await db
-                .into(db.recordCategories)
-                .insert(
-                  RecordCategoriesCompanion.insert(
-                    name: cat2,
-                    type: catType,
-                    sort: Value(cSort),
-                    parentCatId: Value(parentId),
-                    platformId: const Value(noRef),
-                    accountBookId: bookId,
-                  ),
-                );
-            subCats[(bookId, catType, parentId, cat2)] = childId;
-            anyCats.putIfAbsent((bookId, catType, cat2), () => childId!);
-            createdCategoryCount++;
-          }
-          return childId;
-        }
+          var createdCategoryCount = 0;
 
-        final rowBookIds = <int>[];
-        final rowCatIds = <int>[];
-        for (final r in preview.validRows) {
-          final bId = (useFileBooks && r.bookName.trim().isNotEmpty)
-              ? (booksByName[r.bookName.trim()] ?? selectedBookId)
-              : selectedBookId;
-          rowBookIds.add(bId);
-          if (_isCategorylessType(r.type)) {
-            rowCatIds.add(noRef);
-          } else {
-            final catType = r.type == RecordType.income ? 1 : 0;
-            final cId = await ensureCategory(
-              bookId: bId,
-              catType: catType,
-              cat1: r.parentCategoryName,
-              cat2: r.subCategoryName,
-            );
-            rowCatIds.add(cId);
-          }
-        }
+          Future<int> ensureCategory({
+            required int bookId,
+            required int catType,
+            required String cat1,
+            required String cat2,
+          }) async {
+            if (cat2.isEmpty) {
+              final existingId =
+                  topLevelCats[(bookId, catType, cat1)] ??
+                  anyCats[(bookId, catType, cat1)];
+              if (existingId != null) return existingId;
 
-        // 3. Auto-create missing tags (`tag`).
-        final neededTagNames = <String>{
-          for (final r in preview.validRows) ...r.tags,
-        };
-        final tagsByName = <String, String>{};
-        if (neededTagNames.isNotEmpty) {
-          final existingTags = await (db.select(
-            db.tags,
-          )..where((t) => t.parent.equals(0))).get();
-          var maxTagSort = 0;
-          for (final t in existingTags) {
-            tagsByName.putIfAbsent(t.name.trim(), () => t.tagId);
-            if (t.sort > maxTagSort) maxTagSort = t.sort;
-          }
-          for (final tName in neededTagNames) {
-            if (!tagsByName.containsKey(tName)) {
-              final newTagId = _uuid.v4();
-              await db
-                  .into(db.tags)
+              final sortKey = (bookId, noRef, catType);
+              final nextSort = (maxCatSort[sortKey] ?? -1) + 1;
+              maxCatSort[sortKey] = nextSort;
+              final newId = await db
+                  .into(db.recordCategories)
                   .insert(
-                    TagsCompanion.insert(
-                      tagId: newTagId,
-                      name: tName,
-                      sort: Value(++maxTagSort),
-                      hidden: const Value(false),
-                      parent: const Value(0),
+                    RecordCategoriesCompanion.insert(
+                      name: cat1,
+                      type: catType,
+                      sort: Value(nextSort),
+                      parentCatId: const Value(noRef),
+                      platformId: const Value(noRef),
+                      accountBookId: bookId,
                     ),
                   );
-              tagsByName[tName] = newTagId;
+              topLevelCats[(bookId, catType, cat1)] = newId;
+              anyCats[(bookId, catType, cat1)] = newId;
+              createdCategoryCount++;
+              return newId;
+            }
+
+            var parentId = topLevelCats[(bookId, catType, cat1)];
+            if (parentId == null) {
+              final pSortKey = (bookId, noRef, catType);
+              final pSort = (maxCatSort[pSortKey] ?? -1) + 1;
+              maxCatSort[pSortKey] = pSort;
+              parentId = await db
+                  .into(db.recordCategories)
+                  .insert(
+                    RecordCategoriesCompanion.insert(
+                      name: cat1,
+                      type: catType,
+                      sort: Value(pSort),
+                      parentCatId: const Value(noRef),
+                      platformId: const Value(noRef),
+                      accountBookId: bookId,
+                    ),
+                  );
+              topLevelCats[(bookId, catType, cat1)] = parentId;
+              anyCats[(bookId, catType, cat1)] = parentId;
+              createdCategoryCount++;
+            }
+
+            var childId = subCats[(bookId, catType, parentId, cat2)];
+            if (childId == null) {
+              final cSortKey = (bookId, parentId, catType);
+              final cSort = (maxCatSort[cSortKey] ?? -1) + 1;
+              maxCatSort[cSortKey] = cSort;
+              childId = await db
+                  .into(db.recordCategories)
+                  .insert(
+                    RecordCategoriesCompanion.insert(
+                      name: cat2,
+                      type: catType,
+                      sort: Value(cSort),
+                      parentCatId: Value(parentId),
+                      platformId: const Value(noRef),
+                      accountBookId: bookId,
+                    ),
+                  );
+              subCats[(bookId, catType, parentId, cat2)] = childId;
+              anyCats.putIfAbsent((bookId, catType, cat2), () => childId!);
+              createdCategoryCount++;
+            }
+            return childId;
+          }
+
+          final rowBookIds = <int>[];
+          final rowCatIds = <int>[];
+          for (final r in preview.validRows) {
+            final bId = (useFileBooks && r.bookName.trim().isNotEmpty)
+                ? (booksByName[r.bookName.trim()] ?? selectedBookId)
+                : selectedBookId;
+            rowBookIds.add(bId);
+            if (_isCategorylessType(r.type)) {
+              rowCatIds.add(noRef);
+            } else {
+              final catType = r.type == RecordType.income ? 1 : 0;
+              final cId = await ensureCategory(
+                bookId: bId,
+                catType: catType,
+                cat1: r.parentCategoryName,
+                cat2: r.subCategoryName,
+              );
+              rowCatIds.add(cId);
             }
           }
-        }
 
-        // 4. Insert `import_platform` batch header.
-        final batchId = await db
-            .into(db.importPlatforms)
-            .insert(
-              ImportPlatformsCompanion.insert(
-                platform: preview.platformName,
-                importRecordCount: preview.totalRecordCount,
-                importCategoryCount: createdCategoryCount,
-                importTime: now,
-                hidden: const Value(false),
-              ),
-            );
+          // 3. Auto-create missing tags (`tag`).
+          final neededTagNames = <String>{
+            for (final r in preview.validRows) ...r.tags,
+          };
+          final tagsByName = <String, String>{};
+          if (neededTagNames.isNotEmpty) {
+            final existingTags = await (db.select(
+              db.tags,
+            )..where((t) => t.parent.equals(0))).get();
+            var maxTagSort = 0;
+            for (final t in existingTags) {
+              tagsByName.putIfAbsent(t.name.trim(), () => t.tagId);
+              if (t.sort > maxTagSort) maxTagSort = t.sort;
+            }
+            for (final tName in neededTagNames) {
+              if (!tagsByName.containsKey(tName)) {
+                final newTagId = _uuid.v4();
+                await db
+                    .into(db.tags)
+                    .insert(
+                      TagsCompanion.insert(
+                        tagId: newTagId,
+                        name: tName,
+                        sort: Value(++maxTagSort),
+                        hidden: const Value(false),
+                        parent: const Value(0),
+                      ),
+                    );
+                tagsByName[tName] = newTagId;
+              }
+            }
+          }
 
-        // 5. Load live accounts & FX rates.
-        final currencyRows = await db.select(db.currencies).get();
-        final rates = RateTable.usable([
-          for (final c in currencyRows)
-            (code: c.code, rateToAnchor: c.rateToAnchor),
-        ]);
-
-        final allLiveAssets = await db.select(db.assets).get();
-        final fundingByName = <String, Asset>{};
-        var maxAssetSort = 0;
-        for (final a in allLiveAssets) {
-          if (a.sort > maxAssetSort) maxAssetSort = a.sort;
-          final trimmed = a.name.trim();
-          if (trimmed.isEmpty || a.type == AssetType.debt) continue;
-          fundingByName.putIfAbsent(trimmed, () => a);
-        }
-
-        // Pre-infer foreign currency for missing funding accounts across the batch.
-        final inferredFundingCurrencies = _inferNewAccountCurrencies(
-          preview.validRows,
-        );
-
-        var createdAccountCount = 0;
-
-        Future<Asset> ensureFundingAccount(String rawName) async {
-          final name = truncateRunes(rawName.trim(), 50);
-          final existing = fundingByName[name];
-          if (existing != null) return existing;
-
-          final assetType = _inferAutoCreatedFundingType(name);
-          final instMatch = matchReviewedInstitution(
-            name,
-            assetType: assetType,
-          );
-          final iconKey =
-              instMatch?.iconKey ??
-              (assetType == AssetType.credit
-                  ? 'builtin:type.credit_card'
-                  : (name.contains('现金')
-                        ? 'builtin:type.cash'
-                        : 'builtin:type.other_account'));
-          final colorHex =
-              instMatch?.colorHex ??
-              (assetType == AssetType.credit ? '#9C27B0' : null);
-          final inferredCurr = inferredFundingCurrencies[name];
-          final storedCurr =
-              (inferredCurr != null && inferredCurr != baseCurrency)
-              ? inferredCurr
-              : null;
-
-          final newId = await db
-              .into(db.assets)
+          // 4. Insert `import_platform` batch header.
+          final batchId = await db
+              .into(db.importPlatforms)
               .insert(
-                AssetsCompanion.insert(
-                  name: name,
-                  balanceMinor: BigInt.zero,
-                  initMoneyMinor: BigInt.zero,
-                  type: assetType,
-                  subType: const Value(noRef),
-                  createDate: now,
-                  sort: Value(++maxAssetSort),
-                  icon: Value(iconKey),
-                  color: Value(colorHex),
-                  isEffectiveAsset: const Value(1),
-                  status: const Value(AssetStatus.active),
-                  creditInfo: Value(
-                    assetType == AssetType.credit
-                        ? CreditInfo().encode()
-                        : null,
-                  ),
-                  currency: Value(storedCurr),
+                ImportPlatformsCompanion.insert(
+                  platform: preview.platformName,
+                  importRecordCount: preview.totalRecordCount,
+                  importCategoryCount: createdCategoryCount,
+                  importTime: now,
+                  hidden: const Value(false),
                 ),
               );
-          final created = await (db.select(
-            db.assets,
-          )..where((t) => t.id.equals(newId))).getSingle();
-          fundingByName[name] = created;
-          createdAccountCount++;
-          return created;
-        }
 
-        Future<Asset?> resolveFundingOrNull(String rawName) async {
-          final name = rawName.trim();
-          if (name.isEmpty) return null;
-          final existing =
-              fundingByName[name] ?? fundingByName[truncateRunes(name, 50)];
-          if (existing != null) return existing;
-          if (!effectiveAutoCreate) return null;
-          return ensureFundingAccount(name);
-        }
+          // 5. Load live accounts & FX rates.
+          final currencyRows = await db.select(db.currencies).get();
+          final rates = RateTable.usable([
+            for (final c in currencyRows)
+              (code: c.code, rateToAnchor: c.rateToAnchor),
+          ]);
 
-        Future<String?> persistRowImages(
-          List<String> fileNames,
-          List<Uint8List> embeddedBytes,
-        ) async {
-          if (fileNames.isEmpty && embeddedBytes.isEmpty) return null;
-          final finalNames = <String>[];
-          final seen = <String>{};
-          for (final bytes in embeddedBytes) {
-            if (bytes.isEmpty) continue;
-            final saved = await _attachmentService.saveImageBytes(bytes: bytes);
-            if (seen.add(saved)) {
-              finalNames.add(saved);
-              if (finalNames.length >= maxBillImages) break;
-            }
-          }
-          if (finalNames.length < maxBillImages) {
-            for (final rawName in fileNames) {
-              try {
-                final safe = validateAttachmentFileName(rawName);
-                if (seen.add(safe)) {
-                  finalNames.add(safe);
-                  if (finalNames.length >= maxBillImages) break;
-                }
-              } on Failure {
-                // Skip invalid non-local filenames.
-              }
-            }
-          }
-          return encodeRecordImages(finalNames);
-        }
-
-        // 6. Construct main records and transfer fee children (`type=12`),
-        //    ALL bound to `platformId = batchId`.
-        final allFacts = <EntryFacts>[];
-        final recordCompanions = <RecordsCompanion>[];
-        final tagCompanions = <TagRecordsCompanion>[];
-
-        void addTagsFor(String recId, List<String> tagNames) {
-          for (final tName in tagNames) {
-            final tid = tagsByName[tName];
-            if (tid != null) {
-              tagCompanions.add(
-                TagRecordsCompanion.insert(tagId: tid, recordId: recId),
-              );
-            }
-          }
-        }
-
-        for (var i = 0; i < preview.validRows.length; i++) {
-          final r = preview.validRows[i];
-          final targetBookId = rowBookIds[i];
-          final catId = rowCatIds[i];
-
-          final extra = RecordExtra();
-          final relations = RecordRelations();
-          var assetId = noRef;
-          var fromAssetId = noRef;
-          var toAssetId = noRef;
-          final storedSubType = r.subType;
-          var storedMoneyMinor = r.moneyMinor;
-          // Discount applies to non-negative expense, income, transfer & repay bills.
-          final effectiveDiscountMinor =
-              (r.type == RecordType.expense ||
-                      r.type == RecordType.income ||
-                      r.type == RecordType.transfer ||
-                      r.type == RecordType.repay) &&
-                  !r.moneyMinor.isNegative &&
-                  r.discountMinor != null &&
-                  r.discountMinor! > BigInt.zero
-              ? r.discountMinor
-              : null;
-          var feeSourceCurrency = rates.base;
-          var isCreditRepayTransfer = false;
-
-          if (r.type == RecordType.transfer) {
-            final fromAsset = await resolveFundingOrNull(r.assetName);
-            final toAsset = await resolveFundingOrNull(r.toAssetName);
-            if (fromAsset == null ||
-                toAsset == null ||
-                fromAsset.id == toAsset.id) {
-              throw Failure(
-                FailureCode.validation,
-                '转账账户不存在或不能同名：「${r.assetName} -> ${r.toAssetName}」',
-              );
-            }
-            fromAssetId = fromAsset.id;
-            toAssetId = toAsset.id;
-            isCreditRepayTransfer = toAsset.type == AssetType.credit;
-
-            final srcCode = normalizeCurrency(fromAsset.currency) ?? rates.base;
-            final dstCode = normalizeCurrency(toAsset.currency) ?? rates.base;
-            feeSourceCurrency = srcCode;
-            final disc = effectiveDiscountMinor ?? BigInt.zero;
-            final grossOut = r.moneyMinor + disc;
-            if (grossOut > BigInt.from(8888888888800)) {
-              throw const Failure(
-                FailureCode.validation,
-                '金额不能超过 88888888888.00',
-              );
-            }
-
-            if (srcCode != dstCode) {
-              final missing = <String>{};
-              final convertedMinor = rates.convert(
-                grossOut,
-                srcCode,
-                dstCode,
-                missing: missing,
-              );
-              if (missing.isNotEmpty) {
-                throw Failure(
-                  FailureCode.validation,
-                  '缺少跨币种转账所需汇率（${missing.join(', ')}），请先维护汇率后再导入',
-                );
-              }
-              final baseMinor = srcCode == rates.base
-                  ? r.moneyMinor
-                  : (dstCode == rates.base && disc <= BigInt.zero)
-                  ? convertedMinor
-                  : rates.convert(r.moneyMinor, srcCode, rates.base);
-              final assetDisc = disc > BigInt.zero
-                  ? rates.convert(disc, srcCode, dstCode)
-                  : null;
-              final baseDisc = disc > BigInt.zero
-                  ? (srcCode == rates.base
-                        ? disc
-                        : rates.convert(disc, srcCode, rates.base))
-                  : null;
-              extra.currency = CurrencySnapshot(
-                sourceCode: srcCode,
-                sourceGross: r.moneyMinor,
-                assetCode: dstCode,
-                assetNet: convertedMinor,
-                baseCode: rates.base,
-                baseAmount: baseMinor,
-                assetDiscount: assetDisc,
-                baseDiscount: baseDisc,
-              );
-            } else if (srcCode != rates.base) {
-              final missing = <String>{};
-              final baseMinor = rates.convert(
-                r.moneyMinor,
-                srcCode,
-                rates.base,
-                missing: missing,
-              );
-              final baseDisc = (disc > BigInt.zero && missing.isEmpty)
-                  ? rates.convert(disc, srcCode, rates.base)
-                  : null;
-              extra.currency = CurrencySnapshot(
-                sourceCode: srcCode,
-                sourceGross: r.moneyMinor,
-                assetCode: dstCode,
-                assetNet: grossOut,
-                baseCode: missing.isEmpty ? rates.base : null,
-                baseAmount: missing.isEmpty ? baseMinor : null,
-                assetDiscount: disc > BigInt.zero ? disc : null,
-                baseDiscount: baseDisc,
-              );
-            } else if (disc > BigInt.zero) {
-              extra.currency = CurrencySnapshot(
-                sourceCode: srcCode,
-                sourceGross: r.moneyMinor,
-                assetCode: dstCode,
-                assetNet: grossOut,
-                baseCode: rates.base,
-                baseAmount: r.moneyMinor,
-                assetDiscount: disc,
-                baseDiscount: disc,
-              );
-            }
-          } else {
-            // `expense (0)` or `income (1)`
-            final matchedAsset = await resolveFundingOrNull(r.assetName);
-            assetId = matchedAsset?.id ?? noRef;
-
-            final assetCurr = _assetCurrencyOrNull(matchedAsset);
-            final rowCurr = normalizeCurrency(r.currencyCode);
-            final srcCurr = rowCurr ?? assetCurr ?? rates.base;
-            final dstCurr = assetCurr ?? srcCurr;
-
-            final sign = r.moneyMinor.isNegative ? -BigInt.one : BigInt.one;
-            final absMoney = r.moneyMinor.abs();
-            final disc = effectiveDiscountMinor ?? BigInt.zero;
-
-            if (srcCurr != dstCurr) {
-              final missing = <String>{};
-              final convertedNet = rates.convert(
-                absMoney,
-                srcCurr,
-                dstCurr,
-                missing: missing,
-              );
-              if (missing.isNotEmpty) {
-                throw Failure(
-                  FailureCode.validation,
-                  '缺少外币账单折算汇率（${missing.join(', ')}），请先维护汇率后再导入',
-                );
-              }
-              final baseMinor = rates.convert(absMoney, srcCurr, rates.base);
-              final assetDisc = disc > BigInt.zero
-                  ? rates.convert(disc, srcCurr, dstCurr)
-                  : null;
-              final baseDisc = disc > BigInt.zero
-                  ? rates.convert(disc, srcCurr, rates.base)
-                  : null;
-              storedMoneyMinor = convertedNet * sign;
-              extra.currency = CurrencySnapshot(
-                sourceCode: srcCurr,
-                sourceGross: sign.isNegative ? -absMoney : (absMoney + disc),
-                assetCode: dstCurr,
-                assetNet: convertedNet * sign,
-                baseCode: rates.base,
-                baseAmount: baseMinor * sign,
-                assetDiscount: assetDisc,
-                baseDiscount: baseDisc,
-              );
-            } else if (srcCurr != rates.base) {
-              final missing = <String>{};
-              final baseMinor = rates.convert(
-                absMoney,
-                srcCurr,
-                rates.base,
-                missing: missing,
-              );
-              final baseDisc = (disc > BigInt.zero && missing.isEmpty)
-                  ? rates.convert(disc, srcCurr, rates.base)
-                  : null;
-              extra.currency = CurrencySnapshot(
-                sourceCode: srcCurr,
-                sourceGross: sign.isNegative ? -absMoney : (absMoney + disc),
-                assetCode: matchedAsset != null ? dstCurr : null,
-                assetNet: matchedAsset != null ? r.moneyMinor : null,
-                baseCode: missing.isEmpty ? rates.base : null,
-                baseAmount: missing.isEmpty ? baseMinor * sign : null,
-                assetDiscount: disc > BigInt.zero ? disc : null,
-                baseDiscount: baseDisc,
-              );
-            }
+          final allLiveAssets = await db.select(db.assets).get();
+          final fundingByName = <String, Asset>{};
+          var maxAssetSort = 0;
+          for (final a in allLiveAssets) {
+            if (a.sort > maxAssetSort) maxAssetSort = a.sort;
+            final trimmed = a.name.trim();
+            if (trimmed.isEmpty || a.type == AssetType.debt) continue;
+            fundingByName.putIfAbsent(trimmed, () => a);
           }
 
-          final hasFee =
-              r.type == RecordType.transfer && r.feeMinor > BigInt.zero;
-          int parentTime = r.recordTime;
-          int? feeTime;
-          if (hasFee) {
-            final ts = computeTransferWithFeeTimestamps(r.recordTime);
-            parentTime = ts.parentTime;
-            feeTime = ts.feeTime;
-            relations.transferFee = TransferFeeLink(
-              feeFromTarget: false,
-              repay: isCreditRepayTransfer,
+          // Pre-infer foreign currency for missing funding accounts across the batch.
+          final inferredFundingCurrencies = _inferNewAccountCurrencies(
+            preview.validRows,
+          );
+
+          var createdAccountCount = 0;
+
+          Future<Asset> ensureFundingAccount(String rawName) async {
+            final name = truncateRunes(rawName.trim(), 50);
+            final existing = fundingByName[name];
+            if (existing != null) return existing;
+
+            final assetType = _inferAutoCreatedFundingType(name);
+            final instMatch = matchReviewedInstitution(
+              name,
+              assetType: assetType,
             );
+            final iconKey =
+                instMatch?.iconKey ??
+                (assetType == AssetType.credit
+                    ? 'builtin:type.credit_card'
+                    : (name.contains('现金')
+                          ? 'builtin:type.cash'
+                          : 'builtin:type.other_account'));
+            final colorHex =
+                instMatch?.colorHex ??
+                (assetType == AssetType.credit ? '#9C27B0' : null);
+            final inferredCurr = inferredFundingCurrencies[name];
+            final storedCurr =
+                (inferredCurr != null && inferredCurr != baseCurrency)
+                ? inferredCurr
+                : null;
+
+            final newId = await db
+                .into(db.assets)
+                .insert(
+                  AssetsCompanion.insert(
+                    name: name,
+                    balanceMinor: BigInt.zero,
+                    initMoneyMinor: BigInt.zero,
+                    type: assetType,
+                    subType: const Value(noRef),
+                    createDate: now,
+                    sort: Value(++maxAssetSort),
+                    icon: Value(iconKey),
+                    color: Value(colorHex),
+                    isEffectiveAsset: const Value(1),
+                    status: const Value(AssetStatus.active),
+                    creditInfo: Value(
+                      assetType == AssetType.credit
+                          ? CreditInfo().encode()
+                          : null,
+                    ),
+                    currency: Value(storedCurr),
+                  ),
+                );
+            final created = await (db.select(
+              db.assets,
+            )..where((t) => t.id.equals(newId))).getSingle();
+            fundingByName[name] = created;
+            createdAccountCount++;
+            return created;
           }
 
-          final mainId = _uuid.v4();
-          final mainImagesEncoded = await persistRowImages(
-            r.images,
-            r.embeddedImageBytes,
-          );
+          Future<Asset?> resolveFundingOrNull(String rawName) async {
+            final name = rawName.trim();
+            if (name.isEmpty) return null;
+            final existing =
+                fundingByName[name] ?? fundingByName[truncateRunes(name, 50)];
+            if (existing != null) return existing;
+            if (!effectiveAutoCreate) return null;
+            return ensureFundingAccount(name);
+          }
 
-          final mainCompanion = RecordsCompanion(
-            recordId: Value(mainId),
-            type: Value(r.type),
-            subType: Value(storedSubType),
-            moneyMinor: Value(storedMoneyMinor),
-            remark: Value(r.remark),
-            recordTime: Value(parentTime),
-            recordCatId: Value(catId),
-            assetId: Value(assetId),
-            fromAssetId: Value(fromAssetId),
-            toAssetId: Value(toAssetId),
-            accountBookId: Value(targetBookId),
-            excludeBudget: Value(r.excludeBudget),
-            excludeExIn: Value(r.excludeExIn),
-            platformId: Value(batchId),
-            periodId: const Value(noRef),
-            images: Value(mainImagesEncoded),
-            discountMinor: Value(effectiveDiscountMinor),
-            extraInfo: Value(extra.encode()),
-            relInfo: Value(relations.encode()),
-            createDate: Value(now),
-          );
-          recordCompanions.add(mainCompanion);
-          allFacts.add(
-            EntryFacts(
-              type: r.type,
-              subType: storedSubType,
-              moneyMinor: storedMoneyMinor,
-              assetId: assetId,
-              fromAssetId: fromAssetId,
-              toAssetId: toAssetId,
-              currency: extra.currency,
-            ),
-          );
-          addTagsFor(mainId, r.tags);
+          Future<String?> persistRowImages(
+            List<String> fileNames,
+            List<Uint8List> embeddedBytes,
+          ) async {
+            if (fileNames.isEmpty && embeddedBytes.isEmpty) return null;
+            final finalNames = <String>[];
+            final seen = <String>{};
+            for (final bytes in embeddedBytes) {
+              if (bytes.isEmpty) continue;
+              final saved = await _attachmentService.saveImageBytes(
+                bytes: bytes,
+              );
+              newlySavedAttachmentNames.add(saved);
+              if (seen.add(saved)) {
+                finalNames.add(saved);
+                if (finalNames.length >= maxBillImages) break;
+              }
+            }
+            if (finalNames.length < maxBillImages) {
+              for (final rawName in fileNames) {
+                try {
+                  final safe = validateAttachmentFileName(rawName);
+                  if (seen.add(safe)) {
+                    finalNames.add(safe);
+                    if (finalNames.length >= maxBillImages) break;
+                  }
+                } on Failure {
+                  // Skip invalid non-local filenames.
+                }
+              }
+            }
+            return encodeRecordImages(finalNames);
+          }
 
-          // Transfer fee child (`type = 12`, `record_time = parent + 1ms`) bound to `platformId = batchId`.
-          if (hasFee) {
-            final feeId = _uuid.v4();
-            final feeRel = RecordRelations()
-              ..transferFee = TransferFeeLink(
+          // 6. Construct main records and transfer fee children (`type=12`),
+          //    ALL bound to `platformId = batchId`.
+          final allFacts = <EntryFacts>[];
+          final recordCompanions = <RecordsCompanion>[];
+          final tagCompanions = <TagRecordsCompanion>[];
+
+          void addTagsFor(String recId, List<String> tagNames) {
+            for (final tName in tagNames) {
+              final tid = tagsByName[tName];
+              if (tid != null) {
+                tagCompanions.add(
+                  TagRecordsCompanion.insert(tagId: tid, recordId: recId),
+                );
+              }
+            }
+          }
+
+          for (var i = 0; i < preview.validRows.length; i++) {
+            final r = preview.validRows[i];
+            final targetBookId = rowBookIds[i];
+            final catId = rowCatIds[i];
+
+            final extra = RecordExtra();
+            final relations = RecordRelations();
+            var assetId = noRef;
+            var fromAssetId = noRef;
+            var toAssetId = noRef;
+            final storedSubType = r.subType;
+            var storedMoneyMinor = r.moneyMinor;
+            // Discount applies to non-negative expense, income, transfer & repay bills.
+            final effectiveDiscountMinor =
+                (r.type == RecordType.expense ||
+                        r.type == RecordType.income ||
+                        r.type == RecordType.transfer ||
+                        r.type == RecordType.repay) &&
+                    !r.moneyMinor.isNegative &&
+                    r.discountMinor != null &&
+                    r.discountMinor! > BigInt.zero
+                ? r.discountMinor
+                : null;
+            var feeSourceCurrency = rates.base;
+            var isCreditRepayTransfer = false;
+
+            if (r.type == RecordType.transfer) {
+              final fromAsset = await resolveFundingOrNull(r.assetName);
+              final toAsset = await resolveFundingOrNull(r.toAssetName);
+              if (fromAsset == null ||
+                  toAsset == null ||
+                  fromAsset.id == toAsset.id) {
+                throw Failure(
+                  FailureCode.validation,
+                  '转账账户不存在或不能同名：「${r.assetName} -> ${r.toAssetName}」',
+                );
+              }
+              fromAssetId = fromAsset.id;
+              toAssetId = toAsset.id;
+              isCreditRepayTransfer = toAsset.type == AssetType.credit;
+
+              final srcCode =
+                  normalizeCurrency(fromAsset.currency) ?? rates.base;
+              final dstCode = normalizeCurrency(toAsset.currency) ?? rates.base;
+              feeSourceCurrency = srcCode;
+              final disc = effectiveDiscountMinor ?? BigInt.zero;
+              final grossOut = r.moneyMinor + disc;
+              if (grossOut > BigInt.from(8888888888800)) {
+                throw const Failure(
+                  FailureCode.validation,
+                  '金额不能超过 88888888888.00',
+                );
+              }
+
+              if (srcCode != dstCode) {
+                final missing = <String>[
+                  if (srcCode != rates.base &&
+                      !rates.hasValidPositiveRate(srcCode))
+                    srcCode,
+                  if (dstCode != rates.base &&
+                      !rates.hasValidPositiveRate(dstCode))
+                    dstCode,
+                ];
+                if (missing.isNotEmpty) {
+                  throw Failure(
+                    FailureCode.validation,
+                    '缺少跨币种转账所需汇率（${missing.join(', ')}），请先维护汇率后再导入',
+                  );
+                }
+                final convertedMinor = grossOut == BigInt.zero
+                    ? BigInt.zero
+                    : rates.convertStrict(grossOut, srcCode, dstCode);
+                if (convertedMinor > BigInt.from(8888888888800)) {
+                  throw const Failure(
+                    FailureCode.validation,
+                    '金额不能超过 88888888888.00',
+                  );
+                }
+                extra.currency = transferSnapshot(
+                  source: srcCode,
+                  actualOutMinor: r.moneyMinor,
+                  target: dstCode,
+                  targetInMinor: convertedMinor,
+                  discountMinor: disc,
+                  rates: rates,
+                  strict: true,
+                );
+              } else if (srcCode != rates.base) {
+                if (!rates.hasValidPositiveRate(srcCode)) {
+                  throw Failure(
+                    FailureCode.validation,
+                    '缺少外币转账所需汇率（$srcCode），请先维护汇率后再导入',
+                  );
+                }
+                extra.currency = transferSnapshot(
+                  source: srcCode,
+                  actualOutMinor: r.moneyMinor,
+                  target: dstCode,
+                  targetInMinor: grossOut,
+                  discountMinor: disc,
+                  rates: rates,
+                  strict: true,
+                );
+              } else if (disc > BigInt.zero) {
+                extra.currency = transferSnapshot(
+                  source: srcCode,
+                  actualOutMinor: r.moneyMinor,
+                  target: dstCode,
+                  targetInMinor: grossOut,
+                  discountMinor: disc,
+                  rates: rates,
+                  strict: true,
+                );
+              }
+            } else {
+              // `expense (0)` or `income (1)`
+              final matchedAsset = await resolveFundingOrNull(r.assetName);
+              assetId = matchedAsset?.id ?? noRef;
+
+              final assetCurr = _assetCurrencyOrNull(matchedAsset);
+              final rowCurr = normalizeCurrency(r.currencyCode);
+              final srcCurr = rowCurr ?? assetCurr ?? rates.base;
+              final dstCurr = assetCurr ?? srcCurr;
+
+              final sign = r.moneyMinor.isNegative ? -BigInt.one : BigInt.one;
+              final absMoney = r.moneyMinor.abs();
+              final disc = effectiveDiscountMinor ?? BigInt.zero;
+
+              if (srcCurr != dstCurr) {
+                final missing = <String>[
+                  if (srcCurr != rates.base &&
+                      !rates.hasValidPositiveRate(srcCurr))
+                    srcCurr,
+                  if (dstCurr != rates.base &&
+                      !rates.hasValidPositiveRate(dstCurr))
+                    dstCurr,
+                ];
+                if (missing.isNotEmpty) {
+                  throw Failure(
+                    FailureCode.validation,
+                    '缺少外币账单折算汇率（${missing.join(', ')}），请先维护汇率后再导入',
+                  );
+                }
+                final convertedNet = absMoney == BigInt.zero
+                    ? BigInt.zero
+                    : rates.convertStrict(absMoney, srcCurr, dstCurr);
+                final assetDisc = disc > BigInt.zero
+                    ? rates.convertStrict(
+                        disc,
+                        srcCurr,
+                        dstCurr,
+                        requirePositiveWhenNonZero: absMoney == BigInt.zero,
+                      )
+                    : null;
+                final baseMinor = absMoney == BigInt.zero
+                    ? BigInt.zero
+                    : (dstCurr == rates.base
+                          ? convertedNet
+                          : rates.convertStrict(
+                              absMoney,
+                              srcCurr,
+                              rates.base,
+                              requirePositiveWhenNonZero: false,
+                            ));
+                final baseDisc = disc > BigInt.zero
+                    ? (srcCurr == rates.base
+                          ? disc
+                          : (dstCurr == rates.base
+                                ? assetDisc
+                                : rates.convertStrict(
+                                    disc,
+                                    srcCurr,
+                                    rates.base,
+                                    requirePositiveWhenNonZero: false,
+                                  )))
+                    : null;
+                storedMoneyMinor = convertedNet * sign;
+                extra.currency = CurrencySnapshot(
+                  sourceCode: srcCurr,
+                  sourceGross: sign.isNegative ? -absMoney : (absMoney + disc),
+                  assetCode: dstCurr,
+                  assetNet: convertedNet * sign,
+                  baseCode: rates.base,
+                  baseAmount: baseMinor * sign,
+                  assetDiscount: assetDisc,
+                  baseDiscount: baseDisc,
+                );
+              } else if (srcCurr != rates.base) {
+                if (!rates.hasValidPositiveRate(srcCurr)) {
+                  throw Failure(
+                    FailureCode.validation,
+                    '缺少外币账单折算汇率（$srcCurr），请先维护汇率后再导入',
+                  );
+                }
+                final baseMinor = absMoney == BigInt.zero
+                    ? BigInt.zero
+                    : rates.convertStrict(
+                        absMoney,
+                        srcCurr,
+                        rates.base,
+                        requirePositiveWhenNonZero: false,
+                      );
+                final baseDisc = disc > BigInt.zero
+                    ? rates.convertStrict(
+                        disc,
+                        srcCurr,
+                        rates.base,
+                        requirePositiveWhenNonZero: false,
+                      )
+                    : null;
+                extra.currency = CurrencySnapshot(
+                  sourceCode: srcCurr,
+                  sourceGross: sign.isNegative ? -absMoney : (absMoney + disc),
+                  assetCode: matchedAsset != null ? dstCurr : null,
+                  assetNet: matchedAsset != null ? r.moneyMinor : null,
+                  baseCode: rates.base,
+                  baseAmount: baseMinor * sign,
+                  assetDiscount: disc > BigInt.zero ? disc : null,
+                  baseDiscount: baseDisc,
+                );
+              }
+            }
+
+            final hasFee =
+                r.type == RecordType.transfer && r.feeMinor > BigInt.zero;
+            int parentTime = r.recordTime;
+            int? feeTime;
+            if (hasFee) {
+              final ts = computeTransferWithFeeTimestamps(r.recordTime);
+              parentTime = ts.parentTime;
+              feeTime = ts.feeTime;
+              relations.transferFee = TransferFeeLink(
                 feeFromTarget: false,
                 repay: isCreditRepayTransfer,
-                parentId: mainId,
-              );
-            final feeExtra = RecordExtra();
-            if (feeSourceCurrency != rates.base) {
-              final missing = <String>{};
-              final feeBase = rates.convert(
-                r.feeMinor,
-                feeSourceCurrency,
-                rates.base,
-                missing: missing,
-              );
-              feeExtra.currency = CurrencySnapshot(
-                sourceCode: feeSourceCurrency,
-                sourceGross: r.feeMinor,
-                assetCode: feeSourceCurrency,
-                assetNet: r.feeMinor,
-                baseCode: missing.isEmpty ? rates.base : null,
-                baseAmount: missing.isEmpty ? feeBase : null,
               );
             }
-            final feeCompanion = RecordsCompanion(
-              recordId: Value(feeId),
-              type: const Value(RecordType.fee),
-              subType: const Value(RecordDirection.expense),
-              moneyMinor: Value(r.feeMinor),
+
+            final mainId = _uuid.v4();
+            final mainImagesEncoded = await persistRowImages(
+              r.images,
+              r.embeddedImageBytes,
+            );
+
+            final mainCompanion = RecordsCompanion(
+              recordId: Value(mainId),
+              type: Value(r.type),
+              subType: Value(storedSubType),
+              moneyMinor: Value(storedMoneyMinor),
               remark: Value(r.remark),
-              recordTime: Value(feeTime!),
-              recordCatId: const Value(noRef),
-              assetId: Value(fromAssetId),
-              fromAssetId: const Value(noRef),
-              toAssetId: const Value(noRef),
+              recordTime: Value(parentTime),
+              recordCatId: Value(catId),
+              assetId: Value(assetId),
+              fromAssetId: Value(fromAssetId),
+              toAssetId: Value(toAssetId),
               accountBookId: Value(targetBookId),
               excludeBudget: Value(r.excludeBudget),
               excludeExIn: Value(r.excludeExIn),
               platformId: Value(batchId),
               periodId: const Value(noRef),
-              extraInfo: Value(feeExtra.encode()),
-              relInfo: Value(feeRel.encode()),
+              images: Value(mainImagesEncoded),
+              discountMinor: Value(effectiveDiscountMinor),
+              extraInfo: Value(extra.encode()),
+              relInfo: Value(relations.encode()),
               createDate: Value(now),
             );
-            recordCompanions.add(feeCompanion);
+            recordCompanions.add(mainCompanion);
             allFacts.add(
               EntryFacts(
-                type: RecordType.fee,
-                subType: RecordDirection.expense,
-                moneyMinor: r.feeMinor,
-                assetId: fromAssetId,
-                currency: feeExtra.currency,
+                type: r.type,
+                subType: storedSubType,
+                moneyMinor: storedMoneyMinor,
+                assetId: assetId,
+                fromAssetId: fromAssetId,
+                toAssetId: toAssetId,
+                currency: extra.currency,
               ),
             );
-            addTagsFor(feeId, r.tags);
+            addTagsFor(mainId, r.tags);
+
+            // Transfer fee child (`type = 12`, `record_time = parent + 1ms`) bound to `platformId = batchId`.
+            if (hasFee) {
+              final feeId = _uuid.v4();
+              final feeRel = RecordRelations()
+                ..transferFee = TransferFeeLink(
+                  feeFromTarget: false,
+                  repay: isCreditRepayTransfer,
+                  parentId: mainId,
+                );
+              final feeExtra = RecordExtra();
+              if (feeSourceCurrency != rates.base) {
+                if (!rates.hasValidPositiveRate(feeSourceCurrency)) {
+                  throw Failure(
+                    FailureCode.validation,
+                    '缺少转账手续费所需汇率（$feeSourceCurrency），请先维护汇率后再导入',
+                  );
+                }
+                final feeBase = rates.convertStrict(
+                  r.feeMinor,
+                  feeSourceCurrency,
+                  rates.base,
+                  requirePositiveWhenNonZero: false,
+                );
+                feeExtra.currency = CurrencySnapshot(
+                  sourceCode: feeSourceCurrency,
+                  sourceGross: r.feeMinor,
+                  assetCode: feeSourceCurrency,
+                  assetNet: r.feeMinor,
+                  baseCode: rates.base,
+                  baseAmount: feeBase,
+                );
+              }
+              final feeCompanion = RecordsCompanion(
+                recordId: Value(feeId),
+                type: const Value(RecordType.fee),
+                subType: const Value(RecordDirection.expense),
+                moneyMinor: Value(r.feeMinor),
+                remark: Value(r.remark),
+                recordTime: Value(feeTime!),
+                recordCatId: const Value(noRef),
+                assetId: Value(fromAssetId),
+                fromAssetId: const Value(noRef),
+                toAssetId: const Value(noRef),
+                accountBookId: Value(targetBookId),
+                excludeBudget: Value(r.excludeBudget),
+                excludeExIn: Value(r.excludeExIn),
+                platformId: Value(batchId),
+                periodId: const Value(noRef),
+                extraInfo: Value(feeExtra.encode()),
+                relInfo: Value(feeRel.encode()),
+                createDate: Value(now),
+              );
+              recordCompanions.add(feeCompanion);
+              allFacts.add(
+                EntryFacts(
+                  type: RecordType.fee,
+                  subType: RecordDirection.expense,
+                  moneyMinor: r.feeMinor,
+                  assetId: fromAssetId,
+                  currency: feeExtra.currency,
+                ),
+              );
+              addTagsFor(feeId, r.tags);
+            }
           }
-        }
 
-        // 7. Atomically apply account balance deltas and persist rows.
-        await _applyNet(netEffects(after: allFacts));
-        await _touchAssets(allFacts);
+          // 7. Atomically apply account balance deltas and persist rows.
+          await _applyNet(netEffects(after: allFacts));
+          await _touchAssets(allFacts);
 
-        await db.batch((b) {
-          b.insertAll(db.records, recordCompanions);
-          if (tagCompanions.isNotEmpty) {
-            b.insertAll(
-              db.tagRecords,
-              tagCompanions,
-              mode: InsertMode.insertOrIgnore,
-            );
-          }
-        });
+          await db.batch((b) {
+            b.insertAll(db.records, recordCompanions);
+            if (tagCompanions.isNotEmpty) {
+              b.insertAll(
+                db.tagRecords,
+                tagCompanions,
+                mode: InsertMode.insertOrIgnore,
+              );
+            }
+          });
 
-        final commitResult = CsvImportCommitResult(
-          batchId: batchId,
-          importedBillCount: preview.validRows.length,
-          createdCategoryCount: createdCategoryCount,
-          createdBookCount: createdBookCount,
-          createdAccountCount: createdAccountCount,
+          final commitResult = CsvImportCommitResult(
+            batchId: batchId,
+            importedBillCount: preview.validRows.length,
+            createdCategoryCount: createdCategoryCount,
+            createdBookCount: createdBookCount,
+            createdAccountCount: createdAccountCount,
+          );
+          return jsonEncode(commitResult.toJson());
+        },
+        (encoded) => CsvImportCommitResult.fromJson(
+          jsonDecode(encoded) as Map<String, Object?>,
+        ),
+      );
+    } catch (_) {
+      if (newlySavedAttachmentNames.isNotEmpty) {
+        await _deleteUnreferencedBatchAttachments(
+          newlySavedAttachmentNames.toSet(),
         );
-        return jsonEncode(commitResult.toJson());
-      },
-      (encoded) => CsvImportCommitResult.fromJson(
-        jsonDecode(encoded) as Map<String, Object?>,
-      ),
-    );
+      }
+      rethrow;
+    }
   }
 
   /// Undoes an import batch atomically (R7):
@@ -1037,170 +1094,180 @@ final class CsvExcelService {
   Future<void> undoBatch({
     required String commandId,
     required int batchId,
-  }) => _command(commandId, ['csv-undo-batch-v1', batchId], () async {
-    final batch = await (db.select(
-      db.importPlatforms,
-    )..where((t) => t.id.equals(batchId))).getSingleOrNull();
-    if (batch == null) {
-      throw const Failure(FailureCode.validation, '导入批次不存在或已撤销');
-    }
-
-    final batchRows = await (db.select(
-      db.records,
-    )..where((t) => t.platformId.equals(batchId))).get();
-
-    final rowsById = <String, LedgerRecord>{
-      for (final r in batchRows) r.recordId: r,
-    };
-
-    // Sweep any live fee child or refund/reimbursement child linked to a batch record.
-    final transferIds = <String>[
-      for (final r in batchRows)
-        if (r.type == RecordType.transfer) r.recordId,
-    ];
-    for (final chunk in _chunks(transferIds, 400)) {
-      final placeholders = List.filled(chunk.length, '?').join(',');
-      final extraFees = await db
-          .customSelect(
-            'SELECT * FROM record WHERE type = ? '
-            "AND json_extract(rel_info, '\$.ltfeei.tfobid') IN ($placeholders)",
-            variables: [
-              Variable.withInt(RecordType.fee),
-              for (final id in chunk) Variable.withString(id),
-            ],
-          )
-          .get();
-      for (final row in extraFees) {
-        final rec = db.records.map(row.data);
-        rowsById.putIfAbsent(rec.recordId, () => rec);
+  }) async {
+    var postCommitAttachmentsToClean = <String>{};
+    await _command(commandId, ['csv-undo-batch-v1', batchId], () async {
+      final batch = await (db.select(
+        db.importPlatforms,
+      )..where((t) => t.id.equals(batchId))).getSingleOrNull();
+      if (batch == null) {
+        throw const Failure(FailureCode.validation, '导入批次不存在或已撤销');
       }
-    }
 
-    final linkedChildIds = <String>[];
-    for (final r in batchRows) {
-      final rel = RecordRelations.parse(r.relInfo);
-      for (final c in rel.refunds?.children ?? const <LinkedBill>[]) {
-        if (!rowsById.containsKey(c.billId)) linkedChildIds.add(c.billId);
-      }
-      for (final c in rel.reimbursements?.children ?? const <LinkedBill>[]) {
-        if (!rowsById.containsKey(c.billId)) linkedChildIds.add(c.billId);
-      }
-    }
-    for (final chunk in _chunks(linkedChildIds, 400)) {
-      final children = await (db.select(
+      final batchRows = await (db.select(
         db.records,
-      )..where((t) => t.recordId.isIn(chunk))).get();
-      for (final c in children) {
-        rowsById.putIfAbsent(c.recordId, () => c);
-      }
-    }
+      )..where((t) => t.platformId.equals(batchId))).get();
 
-    final allRowsToReverse = rowsById.values.toList(growable: false);
-    final candidateAttachments = collectReferencedAttachmentNames([
-      for (final r in allRowsToReverse) r.images,
-    ]);
-    final candidateDebtAssetIds = <int>{};
-    for (final r in allRowsToReverse) {
-      if (_isDebtRecordType(r.type)) {
-        if (r.fromAssetId != noRef) candidateDebtAssetIds.add(r.fromAssetId);
-        if (r.toAssetId != noRef) candidateDebtAssetIds.add(r.toAssetId);
-      }
-    }
+      final rowsById = <String, LedgerRecord>{
+        for (final r in batchRows) r.recordId: r,
+      };
 
-    if (allRowsToReverse.isNotEmpty) {
-      // Unlink from any surviving parent outside this batch before deleting.
-      for (final r in allRowsToReverse) {
+      // Sweep any live fee child or refund/reimbursement child linked to a batch record.
+      final transferIds = <String>[
+        for (final r in batchRows)
+          if (r.type == RecordType.transfer) r.recordId,
+      ];
+      for (final chunk in _chunks(transferIds, 400)) {
+        final placeholders = List.filled(chunk.length, '?').join(',');
+        final extraFees = await db
+            .customSelect(
+              'SELECT * FROM record WHERE type = ? '
+              "AND json_extract(rel_info, '\$.ltfeei.tfobid') IN ($placeholders)",
+              variables: [
+                Variable.withInt(RecordType.fee),
+                for (final id in chunk) Variable.withString(id),
+              ],
+            )
+            .get();
+        for (final row in extraFees) {
+          final rec = db.records.map(row.data);
+          rowsById.putIfAbsent(rec.recordId, () => rec);
+        }
+      }
+
+      final linkedChildIds = <String>[];
+      for (final r in batchRows) {
         final rel = RecordRelations.parse(r.relInfo);
-        final rfOrigin = rel.refunds?.originId;
-        if (rfOrigin != null &&
-            rfOrigin.isNotEmpty &&
-            !rowsById.containsKey(rfOrigin)) {
-          await _unlinkChildFromSurvivingParent(
-            parentId: rfOrigin,
-            childId: r.recordId,
-            isRefund: true,
-          );
+        for (final c in rel.refunds?.children ?? const <LinkedBill>[]) {
+          if (!rowsById.containsKey(c.billId)) linkedChildIds.add(c.billId);
         }
-        final riOrigin = rel.reimbursements?.originId;
-        if (riOrigin != null &&
-            riOrigin.isNotEmpty &&
-            !rowsById.containsKey(riOrigin)) {
-          await _unlinkChildFromSurvivingParent(
-            parentId: riOrigin,
-            childId: r.recordId,
-            isRefund: false,
-          );
+        for (final c in rel.reimbursements?.children ?? const <LinkedBill>[]) {
+          if (!rowsById.containsKey(c.billId)) linkedChildIds.add(c.billId);
         }
-        if (r.type == RecordType.fee) {
-          final feeParent = rel.transferFee?.parentId;
-          if (feeParent != null &&
-              feeParent.trim().isNotEmpty &&
-              !rowsById.containsKey(feeParent.trim())) {
-            final parent =
-                await (db.select(db.records)
-                      ..where((t) => t.recordId.equals(feeParent.trim())))
-                    .getSingleOrNull();
-            if (parent != null) {
-              final parentRel = RecordRelations.parse(parent.relInfo)
-                ..transferFee = null;
-              await (db.update(db.records)
-                    ..where((t) => t.recordId.equals(parent.recordId)))
-                  .write(RecordsCompanion(relInfo: Value(parentRel.encode())));
+      }
+      for (final chunk in _chunks(linkedChildIds, 400)) {
+        final children = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.isIn(chunk))).get();
+        for (final c in children) {
+          rowsById.putIfAbsent(c.recordId, () => c);
+        }
+      }
+
+      final allRowsToReverse = rowsById.values.toList(growable: false);
+      final candidateAttachments = collectReferencedAttachmentNames([
+        for (final r in allRowsToReverse) r.images,
+      ]);
+      final candidateDebtAssetIds = <int>{};
+      for (final r in allRowsToReverse) {
+        if (_isDebtRecordType(r.type)) {
+          if (r.fromAssetId != noRef) candidateDebtAssetIds.add(r.fromAssetId);
+          if (r.toAssetId != noRef) candidateDebtAssetIds.add(r.toAssetId);
+        }
+      }
+
+      if (allRowsToReverse.isNotEmpty) {
+        // Unlink from any surviving parent outside this batch before deleting.
+        for (final r in allRowsToReverse) {
+          final rel = RecordRelations.parse(r.relInfo);
+          final rfOrigin = rel.refunds?.originId;
+          if (rfOrigin != null &&
+              rfOrigin.isNotEmpty &&
+              !rowsById.containsKey(rfOrigin)) {
+            await _unlinkChildFromSurvivingParent(
+              parentId: rfOrigin,
+              childId: r.recordId,
+              isRefund: true,
+            );
+          }
+          final riOrigin = rel.reimbursements?.originId;
+          if (riOrigin != null &&
+              riOrigin.isNotEmpty &&
+              !rowsById.containsKey(riOrigin)) {
+            await _unlinkChildFromSurvivingParent(
+              parentId: riOrigin,
+              childId: r.recordId,
+              isRefund: false,
+            );
+          }
+          if (r.type == RecordType.fee) {
+            final feeParent = rel.transferFee?.parentId;
+            if (feeParent != null &&
+                feeParent.trim().isNotEmpty &&
+                !rowsById.containsKey(feeParent.trim())) {
+              final parent =
+                  await (db.select(db.records)
+                        ..where((t) => t.recordId.equals(feeParent.trim())))
+                      .getSingleOrNull();
+              if (parent != null) {
+                final parentRel = RecordRelations.parse(parent.relInfo)
+                  ..transferFee = null;
+                await (db.update(
+                  db.records,
+                )..where((t) => t.recordId.equals(parent.recordId))).write(
+                  RecordsCompanion(relInfo: Value(parentRel.encode())),
+                );
+              }
             }
+          }
+        }
+
+        await _applyNet(netEffects(before: allRowsToReverse.map(factsOf)));
+        await handleAdvanceLinksForDeletedRecords(
+          db,
+          allRowsToReverse,
+          rowsById.keys.toSet(),
+        );
+        final allIds = [for (final r in allRowsToReverse) r.recordId];
+        for (final chunk in _chunks(allIds, 400)) {
+          await (db.delete(
+            db.tagRecords,
+          )..where((t) => t.recordId.isIn(chunk))).go();
+          await (db.delete(
+            db.records,
+          )..where((t) => t.recordId.isIn(chunk))).go();
+        }
+        await syncAffectedInstallmentCreditInfoAfterDelete(
+          db,
+          allRowsToReverse,
+        );
+      }
+
+      await (db.delete(
+        db.importPlatforms,
+      )..where((t) => t.id.equals(batchId))).go();
+
+      if (candidateDebtAssetIds.isNotEmpty) {
+        final currencyRows = await db.select(db.currencies).get();
+        final rates = RateTable.usable([
+          for (final c in currencyRows)
+            (code: c.code, rateToAnchor: c.rateToAnchor),
+        ]);
+        final now = _now();
+        for (final assetId in candidateDebtAssetIds) {
+          final asset = await (db.select(
+            db.assets,
+          )..where((t) => t.id.equals(assetId))).getSingleOrNull();
+          if (asset != null && asset.type == AssetType.debt) {
+            await _recomputeDebtAccount(
+              asset.id,
+              rates: rates,
+              nowMs: now,
+              allowReopen: true,
+            );
           }
         }
       }
 
-      await _applyNet(netEffects(before: allRowsToReverse.map(factsOf)));
-      await handleAdvanceLinksForDeletedRecords(
-        db,
-        allRowsToReverse,
-        rowsById.keys.toSet(),
-      );
-      final allIds = [for (final r in allRowsToReverse) r.recordId];
-      for (final chunk in _chunks(allIds, 400)) {
-        await (db.delete(
-          db.tagRecords,
-        )..where((t) => t.recordId.isIn(chunk))).go();
-        await (db.delete(
-          db.records,
-        )..where((t) => t.recordId.isIn(chunk))).go();
-      }
-      await syncAffectedInstallmentCreditInfoAfterDelete(db, allRowsToReverse);
+      postCommitAttachmentsToClean = candidateAttachments;
+
+      return '$batchId';
+    }, (_) {});
+
+    if (postCommitAttachmentsToClean.isNotEmpty) {
+      await _deleteUnreferencedBatchAttachments(postCommitAttachmentsToClean);
     }
-
-    await (db.delete(
-      db.importPlatforms,
-    )..where((t) => t.id.equals(batchId))).go();
-
-    if (candidateDebtAssetIds.isNotEmpty) {
-      final currencyRows = await db.select(db.currencies).get();
-      final rates = RateTable.usable([
-        for (final c in currencyRows)
-          (code: c.code, rateToAnchor: c.rateToAnchor),
-      ]);
-      final now = _now();
-      for (final assetId in candidateDebtAssetIds) {
-        final asset = await (db.select(
-          db.assets,
-        )..where((t) => t.id.equals(assetId))).getSingleOrNull();
-        if (asset != null && asset.type == AssetType.debt) {
-          await _recomputeDebtAccount(
-            asset.id,
-            rates: rates,
-            nowMs: now,
-            allowReopen: true,
-          );
-        }
-      }
-    }
-
-    if (candidateAttachments.isNotEmpty) {
-      await _deleteUnreferencedBatchAttachments(candidateAttachments);
-    }
-
-    return '$batchId';
-  }, (_) {});
+  }
 
   /// Moves a batch into or out of the hidden list (`import_platform.hidden`).
   Future<void> setBatchHidden({
@@ -1267,6 +1334,11 @@ final class CsvExcelService {
       final categories = await db.select(db.recordCategories).get();
       final assets = await db.select(db.assets).get();
       final tags = await db.select(db.tags).get();
+      final currencyRows = await db.select(db.currencies).get();
+      final rates = RateTable.usable([
+        for (final c in currencyRows)
+          (code: c.code, rateToAnchor: c.rateToAnchor),
+      ]);
 
       final booksById = <int, AccountBook>{for (final b in books) b.id: b};
       final catsById = <int, RecordCategory>{
@@ -1279,31 +1351,18 @@ final class CsvExcelService {
 
       final tagsByRecordId = <String, List<String>>{};
       final feeByParentId = <String, BigInt>{};
+      final targetPaidFeesByParentId = <String, List<LedgerRecord>>{};
 
-      final recIds = [for (final r in records) r.recordId];
-      for (final chunk in _chunks(recIds, 400)) {
-        final trRows = await (db.select(
-          db.tagRecords,
-        )..where((t) => t.recordId.isIn(chunk))).get();
-        for (final tr in trRows) {
-          final name = tagNamesById[tr.tagId];
-          if (name != null && name.isNotEmpty) {
-            (tagsByRecordId[tr.recordId] ??= <String>[]).add(name);
-          }
-        }
-      }
-
-      final transferIds = [
+      final transfersById = <String, LedgerRecord>{
         for (final r in records)
-          if (r.type == RecordType.transfer) r.recordId,
-      ];
+          if (r.type == RecordType.transfer) r.recordId: r,
+      };
+      final transferIds = transfersById.keys.toList(growable: false);
       for (final chunk in _chunks(transferIds, 400)) {
         final placeholders = List.filled(chunk.length, '?').join(',');
         final feeRows = await db
             .customSelect(
-              'SELECT money_minor, '
-              "json_extract(rel_info, '\$.ltfeei.tfobid') AS parent_id "
-              'FROM record WHERE type = ? '
+              'SELECT * FROM record WHERE type = ? '
               "AND json_extract(rel_info, '\$.ltfeei.tfobid') IN ($placeholders)",
               variables: [
                 Variable.withInt(RecordType.fee),
@@ -1312,10 +1371,50 @@ final class CsvExcelService {
             )
             .get();
         for (final row in feeRows) {
-          final parentId = row.read<String?>('parent_id');
-          final feeMinor = row.read<BigInt>('money_minor');
-          if (parentId != null && feeMinor > BigInt.zero) {
-            feeByParentId[parentId] = feeMinor;
+          final feeRec = db.records.map(row.data);
+          final feeLink = RecordRelations.parse(feeRec.relInfo).transferFee;
+          final parentId = feeLink?.parentId;
+          if (parentId != null &&
+              parentId.isNotEmpty &&
+              feeRec.moneyMinor > BigInt.zero) {
+            final parent = transfersById[parentId];
+            final parentFeeFromTarget =
+                parent != null &&
+                (RecordRelations.parse(
+                      parent.relInfo,
+                    ).transferFee?.feeFromTarget ??
+                    false);
+            final inferredTargetPaid =
+                parent != null &&
+                parent.toAssetId != noRef &&
+                feeRec.assetId == parent.toAssetId &&
+                parent.toAssetId != parent.fromAssetId;
+            if (feeLink!.feeFromTarget ||
+                parentFeeFromTarget ||
+                inferredTargetPaid) {
+              (targetPaidFeesByParentId[parentId] ??= <LedgerRecord>[]).add(
+                feeRec,
+              );
+            } else {
+              feeByParentId[parentId] = feeRec.moneyMinor;
+            }
+          }
+        }
+      }
+
+      final recIds = <String>[
+        for (final r in records) r.recordId,
+        for (final list in targetPaidFeesByParentId.values)
+          for (final f in list) f.recordId,
+      ];
+      for (final chunk in _chunks(recIds, 400)) {
+        final trRows = await (db.select(
+          db.tagRecords,
+        )..where((t) => t.recordId.isIn(chunk))).get();
+        for (final tr in trRows) {
+          final name = tagNamesById[tr.tagId];
+          if (name != null && name.isNotEmpty) {
+            (tagsByRecordId[tr.recordId] ??= <String>[]).add(name);
           }
         }
       }
@@ -1341,28 +1440,8 @@ final class CsvExcelService {
             }
           }
         }
-
-        final extra = RecordExtra.parse(r.extraInfo);
-        final currSnap = extra.currency;
-        String currencyCode;
-        var exportMoneyMinor = r.moneyMinor;
-        if (r.type == RecordType.transfer) {
-          currencyCode =
-              currSnap?.sourceCode ??
-              normalizeCurrency(assetsById[r.fromAssetId]?.currency) ??
-              'CNY';
-        } else {
-          currencyCode =
-              currSnap?.sourceCode ??
-              normalizeCurrency(assetsById[r.assetId]?.currency) ??
-              'CNY';
-          if (currSnap != null &&
-              currSnap.isValid &&
-              currSnap.assetCode != null &&
-              currSnap.sourceCode != currSnap.assetCode) {
-            exportMoneyMinor =
-                currSnap.sourceGross - (r.discountMinor ?? BigInt.zero);
-          }
+        if (r.type != RecordType.transfer && parentCat.trim().isEmpty) {
+          parentCat = '其他';
         }
 
         final acc1 = r.type == RecordType.transfer
@@ -1371,6 +1450,181 @@ final class CsvExcelService {
         final acc2 = r.type == RecordType.transfer
             ? (assetsById[r.toAssetId]?.name ?? '')
             : '';
+
+        final extra = RecordExtra.parse(r.extraInfo);
+        final rawSnap = extra.currency;
+        final currSnap = (rawSnap != null && rawSnap.isValid) ? rawSnap : null;
+        String currencyCode;
+        var exportMoneyMinor = r.moneyMinor;
+        var exportDiscountMinor = r.discountMinor;
+        var exportFeeMinor = feeByParentId[r.recordId] ?? BigInt.zero;
+
+        if (r.type == RecordType.transfer) {
+          currencyCode =
+              normalizeCurrency(currSnap?.sourceCode) ??
+              normalizeCurrency(assetsById[r.fromAssetId]?.currency) ??
+              baseCurrency;
+          if (!includeCurrency) {
+            final implicitCurr = acc1.isNotEmpty
+                ? (normalizeCurrency(assetsById[r.fromAssetId]?.currency) ??
+                      baseCurrency)
+                : baseCurrency;
+            if (currencyCode != implicitCurr) {
+              exportMoneyMinor = rates.convert(
+                exportMoneyMinor,
+                currencyCode,
+                implicitCurr,
+              );
+              if (exportDiscountMinor != null &&
+                  exportDiscountMinor > BigInt.zero) {
+                exportDiscountMinor = rates.convert(
+                  exportDiscountMinor,
+                  currencyCode,
+                  implicitCurr,
+                );
+              }
+              if (exportFeeMinor > BigInt.zero) {
+                exportFeeMinor = rates.convert(
+                  exportFeeMinor,
+                  currencyCode,
+                  implicitCurr,
+                );
+              }
+              currencyCode = implicitCurr;
+            }
+          }
+        } else {
+          final assetCurr = acc1.isNotEmpty
+              ? (normalizeCurrency(assetsById[r.assetId]?.currency) ??
+                    baseCurrency)
+              : null;
+          currencyCode =
+              normalizeCurrency(currSnap?.sourceCode) ??
+              assetCurr ??
+              baseCurrency;
+          final snapAc = normalizeCurrency(currSnap?.assetCode);
+          if (currSnap != null &&
+              snapAc != null &&
+              normalizeCurrency(currSnap.sourceCode) != snapAc) {
+            exportMoneyMinor = currSnap.sourceGross.isNegative
+                ? currSnap.sourceGross
+                : currSnap.sourceGross -
+                      (r.discountMinor != null && r.discountMinor! > BigInt.zero
+                          ? r.discountMinor!
+                          : BigInt.zero);
+          }
+          if (!includeCurrency) {
+            // 14-col CSV lacks a currency column: on re-import, rows with an
+            // account use `assetCurr`, while accountless rows use `baseCurrency` (`P1-2`).
+            final implicitCurr = assetCurr ?? baseCurrency;
+            if (currencyCode != implicitCurr) {
+              if (assetCurr != null) {
+                exportMoneyMinor =
+                    (currSnap != null &&
+                        snapAc == assetCurr &&
+                        currSnap.assetNet != null)
+                    ? currSnap.assetNet!
+                    : rates.convert(exportMoneyMinor, currencyCode, assetCurr);
+                if (exportDiscountMinor != null &&
+                    exportDiscountMinor > BigInt.zero) {
+                  exportDiscountMinor =
+                      (currSnap != null &&
+                          snapAc == assetCurr &&
+                          currSnap.assetDiscount != null)
+                      ? currSnap.assetDiscount!
+                      : rates.convert(
+                          exportDiscountMinor,
+                          currencyCode,
+                          assetCurr,
+                        );
+                }
+              } else {
+                exportMoneyMinor =
+                    (currSnap != null &&
+                        normalizeCurrency(currSnap.baseCode) == baseCurrency &&
+                        currSnap.baseAmount != null)
+                    ? currSnap.baseAmount!
+                    : rates.convert(
+                        exportMoneyMinor,
+                        currencyCode,
+                        baseCurrency,
+                      );
+                if (exportDiscountMinor != null &&
+                    exportDiscountMinor > BigInt.zero) {
+                  exportDiscountMinor =
+                      (currSnap != null &&
+                          normalizeCurrency(currSnap.baseCode) ==
+                              baseCurrency &&
+                          currSnap.baseDiscount != null)
+                      ? currSnap.baseDiscount!
+                      : rates.convert(
+                          exportDiscountMinor,
+                          currencyCode,
+                          baseCurrency,
+                        );
+                }
+              }
+              currencyCode = implicitCurr;
+            }
+          }
+        }
+
+        // `P2-1`: Standard 14/15-col CSV has no `feeFromTarget` column, so
+        // target-paid transfer fees (`ltfeei.tff == 1`) export as an independent
+        // `支出` row bound to the target account, preserving dual-account & FX conservation.
+        final splitFees = targetPaidFeesByParentId[r.recordId];
+        if (splitFees != null) {
+          for (final feeRec in splitFees) {
+            final feeSnap = RecordExtra.parse(feeRec.extraInfo).currency;
+            final feeAsset = assetsById[feeRec.assetId];
+            final feeAccName = feeAsset?.name ?? acc2;
+            var feeCurr =
+                normalizeCurrency(feeSnap?.assetCode) ??
+                normalizeCurrency(feeAsset?.currency) ??
+                baseCurrency;
+            var splitFeeMinor = feeRec.moneyMinor;
+            if (!includeCurrency) {
+              final implicitFeeCurr = feeAccName.isNotEmpty
+                  ? (normalizeCurrency(feeAsset?.currency) ?? baseCurrency)
+                  : baseCurrency;
+              if (feeCurr != implicitFeeCurr) {
+                splitFeeMinor =
+                    (feeSnap != null &&
+                        feeSnap.isValid &&
+                        normalizeCurrency(feeSnap.baseCode) ==
+                            implicitFeeCurr &&
+                        feeSnap.baseAmount != null)
+                    ? feeSnap.baseAmount!
+                    : rates.convert(splitFeeMinor, feeCurr, implicitFeeCurr);
+                feeCurr = implicitFeeCurr;
+              }
+            }
+            exportInputs.add(
+              CsvExportRowInput(
+                recordTimeMs: feeRec.recordTime,
+                type: RecordType.expense,
+                bookName: bookName,
+                parentCategoryName: '手续费',
+                subCategoryName: '',
+                moneyMinor: splitFeeMinor,
+                currencyCode: feeCurr,
+                accountName: feeAccName,
+                targetAccountName: '',
+                remark: feeRec.remark.trim().isNotEmpty
+                    ? feeRec.remark
+                    : (r.remark.trim().isNotEmpty ? r.remark : '转账手续费'),
+                tags:
+                    tagsByRecordId[feeRec.recordId] ??
+                    tagsByRecordId[r.recordId] ??
+                    const [],
+                feeMinor: BigInt.zero,
+                discountMinor: null,
+                excludeBudget: feeRec.excludeBudget,
+                excludeExIn: feeRec.excludeExIn,
+              ),
+            );
+          }
+        }
 
         exportInputs.add(
           CsvExportRowInput(
@@ -1385,8 +1639,8 @@ final class CsvExcelService {
             targetAccountName: acc2,
             remark: r.remark,
             tags: tagsByRecordId[r.recordId] ?? const [],
-            feeMinor: feeByParentId[r.recordId] ?? BigInt.zero,
-            discountMinor: r.discountMinor,
+            feeMinor: exportFeeMinor,
+            discountMinor: exportDiscountMinor,
             excludeBudget: r.excludeBudget,
             excludeExIn: r.excludeExIn,
           ),
@@ -1537,9 +1791,16 @@ final class CsvExcelService {
     final canonicalRoot = p.normalize(dir.absolute.path);
 
     for (final name in candidateNames) {
-      if (stillReferenced.contains(name)) continue;
+      if (stillReferenced.contains(name) ||
+          BillAttachmentService.isDraftPinned(name)) {
+        continue;
+      }
       try {
         final safe = validateAttachmentFileName(name);
+        if (stillReferenced.contains(safe) ||
+            BillAttachmentService.isDraftPinned(safe)) {
+          continue;
+        }
         final filePath = p.normalize(p.join(canonicalRoot, safe));
         if (p.dirname(filePath) != canonicalRoot) continue;
         final file = File(filePath);

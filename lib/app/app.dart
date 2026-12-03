@@ -318,221 +318,173 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   }) async {
     if (_disposed || !mounted) return;
     try {
-      final path = router.routeInformationProvider.value.uri.path;
-      final segs = path.split('/').where((s) => s.isNotEmpty).toList();
-      if (segs.length < 2) return;
+      Future<String?> checkDanglingFallback(List<String> segs) async {
+        if (segs.length < 2) return null;
+        final isEditRoute = segs.last == 'edit';
 
-      final isEditRoute = segs.last == 'edit';
-
-      if (segs[0] == 'record' && segs[1] != 'new') {
-        final recordId = segs[1];
-        if (isEditRoute && isFullReplace) {
-          router.go('/');
-          return;
-        }
-        final row = await (db.select(
-          db.records,
-        )..where((t) => t.recordId.equals(recordId))).getSingleOrNull();
-        if (row == null && !_disposed && mounted) {
-          router.go('/');
-        }
-        return;
-      }
-
-      if (segs[0] == 'assets') {
-        final assetId = int.tryParse(segs[1]);
-        if (assetId == null) return;
-        if (isEditRoute && isFullReplace) {
-          router.go('/assets');
-          return;
-        }
-        final row = await (db.select(
-          db.assets,
-        )..where((t) => t.id.equals(assetId))).getSingleOrNull();
-        if (row == null && !_disposed && mounted) {
-          router.go('/assets');
-        }
-        return;
-      }
-
-      if (segs[0] == 'debts') {
-        final debtId = int.tryParse(segs[1]);
-        if (debtId == null) return;
-        if (isEditRoute && isFullReplace) {
-          router.go('/debts');
-          return;
-        }
-        final row = await (db.select(
-          db.assets,
-        )..where((t) => t.id.equals(debtId))).getSingleOrNull();
-        if ((row == null || row.type != AssetType.debt) &&
-            !_disposed &&
-            mounted) {
-          router.go('/debts');
-        }
-        return;
-      }
-
-      if (segs[0] == 'installments') {
-        final instId = int.tryParse(segs[1]);
-        if (instId == null) return;
-        if (isEditRoute && isFullReplace) {
-          router.go('/installments');
-          return;
-        }
-        final row = await (db.select(
-          db.installments,
-        )..where((t) => t.id.equals(instId))).getSingleOrNull();
-        if (row == null && !_disposed && mounted) {
-          router.go('/installments');
-        }
-        return;
-      }
-
-      if (segs[0] == 'periodic') {
-        final periodId = int.tryParse(segs[1]);
-        if (periodId == null) return;
-        if (isEditRoute && isFullReplace) {
-          router.go('/periodic');
-          return;
-        }
-        final row = await (db.select(
-          db.recordPeriods,
-        )..where((t) => t.id.equals(periodId))).getSingleOrNull();
-        if (row == null && !_disposed && mounted) {
-          router.go('/periodic');
-        }
-        return;
-      }
-
-      if (segs[0] == 'savings') {
-        final planId = int.tryParse(segs[1]);
-        if (planId == null) return;
-        if (isEditRoute && isFullReplace) {
-          router.go('/savings');
-          return;
-        }
-        final row = await (db.select(
-          db.moneySavePlans,
-        )..where((t) => t.id.equals(planId))).getSingleOrNull();
-        if (row == null && !_disposed && mounted) {
-          router.go('/savings');
-        }
-        return;
-      }
-
-      if (segs[0] == 'deposits' && segs.length >= 3) {
-        final assetId = int.tryParse(segs[1]);
-        if (assetId == null) return;
-        if (isFullReplace) {
-          router.go('/deposits');
-          return;
-        }
-        final row = await (db.select(
-          db.assets,
-        )..where((t) => t.id.equals(assetId))).getSingleOrNull();
-        if (row == null && !_disposed && mounted) {
-          router.go('/deposits');
-        }
-        return;
-      }
-
-      if (segs[0] == 'stats' && segs.length >= 3) {
-        if (segs[1] == 'category') {
-          final catId = int.tryParse(segs[2]);
-          if (catId == null) return;
+        if (segs[0] == 'record' && segs[1] != 'new') {
+          final recordId = segs[1];
+          if (isEditRoute && isFullReplace) return '/';
           final row = await (db.select(
-            db.recordCategories,
-          )..where((t) => t.id.equals(catId))).getSingleOrNull();
-          if (row == null && !_disposed && mounted) {
-            router.go('/stats/category');
-          }
-          return;
+            db.records,
+          )..where((t) => t.recordId.equals(recordId))).getSingleOrNull();
+          return row == null ? '/' : null;
         }
-        if (segs[1] == 'tag') {
-          final tagId = segs[2];
+
+        if (segs[0] == 'assets') {
+          final assetId = int.tryParse(segs[1]);
+          if (assetId == null) return null;
+          if (isEditRoute && isFullReplace) return '/assets';
           final row = await (db.select(
-            db.tags,
-          )..where((t) => t.tagId.equals(tagId))).getSingleOrNull();
-          if (row == null && !_disposed && mounted) {
-            router.go('/stats/tags');
+            db.assets,
+          )..where((t) => t.id.equals(assetId))).getSingleOrNull();
+          return row == null ? '/assets' : null;
+        }
+
+        if (segs[0] == 'debts') {
+          final debtId = int.tryParse(segs[1]);
+          if (debtId == null) return null;
+          if (isEditRoute && isFullReplace) return '/debts';
+          final row = await (db.select(
+            db.assets,
+          )..where((t) => t.id.equals(debtId))).getSingleOrNull();
+          return (row == null || row.type != AssetType.debt) ? '/debts' : null;
+        }
+
+        if (segs[0] == 'installments') {
+          final instId = int.tryParse(segs[1]);
+          if (instId == null) return null;
+          if (isEditRoute && isFullReplace) return '/installments';
+          final row = await (db.select(
+            db.installments,
+          )..where((t) => t.id.equals(instId))).getSingleOrNull();
+          return row == null ? '/installments' : null;
+        }
+
+        if (segs[0] == 'periodic') {
+          final periodId = int.tryParse(segs[1]);
+          if (periodId == null) return null;
+          if (isEditRoute && isFullReplace) return '/periodic';
+          final row = await (db.select(
+            db.recordPeriods,
+          )..where((t) => t.id.equals(periodId))).getSingleOrNull();
+          return row == null ? '/periodic' : null;
+        }
+
+        if (segs[0] == 'savings') {
+          final planId = int.tryParse(segs[1]);
+          if (planId == null) return null;
+          if (isEditRoute && isFullReplace) return '/savings';
+          final row = await (db.select(
+            db.moneySavePlans,
+          )..where((t) => t.id.equals(planId))).getSingleOrNull();
+          return row == null ? '/savings' : null;
+        }
+
+        if (segs[0] == 'deposits' && segs.length >= 3) {
+          final assetId = int.tryParse(segs[1]);
+          if (assetId == null) return null;
+          if (isFullReplace) return '/deposits';
+          final row = await (db.select(
+            db.assets,
+          )..where((t) => t.id.equals(assetId))).getSingleOrNull();
+          return row == null ? '/deposits' : null;
+        }
+
+        if (segs[0] == 'stats' && segs.length >= 3) {
+          if (segs[1] == 'category') {
+            final catId = int.tryParse(segs[2]);
+            if (catId == null) return null;
+            final row = await (db.select(
+              db.recordCategories,
+            )..where((t) => t.id.equals(catId))).getSingleOrNull();
+            return row == null ? '/stats/category' : null;
           }
-          return;
+          if (segs[1] == 'tag') {
+            final tagId = segs[2];
+            final row = await (db.select(
+              db.tags,
+            )..where((t) => t.tagId.equals(tagId))).getSingleOrNull();
+            return row == null ? '/stats/tags' : null;
+          }
         }
+
+        if (segs[0] == 'import' && segs.length >= 3 && segs[1] == 'batches') {
+          final batchId = int.tryParse(segs[2]);
+          if (batchId == null) return null;
+          final row = await (db.select(
+            db.importPlatforms,
+          )..where((t) => t.id.equals(batchId))).getSingleOrNull();
+          return row == null ? '/import/batches' : null;
+        }
+
+        if (segs[0] == 'wishes' && segs[1] != 'new') {
+          final wishId = segs[1];
+          if (isEditRoute && isFullReplace) return '/wishes';
+          final row = await (db.select(
+            db.wishes,
+          )..where((t) => t.id.equals(wishId))).getSingleOrNull();
+          return row == null ? '/wishes' : null;
+        }
+
+        if (segs[0] == 'notes' && segs[1] != 'new' && segs[1] != 'trash') {
+          final noteId = int.tryParse(segs[1]);
+          if (noteId == null) return null;
+          if (isEditRoute && isFullReplace) return '/notes';
+          final row = await (db.select(
+            db.notes,
+          )..where((t) => t.id.equals(noteId))).getSingleOrNull();
+          return row == null ? '/notes' : null;
+        }
+
+        if (segs[0] == 'templates' && segs[1] != 'new') {
+          final tplId = int.tryParse(segs[1]);
+          if (tplId == null) return null;
+          if (isEditRoute && isFullReplace) return '/templates';
+          final row = await (db.select(
+            db.recordTemplates,
+          )..where((t) => t.id.equals(tplId))).getSingleOrNull();
+          return row == null ? '/templates' : null;
+        }
+
+        if (segs[0] == 'bank-cards' && segs[1] != 'new') {
+          final cardId = int.tryParse(segs[1]);
+          if (cardId == null) return null;
+          if (isEditRoute && isFullReplace) return '/bank-cards';
+          final row = await (db.select(
+            db.bankCards,
+          )..where((t) => t.id.equals(cardId))).getSingleOrNull();
+          return row == null ? '/bank-cards' : null;
+        }
+
+        return null;
       }
 
-      if (segs[0] == 'import' && segs.length >= 3 && segs[1] == 'batches') {
-        final batchId = int.tryParse(segs[2]);
-        if (batchId == null) return;
-        final row = await (db.select(
-          db.importPlatforms,
-        )..where((t) => t.id.equals(batchId))).getSingleOrNull();
-        if (row == null && !_disposed && mounted) {
-          router.go('/import/batches');
+      // Prefer popping pushed imperative detail/edit routes first so any
+      // underlying `/workspace` shell stays intact (`P1-3`).
+      const maxPopAttempts = 8;
+      for (var guard = 0; guard <= maxPopAttempts; guard++) {
+        if (_disposed || !mounted) return;
+        final topPath = _effectiveTopRouteUri.path;
+        final segs = topPath.split('/').where((s) => s.isNotEmpty).toList();
+        final fallback = await checkDanglingFallback(segs);
+        if (fallback == null || _disposed || !mounted) return;
+        if (guard < maxPopAttempts && router.canPop()) {
+          router.pop();
+          continue;
+        }
+        final rawTop = _currentTopRouteUri;
+        if (rawTop.path == '/workspace') {
+          router.go(
+            Uri(
+              path: '/workspace',
+              queryParameters: <String, String>{'target': fallback},
+            ).toString(),
+          );
+        } else {
+          router.go(fallback);
         }
         return;
-      }
-
-      if (segs[0] == 'wishes' && segs[1] != 'new') {
-        final wishId = segs[1];
-        if (isEditRoute && isFullReplace) {
-          router.go('/wishes');
-          return;
-        }
-        final row = await (db.select(
-          db.wishes,
-        )..where((t) => t.id.equals(wishId))).getSingleOrNull();
-        if (row == null && !_disposed && mounted) {
-          router.go('/wishes');
-        }
-        return;
-      }
-
-      if (segs[0] == 'notes' && segs[1] != 'new' && segs[1] != 'trash') {
-        final noteId = int.tryParse(segs[1]);
-        if (noteId == null) return;
-        if (isEditRoute && isFullReplace) {
-          router.go('/notes');
-          return;
-        }
-        final row = await (db.select(
-          db.notes,
-        )..where((t) => t.id.equals(noteId))).getSingleOrNull();
-        if (row == null && !_disposed && mounted) {
-          router.go('/notes');
-        }
-        return;
-      }
-
-      if (segs[0] == 'templates' && segs[1] != 'new') {
-        final tplId = int.tryParse(segs[1]);
-        if (tplId == null) return;
-        if (isEditRoute && isFullReplace) {
-          router.go('/templates');
-          return;
-        }
-        final row = await (db.select(
-          db.recordTemplates,
-        )..where((t) => t.id.equals(tplId))).getSingleOrNull();
-        if (row == null && !_disposed && mounted) {
-          router.go('/templates');
-        }
-        return;
-      }
-
-      if (segs[0] == 'bank-cards' && segs[1] != 'new') {
-        final cardId = int.tryParse(segs[1]);
-        if (cardId == null) return;
-        if (isEditRoute && isFullReplace) {
-          router.go('/bank-cards');
-          return;
-        }
-        final row = await (db.select(
-          db.bankCards,
-        )..where((t) => t.id.equals(cardId))).getSingleOrNull();
-        if (row == null && !_disposed && mounted) {
-          router.go('/bank-cards');
-        }
       }
     } catch (_) {
       // Non-blocking route safety fallback.
@@ -669,8 +621,8 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   void _notifyBackgroundSyncConflictSafely(CloudSyncOutcome outcome) {
     if (_disposed || !mounted) return;
     try {
-      final currentUri = router.routeInformationProvider.value.uri.toString();
-      if (currentUri.startsWith('/backup')) {
+      final currentPath = _effectiveTopRouteUri.path;
+      if (currentPath == '/backup' || currentPath.startsWith('/backup/')) {
         return;
       }
       final navContext = router.routerDelegate.navigatorKey.currentContext;
@@ -786,7 +738,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       case AutoBillSharedPayloadKind.text:
       case AutoBillSharedPayloadKind.image:
         ref.read(pendingSharedPayloadProvider.notifier).push(payload);
-        final currentPath = _currentTopRouteUri.path;
+        final currentPath = _effectiveTopRouteUri.path;
         if (currentPath != '/automation/smart-bill') {
           _handleLaunchRoute('/automation/smart-bill');
         }
@@ -894,6 +846,22 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     return router.routeInformationProvider.value.uri;
   }
 
+  /// Resolves the logical active route URI, unwrapping `/workspace?target=...`
+  /// when the top route is the desktop/tablet workspace shell (`P1-3`).
+  Uri get _effectiveTopRouteUri {
+    final top = _currentTopRouteUri;
+    if (top.path == '/workspace') {
+      final target = top.queryParameters['target'];
+      if (target != null && target.trim().isNotEmpty) {
+        final parsed = Uri.tryParse(target.trim());
+        if (parsed != null && parsed.path.isNotEmpty) {
+          return parsed;
+        }
+      }
+    }
+    return top;
+  }
+
   void _handleLaunchRoute(String? route) {
     if (_disposed || !mounted || route == null || route.isEmpty) return;
     _didHandleStartupExternalLaunch = true;
@@ -907,7 +875,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       _autoOpenedStartupRecordEditor = false;
       _userInteractedWithAutoOpenedEditor = false;
       if (current == route) return;
-    } else if (current == route) {
+    } else if (current == route || _effectiveTopRouteUri.toString() == route) {
       return;
     }
     if (route == '/' ||

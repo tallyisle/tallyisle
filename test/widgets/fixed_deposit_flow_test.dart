@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/app/providers.dart';
+import 'package:tallyisle/core/failure.dart';
 import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/deposit/fixed_deposit_service.dart';
@@ -205,20 +206,37 @@ void main() {
       });
       expect(records.single.remark, '定期存款收益：已结清改备注');
 
-      // Tap settled income chip while record is alive -> opens RecordDetailPage!
+      // Tap settled income chip while record is alive -> opens RecordDetailPage (with delete hidden per P1-6)!
       await tester.tap(find.byKey(Key('deposit_income_chip_${hostId}_0')));
       await settle(tester);
       expect(find.text('账单详情'), findsOneWidget);
+      expect(find.byKey(const Key('delete')), findsNothing);
       await tester.tap(find.byType(BackButton));
       await settle(tester);
 
-      // Delete income record manually, then tap settled income chip -> shows '账单已不存在'
+      // P1-6: Direct LedgerService.deleteRecord is blocked; simulate legacy missing row to verify chip fallback
+      Failure? deleteBlocked;
       await tester.runAsync(() async {
-        await ledger.deleteRecord(
-          commandId: 'del-inc-bill',
-          recordId: records.single.recordId,
-        );
+        try {
+          await ledger.deleteRecord(
+            commandId: 'del-inc-bill',
+            recordId: records.single.recordId,
+          );
+        } on Failure catch (f) {
+          deleteBlocked = f;
+        }
+        await db.transaction(() async {
+          await (db.delete(
+            db.records,
+          )..where((t) => t.recordId.equals(records.single.recordId))).go();
+          await (db.update(db.assets)..where((t) => t.id.equals(hostId))).write(
+            AssetsCompanion(
+              balanceMinor: Value(Money.parse('10000.00').storageMinor),
+            ),
+          );
+        });
       });
+      expect(deleteBlocked, isNotNull);
       await settle(tester);
 
       await tester.tap(find.byKey(Key('deposit_income_chip_${hostId}_0')));

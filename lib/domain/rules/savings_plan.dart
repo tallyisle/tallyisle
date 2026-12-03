@@ -4,7 +4,7 @@ import '../../core/failure.dart';
 import '../../core/money.dart';
 import '../ledger/record_extra.dart';
 import 'asset_overview.dart' show RateTable, normalizeCurrency;
-import 'currency_rates.dart' show baseCurrency, billSnapshot;
+import 'currency_rates.dart' show baseCurrency, transferSnapshot;
 
 /// Plan mode codes stored in `money_save_plan.plan_type` (savings-plan.md §2, R1).
 abstract final class SavingsPlanType {
@@ -861,11 +861,11 @@ SavingsTransferQuote quoteSavingsTransfer({
     throw const Failure(FailureCode.validation, '折算后转账金额须大于 0');
   }
 
-  final snapshot = billSnapshot(
+  final snapshot = transferSnapshot(
     source: fCurr,
-    sourceMinor: Money.minor(fromMinor, fCurr).storageMinor,
-    account: tCurr,
-    assetMinor: Money.minor(toMinor, tCurr).storageMinor,
+    actualOutMinor: Money.minor(fromMinor, fCurr).storageMinor,
+    target: tCurr,
+    targetInMinor: Money.minor(toMinor, tCurr).storageMinor,
     rates: rateTable,
   );
 

@@ -370,6 +370,7 @@ final class InstallmentService {
     ['installment-post-period-v1', installmentId, period, recordTimeMs],
     () async {
       final inst = await _requireInstallment(installmentId);
+      final extra = InstallmentExtra.parse(inst.exi);
       final credited = parseCreditedPeriods(
         inst.credited,
         maxPeriod: inst.periods,
@@ -377,6 +378,14 @@ final class InstallmentService {
       final targetPeriod = period ?? inst.nextPeriod;
       if (targetPeriod < 1 || targetPeriod > inst.periods) {
         throw const Failure(FailureCode.validation, '该分期已全部入账');
+      }
+      if (extra.settledEarly &&
+          extra.settledPeriod != null &&
+          targetPeriod > extra.settledPeriod!) {
+        throw Failure(
+          FailureCode.validation,
+          '该期已随第 ${extra.settledPeriod} 期合并提前结清，无需单独入账',
+        );
       }
 
       final alreadyCredited = credited.contains(targetPeriod);
@@ -410,19 +419,46 @@ final class InstallmentService {
         creditedPeriods: credited,
       );
       final item = schedule[targetPeriod - 1];
+      final isEarlySettleRepost =
+          extra.settledEarly &&
+          extra.settledPeriod != null &&
+          targetPeriod == extra.settledPeriod;
+      final BigInt postPrincipalMinor;
+      final BigInt postFeeMinor;
+      final String principalRemark;
+      final String feeRemark;
+      if (isEarlySettleRepost) {
+        var mergedPrincipal = BigInt.zero;
+        for (var p = targetPeriod; p <= inst.periods; p++) {
+          mergedPrincipal += schedule[p - 1].principalMinor;
+        }
+        postPrincipalMinor = extra.settledPrincipalMinor ?? mergedPrincipal;
+        postFeeMinor = extra.settledFeeMinor ?? BigInt.zero;
+        final baseRemark = '${inst.name}（提前结清）';
+        principalRemark = baseRemark;
+        feeRemark = '$baseRemark手续费';
+      } else {
+        postPrincipalMinor = item.principalMinor;
+        postFeeMinor = item.feeMinor;
+        principalRemark = '${inst.name} ($targetPeriod/${inst.periods}期)';
+        feeRemark = '${inst.name} ($targetPeriod/${inst.periods}期手续费)';
+      }
       final effectiveTime =
-          recordTimeMs ?? (alreadyCredited ? item.plannedDateMs : _now());
+          recordTimeMs ??
+          (isEarlySettleRepost
+              ? (extra.settledAt ?? item.plannedDateMs)
+              : (alreadyCredited ? item.plannedDateMs : _now()));
 
       final createdIds = await _insertPeriodBillsInTx(
         inst: inst,
         asset: asset,
         rates: rates,
         period: targetPeriod,
-        principalMinor: item.principalMinor,
-        feeMinor: item.feeMinor,
+        principalMinor: postPrincipalMinor,
+        feeMinor: postFeeMinor,
         recordTimeMs: effectiveTime,
-        principalRemark: '${inst.name} ($targetPeriod/${inst.periods}期)',
-        feeRemark: '${inst.name} ($targetPeriod/${inst.periods}期手续费)',
+        principalRemark: principalRemark,
+        feeRemark: feeRemark,
       );
 
       final newCredited = {...credited, targetPeriod}.toList()..sort();
@@ -1183,7 +1219,7 @@ final class InstallmentService {
     List<int> creditedPeriods,
   ) async {
     final extra = InstallmentExtra.parse(inst.exi);
-    if (extra.settledEarly) return;
+    if (extra.settledEarly && extra.settledPeriod == null) return;
     final liveRows = await db
         .customSelect(
           'SELECT installment FROM record WHERE installment LIKE ?',
@@ -1196,11 +1232,7 @@ final class InstallmentService {
             case final p? when p.installmentId == inst.id)
           p.period,
     };
-    final effectiveCredited = <int>[
-      for (final p in creditedPeriods)
-        if (livePeriods.contains(p)) p,
-    ];
-    final schedule = buildInstallmentSchedule(
+    final effective = computeEffectiveLiveInstallmentLiability(
       installmentId: inst.id,
       principalMinor: inst.principalMinor,
       periods: inst.periods,
@@ -1209,22 +1241,17 @@ final class InstallmentService {
       calWay: inst.calWay,
       remainderIn: inst.remainderIn,
       startDateMs: inst.startDate,
-      creditedPeriods: effectiveCredited,
-    );
-    final progress = computeInstallmentProgress(
-      schedule: schedule,
-      principalMinor: inst.principalMinor,
-      chargeMinor: inst.chargeMinor,
-      startDateMs: inst.startDate,
-      currentNextPeriod: 1,
+      creditedPeriods: creditedPeriods,
+      livePeriods: livePeriods,
+      extra: extra,
     );
     await _syncCreditAssetInTx(
       assetId: inst.assetId,
       installmentId: inst.id,
       exi: inst.exi,
-      remainingPrincipalMinor: progress.remainingPrincipalMinor,
-      remainingFeeMinor: progress.remainingFeeMinor,
-      isFinished: progress.isFinished,
+      remainingPrincipalMinor: effective.remainingPrincipalMinor,
+      remainingFeeMinor: effective.remainingFeeMinor,
+      isFinished: effective.isFinished,
     );
   }
 }

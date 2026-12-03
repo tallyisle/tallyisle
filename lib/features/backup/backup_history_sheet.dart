@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/adaptive.dart';
 import '../../core/failure.dart';
+import '../../data/backup/tally_backup_service.dart'
+    show isRestoreProtectionArchiveFailure;
 import '../../data/backup/webdav_client.dart';
 import '../../domain/rules/cloud_sync_rules.dart';
 import '../../domain/rules/tally_backup.dart';
@@ -252,9 +254,30 @@ class _BackupHistoryManagementDialogState
     });
     try {
       final service = await ref.read(tallyBackupServiceProvider.future);
-      final manifest = _isCloud
-          ? await service.restoreActiveCloudBackup(item.fileName)
-          : await service.restoreLocalBackup(item.fileName);
+      TallyManifest manifest;
+      try {
+        manifest = _isCloud
+            ? await service.restoreActiveCloudBackup(item.fileName)
+            : await service.restoreLocalBackup(item.fileName);
+      } catch (e) {
+        if (!isRestoreProtectionArchiveFailure(e) || !mounted) rethrow;
+        final forceOk = await confirm(
+          context,
+          title: '保护包保存失败，仍要强制恢复？',
+          message: '${safeMessage(e)}\n\n如选择“强制覆盖”，当前本机未备份的增量数据将无法找回。',
+          ok: '强制覆盖',
+        );
+        if (!forceOk || !mounted) return;
+        manifest = _isCloud
+            ? await service.restoreActiveCloudBackup(
+                item.fileName,
+                allowOverwriteWithoutProtection: true,
+              )
+            : await service.restoreLocalBackup(
+                item.fileName,
+                allowOverwriteWithoutProtection: true,
+              );
+      }
       if (!mounted) return;
       await invalidateAllAfterDatabaseReplace(ref);
       if (!mounted) return;

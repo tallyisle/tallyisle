@@ -607,7 +607,7 @@ class _PeriodScheduleCard extends StatelessWidget {
         records.isEmpty &&
         extra.settledEarly &&
         extra.settledPeriod != null &&
-        item.period != extra.settledPeriod;
+        item.period > extra.settledPeriod!;
 
     return Card(
       key: Key('period_item_${item.period}'),

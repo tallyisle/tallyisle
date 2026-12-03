@@ -71,6 +71,7 @@ final class HealthRecordRow {
     required this.type,
     this.subType = RecordDirection.none,
     required this.moneyMinor,
+    this.discountMinor,
     required this.recordTime,
     this.createDate,
     this.recordCatId = noRef,
@@ -87,6 +88,7 @@ final class HealthRecordRow {
   final int type;
   final int subType;
   final BigInt moneyMinor;
+  final BigInt? discountMinor;
   final int recordTime;
   final int? createDate;
   final int recordCatId;
@@ -618,6 +620,56 @@ DataHealthReport evaluateDataHealth({
     }
     parsedCurrencyByRecordId[r.recordId] = currSnapshot;
 
+    if (r.discountMinor != null && r.discountMinor! < BigInt.zero) {
+      issues.add(
+        DataHealthIssue(
+          kind: DataHealthIssueKind.invalidRecord,
+          severity: DataHealthSeverity.error,
+          title: '账单优惠金额为负数',
+          description:
+              '账单 ${r.recordId} 的 discount_minor (${r.discountMinor}) 小于 0。',
+          repairable: false,
+          recordId: r.recordId,
+        ),
+      );
+    } else if (r.discountMinor != null &&
+        r.discountMinor! > BigInt.zero &&
+        r.type != RecordType.expense &&
+        r.type != RecordType.income &&
+        r.type != RecordType.transfer &&
+        r.type != RecordType.repay) {
+      issues.add(
+        DataHealthIssue(
+          kind: DataHealthIssueKind.invalidRecord,
+          severity: DataHealthSeverity.warning,
+          title: '非优惠账单类型携带优惠金额',
+          description:
+              '账单 ${r.recordId} (type=${r.type}) 不支持优惠，但存在正 discount_minor (${r.discountMinor})。',
+          repairable: false,
+          recordId: r.recordId,
+        ),
+      );
+    } else if (r.discountMinor != null &&
+        r.discountMinor! > BigInt.zero &&
+        ((r.type == RecordType.transfer &&
+                (currSnapshot == null ||
+                    !currSnapshot.isValid ||
+                    currSnapshot.assetNet == null)) ||
+            (r.type == RecordType.repay &&
+                (currSnapshot == null || !currSnapshot.isValid)))) {
+      issues.add(
+        DataHealthIssue(
+          kind: DataHealthIssueKind.invalidRecord,
+          severity: DataHealthSeverity.warning,
+          title: '立减转账/还款账单缺失到账快照',
+          description:
+              '账单 ${r.recordId} 含正立减金额但缺失有效的 extra_info.curr 快照，可能影响转入到账或债务冲抵核对。',
+          repairable: false,
+          recordId: r.recordId,
+        ),
+      );
+    }
+
     if (r.relInfo != null && r.relInfo!.trim().isNotEmpty) {
       try {
         final rel = RecordRelations.parse(r.relInfo);
@@ -846,13 +898,7 @@ DataHealthReport evaluateDataHealth({
                 inst.credited,
                 maxPeriod: inst.periods,
               );
-              final effectiveCredited = extra.settledEarly
-                  ? credited
-                  : <int>[
-                      for (final p in credited)
-                        if (livePeriodsByInst[inst.id]?.contains(p) == true) p,
-                    ];
-              final schedule = buildInstallmentSchedule(
+              final effective = computeEffectiveLiveInstallmentLiability(
                 installmentId: inst.id,
                 principalMinor: inst.principalMinor,
                 periods: inst.periods,
@@ -861,25 +907,19 @@ DataHealthReport evaluateDataHealth({
                 calWay: inst.calWay,
                 remainderIn: inst.remainderIn,
                 startDateMs: inst.startDate,
-                creditedPeriods: effectiveCredited,
+                creditedPeriods: credited,
+                livePeriods: livePeriodsByInst[inst.id] ?? const <int>{},
+                extra: extra,
               );
-              final progress = computeInstallmentProgress(
-                schedule: schedule,
-                principalMinor: inst.principalMinor,
-                chargeMinor: inst.chargeMinor,
-                startDateMs: inst.startDate,
-                currentNextPeriod: 1,
-              );
-              final finished = extra.settledEarly || progress.isFinished;
-              if (!finished) {
-                expectedUncredited += progress.remainingTotalMinor;
+              if (!effective.isFinished) {
+                expectedUncredited += effective.remainingTotalMinor;
               }
               expectedCiJson = syncCreditInfoInstallment(
                 currentCreditInfoJson: expectedCiJson,
                 installmentId: inst.id,
-                remainingPrincipalMinor: progress.remainingPrincipalMinor,
-                remainingFeeMinor: progress.remainingFeeMinor,
-                isFinished: finished,
+                remainingPrincipalMinor: effective.remainingPrincipalMinor,
+                remainingFeeMinor: effective.remainingFeeMinor,
+                isFinished: effective.isFinished,
                 principalCounted: extra.principalCounted,
                 interestCounted: extra.interestCounted,
               );
@@ -1198,6 +1238,42 @@ DataHealthReport evaluateDataHealth({
             expectedSavedMinor: sum,
           ),
         );
+      }
+    }
+  }
+
+  // 5b. Check early-settled installment surviving settlement record (`P1-5`).
+  if (installments != null) {
+    final allLivePeriodsByInst = <int, Set<int>>{};
+    for (final r in records) {
+      final parsedKey = parseInstallmentRecordKey(r.installment);
+      if (parsedKey != null) {
+        (allLivePeriodsByInst[parsedKey.installmentId] ??= <int>{}).add(
+          parsedKey.period,
+        );
+      }
+    }
+    for (final inst in installments) {
+      try {
+        final extra = InstallmentExtra.parse(inst.exi);
+        final sp = extra.settledPeriod;
+        if (extra.settledEarly &&
+            sp != null &&
+            allLivePeriodsByInst[inst.id]?.contains(sp) != true) {
+          issues.add(
+            DataHealthIssue(
+              kind: DataHealthIssueKind.brokenRelationLink,
+              severity: DataHealthSeverity.warning,
+              title: '提前结清分期「${inst.name}」结清账单缺失',
+              description:
+                  '分期计划(id=${inst.id}) 已标记于第 $sp 期提前结清，但未找到对应的结清入账流水 (${inst.id}-$sp)。',
+              repairable: false,
+              assetId: inst.assetId != noRef ? inst.assetId : null,
+            ),
+          );
+        }
+      } on Failure {
+        // Malformed `exi` is already reported by auxiliary/credit checks.
       }
     }
   }

@@ -510,7 +510,13 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
     final theme = Theme.of(context);
     final currencies = ref.watch(currenciesProvider).value ?? const [];
     final assets = (ref.watch(assetsProvider).value ?? const <Asset>[])
-        .where((a) => a.type != AssetType.credit && a.id != widget.assetId)
+        .where(
+          (a) =>
+              a.type != AssetType.credit &&
+              a.type != AssetType.debt &&
+              a.id != widget.assetId &&
+              (a.status == AssetStatus.active || a.id == repayAssetId),
+        )
         .toList();
     final currentOriginal =
         editing &&

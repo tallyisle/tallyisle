@@ -5,6 +5,7 @@ import 'package:tallyisle/core/failure.dart';
 import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/asset_overview.dart';
+import 'package:tallyisle/domain/rules/currency_rates.dart';
 import 'package:tallyisle/domain/rules/fixed_deposit.dart';
 
 BigInt y(String amount) => Money.parse(amount).storageMinor;
@@ -196,6 +197,55 @@ void main() {
         expect(plan.sourceMoneyMinor, BigInt.from(1300)); // 13.00 USD
         expect(plan.targetCurrency, 'CNY');
         expect(plan.targetMoneyMinor, BigInt.from(10000)); // 100.00 CNY
+      },
+    );
+
+    test(
+      'P3-3: Mode A snapshot delegates to transferSnapshot anchoring curr.bm to outbound fromCurr',
+      () {
+        // USD = 7.20 CNY (rateToAnchor = 1/7.20), EUR = 8.00 CNY (rateToAnchor = 1/8.00).
+        // Principal = 100.01 USD (10001 minor):
+        // - sourceMinor (EUR) = round(10001 * 7.20 / 8.00) = round(9000.9) = 9001 (€90.01)
+        // - baseMinor (from depCurr USD -> CNY) = round(10001 * 7.20) = 72007 (¥720.07)
+        // - transferSnapshot bm (from outbound EUR -> CNY) = round(9001 * 8.00) = 72008 (¥720.08)
+        final fxRates = RateTable.usable([
+          (code: 'USD', rateToAnchor: rateToAnchorFromPrice('7.20')),
+          (code: 'EUR', rateToAnchor: rateToAnchorFromPrice('8.00')),
+        ]);
+        final plan = buildModeATransferPlan(
+          principalMinor: BigInt.from(10001),
+          depositCurrency: 'USD',
+          fromAssetCurrency: 'EUR',
+          targetAssetCurrency: 'USD',
+          rates: fxRates,
+        );
+        final canonical = transferSnapshot(
+          source: 'EUR',
+          actualOutMinor: plan.sourceMoneyMinor,
+          target: 'USD',
+          targetInMinor: plan.targetMoneyMinor,
+          rates: fxRates,
+        )!;
+        expect(plan.sourceMoneyMinor, BigInt.from(9001));
+        expect(plan.targetMoneyMinor, BigInt.from(10001));
+        expect(plan.baseMoneyMinor, BigInt.from(72007));
+        expect(plan.snapshot, isNotNull);
+        expect(plan.snapshot!.sourceCode, 'EUR');
+        expect(plan.snapshot!.assetCode, 'USD');
+        expect(plan.snapshot!.baseAmount, BigInt.from(72008));
+        expect(plan.snapshot!.baseAmount, canonical.baseAmount);
+
+        // CNY -> CNY Mode A transfer with foreign depositCurrency omits redundant snapshot.
+        final cnyTransfer = buildModeATransferPlan(
+          principalMinor: BigInt.from(10000),
+          depositCurrency: 'USD',
+          fromAssetCurrency: 'CNY',
+          targetAssetCurrency: 'CNY',
+          rates: fxRates,
+        );
+        expect(cnyTransfer.sourceMoneyMinor, BigInt.from(72000));
+        expect(cnyTransfer.targetMoneyMinor, BigInt.from(72000));
+        expect(cnyTransfer.snapshot, isNull);
       },
     );
 

@@ -10,7 +10,8 @@ import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart'
     show RateTable, normalizeCurrency;
 import '../../domain/rules/auto_map_rules.dart';
-import '../../domain/rules/currency_rates.dart' show baseCurrency, billSnapshot;
+import '../../domain/rules/currency_rates.dart'
+    show baseCurrency, billSnapshot, transferSnapshot;
 import '../../domain/rules/record_keypad_calc.dart' show maxKeypadAmountMinor;
 import '../../domain/rules/smart_bill_nlp_rules.dart';
 import '../../domain/rules/url_scheme_rules.dart' show autoBillHubRoute;
@@ -24,7 +25,8 @@ import 'url_scheme_service.dart'
 
 /// `ti_preference` key holding the recent capture log used for cross-channel
 /// 15 s dedup and auto-confirm undo bookkeeping (zero DDL).
-const String _recentCapturesPreferenceKey = 'auto_bill_recent_captures';
+const String prefKeyAutoBillRecentCaptures = 'auto_bill_recent_captures';
+const String _recentCapturesPreferenceKey = prefKeyAutoBillRecentCaptures;
 
 /// Data & application service for `F-020` auto-bookkeeping keyword rules,
 /// payment notification text ingestion, tiered auto-confirmation, draft inbox,
@@ -2295,62 +2297,22 @@ final class AutoBillService {
       if (targetInMinor > maxKeypadAmountMinor) {
         throw const Failure(FailureCode.validation, '折算后目标金额超出上限');
       }
-      if (discountInFromAc > BigInt.zero) {
-        final actualOutInBase = actualOutMinor == BigInt.zero
-            ? BigInt.zero
-            : (primaryCurrency == baseCurrency
-                  ? actualOutMinor
-                  : rates!.convertStrict(
-                      actualOutMinor,
-                      primaryCurrency,
-                      baseCurrency,
-                    ));
-        final discountInToAc = primaryCurrency == secondaryCurrency
-            ? discountInFromAc
-            : rates!.convertStrict(
-                discountInFromAc,
-                primaryCurrency,
-                secondaryCurrency,
-                requirePositiveWhenNonZero: false,
-              );
-        final discountInBase = primaryCurrency == baseCurrency
-            ? discountInFromAc
-            : (secondaryCurrency == baseCurrency
-                  ? discountInToAc
-                  : rates!.convertStrict(
-                      discountInFromAc,
-                      primaryCurrency,
-                      baseCurrency,
-                      requirePositiveWhenNonZero: false,
-                    ));
-        extra.currency = CurrencySnapshot(
-          sourceCode: primaryCurrency,
-          sourceGross: actualOutMinor,
-          assetCode: secondaryCurrency,
-          assetNet: targetInMinor,
-          baseCode: baseCurrency,
-          baseAmount: actualOutInBase,
-          assetDiscount: discountInToAc,
-          baseDiscount: discountInBase,
-        );
-        return (
-          Money.minor(actualOutMinor, primaryCurrency),
-          Money.minor(discountInFromAc, primaryCurrency),
-          extra,
-        );
-      }
-      if (primaryCurrency != baseCurrency ||
-          secondaryCurrency != baseCurrency) {
-        extra.currency = billSnapshot(
-          source: primaryCurrency,
-          sourceMinor: actualOutMinor,
-          account: secondaryCurrency,
-          assetMinor: targetInMinor,
-          rates: rates!,
-          strict: true,
-        );
-      }
-      return (Money.minor(actualOutMinor, primaryCurrency), null, extra);
+      extra.currency = transferSnapshot(
+        source: primaryCurrency,
+        actualOutMinor: actualOutMinor,
+        target: secondaryCurrency,
+        targetInMinor: targetInMinor,
+        discountMinor: discountInFromAc,
+        rates: rates ?? RateTable.usable(const []),
+        strict: true,
+      );
+      return (
+        Money.minor(actualOutMinor, primaryCurrency),
+        discountInFromAc > BigInt.zero
+            ? Money.minor(discountInFromAc, primaryCurrency)
+            : null,
+        extra,
+      );
     }
 
     if (sourceCurrency == baseCurrency && primaryCurrency == baseCurrency) {

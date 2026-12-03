@@ -574,12 +574,26 @@ void main() {
           expect(await balanceOf(fromId), yuan(750));
           expect(await balanceOf(toId), yuan(250));
 
-          // User deletes r1's transfer bill externally via LedgerService
+          // P1-6: Direct LedgerService.deleteRecord on savings check-in transfer is blocked
           final recordsBefore = await savingsQueries.getPlanRecords(planId);
           final r1Row = recordsBefore.firstWhere((r) => r.id == r1);
-          await ledgerService.deleteRecord(
-            commandId: cmd(),
-            recordId: r1Row.recordId!,
+          await expectLater(
+            ledgerService.deleteRecord(
+              commandId: cmd(),
+              recordId: r1Row.recordId!,
+            ),
+            throwsA(isA<Failure>()),
+          );
+
+          // Simulate legacy/imported DB where r1's transfer row was already missing
+          await (db.delete(
+            db.records,
+          )..where((t) => t.recordId.equals(r1Row.recordId!))).go();
+          await (db.update(db.assets)..where((t) => t.id.equals(fromId))).write(
+            AssetsCompanion(balanceMinor: Value(yuan(850))),
+          );
+          await (db.update(db.assets)..where((t) => t.id.equals(toId))).write(
+            AssetsCompanion(balanceMinor: Value(yuan(150))),
           );
           expect(await balanceOf(fromId), yuan(850));
           expect(await balanceOf(toId), yuan(150));

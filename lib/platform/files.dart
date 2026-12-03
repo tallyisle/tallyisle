@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Directory, File, FileSystemException, Process;
+import 'dart:io' show Directory, File, FileSystemException, Process, pid;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
@@ -737,12 +737,27 @@ class FileAccess {
     }
     if (binding.mode == ExternalBackupDirMode.path) {
       final ok = await _runRootIo(() async {
+        File? probeFile;
         try {
           final dir = Directory(binding.locator);
           if (!await dir.exists()) return false;
           await dir.list(followLinks: false).take(1).drain<void>();
+          final stamp = DateTime.now().microsecondsSinceEpoch;
+          probeFile = File(
+            p.join(dir.path, '.tallyisle_rw_probe_${pid}_$stamp.tmp'),
+          );
+          await probeFile.writeAsBytes(const <int>[0], flush: true);
+          await probeFile.delete();
+          probeFile = null;
           return true;
         } catch (_) {
+          if (probeFile != null) {
+            try {
+              if (await probeFile.exists()) {
+                await probeFile.delete();
+              }
+            } catch (_) {}
+          }
           return false;
         }
       });

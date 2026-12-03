@@ -7,6 +7,7 @@ import '../../app/adaptive.dart';
 import '../../app/desktop_shell.dart'
     show DesktopNavigationScaffold, PeriodSwipeRegion, topmostRouterLocation;
 import '../../app/providers.dart';
+import '../../core/failure.dart';
 import '../../data/db/database.dart';
 import '../../domain/ledger/effects.dart' show effectiveReimburseAssetId;
 import '../../domain/ledger/record_extra.dart';
@@ -19,6 +20,8 @@ import '../../domain/rules/batch_edit_rules.dart'
 import '../../domain/rules/billing_period.dart';
 import '../../domain/rules/fixed_deposit.dart' show decodeFixedDepositList;
 import '../../domain/rules/income_expense.dart';
+import '../../domain/rules/installment_rules.dart'
+    show InstallmentExtra, parseInstallmentRecordKey;
 import '../books/book_switcher_modal.dart';
 import '../automation/automation_providers.dart'
     show
@@ -59,6 +62,20 @@ bool _isHomeTopmostActive(BuildContext context) {
     if (path != '/') return false;
   }
   return true;
+}
+
+bool isDesktopHomeRecordDeletable(
+  LedgerRecord r, {
+  bool hasSiblingInstallment = false,
+  bool isEarlySettledInstallment = false,
+  bool hasSavingsLink = false,
+  bool hasFixedDepositLink = false,
+}) {
+  return !isGeneratedTransferFeeRecord(r) &&
+      !hasSiblingInstallment &&
+      !isEarlySettledInstallment &&
+      !hasSavingsLink &&
+      !hasFixedDepositLink;
 }
 
 bool canDuplicateRecord(
@@ -824,12 +841,14 @@ typedef _DesktopRecordLocks = ({
   Set<String> savingsRecordIds,
   Set<String> advanceOriginsWithChildren,
   Set<String> siblingInstallmentKeys,
+  Map<int, int?> earlySettledInstallments,
 });
 
 const _emptyDesktopRecordLocks = (
   savingsRecordIds: <String>{},
   advanceOriginsWithChildren: <String>{},
   siblingInstallmentKeys: <String>{},
+  earlySettledInstallments: <int, int?>{},
 );
 
 final _desktopRecordLocksProvider = StreamProvider<_DesktopRecordLocks>((
@@ -839,7 +858,7 @@ final _desktopRecordLocksProvider = StreamProvider<_DesktopRecordLocks>((
   yield* db
       .customSelect(
         'SELECT 1',
-        readsFrom: {db.records, db.moneySavePlanRecords},
+        readsFrom: {db.records, db.moneySavePlanRecords, db.installments},
       )
       .watch()
       .asyncMap((_) async {
@@ -863,6 +882,17 @@ final _desktopRecordLocksProvider = StreamProvider<_DesktopRecordLocks>((
               'GROUP BY installment HAVING COUNT(*) > 1',
             )
             .get();
+        final earlySettled = <int, int?>{};
+        for (final inst in await db.select(db.installments).get()) {
+          try {
+            final exi = InstallmentExtra.parse(inst.exi);
+            if (exi.settledEarly) {
+              earlySettled[inst.id] = exi.settledPeriod;
+            }
+          } on Failure {
+            continue;
+          }
+        }
         return (
           savingsRecordIds: {
             for (final row in savRows) row.read<String>('record_id').trim(),
@@ -875,6 +905,7 @@ final _desktopRecordLocksProvider = StreamProvider<_DesktopRecordLocks>((
           siblingInstallmentKeys: {
             for (final row in instRows) row.read<String>('installment').trim(),
           },
+          earlySettledInstallments: earlySettled,
         );
       });
 });
@@ -1078,6 +1109,17 @@ class _DesktopHomeBodyState extends ConsumerState<_DesktopHomeBody> {
             for (final r in group.records)
               () {
                 final info = _resolveRecordDisplayInfo(r, categories, assets);
+                final instKey = parseInstallmentRecordKey(r.installment);
+                final isEarlySettled =
+                    instKey != null &&
+                    locks.earlySettledInstallments.containsKey(
+                      instKey.installmentId,
+                    ) &&
+                    (locks.earlySettledInstallments[instKey.installmentId] ==
+                            null ||
+                        instKey.period >=
+                            locks.earlySettledInstallments[instKey
+                                .installmentId]!);
                 return _DesktopHomeRecordTile(
                   record: r,
                   label: info.label,
@@ -1096,6 +1138,7 @@ class _DesktopHomeBodyState extends ConsumerState<_DesktopHomeBody> {
                       locks.siblingInstallmentKeys.contains(
                         r.installment!.trim(),
                       ),
+                  isEarlySettledInstallment: isEarlySettled,
                   onOpenDetail: () => widget.onOpenRecordDetail(r.recordId),
                   onDelete: () => widget.onDeleteRecord(r),
                 );
@@ -1362,6 +1405,7 @@ class _DesktopHomeRecordTile extends ConsumerStatefulWidget {
     this.hasFixedDepositLink = false,
     this.hasAdvanceChildren = false,
     this.hasSiblingInstallment = false,
+    this.isEarlySettledInstallment = false,
     required this.onOpenDetail,
     required this.onDelete,
   });
@@ -1377,6 +1421,7 @@ class _DesktopHomeRecordTile extends ConsumerStatefulWidget {
   final bool hasFixedDepositLink;
   final bool hasAdvanceChildren;
   final bool hasSiblingInstallment;
+  final bool isEarlySettledInstallment;
   final VoidCallback onOpenDetail;
   final Future<void> Function() onDelete;
 
@@ -1402,8 +1447,13 @@ class _DesktopHomeRecordTileState
       hasSavingsLink: widget.hasSavingsLink,
       hasFixedDepositLink: widget.hasFixedDepositLink,
     );
-    final deletable =
-        !isGeneratedTransferFeeRecord(r) && !widget.hasSiblingInstallment;
+    final deletable = isDesktopHomeRecordDeletable(
+      r,
+      hasSiblingInstallment: widget.hasSiblingInstallment,
+      isEarlySettledInstallment: widget.isEarlySettledInstallment,
+      hasSavingsLink: widget.hasSavingsLink,
+      hasFixedDepositLink: widget.hasFixedDepositLink,
+    );
     final overlay =
         Overlay.of(context).context.findRenderObject() as RenderBox?;
     final localPos = overlay?.globalToLocal(globalPosition) ?? globalPosition;

@@ -56,7 +56,9 @@ class AssetFlowRecordTile extends StatelessWidget {
     final reconText = reconMode && afterBalance != null
         ? (asset.type == AssetType.credit
               ? creditBalanceLabel(afterBalance!)
-              : '余额：${formatMinor(afterBalance!)}')
+              : (asset.type == AssetType.debt
+                    ? '剩余本金：${formatMinor(afterBalance!)}'
+                    : '余额：${formatMinor(afterBalance!)}'))
         : null;
 
     final cat = r.recordCatId == noRef ? null : catById[r.recordCatId];
@@ -313,7 +315,9 @@ class AssetFlowSection extends ConsumerWidget {
                             child: FittedBox(
                               fit: BoxFit.scaleDown,
                               child: Text(
-                                '流入 ${formatMinor(group.inflow)}  流出 ${formatMinor(group.outflow)}',
+                                asset.type == AssetType.debt
+                                    ? '本金增加 ${formatMinor(group.inflow)}  本金归还 ${formatMinor(group.outflow)}'
+                                    : '流入 ${formatMinor(group.inflow)}  流出 ${formatMinor(group.outflow)}',
                                 maxLines: 1,
                                 softWrap: false,
                                 style: theme.textTheme.bodySmall?.copyWith(

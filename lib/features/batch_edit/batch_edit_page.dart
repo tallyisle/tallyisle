@@ -8,6 +8,8 @@ import '../../domain/ledger/effects.dart' show effectiveReimburseAssetId;
 import '../../domain/ledger/record_extra.dart';
 import '../../domain/ledger/record_relations.dart';
 import '../../domain/model/codes.dart';
+import '../../domain/rules/installment_rules.dart'
+    show parseInstallmentRecordKey;
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
 import '../common/common.dart';
@@ -123,8 +125,36 @@ class _BatchEditPageState extends ConsumerState<BatchEditPage> {
     return (title, subtitle, '$sign$rawAmt');
   }
 
-  Future<void> _confirmBatchDelete(List<LedgerRecord> selectedRecords) async {
+  String? _planDeleteLockReason(LedgerRecord r, BatchPlanLockSet planLocks) {
+    final instKey = parseInstallmentRecordKey(r.installment);
+    if (instKey != null &&
+        planLocks.earlySettledInstallments.containsKey(instKey.installmentId)) {
+      final sp = planLocks.earlySettledInstallments[instKey.installmentId];
+      if (sp == null || instKey.period >= sp) {
+        return '提前结清生成的分期账单不支持直接删除，请前往分期详情管理';
+      }
+    }
+    if (planLocks.savingsRecordIds.contains(r.recordId)) {
+      return '存钱计划打卡转账单不支持直接删除，请前往存钱计划管理';
+    }
+    if (planLocks.fixedDepositRecordIds.contains(r.recordId)) {
+      return '定期存款关联账单不支持直接删除，请前往定期存款详情管理';
+    }
+    return null;
+  }
+
+  Future<void> _confirmBatchDelete(
+    List<LedgerRecord> selectedRecords,
+    BatchPlanLockSet planLocks,
+  ) async {
     if (selectedRecords.isEmpty) return;
+    for (final r in selectedRecords) {
+      final lockReason = _planDeleteLockReason(r, planLocks);
+      if (lockReason != null) {
+        _showSnack(lockReason);
+        return;
+      }
+    }
     final ids = [for (final r in selectedRecords) r.recordId];
     final ok = await confirm(
       context,
@@ -425,7 +455,12 @@ class _BatchEditPageState extends ConsumerState<BatchEditPage> {
                                   }
                                 } else {
                                   for (final r in visibleRecords) {
-                                    _selectedIds.add(r.recordId);
+                                    if (_planDeleteLockReason(r, planLocks) ==
+                                        null) {
+                                      _selectedIds.add(r.recordId);
+                                    } else {
+                                      _selectedIds.remove(r.recordId);
+                                    }
                                   }
                                 }
                               }),
@@ -559,7 +594,10 @@ class _BatchEditPageState extends ConsumerState<BatchEditPage> {
                             ),
                             onPressed: _busy || selectedInBook.isEmpty
                                 ? null
-                                : () => _confirmBatchDelete(selectedInBook),
+                                : () => _confirmBatchDelete(
+                                    selectedInBook,
+                                    planLocks,
+                                  ),
                             icon: const Icon(Icons.delete_outline, size: 18),
                             label: const FittedBox(
                               fit: BoxFit.scaleDown,

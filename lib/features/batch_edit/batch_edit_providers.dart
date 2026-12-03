@@ -9,6 +9,7 @@ import '../../domain/ledger/record_extra.dart';
 import '../../domain/ledger/record_relations.dart';
 import '../../domain/model/codes.dart';
 import '../../domain/rules/fixed_deposit.dart' show decodeFixedDepositList;
+import '../../domain/rules/installment_rules.dart' show InstallmentExtra;
 
 export '../../data/tools/batch_record_service.dart';
 
@@ -49,23 +50,30 @@ typedef BatchPlanLockSet = ({
   Set<String> savingsRecordIds,
   Set<String> fixedDepositRecordIds,
   Set<String> advanceOriginsWithChildren,
+  Map<int, int?> earlySettledInstallments,
 });
 
 const BatchPlanLockSet emptyBatchPlanLockSet = (
   savingsRecordIds: <String>{},
   fixedDepositRecordIds: <String>{},
   advanceOriginsWithChildren: <String>{},
+  earlySettledInstallments: <int, int?>{},
 );
 
 /// Watches plan-linked record IDs (`money_save_plan_record`, `fixed_deposit_info`,
-/// and `adbi_origin_id` children) so `BatchEditPage` reflects anti-tampering
-/// locks immediately.
+/// `installment` early-settle state, and `adbi_origin_id` children) so
+/// `BatchEditPage` reflects anti-tampering locks immediately.
 final batchPlanLockSetProvider = StreamProvider<BatchPlanLockSet>((ref) async* {
   final db = await ref.watch(databaseProvider.future);
   yield* db
       .customSelect(
         'SELECT 1',
-        readsFrom: {db.moneySavePlanRecords, db.assets, db.records},
+        readsFrom: {
+          db.moneySavePlanRecords,
+          db.assets,
+          db.records,
+          db.installments,
+        },
       )
       .watch()
       .asyncMap((_) async {
@@ -138,10 +146,23 @@ final batchPlanLockSetProvider = StreamProvider<BatchPlanLockSet>((ref) async* {
           }
         }
 
+        final earlySettled = <int, int?>{};
+        for (final inst in await db.select(db.installments).get()) {
+          try {
+            final exi = InstallmentExtra.parse(inst.exi);
+            if (exi.settledEarly) {
+              earlySettled[inst.id] = exi.settledPeriod;
+            }
+          } on Failure {
+            continue;
+          }
+        }
+
         return (
           savingsRecordIds: savingsIds,
           fixedDepositRecordIds: depositIds,
           advanceOriginsWithChildren: advOrigins,
+          earlySettledInstallments: earlySettled,
         );
       });
 });

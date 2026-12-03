@@ -162,6 +162,19 @@ final class TemplateExtra {
 
   set feeFromTarget(bool value) => raw['fee_from'] = value ? 1 : 0;
 
+  /// True when a previously bound funding/transfer account was physically
+  /// deleted (`SAFE-TM-01` + `P3-1`), cleared once the template is re-saved.
+  bool get unboundAsset =>
+      raw['unbound_asset'] == 1 || raw['unbound_asset'] == true;
+
+  set unboundAsset(bool value) {
+    if (value) {
+      raw['unbound_asset'] = 1;
+    } else {
+      raw.remove('unbound_asset');
+    }
+  }
+
   /// Optional foreign source currency code (`sc`) for non-transfer templates.
   String? get sourceCurrency {
     final v = raw['sc'];
@@ -453,6 +466,10 @@ TemplatePrefill resolveTemplatePrefill({
     }
   } else {
     resolvedAssetId = resolveAsset(template.assetId, '账户');
+  }
+  if (extra.unboundAsset && !dangling) {
+    warnings.add('原账户已删除，已回退为未选账户');
+    dangling = true;
   }
 
   final rawTags = parseTemplateTagsCsv(template.tags);

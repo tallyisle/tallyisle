@@ -5,6 +5,7 @@ import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/asset_overview.dart';
 import 'package:tallyisle/domain/rules/asset_trend.dart';
+import 'package:tallyisle/domain/rules/currency_rates.dart';
 
 BigInt y(num yuan) => BigInt.from((yuan * 100).round());
 
@@ -714,6 +715,249 @@ void main() {
           referenceDate: DateTime(2026, 2, 28),
         );
         expect(baseRes.chartPoints[1].outflowMinor, y(571.43));
+      },
+    );
+
+    test(
+      'P1-3 / P2-2: Historical snapshot rate (7.20) vs live RateTable rate (7.50) across CNY->USD transfer, USD->USD discounted transfer, and custom cross-currency toAmount',
+      () {
+        final bookingRates = RateTable.usable([
+          (code: 'USD', rateToAnchor: rateToAnchorFromPrice('7.20')),
+        ]);
+        final liveRates = RateTable.usable([
+          (code: 'USD', rateToAnchor: rateToAnchorFromPrice('7.50')),
+        ]);
+
+        // (a) CNY -> USD transfer booked at 7.20 (¥720 -> $100), live rate moved to 7.50.
+        //     Target USD account: sc != ac -> converts curr.assetNet ($100) via live rate (¥750).
+        //     Source CNY account: isFromSide -> historical curr.sourceGross (¥720).
+        final cnyToUsdSnap = transferSnapshot(
+          source: 'CNY',
+          actualOutMinor: y(720),
+          target: 'USD',
+          targetInMinor: y(100),
+          rates: bookingRates,
+          strict: true,
+        )!;
+        final cnyToUsdAccounts = [
+          acc(201, '人民币卡', 280, currency: 'CNY'), // ¥1000 - ¥720 = ¥280
+          acc(
+            202,
+            '美元卡',
+            150,
+            currency: 'USD',
+          ), // $50 + $100 = $150 (¥1125 @ 7.50)
+        ];
+        final cnyToUsdRecords = [
+          TrendRecord(
+            id: 'init-cny',
+            type: RecordType.income,
+            moneyMinor: y(1000),
+            recordTime: DateTime(2026, 1, 5).millisecondsSinceEpoch,
+            assetId: 201,
+          ),
+          TrendRecord(
+            id: 'init-usd',
+            type: RecordType.income,
+            moneyMinor: y(50),
+            recordTime: DateTime(2026, 1, 5).millisecondsSinceEpoch,
+            assetId: 202,
+            currency: CurrencySnapshot(
+              sourceCode: 'USD',
+              sourceGross: y(50),
+              assetCode: 'USD',
+              assetNet: y(50),
+              baseCode: 'CNY',
+              baseAmount: y(360),
+            ),
+          ),
+          TrendRecord(
+            id: 'tr-cny-usd',
+            type: RecordType.transfer,
+            moneyMinor: y(720),
+            recordTime: DateTime(2026, 2, 10).millisecondsSinceEpoch,
+            fromAssetId: 201,
+            toAssetId: 202,
+            currency: cnyToUsdSnap,
+          ),
+        ];
+
+        final usdTargetBase = computeAssetTrend(
+          accounts: cnyToUsdAccounts,
+          records: cnyToUsdRecords,
+          rates: liveRates,
+          filter: const AssetTrendFilter.singleAsset(202),
+          useOriginalCurrency: false,
+          selectedYear: 2026,
+          referenceDate: DateTime(2026, 2, 28),
+        );
+        expect(usdTargetBase.chartPoints[1].inflowMinor, y(750));
+        expect(usdTargetBase.chartPoints[1].balanceMinor, y(1125));
+        expect(usdTargetBase.chartPoints[0].balanceMinor, y(375));
+
+        final usdTargetOrig = computeAssetTrend(
+          accounts: cnyToUsdAccounts,
+          records: cnyToUsdRecords,
+          rates: liveRates,
+          filter: const AssetTrendFilter.singleAsset(202),
+          useOriginalCurrency: true,
+          selectedYear: 2026,
+          referenceDate: DateTime(2026, 2, 28),
+        );
+        expect(usdTargetOrig.chartPoints[1].inflowMinor, y(100));
+        expect(usdTargetOrig.chartPoints[0].balanceMinor, y(50));
+
+        final cnySourceBase = computeAssetTrend(
+          accounts: cnyToUsdAccounts,
+          records: cnyToUsdRecords,
+          rates: liveRates,
+          filter: const AssetTrendFilter.singleAsset(201),
+          useOriginalCurrency: false,
+          selectedYear: 2026,
+          referenceDate: DateTime(2026, 2, 28),
+        );
+        expect(cnySourceBase.chartPoints[1].outflowMinor, y(720));
+        expect(cnySourceBase.chartPoints[0].balanceMinor, y(1000));
+
+        // (b) USD -> USD discounted transfer booked at 7.20 ($90 out + $10 disc = $100 in),
+        //     live rate moved to 7.50.
+        //     Same-currency FX transfer (sc == ac == USD) anchors both sides to historical
+        //     snapshot bm (¥648 out) and bm + dbm (¥720 in), NOT live ¥675 / ¥750!
+        final usdDiscSnap = transferSnapshot(
+          source: 'USD',
+          actualOutMinor: y(90),
+          target: 'USD',
+          targetInMinor: y(100),
+          discountMinor: y(10),
+          rates: bookingRates,
+          strict: true,
+        )!;
+        final usdDiscAccounts = [
+          acc(203, 'USD转出卡', 110, currency: 'USD'), // $200 - $90
+          acc(
+            204,
+            'USD信用卡',
+            0,
+            type: AssetType.credit,
+            currency: 'USD',
+          ), // -$100 + $100
+        ];
+        final usdDiscRecords = [
+          TrendRecord(
+            id: 'init-203',
+            type: RecordType.income,
+            moneyMinor: y(200),
+            recordTime: DateTime(2026, 1, 5).millisecondsSinceEpoch,
+            assetId: 203,
+            currency: CurrencySnapshot(
+              sourceCode: 'USD',
+              sourceGross: y(200),
+              assetCode: 'USD',
+              assetNet: y(200),
+              baseCode: 'CNY',
+              baseAmount: y(1440),
+            ),
+          ),
+          TrendRecord(
+            id: 'init-204',
+            type: RecordType.expense,
+            moneyMinor: y(100),
+            recordTime: DateTime(2026, 1, 5).millisecondsSinceEpoch,
+            assetId: 204,
+            currency: CurrencySnapshot(
+              sourceCode: 'USD',
+              sourceGross: y(100),
+              assetCode: 'USD',
+              assetNet: y(100),
+              baseCode: 'CNY',
+              baseAmount: y(720),
+            ),
+          ),
+          TrendRecord(
+            id: 'tr-usd-disc',
+            type: RecordType.transfer,
+            moneyMinor: y(90),
+            discountMinor: y(10),
+            recordTime: DateTime(2026, 2, 12).millisecondsSinceEpoch,
+            fromAssetId: 203,
+            toAssetId: 204,
+            currency: usdDiscSnap,
+          ),
+        ];
+
+        final usdDiscInBase = computeAssetTrend(
+          accounts: usdDiscAccounts,
+          records: usdDiscRecords,
+          rates: liveRates,
+          filter: const AssetTrendFilter.singleAsset(204),
+          useOriginalCurrency: false,
+          selectedYear: 2026,
+          referenceDate: DateTime(2026, 2, 28),
+        );
+        expect(usdDiscInBase.chartPoints[1].inflowMinor, y(720));
+
+        final usdDiscOutBase = computeAssetTrend(
+          accounts: usdDiscAccounts,
+          records: usdDiscRecords,
+          rates: liveRates,
+          filter: const AssetTrendFilter.singleAsset(203),
+          useOriginalCurrency: false,
+          selectedYear: 2026,
+          referenceDate: DateTime(2026, 2, 28),
+        );
+        expect(usdDiscOutBase.chartPoints[1].outflowMinor, y(648));
+
+        // (c) Cross-currency transfer with custom toAmount: ¥720 CNY out -> custom $120 USD in,
+        //     live rate 7.50. Target USD account converts custom curr.assetNet ($120 @ 7.50 = ¥900),
+        //     NOT bm (¥720), and original currency view sees exact $120.
+        final customToSnap = transferSnapshot(
+          source: 'CNY',
+          actualOutMinor: y(720),
+          target: 'USD',
+          targetInMinor: y(120),
+          rates: bookingRates,
+          strict: true,
+        )!;
+        final customAccounts = [
+          acc(205, 'CNY汇出户', 280, currency: 'CNY'),
+          acc(206, 'USD定制收款户', 120, currency: 'USD'),
+        ];
+        final customRecords = [
+          TrendRecord(
+            id: 'tr-custom-to',
+            type: RecordType.transfer,
+            moneyMinor: y(720),
+            recordTime: DateTime(2026, 2, 18).millisecondsSinceEpoch,
+            fromAssetId: 205,
+            toAssetId: 206,
+            currency: customToSnap,
+          ),
+        ];
+
+        final customUsdBase = computeAssetTrend(
+          accounts: customAccounts,
+          records: customRecords,
+          rates: liveRates,
+          filter: const AssetTrendFilter.singleAsset(206),
+          useOriginalCurrency: false,
+          selectedYear: 2026,
+          referenceDate: DateTime(2026, 2, 28),
+        );
+        expect(customUsdBase.chartPoints[1].inflowMinor, y(900));
+        expect(customUsdBase.chartPoints[1].balanceMinor, y(900));
+        expect(customUsdBase.chartPoints[0].balanceMinor, BigInt.zero);
+
+        final customUsdOrig = computeAssetTrend(
+          accounts: customAccounts,
+          records: customRecords,
+          rates: liveRates,
+          filter: const AssetTrendFilter.singleAsset(206),
+          useOriginalCurrency: true,
+          selectedYear: 2026,
+          referenceDate: DateTime(2026, 2, 28),
+        );
+        expect(customUsdOrig.chartPoints[1].inflowMinor, y(120));
+        expect(customUsdOrig.chartPoints[0].balanceMinor, BigInt.zero);
       },
     );
   });

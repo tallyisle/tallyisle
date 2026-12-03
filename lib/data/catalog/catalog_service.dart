@@ -264,6 +264,56 @@ final class CatalogService {
       );
     }
 
+    final debtCountRow = bookId == defaultBookId
+        ? await db
+              .customSelect(
+                'SELECT COUNT(*) AS c FROM asset WHERE type = ?1 '
+                'AND (id IN (SELECT asset_id FROM asset_book WHERE book_id = ?2) '
+                'OR id NOT IN (SELECT asset_id FROM asset_book))',
+                variables: [
+                  Variable.withInt(AssetType.debt),
+                  Variable.withInt(bookId),
+                ],
+              )
+              .getSingle()
+        : await db
+              .customSelect(
+                'SELECT COUNT(*) AS c FROM asset WHERE type = ?1 '
+                'AND id IN (SELECT asset_id FROM asset_book WHERE book_id = ?2)',
+                variables: [
+                  Variable.withInt(AssetType.debt),
+                  Variable.withInt(bookId),
+                ],
+              )
+              .getSingle();
+    if (((debtCountRow.data['c'] as int?) ?? 0) > 0) {
+      throw const Failure(
+        FailureCode.validation,
+        '账本下有关联借贷项目，请先迁移或删除对应借贷后再删除账本',
+      );
+    }
+
+    final exclusiveAssetRow = await db
+        .customSelect(
+          'SELECT COUNT(*) AS c FROM asset a '
+          'WHERE a.type != ?1 '
+          'AND EXISTS (SELECT 1 FROM asset_book ab '
+          'WHERE ab.asset_id = a.id AND ab.book_id = ?2) '
+          'AND NOT EXISTS (SELECT 1 FROM asset_book ab2 '
+          'WHERE ab2.asset_id = a.id AND ab2.book_id != ?2)',
+          variables: [
+            Variable.withInt(AssetType.debt),
+            Variable.withInt(bookId),
+          ],
+        )
+        .getSingle();
+    if (((exclusiveAssetRow.data['c'] as int?) ?? 0) > 0) {
+      throw const Failure(
+        FailureCode.validation,
+        '账本下有专属绑定账户，请先修改账户所属账本或删除对应账户后再删除账本',
+      );
+    }
+
     final bookCatIds = <int>{
       for (final c in await (db.select(
         db.recordCategories,
