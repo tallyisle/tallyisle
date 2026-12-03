@@ -14,6 +14,7 @@ import 'package:tallyisle/app/adaptive.dart';
 import 'package:tallyisle/app/app.dart';
 import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/core/money.dart';
+import 'package:tallyisle/data/automation/auto_bill_service.dart';
 import 'package:tallyisle/data/backup/s3_client.dart';
 import 'package:tallyisle/data/backup/tally_backup_service.dart';
 import 'package:tallyisle/data/catalog/currency_service.dart';
@@ -302,6 +303,9 @@ final class _TrackingAutoBillBridge implements AutoBillBridge {
   @override
   Future<bool> showAutoBillPrompt(AutoBillPromptRequest request) =>
       _inner.showAutoBillPrompt(request);
+
+  @override
+  Future<String?> peekPendingDeepLink() => _inner.peekPendingDeepLink();
 
   @override
   Future<String?> consumePendingDeepLink() async {
@@ -1213,6 +1217,9 @@ void main() {
         final appDb = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
         var dbsClosed = false;
         addTearDown(() async {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
           if (!dbsClosed) {
             dbsClosed = true;
             await _unmountAppCleanly(tester);
@@ -1267,7 +1274,12 @@ void main() {
           );
           await appSvc.saveS3Config(s3.buildConfig());
           await appSvc.setAutoArchiveBackupEnabled(false);
-          await appSvc.updateCloudSyncTriggers(syncOnStartup: true);
+          await appSvc.updateCloudSyncTriggers(
+            syncOnStartup: true,
+            syncOnExit: false,
+            syncOnIdle: false,
+            syncOnSchedule: false,
+          );
         });
 
         final s3PullEntered = Completer<void>();
@@ -1345,6 +1357,251 @@ void main() {
         ))!;
         // 1000.00 - 36.00 = 964.00 (96400 minor)
         expect(remoteCard.balanceMinor, BigInt.from(96400));
+        expect(find.byType(RecordEditorPage), findsNothing);
+
+        await _unmountAppCleanly(tester);
+        dbsClosed = true;
+        await tester.runAsync(peerDb.close);
+        await tester.runAsync(appDb.close);
+      },
+    );
+
+    testWidgets(
+      'A-10 + F-03 + A-04: AppLock unlock mid-S3-pull followed by immediate background re-lock never executes addbill/confirm_draft prematurely or while re-locked',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(390, 844));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final s3 = (await tester.runAsync(_LifecycleS3Server.start))!;
+        final tempRoot = (await tester.runAsync(
+          () => Directory.systemTemp.createTemp('lifecycle_unlock_relock_s3_'),
+        ))!;
+        final now = DateTime(2026, 12, 2, 9).millisecondsSinceEpoch;
+        final peerDb = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
+        final appDb = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
+        var dbsClosed = false;
+        addTearDown(() async {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          if (!dbsClosed) {
+            dbsClosed = true;
+            await _unmountAppCleanly(tester);
+            await tester.runAsync(peerDb.close);
+            await tester.runAsync(appDb.close);
+          }
+          await tester.runAsync(s3.close);
+          await tester.runAsync(() async {
+            if (tempRoot.existsSync()) {
+              await tempRoot.delete(recursive: true);
+            }
+          });
+        });
+
+        late final int seededDraftId;
+        await tester.runAsync(() async {
+          await peerDb.select(peerDb.accountBooks).get();
+          await LedgerService(peerDb).createAsset(
+            commandId: 'peer-card-relock',
+            name: '云端储蓄卡',
+            initial: Money.parse('500.00'),
+          );
+          final peerAutoSvc = AutoBillService(
+            peerDb,
+            bridge: InMemoryAutoBillBridge(),
+          );
+          seededDraftId = (await peerAutoSvc.ingestSmartText(
+            commandId: 'seed-draft-relock',
+            text: '瑞幸咖啡花了18.50元',
+            autoConfirm: false,
+          )).draftId!;
+          final peerSvc = TallyBackupService(
+            peerDb,
+            reminderService: ReminderService(
+              peerDb,
+              scheduler: InMemoryReminderScheduler(),
+            ),
+            localBackupsDirectoryProvider: () async =>
+                Directory(p.join(tempRoot.path, 'peer_bk')),
+            attachmentsDirectoryProvider: () async =>
+                Directory(p.join(tempRoot.path, 'peer_att')),
+          );
+          await peerSvc.saveS3Config(s3.buildConfig());
+          await peerSvc.setAutoArchiveBackupEnabled(false);
+          expect((await peerSvc.syncNow()).revision, 1);
+
+          await appDb.select(appDb.accountBooks).get();
+          await AppSettingsService(appDb).saveSettings(
+            commandId: 'enable-qlaunch-relock',
+            settings: AppSettings.defaults.copyWith(launchToQuickRecord: true),
+          );
+          await AppLockService(appDb).enableAppLock(
+            commandId: 'enable-lock-relock',
+            pin: '2580',
+            timeoutSeconds: 0,
+          );
+          final appSvc = TallyBackupService(
+            appDb,
+            reminderService: ReminderService(
+              appDb,
+              scheduler: InMemoryReminderScheduler(),
+            ),
+            localBackupsDirectoryProvider: () async =>
+                Directory(p.join(tempRoot.path, 'app_bk')),
+            attachmentsDirectoryProvider: () async =>
+                Directory(p.join(tempRoot.path, 'app_att')),
+          );
+          await appSvc.saveS3Config(s3.buildConfig());
+          await appSvc.setAutoArchiveBackupEnabled(false);
+          await appSvc.updateCloudSyncTriggers(
+            syncOnStartup: true,
+            syncOnExit: false,
+            syncOnIdle: false,
+            syncOnSchedule: false,
+          );
+        });
+
+        final s3PullEntered = Completer<void>();
+        final releaseS3Pull = Completer<void>();
+        s3.onBeforeGet = (key) async {
+          if (key.endsWith('.tally') && !s3PullEntered.isCompleted) {
+            s3PullEntered.complete();
+            await releaseS3Pull.future;
+          }
+        };
+
+        final autoBridge = InMemoryAutoBillBridge(
+          initialPendingDeepLink:
+              'tallyisle://addbill?type=0&money=30.00&asset1=云端储蓄卡&remark=解锁后切后台再恢复',
+          initialPromptActions: <AutoBillPromptActionEvent>[
+            AutoBillPromptActionEvent(
+              action: AutoBillPromptActionKind.confirmDraft,
+              draftId: seededDraftId,
+              actionAtMs: now,
+            ),
+          ],
+        );
+
+        late WidgetRef capturedRef;
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [
+              databaseProvider.overrideWith((ref) async => appDb),
+              autoBillBridgeProvider.overrideWithValue(autoBridge),
+              desktopModeOverrideProvider.overrideWithValue(false),
+              backupLocalDirectoryOverrideProvider.overrideWithValue(
+                () async => Directory(p.join(tempRoot.path, 'app_bk')),
+              ),
+              backupAttachmentsDirectoryOverrideProvider.overrideWithValue(
+                () async => Directory(p.join(tempRoot.path, 'app_att')),
+              ),
+            ],
+            child: Consumer(
+              builder: (context, ref, _) {
+                capturedRef = ref;
+                return const TallyIsleApp();
+              },
+            ),
+          ),
+        );
+
+        for (var i = 0; i < 60 && !s3PullEntered.isCompleted; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump(const Duration(milliseconds: 25));
+        }
+        expect(s3PullEntered.isCompleted, isTrue);
+        expect(capturedRef.read(appLockSessionProvider).isLocked, isTrue);
+
+        // 1. User unlocks PIN *while* Step ① S3 pull is still paused mid-flight!
+        await tester.runAsync(
+          () => capturedRef
+              .read(appLockSessionProvider.notifier)
+              .unlockWithPin('2580'),
+        );
+        await _pumpAppFrames(tester, count: 6);
+        expect(capturedRef.read(appLockSessionProvider).isLocked, isFalse);
+        // Neither `addbill` nor `confirm_draft` ran ahead of S3 pull, and blank RecordEditorPage did NOT flash!
+        expect(find.byType(RecordEditorPage), findsNothing);
+        expect(
+          (await tester.runAsync(() => appDb.select(appDb.records).get()))!,
+          isEmpty,
+        );
+
+        // 2. User immediately backgrounds the app (`timeoutSeconds == 0` -> re-locks!) BEFORE Step ① finishes!
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        expect(
+          capturedRef
+              .read(appLockSessionProvider.notifier)
+              .evaluateEffectiveLocked(),
+          isTrue,
+        );
+
+        // 3. Step ① S3 pull completes while the app is backgrounded & re-locked:
+        // external inputs MUST NOT execute while AppLock is locked!
+        s3.onBeforeGet = null;
+        releaseS3Pull.complete();
+        for (
+          var i = 0;
+          i < 60 && capturedRef.read(initialStartupSyncPendingProvider);
+          i++
+        ) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 30)),
+          );
+          await tester.pump(const Duration(milliseconds: 40));
+        }
+        expect(capturedRef.read(initialStartupSyncPendingProvider), isFalse);
+        expect(capturedRef.read(appLockSessionProvider).isLocked, isTrue);
+        expect(
+          (await tester.runAsync(() => appDb.select(appDb.records).get()))!,
+          isEmpty,
+        );
+
+        // 4. User returns to foreground and unlocks PIN a second time -> both `addbill` (on merged `云端储蓄卡`)
+        // and `confirm_draft` (on merged remote draft) execute cleanly!
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        for (var i = 0; i < 6; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump(const Duration(milliseconds: 30));
+        }
+        await tester.runAsync(
+          () => capturedRef
+              .read(appLockSessionProvider.notifier)
+              .unlockWithPin('2580'),
+        );
+        await _pumpAppFrames(tester, count: 8);
+        List<LedgerRecord> finalRecords = const <LedgerRecord>[];
+        for (var i = 0; i < 60; i++) {
+          finalRecords = (await tester.runAsync(
+            () => appDb.select(appDb.records).get(),
+          ))!;
+          if (finalRecords.length >= 2) break;
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump(const Duration(milliseconds: 40));
+        }
+        await _pumpAppFrames(tester, count: 6);
+
+        expect(finalRecords, hasLength(2));
+        expect(finalRecords.any((r) => r.remark == '解锁后切后台再恢复'), isTrue);
+        expect(
+          finalRecords.any((r) => r.moneyMinor == BigInt.from(1850)),
+          isTrue,
+        );
+        final remoteCard = (await tester.runAsync(
+          () => (appDb.select(
+            appDb.assets,
+          )..where((t) => t.name.equals('云端储蓄卡'))).getSingle(),
+        ))!;
+        expect(remoteCard.balanceMinor, BigInt.from(47000));
         expect(find.byType(RecordEditorPage), findsNothing);
 
         await _unmountAppCleanly(tester);

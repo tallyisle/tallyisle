@@ -138,20 +138,37 @@ function pickImageExtension(uri: string): string {
 /** Acknowledgement of a live native -> Dart callback; `true` means handled. */
 class LiveAckCallback implements MethodResult {
   private onHandled: () => void;
+  private onUnhandled: (() => void) | null;
 
-  constructor(onHandled: () => void) {
+  constructor(onHandled: () => void, onUnhandled: (() => void) | null = null) {
     this.onHandled = onHandled;
+    this.onUnhandled = onUnhandled;
   }
 
   success = (handled: Any): void => {
     if (handled === true) {
       this.onHandled();
+      return;
+    }
+    const unhandled: (() => void) | null = this.onUnhandled;
+    if (unhandled != null) {
+      unhandled();
     }
   };
 
-  error = (_code: string, _msg: string, _details: Any): void => {};
+  error = (_code: string, _msg: string, _details: Any): void => {
+    const unhandled: (() => void) | null = this.onUnhandled;
+    if (unhandled != null) {
+      unhandled();
+    }
+  };
 
-  notImplemented = (): void => {};
+  notImplemented = (): void => {
+    const unhandled: (() => void) | null = this.onUnhandled;
+    if (unhandled != null) {
+      unhandled();
+    }
+  };
 }
 
 export class AutomationBridge implements MethodCallHandler {
@@ -421,45 +438,50 @@ export class AutomationBridge implements MethodCallHandler {
   }
 
   private dispatchSharedPayload(payload: Map<string, Any>): void {
-    this.pendingSharedPayloads.push(payload);
     const activeChannel: MethodChannel | null = this.channel;
-    if (activeChannel != null) {
-      const ack: LiveAckCallback = new LiveAckCallback((): void => {
-        this.removePending(this.pendingSharedPayloads, payload);
-      });
-      activeChannel.invokeMethod('onSharedPayload', payload, ack);
+    if (activeChannel == null) {
+      this.pendingSharedPayloads.push(payload);
+      return;
     }
+    const ack: LiveAckCallback = new LiveAckCallback(
+      (): void => {},
+      (): void => {
+        this.pendingSharedPayloads.push(payload);
+      },
+    );
+    activeChannel.invokeMethod('onSharedPayload', payload, ack);
   }
 
   /** Live native -> Dart `onCapturedEvent`; HarmonyOS has no producer today. */
   dispatchCapturedEvent(event: Map<string, Any>): void {
-    this.pendingCapturedEvents.push(event);
     const activeChannel: MethodChannel | null = this.channel;
-    if (activeChannel != null) {
-      const ack: LiveAckCallback = new LiveAckCallback((): void => {
-        this.removePending(this.pendingCapturedEvents, event);
-      });
-      activeChannel.invokeMethod('onCapturedEvent', event, ack);
+    if (activeChannel == null) {
+      this.pendingCapturedEvents.push(event);
+      return;
     }
+    const ack: LiveAckCallback = new LiveAckCallback(
+      (): void => {},
+      (): void => {
+        this.pendingCapturedEvents.push(event);
+      },
+    );
+    activeChannel.invokeMethod('onCapturedEvent', event, ack);
   }
 
   /** Live native -> Dart `onPromptAction`; HarmonyOS has no producer today. */
   dispatchPromptAction(action: Map<string, Any>): void {
-    this.pendingPromptActions.push(action);
     const activeChannel: MethodChannel | null = this.channel;
-    if (activeChannel != null) {
-      const ack: LiveAckCallback = new LiveAckCallback((): void => {
-        this.removePending(this.pendingPromptActions, action);
-      });
-      activeChannel.invokeMethod('onPromptAction', action, ack);
+    if (activeChannel == null) {
+      this.pendingPromptActions.push(action);
+      return;
     }
-  }
-
-  private removePending(queue: Array<Map<string, Any>>, item: Map<string, Any>): void {
-    const index: number = queue.indexOf(item);
-    if (index >= 0) {
-      queue.splice(index, 1);
-    }
+    const ack: LiveAckCallback = new LiveAckCallback(
+      (): void => {},
+      (): void => {
+        this.pendingPromptActions.push(action);
+      },
+    );
+    activeChannel.invokeMethod('onPromptAction', action, ack);
   }
 
   private drain(queue: Array<Map<string, Any>>): Array<Map<string, Any>> {
@@ -469,6 +491,9 @@ export class AutomationBridge implements MethodCallHandler {
 
   onMethodCall(call: MethodCall, result: MethodResult): void {
     switch (call.method) {
+      case 'peekPendingDeepLink':
+        result.success(this.pendingDeepLinkUri);
+        break;
       case 'consumePendingDeepLink': {
         const uri: string | null = this.pendingDeepLinkUri;
         this.pendingDeepLinkUri = null;

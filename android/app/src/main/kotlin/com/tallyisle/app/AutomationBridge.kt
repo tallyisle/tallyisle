@@ -200,6 +200,9 @@ class AutomationBridge(
 
     private fun handleMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "peekPendingDeepLink" -> {
+                result.success(pendingDeepLinkUri)
+            }
             "consumePendingDeepLink" -> {
                 val uri = pendingDeepLinkUri
                 pendingDeepLinkUri = null

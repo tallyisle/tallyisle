@@ -18,7 +18,7 @@ import '../domain/rules/app_lock_rules.dart';
 import '../domain/rules/app_settings_rules.dart';
 import '../domain/rules/cloud_sync_rules.dart';
 import '../domain/rules/url_scheme_rules.dart'
-    show autoBillDraftsRoute, autoBillHubRoute;
+    show autoBillDraftsRoute, autoBillHubRoute, tryResolvePureUiUrlSchemeRoute;
 import '../features/automation/automation_providers.dart';
 import '../features/backup/backup_providers.dart';
 import '../features/backup/post_restore_refresh.dart';
@@ -259,6 +259,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   bool _didEvaluateStartupQuickRecord = false;
   bool _startupQuickRecordEvaluating = false;
   bool _autoOpenedStartupRecordEditor = false;
+  bool _userInteractedWithAutoOpenedEditor = false;
   bool _didHandleStartupExternalLaunch = false;
 
   bool get _isBackgroundedLifecycle {
@@ -719,6 +720,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     final autoBridge = ref.read(autoBillBridgeProvider);
     if (autoBridge is LiveGatedAutoBillBridge) {
       autoBridge.setLiveDeliveryGate(() async => !(await _isAppLockedNow()));
+      autoBridge.setLiveCallDeliveryGate(_canAcceptLiveAutomationCall);
     }
     _deepLinkSub ??= autoBridge.onDeepLink.listen(
       (uri) => unawaited(_handleDeepLink(uri)),
@@ -791,6 +793,43 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     }
   }
 
+  Future<bool> _canAcceptLiveAutomationCall(
+    String method,
+    Object? arguments,
+  ) async {
+    if (_disposed || !mounted) return false;
+    if (await _isAppLockedNow()) return false;
+    if (!_initialCloudAndFxSyncPending) return true;
+    switch (method) {
+      case 'onSharedPayload':
+        return true;
+      case 'onCapturedEvent':
+        // Keep in native SharedPreferences / UserDefaults across OS process
+        // kills (`F-09`) and allow native capture fallback notifications until
+        // Step ①/② startup sync completes.
+        return false;
+      case 'onPromptAction':
+        if (arguments is! Map) return false;
+        final event = AutoBillPromptActionEvent.fromMap(arguments);
+        if (event == null) return false;
+        if (!event.mutatesDatabase) return true;
+        if (event.action != AutoBillPromptActionKind.ignoreDraft) {
+          _didHandleStartupExternalLaunch = true;
+        }
+        return false;
+      case 'onDeepLink':
+        final uri = (arguments as String?)?.trim();
+        if (uri == null || uri.isEmpty) return false;
+        if (tryResolvePureUiUrlSchemeRoute(uri) != null) {
+          return true;
+        }
+        _didHandleStartupExternalLaunch = true;
+        return false;
+      default:
+        return true;
+    }
+  }
+
   Future<bool> _handlePromptAction(AutoBillPromptActionEvent event) async {
     if (_disposed || !mounted || !event.isValid) return false;
     final locked = await _isAppLockedNow();
@@ -798,12 +837,14 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       if (_deferredPromptActions.length < _maxDeferredExternalItems) {
         _deferredPromptActions.add(event);
       }
-      if (!locked) {
+      if (!locked && event.action != AutoBillPromptActionKind.ignoreDraft) {
         _didHandleStartupExternalLaunch = true;
       }
       return false;
     }
-    _didHandleStartupExternalLaunch = true;
+    if (event.action != AutoBillPromptActionKind.ignoreDraft) {
+      _didHandleStartupExternalLaunch = true;
+    }
     try {
       final service = await ref.read(autoBillServiceProvider.future);
       if (_disposed || !mounted) return false;
@@ -864,6 +905,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
         router.canPop();
     if (replaceAutoOpenedEditor) {
       _autoOpenedStartupRecordEditor = false;
+      _userInteractedWithAutoOpenedEditor = false;
       if (current == route) return;
     } else if (current == route) {
       return;
@@ -885,11 +927,12 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   }
 
   void _dismissAutoOpenedStartupEditorIfNeeded() {
-    if (_disposed || !mounted) return;
+    if (_disposed || !mounted || _userInteractedWithAutoOpenedEditor) return;
     if (_autoOpenedStartupRecordEditor &&
         _currentTopRouteUri.path == '/record/new' &&
         router.canPop()) {
       _autoOpenedStartupRecordEditor = false;
+      _userInteractedWithAutoOpenedEditor = false;
       router.pop();
     }
   }
@@ -897,13 +940,22 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   Future<bool> _handleDeepLink(String rawUri) async {
     if (_disposed || !mounted || rawUri.trim().isEmpty) return false;
     final locked = await _isAppLockedNow();
-    if (locked || _initialCloudAndFxSyncPending) {
+    if (locked) {
       if (_deferredDeepLinks.length < _maxDeferredExternalItems) {
         _deferredDeepLinks.add(rawUri);
       }
-      if (!locked) {
-        _didHandleStartupExternalLaunch = true;
+      return false;
+    }
+    if (_initialCloudAndFxSyncPending) {
+      final pureUiRoute = tryResolvePureUiUrlSchemeRoute(rawUri);
+      if (pureUiRoute != null) {
+        _handleLaunchRoute(pureUiRoute);
+        return true;
       }
+      if (_deferredDeepLinks.length < _maxDeferredExternalItems) {
+        _deferredDeepLinks.add(rawUri);
+      }
+      _didHandleStartupExternalLaunch = true;
       return false;
     }
     _didHandleStartupExternalLaunch = true;
@@ -1037,12 +1089,16 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
         );
         _deferredPromptActions.clear();
         var navigatedAny = false;
+        var hasAppLaunchingAction = false;
         for (final act in queued) {
+          if (act.action != AutoBillPromptActionKind.ignoreDraft) {
+            hasAppLaunchingAction = true;
+          }
           if (await _handlePromptAction(act)) {
             navigatedAny = true;
           }
         }
-        if (isInitialStartup && !navigatedAny) {
+        if (isInitialStartup && hasAppLaunchingAction && !navigatedAny) {
           _dismissAutoOpenedStartupEditorIfNeeded();
         }
       }
@@ -1052,7 +1108,10 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       final actionResults = await service
           .consumeAndExecutePendingPromptActions();
       if (_disposed || !mounted) return;
-      if (actionResults.isNotEmpty) {
+      final hasAppLaunchingResult = actionResults.any(
+        (r) => r.action != AutoBillPromptActionKind.ignoreDraft,
+      );
+      if (hasAppLaunchingResult) {
         _didHandleStartupExternalLaunch = true;
       }
       var navigatedResult = false;
@@ -1070,7 +1129,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
           navigatedResult = true;
         }
       }
-      if (isInitialStartup && actionResults.isNotEmpty && !navigatedResult) {
+      if (isInitialStartup && hasAppLaunchingResult && !navigatedResult) {
         _dismissAutoOpenedStartupEditorIfNeeded();
       }
       if (_deferredCapturedEvents.isNotEmpty) {
@@ -1113,9 +1172,10 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     });
   }
 
-  /// Drains pure-UI external launch routes and shared payloads (widget/card
-  /// shortcuts, reminder route taps, system shares) on cold start without
-  /// touching DB-mutating deep links or prompt actions before Cloud Sync / FX.
+  /// Drains pure-UI external launch routes, pure-UI custom-scheme deep links,
+  /// and shared payloads (widget/card shortcuts, reminder route taps, system
+  /// shares) on cold start without executing DB-mutating deep links or prompt
+  /// actions before Cloud Sync / FX (`A-10`, `F-03`).
   Future<bool> _consumePendingUiExternalLaunchTargets() async {
     var handledExternal = false;
     Future<void> safeStep(Future<void> Function() action) async {
@@ -1138,10 +1198,53 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       }
       final scheduler = ref.read(reminderSchedulerProvider);
       final pending = await scheduler.consumePendingLaunchRoute();
-      if (pending != null && pending.isNotEmpty) {
-        handledExternal = true;
-        _didHandleStartupExternalLaunch = true;
-        _handleLaunchRoute(pending);
+      if (_disposed || !mounted || pending == null || pending.isEmpty) return;
+      if (await _isAppLockedNow()) {
+        if (_deferredLaunchRoutes.length < _maxDeferredExternalItems) {
+          _deferredLaunchRoutes.add(pending);
+        }
+        return;
+      }
+      handledExternal = true;
+      _didHandleStartupExternalLaunch = true;
+      _handleLaunchRoute(pending);
+    });
+    await safeStep(() async {
+      if (await _isAppLockedNow()) return;
+      final autoBridge = ref.read(autoBillBridgeProvider);
+      final peekedUri = await autoBridge.peekPendingDeepLink();
+      if (_disposed ||
+          !mounted ||
+          peekedUri == null ||
+          peekedUri.trim().isEmpty) {
+        return;
+      }
+      handledExternal = true;
+      _didHandleStartupExternalLaunch = true;
+      final pureUiRoute = tryResolvePureUiUrlSchemeRoute(peekedUri);
+      if (pureUiRoute == null) {
+        // Leave DB/FX-dependent URIs untouched inside AutoBillBridge until Step ③!
+        return;
+      }
+      if (await _isAppLockedNow()) return;
+      final consumedUri = await autoBridge.consumePendingDeepLink();
+      if (_disposed ||
+          !mounted ||
+          consumedUri == null ||
+          consumedUri.trim().isEmpty) {
+        return;
+      }
+      if (await _isAppLockedNow()) {
+        if (_deferredDeepLinks.length < _maxDeferredExternalItems) {
+          _deferredDeepLinks.add(consumedUri);
+        }
+        return;
+      }
+      final consumedRoute = tryResolvePureUiUrlSchemeRoute(consumedUri);
+      if (consumedRoute != null) {
+        _handleLaunchRoute(consumedRoute);
+      } else if (_deferredDeepLinks.length < _maxDeferredExternalItems) {
+        _deferredDeepLinks.add(consumedUri);
       }
     });
     await safeStep(() async {
@@ -1158,11 +1261,17 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       if (await _isAppLockedNow()) return;
       final autoBridge = ref.read(autoBillBridgeProvider);
       final shared = await autoBridge.consumePendingSharedPayloads();
-      if (_disposed || !mounted) return;
-      if (shared.isNotEmpty) {
-        handledExternal = true;
-        _didHandleStartupExternalLaunch = true;
+      if (_disposed || !mounted || shared.isEmpty) return;
+      if (await _isAppLockedNow()) {
+        for (final payload in shared) {
+          if (_deferredSharedPayloads.length < _maxDeferredExternalItems) {
+            _deferredSharedPayloads.add(payload);
+          }
+        }
+        return;
       }
+      handledExternal = true;
+      _didHandleStartupExternalLaunch = true;
       for (final payload in shared) {
         await _handleSharedPayload(payload);
       }
@@ -1210,10 +1319,12 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
           ? '/record/new'
           : '/record/new?type=$defaultType';
       _autoOpenedStartupRecordEditor = true;
+      _userInteractedWithAutoOpenedEditor = false;
       final pushFuture = router.push<Object?>(targetRoute);
       unawaited(
         pushFuture.whenComplete(() {
           _autoOpenedStartupRecordEditor = false;
+          _userInteractedWithAutoOpenedEditor = false;
         }),
       );
     } finally {
@@ -1232,11 +1343,16 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
 
     if (_initialCloudAndFxSyncPending) {
       await _consumePendingUiExternalLaunchTargets();
+      if (!_initialCloudAndFxSyncPending && !(await _isAppLockedNow())) {
+        await _consumeUnlockedExternalInputs(safeStep);
+      }
     } else {
       await _consumeUnlockedExternalInputs(safeStep);
     }
     await _evaluateStartupQuickRecordIfNeeded();
-    await _refreshWidgetSnapshotBestEffort();
+    if (!(await _isAppLockedNow())) {
+      await _refreshWidgetSnapshotBestEffort();
+    }
   }
 
   Future<void> _runLifecycleSync({required bool isInitial}) async {
@@ -1432,6 +1548,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       final autoBridge = ref.read(autoBillBridgeProvider);
       if (autoBridge is LiveGatedAutoBillBridge) {
         autoBridge.setLiveDeliveryGate(null);
+        autoBridge.setLiveCallDeliveryGate(null);
       }
     } catch (_) {}
     router.dispose();
@@ -1575,10 +1692,20 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
                 );
               }
               return AppLockGate(
-                child: DesktopGlobalShortcuts(
-                  router: router,
-                  popupObserver: _popupObserver,
-                  child: content,
+                child: Listener(
+                  behavior: HitTestBehavior.translucent,
+                  onPointerDown: (_) {
+                    if (!ref.read(appLockSessionProvider).isLocked &&
+                        _autoOpenedStartupRecordEditor &&
+                        _currentTopRouteUri.path == '/record/new') {
+                      _userInteractedWithAutoOpenedEditor = true;
+                    }
+                  },
+                  child: DesktopGlobalShortcuts(
+                    router: router,
+                    popupObserver: _popupObserver,
+                    child: content,
+                  ),
                 ),
               );
             },

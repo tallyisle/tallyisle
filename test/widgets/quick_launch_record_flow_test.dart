@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/app/adaptive.dart';
@@ -25,6 +26,7 @@ import 'package:tallyisle/features/calendar/calendar_page.dart';
 import 'package:tallyisle/features/currencies/currency_rate_providers.dart';
 import 'package:tallyisle/features/records/record_editor_page.dart';
 import 'package:tallyisle/features/reminder/reminder_providers.dart';
+import 'package:tallyisle/platform/app_widgets.dart';
 import 'package:tallyisle/platform/auto_bill_bridge.dart';
 import 'package:tallyisle/platform/files.dart';
 import 'package:tallyisle/platform/notifications.dart';
@@ -606,9 +608,10 @@ void main() {
         expect(fxEntered.isCompleted, isTrue);
         expect(containerSync.read(initialStartupSyncPendingProvider), isTrue);
 
-        // Proof of anti-race: while Step ①/② startup sync is still pending, NEITHER
-        // `consumeAndExecutePendingDeepLink` (`addbill`) NOR `consumeAndExecutePendingPromptActions`
-        // (`confirm_draft`) has mutated SQLite!
+        // Proof of anti-race AND zero bogus Frame-1 `/record/new` flash: while Step ①/②
+        // startup sync is still pending, NEITHER `addbill` NOR `confirm_draft` has mutated
+        // SQLite, and `launchToQuickRecord` did NOT flash a blank RecordEditorPage!
+        expect(find.byType(RecordEditorPage), findsNothing);
         final preSyncRecords = (await tester.runAsync(
           () => dbSync.select(dbSync.records).get(),
         ))!;
@@ -661,6 +664,293 @@ void main() {
         expect(find.text('日常账本'), findsOneWidget);
 
         await closeSync();
+      },
+    );
+
+    testWidgets(
+      'navigates pure-UI tallyisle:// deep links immediately during stalled FX sync, keeps live DB-mutating MethodChannel calls in native persistence (F-09), and protects active RecordEditorPage from ignore_draft or user-interaction pop',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(390, 844));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        Future<Object?> sendNativeAutomationCall(
+          String method,
+          Object? arguments,
+        ) async {
+          final encoded = const StandardMethodCodec().encodeMethodCall(
+            MethodCall(method, arguments),
+          );
+          final completer = Completer<ByteData?>();
+          unawaited(
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+                .handlePlatformMessage(
+                  automationChannelName,
+                  encoded,
+                  completer.complete,
+                ),
+          );
+          final reply = await completer.future;
+          return reply == null
+              ? null
+              : const StandardMethodCodec().decodeEnvelope(reply);
+        }
+
+        // Part A: `launchToQuickRecord == true` with pure-UI `tallyisle://calendar` navigates
+        // immediately on Frame 1 while FX sync stalls AND never flashes RecordEditorPage;
+        // meanwhile live MethodChannel `onCapturedEvent` and `onPromptAction(confirm_draft)`
+        // return `false` to native so OS process kills cannot lose them (`F-09`).
+        final (dbA, closeA) = _openTestDb(tester);
+        final releaseFxA = Completer<FetchedExchangeRates>();
+        await tester.runAsync(() async {
+          await dbA.select(dbA.accountBooks).get();
+          await AppSettingsService(dbA).saveSettings(
+            commandId: 'quick-launch-pure-deeplink',
+            settings: AppSettings.defaults.copyWith(launchToQuickRecord: true),
+          );
+          await CurrencyService(dbA).saveCurrency(
+            commandId: 'fx-usd-pure',
+            code: 'USD',
+            name: '美元',
+            symbol: r'$',
+            price: '7.10',
+          );
+          await CurrencyService(dbA).saveOnlineRateSettings(
+            commandId: 'fx-auto-pure',
+            settings: const OnlineRateSettings(
+              enabled: true,
+              autoSyncOnLaunch: true,
+              lastSyncedAtMs: 0,
+            ),
+          );
+        });
+
+        String? nativePendingDeepLink = 'tallyisle://calendar';
+        final nativePersistedEvents = <Map<String, Object?>>[];
+        final nativePersistedPromptActions = <Map<String, Object?>>[];
+        const channel = MethodChannel(automationChannelName);
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async {
+              switch (call.method) {
+                case 'peekPendingDeepLink':
+                  return nativePendingDeepLink;
+                case 'consumePendingDeepLink':
+                  final out = nativePendingDeepLink;
+                  nativePendingDeepLink = null;
+                  return out;
+                case 'consumePendingSharedPayloads':
+                  return const <Object?>[];
+                case 'consumePendingPromptActions':
+                  final out = List<Map<String, Object?>>.of(
+                    nativePersistedPromptActions,
+                  );
+                  nativePersistedPromptActions.clear();
+                  return out;
+                case 'consumeCapturedEvents':
+                  final out = List<Map<String, Object?>>.of(
+                    nativePersistedEvents,
+                  );
+                  nativePersistedEvents.clear();
+                  return out;
+                default:
+                  return null;
+              }
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(channel, null);
+        });
+        final methodBridge = MethodChannelAutoBillBridge(channel: channel);
+        addTearDown(methodBridge.dispose);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [
+              databaseProvider.overrideWith((ref) async => dbA),
+              autoBillBridgeProvider.overrideWithValue(methodBridge),
+              exchangeRateProviderInstanceProvider.overrideWith(
+                (ref) async =>
+                    _CompleterExchangeRateProvider((_) => releaseFxA.future),
+              ),
+              desktopModeOverrideProvider.overrideWithValue(false),
+            ],
+            child: const TallyIsleApp(),
+          ),
+        );
+        await _settle(tester, 8);
+
+        final containerA = ProviderScope.containerOf(
+          tester.element(find.byType(TallyIsleApp)),
+        );
+        expect(containerA.read(initialStartupSyncPendingProvider), isTrue);
+        // `tallyisle://calendar` opened immediately without waiting for FX timeout and without flashing `/record/new`!
+        expect(find.byType(CalendarPage), findsOneWidget);
+        expect(find.byType(RecordEditorPage), findsNothing);
+
+        // Live `onCapturedEvent` and `onPromptAction(confirm_draft)` while startup sync is pending
+        // MUST return `false` to native so native persists them in SharedPreferences / UserDefaults!
+        final capturedEventMap = <String, Object?>{
+          'packageName': 'com.tencent.mm',
+          'rawText': '微信支付\n瑞幸咖啡\n-¥19.50',
+          'capturedAtMs': 1700000020000,
+          'channel': 'notification',
+          'captureId': 'cap_sync_gate_1',
+        };
+        late final Object? capturedReply;
+        await tester.runAsync(() async {
+          capturedReply = await sendNativeAutomationCall(
+            'onCapturedEvent',
+            capturedEventMap,
+          );
+        });
+        expect(capturedReply, isFalse);
+        nativePersistedEvents.add(capturedEventMap);
+
+        final mutatingPromptMap = <String, Object?>{
+          'action': AutoBillPromptActionKind.ignoreDraft,
+          'draftId': 9999,
+          'actionAtMs': 1700000021000,
+        };
+        late final Object? promptReply;
+        await tester.runAsync(() async {
+          promptReply = await sendNativeAutomationCall(
+            'onPromptAction',
+            mutatingPromptMap,
+          );
+        });
+        expect(promptReply, isFalse);
+
+        releaseFxA.complete(
+          FetchedExchangeRates(
+            baseCode: 'CNY',
+            ratesToAnchor: <String, String>{'USD': '0.125000000000'},
+            sourceLabel: 'test-fx',
+            sourceUrl: 'https://fx.example.test',
+            fetchedAtMs: 1700000025000,
+          ),
+        );
+        await _settle(tester, 12);
+
+        expect(containerA.read(initialStartupSyncPendingProvider), isFalse);
+        expect(nativePersistedEvents, isEmpty);
+        final draftsAfterSyncA = (await tester.runAsync(
+          () => dbA.select(dbA.autoMaps).get(),
+        ))!;
+        expect(draftsAfterSyncA, isNotEmpty);
+        await closeA();
+
+        // Part B: queued `ignore_draft` NEVER closes auto-opened RecordEditorPage, and
+        // user tapping inside auto-opened RecordEditorPage prevents `confirm_draft` from popping it!
+        final (dbB, closeB) = _openTestDb(tester);
+        final fxEnteredB = Completer<void>();
+        final releaseFxB = Completer<FetchedExchangeRates>();
+        late final int ignoreDraftId;
+        late final int confirmDraftId;
+        await tester.runAsync(() async {
+          await dbB.select(dbB.accountBooks).get();
+          await AppSettingsService(dbB).saveSettings(
+            commandId: 'quick-launch-protect-editor',
+            settings: AppSettings.defaults.copyWith(launchToQuickRecord: true),
+          );
+          await CurrencyService(dbB).saveCurrency(
+            commandId: 'fx-usd-protect',
+            code: 'USD',
+            name: '美元',
+            symbol: r'$',
+            price: '7.20',
+          );
+          await CurrencyService(dbB).saveOnlineRateSettings(
+            commandId: 'fx-auto-protect',
+            settings: const OnlineRateSettings(
+              enabled: true,
+              autoSyncOnLaunch: true,
+              lastSyncedAtMs: 0,
+            ),
+          );
+          final autoSvc = AutoBillService(
+            dbB,
+            bridge: InMemoryAutoBillBridge(),
+          );
+          ignoreDraftId = (await autoSvc.ingestSmartText(
+            commandId: 'seed-ignore-draft',
+            text: '早餐豆浆5.00元',
+            autoConfirm: false,
+          )).draftId!;
+          confirmDraftId = (await autoSvc.ingestSmartText(
+            commandId: 'seed-confirm-draft',
+            text: '瑞幸咖啡花了22.00元',
+            autoConfirm: false,
+          )).draftId!;
+        });
+
+        final protectBridge = InMemoryAutoBillBridge(
+          initialPromptActions: <AutoBillPromptActionEvent>[
+            AutoBillPromptActionEvent(
+              action: AutoBillPromptActionKind.ignoreDraft,
+              draftId: ignoreDraftId,
+              actionAtMs: 1700000030000,
+            ),
+            AutoBillPromptActionEvent(
+              action: AutoBillPromptActionKind.confirmDraft,
+              draftId: confirmDraftId,
+              actionAtMs: 1700000031000,
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [
+              databaseProvider.overrideWith((ref) async => dbB),
+              autoBillBridgeProvider.overrideWithValue(protectBridge),
+              exchangeRateProviderInstanceProvider.overrideWith(
+                (ref) async => _CompleterExchangeRateProvider((_) {
+                  if (!fxEnteredB.isCompleted) fxEnteredB.complete();
+                  return releaseFxB.future;
+                }),
+              ),
+              desktopModeOverrideProvider.overrideWithValue(false),
+            ],
+            child: const TallyIsleApp(),
+          ),
+        );
+        await _settle(tester, 8);
+        expect(fxEnteredB.isCompleted, isTrue);
+
+        // User starts interacting with the auto-opened RecordEditorPage while FX sync is running.
+        expect(find.byType(RecordEditorPage), findsOneWidget);
+        await tester.tap(find.text('5').last);
+        await tester.pump();
+        expect(find.byType(RecordEditorPage), findsOneWidget);
+
+        releaseFxB.complete(
+          FetchedExchangeRates(
+            baseCode: 'CNY',
+            ratesToAnchor: <String, String>{'USD': '0.125000000000'},
+            sourceLabel: 'test-fx',
+            sourceUrl: 'https://fx.example.test',
+            fetchedAtMs: 1700000035000,
+          ),
+        );
+        await _settle(tester, 16);
+
+        // Both background prompt actions executed (`ignoreDraftId` deleted, `confirmDraftId` booked),
+        // AND the user's active RecordEditorPage stayed open!
+        expect(find.byType(RecordEditorPage), findsOneWidget);
+        final recordsB = (await tester.runAsync(
+          () => dbB.select(dbB.records).get(),
+        ))!;
+        expect(recordsB.single.moneyMinor, BigInt.from(2200));
+        final draftsB = (await tester.runAsync(
+          () => dbB.select(dbB.autoMaps).get(),
+        ))!;
+        expect(
+          draftsB.where((d) => d.id == ignoreDraftId || d.id == confirmDraftId),
+          isEmpty,
+        );
+
+        await closeB();
       },
     );
   });

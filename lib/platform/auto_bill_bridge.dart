@@ -566,6 +566,9 @@ abstract interface class AutoBillBridge {
   /// Shows a native draft / auto-confirmed prompt (notification or overlay).
   Future<bool> showAutoBillPrompt(AutoBillPromptRequest request);
 
+  /// Peeks at any pending cold-start `tallyisle://` URI without clearing it.
+  Future<String?> peekPendingDeepLink();
+
   /// Consumes and clears any pending cold-start `tallyisle://` URI.
   Future<String?> consumePendingDeepLink();
 
@@ -622,10 +625,15 @@ AutoBillBridge createAutoBillBridge({bool? isOhosOverride}) {
 }
 
 /// Optional extension for [AutoBillBridge] implementations that support
-/// returning `false` to native callbacks while `AppLock` is locked so events
-/// stay safely persisted in native storage across OS process kills (`F-09`).
+/// returning `false` to native callbacks while `AppLock` is locked or startup
+/// Cloud/FX sync is pending so DB-dependent events stay safely persisted in
+/// native storage across OS process kills (`F-09`, `A-10`).
 abstract interface class LiveGatedAutoBillBridge implements AutoBillBridge {
   void setLiveDeliveryGate(FutureOr<bool> Function()? canAcceptLive);
+
+  void setLiveCallDeliveryGate(
+    FutureOr<bool> Function(String method, Object? arguments)? canDeliverCall,
+  );
 }
 
 /// Native implementation bridged via `MethodChannel('com.tallyisle/automation')`
@@ -646,10 +654,18 @@ final class MethodChannelAutoBillBridge implements LiveGatedAutoBillBridge {
   final bool? _isOhosOverride;
   late final InMemoryAutoBillBridge _fallback;
   FutureOr<bool> Function()? _canAcceptLive;
+  FutureOr<bool> Function(String method, Object? arguments)? _canDeliverCall;
 
   @override
   void setLiveDeliveryGate(FutureOr<bool> Function()? canAcceptLive) {
     _canAcceptLive = canAcceptLive;
+  }
+
+  @override
+  void setLiveCallDeliveryGate(
+    FutureOr<bool> Function(String method, Object? arguments)? canDeliverCall,
+  ) {
+    _canDeliverCall = canDeliverCall;
   }
 
   final StreamController<String> _deepLinkController =
@@ -712,12 +728,19 @@ final class MethodChannelAutoBillBridge implements LiveGatedAutoBillBridge {
     return true;
   }
 
+  Future<bool> _passesLiveGate(String method, Object? args) async {
+    final gate = _canAcceptLive;
+    if (gate != null && !(await gate())) return false;
+    final callGate = _canDeliverCall;
+    if (callGate != null && !(await callGate(method, args))) return false;
+    return true;
+  }
+
   Future<Object?> _handleNativeCall(MethodCall call) async {
     final args = call.arguments;
-    final gate = _canAcceptLive;
     switch (call.method) {
       case 'onDeepLink':
-        if (gate != null && !(await gate())) return false;
+        if (!(await _passesLiveGate(call.method, args))) return false;
         final uri = (args as String?)?.trim();
         return _emit(
           _deepLinkController,
@@ -725,16 +748,16 @@ final class MethodChannelAutoBillBridge implements LiveGatedAutoBillBridge {
         );
       case 'onCapturedEvent':
         if (args is! Map) return false;
-        if (gate != null && !(await gate())) return false;
+        if (!(await _passesLiveGate(call.method, args))) return false;
         final event = CapturedPaymentEvent.fromMap(args);
         return _emit(_eventController, event.rawText.isEmpty ? null : event);
       case 'onSharedPayload':
         if (args is! Map) return false;
-        if (gate != null && !(await gate())) return false;
+        if (!(await _passesLiveGate(call.method, args))) return false;
         return _emit(_sharedController, AutoBillSharedPayload.fromMap(args));
       case 'onPromptAction':
         if (args is! Map) return false;
-        if (gate != null && !(await gate())) return false;
+        if (!(await _passesLiveGate(call.method, args))) return false;
         return _emit(
           _promptController,
           AutoBillPromptActionEvent.fromMap(args),
@@ -845,6 +868,19 @@ final class MethodChannelAutoBillBridge implements LiveGatedAutoBillBridge {
   @override
   Future<bool> showAutoBillPrompt(AutoBillPromptRequest request) =>
       _invokeBool('showAutoBillPrompt', request.toMap());
+
+  @override
+  Future<String?> peekPendingDeepLink() async {
+    try {
+      final uri = await _channel.invokeMethod<String>('peekPendingDeepLink');
+      final trimmed = uri?.trim();
+      return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+    } on MissingPluginException {
+      return _fallback.peekPendingDeepLink();
+    } on PlatformException {
+      return null;
+    }
+  }
 
   @override
   Future<String?> consumePendingDeepLink() async {
@@ -976,13 +1012,24 @@ final class InMemoryAutoBillBridge implements LiveGatedAutoBillBridge {
   final List<AutoBillPromptRequest> prompts = <AutoBillPromptRequest>[];
   int offlineOcrCalls = 0;
   FutureOr<bool> Function()? _canAcceptLive;
+  FutureOr<bool> Function(String method, Object? arguments)? _canDeliverCall;
 
   /// Exposes the registered live-delivery gate for verification in tests.
   FutureOr<bool> Function()? get liveDeliveryGate => _canAcceptLive;
 
+  FutureOr<bool> Function(String method, Object? arguments)?
+  get liveCallDeliveryGate => _canDeliverCall;
+
   @override
   void setLiveDeliveryGate(FutureOr<bool> Function()? canAcceptLive) {
     _canAcceptLive = canAcceptLive;
+  }
+
+  @override
+  void setLiveCallDeliveryGate(
+    FutureOr<bool> Function(String method, Object? arguments)? canDeliverCall,
+  ) {
+    _canDeliverCall = canDeliverCall;
   }
 
   final StreamController<String> _deepLinkController =
@@ -1051,6 +1098,9 @@ final class InMemoryAutoBillBridge implements LiveGatedAutoBillBridge {
     return request.promptMode != 'silent' &&
         (notificationListenerStatus.supported || status.supported);
   }
+
+  @override
+  Future<String?> peekPendingDeepLink() async => _pendingDeepLink;
 
   @override
   Future<String?> consumePendingDeepLink() async {

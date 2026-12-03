@@ -912,3 +912,51 @@ ParsedUrlSchemeCommand _buildNewBillNavigation({
     bookRef: _firstNonBlank(q, const ['book', 'bookid']),
   );
 }
+
+/// Returns the target `GoRouter` route when [rawUri] is a valid `tallyisle://`
+/// command that neither mutates SQLite nor depends on post-sync books,
+/// categories, assets, tags, or exchange rates (`A-10`).
+///
+/// Returns `null` when [rawUri] is invalid, writes directly (`addbill`),
+/// ingests smart text (`smartbill` in `auto`/`draft` mode), switches or
+/// resolves `bookRef`, or requires post-sync catalog/FX resolution on
+/// `/record/new`.
+String? tryResolvePureUiUrlSchemeRoute(String rawUri) {
+  final ParsedUrlSchemeCommand parsed;
+  try {
+    parsed = parseUrlScheme(rawUri);
+  } on Object {
+    return null;
+  }
+  if (parsed.writesDirectly || parsed.bookRef != null) {
+    return null;
+  }
+  final smart = parsed.smartBill;
+  if (smart != null) {
+    if (smart.effectiveMode == SmartBillUrlMode.confirm ||
+        smart.text == null ||
+        smart.text!.isEmpty) {
+      return parsed.targetRoute;
+    }
+    return null;
+  }
+  final route = parsed.targetRoute;
+  if (route == null || route.isEmpty) {
+    return null;
+  }
+  if (route.startsWith('/record/new')) {
+    final q = Uri.parse(route).queryParameters;
+    if (q.containsKey('category') ||
+        q.containsKey('tags') ||
+        q.containsKey('sc')) {
+      return null;
+    }
+    for (final key in const ['asset', 'from', 'to']) {
+      final v = q[key];
+      if (v != null && int.tryParse(v.trim()) == null) {
+        return null;
+      }
+    }
+  }
+  return route;
+}

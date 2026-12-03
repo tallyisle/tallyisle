@@ -304,6 +304,12 @@ final class AutomationBridge: NSObject {
 
   private func handleMethodCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
+    case "peekPendingDeepLink":
+      stateLock.lock()
+      let uri = pendingDeepLinkUri
+      stateLock.unlock()
+      result(uri)
+
     case "consumePendingDeepLink":
       stateLock.lock()
       let uri = pendingDeepLinkUri

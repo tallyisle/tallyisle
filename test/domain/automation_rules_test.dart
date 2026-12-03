@@ -2150,5 +2150,88 @@ ChatGPT Plus 订阅
         }
       },
     );
+
+    test(
+      'tryResolvePureUiUrlSchemeRoute classifies pure-UI routes vs DB/FX-dependent URIs (A-10)',
+      () {
+        expect(tryResolvePureUiUrlSchemeRoute('tallyisle://home'), '/');
+        expect(
+          tryResolvePureUiUrlSchemeRoute('tallyisle://calendar'),
+          '/calendar',
+        );
+        expect(
+          tryResolvePureUiUrlSchemeRoute('tallyisle://drafts'),
+          autoBillDraftsRoute,
+        );
+        expect(tryResolvePureUiUrlSchemeRoute('tallyisle://ocr'), ocrBillRoute);
+        expect(
+          tryResolvePureUiUrlSchemeRoute('tallyisle://stat?year=2026&month=11'),
+          '/stats?year=2026&month=11',
+        );
+        expect(
+          tryResolvePureUiUrlSchemeRoute(
+            'tallyisle://smartbill?clipboard=1&mode=confirm',
+          ),
+          '/automation/smart-bill?clipboard=1',
+        );
+        expect(
+          tryResolvePureUiUrlSchemeRoute(
+            'tallyisle://newbill?type=0&money=25.50&remark=工作午餐',
+          ),
+          '/record/new?type=0&amount=25.50&remark=%E5%B7%A5%E4%BD%9C%E5%8D%88%E9%A4%90',
+        );
+
+        // DB-mutating or post-sync catalog/FX-dependent URIs must return null:
+        expect(
+          tryResolvePureUiUrlSchemeRoute(
+            'tallyisle://addbill?type=0&money=18.50&remark=午餐',
+          ),
+          isNull,
+        );
+        expect(
+          tryResolvePureUiUrlSchemeRoute(
+            'tallyisle://smartbill?text=瑞幸咖啡18.50元&mode=auto',
+          ),
+          isNull,
+        );
+        expect(
+          tryResolvePureUiUrlSchemeRoute(
+            'tallyisle://smartbill?text=瑞幸咖啡18.50元&mode=draft',
+          ),
+          isNull,
+        );
+        expect(
+          tryResolvePureUiUrlSchemeRoute(
+            'tallyisle://stat?year=2026&book=家庭账本',
+          ),
+          isNull,
+        );
+        expect(
+          tryResolvePureUiUrlSchemeRoute(
+            'tallyisle://newbill?type=0&money=10.00&curr=USD',
+          ),
+          isNull,
+        );
+        expect(
+          tryResolvePureUiUrlSchemeRoute(
+            'tallyisle://newbill?type=0&money=18.50&asset1=云端储蓄卡',
+          ),
+          isNull,
+        );
+        expect(
+          tryResolvePureUiUrlSchemeRoute(
+            'tallyisle://newbill?type=0&money=18.50&category=餐饮',
+          ),
+          isNull,
+        );
+        expect(
+          tryResolvePureUiUrlSchemeRoute(
+            'tallyisle://newbill?type=0&money=18.50&tags=早餐',
+          ),
+          isNull,
+        );
+        expect(tryResolvePureUiUrlSchemeRoute('tallyisle://unknown'), isNull);
+      },
+    );
   });
 }

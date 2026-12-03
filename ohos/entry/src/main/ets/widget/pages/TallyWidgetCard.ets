@@ -61,12 +61,12 @@ struct TallyWidgetCard {
   @Builder
   ActionPill(label: Resource, cardAction: string) {
     Text(label)
-      .fontSize(12)
+      .fontSize('11vp')
       .fontColor($r('app.color.widget_primary'))
       .fontWeight(FontWeight.Medium)
       .maxLines(1)
       .textOverflow({ overflow: TextOverflow.Ellipsis })
-      .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
       .backgroundColor($r('app.color.widget_pill_bg'))
       .borderRadius(12)
       .onClick((): void => {
@@ -78,12 +78,12 @@ struct TallyWidgetCard {
   QuickAddLayout() {
     Column() {
       Text($r('app.string.widget_add_record'))
-        .fontSize(15)
+        .fontSize('14vp')
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.widget_primary'))
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
         .backgroundColor($r('app.color.widget_pill_bg'))
         .borderRadius(20)
     }
@@ -99,16 +99,30 @@ struct TallyWidgetCard {
   MonthSummaryLayout() {
     Column() {
       Row() {
-        Text(this.headerTitle())
-          .fontSize(11)
-          .fontColor($r('app.color.widget_text_subtle'))
-          .maxLines(1)
-          .layoutWeight(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .padding({ right: 4, top: 2, bottom: 2 })
-          .onClick((): void => {
-            this.post('home');
-          })
+        Row() {
+          if (this.headerTitle().length > 0) {
+            Text(this.headerTitle())
+              .fontSize('11vp')
+              .fontColor($r('app.color.widget_text_subtle'))
+              .maxLines(1)
+              .layoutWeight(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          } else {
+            Text($r('app.string.EntryAbility_label'))
+              .fontSize('11vp')
+              .fontColor($r('app.color.widget_text_subtle'))
+              .maxLines(1)
+              .layoutWeight(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }
+        .layoutWeight(1)
+        .constraintSize({ minHeight: 22 })
+        .alignItems(VerticalAlign.Center)
+        .padding({ right: 4, top: 2, bottom: 2 })
+        .onClick((): void => {
+          this.post('home');
+        })
         this.ActionPill($r('app.string.widget_add_record'), 'new_record')
       }
       .width('100%')
@@ -118,11 +132,12 @@ struct TallyWidgetCard {
         if (this.hasData) {
           Column() {
             Text($r('app.string.widget_expense'))
-              .fontSize(11)
+              .fontSize('11vp')
               .fontColor($r('app.color.widget_text_subtle'))
               .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
             Text(this.formatMoney(this.expenseFormatted))
-              .fontSize(17)
+              .fontSize('17vp')
               .fontWeight(FontWeight.Bold)
               .fontColor($r('app.color.widget_expense'))
               .maxLines(1)
@@ -134,12 +149,14 @@ struct TallyWidgetCard {
           Column({ space: 2 }) {
             Row() {
               Text($r('app.string.widget_income'))
-                .fontSize(11)
+                .fontSize('11vp')
                 .fontColor($r('app.color.widget_text_subtle'))
                 .maxLines(1)
+                .constraintSize({ maxWidth: '50%' })
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .margin({ right: 4 })
               Text(this.formatMoney(this.incomeFormatted))
-                .fontSize(12)
+                .fontSize('11vp')
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.widget_income'))
                 .layoutWeight(1)
@@ -152,12 +169,14 @@ struct TallyWidgetCard {
             if (this.budgetRemainingFormatted.length > 0) {
               Row() {
                 Text($r('app.string.widget_budget_remaining'))
-                  .fontSize(11)
+                  .fontSize('11vp')
                   .fontColor($r('app.color.widget_text_subtle'))
                   .maxLines(1)
+                  .constraintSize({ maxWidth: '50%' })
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .margin({ right: 4 })
                 Text(this.formatMoney(this.budgetRemainingFormatted))
-                  .fontSize(12)
+                  .fontSize('11vp')
                   .fontWeight(FontWeight.Medium)
                   .fontColor($r('app.color.widget_text_primary'))
                   .layoutWeight(1)
@@ -169,12 +188,14 @@ struct TallyWidgetCard {
             } else {
               Row() {
                 Text($r('app.string.widget_balance'))
-                  .fontSize(11)
+                  .fontSize('11vp')
                   .fontColor($r('app.color.widget_text_subtle'))
                   .maxLines(1)
+                  .constraintSize({ maxWidth: '50%' })
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .margin({ right: 4 })
                 Text(this.formatMoney(this.balanceFormatted))
-                  .fontSize(12)
+                  .fontSize('11vp')
                   .fontWeight(FontWeight.Medium)
                   .fontColor($r('app.color.widget_text_primary'))
                   .layoutWeight(1)
@@ -189,14 +210,15 @@ struct TallyWidgetCard {
           .alignItems(HorizontalAlign.Start)
         } else {
           Text($r('app.string.widget_no_data'))
-            .fontSize(13)
+            .fontSize('12vp')
             .fontColor($r('app.color.widget_text_subtle'))
             .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
       }
       .width('100%')
       .layoutWeight(1)
-      .padding({ top: 6 })
+      .padding({ top: 4 })
       .alignItems(HorizontalAlign.Start)
       .justifyContent(this.hasData ? FlexAlign.SpaceBetween : FlexAlign.Center)
       .onClick((): void => {
@@ -212,16 +234,30 @@ struct TallyWidgetCard {
   MonthBarLayout() {
     Column() {
       Row() {
-        Text(this.headerTitle())
-          .fontSize(12)
-          .fontColor($r('app.color.widget_text_subtle'))
-          .maxLines(1)
-          .layoutWeight(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .padding({ right: 6, top: 2, bottom: 2 })
-          .onClick((): void => {
-            this.post('home');
-          })
+        Row() {
+          if (this.headerTitle().length > 0) {
+            Text(this.headerTitle())
+              .fontSize('12vp')
+              .fontColor($r('app.color.widget_text_subtle'))
+              .maxLines(1)
+              .layoutWeight(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          } else {
+            Text($r('app.string.EntryAbility_label'))
+              .fontSize('12vp')
+              .fontColor($r('app.color.widget_text_subtle'))
+              .maxLines(1)
+              .layoutWeight(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }
+        .layoutWeight(1)
+        .constraintSize({ minHeight: 22 })
+        .alignItems(VerticalAlign.Center)
+        .padding({ right: 6, top: 2, bottom: 2 })
+        .onClick((): void => {
+          this.post('home');
+        })
         this.ActionPill($r('app.string.widget_add_record'), 'new_record')
       }
       .width('100%')
@@ -232,11 +268,12 @@ struct TallyWidgetCard {
           Row() {
             Column() {
               Text($r('app.string.widget_expense'))
-                .fontSize(11)
+                .fontSize('11vp')
                 .fontColor($r('app.color.widget_text_subtle'))
                 .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
               Text(this.formatMoney(this.expenseFormatted))
-                .fontSize(15)
+                .fontSize('15vp')
                 .fontWeight(FontWeight.Bold)
                 .fontColor($r('app.color.widget_expense'))
                 .maxLines(1)
@@ -246,11 +283,12 @@ struct TallyWidgetCard {
             .alignItems(HorizontalAlign.Start)
             Column() {
               Text($r('app.string.widget_income'))
-                .fontSize(11)
+                .fontSize('11vp')
                 .fontColor($r('app.color.widget_text_subtle'))
                 .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
               Text(this.formatMoney(this.incomeFormatted))
-                .fontSize(15)
+                .fontSize('15vp')
                 .fontWeight(FontWeight.Bold)
                 .fontColor($r('app.color.widget_income'))
                 .maxLines(1)
@@ -260,11 +298,12 @@ struct TallyWidgetCard {
             .alignItems(HorizontalAlign.Start)
             Column() {
               Text($r('app.string.widget_today_expense'))
-                .fontSize(11)
+                .fontSize('11vp')
                 .fontColor($r('app.color.widget_text_subtle'))
                 .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
               Text(this.formatMoney(this.todayExpenseFormatted))
-                .fontSize(15)
+                .fontSize('15vp')
                 .fontWeight(FontWeight.Bold)
                 .fontColor($r('app.color.widget_text_primary'))
                 .maxLines(1)
@@ -276,13 +315,15 @@ struct TallyWidgetCard {
           .width('100%')
         } else {
           Text($r('app.string.widget_no_data'))
-            .fontSize(13)
+            .fontSize('12vp')
             .fontColor($r('app.color.widget_text_subtle'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
       }
       .width('100%')
       .layoutWeight(1)
-      .padding({ top: 6 })
+      .padding({ top: 4 })
       .alignItems(HorizontalAlign.Start)
       .justifyContent(FlexAlign.Center)
       .onClick((): void => {
@@ -295,23 +336,26 @@ struct TallyWidgetCard {
 
   @Builder
   SmartQuickLayout() {
-    Column({ space: 6 }) {
+    Column({ space: 5 }) {
       Row() {
         Text($r('app.string.widget_smart_title'))
-          .fontSize(14)
+          .fontSize('13vp')
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.widget_text_primary'))
           .layoutWeight(1)
           .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ right: 4, top: 2, bottom: 2 })
           .onClick((): void => {
             this.post('home');
           })
         if (this.pendingDraftCount > 0) {
           Text($r('app.string.widget_pending_count', this.pendingDraftCount))
-            .fontSize(11)
+            .fontSize('10vp')
             .fontColor(Color.White)
             .maxLines(1)
-            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
             .backgroundColor($r('app.color.widget_expense'))
             .borderRadius(10)
             .onClick((): void => {
@@ -346,7 +390,7 @@ struct TallyWidgetCard {
     }
     .width('100%')
     .height('100%')
-    .padding(12)
+    .padding(10)
     .backgroundColor($r('app.color.widget_card_bg'))
   }
 }

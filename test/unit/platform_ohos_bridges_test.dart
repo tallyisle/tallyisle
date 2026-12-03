@@ -571,11 +571,17 @@ void main() {
         expect(fileSelectorApiEts, contains('decodeURIComponent'));
         expect(fileSelectorApiEts, contains('file_selector-XXXXXX'));
 
-        // A-02 & F-15: HarmonyOS card click params['params'] JSON parsing, 'home' action, and OCR mutex
+        // A-02 & F-15: HarmonyOS card click params['params'] JSON parsing, 'home' action,
+        // non-duplicating onUnhandled fallback queueing, and OCR mutex
         expect(automationEts, contains("params['params']"));
         expect(automationEts, contains('JSON.parse(nestedRaw)'));
         expect(automationEts, contains("action === 'home'"));
         expect(automationEts, contains('enqueueOfflineOcr'));
+        expect(
+          automationEts,
+          contains('const unhandled: (() => void) | null = this.onUnhandled;'),
+        );
+        expect(automationEts, isNot(contains('removePending(')));
 
         // A-10 & F-12: HarmonyOS TallyWidgetCard renders currencySymbol, todayExpenseFormatted,
         // budgetRemainingFormatted, dark-mode resource colors, and posts 'home' on summary/bar
@@ -774,13 +780,31 @@ void main() {
           contains('Text(this.formatMoney(this.balanceFormatted))'),
         );
         // Secondary metrics (income + budgetRemaining/balance) must use compact single-line
-        // Row() items so the 2*2 card (150vp x 150vp, 126vp inner height after padding(12))
-        // never overflows vertically.
+        // Row() items with vp-locked font sizes so the 2*2 card (150vp x 150vp) never
+        // overflows vertically even under 1.3x-1.45x HarmonyOS system font scaling.
         expect(
           RegExp(r'\bRow\s*\(\s*\)\s*\{').allMatches(summaryBody).length,
-          4,
+          5,
           reason:
-              'Expected 1 header Row + 3 single-line secondary metric Rows (income, budgetRemaining, balance)',
+              'Expected 1 outer header Row + 1 sibling left-header Row + 3 single-line secondary metric Rows',
+        );
+        expect(
+          summaryBody,
+          contains("Text(\$r('app.string.EntryAbility_label'))"),
+        );
+        expect(
+          RegExp(r'\.fontSize\(\s*\d+\s*\)').hasMatch(src),
+          isFalse,
+          reason:
+              'All card Text.fontSize(...) calls must use explicit vp strings so fixed 1*2/2*2/2*4 cards never clip under system fontScale > 1.0',
+        );
+
+        final smartBody = extractBuilderBody('SmartQuickLayout');
+        expect(
+          RegExp(
+            r'textOverflow\(\{\s*overflow:\s*TextOverflow\.Ellipsis\s*\}\)',
+          ).allMatches(smartBody).length,
+          greaterThanOrEqualTo(2),
         );
 
         final barBody = extractBuilderBody('MonthBarLayout');
