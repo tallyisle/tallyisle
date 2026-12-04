@@ -388,8 +388,15 @@ void main() {
       final negCatRow = expRows.singleWhere(
         (r) => r['category_id'] == expCatId,
       );
-      expect(negCatRow['ratio_basis_points'], -30);
-      expect(negCatRow['ratio_text'], '-0.30%');
+      final posCatRow = expRows.singleWhere(
+        (r) => r['category_id'] == expCat2Id,
+      );
+      // [P2-04]: Negative category net row gets 0 bp ("0.00%") and positive
+      // category row measures against positive category sum (10000 bp / "100.00%", never >100%).
+      expect(negCatRow['ratio_basis_points'], 0);
+      expect(negCatRow['ratio_text'], '0.00%');
+      expect(posCatRow['ratio_basis_points'], 10000);
+      expect(posCatRow['ratio_text'], '100.00%');
     },
   );
 }

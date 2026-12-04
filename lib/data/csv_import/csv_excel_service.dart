@@ -16,10 +16,12 @@ import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart'
     show RateTable, normalizeCurrency;
 import '../../domain/rules/bank_icon_catalog.dart';
+import '../../domain/rules/batch_edit_rules.dart'
+    show isInstallmentGeneratedRecord;
 import '../../domain/rules/csv_excel_codec.dart';
 import '../../domain/rules/csv_excel_rules.dart';
 import '../../domain/rules/currency_rates.dart'
-    show baseCurrency, transferSnapshot;
+    show baseCurrency, billSnapshot, transferSnapshot;
 import '../../domain/rules/debt_rules.dart';
 import '../db/database.dart';
 import '../db/failures.dart';
@@ -27,9 +29,11 @@ import '../db/seed.dart';
 import '../ledger/ledger_service.dart'
     show
         computeTransferWithFeeTimestamps,
+        ensureRecordDeletableInLedger,
         factsOf,
         handleAdvanceLinksForDeletedRecords,
-        syncAffectedInstallmentCreditInfoAfterDelete;
+        syncAffectedInstallmentCreditInfoAfterDelete,
+        unlinkAndReanchorSurvivingOrigin;
 import '../tools/bill_attachment_service.dart';
 
 const _uuid = Uuid();
@@ -715,7 +719,7 @@ final class CsvExcelService {
             final storedSubType = r.subType;
             var storedMoneyMinor = r.moneyMinor;
             // Discount applies to non-negative expense, income, transfer & repay bills.
-            final effectiveDiscountMinor =
+            var effectiveDiscountMinor =
                 (r.type == RecordType.expense ||
                         r.type == RecordType.income ||
                         r.type == RecordType.transfer ||
@@ -726,6 +730,8 @@ final class CsvExcelService {
                 ? r.discountMinor
                 : null;
             var feeSourceCurrency = rates.base;
+            var feeAccountCurrency = rates.base;
+            var storedFeeMinor = r.feeMinor;
             var isCreditRepayTransfer = false;
 
             if (r.type == RecordType.transfer) {
@@ -746,75 +752,108 @@ final class CsvExcelService {
               final srcCode =
                   normalizeCurrency(fromAsset.currency) ?? rates.base;
               final dstCode = normalizeCurrency(toAsset.currency) ?? rates.base;
-              feeSourceCurrency = srcCode;
-              final disc = effectiveDiscountMinor ?? BigInt.zero;
-              final grossOut = r.moneyMinor + disc;
-              if (grossOut > BigInt.from(8888888888800)) {
+              final rowCurr = normalizeCurrency(r.currencyCode) ?? srcCode;
+              feeSourceCurrency = rowCurr;
+              feeAccountCurrency = srcCode;
+
+              final neededCodes = <String>{
+                if (rowCurr != rates.base) rowCurr,
+                if (srcCode != rates.base) srcCode,
+                if (dstCode != rates.base) dstCode,
+              };
+              final missing = <String>[
+                for (final code in neededCodes)
+                  if (!rates.hasValidPositiveRate(code)) code,
+              ]..sort();
+              if (missing.isNotEmpty) {
+                throw Failure(
+                  FailureCode.validation,
+                  neededCodes.length > 1
+                      ? '缺少跨币种转账所需汇率（${missing.join(', ')}），请先维护汇率后再导入'
+                      : '缺少外币转账所需汇率（${missing.single}），请先维护汇率后再导入',
+                );
+              }
+
+              final rawDisc = effectiveDiscountMinor ?? BigInt.zero;
+              final rawGross = r.moneyMinor + rawDisc;
+              if (rawGross > BigInt.from(8888888888800)) {
                 throw const Failure(
                   FailureCode.validation,
                   '金额不能超过 88888888888.00',
                 );
               }
 
-              if (srcCode != dstCode) {
-                final missing = <String>[
-                  if (srcCode != rates.base &&
-                      !rates.hasValidPositiveRate(srcCode))
-                    srcCode,
-                  if (dstCode != rates.base &&
-                      !rates.hasValidPositiveRate(dstCode))
-                    dstCode,
-                ];
-                if (missing.isNotEmpty) {
-                  throw Failure(
-                    FailureCode.validation,
-                    '缺少跨币种转账所需汇率（${missing.join(', ')}），请先维护汇率后再导入',
-                  );
-                }
-                final convertedMinor = grossOut == BigInt.zero
+              final BigInt actualOutMinor;
+              final BigInt discInSrcMinor;
+              if (rowCurr == srcCode) {
+                actualOutMinor = r.moneyMinor;
+                discInSrcMinor = rawDisc;
+              } else {
+                actualOutMinor = r.moneyMinor == BigInt.zero
                     ? BigInt.zero
-                    : rates.convertStrict(grossOut, srcCode, dstCode);
-                if (convertedMinor > BigInt.from(8888888888800)) {
+                    : rates.convertStrict(r.moneyMinor, rowCurr, srcCode);
+                discInSrcMinor = rawDisc > BigInt.zero
+                    ? rates.convertStrict(
+                        rawDisc,
+                        rowCurr,
+                        srcCode,
+                        requirePositiveWhenNonZero: r.moneyMinor == BigInt.zero,
+                      )
+                    : BigInt.zero;
+              }
+              final grossOut = actualOutMinor + discInSrcMinor;
+              if (grossOut > BigInt.from(8888888888800)) {
+                throw const Failure(
+                  FailureCode.validation,
+                  '金额不能超过 88888888888.00',
+                );
+              }
+              storedMoneyMinor = actualOutMinor;
+              effectiveDiscountMinor = discInSrcMinor > BigInt.zero
+                  ? discInSrcMinor
+                  : null;
+
+              final BigInt targetInMinor;
+              if (rowCurr == dstCode) {
+                targetInMinor = rawGross;
+              } else if (srcCode == dstCode) {
+                targetInMinor = grossOut;
+              } else {
+                targetInMinor = rawGross == BigInt.zero
+                    ? BigInt.zero
+                    : rates.convertStrict(rawGross, rowCurr, dstCode);
+              }
+              if (targetInMinor > BigInt.from(8888888888800)) {
+                throw const Failure(
+                  FailureCode.validation,
+                  '金额不能超过 88888888888.00',
+                );
+              }
+
+              if (srcCode != dstCode ||
+                  srcCode != rates.base ||
+                  discInSrcMinor > BigInt.zero) {
+                extra.currency = transferSnapshot(
+                  source: srcCode,
+                  actualOutMinor: storedMoneyMinor,
+                  target: dstCode,
+                  targetInMinor: targetInMinor,
+                  discountMinor: discInSrcMinor,
+                  rates: rates,
+                  strict: true,
+                );
+              }
+
+              if (r.feeMinor > BigInt.zero) {
+                storedFeeMinor = rowCurr == srcCode
+                    ? r.feeMinor
+                    : rates.convertStrict(r.feeMinor, rowCurr, srcCode);
+                if (storedFeeMinor > BigInt.from(8888888888800)) {
                   throw const Failure(
                     FailureCode.validation,
                     '金额不能超过 88888888888.00',
                   );
                 }
-                extra.currency = transferSnapshot(
-                  source: srcCode,
-                  actualOutMinor: r.moneyMinor,
-                  target: dstCode,
-                  targetInMinor: convertedMinor,
-                  discountMinor: disc,
-                  rates: rates,
-                  strict: true,
-                );
-              } else if (srcCode != rates.base) {
-                if (!rates.hasValidPositiveRate(srcCode)) {
-                  throw Failure(
-                    FailureCode.validation,
-                    '缺少外币转账所需汇率（$srcCode），请先维护汇率后再导入',
-                  );
-                }
-                extra.currency = transferSnapshot(
-                  source: srcCode,
-                  actualOutMinor: r.moneyMinor,
-                  target: dstCode,
-                  targetInMinor: grossOut,
-                  discountMinor: disc,
-                  rates: rates,
-                  strict: true,
-                );
-              } else if (disc > BigInt.zero) {
-                extra.currency = transferSnapshot(
-                  source: srcCode,
-                  actualOutMinor: r.moneyMinor,
-                  target: dstCode,
-                  targetInMinor: grossOut,
-                  discountMinor: disc,
-                  rates: rates,
-                  strict: true,
-                );
               }
             } else {
               // `expense (0)` or `income (1)`
@@ -860,12 +899,14 @@ final class CsvExcelService {
                     ? BigInt.zero
                     : (dstCurr == rates.base
                           ? convertedNet
-                          : rates.convertStrict(
-                              absMoney,
-                              srcCurr,
-                              rates.base,
-                              requirePositiveWhenNonZero: false,
-                            ));
+                          : (srcCurr == rates.base
+                                ? absMoney
+                                : rates.convertStrict(
+                                    convertedNet,
+                                    dstCurr,
+                                    rates.base,
+                                    requirePositiveWhenNonZero: false,
+                                  )));
                 final baseDisc = disc > BigInt.zero
                     ? (srcCurr == rates.base
                           ? disc
@@ -915,8 +956,8 @@ final class CsvExcelService {
                 extra.currency = CurrencySnapshot(
                   sourceCode: srcCurr,
                   sourceGross: sign.isNegative ? -absMoney : (absMoney + disc),
-                  assetCode: matchedAsset != null ? dstCurr : null,
-                  assetNet: matchedAsset != null ? r.moneyMinor : null,
+                  assetCode: dstCurr,
+                  assetNet: r.moneyMinor,
                   baseCode: rates.base,
                   baseAmount: baseMinor * sign,
                   assetDiscount: disc > BigInt.zero ? disc : null,
@@ -991,33 +1032,33 @@ final class CsvExcelService {
                   parentId: mainId,
                 );
               final feeExtra = RecordExtra();
-              if (feeSourceCurrency != rates.base) {
-                if (!rates.hasValidPositiveRate(feeSourceCurrency)) {
-                  throw Failure(
-                    FailureCode.validation,
-                    '缺少转账手续费所需汇率（$feeSourceCurrency），请先维护汇率后再导入',
-                  );
-                }
-                final feeBase = rates.convertStrict(
-                  r.feeMinor,
+              if (feeSourceCurrency != rates.base ||
+                  feeAccountCurrency != rates.base) {
+                for (final fc in <String>{
                   feeSourceCurrency,
-                  rates.base,
-                  requirePositiveWhenNonZero: false,
-                );
-                feeExtra.currency = CurrencySnapshot(
-                  sourceCode: feeSourceCurrency,
-                  sourceGross: r.feeMinor,
-                  assetCode: feeSourceCurrency,
-                  assetNet: r.feeMinor,
-                  baseCode: rates.base,
-                  baseAmount: feeBase,
+                  feeAccountCurrency,
+                }) {
+                  if (fc != rates.base && !rates.hasValidPositiveRate(fc)) {
+                    throw Failure(
+                      FailureCode.validation,
+                      '缺少转账手续费所需汇率（$fc），请先维护汇率后再导入',
+                    );
+                  }
+                }
+                feeExtra.currency = billSnapshot(
+                  source: feeSourceCurrency,
+                  sourceMinor: r.feeMinor,
+                  account: feeAccountCurrency,
+                  assetMinor: storedFeeMinor,
+                  rates: rates,
+                  strict: true,
                 );
               }
               final feeCompanion = RecordsCompanion(
                 recordId: Value(feeId),
                 type: const Value(RecordType.fee),
                 subType: const Value(RecordDirection.expense),
-                moneyMinor: Value(r.feeMinor),
+                moneyMinor: Value(storedFeeMinor),
                 remark: Value(r.remark),
                 recordTime: Value(feeTime!),
                 recordCatId: const Value(noRef),
@@ -1038,7 +1079,7 @@ final class CsvExcelService {
                 EntryFacts(
                   type: RecordType.fee,
                   subType: RecordDirection.expense,
-                  moneyMinor: r.feeMinor,
+                  moneyMinor: storedFeeMinor,
                   assetId: fromAssetId,
                   currency: feeExtra.currency,
                 ),
@@ -1155,6 +1196,33 @@ final class CsvExcelService {
       }
 
       final allRowsToReverse = rowsById.values.toList(growable: false);
+
+      // [P1-04] Enforce plan-derived deletion locks & installment sibling guard!
+      for (final row in allRowsToReverse) {
+        await ensureRecordDeletableInLedger(db, row);
+      }
+      final checkedInstKeys = <String>{};
+      for (final row in allRowsToReverse) {
+        if (!isInstallmentGeneratedRecord(row.installment)) continue;
+        final key = row.installment!.trim();
+        if (!checkedInstKeys.add(key)) continue;
+        final siblings = await db
+            .customSelect(
+              'SELECT record_id FROM record WHERE installment = ?',
+              variables: [Variable.withString(key)],
+            )
+            .get();
+        for (final sib in siblings) {
+          final sibId = sib.read<String>('record_id');
+          if (!rowsById.containsKey(sibId)) {
+            throw const Failure(
+              FailureCode.validation,
+              '导入批次包含半边分期关联账单，不能单独撤销删除；请前往分期详情统一管理',
+            );
+          }
+        }
+      }
+
       final candidateAttachments = collectReferencedAttachmentNames([
         for (final r in allRowsToReverse) r.images,
       ]);
@@ -1167,28 +1235,26 @@ final class CsvExcelService {
       }
 
       if (allRowsToReverse.isNotEmpty) {
-        // Unlink from any surviving parent outside this batch before deleting.
+        // Unlink from any surviving parent outside this batch AND re-anchor
+        // surviving sibling linked children (`P1-03`).
+        final unlinkedByOrigin = <String, Set<String>>{};
         for (final r in allRowsToReverse) {
           final rel = RecordRelations.parse(r.relInfo);
           final rfOrigin = rel.refunds?.originId;
           if (rfOrigin != null &&
               rfOrigin.isNotEmpty &&
               !rowsById.containsKey(rfOrigin)) {
-            await _unlinkChildFromSurvivingParent(
-              parentId: rfOrigin,
-              childId: r.recordId,
-              isRefund: true,
-            );
+            unlinkedByOrigin
+                .putIfAbsent(rfOrigin, () => <String>{})
+                .add(r.recordId);
           }
           final riOrigin = rel.reimbursements?.originId;
           if (riOrigin != null &&
               riOrigin.isNotEmpty &&
               !rowsById.containsKey(riOrigin)) {
-            await _unlinkChildFromSurvivingParent(
-              parentId: riOrigin,
-              childId: r.recordId,
-              isRefund: false,
-            );
+            unlinkedByOrigin
+                .putIfAbsent(riOrigin, () => <String>{})
+                .add(r.recordId);
           }
           if (r.type == RecordType.fee) {
             final feeParent = rel.transferFee?.parentId;
@@ -1210,6 +1276,13 @@ final class CsvExcelService {
               }
             }
           }
+        }
+        for (final entry in unlinkedByOrigin.entries) {
+          await unlinkAndReanchorSurvivingOrigin(
+            db,
+            originId: entry.key,
+            deletedChildIds: entry.value,
+          );
         }
 
         await _applyNet(netEffects(before: allRowsToReverse.map(factsOf)));
@@ -1253,7 +1326,7 @@ final class CsvExcelService {
               asset.id,
               rates: rates,
               nowMs: now,
-              allowReopen: true,
+              allowReopen: false,
             );
           }
         }
@@ -1725,41 +1798,6 @@ final class CsvExcelService {
         loanInfo: Value(result.loanInfo.encode()),
       ),
     );
-  }
-
-  Future<void> _unlinkChildFromSurvivingParent({
-    required String parentId,
-    required String childId,
-    required bool isRefund,
-  }) async {
-    final parent = await (db.select(
-      db.records,
-    )..where((t) => t.recordId.equals(parentId))).getSingleOrNull();
-    if (parent == null) return;
-    final rel = RecordRelations.parse(parent.relInfo);
-    if (isRefund) {
-      final cur = rel.refunds;
-      if (cur == null) return;
-      rel.refunds = BillLinks(
-        children: [
-          for (final c in cur.children)
-            if (c.billId != childId) c,
-        ],
-        originId: cur.originId,
-      );
-    } else {
-      final cur = rel.reimbursements;
-      if (cur == null) return;
-      rel.reimbursements = BillLinks(
-        children: [
-          for (final c in cur.children)
-            if (c.billId != childId) c,
-        ],
-        originId: cur.originId,
-      );
-    }
-    await (db.update(db.records)..where((t) => t.recordId.equals(parentId)))
-        .write(RecordsCompanion(relInfo: Value(rel.encode())));
   }
 
   Future<void> _deleteUnreferencedBatchAttachments(

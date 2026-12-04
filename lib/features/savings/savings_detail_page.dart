@@ -6,9 +6,11 @@ import 'package:go_router/go_router.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../app/adaptive.dart';
+import '../../app/providers.dart' show assetsProvider;
 import '../../core/failure.dart';
 import '../../core/money.dart';
 import '../../data/db/database.dart';
+import '../../domain/model/codes.dart' show AssetStatus;
 import '../../domain/rules/savings_plan.dart';
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
@@ -152,11 +154,13 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
 
   Future<void> _showSlotCheckInDialog(
     SavingsPlanDetailView detail,
-    SavingsScheduleSlot slot,
-  ) async {
+    SavingsScheduleSlot slot, {
+    required bool masked,
+  }) async {
     await showTallyAdaptiveSheetOrDialog<bool>(
       context: context,
-      builder: (_) => _SlotCheckInDialog(detail: detail, slot: slot),
+      builder: (_) =>
+          _SlotCheckInDialog(detail: detail, slot: slot, masked: masked),
     );
   }
 
@@ -211,6 +215,11 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
     final isPopupModal = isCenteredModalPopupRoute(context);
     final hideGlobal = watchHideAssetMoney(ref);
     final hiddenAssetIds = watchAssetListDisplayPrefs(ref).hiddenAmountAssetIds;
+    final assets = ref.watch(assetsProvider).value ?? const <Asset>[];
+    final hiddenStatusIds = <int>{
+      for (final a in assets)
+        if (a.status == AssetStatus.hidden) a.id,
+    };
     final detailAsync = ref.watch(savingsDetailViewProvider(widget.planId));
 
     return detailAsync.when(
@@ -253,11 +262,13 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
           );
         }
         final plan = detail.plan;
-        final masked =
-            hideGlobal ||
-            (plan.fromAssetId > 0 &&
-                hiddenAssetIds.contains(plan.fromAssetId)) ||
-            (plan.toAssetId > 0 && hiddenAssetIds.contains(plan.toAssetId));
+        final masked = isSavingsPlanAmountMasked(
+          plan,
+          hideGlobal: hideGlobal,
+          hiddenAmountAssetIds: hiddenAssetIds,
+          hiddenStatusAssetIds: hiddenStatusIds,
+          historicalPlanAssetIds: detail.historicalAssetIds,
+        );
         final isArchived = plan.status == SavingsPlanStatus.archived;
         final today = LocalCalendarDate.fromDateTime(DateTime.now());
         final tip = formatConductTip(
@@ -338,7 +349,11 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
                   merged: merged,
                   symbol: detail.currencySymbol,
                   masked: masked,
-                  onCheckIn: () => _showSlotCheckInDialog(detail, merged.slot),
+                  onCheckIn: () => _showSlotCheckInDialog(
+                    detail,
+                    merged.slot,
+                    masked: masked,
+                  ),
                   onCancel: merged.matchedRecord == null
                       ? null
                       : () => _confirmCancelDeposit(merged.matchedRecord!),
@@ -449,10 +464,15 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
 }
 
 class _SlotCheckInDialog extends ConsumerStatefulWidget {
-  const _SlotCheckInDialog({required this.detail, required this.slot});
+  const _SlotCheckInDialog({
+    required this.detail,
+    required this.slot,
+    this.masked = false,
+  });
 
   final SavingsPlanDetailView detail;
   final SavingsScheduleSlot slot;
+  final bool masked;
 
   @override
   ConsumerState<_SlotCheckInDialog> createState() => _SlotCheckInDialogState();
@@ -468,7 +488,7 @@ class _SlotCheckInDialogState extends ConsumerState<_SlotCheckInDialog> {
   void initState() {
     super.initState();
     _amountCtrl = TextEditingController(
-      text: formatMinor(widget.slot.plannedMoneyMinor),
+      text: widget.masked ? '' : formatMinor(widget.slot.plannedMoneyMinor),
     );
   }
 

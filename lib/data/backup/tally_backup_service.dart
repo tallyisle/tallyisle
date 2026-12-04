@@ -36,6 +36,8 @@ const String prefKeyLastBackupDataSha256 = 'backup_last_data_sha256';
 const String prefKeyExternalBackupDirBinding = 'backup_external_dir_binding';
 const String prefKeyExternalBackupDirNeedsRebind =
     'backup_external_dir_needs_rebind';
+const String prefKeyPendingRemoteAttachmentManifest =
+    'cloud_sync_pending_remote_att_manifest';
 const int defaultIsolateOffloadRowThreshold = 1000;
 const int defaultMaxInlineConflictAttachmentBytes = 120 * 1024 * 1024;
 const String restoreProtectionArchiveErrorPrefix = '恢复前生成本机未备份增量保护包失败';
@@ -395,6 +397,23 @@ final class TallyBackupService {
   bool? _cachedIsLocalTablesFreshSeed;
 
   bool _migratingFallbackBackups = false;
+  bool _pendingRemoteAttManifestLoaded = false;
+  ({Map<String, String> manifest, String? sourceFileName})?
+  _cachedPendingRemoteAttManifest;
+  Future<void> _localBackupDirMutexTail = Future<void>.value();
+
+  Future<T> _runLocalBackupDirExclusive<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _localBackupDirMutexTail = _localBackupDirMutexTail.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
+
   int _criticalLocalDiskWriteDepth = 0;
   Completer<void>? _criticalLocalDiskWriteDone;
 
@@ -1140,10 +1159,12 @@ final class TallyBackupService {
         }
       }
 
-      // P1-01: Migrate sandbox `.tally`/`conflict_*.tally` files into the bound
-      // external directory AND remove migrated sandbox copies so pruned backups
-      // never resurrect on future fallback or directory switches.
-      await _migrateSandboxBackupsIntoExternal(effectivePicked, access);
+      // P1-01 & P3-01: Migrate sandbox `.tally`/`conflict_*.tally` files into
+      // the bound external directory under `_runLocalBackupDirExclusive` AND
+      // remove migrated sandbox copies so pruned backups never resurrect.
+      await _runLocalBackupDirExclusive(
+        () => _migrateSandboxBackupsIntoExternal(effectivePicked, access),
+      );
 
       await guardDatabase(
         () => db.transaction(() async {
@@ -1299,7 +1320,7 @@ final class TallyBackupService {
       bool fellBackToSandbox,
     })
   >
-  _resolveActiveLocalTarget() async {
+  _resolveActiveLocalTarget({bool migrateSandbox = true}) async {
     final binding = await getExternalBackupDirBinding();
     if (binding == null) {
       return (
@@ -1332,15 +1353,21 @@ final class TallyBackupService {
           );
         } catch (_) {}
       }
-      if (!_migratingFallbackBackups) {
-        _migratingFallbackBackups = true;
-        try {
-          await _migrateSandboxBackupsIntoExternal(activeBinding, _fileAccess);
-        } catch (_) {
-          // Best-effort fallback merge when external directory reconnects.
-        } finally {
-          _migratingFallbackBackups = false;
-        }
+      if (migrateSandbox && !_migratingFallbackBackups) {
+        await _runLocalBackupDirExclusive(() async {
+          if (_migratingFallbackBackups) return;
+          _migratingFallbackBackups = true;
+          try {
+            await _migrateSandboxBackupsIntoExternal(
+              activeBinding,
+              _fileAccess,
+            );
+          } catch (_) {
+            // Best-effort fallback merge when external directory reconnects.
+          } finally {
+            _migratingFallbackBackups = false;
+          }
+        });
       }
       await _setExternalBackupNeedsRebindIfChanged(false);
       return (
@@ -2211,51 +2238,54 @@ final class TallyBackupService {
   }
 
   Future<int> _deleteLocalBackupsUnlocked(List<String> cleanNames) async {
-    final resolved = await _resolveActiveLocalTarget();
-    int deletedCount = 0;
-    if (resolved.externalBinding != null) {
-      final extEntries = await _fileAccess.listExternalDirectoryFiles(
-        resolved.externalBinding!,
-      );
-      final existingExt = <String>{for (final e in extEntries) e.fileName};
-      for (final name in cleanNames) {
-        if (existingExt.contains(name)) {
-          await _fileAccess.deleteExternalDirectoryFile(
-            resolved.externalBinding!,
-            name,
-          );
-          deletedCount++;
+    final deletedCount = await _runLocalBackupDirExclusive(() async {
+      final resolved = await _resolveActiveLocalTarget(migrateSandbox: false);
+      int count = 0;
+      if (resolved.externalBinding != null) {
+        final extEntries = await _fileAccess.listExternalDirectoryFiles(
+          resolved.externalBinding!,
+        );
+        final existingExt = <String>{for (final e in extEntries) e.fileName};
+        for (final name in cleanNames) {
+          if (existingExt.contains(name)) {
+            await _fileAccess.deleteExternalDirectoryFile(
+              resolved.externalBinding!,
+              name,
+            );
+            count++;
+          }
         }
-      }
-      // Best-effort remove any migrated copy in app sandbox so deleted backups
-      // never resurrect when switching external folders later.
-      await LocalDirectoryBackupTarget._runRootIo(() async {
-        try {
+        // Best-effort remove any migrated copy in app sandbox so deleted backups
+        // never resurrect when switching external folders later.
+        await LocalDirectoryBackupTarget._runRootIo(() async {
+          try {
+            final dir = await _localBackupsDirProvider();
+            if (!await dir.exists()) return;
+            for (final name in cleanNames) {
+              final file = File(p.join(dir.path, name));
+              if (await file.exists()) {
+                await file.delete();
+              }
+            }
+          } catch (_) {}
+        });
+      } else {
+        count = await LocalDirectoryBackupTarget._runRootIo(() async {
           final dir = await _localBackupsDirProvider();
-          if (!await dir.exists()) return;
+          if (!await dir.exists()) return 0;
+          var c = 0;
           for (final name in cleanNames) {
             final file = File(p.join(dir.path, name));
             if (await file.exists()) {
               await file.delete();
+              c++;
             }
           }
-        } catch (_) {}
-      });
-    } else {
-      deletedCount = await LocalDirectoryBackupTarget._runRootIo(() async {
-        final dir = await _localBackupsDirProvider();
-        if (!await dir.exists()) return 0;
-        var count = 0;
-        for (final name in cleanNames) {
-          final file = File(p.join(dir.path, name));
-          if (await file.exists()) {
-            await file.delete();
-            count++;
-          }
-        }
-        return count;
-      });
-    }
+          return c;
+        });
+      }
+      return count;
+    });
 
     final cursor = await getSyncCursor();
     final conflictName = cursor.lastConflictFileName?.trim();
@@ -3020,6 +3050,7 @@ final class TallyBackupService {
     }
 
     return store.runSession(() async {
+      await _tryHydratePendingRemoteAttachmentsInSession(store);
       for (var raceAttempt = 0; ; raceAttempt++) {
         try {
           final rawCursor = await getSyncCursor();
@@ -3412,8 +3443,10 @@ final class TallyBackupService {
     }
 
     if (localAttChecksums.isNotEmpty) {
+      final diskChecksums = await _collectLocalAttachmentChecksums();
       final sortedPaths = localAttChecksums.keys.toList()..sort();
       for (final archivePath in sortedPaths) {
+        if (!diskChecksums.containsKey(archivePath)) continue;
         final sha = localAttChecksums[archivePath]!;
         final objName = buildAttachmentObjectName(
           sha256: sha,
@@ -4015,9 +4048,12 @@ final class TallyBackupService {
                   (t) =>
                       t.key.equals('periodic_last_check_ms') |
                       t.key.equals(prefKeyAutoBillRecentCaptures) |
+                      t.key.equals(prefKeyPendingRemoteAttachmentManifest) |
                       t.key.like('budget_mode_%'),
                 ))
                 .go();
+            _pendingRemoteAttManifestLoaded = true;
+            _cachedPendingRemoteAttManifest = null;
             await _insertAll22TablesInTransaction(parsedRows);
             await _sanitizeDiyDefaultAccountInTransaction(parsedRows.assets);
             await _sanitizeAssetDisplayPrefsInTransaction(parsedRows.assets);
@@ -4120,6 +4156,7 @@ final class TallyBackupService {
     var uploadedCount = 0;
     if (objectArchivePaths.isNotEmpty) {
       final Set<String> existingRemote;
+      Set<String>? remoteDirFiles;
       if (initialRemoteHead != null && !forceOverwriteRemote) {
         existingRemote = initialRemoteHead.attachmentFiles.toSet();
       } else {
@@ -4127,7 +4164,7 @@ final class TallyBackupService {
         // directory AND actively referenced in `initialRemoteHead.attachmentFiles`
         // so reactivated >30d attachments MUST be re-uploaded to refresh
         // server `Last-Modified` before `head.json` commits!
-        final remoteDirFiles = await store.listRelativeFileNames(
+        remoteDirFiles = await store.listRelativeFileNames(
           cloudSyncAttachmentsDir,
         );
         final activeHeadSet =
@@ -4136,6 +4173,22 @@ final class TallyBackupService {
       }
       for (final entry in objectArchivePaths.entries) {
         if (existingRemote.contains(entry.key)) continue;
+        if (!allDiskAttChecksums.containsKey(entry.value)) {
+          // [P1-07]: Unhydrated lightweight-conflict attachment not yet on local
+          // disk — retain its reference in `newHead` so remote GC never deletes
+          // the existing cloud object (or re-upload if somehow hydrated now).
+          final existsRemotely = remoteDirFiles != null
+              ? remoteDirFiles.contains(entry.key)
+              : (await store.headObject(
+                      '$cloudSyncAttachmentsDir/${entry.key}',
+                    ) !=
+                    null);
+          if (existsRemotely) continue;
+          throw Failure(
+            FailureCode.storageUnavailable,
+            '待同步账单引用的云端附件尚未就绪（${entry.value}），请检查网络后重试',
+          );
+        }
         final bytes = await _readSingleLocalAttachmentBytes(entry.value);
         await store.putObject('$cloudSyncAttachmentsDir/${entry.key}', bytes);
         uploadedCount++;
@@ -5006,8 +5059,6 @@ final class TallyBackupService {
     final reusableLocalPathBySha = <String, String>{
       for (final entry in allDiskAttChecksums.entries)
         entry.value.toLowerCase(): entry.key,
-      for (final entry in localAttChecksums.entries)
-        entry.value.toLowerCase(): entry.key,
     };
     final remoteObjBySha = <String, String>{};
     for (final desc in remoteHead.resolvedAttachments()) {
@@ -5430,14 +5481,19 @@ final class TallyBackupService {
       when: DateTime.fromMillisecondsSinceEpoch(now),
       existingFileNames: existingNames,
     );
-    final allowedPaths = localAttChecksums.keys.toSet();
-    final totalAttBytes = localAttChecksums.isEmpty
+    final diskChecksums = await _collectLocalAttachmentChecksums();
+    final allowedPaths = localAttChecksums.keys
+        .where(diskChecksums.containsKey)
+        .toSet();
+    final hasPendingRemoteOnly = allowedPaths.length < localAttChecksums.length;
+    final totalAttBytes = allowedPaths.isEmpty
         ? 0
         : await _computeTotalLocalAttachmentsBytes(allowedPaths: allowedPaths);
 
     PackedTallyBackup conflictPack;
     if (store != null &&
-        totalAttBytes > maxInlineConflictAttachmentBytes &&
+        (totalAttBytes > maxInlineConflictAttachmentBytes ||
+            hasPendingRemoteOnly) &&
         localAttChecksums.isNotEmpty) {
       final knownRemote = remoteHead?.attachmentFiles.toSet() ?? <String>{};
       final allObjNames = <String>[];
@@ -5449,7 +5505,8 @@ final class TallyBackupService {
           archivePath: archivePath,
         );
         allObjNames.add(objName);
-        if (!knownRemote.contains(objName)) {
+        if (!knownRemote.contains(objName) &&
+            diskChecksums.containsKey(archivePath)) {
           final bytes = await _readSingleLocalAttachmentBytes(archivePath);
           await store.putObject('$cloudSyncAttachmentsDir/$objName', bytes);
           knownRemote.add(objName);
@@ -5737,9 +5794,12 @@ final class TallyBackupService {
                   (t) =>
                       t.key.equals('periodic_last_check_ms') |
                       t.key.equals(prefKeyAutoBillRecentCaptures) |
+                      t.key.equals(prefKeyPendingRemoteAttachmentManifest) |
                       t.key.like('budget_mode_%'),
                 ))
                 .go();
+            _pendingRemoteAttManifestLoaded = true;
+            _cachedPendingRemoteAttManifest = null;
             await _insertAll22TablesInTransaction(parsedRows);
             await _sanitizeDiyDefaultAccountInTransaction(parsedRows.assets);
             await _sanitizeAssetDisplayPrefsInTransaction(parsedRows.assets);
@@ -5922,16 +5982,22 @@ final class TallyBackupService {
         existingFileNames: existingNames,
       );
 
-      final allowedPaths = localAttChecksums.keys.toSet();
-      final totalAttBytes = localAttChecksums.isEmpty
+      final diskChecksums = await _collectLocalAttachmentChecksums();
+      final allowedPaths = localAttChecksums.keys
+          .where(diskChecksums.containsKey)
+          .toSet();
+      final hasPendingRemoteOnly =
+          allowedPaths.length < localAttChecksums.length;
+      final totalAttBytes = allowedPaths.isEmpty
           ? 0
           : await _computeTotalLocalAttachmentsBytes(
               allowedPaths: allowedPaths,
             );
       final PackedTallyBackup conflictPack;
-      if (totalAttBytes > maxInlineConflictAttachmentBytes &&
+      if ((totalAttBytes > maxInlineConflictAttachmentBytes ||
+              hasPendingRemoteOnly) &&
           localAttChecksums.isNotEmpty) {
-        // Oversize conflict fallback (`P0-04`): stream-upload local-only
+        // Oversize conflict fallback (`P0-04` / `P1-07`): stream-upload local-only
         // attachments to `sync/attachments/`, register a GC-protected
         // `ConflictAttachmentRefLock` under `sync/conflict_refs/<name>.json`,
         // AND embed `remote_attachment_manifest` inside `manifest.json` so
@@ -5947,7 +6013,8 @@ final class TallyBackupService {
             archivePath: archivePath,
           );
           allObjNames.add(objName);
-          if (!knownRemote.contains(objName)) {
+          if (!knownRemote.contains(objName) &&
+              diskChecksums.containsKey(archivePath)) {
             final bytes = await _readSingleLocalAttachmentBytes(archivePath);
             await store.putObject('$cloudSyncAttachmentsDir/$objName', bytes);
             knownRemote.add(objName);
@@ -6117,7 +6184,14 @@ final class TallyBackupService {
     }
   }
 
-  Future<({int hydratedCount, int missingCount})>
+  Future<
+    ({
+      int hydratedCount,
+      int missingCount,
+      Map<String, String> missingManifest,
+      bool hadRemoteLookupFailure,
+    })
+  >
   _hydrateConflictAttachmentsUnlocked({
     required TallyManifest manifest,
     String? sourceFileName,
@@ -6128,6 +6202,7 @@ final class TallyBackupService {
         normalizeAttachmentArchivePath(e.key): e.value.toLowerCase(),
     };
     final objBySha = <String, String>{};
+    var hadRemoteLookupFailure = false;
 
     final store = explicitStore ?? await _getActiveObjectStoreOrNull();
     if (store != null &&
@@ -6155,11 +6230,18 @@ final class TallyBackupService {
             } catch (_) {}
           }
         });
-      } catch (_) {}
+      } catch (_) {
+        hadRemoteLookupFailure = true;
+      }
     }
 
     if (expectedManifest.isEmpty) {
-      return (hydratedCount: 0, missingCount: 0);
+      return (
+        hydratedCount: 0,
+        missingCount: 0,
+        missingManifest: const <String, String>{},
+        hadRemoteLookupFailure: hadRemoteLookupFailure,
+      );
     }
 
     final localAttChecksums = await _collectLocalAttachmentChecksums();
@@ -6254,7 +6336,285 @@ final class TallyBackupService {
       } catch (_) {}
     }
 
-    return (hydratedCount: hydratedCount, missingCount: missingCount);
+    final missingManifest = <String, String>{
+      for (final e in expectedManifest.entries)
+        if (!availableExpected.containsKey(e.key)) e.key: e.value,
+    };
+    return (
+      hydratedCount: hydratedCount,
+      missingCount: missingCount,
+      missingManifest: missingManifest,
+      hadRemoteLookupFailure: hadRemoteLookupFailure,
+    );
+  }
+
+  Future<({Map<String, String> manifest, String? sourceFileName})?>
+  _readPendingRemoteAttachmentManifest() async {
+    if (_pendingRemoteAttManifestLoaded) {
+      return _cachedPendingRemoteAttManifest;
+    }
+    final row = await guardDatabase(
+      () =>
+          (db.select(db.preferences)..where(
+                (t) => t.key.equals(prefKeyPendingRemoteAttachmentManifest),
+              ))
+              .getSingleOrNull(),
+    );
+    final raw = row?.value;
+    if (raw == null || raw.trim().isEmpty) {
+      _pendingRemoteAttManifestLoaded = true;
+      _cachedPendingRemoteAttManifest = null;
+      return null;
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) {
+        _pendingRemoteAttManifestLoaded = true;
+        _cachedPendingRemoteAttManifest = null;
+        return null;
+      }
+      final src = decoded['sourceFileName'] as String?;
+      final mapRaw = decoded['manifest'];
+      final manifest = <String, String>{};
+      if (mapRaw is Map) {
+        for (final e in mapRaw.entries) {
+          final k = e.key?.toString();
+          final v = e.value?.toString();
+          if (k != null &&
+              k.trim().isNotEmpty &&
+              v != null &&
+              v.trim().isNotEmpty) {
+            manifest[normalizeAttachmentArchivePath(k)] = v.toLowerCase();
+          }
+        }
+      }
+      if (manifest.isEmpty && (src == null || src.trim().isEmpty)) {
+        _pendingRemoteAttManifestLoaded = true;
+        _cachedPendingRemoteAttManifest = null;
+        return null;
+      }
+      final parsed = (
+        manifest: Map<String, String>.unmodifiable(manifest),
+        sourceFileName: src,
+      );
+      _pendingRemoteAttManifestLoaded = true;
+      _cachedPendingRemoteAttManifest = parsed;
+      return parsed;
+    } catch (_) {
+      _pendingRemoteAttManifestLoaded = true;
+      _cachedPendingRemoteAttManifest = null;
+      return null;
+    }
+  }
+
+  Future<void> _savePendingRemoteAttachmentManifest(
+    Map<String, String> manifest, {
+    String? sourceFileName,
+  }) async {
+    if (manifest.isEmpty &&
+        (sourceFileName == null || sourceFileName.trim().isEmpty)) {
+      await _clearPendingRemoteAttachmentManifest();
+      return;
+    }
+    final normalizedSrc =
+        (sourceFileName != null && sourceFileName.trim().isNotEmpty)
+        ? sourceFileName.trim()
+        : null;
+    await guardDatabase(
+      () => db
+          .into(db.preferences)
+          .insertOnConflictUpdate(
+            PreferencesCompanion.insert(
+              key: prefKeyPendingRemoteAttachmentManifest,
+              value: jsonEncode(<String, Object?>{
+                if (normalizedSrc != null) 'sourceFileName': normalizedSrc,
+                'manifest': manifest,
+              }),
+            ),
+          ),
+    );
+    _pendingRemoteAttManifestLoaded = true;
+    _cachedPendingRemoteAttManifest = (
+      manifest: Map<String, String>.unmodifiable(manifest),
+      sourceFileName: normalizedSrc,
+    );
+  }
+
+  Future<void> _clearPendingRemoteAttachmentManifest() async {
+    if (_pendingRemoteAttManifestLoaded &&
+        _cachedPendingRemoteAttManifest == null) {
+      return;
+    }
+    await guardDatabase(
+      () =>
+          (db.delete(db.preferences)..where(
+                (t) => t.key.equals(prefKeyPendingRemoteAttachmentManifest),
+              ))
+              .go(),
+    );
+    _pendingRemoteAttManifestLoaded = true;
+    _cachedPendingRemoteAttManifest = null;
+  }
+
+  Future<void> _tryHydratePendingRemoteAttachmentsInSession(
+    CloudSyncObjectStore store,
+  ) async {
+    final pending = await _readPendingRemoteAttachmentManifest();
+    if (pending == null) return;
+
+    var expectedManifest = Map<String, String>.of(pending.manifest);
+    final objBySha = <String, String>{};
+    final sourceFileName = pending.sourceFileName;
+    var remoteLockFetchFailed = false;
+    if (sourceFileName != null && isConflictBackupFileName(sourceFileName)) {
+      try {
+        final rawLock = await store.getObjectOrNull(
+          '$cloudSyncConflictRefsDir/$sourceFileName.json',
+        );
+        if (rawLock != null) {
+          final decoded = jsonDecode(utf8.decode(rawLock));
+          if (decoded is Map<String, Object?>) {
+            final lock = ConflictAttachmentRefLock.fromJson(decoded);
+            if (expectedManifest.isEmpty &&
+                lock.attachmentManifest.isNotEmpty) {
+              expectedManifest = <String, String>{
+                for (final e in lock.attachmentManifest.entries)
+                  normalizeAttachmentArchivePath(e.key): e.value.toLowerCase(),
+              };
+            }
+            for (final objName in lock.attachmentFiles) {
+              try {
+                final parsed = parseAttachmentObjectName(objName);
+                objBySha.putIfAbsent(parsed.sha256, () => objName);
+              } catch (_) {}
+            }
+          }
+        }
+      } catch (_) {
+        remoteLockFetchFailed = true;
+      }
+    }
+
+    if (expectedManifest.isNotEmpty) {
+      final liveImageRows = await guardDatabase(
+        () => db
+            .customSelect(
+              "SELECT images FROM record WHERE images IS NOT NULL AND images != '' "
+              "UNION ALL SELECT images FROM record_period WHERE images IS NOT NULL AND images != '' "
+              "UNION ALL SELECT images FROM installment WHERE images IS NOT NULL AND images != ''",
+            )
+            .get(),
+      );
+      final liveReferencedNames = collectReferencedAttachmentNames([
+        for (final row in liveImageRows) row.read<String?>('images'),
+      ]);
+      expectedManifest.removeWhere((archivePath, _) {
+        final rel = archivePath.startsWith(tallyAttachmentsPrefix)
+            ? archivePath.substring(tallyAttachmentsPrefix.length)
+            : archivePath;
+        return !liveReferencedNames.contains(rel) &&
+            !liveReferencedNames.contains(p.posix.basename(archivePath));
+      });
+    }
+
+    if (expectedManifest.isEmpty) {
+      if (!remoteLockFetchFailed) {
+        await _clearPendingRemoteAttachmentManifest();
+      }
+      return;
+    }
+
+    final localDiskChecksums = await _collectLocalAttachmentChecksums();
+    final reusablePathBySha = <String, String>{
+      for (final e in localDiskChecksums.entries) e.value.toLowerCase(): e.key,
+    };
+
+    final newlyFetched = <String, Uint8List>{};
+    final reusableCopies = <String, String>{};
+    final downloadedBySha = <String, Uint8List>{};
+    final stillMissing = <String, String>{};
+
+    final sortedEntries = expectedManifest.entries.toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
+    for (final entry in sortedEntries) {
+      final archivePath = entry.key;
+      final sha = entry.value;
+      if (localDiskChecksums[archivePath]?.toLowerCase() == sha) {
+        continue;
+      }
+      final existingSameShaPath = reusablePathBySha[sha];
+      if (existingSameShaPath != null) {
+        reusableCopies[archivePath] = existingSameShaPath;
+        continue;
+      }
+      var bytes = downloadedBySha[sha];
+      if (bytes == null) {
+        final objName =
+            objBySha[sha] ??
+            buildAttachmentObjectName(sha256: sha, archivePath: archivePath);
+        Uint8List? fetched;
+        try {
+          fetched = await store.getObjectOrNull(
+            '$cloudSyncAttachmentsDir/$objName',
+          );
+        } catch (_) {
+          fetched = null;
+        }
+        if (fetched == null || sha256Hex(fetched) != sha) {
+          stillMissing[archivePath] = sha;
+          continue;
+        }
+        bytes = fetched;
+        downloadedBySha[sha] = bytes;
+      }
+      newlyFetched[archivePath] = bytes;
+    }
+
+    if (newlyFetched.isNotEmpty || reusableCopies.isNotEmpty) {
+      await _runCriticalLocalDiskWrite(
+        () => LocalDirectoryBackupTarget._runRootIo(() async {
+          final attDir = await _attachmentsDirProvider();
+          await attDir.create(recursive: true);
+          for (final e in reusableCopies.entries) {
+            final relDest = e.key.startsWith(tallyAttachmentsPrefix)
+                ? e.key.substring(tallyAttachmentsPrefix.length)
+                : e.key;
+            final relSrc = e.value.startsWith(tallyAttachmentsPrefix)
+                ? e.value.substring(tallyAttachmentsPrefix.length)
+                : e.value;
+            final srcFile = File(p.join(attDir.path, relSrc));
+            final dstFile = File(p.join(attDir.path, relDest));
+            if (await srcFile.exists() && !await dstFile.exists()) {
+              await dstFile.parent.create(recursive: true);
+              final tmpFile = File('${dstFile.path}.tmp_${_nowMs()}');
+              await srcFile.copy(tmpFile.path);
+              await tmpFile.rename(dstFile.path);
+            }
+          }
+          for (final e in newlyFetched.entries) {
+            final relDest = e.key.startsWith(tallyAttachmentsPrefix)
+                ? e.key.substring(tallyAttachmentsPrefix.length)
+                : e.key;
+            final dstFile = File(p.join(attDir.path, relDest));
+            await dstFile.parent.create(recursive: true);
+            final tmpFile = File('${dstFile.path}.tmp_${_nowMs()}');
+            await tmpFile.writeAsBytes(e.value, flush: true);
+            await tmpFile.rename(dstFile.path);
+          }
+        }),
+      );
+      _attHashCache = null;
+      _invalidateLocalTableDigestCache();
+    }
+
+    if (stillMissing.isEmpty) {
+      await _clearPendingRemoteAttachmentManifest();
+    } else {
+      await _savePendingRemoteAttachmentManifest(
+        stillMissing,
+        sourceFileName: sourceFileName,
+      );
+    }
   }
 
   Future<void> _cleanUnreferencedAttachmentsAfterPureDataRestore(
@@ -6630,6 +6990,7 @@ final class TallyBackupService {
               stagingDir: attSwapDirs.stagingDir,
               backupDir: attSwapDirs.backupDir,
             );
+            await _clearPendingRemoteAttachmentManifest();
           } else {
             final shouldTryHydrate =
                 manifest.remoteAttachmentManifest.isNotEmpty ||
@@ -6642,13 +7003,30 @@ final class TallyBackupService {
                 sourceFileName: sourceFileName,
                 explicitStore: explicitHydrationStore,
               );
+              if (hydration.missingManifest.isNotEmpty ||
+                  (hydration.hadRemoteLookupFailure &&
+                      sourceFileName != null &&
+                      isConflictBackupFileName(sourceFileName))) {
+                await _savePendingRemoteAttachmentManifest(
+                  hydration.missingManifest,
+                  sourceFileName: sourceFileName,
+                );
+              } else {
+                await _clearPendingRemoteAttachmentManifest();
+              }
               if (hydration.hydratedCount > 0 || hydration.missingCount > 0) {
                 didHydrateViaLock = true;
                 manifest = manifest.copyWithHydrationResult(
                   hydratedCount: hydration.hydratedCount,
                   missingCount: hydration.missingCount,
                 );
+              } else if (hydration.hadRemoteLookupFailure &&
+                  sourceFileName != null &&
+                  isConflictBackupFileName(sourceFileName)) {
+                didHydrateViaLock = true;
               }
+            } else {
+              await _clearPendingRemoteAttachmentManifest();
             }
             if (!didHydrateViaLock) {
               final referencedArchivePaths =
@@ -6778,6 +7156,8 @@ final class TallyBackupService {
     await Future<void>.microtask(() {});
 
     final allDiskAttChecksums = await _collectLocalAttachmentChecksums();
+    final pendingRemote = await _readPendingRemoteAttachmentManifest();
+    final pendingManifest = pendingRemote?.manifest ?? const <String, String>{};
     final currentWriteGen = db.writeGeneration;
 
     if (!_tablesPossiblyDirty &&
@@ -6788,7 +7168,9 @@ final class TallyBackupService {
       final cachedAttChecksums = <String, String>{
         for (final path in _cachedReferencedAttachmentPaths!)
           if (allDiskAttChecksums.containsKey(path))
-            path: allDiskAttChecksums[path]!,
+            path: allDiskAttChecksums[path]!
+          else if (pendingManifest.containsKey(path))
+            path: pendingManifest[path]!,
       };
       final sortedCachedKeys = cachedAttChecksums.keys.toList()..sort();
       final cachedAttSig = jsonEncode(<String, String>{
@@ -6821,7 +7203,9 @@ final class TallyBackupService {
     final attChecksums = <String, String>{
       for (final path in referencedPaths)
         if (allDiskAttChecksums.containsKey(path))
-          path: allDiskAttChecksums[path]!,
+          path: allDiskAttChecksums[path]!
+        else if (pendingManifest.containsKey(path))
+          path: pendingManifest[path]!,
     };
     final sortedKeys = attChecksums.keys.toList()..sort();
     final attSig = jsonEncode(<String, String>{

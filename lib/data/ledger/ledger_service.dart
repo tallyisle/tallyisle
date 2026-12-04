@@ -1659,9 +1659,21 @@ final class LedgerService {
               settledSnap?.baseAmount ??
               rates!.convert(amount.storageMinor, originCurrency, baseCurrency);
           final origBase = origSnap.baseAmount ?? BigInt.zero;
-          final newBase = origBase > settledBase
-              ? origBase - settledBase
+          final proRataBase = origAsset > BigInt.zero
+              ? divideRounded(
+                  origBase * remaining,
+                  origAsset,
+                  RoundingMode.halfUp,
+                )
               : BigInt.zero;
+          final minRemainingBase =
+              remaining > BigInt.zero && origBase > BigInt.zero
+              ? (proRataBase > BigInt.zero ? proRataBase : BigInt.one)
+              : BigInt.zero;
+          final rawDiffBase = origBase - settledBase;
+          final newBase = rawDiffBase >= minRemainingBase
+              ? rawDiffBase
+              : (minRemainingBase <= origBase ? minRemainingBase : origBase);
           final deductedBase = origBase - newBase;
           settledExtra.raw['adbi_partial_source'] = deductedSource.toString();
           settledExtra.raw['adbi_partial_base'] = deductedBase.toString();
@@ -1765,64 +1777,11 @@ final class LedgerService {
     final originId =
         childRel.refunds?.originId ?? childRel.reimbursements?.originId;
     if (originId == null) return;
-    final origin = await (db.select(
-      db.records,
-    )..where((t) => t.recordId.equals(originId))).getSingleOrNull();
-    if (origin == null) return;
-    final rel = RecordRelations.parse(origin.relInfo);
-    BillLinks? without(BillLinks? links) => links == null
-        ? null
-        : BillLinks(
-            children: [
-              for (final c in links.children)
-                if (c.billId != child.recordId) c,
-            ],
-            originId: links.originId,
-          );
-    rel.refunds = without(rel.refunds);
-    rel.reimbursements = without(rel.reimbursements);
-    final remainingRefunds = rel.refunds?.children ?? const <LinkedBill>[];
-    final remainingReimbs =
-        rel.reimbursements?.children ?? const <LinkedBill>[];
-    List<({String recordId, bool isRefund, BigInt baseAmount})>
-    reanchoredSnaps = const [];
-    if (remainingRefunds.isNotEmpty || remainingReimbs.isNotEmpty) {
-      final originCurrency = await _recordAccountCurrency(origin);
-      final originSnap = RecordExtra.parse(origin.extraInfo).currency;
-      final hasFxSnap =
-          originCurrency != baseCurrency ||
-          (originSnap != null &&
-              originSnap.isValid &&
-              originSnap.baseAmount != null);
-      if (hasFxSnap) {
-        final originAssetNet =
-            (originSnap != null &&
-                originSnap.isValid &&
-                normalizeCurrency(originSnap.assetCode) == originCurrency &&
-                originSnap.assetNet != null)
-            ? originSnap.assetNet!.abs()
-            : origin.moneyMinor.abs();
-        BigInt? originBaseNet;
-        if (originSnap != null &&
-            originSnap.isValid &&
-            normalizeCurrency(originSnap.baseCode) == baseCurrency &&
-            originSnap.baseAmount != null) {
-          originBaseNet = originSnap.baseAmount!.abs();
-        } else if (originCurrency == baseCurrency) {
-          originBaseNet = originAssetNet;
-        }
-        if (originBaseNet != null) {
-          reanchoredSnaps = await _reanchorLinkedChildrenInRelations(
-            originCurrency: originCurrency,
-            originAssetNet: originAssetNet,
-            originBaseNet: originBaseNet,
-            relations: rel,
-          );
-        }
-      }
-    }
-    await _writeRelations(originId, rel);
-    await _applyReanchoredChildSnapshots(reanchoredSnaps);
+    await unlinkAndReanchorSurvivingOrigin(
+      db,
+      originId: originId,
+      deletedChildIds: <String>{child.recordId},
+    );
   }
 
   Future<void> _unlinkFeeFromTransfer(LedgerRecord feeChild) async {
@@ -1855,15 +1814,8 @@ final class LedgerService {
     return normalizeCurrency(asset?.currency) ?? baseCurrency;
   }
 
-  Future<String> _recordAccountCurrency(LedgerRecord r) async {
-    final snap = RecordExtra.parse(r.extraInfo).currency;
-    final ac = normalizeCurrency(snap?.assetCode);
-    if (ac != null) return ac;
-    final aid = r.type == RecordType.reimbursable
-        ? effectiveReimburseAssetId(r.fromAssetId, r.assetId)
-        : r.assetId;
-    return _currencyOfAsset(aid);
-  }
+  Future<String> _recordAccountCurrency(LedgerRecord r) =>
+      resolveRecordAccountCurrencyInDb(db, r);
 
   EntryFacts _factsOfCompanion(RecordsCompanion c) => EntryFacts(
     type: c.type.value,
@@ -2406,134 +2358,18 @@ final class LedgerService {
     required BigInt originAssetNet,
     required BigInt originBaseNet,
     required RecordRelations relations,
-  }) async {
-    final refundList = List<LinkedBill>.of(
-      relations.refunds?.children ?? const [],
-    );
-    final reimbList = List<LinkedBill>.of(
-      relations.reimbursements?.children ?? const [],
-    );
-    final allChildIds = <String>[
-      for (final l in refundList)
-        if (l.billId.trim().isNotEmpty) l.billId.trim(),
-      for (final l in reimbList)
-        if (l.billId.trim().isNotEmpty) l.billId.trim(),
-    ];
-    final childTimeById = <String, int>{};
-    if (allChildIds.isNotEmpty) {
-      final rows = await (db.select(
-        db.records,
-      )..where((t) => t.recordId.isIn(allChildIds))).get();
-      for (final r in rows) {
-        childTimeById[r.recordId] = r.recordTime;
-      }
-    }
-
-    final ordered =
-        <({bool isRefund, int idx, int time, int order})>[
-          for (var i = 0; i < refundList.length; i++)
-            (
-              isRefund: true,
-              idx: i,
-              time: childTimeById[refundList[i].billId.trim()] ?? 0,
-              order: i,
-            ),
-          for (var i = 0; i < reimbList.length; i++)
-            (
-              isRefund: false,
-              idx: i,
-              time: childTimeById[reimbList[i].billId.trim()] ?? 0,
-              order: refundList.length + i,
-            ),
-        ]..sort((a, b) {
-          final cmp = a.time.compareTo(b.time);
-          return cmp != 0 ? cmp : a.order.compareTo(b.order);
-        });
-
-    var prevAsset = BigInt.zero;
-    var prevBase = BigInt.zero;
-    final updates = <({String recordId, bool isRefund, BigInt baseAmount})>[];
-    for (final slot in ordered) {
-      final link = slot.isRefund ? refundList[slot.idx] : reimbList[slot.idx];
-      final linkAsset =
-          (normalizeCurrency(link.assetCode) == originCurrency &&
-              link.assetAmount != null)
-          ? link.assetAmount!.abs()
-          : link.amount.abs();
-      final anchoredBm = computeAnchoredLinkedBaseMinor(
-        childAssetMinor: linkAsset,
-        originAssetNet: originAssetNet,
-        originBaseNet: originBaseNet,
-        prevSettledAssetMinor: prevAsset,
-        prevSettledBaseMinor: prevBase,
-        fallbackLiveBaseMinor: link.baseAmount?.abs(),
-      );
-      prevAsset += linkAsset;
-      prevBase += anchoredBm;
-      final updatedLink = LinkedBill(
-        billId: link.billId,
-        amount: link.amount,
-        assetCode: link.assetCode ?? originCurrency,
-        assetAmount: link.assetAmount ?? linkAsset,
-        baseCode: baseCurrency,
-        baseAmount: anchoredBm,
-      );
-      if (slot.isRefund) {
-        refundList[slot.idx] = updatedLink;
-      } else {
-        reimbList[slot.idx] = updatedLink;
-      }
-      if (link.billId.trim().isNotEmpty) {
-        updates.add((
-          recordId: link.billId.trim(),
-          isRefund: slot.isRefund,
-          baseAmount: anchoredBm,
-        ));
-      }
-    }
-
-    if (relations.refunds != null) {
-      relations.refunds = BillLinks(
-        children: refundList,
-        originId: relations.refunds!.originId,
-      );
-    }
-    if (relations.reimbursements != null) {
-      relations.reimbursements = BillLinks(
-        children: reimbList,
-        originId: relations.reimbursements!.originId,
-      );
-    }
-    return updates;
-  }
+  }) => reanchorLinkedChildrenInRelationsDb(
+    db,
+    originCurrency: originCurrency,
+    originAssetNet: originAssetNet,
+    originBaseNet: originBaseNet,
+    relations: relations,
+  );
 
   Future<void> _applyReanchoredChildSnapshots(
     List<({String recordId, bool isRefund, BigInt baseAmount})>
     reanchoredChildSnaps,
-  ) async {
-    for (final item in reanchoredChildSnaps) {
-      final childRow = await (db.select(
-        db.records,
-      )..where((t) => t.recordId.equals(item.recordId))).getSingleOrNull();
-      if (childRow == null) continue;
-      final childExtra = RecordExtra.parse(childRow.extraInfo);
-      final curSnap = childExtra.currency;
-      if (curSnap == null || !curSnap.isValid) continue;
-      childExtra.currency = CurrencySnapshot(
-        sourceCode: curSnap.sourceCode,
-        sourceGross: curSnap.sourceGross,
-        assetCode: curSnap.assetCode,
-        assetNet: curSnap.assetNet,
-        baseCode: baseCurrency,
-        baseAmount: item.isRefund ? -item.baseAmount : item.baseAmount,
-        assetDiscount: curSnap.assetDiscount,
-        baseDiscount: curSnap.baseDiscount,
-      );
-      await (db.update(db.records)
-            ..where((t) => t.recordId.equals(item.recordId)))
-          .write(RecordsCompanion(extraInfo: Value(childExtra.encode())));
-    }
-  }
+  ) => applyReanchoredChildSnapshotsDb(db, reanchoredChildSnaps);
 
   /// Cleans optional non-blocking references (`P3-1`: `bank_card`,
   /// `record_template`, `auto_map`, and other credit cards' `repay_asset` /
@@ -3032,7 +2868,18 @@ Future<void> handleAdvanceLinksForDeletedRecords(
         final removedSource =
             childExtra.raw.remove('adbi_partial_source') != null;
         final removedBase = childExtra.raw.remove('adbi_partial_base') != null;
-        if (removedOrigin || removedDeducted || removedSource || removedBase) {
+        var removedAdbi = false;
+        if (child.type != RecordType.advanceIncome &&
+            child.type != RecordType.advanceExpense &&
+            childExtra.advance != null) {
+          childExtra.advance = null;
+          removedAdbi = true;
+        }
+        if (removedOrigin ||
+            removedDeducted ||
+            removedSource ||
+            removedBase ||
+            removedAdbi) {
           await (db.update(db.records)
                 ..where((t) => t.recordId.equals(child.recordId)))
               .write(RecordsCompanion(extraInfo: Value(childExtra.encode())));
@@ -3314,5 +3161,239 @@ Future<void> syncAffectedInstallmentCreditInfoAfterDelete(
     } on Failure {
       continue;
     }
+  }
+}
+
+/// Resolves the account currency of [r] in [db], falling back to
+/// `extra.currency.sourceCode` for accountless (`noRef`) foreign-currency bills
+/// (`P1-01`).
+Future<String> resolveRecordAccountCurrencyInDb(
+  AppDatabase db,
+  LedgerRecord r,
+) async {
+  final snap = RecordExtra.parse(r.extraInfo).currency;
+  final ac = normalizeCurrency(snap?.assetCode);
+  if (ac != null) return ac;
+  final aid = r.type == RecordType.reimbursable
+      ? effectiveReimburseAssetId(r.fromAssetId, r.assetId)
+      : r.assetId;
+  if (aid == noRef) {
+    return normalizeCurrency(snap?.sourceCode) ?? baseCurrency;
+  }
+  final asset = await (db.select(
+    db.assets,
+  )..where((t) => t.id.equals(aid))).getSingleOrNull();
+  return normalizeCurrency(asset?.currency) ??
+      normalizeCurrency(snap?.sourceCode) ??
+      baseCurrency;
+}
+
+/// Removes [deletedChildIds] from [originId]'s `rel_info.{lrefundi,lreimbursei}`
+/// and re-anchors surviving sibling linked children's `LinkedBill.baseAmount` &
+/// child `extra_info.curr.bm` (`P1-03`).
+Future<void> unlinkAndReanchorSurvivingOrigin(
+  AppDatabase db, {
+  required String originId,
+  required Set<String> deletedChildIds,
+}) async {
+  final origin = await (db.select(
+    db.records,
+  )..where((t) => t.recordId.equals(originId))).getSingleOrNull();
+  if (origin == null) return;
+  final rel = RecordRelations.parse(origin.relInfo);
+  BillLinks? without(BillLinks? links) => links == null
+      ? null
+      : BillLinks(
+          children: [
+            for (final c in links.children)
+              if (!deletedChildIds.contains(c.billId)) c,
+          ],
+          originId: links.originId,
+        );
+  rel.refunds = without(rel.refunds);
+  rel.reimbursements = without(rel.reimbursements);
+  final remainingRefunds = rel.refunds?.children ?? const <LinkedBill>[];
+  final remainingReimbs = rel.reimbursements?.children ?? const <LinkedBill>[];
+  List<({String recordId, bool isRefund, BigInt baseAmount})> reanchoredSnaps =
+      const [];
+  if (remainingRefunds.isNotEmpty || remainingReimbs.isNotEmpty) {
+    final originCurrency = await resolveRecordAccountCurrencyInDb(db, origin);
+    final originSnap = RecordExtra.parse(origin.extraInfo).currency;
+    final hasFxSnap =
+        originCurrency != baseCurrency ||
+        (originSnap != null &&
+            originSnap.isValid &&
+            originSnap.baseAmount != null);
+    if (hasFxSnap) {
+      final originAssetNet =
+          (originSnap != null &&
+              originSnap.isValid &&
+              normalizeCurrency(originSnap.assetCode) == originCurrency &&
+              originSnap.assetNet != null)
+          ? originSnap.assetNet!.abs()
+          : origin.moneyMinor.abs();
+      BigInt? originBaseNet;
+      if (originSnap != null &&
+          originSnap.isValid &&
+          normalizeCurrency(originSnap.baseCode) == baseCurrency &&
+          originSnap.baseAmount != null) {
+        originBaseNet = originSnap.baseAmount!.abs();
+      } else if (originCurrency == baseCurrency) {
+        originBaseNet = originAssetNet;
+      }
+      if (originBaseNet != null) {
+        reanchoredSnaps = await reanchorLinkedChildrenInRelationsDb(
+          db,
+          originCurrency: originCurrency,
+          originAssetNet: originAssetNet,
+          originBaseNet: originBaseNet,
+          relations: rel,
+        );
+      }
+    }
+  }
+  await (db.update(db.records)..where((t) => t.recordId.equals(originId)))
+      .write(RecordsCompanion(relInfo: Value(rel.encode())));
+  await applyReanchoredChildSnapshotsDb(db, reanchoredSnaps);
+}
+
+/// Re-anchors surviving refund/reimbursement `LinkedBill.baseAmount` entries in
+/// [relations] in chronological order against `(originAssetNet, originBaseNet)`.
+Future<List<({String recordId, bool isRefund, BigInt baseAmount})>>
+reanchorLinkedChildrenInRelationsDb(
+  AppDatabase db, {
+  required String originCurrency,
+  required BigInt originAssetNet,
+  required BigInt originBaseNet,
+  required RecordRelations relations,
+}) async {
+  final refundList = List<LinkedBill>.of(
+    relations.refunds?.children ?? const [],
+  );
+  final reimbList = List<LinkedBill>.of(
+    relations.reimbursements?.children ?? const [],
+  );
+  final allChildIds = <String>[
+    for (final l in refundList)
+      if (l.billId.trim().isNotEmpty) l.billId.trim(),
+    for (final l in reimbList)
+      if (l.billId.trim().isNotEmpty) l.billId.trim(),
+  ];
+  final childTimeById = <String, int>{};
+  if (allChildIds.isNotEmpty) {
+    final rows = await (db.select(
+      db.records,
+    )..where((t) => t.recordId.isIn(allChildIds))).get();
+    for (final r in rows) {
+      childTimeById[r.recordId] = r.recordTime;
+    }
+  }
+
+  final ordered =
+      <({bool isRefund, int idx, int time, int order})>[
+        for (var i = 0; i < refundList.length; i++)
+          (
+            isRefund: true,
+            idx: i,
+            time: childTimeById[refundList[i].billId.trim()] ?? 0,
+            order: i,
+          ),
+        for (var i = 0; i < reimbList.length; i++)
+          (
+            isRefund: false,
+            idx: i,
+            time: childTimeById[reimbList[i].billId.trim()] ?? 0,
+            order: refundList.length + i,
+          ),
+      ]..sort((a, b) {
+        final cmp = a.time.compareTo(b.time);
+        return cmp != 0 ? cmp : a.order.compareTo(b.order);
+      });
+
+  var prevAsset = BigInt.zero;
+  var prevBase = BigInt.zero;
+  final updates = <({String recordId, bool isRefund, BigInt baseAmount})>[];
+  for (final slot in ordered) {
+    final link = slot.isRefund ? refundList[slot.idx] : reimbList[slot.idx];
+    final linkAsset =
+        (normalizeCurrency(link.assetCode) == originCurrency &&
+            link.assetAmount != null)
+        ? link.assetAmount!.abs()
+        : link.amount.abs();
+    final anchoredBm = computeAnchoredLinkedBaseMinor(
+      childAssetMinor: linkAsset,
+      originAssetNet: originAssetNet,
+      originBaseNet: originBaseNet,
+      prevSettledAssetMinor: prevAsset,
+      prevSettledBaseMinor: prevBase,
+      fallbackLiveBaseMinor: link.baseAmount?.abs(),
+    );
+    prevAsset += linkAsset;
+    prevBase += anchoredBm;
+    final updatedLink = LinkedBill(
+      billId: link.billId,
+      amount: link.amount,
+      assetCode: link.assetCode ?? originCurrency,
+      assetAmount: link.assetAmount ?? linkAsset,
+      baseCode: baseCurrency,
+      baseAmount: anchoredBm,
+    );
+    if (slot.isRefund) {
+      refundList[slot.idx] = updatedLink;
+    } else {
+      reimbList[slot.idx] = updatedLink;
+    }
+    if (link.billId.trim().isNotEmpty) {
+      updates.add((
+        recordId: link.billId.trim(),
+        isRefund: slot.isRefund,
+        baseAmount: anchoredBm,
+      ));
+    }
+  }
+
+  if (relations.refunds != null) {
+    relations.refunds = BillLinks(
+      children: refundList,
+      originId: relations.refunds!.originId,
+    );
+  }
+  if (relations.reimbursements != null) {
+    relations.reimbursements = BillLinks(
+      children: reimbList,
+      originId: relations.reimbursements!.originId,
+    );
+  }
+  return updates;
+}
+
+/// Updates surviving linked child records' `extra_info.curr.bm` after
+/// [reanchorLinkedChildrenInRelationsDb].
+Future<void> applyReanchoredChildSnapshotsDb(
+  AppDatabase db,
+  List<({String recordId, bool isRefund, BigInt baseAmount})>
+  reanchoredChildSnaps,
+) async {
+  for (final item in reanchoredChildSnaps) {
+    final childRow = await (db.select(
+      db.records,
+    )..where((t) => t.recordId.equals(item.recordId))).getSingleOrNull();
+    if (childRow == null) continue;
+    final childExtra = RecordExtra.parse(childRow.extraInfo);
+    final curSnap = childExtra.currency;
+    if (curSnap == null || !curSnap.isValid) continue;
+    childExtra.currency = CurrencySnapshot(
+      sourceCode: curSnap.sourceCode,
+      sourceGross: curSnap.sourceGross,
+      assetCode: curSnap.assetCode,
+      assetNet: curSnap.assetNet,
+      baseCode: baseCurrency,
+      baseAmount: item.isRefund ? -item.baseAmount : item.baseAmount,
+      assetDiscount: curSnap.assetDiscount,
+      baseDiscount: curSnap.baseDiscount,
+    );
+    await (db.update(db.records)
+          ..where((t) => t.recordId.equals(item.recordId)))
+        .write(RecordsCompanion(extraInfo: Value(childExtra.encode())));
   }
 }

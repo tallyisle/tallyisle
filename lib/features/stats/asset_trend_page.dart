@@ -103,7 +103,11 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
         hideGlobal ||
         (filter is AssetTrendFilterAllEffective &&
             displayPrefs.hideOverviewHeader) ||
-        accounts.any((a) => filter.matches(a) && hiddenIds.contains(a.id));
+        accounts.any(
+          (a) =>
+              filter.matches(a) &&
+              (hiddenIds.contains(a.id) || a.status == AssetStatus.hidden),
+        );
 
     TrendAccount? singleAccount;
     if (filter is AssetTrendFilterSingleAsset) {
@@ -1155,7 +1159,9 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
                       builder: (_) {
                         final accSymbol = currencySymbolOf(a.currency);
                         final isAccMasked =
-                            hideGlobal || hiddenIds.contains(a.id);
+                            hideGlobal ||
+                            hiddenIds.contains(a.id) ||
+                            a.status == AssetStatus.hidden;
                         return ListTile(
                           leading: Icon(
                             a.isCredit

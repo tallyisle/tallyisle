@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/adaptive.dart';
 import '../../app/providers.dart';
 import '../../data/db/database.dart';
+import '../../domain/model/codes.dart' show AssetStatus;
 import '../../domain/rules/savings_plan.dart';
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
@@ -81,12 +82,13 @@ bool _isSavingsPlanHidden(
   MoneySavePlan plan, {
   required bool hideGlobal,
   required Set<int> hiddenAssetIds,
-}) {
-  if (hideGlobal) return true;
-  if (hiddenAssetIds.isEmpty) return false;
-  return (plan.fromAssetId > 0 && hiddenAssetIds.contains(plan.fromAssetId)) ||
-      (plan.toAssetId > 0 && hiddenAssetIds.contains(plan.toAssetId));
-}
+  Set<int> historicalAssetIds = const <int>{},
+}) => isSavingsPlanAmountMasked(
+  plan,
+  hideGlobal: hideGlobal,
+  hiddenAmountAssetIds: hiddenAssetIds,
+  historicalPlanAssetIds: historicalAssetIds,
+);
 
 class SavingsBodyViewState extends ConsumerState<SavingsBodyView>
     with AutomaticKeepAliveClientMixin {
@@ -134,8 +136,29 @@ class SavingsBodyViewState extends ConsumerState<SavingsBodyView>
   Widget build(BuildContext context) {
     super.build(context);
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final hideGlobal = watchHideAssetMoney(ref);
+    final hasDbScope = ref.exists(databaseProvider);
+    final rawHideGlobal = watchHideAssetMoney(ref);
     final displayPrefs = watchAssetListDisplayPrefs(ref);
+    final assetsAsync = ref.watch(assetsProvider);
+    final histByPlanAsync = ref.watch(savingsHistoricalAssetIdsByPlanProvider);
+    final privacyPending =
+        hasDbScope &&
+        ((!assetsAsync.hasValue && !assetsAsync.hasError) ||
+            (!histByPlanAsync.hasValue && !histByPlanAsync.hasError) ||
+            (ref.exists(appSettingsProvider) &&
+                !ref.watch(appSettingsProvider).hasValue &&
+                !ref.watch(appSettingsProvider).hasError) ||
+            (ref.exists(assetListDisplayPrefsProvider) &&
+                !ref.watch(assetListDisplayPrefsProvider).hasValue &&
+                !ref.watch(assetListDisplayPrefsProvider).hasError));
+    final hideGlobal = rawHideGlobal || privacyPending;
+    final assets = assetsAsync.value ?? const <Asset>[];
+    final histByPlan = histByPlanAsync.value ?? const <int, Set<int>>{};
+    final effectiveHiddenAssetIds = <int>{
+      ...displayPrefs.hiddenAmountAssetIds,
+      for (final a in assets)
+        if (a.status == AssetStatus.hidden) a.id,
+    };
     final activeAsync = ref.watch(activeSavingsPlansProvider);
     final archivedAsync = ref.watch(archivedSavingsPlansProvider);
     final summaryAsync = ref.watch(savingsActiveSummaryProvider);
@@ -176,14 +199,16 @@ class SavingsBodyViewState extends ConsumerState<SavingsBodyView>
                     currencies: currencies,
                     hideGlobal: hideGlobal,
                     hideOverviewHeader: displayPrefs.hideOverviewHeader,
-                    hiddenAssetIds: displayPrefs.hiddenAmountAssetIds,
+                    hiddenAssetIds: effectiveHiddenAssetIds,
+                    historicalAssetIdsByPlan: histByPlan,
                     onTapPlan: _openDetail,
                   )
                 : _ArchivedPlansTab(
                     plansAsync: archivedAsync,
                     currencies: currencies,
                     hideGlobal: hideGlobal,
-                    hiddenAssetIds: displayPrefs.hiddenAmountAssetIds,
+                    hiddenAssetIds: effectiveHiddenAssetIds,
+                    historicalAssetIdsByPlan: histByPlan,
                     onTapPlan: _openDetail,
                   ),
           ),
@@ -291,6 +316,7 @@ class _ActivePlansTab extends StatelessWidget {
     required this.hideGlobal,
     required this.hideOverviewHeader,
     required this.hiddenAssetIds,
+    required this.historicalAssetIdsByPlan,
     required this.onTapPlan,
   });
 
@@ -300,6 +326,7 @@ class _ActivePlansTab extends StatelessWidget {
   final bool hideGlobal;
   final bool hideOverviewHeader;
   final Set<int> hiddenAssetIds;
+  final Map<int, Set<int>> historicalAssetIdsByPlan;
   final ValueChanged<int> onTapPlan;
 
   @override
@@ -314,6 +341,7 @@ class _ActivePlansTab extends StatelessWidget {
             p,
             hideGlobal: hideGlobal,
             hiddenAssetIds: hiddenAssetIds,
+            historicalAssetIds: historicalAssetIdsByPlan[p.id] ?? const <int>{},
           ),
         );
     final list = ListView(
@@ -338,6 +366,8 @@ class _ActivePlansTab extends StatelessWidget {
                 plan,
                 hideGlobal: hideGlobal,
                 hiddenAssetIds: hiddenAssetIds,
+                historicalAssetIds:
+                    historicalAssetIdsByPlan[plan.id] ?? const <int>{},
               ),
               onTap: () => onTapPlan(plan.id),
             ),
@@ -361,6 +391,7 @@ class _ArchivedPlansTab extends StatelessWidget {
     required this.currencies,
     required this.hideGlobal,
     required this.hiddenAssetIds,
+    required this.historicalAssetIdsByPlan,
     required this.onTapPlan,
   });
 
@@ -368,6 +399,7 @@ class _ArchivedPlansTab extends StatelessWidget {
   final List<Currency> currencies;
   final bool hideGlobal;
   final Set<int> hiddenAssetIds;
+  final Map<int, Set<int>> historicalAssetIdsByPlan;
   final ValueChanged<int> onTapPlan;
 
   @override
@@ -397,6 +429,8 @@ class _ArchivedPlansTab extends StatelessWidget {
             plan,
             hideGlobal: hideGlobal,
             hiddenAssetIds: hiddenAssetIds,
+            historicalAssetIds:
+                historicalAssetIdsByPlan[plan.id] ?? const <int>{},
           ),
           onTap: () => onTapPlan(plan.id),
         );

@@ -727,6 +727,13 @@ void main() {
                 '$wfPath Notify tallyisle-site step must export GH_REPO in env',
           );
         }
+
+        // 6. [P3-03]: Linux `reminder_bridge.cc` restricts `reminders_linux.ini` to `0600`.
+        final reminderCc = _stripCppComments(
+          _readRepoFile('linux/runner/reminder_bridge.cc'),
+        );
+        expect(reminderCc, contains('#include <glib/gstdio.h>'));
+        expect(reminderCc, contains('g_chmod(path, 0600);'));
       },
     );
   });

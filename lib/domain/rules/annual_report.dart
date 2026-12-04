@@ -1,6 +1,7 @@
 import '../ledger/record_extra.dart';
 import '../ledger/record_relations.dart';
 import '../model/codes.dart';
+import 'asset_overview.dart' show normalizeCurrency;
 import 'billing_period.dart';
 import 'income_expense.dart';
 
@@ -227,12 +228,15 @@ final class AnnualReportResult {
 }
 
 BigInt _linkedRefundTotal(BillLinks? links, String target) {
+  final normTarget = normalizeCurrency(target) ?? target.trim().toUpperCase();
   var total = BigInt.zero;
   for (final item in links?.children ?? const <LinkedBill>[]) {
     final BigInt v;
-    if (item.assetCode == target && item.assetAmount != null) {
+    if (normalizeCurrency(item.assetCode) == normTarget &&
+        item.assetAmount != null) {
       v = item.assetAmount!;
-    } else if (item.baseCode == target && item.baseAmount != null) {
+    } else if (normalizeCurrency(item.baseCode) == normTarget &&
+        item.baseAmount != null) {
       v = item.baseAmount!;
     } else {
       v = item.amount;
@@ -389,10 +393,10 @@ AnnualReportResult computeAnnualReport({
           countsAsEffectiveBill = true;
         }
       case RecordType.reimbursable:
+        final net =
+            raw - _linkedRefundTotal(r.relations?.refunds, baseCurrency);
         final links = r.relations?.reimbursements;
         if (links != null && links.children.isNotEmpty) {
-          final net =
-              raw - _linkedRefundTotal(r.relations?.refunds, baseCurrency);
           final reimbursed = _linkedRefundTotal(links, baseCurrency);
           if (reimbursed < net) {
             recordExpense = net - reimbursed;
@@ -401,6 +405,9 @@ AnnualReportResult computeAnnualReport({
             recordIncome = reimbursed - net;
             countsAsEffectiveBill = true;
           }
+        } else if (net.isNegative) {
+          recordIncome = -net;
+          countsAsEffectiveBill = true;
         }
       default:
         final signedInst =
@@ -556,12 +563,17 @@ AnnualReportResult computeAnnualReport({
   }
 
   // Top categories sorted descending by amount (excluding categories fully offset to <= 0)
+  final positiveExpenseCatTotal = expenseCategories.values.fold(
+    BigInt.zero,
+    (sum, v) => v.amount > BigInt.zero ? sum + v.amount : sum,
+  );
   final topExpenseCategories =
       expenseCategories.entries.where((e) => e.value.amount > BigInt.zero).map((
         e,
       ) {
-        final ratio = totalExpense > BigInt.zero
-            ? e.value.amount.toDouble() / totalExpense.toDouble()
+        final ratio = positiveExpenseCatTotal > BigInt.zero
+            ? (e.value.amount.toDouble() / positiveExpenseCatTotal.toDouble())
+                  .clamp(0.0, 1.0)
             : 0.0;
         return AnnualCategoryItem(
           categoryId: e.key,
@@ -573,12 +585,17 @@ AnnualReportResult computeAnnualReport({
         );
       }).toList()..sort((a, b) => b.amount.compareTo(a.amount));
 
+  final positiveIncomeCatTotal = incomeCategories.values.fold(
+    BigInt.zero,
+    (sum, v) => v.amount > BigInt.zero ? sum + v.amount : sum,
+  );
   final topIncomeCategories =
       incomeCategories.entries.where((e) => e.value.amount > BigInt.zero).map((
         e,
       ) {
-        final ratio = totalIncome > BigInt.zero
-            ? e.value.amount.toDouble() / totalIncome.toDouble()
+        final ratio = positiveIncomeCatTotal > BigInt.zero
+            ? (e.value.amount.toDouble() / positiveIncomeCatTotal.toDouble())
+                  .clamp(0.0, 1.0)
             : 0.0;
         return AnnualCategoryItem(
           categoryId: e.key,

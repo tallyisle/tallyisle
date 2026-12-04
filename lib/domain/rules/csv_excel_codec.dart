@@ -755,6 +755,24 @@ Map<int, List<Uint8List>> _extractSheetDrawingImages({
 
   if (drawingPaths.isEmpty) return const {};
 
+  // Compute the 1-based worksheet `minRow` offset matching `_parseWorksheetXml`
+  // so leading blank rows omitted from `<sheetData>` (`minRow > 1`) do not
+  // shift embedded `<xdr:row>` anchors onto the wrong row!
+  var minSheetRow = 1 << 30;
+  var autoSheetRow = 0;
+  final sheetRowRe = RegExp(
+    r'<(?:\w+:)?row\b([^>]*?)(?:/>|>[\s\S]*?</(?:\w+:)?row>)',
+  );
+  for (final rm in sheetRowRe.allMatches(sheetXml)) {
+    autoSheetRow++;
+    final rowAttrs = rm.group(1) ?? '';
+    final rowNum = int.tryParse(_xmlAttr(rowAttrs, 'r') ?? '') ?? autoSheetRow;
+    if (rowNum < minSheetRow) minSheetRow = rowNum;
+  }
+  final rowOffset = (minSheetRow < (1 << 30) && minSheetRow > 1)
+      ? (minSheetRow - 1)
+      : 0;
+
   final anchors =
       <({int row, int col, int colOff, int order, Uint8List bytes})>[];
   var seq = 0;
@@ -790,6 +808,8 @@ Map<int, List<Uint8List>> _extractSheetDrawingImages({
         rowTagRe.firstMatch(fromBody)?.group(1) ?? '',
       );
       if (rowIdx == null || rowIdx < 0) continue;
+      final adjustedRowIdx = rowIdx - rowOffset;
+      if (adjustedRowIdx < 0) continue;
       final colIdx =
           int.tryParse(colTagRe.firstMatch(fromBody)?.group(1) ?? '') ?? 0;
       final colOff =
@@ -805,7 +825,7 @@ Map<int, List<Uint8List>> _extractSheetDrawingImages({
         final imgBytes = archive[mediaTarget];
         if (imgBytes != null && imgBytes.isNotEmpty) {
           anchors.add((
-            row: rowIdx,
+            row: adjustedRowIdx,
             col: colIdx,
             colOff: colOff,
             order: seq++,

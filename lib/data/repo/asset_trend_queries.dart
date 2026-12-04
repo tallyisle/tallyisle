@@ -89,6 +89,8 @@ final class AssetTrendQueries {
     currency: a.currency,
     groupName: a.groupName,
     creditInfo: a.creditInfo,
+    fixedDepositInfo: a.fixedDepositInfo,
+    loanInfo: a.loanInfo,
   );
 
   static TrendRecord recordFromLedger(LedgerRecord r) {

@@ -1,6 +1,7 @@
 import '../ledger/record_extra.dart';
 import '../ledger/record_relations.dart';
 import '../model/codes.dart';
+import 'asset_overview.dart' show normalizeCurrency;
 
 bool _isInstallmentRecord(String? installment) =>
     installment != null && installment.trim().isNotEmpty;
@@ -92,12 +93,15 @@ BigInt discountIn(StatEntry e, String target) {
 }
 
 BigInt _linkedTotal(BillLinks? links, String target) {
+  final normTarget = normalizeCurrency(target) ?? target.trim().toUpperCase();
   var total = BigInt.zero;
   for (final item in links?.children ?? const <LinkedBill>[]) {
     final BigInt v;
-    if (item.assetCode == target && item.assetAmount != null) {
+    if (normalizeCurrency(item.assetCode) == normTarget &&
+        item.assetAmount != null) {
       v = item.assetAmount!;
-    } else if (item.baseCode == target && item.baseAmount != null) {
+    } else if (normalizeCurrency(item.baseCode) == normTarget &&
+        item.baseAmount != null) {
       v = item.baseAmount!;
     } else {
       v = item.amount;
@@ -210,9 +214,15 @@ IncomeExpense aggregateIncomeExpense(
           expenseCount++;
         }
       case RecordType.reimbursable:
-        final links = e.relations?.reimbursements;
-        if (links == null || links.children.isEmpty) break;
         final net = raw - _linkedTotal(e.relations?.refunds, target);
+        final links = e.relations?.reimbursements;
+        if (links == null || links.children.isEmpty) {
+          if (net.isNegative) {
+            income += -net;
+            incomeCount++;
+          }
+          break;
+        }
         final reimbursed = _linkedTotal(links, target);
         if (reimbursed < net) {
           expense += net - reimbursed;

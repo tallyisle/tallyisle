@@ -168,6 +168,8 @@ final class DataHealthIssue {
     required this.description,
     required this.repairable,
     this.assetId,
+    this.relatedAssetIds = const <int>[],
+    this.planId,
     this.recordId,
     this.tagId,
     this.cachedMinor,
@@ -181,6 +183,8 @@ final class DataHealthIssue {
   final String description;
   final bool repairable;
   final int? assetId;
+  final List<int> relatedAssetIds;
+  final int? planId;
   final String? recordId;
   final String? tagId;
   final BigInt? cachedMinor;
@@ -379,8 +383,12 @@ final class DataHealthReport {
   bool get isHealthy => errorCount == 0 && warningCount == 0;
 }
 
-String _fmtMoney(BigInt minor, String currency) =>
-    '$currency ${Money.minor(minor, currency).decimal}';
+String _fmtMoney(BigInt minor, String currency) {
+  final safeCode = RegExp(r'^[A-Z]{3,8}$').hasMatch(currency)
+      ? currency
+      : 'CNY';
+  return '$safeCode ${Money.minor(minor, safeCode).decimal}';
+}
 
 bool _isValidJsonMapText(String? raw) {
   if (raw == null || raw.trim().isEmpty) return true;
@@ -620,6 +628,59 @@ DataHealthReport evaluateDataHealth({
     }
     parsedCurrencyByRecordId[r.recordId] = currSnapshot;
 
+    final recordRelatedAssetIds = <int>[
+      if (r.assetId != noRef) r.assetId,
+      if (r.fromAssetId != noRef && r.fromAssetId != r.assetId) r.fromAssetId,
+      if (r.toAssetId != noRef &&
+          r.toAssetId != r.assetId &&
+          r.toAssetId != r.fromAssetId)
+        r.toAssetId,
+    ];
+    void addLinkedRecordAssets(String? targetId) {
+      if (targetId == null || targetId.trim().isEmpty) return;
+      final target = recordsById[targetId.trim()];
+      if (target == null) return;
+      for (final aid in <int>[
+        target.assetId,
+        target.fromAssetId,
+        target.toAssetId,
+      ]) {
+        if (aid != noRef && !recordRelatedAssetIds.contains(aid)) {
+          recordRelatedAssetIds.add(aid);
+        }
+      }
+    }
+
+    if (r.extraInfo != null && r.extraInfo!.trim().isNotEmpty) {
+      try {
+        final parsedExtra = RecordExtra.parse(r.extraInfo);
+        if (parsedExtra.raw['adbi_origin_id'] case final String aoid) {
+          addLinkedRecordAssets(aoid);
+        }
+        if (parsedExtra.raw['adbi_settled_id'] case final String asid) {
+          addLinkedRecordAssets(asid);
+        }
+      } catch (_) {}
+    }
+    if (r.relInfo != null && r.relInfo!.trim().isNotEmpty) {
+      try {
+        final rel = RecordRelations.parse(r.relInfo);
+        addLinkedRecordAssets(rel.refunds?.originId);
+        addLinkedRecordAssets(rel.reimbursements?.originId);
+        addLinkedRecordAssets(rel.transferFee?.parentId);
+      } catch (_) {}
+    }
+    final recordPrimaryAssetId = recordRelatedAssetIds.isEmpty
+        ? null
+        : recordRelatedAssetIds.first;
+    final primaryAssetRow = recordPrimaryAssetId != null
+        ? assetsById[recordPrimaryAssetId]
+        : null;
+    final recordCurr =
+        normalizeCurrency(currSnapshot?.sourceCode) ??
+        normalizeCurrency(primaryAssetRow?.currency) ??
+        effectiveRates.base;
+
     if (r.discountMinor != null && r.discountMinor! < BigInt.zero) {
       issues.add(
         DataHealthIssue(
@@ -627,9 +688,13 @@ DataHealthReport evaluateDataHealth({
           severity: DataHealthSeverity.error,
           title: '账单优惠金额为负数',
           description:
-              '账单 ${r.recordId} 的 discount_minor (${r.discountMinor}) 小于 0。',
+              '账单 ${r.recordId} 的 discount_minor (${_fmtMoney(r.discountMinor!, recordCurr)}) 小于 0。',
           repairable: false,
+          assetId: recordPrimaryAssetId,
+          relatedAssetIds: recordRelatedAssetIds,
           recordId: r.recordId,
+          cachedMinor: r.discountMinor,
+          currency: recordCurr,
         ),
       );
     } else if (r.discountMinor != null &&
@@ -644,9 +709,13 @@ DataHealthReport evaluateDataHealth({
           severity: DataHealthSeverity.warning,
           title: '非优惠账单类型携带优惠金额',
           description:
-              '账单 ${r.recordId} (type=${r.type}) 不支持优惠，但存在正 discount_minor (${r.discountMinor})。',
+              '账单 ${r.recordId} (type=${r.type}) 不支持优惠，但存在正 discount_minor (${_fmtMoney(r.discountMinor!, recordCurr)})。',
           repairable: false,
+          assetId: recordPrimaryAssetId,
+          relatedAssetIds: recordRelatedAssetIds,
           recordId: r.recordId,
+          cachedMinor: r.discountMinor,
+          currency: recordCurr,
         ),
       );
     } else if (r.discountMinor != null &&
@@ -665,6 +734,8 @@ DataHealthReport evaluateDataHealth({
           description:
               '账单 ${r.recordId} 含正立减金额但缺失有效的 extra_info.curr 快照，可能影响转入到账或债务冲抵核对。',
           repairable: false,
+          assetId: recordPrimaryAssetId,
+          relatedAssetIds: recordRelatedAssetIds,
           recordId: r.recordId,
         ),
       );
@@ -742,6 +813,8 @@ DataHealthReport evaluateDataHealth({
           title: '账单余额影响异常',
           description: '账单 ${r.recordId} 无法计算余额变动：${e.message}',
           repairable: false,
+          assetId: recordPrimaryAssetId,
+          relatedAssetIds: recordRelatedAssetIds,
           recordId: r.recordId,
         ),
       );
@@ -1140,7 +1213,9 @@ DataHealthReport evaluateDataHealth({
           title: '账户「${asset.name}」缓存余额漂移',
           description:
               '期初金额 ${_fmtMoney(asset.initMoneyMinor, curr)} + 流水净变动 '
-              '${_fmtMoney(effectsSum, curr)} = 理论余额 ${_fmtMoney(expectedBalance, curr)}；'
+              '${_fmtMoney(effectsSum, curr)}'
+              '${recordlessDepositMinor != BigInt.zero ? ' + 定存本金 ${_fmtMoney(recordlessDepositMinor, curr)}' : ''}'
+              ' = 理论余额 ${_fmtMoney(expectedBalance, curr)}；'
               '当前缓存余额为 ${_fmtMoney(asset.balanceMinor, curr)}（差额 ${_fmtMoney(diff, curr)}）。',
           repairable: canRepair,
           assetId: asset.id,
@@ -1226,6 +1301,7 @@ DataHealthReport evaluateDataHealth({
                 '计划缓存已存金额为 ${Money.minor(plan.savedMoneyMinor).decimal}，'
                 '按打卡明细汇总应为 ${Money.minor(sum).decimal}。',
             repairable: true,
+            planId: plan.id,
             cachedMinor: plan.savedMoneyMinor,
             expectedMinor: sum,
           ),

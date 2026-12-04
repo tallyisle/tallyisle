@@ -240,6 +240,7 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     topActiveSavingsPlanProvider,
     savingsPlanProvider,
     savingsPlanRecordsProvider,
+    savingsHistoricalAssetIdsByPlanProvider,
     savingsLiveTransfersProvider,
     savingsActiveSummaryProvider,
     eligibleDepositAssetsProvider,
@@ -267,6 +268,7 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     recordsWithImagesProvider,
     orphanAttachmentScanProvider,
     diyToolbarConfigProvider,
+    transferFeeChildProvider,
     // Budget overviews & real-time record editor budget alert hints
     budgetModeProvider,
     budgetPeriodForOffsetProvider,
@@ -365,6 +367,15 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
       await mcpService.syncWithStoredConfig();
     } catch (_) {
       // Non-blocking MCP listener sync after database replace.
+    }
+  }
+
+  if (exists(databaseProvider) && exists(autoBillServiceProvider)) {
+    try {
+      final autoBillService = await read(autoBillServiceProvider.future);
+      await autoBillService.syncNativeConfig();
+    } catch (_) {
+      // Non-blocking native AutoBill config sync after database replace.
     }
   }
 

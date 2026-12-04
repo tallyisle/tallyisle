@@ -119,11 +119,20 @@ class _InstallmentDetailPageState extends ConsumerState<InstallmentDetailPage> {
     }
   }
 
-  Future<void> _earlySettle(InstallmentSummaryView summary) async {
+  Future<void> _earlySettle(
+    InstallmentSummaryView summary,
+    ({
+      List<int> effectiveCredited,
+      BigInt remainingPrincipalMinor,
+      BigInt remainingFeeMinor,
+      BigInt remainingTotalMinor,
+      bool isFinished,
+    })
+    effectiveLiability,
+  ) async {
     final inst = summary.installment;
-    final progress = summary.progress;
-    final defaultFeeMinor = progress.remainingFeeMinor > BigInt.zero
-        ? progress.remainingFeeMinor
+    final defaultFeeMinor = effectiveLiability.remainingFeeMinor > BigInt.zero
+        ? effectiveLiability.remainingFeeMinor
         : BigInt.zero;
 
     final currCode = _currencyCodeOf(inst.assetId);
@@ -131,8 +140,9 @@ class _InstallmentDetailPageState extends ConsumerState<InstallmentDetailPage> {
       context: context,
       builder: (_) => _EarlySettleDialog(
         installmentName: inst.name,
-        remainingPeriods: progress.remainingCount,
-        remainingPrincipalMinor: progress.remainingPrincipalMinor,
+        remainingPeriods:
+            inst.periods - effectiveLiability.effectiveCredited.length,
+        remainingPrincipalMinor: effectiveLiability.remainingPrincipalMinor,
         defaultFeeMinor: defaultFeeMinor,
         currencyCode: currCode,
       ),
@@ -290,6 +300,23 @@ class _InstallmentDetailPageState extends ConsumerState<InstallmentDetailPage> {
             final summary = detail.summary;
             final inst = summary.installment;
             final progress = summary.progress;
+            final livePeriods = <int>{
+              for (var p = 1; p <= inst.periods; p++)
+                if (detail.recordsForPeriod(p).isNotEmpty) p,
+            };
+            final effectiveLiability = computeEffectiveLiveInstallmentLiability(
+              installmentId: inst.id,
+              principalMinor: inst.principalMinor,
+              periods: inst.periods,
+              chargeMinor: inst.chargeMinor,
+              chargeWay: inst.chargeWay,
+              calWay: inst.calWay,
+              remainderIn: inst.remainderIn,
+              startDateMs: inst.startDate,
+              creditedPeriods: progress.creditedPeriods,
+              livePeriods: livePeriods,
+              extra: summary.extra,
+            );
             final nextItem = !summary.isFinished
                 ? summary.schedule[progress.nextPeriod - 1]
                 : null;
@@ -302,6 +329,7 @@ class _InstallmentDetailPageState extends ConsumerState<InstallmentDetailPage> {
                   children: [
                     _DetailSummaryCard(
                       summary: summary,
+                      effectiveLiability: effectiveLiability,
                       assets: assets,
                       books: books,
                       categories: categories,
@@ -315,9 +343,11 @@ class _InstallmentDetailPageState extends ConsumerState<InstallmentDetailPage> {
                               nextItem,
                               isRepost: false,
                             ),
-                      onEarlySettle: summary.isFinished
+                      onEarlySettle:
+                          (summary.extra.settledEarly ||
+                              effectiveLiability.isFinished)
                           ? null
-                          : () => _earlySettle(summary),
+                          : () => _earlySettle(summary, effectiveLiability),
                     ),
                     const SizedBox(height: 16),
                     Text(
@@ -366,6 +396,7 @@ class _InstallmentDetailPageState extends ConsumerState<InstallmentDetailPage> {
 class _DetailSummaryCard extends StatelessWidget {
   const _DetailSummaryCard({
     required this.summary,
+    required this.effectiveLiability,
     required this.assets,
     required this.books,
     required this.categories,
@@ -377,6 +408,14 @@ class _DetailSummaryCard extends StatelessWidget {
   });
 
   final InstallmentSummaryView summary;
+  final ({
+    List<int> effectiveCredited,
+    BigInt remainingPrincipalMinor,
+    BigInt remainingFeeMinor,
+    BigInt remainingTotalMinor,
+    bool isFinished,
+  })
+  effectiveLiability;
   final List<Asset> assets;
   final List<AccountBook> books;
   final List<RecordCategory> categories;
@@ -392,6 +431,9 @@ class _DetailSummaryCard extends StatelessWidget {
     final inst = summary.installment;
     final progress = summary.progress;
     final extra = summary.extra;
+    final effectiveCreditedCount = effectiveLiability.effectiveCredited.length;
+    final effectiveRemainingCount = inst.periods - effectiveCreditedCount;
+    final effectiveFinished = effectiveLiability.isFinished;
     final accName = assetName(assets, inst.assetId);
     final currCode =
         normalizeCurrency(
@@ -427,7 +469,7 @@ class _DetailSummaryCard extends StatelessWidget {
               children: [
                 Expanded(
                   child: Text(
-                    summary.isFinished ? '分期已完结' : '剩余待入账总额',
+                    effectiveFinished ? '分期已完结' : '剩余待入账总额',
                     style: theme.textTheme.labelLarge?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -436,7 +478,7 @@ class _DetailSummaryCard extends StatelessWidget {
                 Text(
                   extra.settledEarly
                       ? '提前结清'
-                      : '${progress.creditedCount}/${progress.periods} 期',
+                      : '$effectiveCreditedCount/${progress.periods} 期',
                   style: theme.textTheme.labelLarge?.copyWith(
                     color: theme.colorScheme.primary,
                     fontWeight: FontWeight.bold,
@@ -451,11 +493,11 @@ class _DetailSummaryCard extends StatelessWidget {
               child: Text(
                 masked
                     ? '***'
-                    : (summary.isFinished
+                    : (effectiveFinished
                           ? '${currPrefix}0.00'
                           : _formatInstallmentDetailCurrency(
                               currPrefix,
-                              progress.remainingTotalMinor,
+                              effectiveLiability.remainingTotalMinor,
                             )),
                 maxLines: 1,
                 softWrap: false,
@@ -466,8 +508,8 @@ class _DetailSummaryCard extends StatelessWidget {
             ),
             const SizedBox(height: 10),
             InstallmentIntProgressBar(
-              creditedCount: progress.creditedCount,
-              remainingCount: progress.remainingCount,
+              creditedCount: effectiveCreditedCount,
+              remainingCount: effectiveRemainingCount,
             ),
             const SizedBox(height: 12),
             Wrap(
@@ -481,10 +523,10 @@ class _DetailSummaryCard extends StatelessWidget {
                   '总手续费: ${masked ? '***' : _formatInstallmentDetailCurrency(currPrefix, inst.chargeMinor)}',
                 ),
                 Text(
-                  '剩余本金: ${masked ? '***' : _formatInstallmentDetailCurrency(currPrefix, progress.remainingPrincipalMinor)}',
+                  '剩余本金: ${masked ? '***' : _formatInstallmentDetailCurrency(currPrefix, effectiveLiability.remainingPrincipalMinor)}',
                 ),
                 Text(
-                  '剩余手续费: ${masked ? '***' : _formatInstallmentDetailCurrency(currPrefix, progress.remainingFeeMinor)}',
+                  '剩余手续费: ${masked ? '***' : _formatInstallmentDetailCurrency(currPrefix, effectiveLiability.remainingFeeMinor)}',
                 ),
               ],
             ),
@@ -546,27 +588,30 @@ class _DetailSummaryCard extends StatelessWidget {
                 ],
               ),
             ],
-            if (!summary.isFinished) ...[
+            if (!summary.isFinished ||
+                (!extra.settledEarly && !effectiveFinished)) ...[
               const SizedBox(height: 14),
               Row(
                 children: [
-                  Expanded(
-                    child: TallySoftButton.icon(
-                      key: const Key('post_next_period_button'),
-                      onPressed: busy ? null : onPostNext,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      icon: const Icon(Icons.playlist_add_check, size: 18),
-                      label: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          '本期入账（第${progress.nextPeriod}期）',
-                          maxLines: 1,
-                          softWrap: false,
+                  if (!summary.isFinished) ...[
+                    Expanded(
+                      child: TallySoftButton.icon(
+                        key: const Key('post_next_period_button'),
+                        onPressed: busy ? null : onPostNext,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        icon: const Icon(Icons.playlist_add_check, size: 18),
+                        label: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            '本期入账（第${progress.nextPeriod}期）',
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 10),
+                    const SizedBox(width: 10),
+                  ],
                   Expanded(
                     child: TallySoftButton.icon(
                       key: const Key('early_settle_button'),
@@ -619,12 +664,16 @@ class _PeriodScheduleCard extends StatelessWidget {
     final theme = Theme.of(context);
     final inst = summary.installment;
     final extra = summary.extra;
+    final mergedPeriods = extra.settledMergedPeriods;
     final isMergedEarly =
         item.isCredited &&
         records.isEmpty &&
         extra.settledEarly &&
         extra.settledPeriod != null &&
-        item.period > extra.settledPeriod!;
+        (mergedPeriods != null
+            ? (item.period != extra.settledPeriod! &&
+                  mergedPeriods.contains(item.period))
+            : item.period > extra.settledPeriod!);
 
     return Card(
       key: Key('period_item_${item.period}'),

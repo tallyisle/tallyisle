@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../../core/failure.dart';
 import '../../core/money.dart';
+import '../ledger/asset_json.dart' show CreditInfo;
 import '../model/codes.dart';
 
 /// Exchange rates as stored in the `currency` table: `rate_to_anchor` is the
@@ -590,4 +591,43 @@ String formatAssetGroupSubtotal({
   }
   final subtotalMinor = computeAssetGroupSubtotalMinor(active, rates);
   return Money.minor(subtotalMinor).decimal;
+}
+
+/// Propagates [baseMaskedAssetIds] transitively across shared-limit credit
+/// pools (`share_amt_asset`), covering primary <-> supplementary, peer
+/// supplementary (`S1 <-> M <-> S2`), and multi-hop or cyclic links regardless
+/// of asset ID ordering (`[P1-09.1/2]`).
+Set<int> propagateSharedCreditPoolMaskedAssetIds({
+  required Set<int> baseMaskedAssetIds,
+  required Iterable<({int id, int type, int status, String? creditInfo})>
+  accounts,
+}) {
+  final effective = <int>{...baseMaskedAssetIds};
+  final edges = <(int, int)>[];
+  for (final a in accounts) {
+    if (a.status == AssetStatus.hidden) {
+      effective.add(a.id);
+    }
+    if (a.type != AssetType.credit) continue;
+    try {
+      final masterId = CreditInfo.parse(a.creditInfo).sharedLimitAssetId;
+      if (masterId != null && masterId > 0 && masterId != a.id) {
+        edges.add((a.id, masterId));
+      }
+    } catch (_) {}
+  }
+  if (effective.isEmpty || edges.isEmpty) return effective;
+  var changed = true;
+  while (changed) {
+    changed = false;
+    for (final (childId, masterId) in edges) {
+      if (effective.contains(masterId) && effective.add(childId)) {
+        changed = true;
+      }
+      if (effective.contains(childId) && effective.add(masterId)) {
+        changed = true;
+      }
+    }
+  }
+  return effective;
 }

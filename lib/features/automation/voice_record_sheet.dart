@@ -29,6 +29,7 @@ import '../../platform/speech_bridge.dart';
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import '../receipt/receipt_diy_providers.dart';
+import '../security/app_lock_providers.dart';
 import 'automation_providers.dart';
 import 'ocr_ai_settings_page.dart';
 import 'smart_quick_sheet.dart' show SmartQuickPrefillResult;
@@ -134,7 +135,8 @@ class _VoiceRecordSheetBody extends ConsumerStatefulWidget {
       _VoiceRecordSheetBodyState();
 }
 
-class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody> {
+class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
+    with WidgetsBindingObserver {
   final TextEditingController _amountController = TextEditingController();
   final TextEditingController _discountController = TextEditingController();
   final TextEditingController _remarkController = TextEditingController();
@@ -173,6 +175,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _draftTimeMs = DateTime.now().millisecondsSinceEpoch;
     _speechBridge = ref.read(speechBridgeProvider);
     _partialSub = _speechBridge.onSpeechPartial.listen(_onNativePartial);
@@ -181,7 +184,19 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.inactive) {
+      if (_recording) {
+        unawaited(_cancelCapture());
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (_recording) {
       if (_recordingViaWav) {
         unawaited(_speechBridge.cancelWavRecording());
@@ -245,8 +260,27 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody> {
     });
   }
 
+  bool _isLifecycleInactiveForMic() {
+    final lc = WidgetsBinding.instance.lifecycleState;
+    return lc == AppLifecycleState.paused ||
+        lc == AppLifecycleState.hidden ||
+        lc == AppLifecycleState.inactive ||
+        lc == AppLifecycleState.detached;
+  }
+
+  Future<bool> _isAppLockedForMic() async {
+    final lockCheck = ref
+        .read(appLockSessionProvider.notifier)
+        .evaluateEffectiveLockedOrAsync();
+    return lockCheck is Future<bool> ? await lockCheck : lockCheck;
+  }
+
   Future<void> _startCapture() async {
     if (_recording || _processing || _submitting) return;
+    if (_isLifecycleInactiveForMic() || await _isAppLockedForMic()) {
+      return;
+    }
+    if (!mounted) return;
     setState(() {
       _error = null;
       _infoMessage = null;
@@ -258,6 +292,11 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody> {
     try {
       final ocrSvc = await ref.read(ocrServiceProvider.future);
       final speechCfg = await ocrSvc.getSpeechConfig();
+      if (!mounted ||
+          _isLifecycleInactiveForMic() ||
+          await _isAppLockedForMic()) {
+        return;
+      }
       final bridge = ref.read(speechBridgeProvider);
 
       if (speechCfg.mode == SpeechEngineMode.customHttp) {
@@ -273,7 +312,12 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody> {
         if (!ok) {
           throw const Failure(FailureCode.validation, '无法启动麦克风录音，请检查权限');
         }
-        if (!mounted) return;
+        if (!mounted ||
+            _isLifecycleInactiveForMic() ||
+            await _isAppLockedForMic()) {
+          await bridge.cancelWavRecording();
+          return;
+        }
         setState(() {
           _recording = true;
           _recordingViaWav = true;
@@ -283,7 +327,12 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody> {
         if (!ok) {
           throw const Failure(FailureCode.validation, '无法启动语音识别，请检查麦克风权限');
         }
-        if (!mounted) return;
+        if (!mounted ||
+            _isLifecycleInactiveForMic() ||
+            await _isAppLockedForMic()) {
+          await bridge.cancelListening();
+          return;
+        }
         setState(() {
           _recording = true;
           _recordingViaWav = false;
@@ -731,6 +780,12 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody> {
     required List<Asset> fundingAssets,
   }) async {
     try {
+      final lockCheck = ref
+          .read(appLockSessionProvider.notifier)
+          .evaluateEffectiveLockedOrAsync();
+      if (lockCheck is Future<bool> ? await lockCheck : lockCheck) {
+        return false;
+      }
       final ledger = await ref.read(ledgerServiceProvider.future);
       final netMoney = discount != null && !discount.isZero
           ? grossMoney - discount
@@ -790,8 +845,10 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody> {
           normalizeCurrency(primaryAsset?.currency) ?? baseCurrency;
       final symbol = await _resolveCurrencySymbol(db, bookedCode);
 
-      unawaited(syncDesktopWidgetsBestEffort(ref));
-      ref.invalidate(widgetSnapshotProvider);
+      await syncDesktopWidgetsBestEffort(ref);
+      if (mounted) {
+        ref.invalidate(widgetSnapshotProvider);
+      }
 
       if (!mounted) return true;
       final messenger = widget.callerMessenger;
@@ -1268,7 +1325,9 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody> {
           normalizeCurrency(primaryAsset?.currency) ?? baseCurrency;
       final symbol = await _resolveCurrencySymbol(db, bookedCode);
       await syncDesktopWidgetsBestEffort(ref);
-      ref.invalidate(widgetSnapshotProvider);
+      if (mounted) {
+        ref.invalidate(widgetSnapshotProvider);
+      }
 
       if (!mounted) return;
       widget.callerMessenger
@@ -1297,6 +1356,11 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<AppLockSessionState>(appLockSessionProvider, (prev, next) {
+      if (next.isLocked && _recording) {
+        unawaited(_cancelCapture());
+      }
+    });
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDesktop = DesktopAdaptive.isDesktop(context);

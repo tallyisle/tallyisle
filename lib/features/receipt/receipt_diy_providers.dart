@@ -5,7 +5,10 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/providers.dart' show databaseProvider;
 import '../../core/failure.dart';
+import '../../data/db/database.dart';
+import '../../data/repo/ledger_queries.dart';
 import '../../domain/rules/receipt_diy_rules.dart';
 import '../../platform/files.dart';
 import '../attachments/attachment_providers.dart'
@@ -49,4 +52,12 @@ final receiptPngCapturerProvider = Provider<ReceiptPngCapturer>(
 final diyToolbarConfigProvider = StreamProvider<DiyToolbarConfig>((ref) async* {
   final service = await ref.watch(billAttachmentServiceProvider.future);
   yield* service.watchDiyToolbarConfig();
+});
+
+final transferFeeChildProvider = StreamProvider.family<LedgerRecord?, String>((
+  ref,
+  parentRecordId,
+) async* {
+  final db = await ref.watch(databaseProvider.future);
+  yield* LedgerQueries(db).watchFeeChildOf(parentRecordId);
 });

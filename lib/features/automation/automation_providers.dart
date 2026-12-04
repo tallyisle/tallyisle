@@ -73,9 +73,39 @@ final urlSchemeServiceProvider = FutureProvider<UrlSchemeService>((ref) async {
 final widgetSnapshotServiceProvider = FutureProvider<WidgetSnapshotService>((
   ref,
 ) async {
+  final container = ref.container;
+  WidgetSnapshotService? createdSvc;
+  void Function()? detachUnlockListener;
+  void ensureUnlockListenerAttached() {
+    if (detachUnlockListener != null) return;
+    detachUnlockListener = container
+        .read(appLockSessionProvider.notifier)
+        .addOnUnlockedListener(() async {
+          final active = createdSvc;
+          if (active == null || !active.hasPendingDeferredSync) return;
+          try {
+            await active.flushDeferredSyncIfNeeded();
+          } catch (_) {
+            // Non-blocking unlock widget compensation.
+          }
+        });
+  }
+
+  ref.onDispose(() => detachUnlockListener?.call());
   final db = await ref.watch(databaseProvider.future);
   final bridge = ref.watch(appWidgetBridgeProvider);
-  return WidgetSnapshotService(db, bridge: bridge);
+  final svc = WidgetSnapshotService(
+    db,
+    bridge: bridge,
+    isAppLocked: () {
+      ensureUnlockListenerAttached();
+      return container
+          .read(appLockSessionProvider.notifier)
+          .evaluateEffectiveLockedOrAsync();
+    },
+  );
+  createdSvc = svc;
+  return svc;
 });
 
 /// Non-blocking helper to refresh Android home-screen desktop widgets after

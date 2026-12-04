@@ -2649,5 +2649,351 @@ void main() {
         ]);
       },
     );
+
+    test(
+      '6. [P1-07 & P3-01] Offline restore of >120 MiB lightweight conflict archive followed by online useLocal push hydrates & preserves remote attachmentManifest, and concurrent listLocalBackups/deleteLocalBackups never resurrects deleted .tally',
+      () async {
+        final s3 = await _DeepAuditS3Server.start();
+        final tempRoot = await Directory.systemTemp.createTemp('rt3_p107_');
+        var now = DateTime.utc(2026, 11, 20, 10, 0).millisecondsSinceEpoch;
+        s3.simulatedServerDateUtc = DateTime.fromMillisecondsSinceEpoch(
+          now,
+          isUtc: true,
+        );
+
+        final dbA = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
+        final dbB = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
+        final dbC = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
+        addTearDown(() async {
+          await dbA.close();
+          await dbB.close();
+          await dbC.close();
+          await s3.close();
+          if (await tempRoot.exists()) {
+            await tempRoot.delete(recursive: true);
+          }
+        });
+        await dbA.select(dbA.accountBooks).get();
+        await dbB.select(dbB.accountBooks).get();
+        await dbC.select(dbC.accountBooks).get();
+
+        final attA = Directory(p.join(tempRoot.path, 'att_a'))
+          ..createSync(recursive: true);
+        final attB = Directory(p.join(tempRoot.path, 'att_b'))
+          ..createSync(recursive: true);
+        final attC = Directory(p.join(tempRoot.path, 'att_c'))
+          ..createSync(recursive: true);
+
+        final svcA = TallyBackupService(
+          dbA,
+          reminderService: ReminderService(
+            dbA,
+            scheduler: InMemoryReminderScheduler(),
+          ),
+          localBackupsDirectoryProvider: () async =>
+              Directory(p.join(tempRoot.path, 'bk_a')),
+          attachmentsDirectoryProvider: () async => attA,
+        );
+        final svcB = TallyBackupService(
+          dbB,
+          reminderService: ReminderService(
+            dbB,
+            scheduler: InMemoryReminderScheduler(),
+          ),
+          localBackupsDirectoryProvider: () async =>
+              Directory(p.join(tempRoot.path, 'bk_b')),
+          attachmentsDirectoryProvider: () async => attB,
+        );
+        final svcC = TallyBackupService(
+          dbC,
+          reminderService: ReminderService(
+            dbC,
+            scheduler: InMemoryReminderScheduler(),
+          ),
+          localBackupsDirectoryProvider: () async =>
+              Directory(p.join(tempRoot.path, 'bk_c')),
+          attachmentsDirectoryProvider: () async => attC,
+        );
+        await svcA.saveS3Config(s3.buildConfig());
+        await svcB.saveS3Config(s3.buildConfig());
+        await svcC.saveS3Config(s3.buildConfig());
+        await svcA.setAutoArchiveBackupEnabled(false);
+        await svcB.setAutoArchiveBackupEnabled(false);
+        await svcC.setAutoArchiveBackupEnabled(false);
+
+        final ledgerA = LedgerService(dbA);
+        final recId = await ledgerA.saveRecord(
+          commandId: 'p107-rec',
+          draft: RecordDraft(
+            bookId: 1,
+            type: RecordType.expense,
+            money: Money.parse('68.00'),
+            recordTime: now,
+            categoryId: 1,
+            remark: '轻量冲突离线恢复测试',
+          ),
+        );
+        final v1Bytes = Uint8List.fromList(utf8.encode('p107-photo-v1-bytes'));
+        await File(p.join(attA.path, 'r1.jpg')).writeAsBytes(v1Bytes);
+        await (dbA.update(dbA.records)..where((t) => t.recordId.equals(recId)))
+            .write(const RecordsCompanion(images: Value('r1.jpg')));
+
+        expect((await svcA.syncNow()).revision, 1);
+        expect((await svcB.syncNow()).revision, 1);
+
+        // Device A removes r1.jpg and pushes r2 (`head.json` now has empty attachmentManifest)
+        await (dbA.update(dbA.records)..where((t) => t.recordId.equals(recId)))
+            .write(const RecordsCompanion(images: Value(null)));
+        await File(p.join(attA.path, 'r1.jpg')).delete();
+        expect((await svcA.syncNow()).revision, 2);
+
+        // Device B replaces r1.jpg with v2Bytes and triggers oversize lightweight conflict pack
+        final syncBaseB = Directory('${attB.path}.sync_base');
+        if (await syncBaseB.exists()) {
+          await syncBaseB.delete(recursive: true);
+        }
+        final v2Bytes = Uint8List.fromList(
+          utf8.encode('p107-photo-v2-large-conflict-bytes'),
+        );
+        await File(p.join(attB.path, 'r1.jpg')).writeAsBytes(v2Bytes);
+        svcB.maxInlineConflictAttachmentBytes = 5;
+        final conflictOut = await svcB.syncNow();
+        expect(conflictOut.isConflict, isTrue);
+        final conflictName = conflictOut.conflictBackupFileName!;
+
+        // Device B first pulls remote r2 (`useRemote`) so local `attB/r1.jpg` is wiped
+        final pullR2 = await svcB.syncNow(
+          resolution: SyncConflictResolution.useRemote,
+        );
+        expect(pullR2.status, CloudSyncStatus.pulled);
+        expect(File(p.join(attB.path, 'r1.jpg')).existsSync(), isFalse);
+
+        // Device B goes OFFLINE and restores the lightweight conflict archive!
+        s3.failPrefix = 'TallyIsle/';
+        s3.failStatusOnPrefix = HttpStatus.serviceUnavailable;
+        final restoredManifest = await svcB.restoreLocalBackup(conflictName);
+        expect(restoredManifest.missingHydratedAttachmentCount, 1);
+        expect(File(p.join(attB.path, 'r1.jpg')).existsSync(), isFalse);
+
+        // Device B reconnects ONLINE and resolves with `useLocal`!
+        s3.failPrefix = null;
+        s3.failStatusOnPrefix = null;
+        final pushUseLocal = await svcB.syncNow(
+          resolution: SyncConflictResolution.useLocal,
+        );
+        expect(pushUseLocal.status, CloudSyncStatus.pushed);
+        expect(
+          File(p.join(attB.path, 'r1.jpg')).readAsBytesSync(),
+          equals(v2Bytes),
+        );
+        expect(
+          pushUseLocal.remoteHead!.attachmentManifest!['attachments/r1.jpg'],
+          sha256Hex(v2Bytes),
+        );
+
+        // Device C pulls r3 and receives r1.jpg intact!
+        final pullC = await svcC.syncNow();
+        expect(pullC.status, CloudSyncStatus.pulled);
+        expect(
+          File(p.join(attC.path, 'r1.jpg')).readAsBytesSync(),
+          equals(v2Bytes),
+        );
+
+        // Multi-step offline conflict chain (`[P1-07]`):
+        // (a) Trigger a real oversize lightweight conflict `.tally` on `svcB`
+        //     containing TWO attachments (`r1.jpg` & `drop_me.jpg`), pull remote to
+        //     wipe local disk, restore that conflict `.tally` OFFLINE (2 missing
+        //     unhydrated attachments), delete `drop_me.jpg`'s record reference locally
+        //     while keeping `r1.jpg` unhydrated, then push `useLocal` ONLINE ->
+        //     `r1.jpg` is hydrated & preserved while deleted `drop_me.jpg` is omitted!
+        final dropBytes = Uint8List.fromList(
+          utf8.encode('p107-photo-drop-unhydrated-bytes'),
+        );
+        final ledgerB = LedgerService(dbB);
+        final dropRecId = await ledgerB.saveRecord(
+          commandId: 'p107-drop-rec',
+          draft: RecordDraft(
+            bookId: 1,
+            type: RecordType.expense,
+            money: Money.parse('12.00'),
+            recordTime: now + 50,
+            categoryId: 1,
+            remark: '待本地删除图片单',
+          ),
+        );
+        await File(p.join(attB.path, 'drop_me.jpg')).writeAsBytes(dropBytes);
+        await (dbB.update(dbB.records)
+              ..where((t) => t.recordId.equals(dropRecId)))
+            .write(const RecordsCompanion(images: Value('drop_me.jpg')));
+        // Modify the SAME record `recId` differently on A and B so 3-way merge cannot auto-resolve!
+        await (dbB.update(dbB.records)..where((t) => t.recordId.equals(recId)))
+            .write(const RecordsCompanion(remark: Value('B端并发改备注')));
+        expect((await svcA.syncNow()).status, CloudSyncStatus.pulled);
+        await (dbA.update(
+          dbA.records,
+        )..where((t) => t.recordId.equals(recId))).write(
+          const RecordsCompanion(remark: Value('A端并发改备注'), images: Value(null)),
+        );
+        await File(p.join(attA.path, 'r1.jpg')).delete();
+        expect((await svcA.syncNow()).status, CloudSyncStatus.pushed);
+        if (await syncBaseB.exists()) {
+          await syncBaseB.delete(recursive: true);
+        }
+        final twoAttConflictOut = await svcB.syncNow();
+        expect(twoAttConflictOut.isConflict, isTrue);
+        final twoAttConflictName = twoAttConflictOut.conflictBackupFileName!;
+
+        // Pull remote on B so both `r1.jpg` and `drop_me.jpg` are removed from local `attB`!
+        expect(
+          (await svcB.syncNow(
+            resolution: SyncConflictResolution.useRemote,
+          )).status,
+          CloudSyncStatus.pulled,
+        );
+        expect(File(p.join(attB.path, 'r1.jpg')).existsSync(), isFalse);
+        expect(File(p.join(attB.path, 'drop_me.jpg')).existsSync(), isFalse);
+
+        // Restore `twoAttConflictName` OFFLINE -> 2 unhydrated attachments!
+        s3.failPrefix = 'TallyIsle/';
+        s3.failStatusOnPrefix = HttpStatus.serviceUnavailable;
+        final twoAttRestore = await svcB.restoreLocalBackup(twoAttConflictName);
+        expect(twoAttRestore.missingHydratedAttachmentCount, 2);
+
+        // Delete `dropRecId` locally while offline, keeping `recId` (`r1.jpg`)!
+        await ledgerB.deleteRecord(
+          commandId: 'del-drop-rec-offline',
+          recordId: dropRecId,
+        );
+        s3.failPrefix = null;
+        s3.failStatusOnPrefix = null;
+        final pushKeepOnly = await svcB.syncNow(
+          resolution: SyncConflictResolution.useLocal,
+        );
+        expect(pushKeepOnly.status, CloudSyncStatus.pushed);
+        expect(
+          pushKeepOnly.remoteHead!.attachmentManifest!.keys.toList(),
+          <String>['attachments/r1.jpg'],
+        );
+        expect(
+          File(p.join(attB.path, 'r1.jpg')).readAsBytesSync(),
+          equals(v2Bytes),
+        );
+        expect(File(p.join(attB.path, 'drop_me.jpg')).existsSync(), isFalse);
+
+        // (b) Restoring lightweight conflict `.tally` #1 offline and then restoring
+        //     a normal full `.tally` #2 offline MUST clear `prefKeyPendingRemoteAttachmentManifest` immediately!
+        expect((await svcC.syncNow()).status, CloudSyncStatus.pulled);
+        final fullCleanMetaOnC = await svcC.createLocalBackup();
+        final fullCleanBytesOnC = await svcC.localTarget.readBackup(
+          fullCleanMetaOnC.fileName,
+        );
+        await File(p.join(attB.path, 'r1.jpg')).delete();
+        s3.failPrefix = 'TallyIsle/';
+        s3.failStatusOnPrefix = HttpStatus.serviceUnavailable;
+        await svcB.restoreLocalBackup(conflictName);
+        final pendingAfterConflict1 =
+            await (dbB.select(dbB.preferences)..where(
+                  (t) => t.key.equals(prefKeyPendingRemoteAttachmentManifest),
+                ))
+                .getSingleOrNull();
+        expect(pendingAfterConflict1, isNotNull);
+
+        await svcB.restoreFromBytes(fullCleanBytesOnC);
+        final pendingAfterFull2 =
+            await (dbB.select(dbB.preferences)..where(
+                  (t) => t.key.equals(prefKeyPendingRemoteAttachmentManifest),
+                ))
+                .getSingleOrNull();
+        expect(pendingAfterFull2, isNull);
+        s3.failPrefix = null;
+        s3.failStatusOnPrefix = null;
+
+        // [P3-01]: Concurrent `listLocalBackups()` sandbox migration + `deleteLocalBackups`
+        final extDir = Directory(p.join(tempRoot.path, 'race_ext'))
+          ..createSync(recursive: true);
+        final sandboxDir = Directory(p.join(tempRoot.path, 'race_sandbox'))
+          ..createSync(recursive: true);
+        final migrationWriteStarted = Completer<void>();
+        final slowRaceAccess = FileAccess(
+          onPickBackupDirectory: (_) async => ExternalBackupDirBinding(
+            mode: ExternalBackupDirMode.appleBookmark,
+            locator: extDir.path,
+            displayPath: extDir.path,
+            boundAtMs: now,
+          ),
+          onCheckDirectoryAccessible: (_) async => true,
+          onListDirectoryFiles: (binding) async {
+            final d = Directory(binding.locator);
+            if (!await d.exists()) return const <ExternalBackupFileEntry>[];
+            final out = <ExternalBackupFileEntry>[];
+            await for (final ent in d.list(followLinks: false)) {
+              if (ent is! File) continue;
+              final st = await ent.stat();
+              out.add(
+                ExternalBackupFileEntry(
+                  fileName: p.basename(ent.path),
+                  sizeBytes: st.size,
+                  modifiedAtMs: st.modified.millisecondsSinceEpoch,
+                ),
+              );
+            }
+            return out;
+          },
+          onReadDirectoryFile: (binding, fileName) =>
+              File(p.join(binding.locator, fileName)).readAsBytes(),
+          onDeleteDirectoryFile: (binding, fileName) async {
+            final f = File(p.join(binding.locator, fileName));
+            if (await f.exists()) await f.delete();
+          },
+          onWriteDirectoryFile: (binding, fileName, bytes) async {
+            if (fileName == 'race_target.tally' &&
+                !migrationWriteStarted.isCompleted) {
+              migrationWriteStarted.complete();
+              await Future<void>.delayed(const Duration(milliseconds: 120));
+            }
+            await FileAccess.atomicWriteFile(
+              File(p.join(binding.locator, fileName)),
+              bytes,
+            );
+          },
+        );
+        final dbRace = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
+        addTearDown(dbRace.close);
+        await dbRace.select(dbRace.accountBooks).get();
+        final svcRace = TallyBackupService(
+          dbRace,
+          reminderService: ReminderService(
+            dbRace,
+            scheduler: InMemoryReminderScheduler(),
+          ),
+          fileAccess: slowRaceAccess,
+          localBackupsDirectoryProvider: () async => sandboxDir,
+          attachmentsDirectoryProvider: () async =>
+              Directory(p.join(tempRoot.path, 'race_att')),
+        );
+        await svcRace.bindExternalBackupDirectory();
+        // Drop a fallback `.tally` into sandbox directly to simulate offline fallback file
+        final samplePack = await svcB.localTarget.readBackup(conflictName);
+        await File(
+          p.join(sandboxDir.path, 'race_target.tally'),
+        ).writeAsBytes(samplePack);
+
+        final listFut = svcRace.listLocalBackups();
+        await migrationWriteStarted.future;
+        final delFut = svcRace.deleteLocalBackups(<String>[
+          'race_target.tally',
+        ]);
+        await Future.wait<Object?>(<Future<Object?>>[listFut, delFut]);
+
+        expect(
+          File(p.join(extDir.path, 'race_target.tally')).existsSync(),
+          isFalse,
+        );
+        expect(
+          File(p.join(sandboxDir.path, 'race_target.tally')).existsSync(),
+          isFalse,
+        );
+      },
+    );
   });
 }

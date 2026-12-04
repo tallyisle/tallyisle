@@ -9,7 +9,6 @@ import 'package:uuid/uuid.dart';
 import '../../app/adaptive.dart';
 import '../../app/providers.dart';
 import '../../data/db/database.dart';
-import '../../domain/ledger/asset_json.dart' show CreditInfo;
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart';
 import '../../domain/rules/currency_rates.dart';
@@ -672,23 +671,29 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
             if (!hideSharedLimit &&
                 a.type == AssetType.credit &&
                 creditSummary != null &&
-                creditSummary.isSharedLimit &&
-                prefs.hiddenAmountAssetIds.isNotEmpty) {
-              final allCards =
-                  ref.watch(allCreditCardsProvider).value ?? credit;
-              final info = CreditInfo.parse(a.creditInfo);
-              final rootId = info.sharedLimitAssetId ?? a.id;
-              for (final cand in allCards) {
-                if (cand.status != AssetStatus.active ||
-                    cand.type != AssetType.credit) {
-                  continue;
-                }
-                final candInfo = CreditInfo.parse(cand.creditInfo);
-                if ((cand.id == rootId ||
-                        candInfo.sharedLimitAssetId == rootId) &&
-                    prefs.hiddenAmountAssetIds.contains(cand.id)) {
+                creditSummary.isSharedLimit) {
+              final allCardsAsync = ref.watch(allCreditCardsProvider);
+              if (ref.exists(databaseProvider) &&
+                  !allCardsAsync.hasValue &&
+                  !allCardsAsync.hasError) {
+                hideSharedLimit = true;
+              } else {
+                final allCards = allCardsAsync.value ?? credit;
+                final poolMasked = propagateSharedCreditPoolMaskedAssetIds(
+                  baseMaskedAssetIds: prefs.hiddenAmountAssetIds,
+                  accounts:
+                      <({int id, int type, int status, String? creditInfo})>[
+                        for (final cand in allCards)
+                          (
+                            id: cand.id,
+                            type: cand.type,
+                            status: cand.status,
+                            creditInfo: cand.creditInfo,
+                          ),
+                      ],
+                );
+                if (poolMasked.contains(a.id)) {
                   hideSharedLimit = true;
-                  break;
                 }
               }
             }

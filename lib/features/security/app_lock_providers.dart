@@ -1,3 +1,5 @@
+import 'dart:async' show FutureOr;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
@@ -83,15 +85,47 @@ final class AppLockSessionState {
 /// Manages lock/unlock session transitions across cold start, background/resume,
 /// manual locking, PIN verification, and biometric prompts (`F-024`).
 final class AppLockSessionController extends Notifier<AppLockSessionState> {
+  final Set<void Function()> _onUnlockedListeners = <void Function()>{};
+
+  /// Registers a plain Dart callback invoked asynchronously whenever [state]
+  /// transitions from `isLocked == true` to `isLocked == false`, without
+  /// holding an active Riverpod [ProviderSubscription] on [appLockSessionProvider].
+  void Function() addOnUnlockedListener(void Function() listener) {
+    _onUnlockedListeners.add(listener);
+    return () => _onUnlockedListeners.remove(listener);
+  }
+
+  void _notifyUnlockedListeners() {
+    if (_onUnlockedListeners.isEmpty) return;
+    final snapshot = List<void Function()>.of(_onUnlockedListeners);
+    for (final fn in snapshot) {
+      Future<void>.microtask(fn);
+    }
+  }
+
   @override
   AppLockSessionState build() {
+    ref.onDispose(_onUnlockedListeners.clear);
     ref.listen<AsyncValue<AppLockConfig>>(appLockConfigProvider, (prev, next) {
       if (next.hasError) {
         _onConfigError();
         return;
       }
       next.whenData(_onConfigChanged);
-    }, fireImmediately: true);
+    });
+    final initial = ref.read(appLockConfigProvider);
+    if (initial.hasError) {
+      return const AppLockSessionState(
+        initializedColdStart: true,
+        isLocked: true,
+      );
+    }
+    if (initial.hasValue) {
+      return AppLockSessionState(
+        initializedColdStart: true,
+        isLocked: initial.requireValue.isConfigured,
+      );
+    }
     return const AppLockSessionState();
   }
 
@@ -109,7 +143,7 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
       state = state.copyWith(
         initializedColdStart: true,
         isLocked: config.isConfigured,
-        clearFeedback: true,
+        clearFeedback: !state.isLocked,
       );
       return;
     }
@@ -119,6 +153,7 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
         clearBackgroundedAt: true,
         clearFeedback: true,
       );
+      _notifyUnlockedListeners();
     }
   }
 
@@ -173,7 +208,6 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
     if (config == null) {
       return true;
     }
-    if (state.biometricInFlight) return false;
     if (!config.isConfigured) return false;
     if (state.backgroundedAtMs != null) {
       final now = ref.read(appLockClockProvider)();
@@ -191,7 +225,26 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
         return true;
       }
     }
+    if (state.biometricInFlight) return false;
     return state.isLocked;
+  }
+
+  /// Returns a synchronous `bool` whenever [appLockConfigProvider] is already
+  /// resolved (zero extra microtask hops), falling back to
+  /// [evaluateEffectiveLockedAsync] only while cold-start config is loading.
+  FutureOr<bool> evaluateEffectiveLockedOrAsync() {
+    final configAsync = ref.read(appLockConfigProvider);
+    if (configAsync.hasError) {
+      if (!state.isLocked || !state.initializedColdStart) {
+        _onConfigError();
+      }
+      return true;
+    }
+    if (state.isLocked) return true;
+    if (state.initializedColdStart && configAsync.hasValue) {
+      return evaluateEffectiveLocked();
+    }
+    return evaluateEffectiveLockedAsync();
   }
 
   /// Async fail-closed lock evaluation used by external deep-link / share /
@@ -213,7 +266,6 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
       final cfg = await lockSvc.getConfig();
       if (!cfg.isConfigured) return false;
       if (!state.initializedColdStart) return true;
-      if (state.biometricInFlight) return false;
       if (state.backgroundedAtMs != null) {
         final now = ref.read(appLockClockProvider)();
         final mustLock = shouldLockAfterBackground(
@@ -230,6 +282,7 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
           return true;
         }
       }
+      if (state.biometricInFlight) return false;
       return state.isLocked;
     } catch (_) {
       return true;
@@ -269,11 +322,16 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
     final service = await ref.read(appLockServiceProvider.future);
     final outcome = await service.verifyPin(candidatePin);
     if (outcome.matched) {
+      final wasLocked = state.isLocked || !state.initializedColdStart;
       state = state.copyWith(
+        initializedColdStart: true,
         isLocked: false,
         clearBackgroundedAt: true,
         clearFeedback: true,
       );
+      if (wasLocked) {
+        _notifyUnlockedListeners();
+      }
     } else {
       state = state.copyWith(isLocked: true, feedbackMessage: outcome.message);
     }
@@ -283,16 +341,23 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
   /// Attempts to unlock the gate using OS biometrics (`BiometricPrompt`).
   Future<BiometricAuthResult> unlockWithBiometrics() async {
     final service = await ref.read(appLockServiceProvider.future);
+    final wasLocked = state.isLocked || !state.initializedColdStart;
     state = state.copyWith(biometricInFlight: true, clearFeedback: true);
     try {
       final result = await service.authenticateWithBiometrics();
       if (result.isAuthenticated) {
+        final shouldNotifyUnlock =
+            wasLocked || state.isLocked || !state.initializedColdStart;
         state = state.copyWith(
+          initializedColdStart: true,
           isLocked: false,
           biometricInFlight: false,
           clearBackgroundedAt: true,
           clearFeedback: true,
         );
+        if (shouldNotifyUnlock) {
+          _notifyUnlockedListeners();
+        }
       } else {
         state = state.copyWith(
           isLocked: true,

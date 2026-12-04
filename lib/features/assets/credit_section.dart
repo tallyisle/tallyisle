@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../data/db/database.dart';
 import '../../domain/ledger/asset_json.dart';
+import '../../domain/model/codes.dart' show AssetStatus;
 import '../../domain/rules/credit_cycle.dart';
 import '../common/common.dart';
 import 'asset_detail_page.dart' show repayRoute;
@@ -52,7 +53,9 @@ class CreditPendingBanner extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
-    final hideAmount = watchIsAssetAmountHidden(ref, asset.id);
+    final hideAmount =
+        asset.status == AssetStatus.hidden ||
+        watchIsAssetAmountHidden(ref, asset.id);
     final isOverdue = banner.isOverdue;
     final bgColor = isOverdue
         ? theme.colorScheme.errorContainer
@@ -107,10 +110,13 @@ class CreditPendingBanner extends ConsumerWidget {
               compact: true,
               padding: const EdgeInsets.symmetric(horizontal: 12),
               onPressed: () {
+                final repayAmt = hideAmount
+                    ? BigInt.zero
+                    : banner.remainingAmount;
                 if (onRepay != null) {
-                  onRepay!(banner.remainingAmount);
+                  onRepay!(repayAmt);
                 } else {
-                  context.push(repayRoute(asset, banner.remainingAmount));
+                  context.push(repayRoute(asset, repayAmt));
                 }
               },
               child: const Text('立即还款'),
@@ -454,7 +460,9 @@ class _CreditStatementAccordionCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final hideAmount = watchIsAssetAmountHidden(ref, asset.id);
+    final hideAmount =
+        asset.status == AssetStatus.hidden ||
+        watchIsAssetAmountHidden(ref, asset.id);
     final p = item.period;
     final hasUnpaidIssued = item.isIssued && item.remainingAmount > BigInt.zero;
 
@@ -563,12 +571,13 @@ class _CreditStatementAccordionCard extends ConsumerWidget {
                           compact: true,
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                           onPressed: () {
+                            final repayAmt = hideAmount
+                                ? BigInt.zero
+                                : item.remainingAmount;
                             if (onRepayAmount != null) {
-                              onRepayAmount!(item.remainingAmount);
+                              onRepayAmount!(repayAmt);
                             } else {
-                              context.push(
-                                repayRoute(asset, item.remainingAmount),
-                              );
+                              context.push(repayRoute(asset, repayAmt));
                             }
                           },
                           child: const Text('还款'),

@@ -995,10 +995,17 @@ void main() {
           BigInt.from(280000),
         );
 
-        // --- Bug 1a: Switching foreign -> CNY transfer source clears CurrencySnapshot ---
+        // --- [P0-01] + Bug 1a: Switching foreign -> CNY transfer source requires explicit amount, then clears CurrencySnapshot ---
+        final txSwitchMissingAmt = await callTool(
+          'update_record',
+          <String, Object?>{'record_id': txId, 'from_asset': '零钱包'},
+        );
+        expect(txSwitchMissingAmt['isError'], isTrue);
+
         final txSwitchToCny = await callTool('update_record', <String, Object?>{
           'record_id': txId,
           'from_asset': '零钱包',
+          'amount': '100.00',
         });
         expect(txSwitchToCny['isError'], isFalse);
         expect(
@@ -1717,22 +1724,37 @@ void main() {
         expect(plansText.contains('秘密借出款'), isFalse);
         expect(plansText.contains('私房钱金库'), isFalse);
 
-        // 3. Historical record on hidden account keeps asset_name='私房钱金库', hides asset_id & balance!
-        final histDetail = _decodeToolPayload(
+        // 3. [P0-03]: Historical records touching hidden accounts (status == 1)
+        // are completely excluded from `query_records` and `get_record_detail`!
+        final qrHiddenPayload = _decodeToolPayload(
           (await postRpc(<String, Object?>{
                 'jsonrpc': '2.0',
-                'id': 'hist-det',
+                'id': 'hist-qr',
                 'method': 'tools/call',
                 'params': <String, Object?>{
-                  'name': 'get_record_detail',
-                  'arguments': <String, Object?>{'record_id': histRecId},
+                  'name': 'query_records',
+                  'arguments': const <String, Object?>{'limit': 100},
                 },
               }))['result']!
               as Map<String, Object?>,
         );
-        expect(histDetail['asset_name'], '私房钱金库');
-        expect(histDetail['asset_id'], isNull);
-        expect(jsonEncode(histDetail).contains('88700'), isFalse);
+        expect(jsonEncode(qrHiddenPayload).contains(histRecId), isFalse);
+        expect(jsonEncode(qrHiddenPayload).contains('私房钱金库'), isFalse);
+
+        final histDetailRes =
+            (await postRpc(<String, Object?>{
+                  'jsonrpc': '2.0',
+                  'id': 'hist-det',
+                  'method': 'tools/call',
+                  'params': <String, Object?>{
+                    'name': 'get_record_detail',
+                    'arguments': <String, Object?>{'record_id': histRecId},
+                  },
+                }))['result']!
+                as Map<String, Object?>;
+        expect(histDetailRes['isError'], isTrue);
+        expect(jsonEncode(histDetailRes).contains('私房钱金库'), isFalse);
+        expect(jsonEncode(histDetailRes).contains('88700'), isFalse);
 
         // 4. Write/mutate/delete tools MUST block hidden accounts and cross-asset_book invisible accounts!
         for (final (label, toolName, args)

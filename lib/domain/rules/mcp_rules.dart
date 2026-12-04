@@ -980,17 +980,79 @@ DateTime buildStrictLocalDateTime({
   return dt;
 }
 
+/// Maximum allowed JSON container nesting depth (`[` / `{`) for MCP requests
+/// and idempotency canonicalization (`P2-03`), preventing `StackOverflowError`
+/// on maliciously deep payloads within the `1 MiB` body budget.
+const int maxMcpJsonNestingDepth = 64;
+
+/// Scans [rawJson] in `O(n)` without recursion and throws a [FormatException]
+/// if unquoted `[` / `{` nesting exceeds [maxDepth].
+void validateMcpJsonNestingDepth(
+  String rawJson, {
+  int maxDepth = maxMcpJsonNestingDepth,
+}) {
+  var depth = 0;
+  var inString = false;
+  var escaped = false;
+  for (var i = 0; i < rawJson.length; i++) {
+    final ch = rawJson.codeUnitAt(i);
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch == 0x5C /* \ */ ) {
+        escaped = true;
+      } else if (ch == 0x22 /* " */ ) {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch == 0x22 /* " */ ) {
+      inString = true;
+    } else if (ch == 0x7B /* { */ || ch == 0x5B /* [ */ ) {
+      depth++;
+      if (depth > maxDepth) {
+        throw FormatException(
+          'JSON nesting depth exceeds maximum of $maxDepth',
+          rawJson,
+          i,
+        );
+      }
+    } else if (ch == 0x7D /* } */ || ch == 0x5D /* ] */ ) {
+      if (depth > 0) depth--;
+    }
+  }
+}
+
 /// Canonicalizes a decoded JSON value (sorting Map keys lexicographically) so
 /// idempotency hashes are deterministic regardless of key ordering.
-Object? canonicalizeMcpJsonValue(Object? value) {
+Object? canonicalizeMcpJsonValue(
+  Object? value, {
+  int maxDepth = maxMcpJsonNestingDepth,
+}) => _canonicalizeMcpJsonValueWithDepth(value, 0, maxDepth);
+
+Object? _canonicalizeMcpJsonValueWithDepth(
+  Object? value,
+  int depth,
+  int maxDepth,
+) {
   if (value is Map) {
+    if (depth >= maxDepth) {
+      throw Failure(FailureCode.validation, 'JSON 参数嵌套层级超过上限（最多 $maxDepth 层）');
+    }
     final keys = value.keys.map((k) => '$k').toList()..sort();
     return <String, Object?>{
-      for (final k in keys) k: canonicalizeMcpJsonValue(value[k]),
+      for (final k in keys)
+        k: _canonicalizeMcpJsonValueWithDepth(value[k], depth + 1, maxDepth),
     };
   }
   if (value is List) {
-    return <Object?>[for (final item in value) canonicalizeMcpJsonValue(item)];
+    if (depth >= maxDepth) {
+      throw Failure(FailureCode.validation, 'JSON 参数嵌套层级超过上限（最多 $maxDepth 层）');
+    }
+    return <Object?>[
+      for (final item in value)
+        _canonicalizeMcpJsonValueWithDepth(item, depth + 1, maxDepth),
+    ];
   }
   return value;
 }

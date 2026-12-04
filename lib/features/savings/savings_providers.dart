@@ -62,6 +62,47 @@ final savingsLiveTransfersProvider = StreamProvider.family<Set<String>, int>((
   yield* q.watchLiveTransferIdsForPlan(planId);
 });
 
+/// Streams historical `{fromAssetId, toAssetId}` check-in account IDs grouped
+/// by `planId` so unbinding or switching accounts on a savings plan never leaks
+/// amounts previously transferred from/to a `***` or `AssetStatus.hidden`
+/// account (`P1-09.5`).
+final savingsHistoricalAssetIdsByPlanProvider =
+    StreamProvider<Map<int, Set<int>>>((ref) async* {
+      final db = await ref.watch(databaseProvider.future);
+      yield* db.select(db.moneySavePlanRecords).watch().map((rows) {
+        final out = <int, Set<int>>{};
+        for (final r in rows) {
+          final set = out.putIfAbsent(r.planId, () => <int>{});
+          if (r.fromAssetId > 0) set.add(r.fromAssetId);
+          if (r.toAssetId > 0) set.add(r.toAssetId);
+        }
+        return out;
+      });
+    });
+
+/// Evaluates whether [plan]'s saved/target amounts must be masked (`***`) under
+/// global privacy, per-account `***`, or `AssetStatus.hidden`, considering both
+/// currently bound accounts and historical check-in accounts (`P1-09.5`).
+bool isSavingsPlanAmountMasked(
+  MoneySavePlan plan, {
+  required bool hideGlobal,
+  required Set<int> hiddenAmountAssetIds,
+  Set<int> hiddenStatusAssetIds = const <int>{},
+  Set<int> historicalPlanAssetIds = const <int>{},
+}) {
+  if (hideGlobal) return true;
+  bool isMaskedId(int id) =>
+      id > 0 &&
+      (hiddenAmountAssetIds.contains(id) || hiddenStatusAssetIds.contains(id));
+  if (isMaskedId(plan.fromAssetId) || isMaskedId(plan.toAssetId)) {
+    return true;
+  }
+  for (final id in historicalPlanAssetIds) {
+    if (isMaskedId(id)) return true;
+  }
+  return false;
+}
+
 final savingsActiveSummaryProvider = FutureProvider<SavingsActiveSummary>((
   ref,
 ) async {
@@ -95,6 +136,7 @@ final class SavingsPlanDetailView {
     required this.schedule,
     required this.liveTransferIds,
     required this.hasAnyLinkedTransfer,
+    this.historicalAssetIds = const <int>{},
   });
 
   final MoneySavePlan plan;
@@ -106,6 +148,7 @@ final class SavingsPlanDetailView {
   final MergedSavingsSchedule<MoneySavePlanRecord> schedule;
   final Set<String> liveTransferIds;
   final bool hasAnyLinkedTransfer;
+  final Set<int> historicalAssetIds;
 }
 
 String resolveCurrencySymbol(String code, Iterable<Currency> currencies) {
@@ -155,6 +198,12 @@ final savingsDetailViewProvider =
       final hasLinked = records.any(
         (r) => r.recordId != null && r.recordId!.isNotEmpty,
       );
+      final histAssetIds = <int>{
+        for (final r in records) ...<int>[
+          if (r.fromAssetId > 0) r.fromAssetId,
+          if (r.toAssetId > 0) r.toAssetId,
+        ],
+      };
 
       return SavingsPlanDetailView(
         plan: plan,
@@ -168,5 +217,6 @@ final savingsDetailViewProvider =
         schedule: schedule,
         liveTransferIds: liveTransferIds,
         hasAnyLinkedTransfer: hasLinked,
+        historicalAssetIds: histAssetIds,
       );
     });

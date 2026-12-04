@@ -24,7 +24,8 @@ import '../ledger/ledger_service.dart'
         findSavingsPlanIdForRecord,
         handleAdvanceLinksForDeletedRecords,
         isAssetVisibleInBook,
-        syncAffectedInstallmentCreditInfoAfterDelete;
+        syncAffectedInstallmentCreditInfoAfterDelete,
+        unlinkAndReanchorSurvivingOrigin;
 
 export '../../domain/rules/batch_edit_rules.dart';
 
@@ -787,26 +788,11 @@ final class BatchRecordService {
       }
 
       for (final entry in unlinkedByOrigin.entries) {
-        final origin = await (db.select(
-          db.records,
-        )..where((t) => t.recordId.equals(entry.key))).getSingleOrNull();
-        if (origin == null) continue;
-        final removedChildIds = entry.value;
-        final originRel = RecordRelations.parse(origin.relInfo);
-        BillLinks? withoutRemoved(BillLinks? links) => links == null
-            ? null
-            : BillLinks(
-                children: [
-                  for (final c in links.children)
-                    if (!removedChildIds.contains(c.billId)) c,
-                ],
-                originId: links.originId,
-              );
-        originRel.refunds = withoutRemoved(originRel.refunds);
-        originRel.reimbursements = withoutRemoved(originRel.reimbursements);
-        await (db.update(db.records)
-              ..where((t) => t.recordId.equals(origin.recordId)))
-            .write(RecordsCompanion(relInfo: Value(originRel.encode())));
+        await unlinkAndReanchorSurvivingOrigin(
+          db,
+          originId: entry.key,
+          deletedChildIds: entry.value,
+        );
       }
 
       for (final parentId in clearedTransferFeeParents) {

@@ -1003,6 +1003,34 @@ List<ScheduledReminder> computeDueScheduledReminders({
   if (settings.periodicEnabled) {
     for (final rule in periodicRules) {
       if (rule.state != PeriodState.active) continue;
+      if (rule.recordType == RecordType.transfer) {
+        if (rule.assetId == rule.assetId2) continue;
+        final fromAsset = assetById[rule.assetId];
+        final toAsset = assetById[rule.assetId2];
+        if (fromAsset == null ||
+            fromAsset.type == AssetType.debt ||
+            fromAsset.status != AssetStatus.active) {
+          continue;
+        }
+        if (toAsset == null ||
+            toAsset.type == AssetType.debt ||
+            toAsset.status != AssetStatus.active) {
+          continue;
+        }
+      } else {
+        if (rule.recordType != RecordType.expense &&
+            rule.recordType != RecordType.income) {
+          continue;
+        }
+        if (rule.assetId != noRef) {
+          final boundAsset = assetById[rule.assetId];
+          if (boundAsset == null ||
+              boundAsset.type == AssetType.debt ||
+              boundAsset.status != AssetStatus.active) {
+            continue;
+          }
+        }
+      }
       final nextFire = _resolveNextPeriodicFire(
         rule: rule,
         fallbackTime: remindTime,

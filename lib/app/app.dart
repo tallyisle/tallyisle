@@ -1571,9 +1571,10 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
 
         // ⑥ Platform Widget Snapshot Sync:
         await safeStep(() async {
-          if (await _isAppLockedNow()) return;
           final service = await ref.read(widgetSnapshotServiceProvider.future);
           if (_disposed || !mounted) return;
+          // `service.syncToPlatform()` gates on `AppLock` and records a
+          // deferred compensation flag when locked (`P1-08`).
           await service.syncToPlatform();
         });
         await safeStep(() async {

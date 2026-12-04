@@ -258,12 +258,11 @@ final class SingleTagStatsResult {
   final List<TagChildBreakdownItem> childBreakdowns;
 }
 
-int _computeBasisPoints(BigInt partMinor, BigInt totalMinor) {
-  if (partMinor <= BigInt.zero) return 0;
-  if (totalMinor <= BigInt.zero) return 10000;
+int _computeBasisPoints(BigInt partMinor, BigInt positiveTotalMinor) {
+  if (partMinor <= BigInt.zero || positiveTotalMinor <= BigInt.zero) return 0;
   final bp = divideRounded(
     partMinor * BigInt.from(10000),
-    totalMinor,
+    positiveTotalMinor,
     RoundingMode.halfUp,
   ).toInt();
   if (bp < 0) return 0;
@@ -375,6 +374,7 @@ TagRankingsResult computeTagRankings({
   }
 
   var totalDistinctTaggedMinor = BigInt.zero;
+  var positiveDistinctTaggedMinor = BigInt.zero;
   var totalDistinctTaggedCount = 0;
 
   // Map target bucket key (tagId) -> (moneyMinor, count, seenRecordIds)
@@ -395,6 +395,9 @@ TagRankingsResult computeTagRankings({
     if (validTagIds.isEmpty) continue;
 
     totalDistinctTaggedMinor += bill.netMinor;
+    if (bill.netMinor > BigInt.zero) {
+      positiveDistinctTaggedMinor += bill.netMinor;
+    }
     totalDistinctTaggedCount++;
 
     for (final tid in validTagIds) {
@@ -444,7 +447,7 @@ TagRankingsResult computeTagRankings({
         count: count,
         ratioBasisPoints: _computeBasisPoints(
           moneyMinor,
-          totalDistinctTaggedMinor,
+          positiveDistinctTaggedMinor,
         ),
         sort: meta.sort,
       ),
@@ -496,6 +499,16 @@ List<TagCategoryBreakdownItem> _buildCategoryBreakdown({
     countByCat[groupCatId] = (countByCat[groupCatId] ?? 0) + 1;
   }
 
+  var positiveCategoryTotal = BigInt.zero;
+  for (final money in amountByCat.values) {
+    if (money > BigInt.zero) {
+      positiveCategoryTotal += money;
+    }
+  }
+  final effectiveCatDenom = positiveCategoryTotal > BigInt.zero
+      ? positiveCategoryTotal
+      : bucketTotalMinor;
+
   final rows = <TagCategoryBreakdownItem>[];
   for (final entry in countByCat.entries) {
     final catId = entry.key;
@@ -509,7 +522,7 @@ List<TagCategoryBreakdownItem> _buildCategoryBreakdown({
         icon: catMeta?.icon ?? '',
         moneyMinor: money,
         count: count,
-        ratioBasisPoints: _computeBasisPoints(money, bucketTotalMinor),
+        ratioBasisPoints: _computeBasisPoints(money, effectiveCatDenom),
         sort: catMeta?.sort ?? 999999,
       ),
     );
@@ -622,6 +635,15 @@ SingleTagStatsResult computeSingleTagStats({
     }
   }
 
+  var positiveExpenseBillsTotal = BigInt.zero;
+  for (final b in expenseBills) {
+    if (b.netMinor > BigInt.zero) positiveExpenseBillsTotal += b.netMinor;
+  }
+  var positiveIncomeBillsTotal = BigInt.zero;
+  for (final b in incomeBills) {
+    if (b.netMinor > BigInt.zero) positiveIncomeBillsTotal += b.netMinor;
+  }
+
   final expenseCategories = _buildCategoryBreakdown(
     bills: expenseBills,
     categories: categories,
@@ -671,9 +693,12 @@ SingleTagStatsResult computeSingleTagStats({
           incomeCount: incCount,
           expenseRatioBasisPoints: _computeBasisPoints(
             expMinor,
-            summary.expense,
+            positiveExpenseBillsTotal,
           ),
-          incomeRatioBasisPoints: _computeBasisPoints(incMinor, summary.income),
+          incomeRatioBasisPoints: _computeBasisPoints(
+            incMinor,
+            positiveIncomeBillsTotal,
+          ),
           sort: child.sort,
         ),
       );
@@ -714,11 +739,11 @@ SingleTagStatsResult computeSingleTagStats({
           incomeCount: directIncCount,
           expenseRatioBasisPoints: _computeBasisPoints(
             directExp,
-            summary.expense,
+            positiveExpenseBillsTotal,
           ),
           incomeRatioBasisPoints: _computeBasisPoints(
             directInc,
-            summary.income,
+            positiveIncomeBillsTotal,
           ),
           sort: -1,
         ),

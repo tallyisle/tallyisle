@@ -62,6 +62,7 @@ final reconciliationBalancesProvider =
         accountId: asset.id,
         accountCurrency: asset.currency,
         isDebtAccount: asset.type == AssetType.debt,
+        fixedDepositInfo: asset.fixedDepositInfo,
         records: records.map(reconRecordOf).toList(),
       );
     });
@@ -125,6 +126,7 @@ final fundMonthlyStatementsProvider =
         currentBalance: asset.balanceMinor,
         accountId: asset.id,
         accountCurrency: asset.currency,
+        fixedDepositInfo: asset.fixedDepositInfo,
         records: records.map(reconRecordOf).toList(),
         selectedYear: selectedYear,
         today: DateTime.now(),

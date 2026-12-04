@@ -2,6 +2,8 @@ import '../../core/money.dart';
 import '../ledger/record_extra.dart';
 import '../model/codes.dart';
 import 'asset_overview.dart';
+import 'debt_rules.dart' show LoanInfo;
+import 'fixed_deposit.dart' show recordlessFixedDepositAnchors;
 
 /// Target account filter scope for asset trend (F-030 / R3, fixing ASYM-AT-02/03).
 sealed class AssetTrendFilter {
@@ -106,6 +108,8 @@ final class TrendAccount {
     this.currency,
     this.groupName,
     this.creditInfo,
+    this.fixedDepositInfo,
+    this.loanInfo,
   });
 
   final int id;
@@ -118,6 +122,8 @@ final class TrendAccount {
   final String? currency;
   final String? groupName;
   final String? creditInfo;
+  final String? fixedDepositInfo;
+  final String? loanInfo;
 
   bool get counted =>
       type == AssetType.debt ? isEffectiveAsset == 0 : isEffectiveAsset == 1;
@@ -565,6 +571,7 @@ AssetTrendResult computeAssetTrend({
   int? selectedYear,
   bool useOriginalCurrency = false,
   Map<int, int> bookStartDays = const {},
+  int? activeBookId,
   BigInt? explicitAnchorMinor,
   DateTime? referenceDate,
 }) {
@@ -601,9 +608,57 @@ AssetTrendResult computeAssetTrend({
 
   final monthInflow = <String, BigInt>{};
   final monthOutflow = <String, BigInt>{};
+  final monthWriteOffFlow = <String, BigInt>{};
   final monthHasRecords = <String, bool>{};
   final accountMonthDelta = <String, Map<int, BigInt>>{};
+  final totalAcctDeltaByAccount = <int, BigInt>{};
+  final maxRecordTimeByAccount = <int, int>{};
   final recordYears = <int>{};
+
+  int normalizeTrendStartDay(int? d) =>
+      (d != null && d >= 1 && d <= 28) ? d : 1;
+
+  // Enforce a single monotonic period cutoff across all records in the walk so
+  // shared accounts across books with differing `start_day` never invert real-time
+  // ordering and hallucinate negative balances ([P1-06]).
+  final usedStartDays = <int>{};
+  for (final r in records) {
+    if (r.recordTime <= 0) continue;
+    if (r.type == RecordType.advanceIncome ||
+        r.type == RecordType.advanceExpense ||
+        r.type == RecordType.billInstallment) {
+      continue;
+    }
+    final touches =
+        targetIds.contains(r.assetId) ||
+        targetIds.contains(r.fromAssetId) ||
+        targetIds.contains(r.toAssetId);
+    if (!touches) continue;
+    usedStartDays.add(normalizeTrendStartDay(bookStartDays[r.accountBookId]));
+  }
+  final int effectiveStartDay;
+  if (usedStartDays.length == 1) {
+    effectiveStartDay = usedStartDays.first;
+  } else if (activeBookId != null && bookStartDays.containsKey(activeBookId)) {
+    effectiveStartDay = normalizeTrendStartDay(bookStartDays[activeBookId]);
+  } else {
+    final allDays = bookStartDays.values.map(normalizeTrendStartDay).toSet();
+    effectiveStartDay = allDays.length == 1 ? allDays.first : 1;
+  }
+
+  void addAcctDeltaAt(String k, int id, BigInt delta, {int? recordTime}) {
+    if (delta == BigInt.zero || !targetIds.contains(id)) return;
+    final map = accountMonthDelta.putIfAbsent(k, () => <int, BigInt>{});
+    map[id] = (map[id] ?? BigInt.zero) + delta;
+    totalAcctDeltaByAccount[id] =
+        (totalAcctDeltaByAccount[id] ?? BigInt.zero) + delta;
+    if (recordTime != null && recordTime > 0) {
+      final prevMax = maxRecordTimeByAccount[id] ?? 0;
+      if (recordTime > prevMax) {
+        maxRecordTimeByAccount[id] = recordTime;
+      }
+    }
+  }
 
   for (final r in records) {
     if (r.recordTime <= 0) continue;
@@ -618,19 +673,15 @@ AssetTrendResult computeAssetTrend({
         targetIds.contains(r.toAssetId);
     if (!touches) continue;
 
-    final startDay = bookStartDays[r.accountBookId] ?? 1;
-    final key = getPeriodKey(r.recordTime, startDay);
+    final key = getPeriodKey(r.recordTime, effectiveStartDay);
     final year = int.parse(key.substring(0, 4));
     recordYears.add(year);
 
     var inflow = BigInt.zero;
     var outflow = BigInt.zero;
 
-    void addAcctDelta(int id, BigInt delta) {
-      if (delta == BigInt.zero || !targetIds.contains(id)) return;
-      final map = accountMonthDelta.putIfAbsent(key, () => <int, BigInt>{});
-      map[id] = (map[id] ?? BigInt.zero) + delta;
-    }
+    void addAcctDelta(int id, BigInt delta) =>
+        addAcctDeltaAt(key, id, delta, recordTime: r.recordTime);
 
     switch (r.type) {
       case RecordType.expense:
@@ -837,6 +888,59 @@ AssetTrendResult computeAssetTrend({
     monthHasRecords[key] = true;
   }
 
+  // Anchor recordless Mode B1 fixed deposits and manual debt settlements ([P2-06]).
+  if (explicitAnchorMinor == null) {
+    for (final a in targetAccounts) {
+      for (final dep in recordlessFixedDepositAnchors(a.fixedDepositInfo)) {
+        final acctCurr = normalizeCurrency(a.currency) ?? rates.base;
+        final amt = acctCurr == targetCurrency
+            ? dep.amountMinor
+            : rates.convert(dep.amountMinor, acctCurr, targetCurrency);
+        if (amt <= BigInt.zero) continue;
+        final depKey = getPeriodKey(dep.timeMs, effectiveStartDay);
+        recordYears.add(int.parse(depKey.substring(0, 4)));
+        monthInflow[depKey] = (monthInflow[depKey] ?? BigInt.zero) + amt;
+        monthHasRecords[depKey] = true;
+        addAcctDeltaAt(depKey, a.id, amt);
+      }
+
+      if (a.type == AssetType.debt &&
+          a.status == AssetStatus.settled &&
+          a.balanceMinor == BigInt.zero) {
+        final totalDelta = totalAcctDeltaByAccount[a.id] ?? BigInt.zero;
+        final BigInt writeOffDelta;
+        if (a.subType == AssetType.debtBorrow && totalDelta < BigInt.zero) {
+          writeOffDelta = -totalDelta;
+        } else if (a.subType == AssetType.debtLend &&
+            totalDelta > BigInt.zero) {
+          writeOffDelta = -totalDelta;
+        } else {
+          writeOffDelta = BigInt.zero;
+        }
+        if (writeOffDelta != BigInt.zero) {
+          LoanInfo? loanInfo;
+          try {
+            loanInfo = LoanInfo.parse(a.loanInfo);
+          } on Object {
+            loanInfo = null;
+          }
+          final settleMs =
+              (loanInfo?.settledAtMs != null && loanInfo!.settledAtMs! > 0)
+              ? loanInfo.settledAtMs!
+              : (maxRecordTimeByAccount[a.id] ?? 0);
+          if (settleMs > 0) {
+            final settleKey = getPeriodKey(settleMs, effectiveStartDay);
+            recordYears.add(int.parse(settleKey.substring(0, 4)));
+            monthHasRecords[settleKey] = true;
+            monthWriteOffFlow[settleKey] =
+                (monthWriteOffFlow[settleKey] ?? BigInt.zero) + writeOffDelta;
+            addAcctDeltaAt(settleKey, a.id, writeOffDelta);
+          }
+        }
+      }
+    }
+  }
+
   final now = referenceDate ?? DateTime.now();
   final currentYear = now.year;
 
@@ -929,7 +1033,8 @@ AssetTrendResult computeAssetTrend({
         monthBalance[key] = cur;
         final netFlow =
             (monthInflow[key] ?? BigInt.zero) -
-            (monthOutflow[key] ?? BigInt.zero);
+            (monthOutflow[key] ?? BigInt.zero) +
+            (monthWriteOffFlow[key] ?? BigInt.zero);
         cur = flipLiabilitySign ? cur + netFlow : cur - netFlow;
       }
     }

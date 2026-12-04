@@ -5,11 +5,20 @@ import 'package:uuid/uuid.dart';
 import '../../app/adaptive.dart';
 import '../../app/providers.dart';
 import '../../core/failure.dart';
+import '../../data/db/database.dart' show Asset;
+import '../../domain/rules/asset_overview.dart'
+    show propagateSharedCreditPoolMaskedAssetIds;
 import '../../domain/rules/data_health_rules.dart';
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
+import '../savings/savings_providers.dart'
+    show
+        activeSavingsPlansProvider,
+        archivedSavingsPlansProvider,
+        isSavingsPlanAmountMasked,
+        savingsHistoricalAssetIdsByPlanProvider;
 import 'settings_providers.dart';
 
 const _uuid = Uuid();
@@ -96,9 +105,76 @@ class _DataHealthPageState extends ConsumerState<DataHealthPage> {
     }
   }
 
+  static bool _shouldMaskHealthIssue(
+    DataHealthIssue issue, {
+    required bool hideGlobal,
+    required bool privacyContextPending,
+    required bool savingsPrivacyPending,
+    required Set<int> maskedAssetIds,
+    required Set<int> maskedSavingsPlanIds,
+  }) {
+    if (hideGlobal || privacyContextPending) return true;
+    if (issue.assetId != null && maskedAssetIds.contains(issue.assetId)) {
+      return true;
+    }
+    for (final aid in issue.relatedAssetIds) {
+      if (maskedAssetIds.contains(aid)) return true;
+    }
+    if (issue.kind == DataHealthIssueKind.savingsProgressDrift) {
+      if (savingsPrivacyPending) return true;
+      if (issue.planId != null) {
+        return maskedSavingsPlanIds.contains(issue.planId);
+      }
+      return maskedSavingsPlanIds.isNotEmpty;
+    }
+    return false;
+  }
+
   @override
   Widget build(BuildContext context) {
     final reportAsync = ref.watch(dataHealthReportProvider);
+    final hasDbScope = ref.exists(databaseProvider);
+    final hideGlobal = watchHideAssetMoney(ref);
+    final displayPrefs = watchAssetListDisplayPrefs(ref);
+    final assetsAsync = ref.watch(assetsProvider);
+    final assets = assetsAsync.value ?? const <Asset>[];
+    final activePlansAsync = ref.watch(activeSavingsPlansProvider);
+    final archivedPlansAsync = ref.watch(archivedSavingsPlansProvider);
+    final histByPlanAsync = ref.watch(savingsHistoricalAssetIdsByPlanProvider);
+    final activePlans = activePlansAsync.value ?? const [];
+    final archivedPlans = archivedPlansAsync.value ?? const [];
+    final histByPlan = histByPlanAsync.value ?? const <int, Set<int>>{};
+    final privacyContextPending =
+        hasDbScope &&
+        ((!assetsAsync.hasValue && !assetsAsync.hasError) ||
+            (ref.exists(appSettingsProvider) &&
+                !ref.watch(appSettingsProvider).hasValue &&
+                !ref.watch(appSettingsProvider).hasError) ||
+            (ref.exists(assetListDisplayPrefsProvider) &&
+                !ref.watch(assetListDisplayPrefsProvider).hasValue &&
+                !ref.watch(assetListDisplayPrefsProvider).hasError));
+    final savingsPrivacyPending =
+        hasDbScope &&
+        ((!activePlansAsync.hasValue && !activePlansAsync.hasError) ||
+            (!archivedPlansAsync.hasValue && !archivedPlansAsync.hasError) ||
+            (!histByPlanAsync.hasValue && !histByPlanAsync.hasError));
+    final effectiveMaskedAssetIds = propagateSharedCreditPoolMaskedAssetIds(
+      baseMaskedAssetIds: displayPrefs.hiddenAmountAssetIds,
+      accounts: <({int id, int type, int status, String? creditInfo})>[
+        for (final a in assets)
+          (id: a.id, type: a.type, status: a.status, creditInfo: a.creditInfo),
+      ],
+    );
+    final maskedSavingsPlanIds = <int>{
+      for (final p in [...activePlans, ...archivedPlans])
+        if (isSavingsPlanAmountMasked(
+          p,
+          hideGlobal: hideGlobal,
+          hiddenAmountAssetIds: effectiveMaskedAssetIds,
+          historicalPlanAssetIds: histByPlan[p.id] ?? const <int>{},
+        ))
+          p.id,
+    };
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
@@ -357,6 +433,14 @@ class _DataHealthPageState extends ConsumerState<DataHealthPage> {
                     _IssueCard(
                       key: Key('data_health_issue_$i'),
                       issue: report.issues[i],
+                      masked: _shouldMaskHealthIssue(
+                        report.issues[i],
+                        hideGlobal: hideGlobal,
+                        privacyContextPending: privacyContextPending,
+                        savingsPrivacyPending: savingsPrivacyPending,
+                        maskedAssetIds: effectiveMaskedAssetIds,
+                        maskedSavingsPlanIds: maskedSavingsPlanIds,
+                      ),
                     ),
                 ],
               ],
@@ -441,9 +525,17 @@ class _MetricTile extends StatelessWidget {
 }
 
 class _IssueCard extends StatelessWidget {
-  const _IssueCard({super.key, required this.issue});
+  const _IssueCard({super.key, required this.issue, this.masked = false});
 
   final DataHealthIssue issue;
+  final bool masked;
+
+  static final RegExp _moneyTokenPattern = RegExp(
+    r'[A-Z]{3,8}\s+-?\d+(?:\.\d+)?|-?\d+\.\d{2,}|(?<=discount_minor\s*\()-?\d+(?=\))',
+  );
+
+  static String _maskIssueDescription(String text) =>
+      text.replaceAll(_moneyTokenPattern, '***');
 
   @override
   Widget build(BuildContext context) {
@@ -540,7 +632,9 @@ class _IssueCard extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              issue.description,
+              masked
+                  ? _IssueCard._maskIssueDescription(issue.description)
+                  : issue.description,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),

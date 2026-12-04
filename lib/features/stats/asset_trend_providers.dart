@@ -106,6 +106,7 @@ final assetTrendResultProvider = Provider<AssetTrendResult?>((ref) {
   final records = ref.watch(trendRecordsProvider).value;
   final rates = ref.watch(trendRateTableProvider).value;
   final startDays = ref.watch(trendBookStartDaysProvider).value ?? const {};
+  final activeBookId = ref.watch(currentBookIdProvider).value;
   final filter = ref.watch(trendFilterProvider);
   final perspective = ref.watch(trendPerspectiveProvider);
   final selectedYear = ref.watch(trendSelectedYearProvider);
@@ -122,5 +123,6 @@ final assetTrendResultProvider = Provider<AssetTrendResult?>((ref) {
     selectedYear: selectedYear,
     useOriginalCurrency: useOriginal,
     bookStartDays: startDays,
+    activeBookId: activeBookId,
   );
 });

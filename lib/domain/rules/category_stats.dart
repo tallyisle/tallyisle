@@ -304,12 +304,15 @@ String formatSignedTenthsPercentFromBasisPoints(int basisPoints) {
 }
 
 BigInt _linkedTotal(BillLinks? links, String target) {
+  final normTarget = normalizeCurrency(target) ?? target.trim().toUpperCase();
   var total = BigInt.zero;
   for (final item in links?.children ?? const <LinkedBill>[]) {
     final BigInt v;
-    if (item.assetCode == target && item.assetAmount != null) {
+    if (normalizeCurrency(item.assetCode) == normTarget &&
+        item.assetAmount != null) {
       v = item.assetAmount!;
-    } else if (item.baseCode == target && item.baseAmount != null) {
+    } else if (normalizeCurrency(item.baseCode) == normTarget &&
+        item.baseAmount != null) {
       v = item.baseAmount!;
     } else {
       v = item.amount;
@@ -317,6 +320,22 @@ BigInt _linkedTotal(BillLinks? links, String target) {
     total += v.abs();
   }
   return total;
+}
+
+int _categoryShareBp(
+  BigInt rowMinor, {
+  required BigInt rawTotalMinor,
+  required BigInt positiveTotalMinor,
+}) {
+  if (rawTotalMinor == BigInt.zero) return 10000;
+  if (rowMinor <= BigInt.zero || positiveTotalMinor <= BigInt.zero) {
+    return 0;
+  }
+  return divideRounded(
+    rowMinor * BigInt.from(10000),
+    positiveTotalMinor,
+    RoundingMode.halfUp,
+  ).toInt().clamp(0, 10000);
 }
 
 /// Process a single [CategoryStatEntry] into a [CategoryBill] under R2 & R3 rules.
@@ -432,17 +451,25 @@ CategoryBill? processCategoryEntry(
       return null;
 
     case RecordType.reimbursable:
-      // R3: type == 3 reimbursable expense three-state rule.
-      final links = entry.relations?.reimbursements;
-      if (links == null || links.children.isEmpty) {
-        // Unreimbursed: 0.00 / 0 count / no category row.
-        return null;
-      }
+      // R3: type == 3 reimbursable expense three-state rule (+ over-refund excess).
       final refundTotal = _linkedTotal(
         entry.relations?.refunds,
         targetCurrency,
       );
       final net = raw - refundTotal;
+      final links = entry.relations?.reimbursements;
+      if (links == null || links.children.isEmpty) {
+        if (net < BigInt.zero) {
+          return CategoryBill(
+            entry: entry,
+            dimension: StatDimension.income,
+            netMinor: -net,
+            discountMinor: BigInt.zero,
+          );
+        }
+        // Unreimbursed: 0.00 / 0 count / no category row.
+        return null;
+      }
       final reimbursed = _linkedTotal(links, targetCurrency);
       if (reimbursed < net) {
         // Partially reimbursed (e.g. 120 reimb 50 -> net 70, 1 count).
@@ -782,36 +809,9 @@ CategoryStatsResult aggregateCategoryStats({
     }
   }
 
-  // Uncategorized closing row (ASYM-CAT-01).
-  final UncategorizedRowItem? uncategorizedRow;
-  if (uncategorizedBills.isNotEmpty) {
-    var uncatTotal = BigInt.zero;
-    for (final b in uncategorizedBills) {
-      uncatTotal += b.netMinor;
-    }
-    final int uncatRatioBp;
-    if (headerTotalMinor == BigInt.zero) {
-      uncatRatioBp =
-          (uncatTotal != BigInt.zero || uncategorizedBills.isNotEmpty)
-          ? 10000
-          : 0;
-    } else {
-      uncatRatioBp = divideRounded(
-        uncatTotal * BigInt.from(10000),
-        headerTotalMinor,
-        RoundingMode.halfUp,
-      ).toInt();
-    }
-    uncategorizedRow = UncategorizedRowItem(
-      name: '未分类 / 其他',
-      moneyMinor: uncatTotal,
-      count: uncategorizedBills.length,
-      ratioBasisPoints: uncatRatioBp,
-      recordIds: uncategorizedBills.map((b) => b.recordId).toList(),
-      bills: uncategorizedBills,
-    );
-  } else {
-    uncategorizedRow = null;
+  var uncatTotal = BigInt.zero;
+  for (final b in uncategorizedBills) {
+    uncatTotal += b.netMinor;
   }
 
   // 4. First-Level Rollup (一级分类汇总) & Child Items (R6).
@@ -827,6 +827,40 @@ CategoryStatsResult aggregateCategoryStats({
       parentId = (p != null) ? p.id : cat.id;
     }
     billsByParentId.putIfAbsent(parentId, () => []).add(b);
+  }
+
+  var positiveFirstLevelTotal = uncatTotal > BigInt.zero
+      ? uncatTotal
+      : BigInt.zero;
+  for (final parentBills in billsByParentId.values) {
+    if (parentBills.isEmpty) continue;
+    var pSum = BigInt.zero;
+    for (final b in parentBills) {
+      pSum += b.netMinor;
+    }
+    if (pSum > BigInt.zero) {
+      positiveFirstLevelTotal += pSum;
+    }
+  }
+
+  // Uncategorized closing row (ASYM-CAT-01).
+  final UncategorizedRowItem? uncategorizedRow;
+  if (uncategorizedBills.isNotEmpty) {
+    final uncatRatioBp = _categoryShareBp(
+      uncatTotal,
+      rawTotalMinor: headerTotalMinor,
+      positiveTotalMinor: positiveFirstLevelTotal,
+    );
+    uncategorizedRow = UncategorizedRowItem(
+      name: '未分类 / 其他',
+      moneyMinor: uncatTotal,
+      count: uncategorizedBills.length,
+      ratioBasisPoints: uncatRatioBp,
+      recordIds: uncategorizedBills.map((b) => b.recordId).toList(),
+      bills: uncategorizedBills,
+    );
+  } else {
+    uncategorizedRow = null;
   }
 
   final firstLevelRows = <CategoryRowItem>[];
@@ -847,16 +881,11 @@ CategoryStatsResult aggregateCategoryStats({
       parentDiscount += b.discountMinor;
     }
 
-    final int parentRatioBp;
-    if (headerTotalMinor == BigInt.zero) {
-      parentRatioBp = 10000; // headerTotalMinor == 0 fallback to 100.00%
-    } else {
-      parentRatioBp = divideRounded(
-        parentTotal * BigInt.from(10000),
-        headerTotalMinor,
-        RoundingMode.halfUp,
-      ).toInt();
-    }
+    final parentRatioBp = _categoryShareBp(
+      parentTotal,
+      rawTotalMinor: headerTotalMinor,
+      positiveTotalMinor: positiveFirstLevelTotal,
+    );
 
     // Decompose children: direct bills vs subcategory bills (R6).
     final directBills = <CategoryBill>[];
@@ -867,6 +896,30 @@ CategoryStatsResult aggregateCategoryStats({
         directBills.add(b);
       } else {
         subBillsByCatId.putIfAbsent(b.recordCatId, () => []).add(b);
+      }
+    }
+
+    var directTotal = BigInt.zero;
+    var directDiscount = BigInt.zero;
+    for (final b in directBills) {
+      directTotal += b.netMinor;
+      directDiscount += b.discountMinor;
+    }
+
+    var positiveChildrenTotal =
+        (directBills.isNotEmpty &&
+            subBillsByCatId.isNotEmpty &&
+            directTotal > BigInt.zero)
+        ? directTotal
+        : BigInt.zero;
+    for (final subList in subBillsByCatId.values) {
+      if (subList.isEmpty) continue;
+      var sSum = BigInt.zero;
+      for (final b in subList) {
+        sSum += b.netMinor;
+      }
+      if (sSum > BigInt.zero) {
+        positiveChildrenTotal += sSum;
       }
     }
 
@@ -893,16 +946,11 @@ CategoryStatsResult aggregateCategoryStats({
         subDiscount += b.discountMinor;
       }
 
-      final int subRatioBp;
-      if (parentTotal == BigInt.zero) {
-        subRatioBp = 10000; // Denominator 0 fallback to 100.00%
-      } else {
-        subRatioBp = divideRounded(
-          subTotal * BigInt.from(10000),
-          parentTotal,
-          RoundingMode.halfUp,
-        ).toInt();
-      }
+      final subRatioBp = _categoryShareBp(
+        subTotal,
+        rawTotalMinor: parentTotal,
+        positiveTotalMinor: positiveChildrenTotal,
+      );
 
       subRows.add(
         CategoryRowItem(
@@ -926,22 +974,11 @@ CategoryStatsResult aggregateCategoryStats({
 
     // R6: When both direct bills and subcategories exist, insert direct item at index 0.
     if (directBills.isNotEmpty && subRows.isNotEmpty) {
-      var directTotal = BigInt.zero;
-      var directDiscount = BigInt.zero;
-      for (final b in directBills) {
-        directTotal += b.netMinor;
-        directDiscount += b.discountMinor;
-      }
-      final int directRatioBp;
-      if (parentTotal == BigInt.zero) {
-        directRatioBp = 10000;
-      } else {
-        directRatioBp = divideRounded(
-          directTotal * BigInt.from(10000),
-          parentTotal,
-          RoundingMode.halfUp,
-        ).toInt();
-      }
+      final directRatioBp = _categoryShareBp(
+        directTotal,
+        rawTotalMinor: parentTotal,
+        positiveTotalMinor: positiveChildrenTotal,
+      );
 
       final directItem = CategoryRowItem(
         categoryId: parentId,
@@ -1006,18 +1043,17 @@ CategoryStatsResult aggregateCategoryStats({
       BigInt.zero,
       (sum, r) => sum + r.moneyMinor,
     );
+    final positiveFlattenTotal = flattenCandidates.fold(
+      BigInt.zero,
+      (sum, r) => r.moneyMinor > BigInt.zero ? sum + r.moneyMinor : sum,
+    );
 
     for (final r in flattenCandidates) {
-      final int flRatioBp;
-      if (flattenDenominatorMinor == BigInt.zero) {
-        flRatioBp = 10000; // Fallback to 100.00%
-      } else {
-        flRatioBp = divideRounded(
-          r.moneyMinor * BigInt.from(10000),
-          flattenDenominatorMinor,
-          RoundingMode.halfUp,
-        ).toInt();
-      }
+      final flRatioBp = _categoryShareBp(
+        r.moneyMinor,
+        rawTotalMinor: flattenDenominatorMinor,
+        positiveTotalMinor: positiveFlattenTotal,
+      );
       flattenRows.add(r.copyWith(ratioBasisPoints: flRatioBp));
     }
     flattenRows.sort((a, b) => b.moneyMinor.compareTo(a.moneyMinor));
@@ -1122,12 +1158,11 @@ List<RankedPeriodBill> rankTopPeriodBills(
       return b.recordId.compareTo(a.recordId);
     });
 
-  final BigInt denominator;
-  if (headerTotalMinor != null && headerTotalMinor > BigInt.zero) {
-    denominator = headerTotalMinor;
-  } else {
-    denominator = sorted.fold(BigInt.zero, (sum, b) => sum + b.netMinor);
-  }
+  final positiveSum = sorted.fold(BigInt.zero, (sum, b) => sum + b.netMinor);
+  final BigInt denominator =
+      (headerTotalMinor != null && headerTotalMinor > positiveSum)
+      ? headerTotalMinor
+      : positiveSum;
 
   final count = limit != null && limit < sorted.length ? limit : sorted.length;
   final result = <RankedPeriodBill>[];

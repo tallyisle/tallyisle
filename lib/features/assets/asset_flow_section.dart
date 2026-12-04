@@ -45,7 +45,9 @@ class AssetFlowRecordTile extends ConsumerWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
-    final hideAmount = watchIsAssetAmountHidden(ref, asset.id);
+    final hideAmount =
+        asset.status == AssetStatus.hidden ||
+        watchIsAssetAmountHidden(ref, asset.id);
     final r = record;
 
     final label = recordLabel(
@@ -81,7 +83,11 @@ class AssetFlowRecordTile extends ConsumerWidget {
     final isRefund =
         (r.type == RecordType.expense || r.type == RecordType.income) &&
         r.moneyMinor < BigInt.zero;
-    final isPositiveAmount = label.amount.startsWith('+');
+    final maskBalanceAdjustAmount =
+        hideAmount && r.type == RecordType.balanceAdjust;
+    final displayAmountText = maskBalanceAdjustAmount ? '***' : label.amount;
+    final isPositiveAmount =
+        !maskBalanceAdjustAmount && label.amount.startsWith('+');
 
     return ListTile(
       key: Key('flow-record-${r.recordId}'),
@@ -123,7 +129,7 @@ class AssetFlowRecordTile extends ConsumerWidget {
               fit: BoxFit.scaleDown,
               alignment: Alignment.centerRight,
               child: Text(
-                label.amount,
+                displayAmountText,
                 maxLines: 1,
                 softWrap: false,
                 style: theme.textTheme.titleMedium?.copyWith(
@@ -244,7 +250,9 @@ class AssetFlowSection extends ConsumerWidget {
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
 
-    final hideAmount = watchIsAssetAmountHidden(ref, asset.id);
+    final hideAmount =
+        asset.status == AssetStatus.hidden ||
+        watchIsAssetAmountHidden(ref, asset.id);
     final recordsAsync = ref.watch(assetRecordsProvider(asset.id));
     final categories = ref.watch(crossBookCategoriesProvider).value ?? const [];
     final assets = ref.watch(assetsProvider).value ?? const [];

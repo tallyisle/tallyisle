@@ -280,7 +280,9 @@ class _AssetDetailPageState extends ConsumerState<AssetDetailPage> {
       );
     }
 
-    final hideAmount = watchIsAssetAmountHidden(ref, asset.id);
+    final hideAmount =
+        asset.status == AssetStatus.hidden ||
+        watchIsAssetAmountHidden(ref, asset.id);
     final balanceSummary = hideAmount
         ? (asset.type == AssetType.credit ? '***' : '余额 ***')
         : (asset.type == AssetType.credit
@@ -713,25 +715,37 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
 
     final hideGlobal = watchHideAssetMoney(ref);
     final hiddenAssetIds = watchAssetListDisplayPrefs(ref).hiddenAmountAssetIds;
-    final hideAmount = hideGlobal || hiddenAssetIds.contains(asset.id);
+    final hideAmount =
+        hideGlobal ||
+        asset.status == AssetStatus.hidden ||
+        hiddenAssetIds.contains(asset.id);
     var hideSharedLimit = hideAmount;
     if (!hideSharedLimit &&
         credit &&
         info != null &&
         sharedLimit != null &&
         sharedLimit.isShared) {
-      final allAssets = ref.watch(assetsProvider).value ?? const <Asset>[];
-      final rootId = info.sharedLimitAssetId ?? asset.id;
-      for (final cand in allAssets) {
-        if (cand.status != AssetStatus.active ||
-            cand.type != AssetType.credit) {
-          continue;
-        }
-        final candInfo = CreditInfo.parse(cand.creditInfo);
-        if ((cand.id == rootId || candInfo.sharedLimitAssetId == rootId) &&
-            hiddenAssetIds.contains(cand.id)) {
+      final allAssetsAsync = ref.watch(assetsProvider);
+      if (ref.exists(databaseProvider) &&
+          !allAssetsAsync.hasValue &&
+          !allAssetsAsync.hasError) {
+        hideSharedLimit = true;
+      } else {
+        final allAssets = allAssetsAsync.value ?? const <Asset>[];
+        final poolMasked = propagateSharedCreditPoolMaskedAssetIds(
+          baseMaskedAssetIds: hiddenAssetIds,
+          accounts: <({int id, int type, int status, String? creditInfo})>[
+            for (final cand in allAssets)
+              (
+                id: cand.id,
+                type: cand.type,
+                status: cand.status,
+                creditInfo: cand.creditInfo,
+              ),
+          ],
+        );
+        if (poolMasked.contains(asset.id)) {
           hideSharedLimit = true;
-          break;
         }
       }
     }
@@ -752,7 +766,7 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
             child: Text('还款', maxLines: 1, softWrap: false),
           ),
           onPressed: () {
-            final repayAmount = asset.balanceMinor.isNegative
+            final repayAmount = (!hideAmount && asset.balanceMinor.isNegative)
                 ? -asset.balanceMinor
                 : BigInt.zero;
             onCreditRepay(repayAmount);
@@ -1030,7 +1044,7 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
                 runSpacing: 2,
                 children: [
                   Text(
-                    '${hasActiveTemp ? '总额度(含临额)' : '总额度'} ${hideAmount ? '***' : formatMinor(sharedLimit.effectiveTotalLimit)}',
+                    '${hasActiveTemp ? '总额度(含临额)' : '总额度'} ${hideSharedLimit ? '***' : formatMinor(sharedLimit.effectiveTotalLimit)}',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),

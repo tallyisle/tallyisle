@@ -5,10 +5,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/adaptive.dart';
+import '../../app/providers.dart'
+    show
+        appSettingsProvider,
+        assetListDisplayPrefsProvider,
+        assetsProvider,
+        databaseProvider;
 import '../../core/failure.dart';
 import '../../data/backup/s3_client.dart';
 import '../../data/backup/tally_backup_service.dart';
 import '../../data/backup/webdav_client.dart';
+import '../../data/db/database.dart' show Asset;
+import '../../domain/model/codes.dart' show AssetStatus;
 import '../../domain/rules/cloud_sync_merge_rules.dart';
 import '../../domain/rules/cloud_sync_rules.dart';
 import '../../domain/rules/tally_backup.dart';
@@ -101,11 +109,29 @@ class _CloudSyncConflictComparisonDialogState
     } catch (_) {}
   }
 
-  static String _formatSampleBill(SyncConflictSampleBill bill) {
+  static bool _shouldMaskSampleBill(
+    SyncConflictSampleBill bill, {
+    required bool hideGlobal,
+    required Set<int> maskedAssetIds,
+  }) {
+    if (hideGlobal || bill.touchesHiddenAsset) return true;
+    if (maskedAssetIds.isEmpty) return false;
+    if (!bill.hasAssetMeta) return true;
+    return (bill.assetId > 0 && maskedAssetIds.contains(bill.assetId)) ||
+        (bill.fromAssetId > 0 && maskedAssetIds.contains(bill.fromAssetId)) ||
+        (bill.toAssetId > 0 && maskedAssetIds.contains(bill.toAssetId));
+  }
+
+  static String _formatSampleBill(
+    SyncConflictSampleBill bill, {
+    required bool masked,
+  }) {
     final dt = formatDateTime(
       DateTime.fromMillisecondsSinceEpoch(bill.recordTime),
     );
-    final amt = '${bill.currencyCode} ${formatMinor(bill.moneyMinor)}';
+    final amt = masked
+        ? '${bill.currencyCode} ***'
+        : '${bill.currencyCode} ${formatMinor(bill.moneyMinor)}';
     final rem = bill.remark.trim().isEmpty ? '无备注' : bill.remark.trim();
     return '$dt · $amt · $rem';
   }
@@ -116,6 +142,26 @@ class _CloudSyncConflictComparisonDialogState
     final scheme = theme.colorScheme;
     final head = widget.conflict?.remoteHead;
     final cmp = _comparison;
+    final hasDbScope = ref.exists(databaseProvider);
+    final rawHideGlobal = watchHideAssetMoney(ref);
+    final displayPrefs = watchAssetListDisplayPrefs(ref);
+    final assetsAsync = ref.watch(assetsProvider);
+    final privacyPending =
+        hasDbScope &&
+        ((!assetsAsync.hasValue && !assetsAsync.hasError) ||
+            (ref.exists(appSettingsProvider) &&
+                !ref.watch(appSettingsProvider).hasValue &&
+                !ref.watch(appSettingsProvider).hasError) ||
+            (ref.exists(assetListDisplayPrefsProvider) &&
+                !ref.watch(assetListDisplayPrefsProvider).hasValue &&
+                !ref.watch(assetListDisplayPrefsProvider).hasError));
+    final hideGlobal = rawHideGlobal || privacyPending;
+    final assets = assetsAsync.value ?? const <Asset>[];
+    final effectiveMaskedAssetIds = <int>{
+      ...displayPrefs.hiddenAmountAssetIds,
+      for (final a in assets)
+        if (a.status == AssetStatus.hidden) a.id,
+    };
 
     final remoteDesc = head != null
         ? '设备「${head.deviceName}」于 ${formatDateTime(DateTime.fromMillisecondsSinceEpoch(head.updatedAtMs))} 推送的云端数据（账单 ${head.recordCount} 条）'
@@ -162,7 +208,10 @@ class _CloudSyncConflictComparisonDialogState
                     const SizedBox(height: 4),
                     for (final b in cmp.localSampleBills.take(3))
                       Text(
-                        '  · ${_formatSampleBill(b)}',
+                        '  · ${_formatSampleBill(
+                          b,
+                          masked: _shouldMaskSampleBill(b, hideGlobal: hideGlobal, maskedAssetIds: effectiveMaskedAssetIds),
+                        )}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall?.copyWith(
@@ -198,7 +247,10 @@ class _CloudSyncConflictComparisonDialogState
                     const SizedBox(height: 4),
                     for (final b in cmp.remoteSampleBills.take(3))
                       Text(
-                        '  · ${_formatSampleBill(b)}',
+                        '  · ${_formatSampleBill(
+                          b,
+                          masked: _shouldMaskSampleBill(b, hideGlobal: hideGlobal, maskedAssetIds: effectiveMaskedAssetIds),
+                        )}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall?.copyWith(

@@ -177,6 +177,34 @@ final class InstallmentExtra {
       raw['waived_fee'] = v.toString();
     }
   }
+
+  /// Periods whose unpaid principal was folded into the early-settlement bill
+  /// at [settledPeriod] (`P0-02`). Null on legacy records created before this
+  /// field was recorded (which fall back to `p >= settledPeriod`).
+  Set<int>? get settledMergedPeriods {
+    final v = raw['settled_merged_periods'];
+    if (v is! List) return null;
+    final out = <int>{};
+    for (final item in v) {
+      final n = switch (item) {
+        int i => i,
+        num d => d.toInt(),
+        String s => int.tryParse(s.trim()),
+        _ => null,
+      };
+      if (n != null && n > 0) out.add(n);
+    }
+    return out;
+  }
+
+  set settledMergedPeriods(Iterable<int>? periods) {
+    if (periods == null) {
+      raw.remove('settled_merged_periods');
+    } else {
+      final sorted = periods.where((p) => p > 0).toSet().toList()..sort();
+      raw['settled_merged_periods'] = sorted;
+    }
+  }
 }
 
 /// Formats `record.installment` string `"<installmentId>-<period>"` (DR-009).
@@ -680,10 +708,18 @@ computeEffectiveLiveInstallmentLiability({
     if (sp == null) {
       effectiveCredited = creditedPeriods.toList(growable: false);
     } else if (livePeriods.contains(sp)) {
-      effectiveCredited = <int>[
-        for (final p in creditedPeriods)
-          if (p >= sp || livePeriods.contains(p)) p,
-      ];
+      final mergedSet = extra.settledMergedPeriods;
+      if (mergedSet != null) {
+        effectiveCredited = <int>[
+          for (final p in creditedPeriods)
+            if (livePeriods.contains(p) || mergedSet.contains(p)) p,
+        ];
+      } else {
+        effectiveCredited = <int>[
+          for (final p in creditedPeriods)
+            if (p >= sp || livePeriods.contains(p)) p,
+        ];
+      }
     } else {
       effectiveCredited = <int>[
         for (final p in creditedPeriods)

@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../../core/failure.dart';
 import '../../core/money.dart';
 import '../ledger/record_extra.dart';
+import '../ledger/record_relations.dart';
 import '../model/codes.dart';
 
 // ---------------------------------------------------------------------------
@@ -800,6 +801,12 @@ ReceiptViewModel buildReceiptViewModel({
   bool excludeExIn = false,
   List<String> tagNames = const [],
   RecordExtra? extra,
+  RecordRelations? relations,
+  BigInt? transferFeeMinor,
+  String? transferFeeCurrencyCode,
+  bool transferFeeFromTarget = false,
+  BigInt? refundedMinor,
+  BigInt? reimbursedMinor,
   int attachmentCount = 0,
 }) {
   final effectiveExtra = extra ?? RecordExtra();
@@ -900,6 +907,16 @@ ReceiptViewModel buildReceiptViewModel({
       ).decimal;
       lines.add(ReceiptLineItem('实际到账', '$resolvedTargetCode $targetDec'));
     }
+    if (transferFeeMinor != null && transferFeeMinor > BigInt.zero) {
+      final feeCode =
+          (transferFeeCurrencyCode != null &&
+              transferFeeCurrencyCode.trim().isNotEmpty)
+          ? transferFeeCurrencyCode.trim().toUpperCase()
+          : (transferFeeFromTarget ? resolvedTargetCode : code);
+      final feeDec = Money.minor(transferFeeMinor.abs(), feeCode).decimal;
+      final sideLabel = transferFeeFromTarget ? '（转入方承担）' : '（转出方承担）';
+      lines.add(ReceiptLineItem('手续费', '$feeCode $feeDec$sideLabel'));
+    }
   } else if (isDebtPrincipalBill) {
     if (disc > BigInt.zero) {
       final gross = Money.minor(moneyMinor.abs() + disc, code).decimal;
@@ -945,6 +962,68 @@ ReceiptViewModel buildReceiptViewModel({
       final srcCode = fx.sourceCode.trim().toUpperCase();
       final srcDec = Money.minor(fx.sourceGross.abs(), srcCode).decimal;
       lines.add(ReceiptLineItem('外币原额', '$srcCode $srcDec'));
+    }
+
+    if (type == RecordType.expense ||
+        type == RecordType.income ||
+        type == RecordType.reimbursable) {
+      BigInt sumLinksInAccountCode(BillLinks? links) {
+        var total = BigInt.zero;
+        for (final item in links?.children ?? const <LinkedBill>[]) {
+          if (item.assetCode != null &&
+              item.assetCode!.trim().toUpperCase() == code &&
+              item.assetAmount != null) {
+            total += item.assetAmount!.abs();
+          } else if (item.baseCode != null &&
+              item.baseCode!.trim().toUpperCase() == code &&
+              item.baseAmount != null) {
+            total += item.baseAmount!.abs();
+          } else {
+            // `LinkedBill.amount` (`lbm`) is always recorded in the origin bill's
+            // account currency (`code`).
+            total += item.amount.abs();
+          }
+        }
+        return total;
+      }
+
+      final principalInNetCode = moneyMinor.abs();
+      final effectiveRefund =
+          refundedMinor ?? sumLinksInAccountCode(relations?.refunds);
+      final effectiveReimb = type == RecordType.reimbursable
+          ? (reimbursedMinor ??
+                sumLinksInAccountCode(relations?.reimbursements))
+          : BigInt.zero;
+
+      if (effectiveRefund > BigInt.zero) {
+        final refDec = Money.minor(effectiveRefund, code).decimal;
+        lines.add(ReceiptLineItem('已退款', '$code $refDec'));
+      }
+      if (type == RecordType.reimbursable && effectiveReimb > BigInt.zero) {
+        final reimbDec = Money.minor(effectiveReimb, code).decimal;
+        lines.add(ReceiptLineItem('已报销', '$code $reimbDec'));
+      }
+      final totalDeducted = effectiveRefund + effectiveReimb;
+      if (totalDeducted > BigInt.zero) {
+        final netAfter = principalInNetCode - totalDeducted;
+        if (type == RecordType.income) {
+          if (netAfter >= BigInt.zero) {
+            final netDec = Money.minor(netAfter, code).decimal;
+            lines.add(ReceiptLineItem('实收净额', '$code $netDec'));
+          } else {
+            final excessDec = Money.minor(-netAfter, code).decimal;
+            lines.add(ReceiptLineItem('净冲回', '-$code $excessDec'));
+          }
+        } else {
+          if (netAfter >= BigInt.zero) {
+            final netDec = Money.minor(netAfter, code).decimal;
+            lines.add(ReceiptLineItem('实付净额', '$code $netDec'));
+          } else {
+            final excessDec = Money.minor(-netAfter, code).decimal;
+            lines.add(ReceiptLineItem('超退/超报结余', '+$code $excessDec'));
+          }
+        }
+      }
     }
   }
 

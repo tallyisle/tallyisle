@@ -1,3 +1,5 @@
+import 'dart:async' show FutureOr;
+
 import 'package:drift/drift.dart';
 
 import '../../domain/model/codes.dart';
@@ -17,11 +19,27 @@ import '../repo/ledger_queries.dart' show statEntryOf;
 /// Computes exact `BigInt` period/today/budget snapshots and synchronizes them to
 /// Android home-screen `AppWidgetProvider`s (`F-034`, `ADR-008`, `ADR-011`).
 final class WidgetSnapshotService {
-  WidgetSnapshotService(this.db, {AppWidgetBridge? bridge})
-    : _bridge = bridge ?? createAppWidgetBridge();
+  WidgetSnapshotService(
+    this.db, {
+    AppWidgetBridge? bridge,
+    FutureOr<bool> Function()? isAppLocked,
+  }) : _bridge = bridge ?? createAppWidgetBridge(),
+       _isAppLocked = isAppLocked;
 
   final AppDatabase db;
   final AppWidgetBridge _bridge;
+  final FutureOr<bool> Function()? _isAppLocked;
+  bool _pendingDeferredSync = false;
+
+  FutureOr<bool> _checkLocked() {
+    final fn = _isAppLocked;
+    if (fn == null) return false;
+    return fn();
+  }
+
+  /// `true` when at least one widget sync was intercepted while `AppLock` was
+  /// locked and is waiting to be flushed once unlocked (`P1-08`).
+  bool get hasPendingDeferredSync => _pendingDeferredSync;
 
   Capability get capability => _bridge.capability;
 
@@ -211,12 +229,51 @@ final class WidgetSnapshotService {
   });
 
   /// Computes the latest snapshot from SQLite and pushes it to Android `AppWidgetManager`.
+  ///
+  /// When [isAppLocked] evaluates to `true`, never pushes plaintext financial
+  /// figures to home-screen widgets; instead marks [hasPendingDeferredSync] so
+  /// [flushDeferredSyncIfNeeded] refreshes the widget once upon unlock (`P1-08`).
   Future<(WidgetSnapshotPayload, Map<DesktopWidgetKind, int>)> syncToPlatform({
     DateTime? now,
   }) async {
+    final preLock = _checkLocked();
+    if (preLock is Future<bool> ? await preLock : preLock) {
+      _pendingDeferredSync = true;
+      return (
+        WidgetSnapshotPayload.empty(
+          updatedAtMs: (now ?? DateTime.fromMillisecondsSinceEpoch(db.nowMs()))
+              .millisecondsSinceEpoch,
+          hideMoney: true,
+        ),
+        const <DesktopWidgetKind, int>{},
+      );
+    }
     final snapshot = await computeCurrentSnapshot(now: now);
+    final postLock = _checkLocked();
+    if (postLock is Future<bool> ? await postLock : postLock) {
+      _pendingDeferredSync = true;
+      return (
+        WidgetSnapshotPayload.empty(
+          updatedAtMs: snapshot.updatedAtMs,
+          hideMoney: true,
+        ),
+        const <DesktopWidgetKind, int>{},
+      );
+    }
+    _pendingDeferredSync = false;
     final counts = await _bridge.updateSnapshot(snapshot);
     return (snapshot, counts);
+  }
+
+  /// Pushes a fresh snapshot to platform widgets if an earlier [syncToPlatform]
+  /// call was suppressed while `AppLock` was locked.
+  Future<bool> flushDeferredSyncIfNeeded({DateTime? now}) async {
+    if (!_pendingDeferredSync) return false;
+    final locked = _checkLocked();
+    if (locked is Future<bool> ? await locked : locked) return false;
+    _pendingDeferredSync = false;
+    await syncToPlatform(now: now);
+    return !_pendingDeferredSync;
   }
 
   /// Queries placed instance counts per [DesktopWidgetKind].

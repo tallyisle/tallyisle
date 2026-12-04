@@ -605,6 +605,14 @@ const List<McpToolSpec> mcpToolCatalog = <McpToolSpec>[
           'type': 'string',
           'description': '修改后的实付/实收净额或转出金额字符串（上限 88888888888.00）。',
         },
+        'target_amount': <String, Object?>{
+          'type': 'string',
+          'description': '跨币种转账时的目标转入金额字符串（仅转账账单有效）。',
+        },
+        'currency': <String, Object?>{
+          'type': 'string',
+          'description': '可选 3 位大写币种代码（须与目标账户币种一致，用于跨币种换户显式确认）。',
+        },
         'book': <String, Object?>{'type': 'string'},
         'category': <String, Object?>{'type': 'string'},
         'asset': <String, Object?>{'type': 'string'},
@@ -902,12 +910,19 @@ final class McpToolDispatcher {
     final effectiveMaxBytes = maxResponseBytes ?? defaultMaxResponseBytes;
     final Object? decoded;
     try {
+      validateMcpJsonNestingDepth(rawBody);
       decoded = jsonDecode(rawBody);
     } on FormatException catch (e) {
       return buildJsonRpcError(
         id: null,
         code: JsonRpcErrorCode.parseError,
         message: 'Parse error: ${e.message}',
+      );
+    } on StackOverflowError {
+      return buildJsonRpcError(
+        id: null,
+        code: JsonRpcErrorCode.parseError,
+        message: 'Parse error: JSON nesting depth exceeds limit',
       );
     }
 
@@ -1473,25 +1488,123 @@ final class McpToolDispatcher {
   ) async {
     final copy = Map<String, Object?>.of(cached);
     final rawAid = copy['asset_id'];
+    if (toolName == 'create_wish') {
+      final settings = await _loadAppSettings();
+      if (settings.hideAssetMoney && copy.containsKey('value_decimal')) {
+        copy['value_minor'] = null;
+        copy['value_decimal'] = '***';
+        copy['money_hidden'] = true;
+      }
+      return copy;
+    }
+
+    if (toolName == 'create_record' ||
+        toolName == 'update_record' ||
+        toolName == 'record_refund' ||
+        toolName == 'record_reimbursement') {
+      final allAssets = await _queries.getAssets();
+      final assetById = <int, Asset>{for (final a in allAssets) a.id: a};
+      final recIdRaw =
+          copy['record_id'] ??
+          copy['refund_record_id'] ??
+          copy['receipt_record_id'];
+      final rec = recIdRaw is String
+          ? await _queries.getRecord(recIdRaw)
+          : null;
+      final originIdRaw = copy['origin_id'];
+      final originRec = originIdRaw is String
+          ? await _queries.getRecord(originIdRaw)
+          : null;
+
+      bool touchesHiddenRecord(LedgerRecord? r) {
+        if (r == null) return false;
+        return (r.assetId != noRef &&
+                assetById[r.assetId]?.status == AssetStatus.hidden) ||
+            (r.fromAssetId != noRef &&
+                assetById[r.fromAssetId]?.status == AssetStatus.hidden) ||
+            (r.toAssetId != noRef &&
+                assetById[r.toAssetId]?.status == AssetStatus.hidden);
+      }
+
+      final touchesHidden =
+          (rawAid is int && assetById[rawAid]?.status == AssetStatus.hidden) ||
+          touchesHiddenRecord(rec) ||
+          touchesHiddenRecord(originRec);
+      if (touchesHidden) {
+        if (copy.containsKey('asset_id')) copy['asset_id'] = null;
+        copy.remove('asset_name');
+        copy.remove('asset_balance_minor');
+        copy.remove('asset_balance_decimal');
+        if (copy.containsKey('money_decimal')) {
+          copy['money_minor'] = null;
+          copy['money_decimal'] = '***';
+        }
+        if (copy.containsKey('discount_decimal')) {
+          copy['discount_minor'] = null;
+          copy['discount_decimal'] = '***';
+        }
+        if (copy.containsKey('target_money_decimal')) {
+          copy['target_money_minor'] = null;
+          copy['target_money_decimal'] = '***';
+        }
+        if (copy.containsKey('amount_decimal')) {
+          copy['amount_minor'] = null;
+          copy['amount_decimal'] = '***';
+        }
+        copy['money_hidden'] = true;
+        return copy;
+      }
+
+      final settings = await _loadAppSettings();
+      final displayPrefs = await _loadAssetDisplayPrefs();
+      final hideMoney =
+          settings.hideAssetMoney ||
+          (rawAid is int &&
+              displayPrefs.hiddenAmountAssetIds.contains(rawAid)) ||
+          (rec != null &&
+              _isRecordMoneyMasked(
+                rec,
+                settings,
+                displayPrefs,
+                assetById: assetById,
+              )) ||
+          (originRec != null &&
+              _isRecordMoneyMasked(
+                originRec,
+                settings,
+                displayPrefs,
+                assetById: assetById,
+              ));
+      if (hideMoney) {
+        if (copy.containsKey('asset_balance_decimal')) {
+          copy['asset_balance_minor'] = null;
+          copy['asset_balance_decimal'] = '***';
+          copy['money_hidden'] = true;
+        }
+        if (toolName != 'create_record') {
+          if (copy.containsKey('money_decimal')) {
+            copy['money_minor'] = null;
+            copy['money_decimal'] = '***';
+            copy['money_hidden'] = true;
+          }
+          if (copy.containsKey('amount_decimal')) {
+            copy['amount_minor'] = null;
+            copy['amount_decimal'] = '***';
+            copy['money_hidden'] = true;
+          }
+        }
+      }
+      return copy;
+    }
+
     if (rawAid is int) {
       final asset = await _queries.getAsset(rawAid);
       if (asset?.status == AssetStatus.hidden) {
         copy['asset_id'] = null;
         copy.remove('asset_balance_minor');
         copy.remove('asset_balance_decimal');
-        return copy;
-      }
-    }
-    if (toolName == 'create_record') {
-      final settings = await _loadAppSettings();
-      final displayPrefs = await _loadAssetDisplayPrefs();
-      final hideBal =
-          settings.hideAssetMoney ||
-          (rawAid is int && displayPrefs.hiddenAmountAssetIds.contains(rawAid));
-      if (hideBal && copy.containsKey('asset_balance_decimal')) {
-        copy['asset_balance_minor'] = null;
-        copy['asset_balance_decimal'] = '***';
         copy['money_hidden'] = true;
+        return copy;
       }
     }
     return copy;
@@ -1928,9 +2041,15 @@ final class McpToolDispatcher {
     final catById = <int, RecordCategory>{for (final c in allCats) c.id: c};
     final allAssets = await _queries.getAssets();
     final assetById = <int, Asset>{for (final a in allAssets) a.id: a};
+    final hiddenAssetIds = <int>{
+      for (final a in allAssets)
+        if (a.status == AssetStatus.hidden) a.id,
+    };
     final nonHiddenAssets = allAssets
         .where((a) => a.status != AssetStatus.hidden)
         .toList(growable: false);
+    final settings = await _loadAppSettings();
+    final displayPrefs = await _loadAssetDisplayPrefs();
     final allTags = await db.select(db.tags).get();
     final tagById = <String, Tag>{for (final t in allTags) t.tagId: t};
 
@@ -2003,6 +2122,37 @@ final class McpToolDispatcher {
     // directly inside SQLite without loading the whole `record` / `tag_record` tables!
     final sqlClauses = <String>[];
     final sqlVars = <Variable>[];
+
+    if (hiddenAssetIds.isNotEmpty) {
+      final sortedHidden = hiddenAssetIds.toList()..sort();
+      final ph = List<String>.filled(sortedHidden.length, '?').join(',');
+      sqlClauses.add(
+        'r.asset_id NOT IN ($ph) AND r.from_asset_id NOT IN ($ph) AND r.to_asset_id NOT IN ($ph)',
+      );
+      for (var rep = 0; rep < 3; rep++) {
+        for (final hid in sortedHidden) {
+          sqlVars.add(Variable.withInt(hid));
+        }
+      }
+      final hiddenLinkedIds = await _collectLinkedRecordIdsForAssets(
+        sortedHidden,
+      );
+      if (hiddenLinkedIds.isNotEmpty) {
+        final sortedRecIds = hiddenLinkedIds.toList()..sort();
+        final recPh = List<String>.filled(sortedRecIds.length, '?').join(',');
+        sqlClauses.add('r.record_id NOT IN ($recPh)');
+        for (final rid in sortedRecIds) {
+          sqlVars.add(Variable.withString(rid));
+        }
+      }
+    }
+    final maskedLinkedRecordIds =
+        (!settings.hideAssetMoney &&
+            displayPrefs.hiddenAmountAssetIds.isNotEmpty)
+        ? await _collectLinkedRecordIdsForAssets(
+            displayPrefs.hiddenAmountAssetIds.toList()..sort(),
+          )
+        : const <String>{};
 
     if (targetBook != null) {
       sqlClauses.add('r.account_book_id = ?');
@@ -2166,6 +2316,15 @@ final class McpToolDispatcher {
         if (batchRows.isEmpty) break;
         for (final rawRow in batchRows) {
           final r = db.records.map(rawRow.data);
+          if (_isRecordMoneyMasked(
+            r,
+            settings,
+            displayPrefs,
+            assetById: assetById,
+            extraMaskedRecordIds: maskedLinkedRecordIds,
+          )) {
+            continue;
+          }
           final absMinor = _baseAbsMinorForFilter(r, assetById, filterRates);
           if (minMinor != null && absMinor < minMinor) continue;
           if (maxMinor != null && absMinor > maxMinor) continue;
@@ -2208,6 +2367,13 @@ final class McpToolDispatcher {
             assetById: assetById,
             tagIds: recordTagMap[r.recordId] ?? const <String>[],
             tagById: tagById,
+            hideMoney: _isRecordMoneyMasked(
+              r,
+              settings,
+              displayPrefs,
+              assetById: assetById,
+              extraMaskedRecordIds: maskedLinkedRecordIds,
+            ),
           ),
       ],
     };
@@ -2305,6 +2471,13 @@ final class McpToolDispatcher {
     final catById = <int, RecordCategory>{for (final c in allCats) c.id: c};
     final allAssets = await _queries.getAssets();
     final assetById = <int, Asset>{for (final a in allAssets) a.id: a};
+    await _ensureRecordTreeNoHiddenAssets(
+      record,
+      assetById,
+      actionLabel: '读取详情',
+    );
+    final settings = await _loadAppSettings();
+    final displayPrefs = await _loadAssetDisplayPrefs();
     final tagRows = await (db.select(
       db.tagRecords,
     )..where((t) => t.recordId.equals(recordId))).get();
@@ -2317,17 +2490,75 @@ final class McpToolDispatcher {
         ? await _queries.feeChildOf(recordId)
         : null;
     final parentCurrency = _resolveRecordPrimaryCurrency(record, assetById);
+    var hideDetailMoney =
+        _isRecordMoneyMasked(
+          record,
+          settings,
+          displayPrefs,
+          assetById: assetById,
+        ) ||
+        (feeChild != null &&
+            _isRecordMoneyMasked(
+              feeChild,
+              settings,
+              displayPrefs,
+              assetById: assetById,
+            ));
+    if (!hideDetailMoney) {
+      final upwardIds = <String>{
+        if (rel.refunds?.originId case final oid? when oid.trim().isNotEmpty)
+          oid.trim(),
+        if (rel.reimbursements?.originId case final oid?
+            when oid.trim().isNotEmpty)
+          oid.trim(),
+        if (rel.transferFee?.parentId case final pid?
+            when pid.trim().isNotEmpty)
+          pid.trim(),
+        if (extra.raw['adbi_origin_id'] case final String aoid
+            when aoid.trim().isNotEmpty)
+          aoid.trim(),
+        if (extra.raw['adbi_settled_id'] case final String asid
+            when asid.trim().isNotEmpty)
+          asid.trim(),
+        if (record.type == RecordType.advanceIncome ||
+            record.type == RecordType.advanceExpense)
+          ...await findAdvanceSettlementChildIds(db, record.recordId),
+      };
+      for (final lid in upwardIds) {
+        final linkedRec = await _queries.getRecord(lid);
+        if (linkedRec != null &&
+            _isRecordMoneyMasked(
+              linkedRec,
+              settings,
+              displayPrefs,
+              assetById: assetById,
+            )) {
+          hideDetailMoney = true;
+          break;
+        }
+      }
+    }
 
     final refundDetails = <Map<String, Object?>>[];
     for (final link in rel.refunds?.children ?? const <LinkedBill>[]) {
       final childRec = await _queries.getRecord(link.billId);
       final childAsset = childRec == null ? null : assetById[childRec.assetId];
       final childCurrency = normalizeCurrency(link.assetCode) ?? parentCurrency;
+      final hideChildMoney =
+          hideDetailMoney ||
+          (childRec != null &&
+              _isRecordMoneyMasked(childRec, settings, displayPrefs));
+      if (hideChildMoney) {
+        hideDetailMoney = true;
+      }
       refundDetails.add(<String, Object?>{
         'bill_id': link.billId,
         'currency': childCurrency,
-        'amount_minor': link.amount.toString(),
-        'amount_decimal': Money.minor(link.amount, childCurrency).decimal,
+        'amount_minor': hideChildMoney ? null : link.amount.toString(),
+        'amount_decimal': hideChildMoney
+            ? '***'
+            : Money.minor(link.amount, childCurrency).decimal,
+        if (hideChildMoney) 'money_hidden': true,
         if (childRec != null) ...<String, Object?>{
           'record_time_ms': childRec.recordTime,
           'record_time': _formatEpochMs(childRec.recordTime),
@@ -2347,11 +2578,21 @@ final class McpToolDispatcher {
       final childRec = await _queries.getRecord(link.billId);
       final childAsset = childRec == null ? null : assetById[childRec.assetId];
       final childCurrency = normalizeCurrency(link.assetCode) ?? parentCurrency;
+      final hideChildMoney =
+          hideDetailMoney ||
+          (childRec != null &&
+              _isRecordMoneyMasked(childRec, settings, displayPrefs));
+      if (hideChildMoney) {
+        hideDetailMoney = true;
+      }
       reimburseDetails.add(<String, Object?>{
         'bill_id': link.billId,
         'currency': childCurrency,
-        'amount_minor': link.amount.toString(),
-        'amount_decimal': Money.minor(link.amount, childCurrency).decimal,
+        'amount_minor': hideChildMoney ? null : link.amount.toString(),
+        'amount_decimal': hideChildMoney
+            ? '***'
+            : Money.minor(link.amount, childCurrency).decimal,
+        if (hideChildMoney) 'money_hidden': true,
         if (childRec != null) ...<String, Object?>{
           'record_time_ms': childRec.recordTime,
           'record_time': _formatEpochMs(childRec.recordTime),
@@ -2364,6 +2605,18 @@ final class McpToolDispatcher {
           'remark': childRec.remark,
         },
       });
+    }
+    if (hideDetailMoney) {
+      for (final item in refundDetails) {
+        item['amount_minor'] = null;
+        item['amount_decimal'] = '***';
+        item['money_hidden'] = true;
+      }
+      for (final item in reimburseDetails) {
+        item['amount_minor'] = null;
+        item['amount_decimal'] = '***';
+        item['money_hidden'] = true;
+      }
     }
 
     BillLocationInfo? loc;
@@ -2393,12 +2646,13 @@ final class McpToolDispatcher {
       assetById: assetById,
       tagIds: visibleTagIds,
       tagById: tagById,
+      hideMoney: hideDetailMoney,
     );
 
     return <String, Object?>{
       ...summary,
-      'currency_snapshot': snap?.toJson(),
-      'advance_info': adv?.toJson(),
+      'currency_snapshot': hideDetailMoney ? null : snap?.toJson(),
+      'advance_info': hideDetailMoney ? null : adv?.toJson(),
       'location': loc?.toJson(),
       'images': images,
       'refund_origin_id': rel.refunds?.originId,
@@ -2414,6 +2668,9 @@ final class McpToolDispatcher {
               assetById: assetById,
               tagIds: const <String>[],
               tagById: tagById,
+              hideMoney:
+                  hideDetailMoney ||
+                  _isRecordMoneyMasked(feeChild, settings, displayPrefs),
             ),
     };
   });
@@ -2883,7 +3140,18 @@ final class McpToolDispatcher {
       for (final c in currencies) (code: c.code, rateToAnchor: c.rateToAnchor),
     ]);
 
-    // 1. Pending reimbursable bills (excluding bills on hidden accounts)
+    // 1. Pending reimbursable bills (excluding bills or linked children on hidden accounts)
+    final hiddenLinkedForPlans = hiddenAssetIds.isEmpty
+        ? const <String>{}
+        : await _collectLinkedRecordIdsForAssets(
+            hiddenAssetIds.toList()..sort(),
+          );
+    final maskedLinkedForPlans =
+        (!settings.hideAssetMoney && maskedAmountAssetIds.isNotEmpty)
+        ? await _collectLinkedRecordIdsForAssets(
+            maskedAmountAssetIds.toList()..sort(),
+          )
+        : const <String>{};
     final reimbQuery = db.select(db.records)
       ..where((t) {
         Expression<bool> cond = t.type.isIn(<int>[
@@ -2901,7 +3169,10 @@ final class McpToolDispatcher {
     for (final r in reimbRows) {
       if (r.type == RecordType.reimbursable) {
         final fundId = effectiveReimburseAssetId(r.fromAssetId, r.assetId);
-        if (hiddenAssetIds.contains(fundId)) continue;
+        if (hiddenAssetIds.contains(fundId) ||
+            hiddenLinkedForPlans.contains(r.recordId)) {
+          continue;
+        }
         reimbBills.add(
           ReimburseBillInput(
             recordId: r.recordId,
@@ -2919,6 +3190,10 @@ final class McpToolDispatcher {
           ),
         );
       } else if (r.type == RecordType.reimburseReceipt) {
+        if (hiddenAssetIds.contains(r.assetId) ||
+            hiddenLinkedForPlans.contains(r.recordId)) {
+          continue;
+        }
         liveReceipts[r.recordId] = ReimburseReceiptInput(
           recordId: r.recordId,
           moneyMinor: r.moneyMinor,
@@ -2991,7 +3266,44 @@ final class McpToolDispatcher {
         ? const <RecordPeriod>[]
         : allPeriodicRules.skip(offset).take(limit).toList(growable: false);
 
-    // 5. Savings plans (`NP-SP-02`: global across all books; exclude hidden accounts)
+    // 5. Savings plans (`NP-SP-02`: global across all books; exclude hidden accounts
+    // and check historical check-in accounts for masking!)
+    final allSavingsCheckInRows = await db
+        .select(db.moneySavePlanRecords)
+        .get();
+    final savingsHistAssetIdsByPlan = <int, Set<int>>{};
+    for (final pr in allSavingsCheckInRows) {
+      final bucket = savingsHistAssetIdsByPlan.putIfAbsent(
+        pr.planId,
+        () => <int>{},
+      );
+      if (pr.fromAssetId > 0) bucket.add(pr.fromAssetId);
+      if (pr.toAssetId > 0) bucket.add(pr.toAssetId);
+    }
+    bool isSavingsPlanMoneyMasked(MoneySavePlan s) {
+      if (settings.hideAssetMoney) return true;
+      if (s.fromAssetId > 0 &&
+          (maskedAmountAssetIds.contains(s.fromAssetId) ||
+              hiddenAssetIds.contains(s.fromAssetId))) {
+        return true;
+      }
+      if (s.toAssetId > 0 &&
+          (maskedAmountAssetIds.contains(s.toAssetId) ||
+              hiddenAssetIds.contains(s.toAssetId))) {
+        return true;
+      }
+      final hist = savingsHistAssetIdsByPlan[s.id];
+      if (hist != null &&
+          hist.any(
+            (aid) =>
+                maskedAmountAssetIds.contains(aid) ||
+                hiddenAssetIds.contains(aid),
+          )) {
+        return true;
+      }
+      return false;
+    }
+
     final allSavingsPlans =
         (await (db.select(db.moneySavePlans)..orderBy([
                   (t) => OrderingTerm.asc(t.sort),
@@ -3046,8 +3358,9 @@ final class McpToolDispatcher {
         displayPrefs.hideOverviewHeader ||
         reimbOverview.pendingItems.any(
           (i) =>
-              i.fundingAssetId > 0 &&
-              maskedAmountAssetIds.contains(i.fundingAssetId),
+              (i.fundingAssetId > 0 &&
+                  maskedAmountAssetIds.contains(i.fundingAssetId)) ||
+              maskedLinkedForPlans.contains(i.recordId),
         );
     final anyItemMoneyHidden =
         settings.hideAssetMoney ||
@@ -3062,12 +3375,7 @@ final class McpToolDispatcher {
               (p.assetId > 0 && maskedAmountAssetIds.contains(p.assetId)) ||
               (p.assetId2 > 0 && maskedAmountAssetIds.contains(p.assetId2)),
         ) ||
-        pagedSavingsPlans.any(
-          (s) =>
-              (s.fromAssetId > 0 &&
-                  maskedAmountAssetIds.contains(s.fromAssetId)) ||
-              (s.toAssetId > 0 && maskedAmountAssetIds.contains(s.toAssetId)),
-        );
+        pagedSavingsPlans.any(isSavingsPlanMoneyMasked);
 
     return <String, Object?>{
       'limit': limit,
@@ -3090,7 +3398,8 @@ final class McpToolDispatcher {
               final hideReimbItem =
                   settings.hideAssetMoney ||
                   (item.fundingAssetId > 0 &&
-                      maskedAmountAssetIds.contains(item.fundingAssetId));
+                      maskedAmountAssetIds.contains(item.fundingAssetId)) ||
+                  maskedLinkedForPlans.contains(item.recordId);
               return <String, Object?>{
                 'record_id': item.recordId,
                 'book_id': item.bookId,
@@ -3230,11 +3539,7 @@ final class McpToolDispatcher {
               s.extraInfo,
               base: fallbackCurr,
             ).currency;
-            final hideSavings =
-                settings.hideAssetMoney ||
-                (s.fromAssetId > 0 &&
-                    maskedAmountAssetIds.contains(s.fromAssetId)) ||
-                (s.toAssetId > 0 && maskedAmountAssetIds.contains(s.toAssetId));
+            final hideSavings = isSavingsPlanMoneyMasked(s);
             return <String, Object?>{
               'id': s.id,
               'name': s.name,
@@ -3863,11 +4168,14 @@ final class McpToolDispatcher {
       value: value,
       targetDate: targetDate,
     );
+    final settings = await _loadAppSettings();
+    final hideMoney = settings.hideAssetMoney;
     return <String, Object?>{
       'id': id,
       'content': content,
-      'value_minor': value.storageMinor.toString(),
-      'value_decimal': value.decimal,
+      'value_minor': hideMoney ? null : value.storageMinor.toString(),
+      'value_decimal': hideMoney ? '***' : value.decimal,
+      if (hideMoney) 'money_hidden': true,
     };
   }
 
@@ -4043,6 +4351,7 @@ final class McpToolDispatcher {
   Future<void> _ensureRecordNotPlanLocked(
     LedgerRecord record, {
     required String actionLabel,
+    bool allowSettledAdvanceOrigin = false,
   }) async {
     if (isInstallmentGeneratedRecord(record.installment) ||
         record.type == RecordType.billInstallment ||
@@ -4059,8 +4368,9 @@ final class McpToolDispatcher {
         '预收/预支结算生成的子单不支持通过 MCP 直接$actionLabel',
       );
     }
-    if (record.type == RecordType.advanceIncome ||
-        record.type == RecordType.advanceExpense) {
+    if (!allowSettledAdvanceOrigin &&
+        (record.type == RecordType.advanceIncome ||
+            record.type == RecordType.advanceExpense)) {
       final childIds = await findAdvanceSettlementChildIds(db, record.recordId);
       if (extra.advance != null || childIds.isNotEmpty) {
         throw Failure(
@@ -4153,6 +4463,47 @@ final class McpToolDispatcher {
           ..add(feeChild.assetId)
           ..add(feeChild.fromAssetId)
           ..add(feeChild.toAssetId);
+      }
+    } else if (record.type == RecordType.fee) {
+      final feeParentId = rel.transferFee?.parentId.trim();
+      if (feeParentId != null && feeParentId.isNotEmpty) {
+        final parent = await _queries.getRecord(feeParentId);
+        if (parent != null) {
+          referencedAssetIds
+            ..add(parent.assetId)
+            ..add(parent.fromAssetId)
+            ..add(parent.toAssetId);
+        }
+      }
+    }
+
+    final extra = RecordExtra.parse(record.extraInfo);
+    final adbiOriginRaw = extra.raw['adbi_origin_id'];
+    if (adbiOriginRaw is String && adbiOriginRaw.trim().isNotEmpty) {
+      final advOrigin = await _queries.getRecord(adbiOriginRaw.trim());
+      if (advOrigin != null) {
+        referencedAssetIds
+          ..add(advOrigin.assetId)
+          ..add(advOrigin.fromAssetId)
+          ..add(advOrigin.toAssetId);
+      }
+    }
+    if (record.type == RecordType.advanceIncome ||
+        record.type == RecordType.advanceExpense) {
+      final advChildIds = <String>{
+        ...await findAdvanceSettlementChildIds(db, record.recordId),
+        if (extra.raw['adbi_settled_id'] is String &&
+            (extra.raw['adbi_settled_id'] as String).trim().isNotEmpty)
+          (extra.raw['adbi_settled_id'] as String).trim(),
+      };
+      for (final cid in advChildIds) {
+        final advChild = await _queries.getRecord(cid);
+        if (advChild != null) {
+          referencedAssetIds
+            ..add(advChild.assetId)
+            ..add(advChild.fromAssetId)
+            ..add(advChild.toAssetId);
+        }
       }
     }
 
@@ -4314,8 +4665,40 @@ final class McpToolDispatcher {
       links,
       book.id,
     ).map((a) => a.id).toSet();
+    final existingFeeAny = existing.type == RecordType.transfer
+        ? await _queries.feeChildOf(recordId)
+        : null;
+    final mutatesBalanceOrAccount =
+        args.containsKey('amount') ||
+        args.containsKey('target_amount') ||
+        args.containsKey('discount') ||
+        args.containsKey('fee') ||
+        args.containsKey('fee_from_target') ||
+        nextType != existing.type ||
+        nextAssetId != existing.assetId ||
+        nextFromAssetId != existing.fromAssetId ||
+        nextToAssetId != existing.toAssetId;
+    if (mutatesBalanceOrAccount) {
+      for (final aid in <int>[
+        existing.assetId,
+        existing.fromAssetId,
+        existing.toAssetId,
+        if (existingFeeAny != null) existingFeeAny.assetId,
+        nextAssetId,
+        nextFromAssetId,
+        nextToAssetId,
+      ]) {
+        if (aid != noRef && assetById[aid]?.status == AssetStatus.settled) {
+          throw Failure(
+            FailureCode.validation,
+            '已结清账户“${assetById[aid]?.name ?? aid}”的历史账单禁止修改金额、优惠、手续费、类型或换绑账户',
+          );
+        }
+      }
+    }
     final mutatesBalanceFields =
         args.containsKey('amount') ||
+        args.containsKey('target_amount') ||
         args.containsKey('discount') ||
         args.containsKey('fee') ||
         args.containsKey('fee_from_target') ||
@@ -4378,6 +4761,52 @@ final class McpToolDispatcher {
                     normalizeCurrency(existingSnap.sourceCode) ??
                     baseCurrency)
               : baseCurrency);
+    final secondaryCurrencyForUpdate = nextType == RecordType.transfer
+        ? (normalizeCurrency(secondaryAsset?.currency) ?? baseCurrency)
+        : null;
+
+    if (args.containsKey('currency') && args['currency'] != null) {
+      final rawCurr = _reqRawString(args['currency'], 'currency');
+      final explicitCurr = normalizeCurrency(rawCurr);
+      if (explicitCurr == null) {
+        throw Failure(
+          FailureCode.validation,
+          'INVALID_ARGUMENT: 无效的币种代码：$rawCurr',
+        );
+      }
+      if (explicitCurr != primaryCurrency) {
+        throw Failure(
+          FailureCode.validation,
+          'INVALID_ARGUMENT: 参数 currency ($explicitCurr) 与目标账户币种 ($primaryCurrency) 不一致',
+        );
+      }
+    }
+
+    final hasExplicitTargetAmount =
+        args.containsKey('target_amount') && args['target_amount'] != null;
+    if (hasExplicitTargetAmount && nextType != RecordType.transfer) {
+      throw const Failure(
+        FailureCode.validation,
+        'INVALID_ARGUMENT: 参数 target_amount 仅适用于转账账单',
+      );
+    }
+    final Money? explicitTargetMoney = hasExplicitTargetAmount
+        ? _parseStrictMoney(
+            args['target_amount'],
+            fieldName: 'target_amount',
+            currency: secondaryCurrencyForUpdate!,
+          )
+        : null;
+
+    final oldPrimaryCurrency = _resolveRecordPrimaryCurrency(
+      existing,
+      assetById,
+    );
+    final oldTargetCurrency = existing.type == RecordType.transfer
+        ? (normalizeCurrency(existingSnap?.assetCode) ??
+              normalizeCurrency(assetById[existing.toAssetId]?.currency) ??
+              oldPrimaryCurrency)
+        : null;
 
     final oldFundId = existing.type == RecordType.reimbursable
         ? effectiveReimburseAssetId(existing.fromAssetId, existing.assetId)
@@ -4395,6 +4824,68 @@ final class McpToolDispatcher {
         oldSnapSource != oldSnapAsset;
     final hasExplicitAmount =
         args.containsKey('amount') && args['amount'] != null;
+    final hasExistingPositiveDiscount =
+        existing.discountMinor != null && existing.discountMinor! > BigInt.zero;
+
+    // [P0-01] Guard against silent re-denomination (`moneyMinor` copied verbatim
+    // onto a different currency code) when changing accounts across currencies!
+    if (nextType == RecordType.transfer) {
+      if (primaryCurrency != oldPrimaryCurrency) {
+        if (!hasExplicitAmount) {
+          throw Failure(
+            FailureCode.validation,
+            'INVALID_ARGUMENT: 转出账户币种已由 $oldPrimaryCurrency 变更为 $primaryCurrency，请显式传入新币种下的 amount（及 currency: "$primaryCurrency"）',
+          );
+        }
+        if (hasExistingPositiveDiscount && !args.containsKey('discount')) {
+          throw Failure(
+            FailureCode.validation,
+            'INVALID_ARGUMENT: 转出账户币种已由 $oldPrimaryCurrency 变更为 $primaryCurrency 且原账单含优惠金额，请显式传入新币种下的 discount（或传 "0" 清空）',
+          );
+        }
+      }
+      final prevToCurr = oldTargetCurrency ?? oldPrimaryCurrency;
+      if (secondaryCurrencyForUpdate != prevToCurr &&
+          !hasExplicitAmount &&
+          explicitTargetMoney == null) {
+        throw Failure(
+          FailureCode.validation,
+          'INVALID_ARGUMENT: 转入账户币种已由 $prevToCurr 变更为 $secondaryCurrencyForUpdate，请显式传入 amount 或 target_amount 以确认跨币种转账金额',
+        );
+      }
+    } else if (!isCrossCurrencySourceBill) {
+      if (primaryCurrency != oldPrimaryCurrency) {
+        if (!hasExplicitAmount) {
+          throw Failure(
+            FailureCode.validation,
+            'INVALID_ARGUMENT: 账户币种已由 $oldPrimaryCurrency 变更为 $primaryCurrency，请显式传入新币种下的 amount（及 currency: "$primaryCurrency"）',
+          );
+        }
+        if ((nextType == RecordType.expense || nextType == RecordType.income) &&
+            hasExistingPositiveDiscount &&
+            !args.containsKey('discount')) {
+          throw Failure(
+            FailureCode.validation,
+            'INVALID_ARGUMENT: 账户币种已由 $oldPrimaryCurrency 变更为 $primaryCurrency 且原账单含优惠金额，请显式传入新币种下的 discount（或传 "0" 清空）',
+          );
+        }
+      }
+    } else if (primaryCurrency != oldSnapAsset && !hasExplicitAmount) {
+      if (args.containsKey('discount')) {
+        throw Failure(
+          FailureCode.validation,
+          'INVALID_ARGUMENT: 跨币种账单更换账户币种（$oldSnapAsset -> $primaryCurrency）并同时修改优惠金额时，请显式传入新币种下的 amount',
+        );
+      }
+      if (hasExistingPositiveDiscount &&
+          nextType != RecordType.expense &&
+          nextType != RecordType.income) {
+        throw Failure(
+          FailureCode.validation,
+          'INVALID_ARGUMENT: 含优惠金额的跨币种账单更换账户币种（$oldSnapAsset -> $primaryCurrency）并切换账单类型时，请显式传入新币种下的 amount',
+        );
+      }
+    }
 
     final Money? explicitDiscount;
     if (args.containsKey('discount')) {
@@ -4434,6 +4925,17 @@ final class McpToolDispatcher {
         (oldFundId == newFundId ||
             (isCrossCurrencySourceBill && primaryCurrency == oldSnapAsset));
 
+    // [P0-01] When an explicit cross-currency source bill (`sc != oldAc`, e.g.
+    // `$100 USD -> ¥720 CNY`) swaps its target card to a DIFFERENT currency
+    // (`primaryCurrency != oldSnapAsset`, e.g. `EUR` or `USD`) without explicit
+    // `amount`/`discount`, preserve `(sc, sm)` and recompute `billSnapshot`!
+    final rebindCrossCurrencyTargetCard =
+        isCrossCurrencySourceBill &&
+        nextType != RecordType.transfer &&
+        !hasExplicitAmount &&
+        !args.containsKey('discount') &&
+        primaryCurrency != oldSnapAsset;
+
     RateTable? lazyRates;
     Future<RateTable> ensureRates() async {
       if (lazyRates != null) return lazyRates!;
@@ -4453,6 +4955,37 @@ final class McpToolDispatcher {
       );
     } else if (preserveSameCurrencySnap || !isCrossCurrencySourceBill) {
       money = Money.minor(existing.moneyMinor, primaryCurrency);
+    } else if (rebindCrossCurrencyTargetCard) {
+      final srcGross = existingSnap.sourceGross;
+      final srcDisc =
+          ((nextType == RecordType.expense || nextType == RecordType.income) &&
+              hasExistingPositiveDiscount)
+          ? existing.discountMinor!
+          : BigInt.zero;
+      final netSourceMinor = srcGross > srcDisc
+          ? srcGross - srcDisc
+          : BigInt.zero;
+      if (oldSnapSource == primaryCurrency) {
+        money = Money.minor(netSourceMinor, primaryCurrency);
+      } else {
+        final rates = await ensureRates();
+        rates.requireValidRate(oldSnapSource);
+        rates.requireValidRate(primaryCurrency);
+        final convertedAmt = netSourceMinor <= BigInt.zero
+            ? BigInt.zero
+            : rates.convertStrict(
+                netSourceMinor,
+                oldSnapSource,
+                primaryCurrency,
+              );
+        if (convertedAmt > maxKeypadAmountMinor) {
+          throw const Failure(
+            FailureCode.validation,
+            '折算后金额不能超过 88888888888.00',
+          );
+        }
+        money = Money.minor(convertedAmt, primaryCurrency);
+      }
     } else {
       final oldAssetNet = existingSnap.assetNet ?? existing.moneyMinor;
       if (oldSnapAsset == primaryCurrency) {
@@ -4484,7 +5017,7 @@ final class McpToolDispatcher {
     } else if (existing.discountMinor == null ||
         existing.discountMinor! <= BigInt.zero) {
       discount = null;
-    } else if (preserveSameCurrencySnap) {
+    } else if (preserveSameCurrencySnap || rebindCrossCurrencyTargetCard) {
       discount = Money.minor(
         existing.discountMinor!,
         oldSnapSource ?? primaryCurrency,
@@ -4518,7 +5051,7 @@ final class McpToolDispatcher {
     if (nextType == RecordType.expense ||
         nextType == RecordType.income ||
         nextType == RecordType.transfer) {
-      if (!preserveSameCurrencySnap) {
+      if (!preserveSameCurrencySnap && !rebindCrossCurrencyTargetCard) {
         final discMinor = discount?.storageMinor ?? BigInt.zero;
         if (money.storageMinor + discMinor <= BigInt.zero) {
           throw const Failure(FailureCode.validation, '金额须大于 0');
@@ -4526,21 +5059,46 @@ final class McpToolDispatcher {
         if (money.storageMinor + discMinor > maxKeypadAmountMinor) {
           throw const Failure(FailureCode.validation, '金额不能超过 88888888888.00');
         }
+      } else if (rebindCrossCurrencyTargetCard) {
+        if (existingSnap.sourceGross <= BigInt.zero) {
+          throw const Failure(FailureCode.validation, '金额须大于 0');
+        }
+        if (existingSnap.sourceGross > maxKeypadAmountMinor ||
+            money.storageMinor > maxKeypadAmountMinor) {
+          throw const Failure(FailureCode.validation, '金额不能超过 88888888888.00');
+        }
       }
     } else if (money.units <= BigInt.zero) {
       throw const Failure(FailureCode.validation, '金额须大于 0');
     }
 
-    final existingFee = nextType == RecordType.transfer
-        ? await _queries.feeChildOf(recordId)
-        : null;
+    final existingFee = nextType == RecordType.transfer ? existingFeeAny : null;
+    final oldFeeFromTarget = existingRel.transferFee?.feeFromTarget ?? false;
+    final oldFeeAssetId = existingFee != null
+        ? existingFee.assetId
+        : (oldFeeFromTarget ? existing.toAssetId : existing.fromAssetId);
+    final oldFeeCurrency = existingFee != null
+        ? _resolveRecordPrimaryCurrency(existingFee, assetById)
+        : (oldFeeAssetId != noRef
+              ? (normalizeCurrency(assetById[oldFeeAssetId]?.currency) ??
+                    baseCurrency)
+              : oldPrimaryCurrency);
     final feeFromTarget =
         _optBool(args['fee_from_target'], 'fee_from_target') ??
-        existingRel.transferFee?.feeFromTarget ??
-        false;
+        oldFeeFromTarget;
     final feeCurrency = feeFromTarget
         ? (normalizeCurrency(secondaryAsset?.currency) ?? baseCurrency)
         : primaryCurrency;
+    if (nextType == RecordType.transfer &&
+        existingFee != null &&
+        existingFee.moneyMinor > BigInt.zero &&
+        feeCurrency != oldFeeCurrency &&
+        !args.containsKey('fee')) {
+      throw Failure(
+        FailureCode.validation,
+        'INVALID_ARGUMENT: 手续费承担账户币种已由 $oldFeeCurrency 变更为 $feeCurrency，请显式传入新币种下的 fee（或传 "0" 清空）',
+      );
+    }
     final Money? fee;
     if (nextType != RecordType.transfer) {
       if (args.containsKey('fee')) {
@@ -4663,9 +5221,11 @@ final class McpToolDispatcher {
           : BigInt.zero;
       if (primaryCurrency == baseCurrency &&
           secondaryCurrency == baseCurrency &&
-          nextDiscMinor <= BigInt.zero) {
+          nextDiscMinor <= BigInt.zero &&
+          explicitTargetMoney == null) {
         existingExtra.currency = null;
-      } else if (existing.type == RecordType.transfer &&
+      } else if (explicitTargetMoney == null &&
+          existing.type == RecordType.transfer &&
           existing.fromAssetId == nextFromAssetId &&
           existing.toAssetId == nextToAssetId &&
           money.storageMinor == existing.moneyMinor &&
@@ -4685,9 +5245,24 @@ final class McpToolDispatcher {
           explicitPrimaryCurrency: primaryCurrency,
           fee: fee,
           feeCurrency: feeCurrency,
+          explicitTargetMoney: explicitTargetMoney,
         );
         existingExtra.currency = freshExtra.currency;
       }
+    } else if (rebindCrossCurrencyTargetCard) {
+      final rates = await ensureRates();
+      final srcDisc = discount?.storageMinor;
+      existingExtra.currency = billSnapshot(
+        source: oldSnapSource,
+        sourceMinor: existingSnap.sourceGross,
+        account: primaryCurrency,
+        assetMinor: money.storageMinor,
+        discountMinor: srcDisc != null && srcDisc > BigInt.zero
+            ? srcDisc
+            : null,
+        rates: rates,
+        strict: true,
+      );
     } else if (!preserveSameCurrencySnap) {
       final freshExtra = await _buildWriteCurrencyExtra(
         recordType: nextType,
@@ -4715,6 +5290,7 @@ final class McpToolDispatcher {
           (originFundId != noRef
               ? normalizeCurrency(assetById[originFundId]?.currency)
               : null) ??
+          normalizeCurrency(existingSnap?.sourceCode) ??
           baseCurrency;
       final finalSnap = existingExtra.currency;
       final nextAc = normalizeCurrency(finalSnap?.assetCode) ?? primaryCurrency;
@@ -4746,10 +5322,18 @@ final class McpToolDispatcher {
           ? finalSnap.assetNet!.abs()
           : money.storageMinor.abs();
       if (newNetMinor < minAllowedNet) {
-        throw Failure(
-          FailureCode.validation,
-          '账单金额不能小于累计已退款与已报销金额（${Money.minor(minAllowedNet, originCurrency).decimal}）',
+        final settingsForErr = await _loadAppSettings();
+        final prefsForErr = await _loadAssetDisplayPrefs();
+        final maskMinErr = _isRecordMoneyMasked(
+          existing,
+          settingsForErr,
+          prefsForErr,
+          assetById: assetById,
         );
+        final minLabel = maskMinErr
+            ? '***'
+            : Money.minor(minAllowedNet, originCurrency).decimal;
+        throw Failure(FailureCode.validation, '账单金额不能小于累计已退款与已报销金额（$minLabel）');
       }
     }
 
@@ -4783,15 +5367,39 @@ final class McpToolDispatcher {
     final savedCurrency = updated != null
         ? _resolveRecordPrimaryCurrency(updated, assetById)
         : primaryCurrency;
+    final settings = await _loadAppSettings();
+    final displayPrefs = await _loadAssetDisplayPrefs();
+    final maskedLinkedForUpdate =
+        (!settings.hideAssetMoney &&
+            displayPrefs.hiddenAmountAssetIds.isNotEmpty)
+        ? await _collectLinkedRecordIdsForAssets(
+            displayPrefs.hiddenAmountAssetIds.toList()..sort(),
+          )
+        : const <String>{};
+    final hideUpdateMoney =
+        settings.hideAssetMoney ||
+        (updated != null &&
+            _isRecordMoneyMasked(
+              updated,
+              settings,
+              displayPrefs,
+              assetById: assetById,
+              extraMaskedRecordIds: maskedLinkedForUpdate,
+            ));
     return <String, Object?>{
       'record_id': recordId,
       'updated': true,
       'currency': savedCurrency,
-      'money_minor': (updated?.moneyMinor ?? money.storageMinor).toString(),
-      'money_decimal': Money.minor(
-        updated?.moneyMinor ?? money.storageMinor,
-        savedCurrency,
-      ).decimal,
+      'money_minor': hideUpdateMoney
+          ? null
+          : (updated?.moneyMinor ?? money.storageMinor).toString(),
+      'money_decimal': hideUpdateMoney
+          ? '***'
+          : Money.minor(
+              updated?.moneyMinor ?? money.storageMinor,
+              savedCurrency,
+            ).decimal,
+      if (hideUpdateMoney) 'money_hidden': true,
       'remark': updated?.remark ?? remark,
     };
   }
@@ -4937,6 +5545,7 @@ final class McpToolDispatcher {
         (originFundId != noRef
             ? normalizeCurrency(assetById[originFundId]?.currency)
             : null) ??
+        normalizeCurrency(originSnap?.sourceCode) ??
         baseCurrency;
     if (targetAsset != null) {
       final targetCurrency =
@@ -4968,13 +5577,27 @@ final class McpToolDispatcher {
       origin,
       currency,
     );
+    final settings = await _loadAppSettings();
+    final displayPrefs = await _loadAssetDisplayPrefs();
+    final hideRefundMoney =
+        _isRecordMoneyMasked(
+          origin,
+          settings,
+          displayPrefs,
+          assetById: assetById,
+        ) ||
+        (targetAssetId != noRef &&
+            displayPrefs.hiddenAmountAssetIds.contains(targetAssetId));
     if (alreadySettled + amount.storageMinor > originNetMinor) {
       final remaining = originNetMinor > alreadySettled
           ? originNetMinor - alreadySettled
           : BigInt.zero;
+      final remLabel = hideRefundMoney
+          ? '***'
+          : Money.minor(remaining, currency).decimal;
       throw Failure(
         FailureCode.validation,
-        '累计退款与报销金额不能超过原账单实付金额（当前剩余可退额度：${Money.minor(remaining, currency).decimal}）',
+        '累计退款与报销金额不能超过原账单实付金额（当前剩余可退额度：$remLabel）',
       );
     }
 
@@ -5003,8 +5626,9 @@ final class McpToolDispatcher {
       'refund_record_id': refundRecordId,
       'origin_id': originId,
       'currency': currency,
-      'amount_minor': amount.storageMinor.toString(),
-      'amount_decimal': amount.decimal,
+      'amount_minor': hideRefundMoney ? null : amount.storageMinor.toString(),
+      'amount_decimal': hideRefundMoney ? '***' : amount.decimal,
+      if (hideRefundMoney) 'money_hidden': true,
       'asset_id': targetAssetId == noRef ? null : targetAssetId,
     };
   }
@@ -5066,6 +5690,7 @@ final class McpToolDispatcher {
         (originFundId != noRef
             ? normalizeCurrency(assetById[originFundId]?.currency)
             : null) ??
+        normalizeCurrency(originSnap?.sourceCode) ??
         baseCurrency;
     if (targetAsset != null) {
       final targetCurrency =
@@ -5097,13 +5722,27 @@ final class McpToolDispatcher {
       origin,
       currency,
     );
+    final settings = await _loadAppSettings();
+    final displayPrefs = await _loadAssetDisplayPrefs();
+    final hideReimbMoney =
+        _isRecordMoneyMasked(
+          origin,
+          settings,
+          displayPrefs,
+          assetById: assetById,
+        ) ||
+        (targetAssetId != noRef &&
+            displayPrefs.hiddenAmountAssetIds.contains(targetAssetId));
     if (alreadySettled + amount.storageMinor > originNetMinor) {
       final remaining = originNetMinor > alreadySettled
           ? originNetMinor - alreadySettled
           : BigInt.zero;
+      final remLabel = hideReimbMoney
+          ? '***'
+          : Money.minor(remaining, currency).decimal;
       throw Failure(
         FailureCode.validation,
-        '累计报销与退款金额不能超过原报销单金额（当前剩余待报额度：${Money.minor(remaining, currency).decimal}）',
+        '累计报销与退款金额不能超过原报销单金额（当前剩余待报额度：$remLabel）',
       );
     }
 
@@ -5132,8 +5771,9 @@ final class McpToolDispatcher {
       'receipt_record_id': receiptRecordId,
       'origin_id': originId,
       'currency': currency,
-      'amount_minor': amount.storageMinor.toString(),
-      'amount_decimal': amount.decimal,
+      'amount_minor': hideReimbMoney ? null : amount.storageMinor.toString(),
+      'amount_decimal': hideReimbMoney ? '***' : amount.decimal,
+      if (hideReimbMoney) 'money_hidden': true,
       'asset_id': targetAssetId == noRef ? null : targetAssetId,
     };
   }
@@ -5153,7 +5793,11 @@ final class McpToolDispatcher {
       throw Failure(FailureCode.validation, '找不到待删除的账单：$recordId');
     }
 
-    await _ensureRecordNotPlanLocked(existing, actionLabel: '删除');
+    await _ensureRecordNotPlanLocked(
+      existing,
+      actionLabel: '删除',
+      allowSettledAdvanceOrigin: true,
+    );
     if (const <int>{
       RecordType.borrowIn,
       RecordType.lendOut,
@@ -5611,6 +6255,7 @@ final class McpToolDispatcher {
     required String explicitPrimaryCurrency,
     Money? fee,
     String? feeCurrency,
+    Money? explicitTargetMoney,
   }) async {
     final extra = RecordExtra();
     final primaryCurrency =
@@ -5623,6 +6268,14 @@ final class McpToolDispatcher {
           ? discount.storageMinor
           : BigInt.zero;
       final grossOutMinor = netMoney.storageMinor + discMinor;
+      if (explicitTargetMoney != null && primaryCurrency == secondaryCurrency) {
+        if (explicitTargetMoney.storageMinor != grossOutMinor) {
+          throw const Failure(
+            FailureCode.validation,
+            'INVALID_ARGUMENT: 同币种转账 target_amount 须等于转出净额加优惠金额',
+          );
+        }
+      }
       if (primaryCurrency == baseCurrency &&
           secondaryCurrency == baseCurrency &&
           discMinor <= BigInt.zero) {
@@ -5645,13 +6298,15 @@ final class McpToolDispatcher {
           feeCurrency != baseCurrency) {
         rates.convertStrict(fee.storageMinor, feeCurrency, baseCurrency);
       }
-      final convertedMinor = primaryCurrency == secondaryCurrency
-          ? grossOutMinor
-          : rates.convertStrict(
-              grossOutMinor,
-              primaryCurrency,
-              secondaryCurrency,
-            );
+      final convertedMinor = explicitTargetMoney != null
+          ? explicitTargetMoney.storageMinor
+          : (primaryCurrency == secondaryCurrency
+                ? grossOutMinor
+                : rates.convertStrict(
+                    grossOutMinor,
+                    primaryCurrency,
+                    secondaryCurrency,
+                  ));
       if (grossOutMinor > BigInt.zero && convertedMinor <= BigInt.zero) {
         throw const Failure(
           FailureCode.validation,
@@ -5913,6 +6568,110 @@ final class McpToolDispatcher {
     }
   }
 
+  bool _isRecordMoneyMasked(
+    LedgerRecord r,
+    AppSettings settings,
+    AssetListDisplayPrefs displayPrefs, {
+    Map<int, Asset>? assetById,
+    Set<String> extraMaskedRecordIds = const <String>{},
+  }) {
+    if (settings.hideAssetMoney) return true;
+    if (extraMaskedRecordIds.contains(r.recordId)) return true;
+    final hiddenIds = displayPrefs.hiddenAmountAssetIds;
+    bool isMaskedAsset(int aid) {
+      if (aid == noRef) return false;
+      if (hiddenIds.contains(aid)) return true;
+      if (assetById != null && assetById[aid]?.status == AssetStatus.hidden) {
+        return true;
+      }
+      return false;
+    }
+
+    return isMaskedAsset(r.assetId) ||
+        isMaskedAsset(r.fromAssetId) ||
+        isMaskedAsset(r.toAssetId);
+  }
+
+  Future<Set<String>> _collectLinkedRecordIdsForAssets(
+    List<int> sortedAssetIds,
+  ) async {
+    if (sortedAssetIds.isEmpty) return const <String>{};
+    final ph = List<String>.filled(sortedAssetIds.length, '?').join(',');
+    final vars = <Variable>[
+      for (var rep = 0; rep < 3; rep++)
+        for (final aid in sortedAssetIds) Variable.withInt(aid),
+    ];
+    final rows = await db
+        .customSelect(
+          'SELECT record_id, type, rel_info, extra_info FROM record '
+          'WHERE asset_id IN ($ph) OR from_asset_id IN ($ph) OR to_asset_id IN ($ph)',
+          variables: vars,
+        )
+        .get();
+    final out = <String>{};
+    final advanceOriginIds = <String>{};
+    final transferParentIds = <String>{};
+    for (final row in rows) {
+      final recId = row.read<String>('record_id');
+      final recType = row.read<int>('type');
+      out.add(recId);
+      if (recType == RecordType.advanceIncome ||
+          recType == RecordType.advanceExpense) {
+        advanceOriginIds.add(recId);
+      } else if (recType == RecordType.transfer) {
+        transferParentIds.add(recId);
+      }
+      final rawRel = row.read<String?>('rel_info');
+      if (rawRel != null && rawRel.isNotEmpty) {
+        try {
+          final rel = RecordRelations.parse(rawRel);
+          if (rel.refunds?.originId case final oid?
+              when oid.trim().isNotEmpty) {
+            out.add(oid.trim());
+          }
+          if (rel.reimbursements?.originId case final oid?
+              when oid.trim().isNotEmpty) {
+            out.add(oid.trim());
+          }
+          if (rel.transferFee?.parentId case final pid?
+              when pid.trim().isNotEmpty) {
+            out.add(pid.trim());
+          }
+          for (final c in rel.refunds?.children ?? const <LinkedBill>[]) {
+            if (c.billId.trim().isNotEmpty) out.add(c.billId.trim());
+          }
+          for (final c
+              in rel.reimbursements?.children ?? const <LinkedBill>[]) {
+            if (c.billId.trim().isNotEmpty) out.add(c.billId.trim());
+          }
+        } on Failure {}
+      }
+      final rawExtra = row.read<String?>('extra_info');
+      if (rawExtra != null && rawExtra.isNotEmpty) {
+        try {
+          final extra = RecordExtra.parse(rawExtra);
+          final adbiOrigin = extra.raw['adbi_origin_id'];
+          if (adbiOrigin is String && adbiOrigin.trim().isNotEmpty) {
+            out.add(adbiOrigin.trim());
+          }
+          final adbiSettled = extra.raw['adbi_settled_id'];
+          if (adbiSettled is String && adbiSettled.trim().isNotEmpty) {
+            out.add(adbiSettled.trim());
+          }
+        } on Failure {}
+      }
+    }
+    for (final oid in advanceOriginIds) {
+      final advChildren = await findAdvanceSettlementChildIds(db, oid);
+      out.addAll(advChildren);
+    }
+    for (final pid in transferParentIds) {
+      final feeChild = await _queries.feeChildOf(pid);
+      if (feeChild != null) out.add(feeChild.recordId);
+    }
+    return out;
+  }
+
   Map<String, Object?> _serializeRecordSummary(
     LedgerRecord r, {
     required Map<int, AccountBook> bookById,
@@ -5920,6 +6679,7 @@ final class McpToolDispatcher {
     required Map<int, Asset> assetById,
     required List<String> tagIds,
     required Map<String, Tag> tagById,
+    bool hideMoney = false,
   }) {
     final rawSnap = RecordExtra.parse(r.extraInfo).currency;
     final snap = (rawSnap != null && rawSnap.isValid) ? rawSnap : null;
@@ -5945,21 +6705,26 @@ final class McpToolDispatcher {
     final fromObj = r.fromAssetId == noRef ? null : assetById[r.fromAssetId];
     final toObj = r.toAssetId == noRef ? null : assetById[r.toAssetId];
 
-    // Historical records referencing hidden accounts (`status == 1`) preserve
-    // display names ONLY (never leaking account balances or hidden account IDs).
     return <String, Object?>{
       'record_id': r.recordId,
       'book_id': r.accountBookId,
       'book_name': bookById[r.accountBookId]?.name,
       'type': r.type,
       'type_name': RecordType.names[r.type] ?? '${r.type}',
-      'money_minor': r.moneyMinor.toString(),
-      'decimal': Money.minor(r.moneyMinor, currency).decimal,
-      'money_decimal': Money.minor(r.moneyMinor, currency).decimal,
-      'discount_minor': r.discountMinor?.toString(),
+      if (hideMoney) 'money_hidden': true,
+      'money_minor': hideMoney ? null : r.moneyMinor.toString(),
+      'decimal': hideMoney
+          ? '***'
+          : Money.minor(r.moneyMinor, currency).decimal,
+      'money_decimal': hideMoney
+          ? '***'
+          : Money.minor(r.moneyMinor, currency).decimal,
+      'discount_minor': hideMoney ? null : r.discountMinor?.toString(),
       'discount_decimal': r.discountMinor == null
           ? null
-          : Money.minor(r.discountMinor!, discountCurrency).decimal,
+          : (hideMoney
+                ? '***'
+                : Money.minor(r.discountMinor!, discountCurrency).decimal),
       if (r.discountMinor != null && discountCurrency != currency)
         'discount_currency': discountCurrency,
       'currency': currency,
@@ -5968,11 +6733,10 @@ final class McpToolDispatcher {
           (targetCurrency != currency ||
               targetMinor != r.moneyMinor)) ...<String, Object?>{
         'target_currency': targetCurrency,
-        'target_money_minor': targetMinor.toString(),
-        'target_money_decimal': Money.minor(
-          targetMinor,
-          targetCurrency,
-        ).decimal,
+        'target_money_minor': hideMoney ? null : targetMinor.toString(),
+        'target_money_decimal': hideMoney
+            ? '***'
+            : Money.minor(targetMinor, targetCurrency).decimal,
       },
       'category_id': r.recordCatId == noRef ? null : r.recordCatId,
       'category_name': r.recordCatId == noRef

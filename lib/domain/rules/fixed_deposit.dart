@@ -659,6 +659,39 @@ BigInt recordlessFixedDepositPrincipalMinor(String? fixedDepositInfo) {
   }
 }
 
+/// Extracts timestamped Mode B1 fixed-deposit principal anchors (`timeMs`,
+/// `amountMinor` in host account currency) for deposits that incremented
+/// `asset.balance_minor` without creating a `type = 4` adjustment record (`P-02`).
+/// Returned sorted newest-first (`timeMs DESC`).
+List<({int timeMs, BigInt amountMinor})> recordlessFixedDepositAnchors(
+  String? fixedDepositInfo,
+) {
+  if (fixedDepositInfo == null || fixedDepositInfo.trim().isEmpty) {
+    return const [];
+  }
+  try {
+    final items = decodeFixedDepositList(fixedDepositInfo);
+    final anchors = <({int timeMs, BigInt amountMinor})>[];
+    for (final item in items) {
+      if (item.fromAssetId == noRef &&
+          item.updateAssetBalance &&
+          (item.adjustRecordId == null ||
+              item.adjustRecordId!.trim().isEmpty) &&
+          item.depositDate > 0 &&
+          item.resolvedAssetMoneyMinor > BigInt.zero) {
+        anchors.add((
+          timeMs: item.depositDate,
+          amountMinor: item.resolvedAssetMoneyMinor,
+        ));
+      }
+    }
+    anchors.sort((a, b) => b.timeMs.compareTo(a.timeMs));
+    return anchors;
+  } on Object {
+    return const [];
+  }
+}
+
 /// Sorts items by `(status ASC, dueDate ASC)` (`docs/modules/fixed-deposit.md` R5).
 List<T> sortFixedDeposits<T>(
   Iterable<T> entries, {

@@ -263,7 +263,9 @@ void save_persisted_entries(const std::vector<LinuxReminderEntry>& entries) {
   g_autoptr(GError) error = nullptr;
   if (!g_key_file_save_to_file(key_file, path, &error)) {
     g_clear_error(&error);
+    return;
   }
+  g_chmod(path, 0600);
 }
 
 gint64 compute_earliest_pending_ms(

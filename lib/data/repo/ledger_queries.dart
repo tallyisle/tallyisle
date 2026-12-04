@@ -177,6 +177,16 @@ final class LedgerQueries {
     if (rows.isEmpty) return null;
     return db.records.map(rows.first.data);
   }
+
+  Stream<LedgerRecord?> watchFeeChildOf(String parentId) => db
+      .customSelect(
+        "SELECT * FROM record WHERE type = 12 "
+        "AND json_extract(rel_info, '\$.ltfeei.tfobid') = ?",
+        variables: [Variable.withString(parentId)],
+        readsFrom: {db.records},
+      )
+      .watch()
+      .map((rows) => rows.isEmpty ? null : db.records.map(rows.first.data));
 }
 
 StatEntry statEntryOf(LedgerRecord r) => StatEntry(

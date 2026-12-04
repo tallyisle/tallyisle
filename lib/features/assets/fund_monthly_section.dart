@@ -272,7 +272,9 @@ class _FundMonthlyAccordionCard extends ConsumerWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
-    final hideAmount = watchIsAssetAmountHidden(ref, asset.id);
+    final hideAmount =
+        asset.status == AssetStatus.hidden ||
+        watchIsAssetAmountHidden(ref, asset.id);
     final p = item.period;
     final net = item.netDelta;
     final isCreditFallback = asset.type == AssetType.credit;

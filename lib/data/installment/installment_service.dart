@@ -310,45 +310,15 @@ final class InstallmentService {
         ),
       );
 
-      final asset = await (db.select(
-        db.assets,
-      )..where((t) => t.id.equals(inst.assetId))).getSingleOrNull();
-      if (asset != null && asset.type == AssetType.credit) {
-        final credited = parseCreditedPeriods(
-          inst.credited,
-          maxPeriod: inst.periods,
-        );
-        final schedule = buildInstallmentSchedule(
-          installmentId: inst.id,
-          principalMinor: inst.principalMinor,
-          periods: inst.periods,
-          chargeMinor: inst.chargeMinor,
-          chargeWay: inst.chargeWay,
-          calWay: inst.calWay,
-          remainderIn: inst.remainderIn,
-          startDateMs: inst.startDate,
-          creditedPeriods: credited,
-        );
-        final progress = computeInstallmentProgress(
-          schedule: schedule,
-          principalMinor: inst.principalMinor,
-          chargeMinor: inst.chargeMinor,
-          startDateMs: inst.startDate,
-          currentNextPeriod: inst.nextPeriod,
-        );
-        final updatedCredit = syncCreditInfoInstallment(
-          currentCreditInfoJson: asset.creditInfo,
-          installmentId: inst.id,
-          remainingPrincipalMinor: progress.remainingPrincipalMinor,
-          remainingFeeMinor: progress.remainingFeeMinor,
-          isFinished: progress.isFinished,
-          principalCounted: extra.principalCounted,
-          interestCounted: extra.interestCounted,
-        );
-        await (db.update(db.assets)..where((t) => t.id.equals(asset.id))).write(
-          AssetsCompanion(creditInfo: Value(updatedCredit)),
-        );
-      }
+      final credited = parseCreditedPeriods(
+        inst.credited,
+        maxPeriod: inst.periods,
+      );
+      await _syncCreditAssetByLiveRecordsInTx(
+        inst,
+        credited,
+        overrideExi: extra.encode(),
+      );
 
       return '$installmentId';
     },
@@ -379,13 +349,18 @@ final class InstallmentService {
       if (targetPeriod < 1 || targetPeriod > inst.periods) {
         throw const Failure(FailureCode.validation, '该分期已全部入账');
       }
-      if (extra.settledEarly &&
-          extra.settledPeriod != null &&
-          targetPeriod > extra.settledPeriod!) {
-        throw Failure(
-          FailureCode.validation,
-          '该期已随第 ${extra.settledPeriod} 期合并提前结清，无需单独入账',
-        );
+      if (extra.settledEarly && extra.settledPeriod != null) {
+        final mergedSet = extra.settledMergedPeriods;
+        final blockedByEarlySettle = mergedSet != null
+            ? (targetPeriod != extra.settledPeriod! &&
+                  mergedSet.contains(targetPeriod))
+            : targetPeriod > extra.settledPeriod!;
+        if (blockedByEarlySettle) {
+          throw Failure(
+            FailureCode.validation,
+            '该期已随第 ${extra.settledPeriod} 期合并提前结清，无需单独入账',
+          );
+        }
       }
 
       final alreadyCredited = credited.contains(targetPeriod);
@@ -680,14 +655,8 @@ final class InstallmentService {
         ),
       );
 
-      await _syncCreditAssetInTx(
-        assetId: inst.assetId,
-        installmentId: inst.id,
-        exi: inst.exi,
-        remainingPrincipalMinor: progress.remainingPrincipalMinor,
-        remainingFeeMinor: progress.remainingFeeMinor,
-        isFinished: progress.isFinished,
-      );
+      final sortedCredited = creditedSet.toList()..sort();
+      await _syncCreditAssetByLiveRecordsInTx(inst, sortedCredited);
     }
 
     return (postedCount: postedCount, recordIds: createdIds, skipped: false);
@@ -713,11 +682,24 @@ final class InstallmentService {
     ],
     () async {
       final inst = await _requireInstallment(installmentId);
+      final currentExtra = InstallmentExtra.parse(inst.exi);
       final credited = parseCreditedPeriods(
         inst.credited,
         maxPeriod: inst.periods,
       );
-      final schedule = buildInstallmentSchedule(
+      final liveRows = await db
+          .customSelect(
+            'SELECT installment FROM record WHERE installment LIKE ?',
+            variables: [Variable.withString('${inst.id}-%')],
+          )
+          .get();
+      final livePeriods = <int>{
+        for (final row in liveRows)
+          if (parseInstallmentRecordKey(row.read<String?>('installment'))
+              case final p? when p.installmentId == inst.id)
+            p.period,
+      };
+      final effective = computeEffectiveLiveInstallmentLiability(
         installmentId: inst.id,
         principalMinor: inst.principalMinor,
         periods: inst.periods,
@@ -727,24 +709,23 @@ final class InstallmentService {
         remainderIn: inst.remainderIn,
         startDateMs: inst.startDate,
         creditedPeriods: credited,
-      );
-      final progress = computeInstallmentProgress(
-        schedule: schedule,
-        principalMinor: inst.principalMinor,
-        chargeMinor: inst.chargeMinor,
-        startDateMs: inst.startDate,
-        currentNextPeriod: inst.nextPeriod,
+        livePeriods: livePeriods,
+        extra: currentExtra,
       );
 
-      if (progress.isFinished || progress.remainingCount <= 0) {
+      final effectiveRemainingCount =
+          inst.periods - effective.effectiveCredited.length;
+      if (currentExtra.settledEarly ||
+          effective.isFinished ||
+          effectiveRemainingCount <= 0) {
         throw const Failure(FailureCode.validation, '该分期已完结，无需提前结清');
       }
       if (settlementFee != null && settlementFee.scale != Money.ledgerScale) {
         throw const Failure(FailureCode.scaleMismatch, '手续费须为两位小数');
       }
 
-      final defaultRemainingFee = progress.remainingFeeMinor > BigInt.zero
-          ? progress.remainingFeeMinor
+      final defaultRemainingFee = effective.remainingFeeMinor > BigInt.zero
+          ? effective.remainingFeeMinor
           : BigInt.zero;
       final feeMinor = settlementFee?.storageMinor ?? defaultRemainingFee;
       if (feeMinor < BigInt.zero) {
@@ -765,7 +746,13 @@ final class InstallmentService {
         throw Failure(FailureCode.validation, '请先设置 $code 的有效汇率');
       }
 
-      final settlePeriod = progress.nextPeriod;
+      final missingPeriods = <int>[
+        for (var p = 1; p <= inst.periods; p++)
+          if (!livePeriods.contains(p)) p,
+      ];
+      final settlePeriod = missingPeriods.isNotEmpty
+          ? missingPeriods.first
+          : inst.nextPeriod.clamp(1, inst.periods);
       final timeMs = recordTimeMs ?? _now();
       final baseRemark = (remark != null && remark.trim().isNotEmpty)
           ? remark.trim()
@@ -776,7 +763,7 @@ final class InstallmentService {
         asset: asset,
         rates: rates,
         period: settlePeriod,
-        principalMinor: progress.remainingPrincipalMinor,
+        principalMinor: effective.remainingPrincipalMinor,
         feeMinor: feeMinor,
         recordTimeMs: timeMs,
         principalRemark: baseRemark,
@@ -790,14 +777,15 @@ final class InstallmentService {
         finishedNext,
       );
 
-      final waived = progress.remainingFeeMinor - feeMinor;
-      final extra = InstallmentExtra.parse(inst.exi)
+      final waived = effective.remainingFeeMinor - feeMinor;
+      final extra = currentExtra
         ..settledEarly = true
         ..settledAt = timeMs
         ..settledPeriod = settlePeriod
-        ..settledPrincipalMinor = progress.remainingPrincipalMinor
+        ..settledPrincipalMinor = effective.remainingPrincipalMinor
         ..settledFeeMinor = feeMinor
-        ..waivedFeeMinor = waived > BigInt.zero ? waived : BigInt.zero;
+        ..waivedFeeMinor = waived > BigInt.zero ? waived : BigInt.zero
+        ..settledMergedPeriods = missingPeriods;
 
       await (db.update(
         db.installments,
@@ -1216,9 +1204,11 @@ final class InstallmentService {
 
   Future<void> _syncCreditAssetByLiveRecordsInTx(
     Installment inst,
-    List<int> creditedPeriods,
-  ) async {
-    final extra = InstallmentExtra.parse(inst.exi);
+    List<int> creditedPeriods, {
+    String? overrideExi,
+  }) async {
+    final effectiveExi = overrideExi ?? inst.exi;
+    final extra = InstallmentExtra.parse(effectiveExi);
     if (extra.settledEarly && extra.settledPeriod == null) return;
     final liveRows = await db
         .customSelect(
@@ -1248,7 +1238,7 @@ final class InstallmentService {
     await _syncCreditAssetInTx(
       assetId: inst.assetId,
       installmentId: inst.id,
-      exi: inst.exi,
+      exi: effectiveExi,
       remainingPrincipalMinor: effective.remainingPrincipalMinor,
       remainingFeeMinor: effective.remainingFeeMinor,
       isFinished: effective.isFinished,

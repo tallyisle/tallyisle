@@ -155,6 +155,11 @@ final class SyncConflictSampleBill {
     required this.moneyMinor,
     required this.currencyCode,
     required this.remark,
+    this.assetId = noRef,
+    this.fromAssetId = noRef,
+    this.toAssetId = noRef,
+    this.touchesHiddenAsset = false,
+    this.hasAssetMeta = false,
   });
 
   final String recordId;
@@ -163,6 +168,11 @@ final class SyncConflictSampleBill {
   final BigInt moneyMinor;
   final String currencyCode;
   final String remark;
+  final int assetId;
+  final int fromAssetId;
+  final int toAssetId;
+  final bool touchesHiddenAsset;
+  final bool hasAssetMeta;
 
   Map<String, Object> toJson() => <String, Object>{
     'recordId': recordId,
@@ -171,6 +181,11 @@ final class SyncConflictSampleBill {
     'moneyMinor': moneyMinor.toString(),
     'currencyCode': currencyCode,
     'remark': remark,
+    'assetId': assetId,
+    'fromAssetId': fromAssetId,
+    'toAssetId': toAssetId,
+    'touchesHiddenAsset': touchesHiddenAsset,
+    'hasAssetMeta': hasAssetMeta,
   };
 
   factory SyncConflictSampleBill.fromJson(Map<String, Object?> json) =>
@@ -182,6 +197,12 @@ final class SyncConflictSampleBill {
             BigInt.tryParse('${json['moneyMinor'] ?? '0'}') ?? BigInt.zero,
         currencyCode: (json['currencyCode'] as String?) ?? 'CNY',
         remark: (json['remark'] as String?) ?? '',
+        assetId: (json['assetId'] as int?) ?? noRef,
+        fromAssetId: (json['fromAssetId'] as int?) ?? noRef,
+        toAssetId: (json['toAssetId'] as int?) ?? noRef,
+        touchesHiddenAsset: (json['touchesHiddenAsset'] as bool?) ?? false,
+        hasAssetMeta:
+            (json['hasAssetMeta'] as bool?) ?? json.containsKey('assetId'),
       );
 }
 
@@ -2101,7 +2122,19 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
   final instProgressById =
       <
         int,
-        ({InstallmentProgress progress, InstallmentExtra extra, int assetId})
+        ({
+          InstallmentProgress progress,
+          ({
+            List<int> effectiveCredited,
+            BigInt remainingPrincipalMinor,
+            BigInt remainingFeeMinor,
+            BigInt remainingTotalMinor,
+            bool isFinished,
+          })
+          effectiveLiability,
+          InstallmentExtra extra,
+          int assetId,
+        })
       >{};
   if (mergedInstallments.isNotEmpty) {
     final livePeriodsByInstId = <int, Set<int>>{};
@@ -2114,18 +2147,6 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
         parsed.period,
       );
     }
-    final deletedInstPeriods = <int, Set<int>>{};
-    recordBaseDiff.forEachBaseRow(origLocalRecById, (key, baseRec) {
-      if (mergedRecById.containsKey(key)) return;
-      final parsed = parseInstallmentRecordKey(
-        _asNullableString(baseRec['installment']),
-      );
-      if (parsed != null) {
-        (deletedInstPeriods[parsed.installmentId] ??= <int>{}).add(
-          parsed.period,
-        );
-      }
-    });
 
     final localInstById = _indexTableRows(
       'installment',
@@ -2147,7 +2168,12 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
       final remainderIn = _asInt(row['remainder_in']);
       final startDateMs = _asInt(row['start_date']);
       final extra = InstallmentExtra.parse(_asNullableString(row['exi']));
+      final livePeriods = livePeriodsByInstId[iid] ?? const <int>{};
 
+      // [P0-02] Never remove periods whose generated child bills were manually
+      // deleted from `credited` or roll back `next_period` (otherwise
+      // `InstallmentService.runCatchUp()` would silently resurrect and double-charge
+      // deleted periods on next startup!).
       final creditedUnion = <int>{
         ...parseCreditedPeriods(
           _asNullableString(localInstById[iid]?['credited']),
@@ -2157,13 +2183,8 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
           _asNullableString(remoteInstById[iid]?['credited']),
           maxPeriod: periods,
         ),
-        ...?livePeriodsByInstId[iid]?.where((p) => p >= 1 && p <= periods),
+        ...livePeriods.where((p) => p >= 1 && p <= periods),
       };
-      for (final delP in deletedInstPeriods[iid] ?? const <int>{}) {
-        if (!(livePeriodsByInstId[iid]?.contains(delP) ?? false)) {
-          creditedUnion.remove(delP);
-        }
-      }
 
       if (extra.settledEarly) {
         for (var p = 1; p <= periods; p++) {
@@ -2189,6 +2210,19 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
         startDateMs: startDateMs,
         currentNextPeriod: 1,
       );
+      final effectiveLiability = computeEffectiveLiveInstallmentLiability(
+        installmentId: iid,
+        principalMinor: principalMinor,
+        periods: periods,
+        chargeMinor: chargeMinor,
+        chargeWay: chargeWay,
+        calWay: calWay,
+        remainderIn: remainderIn,
+        startDateMs: startDateMs,
+        creditedPeriods: progress.creditedPeriods,
+        livePeriods: livePeriods,
+        extra: extra,
+      );
 
       row['credited'] = encodeCreditedPeriods(
         progress.creditedPeriods,
@@ -2200,6 +2234,7 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
       row['next_period_date'] = progress.nextPeriodDateMs;
       instProgressById[iid] = (
         progress: progress,
+        effectiveLiability: effectiveLiability,
         extra: extra,
         assetId: _asInt(row['asset_id'], noRef),
       );
@@ -2538,9 +2573,10 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
           updatedCi = syncCreditInfoInstallment(
             currentCreditInfoJson: updatedCi,
             installmentId: iid,
-            remainingPrincipalMinor: item.progress.remainingPrincipalMinor,
-            remainingFeeMinor: item.progress.remainingFeeMinor,
-            isFinished: item.progress.isFinished || item.extra.settledEarly,
+            remainingPrincipalMinor:
+                item.effectiveLiability.remainingPrincipalMinor,
+            remainingFeeMinor: item.effectiveLiability.remainingFeeMinor,
+            isFinished: item.effectiveLiability.isFinished,
             principalCounted: item.extra.principalCounted,
             interestCounted: item.extra.interestCounted,
           );
@@ -3785,27 +3821,111 @@ SyncConflictComparison computeSyncConflictComparison({
   final localRecords = localTables['record'] ?? const <Map<String, Object?>>[];
   final localAssets = localTables['asset'] ?? const <Map<String, Object?>>[];
   final localNotes = localTables['note'] ?? const <Map<String, Object?>>[];
+  final localAssetById = <int, Map<String, Object?>>{
+    for (final a in localAssets) _asInt(a['id'], noRef): a,
+  };
+  final localById = _indexTableRows('record', localRecords);
 
   final remoteName = remoteHead?.deviceName.trim().isNotEmpty == true
       ? remoteHead!.deviceName.trim()
       : '云端设备';
   final remoteRev = remoteHead?.revision ?? 0;
 
-  SyncConflictSampleBill toSample(Map<String, Object?> r) {
-    var currCode = 'CNY';
+  SyncConflictSampleBill toSample(
+    Map<String, Object?> r,
+    Map<int, Map<String, Object?>> assetById,
+    Map<Object, Map<String, Object?>> recordById,
+  ) {
+    var aid = _asInt(r['asset_id'], noRef);
+    var faid = _asInt(r['from_asset_id'], noRef);
+    var taid = _asInt(r['to_asset_id'], noRef);
+    final type = _asInt(r['type']);
+    String? snapSource;
+    String? snapAsset;
+    final linkedRecordIds = <String>{};
     final rawExtra = _asNullableString(r['extra_info']);
     if (rawExtra != null && rawExtra.trim().isNotEmpty) {
       try {
-        currCode = RecordExtra.parse(rawExtra).currency?.sourceCode ?? 'CNY';
+        final extra = RecordExtra.parse(rawExtra);
+        final snap = extra.currency;
+        snapSource = normalizeCurrency(snap?.sourceCode);
+        snapAsset = normalizeCurrency(snap?.assetCode);
+        if (extra.raw['adbi_origin_id'] case final String aoid
+            when aoid.trim().isNotEmpty) {
+          linkedRecordIds.add(aoid.trim());
+        }
+        if (extra.raw['adbi_settled_id'] case final String asid
+            when asid.trim().isNotEmpty) {
+          linkedRecordIds.add(asid.trim());
+        }
       } catch (_) {}
     }
+    final rawRel = _asNullableString(r['rel_info']);
+    if (rawRel != null && rawRel.trim().isNotEmpty) {
+      try {
+        final rel = RecordRelations.parse(rawRel);
+        if (rel.refunds?.originId case final oid? when oid.trim().isNotEmpty) {
+          linkedRecordIds.add(oid.trim());
+        }
+        if (rel.reimbursements?.originId case final oid?
+            when oid.trim().isNotEmpty) {
+          linkedRecordIds.add(oid.trim());
+        }
+        if (rel.transferFee?.parentId case final pid?
+            when pid.trim().isNotEmpty) {
+          linkedRecordIds.add(pid.trim());
+        }
+      } catch (_) {}
+    }
+    bool rowTouchesHidden(Map<String, Object?> row) {
+      for (final id in <int>[
+        _asInt(row['asset_id'], noRef),
+        _asInt(row['from_asset_id'], noRef),
+        _asInt(row['to_asset_id'], noRef),
+      ]) {
+        if (id != noRef &&
+            _asInt(assetById[id]?['status'], AssetStatus.active) ==
+                AssetStatus.hidden) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    var touchesHidden = rowTouchesHidden(r);
+    for (final lid in linkedRecordIds) {
+      final linkedRow = recordById[lid];
+      if (linkedRow == null) continue;
+      if (rowTouchesHidden(linkedRow)) touchesHidden = true;
+      if (aid == noRef && faid == noRef && taid == noRef) {
+        aid = _asInt(linkedRow['asset_id'], noRef);
+        faid = _asInt(linkedRow['from_asset_id'], noRef);
+        taid = _asInt(linkedRow['to_asset_id'], noRef);
+      }
+    }
+    String? assetCurr(int id) => id == noRef
+        ? null
+        : normalizeCurrency(_asNullableString(assetById[id]?['currency']));
+    final currCode = type == RecordType.transfer
+        ? (snapSource ?? assetCurr(faid) ?? snapAsset ?? 'CNY')
+        : (snapAsset ??
+              assetCurr(aid) ??
+              assetCurr(faid) ??
+              assetCurr(taid) ??
+              snapSource ??
+              'CNY');
     return SyncConflictSampleBill(
       recordId: '${r['record_id'] ?? ''}',
       recordTime: _asInt(r['record_time']),
-      type: _asInt(r['type']),
+      type: type,
       moneyMinor: _asMinor(r['money_minor']),
       currencyCode: currCode,
       remark: '${r['remark'] ?? ''}',
+      assetId: aid,
+      fromAssetId: faid,
+      toAssetId: taid,
+      touchesHiddenAsset: touchesHidden,
+      hasAssetMeta: true,
     );
   }
 
@@ -3828,7 +3948,10 @@ SyncConflictComparison computeSyncConflictComparison({
       localOnlyRecordCount: 0,
       remoteOnlyRecordCount: 0,
       modifiedRecordCount: 0,
-      localSampleBills: sortedLocal.take(maxSamples).map(toSample).toList(),
+      localSampleBills: sortedLocal
+          .take(maxSamples)
+          .map((r) => toSample(r, localAssetById, localById))
+          .toList(),
       remoteSampleBills: const <SyncConflictSampleBill>[],
     );
   }
@@ -3837,8 +3960,10 @@ SyncConflictComparison computeSyncConflictComparison({
       remoteTables['record'] ?? const <Map<String, Object?>>[];
   final remoteAssets = remoteTables['asset'] ?? const <Map<String, Object?>>[];
   final remoteNotes = remoteTables['note'] ?? const <Map<String, Object?>>[];
+  final remoteAssetById = <int, Map<String, Object?>>{
+    for (final a in remoteAssets) _asInt(a['id'], noRef): a,
+  };
 
-  final localById = _indexTableRows('record', localRecords);
   final remoteById = _indexTableRows('record', remoteRecords);
 
   final localDiffRows = <Map<String, Object?>>[];
@@ -3886,7 +4011,13 @@ SyncConflictComparison computeSyncConflictComparison({
     localOnlyRecordCount: localOnlyCount,
     remoteOnlyRecordCount: remoteOnlyCount,
     modifiedRecordCount: modifiedCount,
-    localSampleBills: localDiffRows.take(maxSamples).map(toSample).toList(),
-    remoteSampleBills: remoteDiffRows.take(maxSamples).map(toSample).toList(),
+    localSampleBills: localDiffRows
+        .take(maxSamples)
+        .map((r) => toSample(r, localAssetById, localById))
+        .toList(),
+    remoteSampleBills: remoteDiffRows
+        .take(maxSamples)
+        .map((r) => toSample(r, remoteAssetById, remoteById))
+        .toList(),
   );
 }

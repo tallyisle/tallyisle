@@ -1,6 +1,7 @@
 import '../ledger/record_extra.dart';
 import '../model/codes.dart';
 import 'asset_overview.dart' show normalizeCurrency;
+import 'fixed_deposit.dart' show recordlessFixedDepositAnchors;
 
 /// A transaction entry used for reconciliation running balance calculation.
 final class ReconRecord {
@@ -260,6 +261,7 @@ Map<String, BigInt> computeReconciliationBalances({
   required int accountId,
   String? accountCurrency,
   bool isDebtAccount = false,
+  String? fixedDepositInfo,
   required List<ReconRecord> records,
 }) {
   final result = <String, BigInt>{};
@@ -279,9 +281,16 @@ Map<String, BigInt> computeReconciliationBalances({
     return result;
   }
 
+  final depositAnchors = recordlessFixedDepositAnchors(fixedDepositInfo);
+  var anchorIdx = 0;
   var running = currentBalance;
 
   for (final record in records) {
+    while (anchorIdx < depositAnchors.length &&
+        depositAnchors[anchorIdx].timeMs > record.recordTime) {
+      running -= depositAnchors[anchorIdx].amountMinor;
+      anchorIdx++;
+    }
     result[record.id] = running;
     final delta = recordForwardDelta(
       record: record,
@@ -443,15 +452,19 @@ List<FundMonthlyStatementItem> calculateFundMonthlyStatements({
   required BigInt currentBalance,
   required int accountId,
   String? accountCurrency,
+  String? fixedDepositInfo,
   required List<ReconRecord> records,
   required int selectedYear,
   required DateTime today,
 }) {
   final todayDate = DateTime(today.year, today.month, today.day);
+  final depositAnchors = recordlessFixedDepositAnchors(fixedDepositInfo);
+  var anchorIdx = 0;
   var running = currentBalance;
   var idx = 0;
 
-  // Roll back all records strictly newer than the end of selectedYear.
+  // Roll back all records and recordless Mode B1 deposits strictly newer than
+  // the end of selectedYear.
   final yearEndMs = NaturalMonthPeriod(year: selectedYear, month: 12).endMs;
   while (idx < records.length && records[idx].recordTime > yearEndMs) {
     running -= recordForwardDelta(
@@ -461,6 +474,11 @@ List<FundMonthlyStatementItem> calculateFundMonthlyStatements({
     );
     idx++;
   }
+  while (anchorIdx < depositAnchors.length &&
+      depositAnchors[anchorIdx].timeMs > yearEndMs) {
+    running -= depositAnchors[anchorIdx].amountMinor;
+    anchorIdx++;
+  }
 
   final items = <FundMonthlyStatementItem>[];
   for (var m = 12; m >= 1; m--) {
@@ -468,7 +486,7 @@ List<FundMonthlyStatementItem> calculateFundMonthlyStatements({
     final startMs = period.startMs;
     final endMs = period.endMs;
 
-    // Guard against any records still newer than this month's endMs.
+    // Guard against any records or deposit anchors still newer than endMs.
     while (idx < records.length && records[idx].recordTime > endMs) {
       running -= recordForwardDelta(
         record: records[idx],
@@ -477,10 +495,15 @@ List<FundMonthlyStatementItem> calculateFundMonthlyStatements({
       );
       idx++;
     }
+    while (anchorIdx < depositAnchors.length &&
+        depositAnchors[anchorIdx].timeMs > endMs) {
+      running -= depositAnchors[anchorIdx].amountMinor;
+      anchorIdx++;
+    }
 
-    // Because records are sorted newest-first, any index < idx strictly
-    // occurred after period.endMs.
-    final hasRecordsAfter = idx > 0;
+    // Because records and depositAnchors are sorted newest-first, any index
+    // strictly before idx / anchorIdx occurred after period.endMs.
+    final hasRecordsAfter = idx > 0 || anchorIdx > 0;
     final balanceAtMonthEnd = running;
 
     var inflow = BigInt.zero;
@@ -502,6 +525,11 @@ List<FundMonthlyStatementItem> calculateFundMonthlyStatements({
       running -= delta;
       recordCount++;
       idx++;
+    }
+    while (anchorIdx < depositAnchors.length &&
+        depositAnchors[anchorIdx].timeMs >= startMs) {
+      running -= depositAnchors[anchorIdx].amountMinor;
+      anchorIdx++;
     }
 
     final isCurrentMonth = selectedYear == today.year && m == today.month;

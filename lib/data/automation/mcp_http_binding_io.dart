@@ -378,6 +378,30 @@ final class _IoMcpHttpBinding implements McpHttpBinding {
         }
         await res.close();
       }
+    } on StackOverflowError {
+      bodyTimeoutTimer?.cancel();
+      try {
+        await activeBodySub?.cancel();
+      } catch (_) {}
+      try {
+        final errBytes = utf8.encode(
+          jsonEncode(
+            buildJsonRpcError(
+              id: null,
+              code: JsonRpcErrorCode.invalidRequest,
+              message: 'Invalid Request: JSON nesting depth exceeds limit',
+            ),
+          ),
+        );
+        request.response
+          ..persistentConnection = false
+          ..statusCode = HttpStatus.badRequest
+          ..headers.contentType = ContentType.json
+          ..headers.set(HttpHeaders.connectionHeader, 'close')
+          ..contentLength = errBytes.length
+          ..add(errBytes);
+        await request.response.close();
+      } catch (_) {}
     } catch (_) {
       bodyTimeoutTimer?.cancel();
       try {

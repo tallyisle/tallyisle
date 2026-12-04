@@ -7,6 +7,7 @@ import '../../core/failure.dart';
 import '../../data/db/database.dart';
 import '../../domain/ledger/effects.dart' show effectiveReimburseAssetId;
 import '../../domain/ledger/record_extra.dart';
+import '../../domain/ledger/record_relations.dart';
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart' show normalizeCurrency;
 import '../../domain/rules/currency_rates.dart' show baseCurrency;
@@ -236,6 +237,28 @@ class _RecordReceiptDialogState extends ConsumerState<RecordReceiptDialog> {
       extra = RecordExtra();
     }
 
+    RecordRelations rel;
+    try {
+      rel = RecordRelations.parse(record.relInfo);
+    } on Failure {
+      rel = RecordRelations();
+    }
+
+    final feeRow =
+        (record.type == RecordType.transfer && rel.transferFee != null)
+        ? ref.watch(transferFeeChildProvider(record.recordId)).value
+        : null;
+    String? feeCurrencyCode;
+    if (feeRow != null) {
+      RecordExtra feeExtra;
+      try {
+        feeExtra = RecordExtra.parse(feeRow.extraInfo);
+      } on Failure {
+        feeExtra = RecordExtra();
+      }
+      feeCurrencyCode = _resolveCurrency(feeRow, assets, feeExtra);
+    }
+
     int attCount = 0;
     try {
       attCount = parseRecordImages(record.images).length;
@@ -273,6 +296,10 @@ class _RecordReceiptDialogState extends ConsumerState<RecordReceiptDialog> {
       excludeExIn: record.excludeExIn,
       tagNames: [for (final t in tags) t.name],
       extra: extra,
+      relations: rel,
+      transferFeeMinor: feeRow?.moneyMinor,
+      transferFeeCurrencyCode: feeCurrencyCode,
+      transferFeeFromTarget: rel.transferFee?.feeFromTarget ?? false,
       attachmentCount: attCount,
     );
 
