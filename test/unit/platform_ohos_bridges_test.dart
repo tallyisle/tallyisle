@@ -439,6 +439,7 @@ void main() {
         final skills = entryAbility['skills']! as List<Object?>;
         final deepLinkSchemes = <String>[];
         final shareUtds = <String>[];
+        final schemeLessMimeTypes = <String>[];
         for (final skill in skills) {
           final skillMap = skill! as Map<String, Object?>;
           final actions =
@@ -449,14 +450,27 @@ void main() {
           for (final uri in uris) {
             final uriMap = uri! as Map<String, Object?>;
             final scheme = uriMap['scheme'] as String?;
+            // Hvigor module.json5 uris[] anyOf schema: either 'scheme' is
+            // present, or ONLY 'type' is allowed (utd/maxFileSupported require
+            // 'scheme').
+            if (scheme == null || scheme.isEmpty) {
+              expect(
+                uriMap.keys.toSet(),
+                equals(const <String>{'type'}),
+                reason:
+                    'Hvigor schema requires scheme unless entry only specifies type: $uriMap',
+              );
+            }
             if (actions.contains('ohos.want.action.sendData')) {
               final utd = uriMap['utd'] as String?;
-              if (utd == 'general.image') {
+              final mimeType = uriMap['type'] as String?;
+              if (utd != null) {
                 expect(scheme, 'file');
-              } else {
+                shareUtds.add(utd);
+              } else if (mimeType != null) {
                 expect(scheme, isNull);
+                schemeLessMimeTypes.add(mimeType);
               }
-              if (utd != null) shareUtds.add(utd);
             } else if (scheme != null) {
               deepLinkSchemes.add(scheme);
             }
@@ -471,6 +485,7 @@ void main() {
             'general.plain-text',
           ]),
         );
+        expect(schemeLessMimeTypes, contains('text/plain'));
 
         final permissionEntries =
             (module['requestPermissions']! as List<Object?>)
@@ -637,12 +652,19 @@ void main() {
           isTrue,
         );
 
-        // F-15: module.json5 allows in-memory text shares without "scheme": "file"
+        // F-15 + Hvigor schema: module.json5 keeps "scheme": "file" on utd entries
+        // and includes scheme-less { "type": "text/plain" } for direct text Wants.
         final moduleJson5 = File(
           'ohos/entry/src/main/module.json5',
         ).readAsStringSync();
         expect(
-          RegExp(r'\{\s*"utd":\s*"general\.plain-text"').hasMatch(moduleJson5),
+          RegExp(
+            r'"scheme":\s*"file",\s*"utd":\s*"general\.plain-text"',
+          ).hasMatch(moduleJson5),
+          isTrue,
+        );
+        expect(
+          RegExp(r'\{\s*"type":\s*"text/plain"\s*\}').hasMatch(moduleJson5),
           isTrue,
         );
 

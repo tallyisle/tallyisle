@@ -580,6 +580,16 @@ void main() {
           linuxSpeechCc,
           contains('!fl_method_call_respond(method_call, response, &error)'),
         );
+        // Guard against LP64 gint64 (long) vs long long (LL) deduction failure
+        // in untemplated std::min / std::max calls.
+        for (final ccSrc in <String>[linuxReminderCc, linuxSpeechCc]) {
+          expect(
+            RegExp(r'std::(?:min|max)\s*\([^;]*\d+LL\b').hasMatch(ccSrc),
+            isFalse,
+            reason:
+                'Untemplated std::min/max with LL literal fails on Linux LP64 where gint64 is long',
+          );
+        }
 
         // 3. iOS & macOS: Info.plist usage descriptions, macOS audio-input entitlements,
         //    AppDelegate attachments, and 4-section Xcode project.pbxproj registration.

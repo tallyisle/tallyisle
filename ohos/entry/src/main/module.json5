@@ -55,12 +55,17 @@
                 "maxFileSupported": 9
               },
               {
+                "scheme": "file",
                 "utd": "general.text",
                 "maxFileSupported": 1
               },
               {
+                "scheme": "file",
                 "utd": "general.plain-text",
                 "maxFileSupported": 1
+              },
+              {
+                "type": "text/plain"
               }
             ]
           }

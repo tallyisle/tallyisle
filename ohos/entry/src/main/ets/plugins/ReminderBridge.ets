@@ -7,6 +7,7 @@ import {
   MethodChannel,
   MethodResult,
 } from '@ohos/flutter_ohos';
+import { BusinessError } from '@ohos.base';
 import common from '@ohos.app.ability.common';
 import Want from '@ohos.app.ability.Want';
 import fs from '@ohos.file.fs';
@@ -116,13 +117,11 @@ function computeSafeNotificationId(id: number): number {
   return 40000 + positiveId;
 }
 
-function isAgentPermissionDeniedError(err: Object | null | undefined): boolean {
+function isAgentPermissionDeniedError(err: BusinessError | null | undefined): boolean {
   if (err == null) {
     return false;
   }
-  const errRecord: Record<string, Object> = err as Record<string, Object>;
-  const codeObj: Object | undefined = errRecord['code'];
-  if (typeof codeObj === 'number' && Math.trunc(codeObj) === 201) {
+  if (typeof err.code === 'number' && Math.trunc(err.code) === 201) {
     return true;
   }
   const text: string = JSON.stringify(err);
@@ -473,7 +472,8 @@ export class ReminderBridge implements MethodCallHandler {
       } catch (pubErr) {
         // Consumer builds without PUBLISH_AGENT_REMINDER ACL receive 201;
         // record status honestly while keeping persisted reminder data intact.
-        if (isAgentPermissionDeniedError(pubErr as Object)) {
+        const bizErr: BusinessError = pubErr as BusinessError;
+        if (isAgentPermissionDeniedError(bizErr)) {
           sawPermissionDenied = true;
         }
         Log.w(TAG, 'publishReminder degraded cleanly: ' + JSON.stringify(pubErr));

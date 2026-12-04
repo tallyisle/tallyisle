@@ -394,7 +394,7 @@ void sync_systemd_user_timer(const std::vector<LinuxReminderEntry>& entries,
     return;
   }
 
-  const gint64 safe_target_ms = std::max(earliest_ms, now_ms + 5000LL);
+  const gint64 safe_target_ms = std::max<gint64>(earliest_ms, now_ms + 5000);
   g_autoptr(GDateTime) target_dt =
       g_date_time_new_from_unix_local(safe_target_ms / 1000LL);
   if (target_dt == nullptr) {
@@ -743,7 +743,8 @@ void reminder_method_call_cb(FlMethodChannel* channel,
 
   g_autoptr(GError) error = nullptr;
   if (!fl_method_call_respond(method_call, response, &error)) {
-    g_warning("Failed to respond on reminder channel: %s", error->message);
+    g_warning("Failed to respond on reminder channel: %s",
+              error != nullptr ? error->message : "unknown");
   }
 }
 

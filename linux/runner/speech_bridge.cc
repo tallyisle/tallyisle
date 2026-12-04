@@ -288,7 +288,8 @@ void OnMethodCall(FlMethodChannel* channel, FlMethodCall* method_call,
 
   g_autoptr(GError) error = nullptr;
   if (!fl_method_call_respond(method_call, response, &error)) {
-    g_warning("Failed to respond on speech channel: %s", error->message);
+    g_warning("Failed to respond on speech channel: %s",
+              error != nullptr ? error->message : "unknown");
   }
 }
 
