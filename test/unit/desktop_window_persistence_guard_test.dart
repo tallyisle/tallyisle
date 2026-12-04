@@ -707,6 +707,26 @@ void main() {
           a11yServiceKt.contains('config.customRegexRules.isEmpty()'),
           isFalse,
         );
+
+        // 5. Release CI workflows: checkout-less site-dispatch step must set GH_REPO
+        //    so `gh release download` resolves the repository when all 26 assets exist.
+        for (final wfPath in const <String>[
+          '.github/workflows/build.yml',
+          '.github/workflows/build-ohos.yml',
+        ]) {
+          final wf = _readRepoFile(wfPath);
+          expect(
+            RegExp(
+              r'name:\s*Notify tallyisle-site when all 25 release binaries are ready\s*'
+              r'env:\s*'
+              r'GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}\s*'
+              r'GH_REPO:\s*\$\{\{\s*github\.repository\s*\}\}',
+            ).hasMatch(wf),
+            isTrue,
+            reason:
+                '$wfPath Notify tallyisle-site step must export GH_REPO in env',
+          );
+        }
       },
     );
   });

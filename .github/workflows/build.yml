@@ -596,6 +596,7 @@ jobs:
       - name: Notify tallyisle-site when all 25 release binaries are ready
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           SITE_DISPATCH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
         run: |
           set -euo pipefail
