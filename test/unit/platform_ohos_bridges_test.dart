@@ -521,6 +521,17 @@ void main() {
         );
         expect(entryAbilityEts, contains('this.speechBridge.detach()'));
         expect(entryAbilityEts, contains('this.speechBridge.shutdown()'));
+
+        final speechBridgeEts = File(
+          'ohos/entry/src/main/ets/plugins/SpeechBridge.ets',
+        ).readAsStringSync();
+        expect(speechBridgeEts, contains('PermissionRequestResult'));
+        expect(
+          speechBridgeEts.contains('abilityAccessCtrl.PermissionRequestResult'),
+          isFalse,
+          reason:
+              'PermissionRequestResult is a top-level export of @kit.AbilityKit, not nested under abilityAccessCtrl',
+        );
       },
     );
 

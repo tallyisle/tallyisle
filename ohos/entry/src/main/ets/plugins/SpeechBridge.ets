@@ -8,7 +8,12 @@ import {
   MethodResult,
 } from '@ohos/flutter_ohos';
 import common from '@ohos.app.ability.common';
-import { abilityAccessCtrl, bundleManager, Permissions } from '@kit.AbilityKit';
+import {
+  abilityAccessCtrl,
+  bundleManager,
+  PermissionRequestResult,
+  Permissions,
+} from '@kit.AbilityKit';
 import { audio } from '@kit.AudioKit';
 import { speechRecognizer } from '@kit.CoreSpeechKit';
 
@@ -189,7 +194,7 @@ export class SpeechBridge implements MethodCallHandler {
     try {
       const atManager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
       const perms: Array<Permissions> = [MIC_PERMISSION];
-      const reqRes: abilityAccessCtrl.PermissionRequestResult =
+      const reqRes: PermissionRequestResult =
         await atManager.requestPermissionsFromUser(this.context, perms);
       return reqRes.authResults.length > 0 && reqRes.authResults[0] === 0;
     } catch (_err) {
