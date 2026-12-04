@@ -79,6 +79,7 @@ bool isRecordEditable(
 }) {
   if (isInstallmentGeneratedRecord(r.installment)) return false;
   if (hasSavingsLink || hasFixedDepositLink) return false;
+  if (r.moneyMinor < BigInt.zero) return false;
   final rel = RecordRelations.parse(r.relInfo);
   final childOf = rel.refunds?.originId ?? rel.reimbursements?.originId;
   final isChild = childOf != null && childOf.isNotEmpty;

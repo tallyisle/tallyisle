@@ -474,6 +474,38 @@ String? _firstNonBlank(Map<String, String> q, List<String> keys) {
   return null;
 }
 
+final RegExp _reminderAssetRoutePattern = RegExp(r'^/assets/([1-9]\d*)$');
+final RegExp _reminderDebtRoutePattern = RegExp(r'^/debts/([1-9]\d*)$');
+final RegExp _reminderDepositRoutePattern = RegExp(
+  r'^/deposits\?assetId=([1-9]\d*)$',
+);
+
+/// Validates an internal target route carried by `tallyisle://reminder-open?route=...`.
+///
+/// Only the six reminder-owned navigation routes are permitted:
+/// `/record/new`, `/reminders`, `/periodic`, `/assets/<positiveInt>`,
+/// `/deposits?assetId=<positiveInt>`, and `/debts/<positiveInt>`.
+String validateReminderOpenRoute(String? rawRoute) {
+  final route = rawRoute?.trim() ?? '';
+  if (route == '/record/new' || route == '/reminders' || route == '/periodic') {
+    return route;
+  }
+  for (final pattern in <RegExp>[
+    _reminderAssetRoutePattern,
+    _reminderDebtRoutePattern,
+    _reminderDepositRoutePattern,
+  ]) {
+    final match = pattern.firstMatch(route);
+    if (match != null) {
+      final id = int.tryParse(match.group(1)!);
+      if (id != null && id > 0) {
+        return route;
+      }
+    }
+  }
+  throw Failure(FailureCode.validation, '不支持的提醒跳转路由：$route');
+}
+
 /// Parses and validates a `tallyisle://` URI (`F-033`).
 ParsedUrlSchemeCommand parseUrlScheme(String rawUri) {
   final trimmed = rawUri.trim();
@@ -516,11 +548,16 @@ ParsedUrlSchemeCommand parseUrlScheme(String rawUri) {
         action: UrlSchemeAction.internalReminder,
       );
     case 'reminder-open':
+      final route = q.containsKey('route')
+          ? validateReminderOpenRoute(q['route'])
+          : '/record/new';
       return ParsedUrlSchemeCommand(
         rawUri: trimmed,
         scheme: scheme,
-        action: UrlSchemeAction.newBill,
-        targetRoute: '/record/new',
+        action: route == '/record/new'
+            ? UrlSchemeAction.newBill
+            : UrlSchemeAction.internalReminder,
+        targetRoute: route,
       );
     case 'home':
     case 'main':

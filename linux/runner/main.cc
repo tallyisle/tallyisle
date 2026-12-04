@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "my_application.h"
+#include "reminder_bridge.h"
 
 namespace {
 
@@ -194,6 +195,12 @@ gboolean is_gnome_desktop() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  for (int i = 1; i < argc; ++i) {
+    if (argv[i] != nullptr && strcmp(argv[i], "--fire-due-reminders") == 0) {
+      return tallyisle_fire_due_reminders();
+    }
+  }
+
   // Ensure FlOpenGLManager gets a valid EGLConfig on Mesa / Freedesktop 26.08+
   // native Wayland when eglChooseConfig is called without EGL_RENDERABLE_TYPE.
   install_epoxy_egl_choose_config_shim();

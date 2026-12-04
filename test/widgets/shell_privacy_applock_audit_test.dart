@@ -729,7 +729,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
 
       // 2. Imperative showDesktopRecordEditorDialog on tablet landscape (900x700):
-      //    Opens AdaptiveModalPopupRoute with touch BackButton, and unwraps cleanly when resized < 720px!
+      //    Opens AdaptiveModalPopupRoute with centered modal CloseButton, and unwraps cleanly to BackButton when resized < 720px!
       final homeCtx = tester.element(find.byType(HomePage));
       unawaited(showDesktopRecordEditorDialog(homeCtx));
       await settle(tester);
@@ -738,7 +738,7 @@ void main() {
         find.byKey(const Key('desktop-record-editor-dialog')),
         findsOneWidget,
       );
-      expect(find.byType(BackButton), findsOneWidget);
+      expect(find.byType(CloseButton), findsOneWidget);
 
       tester.view.physicalSize = const Size(500, 700);
       await settle(tester);

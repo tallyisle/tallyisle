@@ -64,6 +64,22 @@ enum AutoBillPromptMode {
   }
 }
 
+const Set<String> _managedAutoBillSettingKeys = <String>{
+  'v',
+  'enableNotificationCapture',
+  'enableAccessibilityCapture',
+  'androidPromptMode',
+  'promptMode',
+  'captureStrictness',
+  'autoConfirmMatchedRules',
+  'showHomeDraftBanner',
+  'excludedKeywords',
+  'monitoredPackages',
+  'voiceLongPressQuickRecord',
+  'voiceAutoConfirmWhenComplete',
+  'voiceKeepRawTranscriptRemark',
+};
+
 /// Auto-bookkeeping preferences persisted in `ti_preference['auto_bill_settings']`.
 final class AutoBillSettings {
   const AutoBillSettings({
@@ -75,6 +91,10 @@ final class AutoBillSettings {
     this.showHomeDraftBanner = true,
     this.excludedKeywords = const [],
     this.monitoredPackages,
+    this.voiceLongPressQuickRecord = true,
+    this.voiceAutoConfirmWhenComplete = false,
+    this.voiceKeepRawTranscriptRemark = false,
+    this.extraJson = const <String, Object?>{},
   });
 
   /// Android `NotificationListenerService` business switch.
@@ -105,6 +125,20 @@ final class AutoBillSettings {
   /// [defaultAutoBillMonitoredPackages], i.e. payment + bank + SMS with
   /// e-commerce disabled; non-null => normalized list where `[]` is allowed).
   final List<String>? monitoredPackages;
+
+  /// Mobile bottom `+` button long-press opens Hold-to-Talk voice sheet (`true` by default).
+  final bool voiceLongPressQuickRecord;
+
+  /// When `true` and all required elements + FX rates are complete, books voice
+  /// bill immediately with an undo SnackBar (`false` by default).
+  final bool voiceAutoConfirmWhenComplete;
+
+  /// When `true`, preserves the full spoken transcript in `remark` (`false` by default).
+  final bool voiceKeepRawTranscriptRemark;
+
+  /// Preserves forward-compatible / sibling fields (e.g. `customRegexRules`)
+  /// across `parse` -> `copyWith` -> `encode` round-trips.
+  final Map<String, Object?> extraJson;
 
   /// Effective monitored package names after applying defaults or normalization.
   List<String> get effectiveMonitoredPackages => monitoredPackages == null
@@ -143,6 +177,14 @@ final class AutoBillSettings {
       return fallback;
     }
 
+    final extra = <String, Object?>{};
+    for (final entry in map.entries) {
+      final k = entry.key;
+      if (k is String && !_managedAutoBillSettingKeys.contains(k)) {
+        extra[k] = entry.value;
+      }
+    }
+
     final rawExcluded = map['excludedKeywords'];
     final rawMonitored = map['monitoredPackages'];
     return AutoBillSettings(
@@ -162,6 +204,12 @@ final class AutoBillSettings {
       monitoredPackages: rawMonitored is Iterable
           ? normalizeAutoBillMonitoredPackages(rawMonitored)
           : null,
+      voiceLongPressQuickRecord: flag('voiceLongPressQuickRecord', true),
+      voiceAutoConfirmWhenComplete: flag('voiceAutoConfirmWhenComplete', false),
+      voiceKeepRawTranscriptRemark: flag('voiceKeepRawTranscriptRemark', false),
+      extraJson: extra.isEmpty
+          ? const <String, Object?>{}
+          : Map<String, Object?>.unmodifiable(extra),
     );
   }
 
@@ -170,6 +218,9 @@ final class AutoBillSettings {
       monitoredPackages,
     );
     return jsonEncode({
+      for (final entry in extraJson.entries)
+        if (!_managedAutoBillSettingKeys.contains(entry.key))
+          entry.key: entry.value,
       'v': 1,
       'enableNotificationCapture': enableNotificationCapture,
       'enableAccessibilityCapture': enableAccessibilityCapture,
@@ -179,6 +230,9 @@ final class AutoBillSettings {
       'showHomeDraftBanner': showHomeDraftBanner,
       'excludedKeywords': normalizeAutoBillExcludedKeywords(excludedKeywords),
       if (normalizedMonitored != null) 'monitoredPackages': normalizedMonitored,
+      'voiceLongPressQuickRecord': voiceLongPressQuickRecord,
+      'voiceAutoConfirmWhenComplete': voiceAutoConfirmWhenComplete,
+      'voiceKeepRawTranscriptRemark': voiceKeepRawTranscriptRemark,
     });
   }
 
@@ -192,6 +246,10 @@ final class AutoBillSettings {
     List<String>? excludedKeywords,
     List<String>? monitoredPackages,
     bool resetMonitoredPackages = false,
+    bool? voiceLongPressQuickRecord,
+    bool? voiceAutoConfirmWhenComplete,
+    bool? voiceKeepRawTranscriptRemark,
+    Map<String, Object?>? extraJson,
   }) => AutoBillSettings(
     enableNotificationCapture:
         enableNotificationCapture ?? this.enableNotificationCapture,
@@ -210,6 +268,17 @@ final class AutoBillSettings {
         : (monitoredPackages != null
               ? normalizeAutoBillMonitoredPackages(monitoredPackages)
               : this.monitoredPackages),
+    voiceLongPressQuickRecord:
+        voiceLongPressQuickRecord ?? this.voiceLongPressQuickRecord,
+    voiceAutoConfirmWhenComplete:
+        voiceAutoConfirmWhenComplete ?? this.voiceAutoConfirmWhenComplete,
+    voiceKeepRawTranscriptRemark:
+        voiceKeepRawTranscriptRemark ?? this.voiceKeepRawTranscriptRemark,
+    extraJson: extraJson != null
+        ? (extraJson.isEmpty
+              ? const <String, Object?>{}
+              : Map<String, Object?>.unmodifiable(extraJson))
+        : this.extraJson,
   );
 
   static bool _keywordsEqual(List<String> a, List<String> b) {
@@ -233,6 +302,15 @@ final class AutoBillSettings {
     return true;
   }
 
+  static String _canonicalExtraJson(Map<String, Object?> map) {
+    if (map.isEmpty) return '';
+    final keys =
+        map.keys.where((k) => !_managedAutoBillSettingKeys.contains(k)).toList()
+          ..sort();
+    if (keys.isEmpty) return '';
+    return jsonEncode({for (final k in keys) k: map[k]});
+  }
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -244,7 +322,12 @@ final class AutoBillSettings {
           autoConfirmMatchedRules == other.autoConfirmMatchedRules &&
           showHomeDraftBanner == other.showHomeDraftBanner &&
           _keywordsEqual(excludedKeywords, other.excludedKeywords) &&
-          _monitoredEqual(monitoredPackages, other.monitoredPackages);
+          _monitoredEqual(monitoredPackages, other.monitoredPackages) &&
+          voiceLongPressQuickRecord == other.voiceLongPressQuickRecord &&
+          voiceAutoConfirmWhenComplete == other.voiceAutoConfirmWhenComplete &&
+          voiceKeepRawTranscriptRemark == other.voiceKeepRawTranscriptRemark &&
+          _canonicalExtraJson(extraJson) ==
+              _canonicalExtraJson(other.extraJson);
 
   @override
   int get hashCode => Object.hash(
@@ -260,6 +343,10 @@ final class AutoBillSettings {
         : Object.hashAll(
             normalizeAutoBillMonitoredPackages(monitoredPackages)!,
           ),
+    voiceLongPressQuickRecord,
+    voiceAutoConfirmWhenComplete,
+    voiceKeepRawTranscriptRemark,
+    _canonicalExtraJson(extraJson),
   );
 }
 
@@ -268,24 +355,237 @@ bool isAutoBillPackageMonitored(String? pkg, AutoBillSettings settings) =>
     settings.isPackageMonitored(pkg);
 
 // ---------------------------------------------------------------------------
-// Optional user-configured OpenAI-compatible AI parser
+// Shared HTTP custom headers & rune truncation helpers
 // ---------------------------------------------------------------------------
 
-/// User-supplied OpenAI-compatible endpoint (DeepSeek / 通义千问 / OpenAI …),
+const int maxAiCustomPromptLength = 500;
+const int maxCustomHttpHeaderCount = 20;
+
+final RegExp _httpHeaderTokenPattern = RegExp(
+  r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,64}$",
+);
+
+String truncateRunes(String input, int maxRunes) {
+  final runes = input.runes.toList(growable: false);
+  if (runes.length <= maxRunes) return input;
+  return String.fromCharCodes(runes.take(maxRunes));
+}
+
+/// Sanitizes custom HTTP headers (prevents CRLF injection, caps at 20 items).
+Map<String, String> normalizeHttpCustomHeaders(Map<Object?, Object?>? raw) {
+  if (raw == null || raw.isEmpty) return const <String, String>{};
+  final out = <String, String>{};
+  final seenLower = <String, String>{};
+  for (final entry in raw.entries) {
+    final k = entry.key?.toString().trim() ?? '';
+    final v = entry.value?.toString().trim() ?? '';
+    if (k.isEmpty || v.isEmpty) continue;
+    if (!_httpHeaderTokenPattern.hasMatch(k)) continue;
+    if (v.length > 512 ||
+        v.contains('\r') ||
+        v.contains('\n') ||
+        v.contains('\x00')) {
+      continue;
+    }
+    final lower = k.toLowerCase();
+    final prevKey = seenLower[lower];
+    if (prevKey != null) {
+      out.remove(prevKey);
+    } else if (out.length >= maxCustomHttpHeaderCount) {
+      continue;
+    }
+    seenLower[lower] = k;
+    out[k] = v;
+  }
+  return out.isEmpty
+      ? const <String, String>{}
+      : Map<String, String>.unmodifiable(out);
+}
+
+/// Parses multi-line `Header-Name: Value` user input into normalized headers.
+Map<String, String> parseHttpCustomHeadersText(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return const <String, String>{};
+  final map = <String, String>{};
+  for (final rawLine in trimmed.replaceAll('\r\n', '\n').split('\n')) {
+    final line = rawLine.trim();
+    if (line.isEmpty) continue;
+    final colon = line.indexOf(':');
+    if (colon <= 0) {
+      throw const Failure(
+        FailureCode.validation,
+        '自定义请求头格式有误，请按“Header-Name: 值”每行填写一条',
+      );
+    }
+    final key = line.substring(0, colon).trim();
+    final value = line.substring(colon + 1).trim();
+    if (!_httpHeaderTokenPattern.hasMatch(key)) {
+      throw Failure(FailureCode.validation, '请求头名称“$key”包含非法字符');
+    }
+    if (value.isEmpty ||
+        value.length > 512 ||
+        value.contains('\r') ||
+        value.contains('\n') ||
+        value.contains('\x00')) {
+      throw Failure(FailureCode.validation, '请求头“$key”的值不能为空或超长');
+    }
+    map[key] = value;
+  }
+  return normalizeHttpCustomHeaders(map);
+}
+
+/// Formats normalized HTTP headers for a multi-line text field.
+String formatHttpCustomHeadersText(Map<String, String> headers) {
+  if (headers.isEmpty) return '';
+  return [for (final e in headers.entries) '${e.key}: ${e.value}'].join('\n');
+}
+
+bool httpHeadersEqual(Map<String, String> a, Map<String, String> b) {
+  final na = normalizeHttpCustomHeaders(a);
+  final nb = normalizeHttpCustomHeaders(b);
+  if (na.length != nb.length) return false;
+  for (final e in na.entries) {
+    if (nb[e.key] != e.value) return false;
+  }
+  return true;
+}
+
+int httpHeadersHash(Map<String, String> headers) {
+  final norm = normalizeHttpCustomHeaders(headers);
+  final keys = norm.keys.toList()..sort();
+  return Object.hashAll([for (final k in keys) Object.hash(k, norm[k])]);
+}
+
+// ---------------------------------------------------------------------------
+// Optional user-configured multi-protocol AI parser
+// ---------------------------------------------------------------------------
+
+/// Supported wire protocols for user-configured LLM bill parsing & vision.
+enum AiApiProtocol {
+  /// OpenAI `/v1/chat/completions` compatible (DeepSeek, 通义千问, 硅基流动, 智谱, OpenAI…).
+  openaiCompatible('openai', 'OpenAI 兼容'),
+
+  /// Anthropic Messages API (`/v1/messages`).
+  anthropicMessages('anthropic', 'Anthropic Claude'),
+
+  /// Google Gemini GenerateContent API (`/v1beta/models/{model}:generateContent`).
+  geminiGenerateContent('gemini', 'Google Gemini'),
+
+  /// Local Ollama native Chat API (`/api/chat`, API key optional).
+  ollamaChat('ollama', '本地 Ollama');
+
+  const AiApiProtocol(this.wireKey, this.label);
+
+  final String wireKey;
+  final String label;
+
+  static AiApiProtocol fromWireKey(Object? raw) {
+    final key = raw?.toString().trim().toLowerCase();
+    for (final p in AiApiProtocol.values) {
+      if (p.wireKey == key) return p;
+    }
+    return AiApiProtocol.openaiCompatible;
+  }
+}
+
+/// Quick-fill preset for popular AI providers (zero hardcoded keys, `P-03`).
+final class AiProviderPreset {
+  const AiProviderPreset({
+    required this.id,
+    required this.name,
+    required this.protocol,
+    required this.baseUrl,
+    required this.exampleModel,
+    this.requiresApiKey = true,
+  });
+
+  final String id;
+  final String name;
+  final AiApiProtocol protocol;
+  final String baseUrl;
+  final String exampleModel;
+  final bool requiresApiKey;
+}
+
+const List<AiProviderPreset> aiProviderPresets = <AiProviderPreset>[
+  AiProviderPreset(
+    id: 'deepseek',
+    name: 'DeepSeek',
+    protocol: AiApiProtocol.openaiCompatible,
+    baseUrl: 'https://api.deepseek.com/v1',
+    exampleModel: 'deepseek-chat',
+  ),
+  AiProviderPreset(
+    id: 'qwen',
+    name: '通义千问',
+    protocol: AiApiProtocol.openaiCompatible,
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    exampleModel: 'qwen-plus',
+  ),
+  AiProviderPreset(
+    id: 'siliconflow',
+    name: '硅基流动',
+    protocol: AiApiProtocol.openaiCompatible,
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    exampleModel: 'Qwen/Qwen2.5-7B-Instruct',
+  ),
+  AiProviderPreset(
+    id: 'zhipu',
+    name: '智谱 GLM',
+    protocol: AiApiProtocol.openaiCompatible,
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    exampleModel: 'glm-4-flash',
+  ),
+  AiProviderPreset(
+    id: 'openai',
+    name: 'OpenAI',
+    protocol: AiApiProtocol.openaiCompatible,
+    baseUrl: 'https://api.openai.com/v1',
+    exampleModel: 'gpt-4o-mini',
+  ),
+  AiProviderPreset(
+    id: 'claude',
+    name: 'Claude',
+    protocol: AiApiProtocol.anthropicMessages,
+    baseUrl: 'https://api.anthropic.com',
+    exampleModel: 'claude-3-5-haiku-latest',
+  ),
+  AiProviderPreset(
+    id: 'gemini',
+    name: 'Gemini',
+    protocol: AiApiProtocol.geminiGenerateContent,
+    baseUrl: 'https://generativelanguage.googleapis.com',
+    exampleModel: 'gemini-2.0-flash',
+  ),
+  AiProviderPreset(
+    id: 'ollama',
+    name: '本地 Ollama',
+    protocol: AiApiProtocol.ollamaChat,
+    baseUrl: 'http://127.0.0.1:11434',
+    exampleModel: 'qwen2.5:7b',
+    requiresApiKey: false,
+  ),
+];
+
+/// User-supplied multi-protocol LLM endpoint (OpenAI / Claude / Gemini / Ollama),
 /// persisted in `ti_preference['ai_bill_parser_config']`. Disabled by default
 /// (`P-03`: zero network unless the user opts in).
 final class AiBillParserConfig {
   const AiBillParserConfig({
     this.enabled = false,
+    this.protocol = AiApiProtocol.openaiCompatible,
     this.baseUrl = '',
     this.apiKey = '',
     this.model = '',
     this.useForImages = false,
     this.fallbackOnly = true,
     this.timeoutSeconds = 30,
+    this.customPrompt = '',
+    this.customHeaders = const <String, String>{},
   });
 
   final bool enabled;
+  final AiApiProtocol protocol;
   final String baseUrl;
   final String apiKey;
   final String model;
@@ -296,6 +596,12 @@ final class AiBillParserConfig {
   /// Only call the AI when offline rules fail or confidence is low.
   final bool fallbackOnly;
   final int timeoutSeconds;
+
+  /// Optional user bookkeeping habit guidance (max 500 runes).
+  final String customPrompt;
+
+  /// Optional custom HTTP headers sent with AI requests.
+  final Map<String, String> customHeaders;
 
   bool get hasValidBaseUrl {
     final trimmed = baseUrl.trim();
@@ -314,17 +620,59 @@ final class AiBillParserConfig {
 
   String get statusLabel => isConfigured ? '已配置' : '未配置';
 
-  /// Resolves `<baseUrl>/chat/completions` (idempotent when already present).
-  Uri get chatCompletionsUri {
+  /// Resolves the protocol-specific request URI idempotently.
+  Uri resolveEndpointUri() {
     var base = baseUrl.trim();
     while (base.endsWith('/')) {
       base = base.substring(0, base.length - 1);
     }
-    if (base.toLowerCase().endsWith('/chat/completions')) {
-      return Uri.parse(base);
+    final lower = base.toLowerCase();
+    switch (protocol) {
+      case AiApiProtocol.openaiCompatible:
+        if (lower.endsWith('/chat/completions')) {
+          return Uri.parse(base);
+        }
+        final parsed = Uri.tryParse(base);
+        if (parsed != null && (parsed.path.isEmpty || parsed.path == '/')) {
+          return Uri.parse('$base/v1/chat/completions');
+        }
+        return Uri.parse('$base/chat/completions');
+      case AiApiProtocol.anthropicMessages:
+        if (lower.endsWith('/messages')) {
+          return Uri.parse(base);
+        }
+        if (lower.endsWith('/v1')) {
+          return Uri.parse('$base/messages');
+        }
+        return Uri.parse('$base/v1/messages');
+      case AiApiProtocol.geminiGenerateContent:
+        if (lower.contains(':generatecontent')) {
+          return Uri.parse(base);
+        }
+        var cleanModel = model.trim();
+        if (cleanModel.startsWith('models/')) {
+          cleanModel = cleanModel.substring('models/'.length);
+        }
+        if (cleanModel.isEmpty) cleanModel = 'gemini-2.0-flash';
+        final encodedModel = Uri.encodeComponent(cleanModel);
+        if (lower.endsWith('/v1beta') || lower.endsWith('/v1')) {
+          return Uri.parse('$base/models/$encodedModel:generateContent');
+        }
+        return Uri.parse('$base/v1beta/models/$encodedModel:generateContent');
+      case AiApiProtocol.ollamaChat:
+        if (lower.endsWith('/api/chat') ||
+            lower.endsWith('/chat/completions')) {
+          return Uri.parse(base);
+        }
+        if (lower.endsWith('/api')) {
+          return Uri.parse('$base/chat');
+        }
+        return Uri.parse('$base/api/chat');
     }
-    return Uri.parse('$base/chat/completions');
   }
+
+  /// Resolves `<baseUrl>/chat/completions` (or the active protocol endpoint).
+  Uri get chatCompletionsUri => resolveEndpointUri();
 
   AiBillParserConfig validated() {
     final url = baseUrl.trim();
@@ -344,12 +692,15 @@ final class AiBillParserConfig {
     }
     return AiBillParserConfig(
       enabled: enabled,
+      protocol: protocol,
       baseUrl: url,
       apiKey: apiKey.trim(),
       model: model.trim(),
       useForImages: useForImages,
       fallbackOnly: fallbackOnly,
       timeoutSeconds: timeoutSeconds.clamp(5, 120),
+      customPrompt: truncateRunes(customPrompt.trim(), maxAiCustomPromptLength),
+      customHeaders: normalizeHttpCustomHeaders(customHeaders),
     );
   }
 
@@ -372,44 +723,70 @@ final class AiBillParserConfig {
     }
 
     final rawTimeout = map['timeoutSeconds'];
+    final rawHeaders = map['customHeaders'];
     return AiBillParserConfig(
       enabled: flag('enabled', false),
+      protocol: AiApiProtocol.fromWireKey(map['protocol']),
       baseUrl: str('baseUrl'),
       apiKey: str('apiKey'),
       model: str('model'),
       useForImages: flag('useForImages', false),
       fallbackOnly: flag('fallbackOnly', true),
       timeoutSeconds: rawTimeout is int ? rawTimeout.clamp(5, 120) : 30,
+      customPrompt: truncateRunes(str('customPrompt'), maxAiCustomPromptLength),
+      customHeaders: rawHeaders is Map
+          ? normalizeHttpCustomHeaders(rawHeaders)
+          : const <String, String>{},
     );
   }
 
-  String encode() => jsonEncode({
-    'v': 1,
-    'enabled': enabled,
-    'baseUrl': baseUrl.trim(),
-    'apiKey': apiKey.trim(),
-    'model': model.trim(),
-    'useForImages': useForImages,
-    'fallbackOnly': fallbackOnly,
-    'timeoutSeconds': timeoutSeconds.clamp(5, 120),
-  });
+  String encode() {
+    final normHeaders = normalizeHttpCustomHeaders(customHeaders);
+    final normPrompt = truncateRunes(
+      customPrompt.trim(),
+      maxAiCustomPromptLength,
+    );
+    return jsonEncode({
+      'v': 1,
+      'enabled': enabled,
+      'protocol': protocol.wireKey,
+      'baseUrl': baseUrl.trim(),
+      'apiKey': apiKey.trim(),
+      'model': model.trim(),
+      'useForImages': useForImages,
+      'fallbackOnly': fallbackOnly,
+      'timeoutSeconds': timeoutSeconds.clamp(5, 120),
+      if (normPrompt.isNotEmpty) 'customPrompt': normPrompt,
+      if (normHeaders.isNotEmpty) 'customHeaders': normHeaders,
+    });
+  }
 
   AiBillParserConfig copyWith({
     bool? enabled,
+    AiApiProtocol? protocol,
     String? baseUrl,
     String? apiKey,
     String? model,
     bool? useForImages,
     bool? fallbackOnly,
     int? timeoutSeconds,
+    String? customPrompt,
+    Map<String, String>? customHeaders,
   }) => AiBillParserConfig(
     enabled: enabled ?? this.enabled,
+    protocol: protocol ?? this.protocol,
     baseUrl: baseUrl ?? this.baseUrl,
     apiKey: apiKey ?? this.apiKey,
     model: model ?? this.model,
     useForImages: useForImages ?? this.useForImages,
     fallbackOnly: fallbackOnly ?? this.fallbackOnly,
     timeoutSeconds: timeoutSeconds ?? this.timeoutSeconds,
+    customPrompt: customPrompt != null
+        ? truncateRunes(customPrompt.trim(), maxAiCustomPromptLength)
+        : this.customPrompt,
+    customHeaders: customHeaders != null
+        ? normalizeHttpCustomHeaders(customHeaders)
+        : this.customHeaders,
   );
 
   @override
@@ -417,22 +794,32 @@ final class AiBillParserConfig {
       identical(this, other) ||
       other is AiBillParserConfig &&
           enabled == other.enabled &&
+          protocol == other.protocol &&
           baseUrl == other.baseUrl &&
           apiKey == other.apiKey &&
           model == other.model &&
           useForImages == other.useForImages &&
           fallbackOnly == other.fallbackOnly &&
-          timeoutSeconds == other.timeoutSeconds;
+          timeoutSeconds == other.timeoutSeconds &&
+          truncateRunes(customPrompt.trim(), maxAiCustomPromptLength) ==
+              truncateRunes(
+                other.customPrompt.trim(),
+                maxAiCustomPromptLength,
+              ) &&
+          httpHeadersEqual(customHeaders, other.customHeaders);
 
   @override
   int get hashCode => Object.hash(
     enabled,
+    protocol,
     baseUrl,
     apiKey,
     model,
     useForImages,
     fallbackOnly,
     timeoutSeconds,
+    truncateRunes(customPrompt.trim(), maxAiCustomPromptLength),
+    httpHeadersHash(customHeaders),
   );
 }
 
@@ -636,7 +1023,7 @@ final RegExp _cnCompoundMultiplierAmount = RegExp(
   '(?<!第)(?<cn>[一二两三四五六七八九十壹贰叁肆伍陆柒捌玖拾][$_cnNumChars]*[百佰千仟万亿][$_cnNumChars]*)(?![$_cnNumChars个份杯件次斤公斤克米公里步卡字人岁天年号楼层瓶袋盒包张本支台只条位晚小分钟月日周期点时粉丝度瓦平里伴强])',
 );
 final RegExp _verbBareArabic = RegExp(
-  '(?:花了|花费|付了|付款|支付|刷了|刷卡|消费|收了|收到|转到|转入|红包)\\s*(?<int>\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(?<frac>\\d{1,2}))?(?![\\d.]|\\s*(?:个|份|杯|件|次|斤|公斤|kg|KG|g|克|km|公里|折|%|岁|天|人|号|楼|层|瓶|袋|盒|包|张|本|支|台|只|条|位|晚|分钟|小时|年|月|日|周|期|点|时|:|：|万|千|亿))',
+  '(?:花了|花费|付了|付款|支付|刷了|刷卡|消费|收了|收到|转到|转入|转账|转出|转了|提现|还款|还了|充值|充了|充|红包)\\s*(?<int>\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(?<frac>\\d{1,2}))?(?![\\d.]|\\s*(?:个|份|杯|件|次|斤|公斤|kg|KG|g|克|km|公里|折|%|岁|天|人|号|楼|层|瓶|袋|盒|包|张|本|支|台|只|条|位|晚|分钟|小时|年|月|日|周|期|点|时|:|：|万|千|亿))',
 );
 final RegExp _bareArabic = RegExp(
   r'(?<![\d.,])(?<int>\d{1,3}(?:,\d{3})+|\d+)(?:\.(?<frac>\d{1,2}))?(?![\d.]|\s*(?:个|份|杯|件|次|斤|公斤|kg|KG|g|克|km|公里|折|%|岁|天|人|号|楼|层|瓶|袋|盒|包|张|本|支|台|只|条|位|晚|分钟|小时|年|月|日|周|期|点|时|:|：|万|千|亿))',
@@ -1034,9 +1421,6 @@ const List<String> _assetHintTokens = [
   '云闪付',
   '数字人民币',
   '现金',
-  '信用卡',
-  '储蓄卡',
-  '银行卡',
   '招商银行',
   '招行',
   '工商银行',
@@ -1058,6 +1442,9 @@ const List<String> _assetHintTokens = [
   '兴业银行',
   '平安银行',
   '广发银行',
+  '信用卡',
+  '储蓄卡',
+  '银行卡',
 ];
 
 const Map<String, List<String>> _assetAliases = {
@@ -1077,7 +1464,7 @@ const Map<String, List<String>> _assetAliases = {
   '邮储银行': ['邮储', '邮政'],
   '微信': ['微信', '零钱'],
   '微信零钱': ['微信', '零钱'],
-  '零钱通': ['零钱通', '微信'],
+  '零钱通': ['零钱通'],
   '支付宝': ['支付宝'],
 };
 
@@ -1087,6 +1474,15 @@ final class _AssetHit {
   final int start;
   final int end;
 }
+
+bool _isCreditLikeLabel(String label) =>
+    label.contains('信用') ||
+    label.contains('贷记') ||
+    label.contains('花呗') ||
+    label.contains('白条');
+
+bool _isDebitLikeLabel(String label) =>
+    label.contains('储蓄') || label.contains('借记') || label.contains('工资卡');
 
 List<_AssetHit> _findAssetHits(String text, List<String> assetNames) {
   final lower = text.toLowerCase();
@@ -1101,9 +1497,15 @@ List<_AssetHit> _findAssetHits(String text, List<String> assetNames) {
           .toList()
         ..sort((a, b) => b.length.compareTo(a.length));
   for (final name in sortedNames) {
-    final idx = lower.indexOf(name.toLowerCase());
-    if (idx >= 0 && !overlaps(idx, idx + name.length)) {
-      hits.add(_AssetHit(name, idx, idx + name.length));
+    final nameLower = name.toLowerCase();
+    var from = 0;
+    while (true) {
+      final idx = lower.indexOf(nameLower, from);
+      if (idx < 0) break;
+      from = idx + name.length;
+      if (!overlaps(idx, idx + name.length)) {
+        hits.add(_AssetHit(name, idx, idx + name.length));
+      }
     }
   }
 
@@ -1112,26 +1514,45 @@ List<_AssetHit> _findAssetHits(String text, List<String> assetNames) {
     while (true) {
       final idx = lower.indexOf(token.toLowerCase(), from);
       if (idx < 0) break;
-      from = idx + token.length;
-      if (overlaps(idx, idx + token.length)) continue;
-      // Try mapping the colloquial token onto a real user asset name.
-      final aliases = _assetAliases[token] ?? [token];
-      String? mapped;
-      for (final name in sortedNames.reversed) {
-        final ln = name.toLowerCase();
-        if (aliases.any((a) => ln.contains(a.toLowerCase())) ||
-            ln.contains(token.toLowerCase())) {
-          mapped = name;
-          break;
-        }
-      }
-      // Extend "招行卡" / "工行储蓄卡" spans so the remark stays clean.
+      // Extend "招行卡" / "工行储蓄卡" / "招行信用卡" spans BEFORE resolving aliases
+      // so debit vs credit qualifiers disambiguate cleanly.
       var end = idx + token.length;
       final tail = RegExp(
-        r'^(?:储蓄卡|信用卡|借记卡|卡)',
+        r'^(?:储蓄卡|信用卡|借记卡|贷记卡|工资卡|银行卡|零钱包|钱包|卡)',
       ).firstMatch(text.substring(end));
       if (tail != null) end += tail.end;
-      hits.add(_AssetHit(mapped ?? text.substring(idx, end), idx, end));
+      from = end;
+      if (overlaps(idx, end)) continue;
+
+      final rawSpan = text.substring(idx, end);
+      final wantsCredit = _isCreditLikeLabel(rawSpan);
+      final wantsDebit = _isDebitLikeLabel(rawSpan);
+      final aliases = _assetAliases[token] ?? [token];
+      final matchingNames = <String>[];
+      for (final name in sortedNames.reversed) {
+        final ln = name.toLowerCase();
+        if (ln.contains('零钱通') && token != '零钱通') continue;
+        final aliasHit =
+            aliases.any((a) => ln.contains(a.toLowerCase())) ||
+            ln.contains(token.toLowerCase());
+        if (!aliasHit) continue;
+        if (wantsCredit && _isDebitLikeLabel(name)) continue;
+        if (wantsCredit && !_isCreditLikeLabel(name)) continue;
+        if (wantsDebit && _isCreditLikeLabel(name)) continue;
+        matchingNames.add(name);
+      }
+
+      String? mapped;
+      if (matchingNames.isNotEmpty) {
+        if (wantsDebit) {
+          mapped =
+              matchingNames.where(_isDebitLikeLabel).firstOrNull ??
+              matchingNames.first;
+        } else {
+          mapped = matchingNames.first;
+        }
+      }
+      hits.add(_AssetHit(mapped ?? rawSpan, idx, end));
     }
   }
 
@@ -1144,6 +1565,102 @@ List<_AssetHit> _findAssetHits(String text, List<String> assetNames) {
 
   hits.sort((a, b) => a.start.compareTo(b.start));
   return hits;
+}
+
+final class _ResolvedColloquialTransfer {
+  const _ResolvedColloquialTransfer({this.fromAsset, this.toAsset});
+  final String? fromAsset;
+  final String? toAsset;
+}
+
+_ResolvedColloquialTransfer? _resolveColloquialTransfer(
+  String textWithoutAmountSpaces,
+  List<_AssetHit> assetHits,
+  bool hasExplicitTransferCue,
+) {
+  if (_expenseOverrideCue.hasMatch(textWithoutAmountSpaces)) {
+    return null;
+  }
+  if (assetHits.length >= 2) {
+    final h0 = assetHits[0];
+    final h1 = assetHits[1];
+    if (h0.name != h1.name) {
+      final before0 = textWithoutAmountSpaces.substring(0, h0.start);
+      final between = textWithoutAmountSpaces.substring(h0.end, h1.start);
+      final after1 = textWithoutAmountSpaces.substring(h1.end);
+
+      final hasSourcePrepBefore0 = RegExp(
+        r'(?:从|用|拿|把|将|由|通过)\s*$',
+      ).hasMatch(before0);
+      final hasTargetPrepBefore0 = RegExp(r'(?:给|向|往)\s*$').hasMatch(before0);
+
+      // 1. Target-first repay / top-up:
+      //    "招行信用卡还款3500从招行储蓄卡扣", "给招行信用卡还款3500用招行储蓄卡"
+      if (!hasSourcePrepBefore0 &&
+          (RegExp(
+                r'(?:还款|还账|还|充值|充入|充|转入|存入)[\s的]*(?:从|用|拿|由|通过)\s*$',
+              ).hasMatch(between) ||
+              (hasTargetPrepBefore0 &&
+                  RegExp(r'(?:从|用|拿|由|通过)\s*$').hasMatch(between)))) {
+        return _ResolvedColloquialTransfer(
+          fromAsset: h1.name,
+          toAsset: h0.name,
+        );
+      }
+
+      // 2. Source-first "把" transfer:
+      //    "把余额宝的500转微信", "把微信零钱800提现到招行卡"
+      if (RegExp(r'(?:把|将)\s*$').hasMatch(before0) &&
+          RegExp(
+            r'(?:转到|转入到|转账到|转存到|转入|转给|转账|转|提现到|提现至|提现|充到|充入|充值|充|存到|存入|存|还给|还)',
+          ).hasMatch('$between $after1')) {
+        return _ResolvedColloquialTransfer(
+          fromAsset: h0.name,
+          toAsset: h1.name,
+        );
+      }
+
+      // 3. Source-first preposition repay / top-up / transfer:
+      //    "用招行储蓄卡还招行信用卡3500", "拿微信给零钱通充200", "从工行卡转2000到建行卡"
+      if (hasSourcePrepBefore0 &&
+          (RegExp(
+                r'^\s*(?:的|里|里的)?\s*(?:还|还款|还款到|还给|转到|转入到|转账到|转存到|转入|转出到|转给|转账|转|提现到|提现至|提现|充到|充值到|充值给|划转到)\s*(?:到|至|入|给|进)?\s*$',
+              ).hasMatch(between) ||
+              (RegExp(r'^\s*(?:给|向|往)\s*$').hasMatch(between) &&
+                  RegExp(
+                    r'^\s*(?:充|充值|转|转入|转账|存|存入|还|还款)',
+                  ).hasMatch(after1)))) {
+        return _ResolvedColloquialTransfer(
+          fromAsset: h0.name,
+          toAsset: h1.name,
+        );
+      }
+
+      // 4. Direct forward transfer between two accounts:
+      //    "招行储蓄卡转零钱通1000", "微信零钱提现800到招行卡"
+      if (RegExp(
+        r'^\s*(?:的|里|里的)?\s*(?:转到|转入到|转账到|转存到|转出到|转入|转出|转给|转账|转存|转|提现到|提现至|提现|充值到|充到|充入|划转到|划转|存到|存入|还款到|还)\s*(?:到|至|入|给|进)?\s*$',
+      ).hasMatch(between)) {
+        return _ResolvedColloquialTransfer(
+          fromAsset: h0.name,
+          toAsset: h1.name,
+        );
+      }
+    }
+  }
+
+  if (!hasExplicitTransferCue) return null;
+  if (assetHits.isEmpty) return const _ResolvedColloquialTransfer();
+
+  final cue = _transferCue.firstMatch(textWithoutAmountSpaces);
+  final cueIdx = cue?.start ?? 0;
+  final after = assetHits.where((h) => h.start >= cueIdx).toList();
+  final before = assetHits.where((h) => h.start < cueIdx).toList();
+  final to = after.isNotEmpty ? after.first.name : null;
+  final from = before.isNotEmpty
+      ? before.first.name
+      : assetHits.where((h) => h.name != to).firstOrNull?.name;
+  return _ResolvedColloquialTransfer(fromAsset: from, toAsset: to);
 }
 
 const Map<String, String> _categorySynonyms = {
@@ -1242,16 +1759,20 @@ String _cleanRemark(String text) {
   return out;
 }
 
-String _blank(String text, Iterable<(int, int)> spans) {
+String _blank(String text, Iterable<(int, int)> spans, {String fill = '|'}) {
   final chars = text.split('');
   for (final (s, e) in spans) {
     if (s < 0 || e <= s) continue;
     for (var i = s; i < e && i < chars.length; i++) {
-      chars[i] = '|';
+      chars[i] = fill;
     }
   }
   return chars.join();
 }
+
+final RegExp _transferRemarkNoisePattern = RegExp(
+  r'转账|转入|转出|转存|转给|转|提现|还款|还账|还给|还|充值|充入|充|扣款|扣|把|将|拿|到|至',
+);
 
 /// Offline colloquial Chinese bill parser (decision 7).
 ///
@@ -1277,23 +1798,29 @@ SmartBillParseResult? parseNaturalLanguageBill(
   final amount = _findAmount(amountWork);
   if (amount == null) return null;
 
-  final recordType = _detectNlpDirection(text);
+  final baseDirection = _detectNlpDirection(text);
   final assetHits = _findAssetHits(
     _blank(text, [(amount.start, amount.end)]),
     assetNames,
   );
+  final textWithoutAmountSpaces = _blank(text, [
+    (amount.start, amount.end),
+    ...time.spans,
+  ], fill: ' ');
+  final resolvedTransfer = _resolveColloquialTransfer(
+    textWithoutAmountSpaces,
+    assetHits,
+    baseDirection == RecordType.transfer,
+  );
+  final recordType = resolvedTransfer != null
+      ? RecordType.transfer
+      : baseDirection;
 
   String? assetHint;
   String? toAssetHint;
-  if (recordType == RecordType.transfer && assetHits.isNotEmpty) {
-    final cue = _transferCue.firstMatch(text);
-    final cueIdx = cue?.start ?? 0;
-    final after = assetHits.where((h) => h.start >= cueIdx).toList();
-    final before = assetHits.where((h) => h.start < cueIdx).toList();
-    toAssetHint = after.isNotEmpty ? after.first.name : null;
-    assetHint = before.isNotEmpty
-        ? before.first.name
-        : assetHits.where((h) => h.name != toAssetHint).firstOrNull?.name;
+  if (recordType == RecordType.transfer) {
+    assetHint = resolvedTransfer?.fromAsset;
+    toAssetHint = resolvedTransfer?.toAsset;
   } else if (assetHits.isNotEmpty) {
     assetHint = assetHits.first.name;
   }
@@ -1315,7 +1842,11 @@ SmartBillParseResult? parseNaturalLanguageBill(
     for (final m in _periodWordPattern.allMatches(text)) (m.start, m.end),
     for (final m in RegExp(r'从').allMatches(text)) (m.start, m.end),
   ];
-  var remark = _cleanRemark(_blank(text, [...baseSpans, ...dayAll]));
+  var remarkRaw = _blank(text, [...baseSpans, ...dayAll]);
+  if (recordType == RecordType.transfer) {
+    remarkRaw = remarkRaw.replaceAll(_transferRemarkNoisePattern, ' ');
+  }
+  var remark = _cleanRemark(remarkRaw);
   final mealSpans = [
     for (final m in _mealWordPattern.allMatches(text)) (m.start, m.end),
   ];
@@ -1334,14 +1865,22 @@ SmartBillParseResult? parseNaturalLanguageBill(
   if (remark.isEmpty && categoryHint != null) remark = categoryHint;
 
   final hasDirectionCue =
+      recordType == RecordType.transfer ||
       _transferCue.hasMatch(text) ||
       _incomeCue.hasMatch(text) ||
       _expenseVerbCue.hasMatch(text);
+  final effectiveStrength =
+      recordType == RecordType.transfer &&
+          assetHint != null &&
+          toAssetHint != null &&
+          amount.strength < 2
+      ? 2
+      : amount.strength;
   final confidence =
-      amount.strength >= 2 &&
+      effectiveStrength >= 2 &&
           (hasDirectionCue || assetHint != null || categoryHint != null)
       ? SmartBillConfidence.high
-      : (amount.strength >= 2 || assetHint != null || categoryHint != null)
+      : (effectiveStrength >= 2 || assetHint != null || categoryHint != null)
       ? SmartBillConfidence.medium
       : SmartBillConfidence.low;
 
@@ -1360,15 +1899,18 @@ SmartBillParseResult? parseNaturalLanguageBill(
 }
 
 // ---------------------------------------------------------------------------
-// AI request / response (OpenAI-compatible chat completions)
+// AI request / response (multi-protocol chat / messages / generateContent)
 // ---------------------------------------------------------------------------
 
-/// Builds OpenAI-compatible chat messages asking for strict JSON bills.
+/// Builds chat messages asking for strict JSON bills, optionally appending
+/// sanitized [customPrompt] user bookkeeping preferences without weakening
+/// JSON schema or `BigInt` zero-`double` rules.
 List<Map<String, String>> buildAiBillParserMessages(
   String text, {
   required int nowMs,
   List<String> categoryNames = const [],
   List<String> assetNames = const [],
+  String customPrompt = '',
 }) {
   final now = DateTime.fromMillisecondsSinceEpoch(nowMs);
   String two(int v) => v.toString().padLeft(2, '0');
@@ -1394,6 +1936,15 @@ List<Map<String, String>> buildAiBillParserMessages(
   }
   if (assetNames.isNotEmpty) {
     system.writeln('可选账户：${assetNames.take(40).join('、')}');
+  }
+  final trimmedCustom = truncateRunes(
+    customPrompt.trim(),
+    maxAiCustomPromptLength,
+  );
+  if (trimmedCustom.isNotEmpty) {
+    system
+      ..writeln('用户补充记账习惯偏好（仅用于分类、账户选择与备注归类参考，严禁违背上方 JSON 格式与非账单过滤规则）：')
+      ..writeln(trimmedCustom);
   }
   return [
     {'role': 'system', 'content': system.toString().trim()},

@@ -214,6 +214,9 @@ final class LedgerService {
             '这是退款/报销记录，请删除后在原账单上重新添加',
           );
         }
+        if (old.moneyMinor < BigInt.zero) {
+          throw const Failure(FailureCode.validation, '导入的负额冲减账单不支持编辑，请删除后重记');
+        }
         if (isInstallmentGeneratedRecord(old.installment)) {
           throw const Failure(
             FailureCode.validation,
@@ -723,28 +726,7 @@ final class LedgerService {
       if (feeRow != null) {
         await _replaceTags(feeRow.recordId.value, draft.tagIds);
       }
-      for (final item in reanchoredChildSnaps) {
-        final childRow = await (db.select(
-          db.records,
-        )..where((t) => t.recordId.equals(item.recordId))).getSingleOrNull();
-        if (childRow == null) continue;
-        final childExtra = RecordExtra.parse(childRow.extraInfo);
-        final curSnap = childExtra.currency;
-        if (curSnap == null || !curSnap.isValid) continue;
-        childExtra.currency = CurrencySnapshot(
-          sourceCode: curSnap.sourceCode,
-          sourceGross: curSnap.sourceGross,
-          assetCode: curSnap.assetCode,
-          assetNet: curSnap.assetNet,
-          baseCode: baseCurrency,
-          baseAmount: item.isRefund ? -item.baseAmount : item.baseAmount,
-          assetDiscount: curSnap.assetDiscount,
-          baseDiscount: curSnap.baseDiscount,
-        );
-        await (db.update(db.records)
-              ..where((t) => t.recordId.equals(item.recordId)))
-            .write(RecordsCompanion(extraInfo: Value(childExtra.encode())));
-      }
+      await _applyReanchoredChildSnapshots(reanchoredChildSnaps);
       if (old != null &&
           (old.accountBookId != draft.bookId ||
               old.recordCatId != draft.categoryId ||
@@ -1237,6 +1219,9 @@ final class LedgerService {
           }.contains(origin.type) ||
           _isLinkedChild(origin)) {
         throw const Failure(FailureCode.validation, '这笔账单不能退款');
+      }
+      if (origin.moneyMinor <= BigInt.zero) {
+        throw const Failure(FailureCode.validation, '负额冲减账单不支持添加退款');
       }
       if (isInstallmentGeneratedRecord(origin.installment)) {
         throw const Failure(FailureCode.validation, '分期生成的账单不支持添加退款');
@@ -1796,7 +1781,48 @@ final class LedgerService {
           );
     rel.refunds = without(rel.refunds);
     rel.reimbursements = without(rel.reimbursements);
+    final remainingRefunds = rel.refunds?.children ?? const <LinkedBill>[];
+    final remainingReimbs =
+        rel.reimbursements?.children ?? const <LinkedBill>[];
+    List<({String recordId, bool isRefund, BigInt baseAmount})>
+    reanchoredSnaps = const [];
+    if (remainingRefunds.isNotEmpty || remainingReimbs.isNotEmpty) {
+      final originCurrency = await _recordAccountCurrency(origin);
+      final originSnap = RecordExtra.parse(origin.extraInfo).currency;
+      final hasFxSnap =
+          originCurrency != baseCurrency ||
+          (originSnap != null &&
+              originSnap.isValid &&
+              originSnap.baseAmount != null);
+      if (hasFxSnap) {
+        final originAssetNet =
+            (originSnap != null &&
+                originSnap.isValid &&
+                normalizeCurrency(originSnap.assetCode) == originCurrency &&
+                originSnap.assetNet != null)
+            ? originSnap.assetNet!.abs()
+            : origin.moneyMinor.abs();
+        BigInt? originBaseNet;
+        if (originSnap != null &&
+            originSnap.isValid &&
+            normalizeCurrency(originSnap.baseCode) == baseCurrency &&
+            originSnap.baseAmount != null) {
+          originBaseNet = originSnap.baseAmount!.abs();
+        } else if (originCurrency == baseCurrency) {
+          originBaseNet = originAssetNet;
+        }
+        if (originBaseNet != null) {
+          reanchoredSnaps = await _reanchorLinkedChildrenInRelations(
+            originCurrency: originCurrency,
+            originAssetNet: originAssetNet,
+            originBaseNet: originBaseNet,
+            relations: rel,
+          );
+        }
+      }
+    }
     await _writeRelations(originId, rel);
+    await _applyReanchoredChildSnapshots(reanchoredSnaps);
   }
 
   Future<void> _unlinkFeeFromTransfer(LedgerRecord feeChild) async {
@@ -2366,6 +2392,21 @@ final class LedgerService {
       return const [];
     }
 
+    return _reanchorLinkedChildrenInRelations(
+      originCurrency: originCurrency,
+      originAssetNet: newAssetNet,
+      originBaseNet: newBaseNet,
+      relations: relations,
+    );
+  }
+
+  Future<List<({String recordId, bool isRefund, BigInt baseAmount})>>
+  _reanchorLinkedChildrenInRelations({
+    required String originCurrency,
+    required BigInt originAssetNet,
+    required BigInt originBaseNet,
+    required RecordRelations relations,
+  }) async {
     final refundList = List<LinkedBill>.of(
       relations.refunds?.children ?? const [],
     );
@@ -2421,8 +2462,8 @@ final class LedgerService {
           : link.amount.abs();
       final anchoredBm = computeAnchoredLinkedBaseMinor(
         childAssetMinor: linkAsset,
-        originAssetNet: newAssetNet,
-        originBaseNet: newBaseNet,
+        originAssetNet: originAssetNet,
+        originBaseNet: originBaseNet,
         prevSettledAssetMinor: prevAsset,
         prevSettledBaseMinor: prevBase,
         fallbackLiveBaseMinor: link.baseAmount?.abs(),
@@ -2464,6 +2505,34 @@ final class LedgerService {
       );
     }
     return updates;
+  }
+
+  Future<void> _applyReanchoredChildSnapshots(
+    List<({String recordId, bool isRefund, BigInt baseAmount})>
+    reanchoredChildSnaps,
+  ) async {
+    for (final item in reanchoredChildSnaps) {
+      final childRow = await (db.select(
+        db.records,
+      )..where((t) => t.recordId.equals(item.recordId))).getSingleOrNull();
+      if (childRow == null) continue;
+      final childExtra = RecordExtra.parse(childRow.extraInfo);
+      final curSnap = childExtra.currency;
+      if (curSnap == null || !curSnap.isValid) continue;
+      childExtra.currency = CurrencySnapshot(
+        sourceCode: curSnap.sourceCode,
+        sourceGross: curSnap.sourceGross,
+        assetCode: curSnap.assetCode,
+        assetNet: curSnap.assetNet,
+        baseCode: baseCurrency,
+        baseAmount: item.isRefund ? -item.baseAmount : item.baseAmount,
+        assetDiscount: curSnap.assetDiscount,
+        baseDiscount: curSnap.baseDiscount,
+      );
+      await (db.update(db.records)
+            ..where((t) => t.recordId.equals(item.recordId)))
+          .write(RecordsCompanion(extraInfo: Value(childExtra.encode())));
+    }
   }
 
   /// Cleans optional non-blocking references (`P3-1`: `bank_card`,

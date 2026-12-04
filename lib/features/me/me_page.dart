@@ -323,6 +323,7 @@ final class _NormalizedEmbeddedTarget {
     this.remarkCategoryId,
     this.autoBillTab,
     this.autoBillDraftId,
+    this.autoBillCaptureId,
     this.savingsTab = 0,
     this.depositAssetId,
     this.notesTab = 0,
@@ -335,6 +336,7 @@ final class _NormalizedEmbeddedTarget {
   final int? remarkCategoryId;
   final String? autoBillTab;
   final int? autoBillDraftId;
+  final String? autoBillCaptureId;
   final int savingsTab;
   final int? depositAssetId;
   final int notesTab;
@@ -349,6 +351,7 @@ final class _NormalizedEmbeddedTarget {
       other.remarkCategoryId == remarkCategoryId &&
       other.autoBillTab == autoBillTab &&
       other.autoBillDraftId == autoBillDraftId &&
+      other.autoBillCaptureId == autoBillCaptureId &&
       other.savingsTab == savingsTab &&
       other.depositAssetId == depositAssetId &&
       other.notesTab == notesTab &&
@@ -362,6 +365,7 @@ final class _NormalizedEmbeddedTarget {
     remarkCategoryId,
     autoBillTab,
     autoBillDraftId,
+    autoBillCaptureId,
     savingsTab,
     depositAssetId,
     notesTab,
@@ -432,6 +436,7 @@ _NormalizedEmbeddedTarget? _resolveEmbeddedTarget(
         route: '/automation/auto-bill',
         autoBillTab: q['tab'],
         autoBillDraftId: int.tryParse(q['draftId'] ?? ''),
+        autoBillCaptureId: q['captureId'],
       );
     case '/automation/url-scheme':
       return _NormalizedEmbeddedTarget(
@@ -519,6 +524,7 @@ Widget _buildEmbeddedMePage(
   '/attachments' => const BillImagesPage(),
   '/automation/auto-bill' => AutoBillPage(
     initialDraftId: target.autoBillDraftId,
+    initialCaptureId: target.autoBillCaptureId,
     initialTab: target.autoBillTab,
   ),
   '/automation/url-scheme' => ExternalIntegrationHubPage(
@@ -602,6 +608,12 @@ class _MePageState extends ConsumerState<MePage> {
     raw,
     showAndroidWidgets: showAndroidWidgets,
   )?.route;
+
+  static Uri? _activeTopRouterUri(BuildContext context) {
+    final router = GoRouter.maybeOf(context);
+    if (router == null) return null;
+    return router.routerDelegate.currentConfiguration.uri;
+  }
 
   static Uri? _currentRouterUri(BuildContext context) {
     if (GoRouter.maybeOf(context) == null) return null;
@@ -831,7 +843,9 @@ class _MePageState extends ConsumerState<MePage> {
       excludedRoutes: excludedRoutes,
     );
 
-    if (hasExplicitSection) {
+    final activeTopUri = _activeTopRouterUri(context);
+    final isActiveMeRoute = activeTopUri != null && activeTopUri.path == '/me';
+    if (hasExplicitSection && isActiveMeRoute) {
       final resolvedExplicit = _resolveEmbeddedTarget(
         rawSection,
         showAndroidWidgets: showAndroidWidgets,
@@ -839,7 +853,14 @@ class _MePageState extends ConsumerState<MePage> {
       if (resolvedExplicit != null) {
         if (useSideNav && excludedRoutes.contains(resolvedExplicit.route)) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted || GoRouter.maybeOf(context) == null) return;
+            if (!mounted) return;
+            final router = GoRouter.maybeOf(context);
+            if (router == null) return;
+            if (router.routerDelegate.currentConfiguration.uri.path != '/me') {
+              return;
+            }
+            // Clear stale `?section=` on Branch 3 before switching to `/workspace`.
+            context.go('/me');
             context.go(
               Uri(
                 path: '/workspace',
@@ -852,13 +873,18 @@ class _MePageState extends ConsumerState<MePage> {
             _lastRedirectedNarrowSectionParam != rawSection) {
           _lastRedirectedNarrowSectionParam = rawSection;
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted || GoRouter.maybeOf(context) == null) return;
+            if (!mounted) return;
+            final router = GoRouter.maybeOf(context);
+            if (router == null) return;
+            if (router.routerDelegate.currentConfiguration.uri.path != '/me') {
+              return;
+            }
             context.go('/me');
             context.push(rawSection.trim());
           });
         }
       }
-    } else {
+    } else if (!hasExplicitSection) {
       _lastRedirectedNarrowSectionParam = null;
     }
 
@@ -928,8 +954,8 @@ class _MePageState extends ConsumerState<MePage> {
                                 context,
                                 actionKey: const Key('me-settings'),
                                 tooltip: '系统与首页设置',
-                                icon: Icons.tune_outlined,
-                                selectedIcon: Icons.tune_rounded,
+                                icon: Icons.display_settings_outlined,
+                                selectedIcon: Icons.display_settings_rounded,
                                 route: '/settings',
                                 selected: effectiveTarget.route == '/settings',
                               ),
@@ -1040,7 +1066,7 @@ class _MePageState extends ConsumerState<MePage> {
         TallyAppBarIconButton(
           key: const Key('me-settings'),
           tooltip: '系统与首页设置',
-          icon: const Icon(Icons.tune_outlined),
+          icon: const Icon(Icons.display_settings_outlined),
           onPressed: () => context.push('/settings'),
         ),
         TallyAppBarIconButton(

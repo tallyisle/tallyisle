@@ -10,6 +10,8 @@ class SceneDelegate: FlutterSceneDelegate {
     super.scene(scene, willConnectTo: session, options: connectionOptions)
     if let controller = window?.rootViewController as? FlutterViewController {
       AutomationBridge.shared.attachIfNeeded(messenger: controller.binaryMessenger)
+      ReminderBridge.shared.attachIfNeeded(messenger: controller.binaryMessenger)
+      SpeechBridge.shared.attachIfNeeded(messenger: controller.binaryMessenger)
     }
     if !connectionOptions.urlContexts.isEmpty {
       _ = AutomationBridge.shared.handleURLContexts(

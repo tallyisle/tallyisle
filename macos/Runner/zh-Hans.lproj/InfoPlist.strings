@@ -1,2 +1,3 @@
 "CFBundleDisplayName" = "帐屿";
 "CFBundleName" = "帐屿";
+"NSMicrophoneUsageDescription" = "帐屿仅在您按住或点击说话进行语音记账时使用麦克风。";

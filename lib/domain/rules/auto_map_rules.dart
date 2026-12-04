@@ -3,6 +3,8 @@ import 'dart:convert';
 import '../../core/failure.dart';
 import '../../core/money.dart';
 import '../model/codes.dart';
+import 'category_lexicon_rules.dart' show inferCategoryCandidatesFromLexicon;
+import 'template_card_rules.dart' show BankCardType, stripCardSeparators;
 
 /// User-selectable payment capture & parsing strictness (`F-020`).
 enum AutoBillCaptureStrictness {
@@ -875,6 +877,7 @@ final class AutoBillDraft {
     this.toAssetId,
     this.rawText,
     this.fingerprint,
+    this.captureId,
     this.isRefund = false,
     Map<String, Object?>? raw,
   }) : raw = {...?raw};
@@ -895,6 +898,10 @@ final class AutoBillDraft {
   final int? toAssetId;
   final String? rawText;
   final String? fingerprint;
+
+  /// Optional native `captureId` (`'cid'` in JSON) linking a cold-background
+  /// notification tap directly to this pending draft.
+  final String? captureId;
   final bool isRefund;
   final Map<String, Object?> raw;
 
@@ -936,6 +943,8 @@ final class AutoBillDraft {
     int? toAssetId,
     String? rawText,
     String? fingerprint,
+    String? captureId,
+    Map<String, Object?>? raw,
   }) => AutoBillDraft(
     id: id ?? this.id,
     recordType: recordType ?? this.recordType,
@@ -953,8 +962,9 @@ final class AutoBillDraft {
     toAssetId: toAssetId ?? this.toAssetId,
     rawText: rawText ?? this.rawText,
     fingerprint: fingerprint ?? this.fingerprint,
+    captureId: captureId ?? this.captureId,
     isRefund: isRefund,
-    raw: raw,
+    raw: raw ?? this.raw,
   );
 
   factory AutoBillDraft.parse(
@@ -1037,6 +1047,7 @@ final class AutoBillDraft {
           _normalizeOptionalId(map['a2']),
       rawText: optStr('rawText'),
       fingerprint: optStr('fingerprint'),
+      captureId: optStr('cid') ?? optStr('captureId'),
       isRefund: map['isrefund'] == true,
       raw: map,
     );
@@ -1054,7 +1065,8 @@ final class AutoBillDraft {
     };
     out
       ..remove('money')
-      ..remove('discf');
+      ..remove('discf')
+      ..remove('captureId');
     if (discount != null && !discount!.isZero) {
       out['discountMinor'] = discount!.storageMinor.toString();
     } else {
@@ -1077,6 +1089,7 @@ final class AutoBillDraft {
     putOrRemove('toAssetId', toAssetId);
     putOrRemove('rawText', rawText);
     putOrRemove('fingerprint', fingerprint);
+    putOrRemove('cid', captureId);
     if (isRefund) {
       out['isrefund'] = true;
     }
@@ -1099,6 +1112,7 @@ final class ParsedPaymentNotification {
     required this.rawText,
     this.isRefund = false,
     this.cardTail,
+    this.explicitCurrency,
   });
 
   final int recordType;
@@ -1117,6 +1131,965 @@ final class ParsedPaymentNotification {
 
   /// Bank card tail digits (`尾号1234` → `'1234'`) when present.
   final String? cardTail;
+
+  /// Explicit ISO-4217 currency code extracted by a custom regex rule (e.g. `'USD'`).
+  final String? explicitCurrency;
+}
+
+/// Maximum number of user-configured custom offline regex extraction rules.
+const int maxCustomRegexRuleCount = 50;
+
+/// Maximum character length of a single custom regex pattern.
+const int maxCustomRegexPatternLength = 500;
+
+/// Maximum input text length evaluated by custom regex rules (ReDoS / perf guard).
+const int maxCustomRegexSampleInputLength = 4000;
+
+const Set<String> _validCustomRegexFixedTypes = <String>{
+  'auto',
+  'expense',
+  'income',
+  'transfer',
+};
+
+/// User-defined offline regular-expression extraction rule evaluated before
+/// built-in Layer 2/3 heuristics (synced to Android native inbox for cold preview).
+///
+/// Supports named capture groups `(?<amount>...)`, `(?<discount>...)`,
+/// `(?<merchant>...)`, `(?<account>...)`, `(?<toAccount>...)`, `(?<time>...)`,
+/// `(?<currency>...)` as well as optional 1-based group index fallbacks.
+final class CustomRegexExtractRule {
+  const CustomRegexExtractRule({
+    required this.id,
+    required this.name,
+    this.enabled = true,
+    this.sourceFilter = '',
+    required this.pattern,
+    this.fixedRecordType = 'auto',
+    this.defaultCurrency = 'CNY',
+    this.amountGroup,
+    this.discountGroup,
+    this.merchantGroup,
+    this.accountGroup,
+    this.toAccountGroup,
+    this.timeGroup,
+    this.currencyGroup,
+  });
+
+  final String id;
+  final String name;
+  final bool enabled;
+
+  /// Optional package name or friendly app name filter (comma/pipe separated or
+  /// case-insensitive substring; empty matches all apps/channels).
+  final String sourceFilter;
+  final String pattern;
+
+  /// `'auto'` | `'expense'` | `'income'` | `'transfer'`.
+  final String fixedRecordType;
+  final String defaultCurrency;
+
+  final int? amountGroup;
+  final int? discountGroup;
+  final int? merchantGroup;
+  final int? accountGroup;
+  final int? toAccountGroup;
+  final int? timeGroup;
+  final int? currencyGroup;
+
+  CustomRegexExtractRule copyWith({
+    String? id,
+    String? name,
+    bool? enabled,
+    String? sourceFilter,
+    String? pattern,
+    String? fixedRecordType,
+    String? defaultCurrency,
+    int? amountGroup,
+    int? discountGroup,
+    int? merchantGroup,
+    int? accountGroup,
+    int? toAccountGroup,
+    int? timeGroup,
+    int? currencyGroup,
+  }) => CustomRegexExtractRule(
+    id: id ?? this.id,
+    name: name ?? this.name,
+    enabled: enabled ?? this.enabled,
+    sourceFilter: sourceFilter ?? this.sourceFilter,
+    pattern: pattern ?? this.pattern,
+    fixedRecordType: fixedRecordType ?? this.fixedRecordType,
+    defaultCurrency: defaultCurrency ?? this.defaultCurrency,
+    amountGroup: amountGroup ?? this.amountGroup,
+    discountGroup: discountGroup ?? this.discountGroup,
+    merchantGroup: merchantGroup ?? this.merchantGroup,
+    accountGroup: accountGroup ?? this.accountGroup,
+    toAccountGroup: toAccountGroup ?? this.toAccountGroup,
+    timeGroup: timeGroup ?? this.timeGroup,
+    currencyGroup: currencyGroup ?? this.currencyGroup,
+  );
+
+  static String _normalizeFixedType(Object? raw) {
+    final s = raw?.toString().trim().toLowerCase() ?? 'auto';
+    return _validCustomRegexFixedTypes.contains(s) ? s : 'auto';
+  }
+
+  static String _normalizeCurrencyCode(Object? raw) {
+    final s = raw?.toString().trim().toUpperCase() ?? '';
+    if (RegExp(r'^[A-Z]{3}$').hasMatch(s)) return s;
+    return 'CNY';
+  }
+
+  static int? _normalizeGroupIndex(Object? raw) {
+    final parsed = _normalizeOptionalId(raw);
+    if (parsed == null || parsed > 99) return null;
+    return parsed;
+  }
+
+  factory CustomRegexExtractRule.fromJson(Map<String, Object?> json) {
+    final rawId = json['id']?.toString().trim() ?? '';
+    final rawName = json['name']?.toString().trim() ?? '';
+    final rawPattern = json['pattern']?.toString().trim() ?? '';
+    final rawFilter = json['sourceFilter']?.toString().trim() ?? '';
+    return CustomRegexExtractRule(
+      id: rawId,
+      name: rawName,
+      enabled: json['enabled'] != false && json['enabled'] != 0,
+      sourceFilter: rawFilter,
+      pattern: rawPattern,
+      fixedRecordType: _normalizeFixedType(json['fixedRecordType']),
+      defaultCurrency: _normalizeCurrencyCode(json['defaultCurrency']),
+      amountGroup: _normalizeGroupIndex(json['amountGroup']),
+      discountGroup: _normalizeGroupIndex(json['discountGroup']),
+      merchantGroup: _normalizeGroupIndex(json['merchantGroup']),
+      accountGroup: _normalizeGroupIndex(json['accountGroup']),
+      toAccountGroup: _normalizeGroupIndex(json['toAccountGroup']),
+      timeGroup: _normalizeGroupIndex(json['timeGroup']),
+      currencyGroup: _normalizeGroupIndex(json['currencyGroup']),
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'name': name,
+    'enabled': enabled,
+    if (sourceFilter.trim().isNotEmpty) 'sourceFilter': sourceFilter.trim(),
+    'pattern': pattern,
+    'fixedRecordType': _normalizeFixedType(fixedRecordType),
+    'defaultCurrency': _normalizeCurrencyCode(defaultCurrency),
+    if (amountGroup != null && amountGroup! > 0) 'amountGroup': amountGroup,
+    if (discountGroup != null && discountGroup! > 0)
+      'discountGroup': discountGroup,
+    if (merchantGroup != null && merchantGroup! > 0)
+      'merchantGroup': merchantGroup,
+    if (accountGroup != null && accountGroup! > 0) 'accountGroup': accountGroup,
+    if (toAccountGroup != null && toAccountGroup! > 0)
+      'toAccountGroup': toAccountGroup,
+    if (timeGroup != null && timeGroup! > 0) 'timeGroup': timeGroup,
+    if (currencyGroup != null && currencyGroup! > 0)
+      'currencyGroup': currencyGroup,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CustomRegexExtractRule &&
+          id == other.id &&
+          name == other.name &&
+          enabled == other.enabled &&
+          sourceFilter == other.sourceFilter &&
+          pattern == other.pattern &&
+          fixedRecordType == other.fixedRecordType &&
+          defaultCurrency == other.defaultCurrency &&
+          amountGroup == other.amountGroup &&
+          discountGroup == other.discountGroup &&
+          merchantGroup == other.merchantGroup &&
+          accountGroup == other.accountGroup &&
+          toAccountGroup == other.toAccountGroup &&
+          timeGroup == other.timeGroup &&
+          currencyGroup == other.currencyGroup;
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    name,
+    enabled,
+    sourceFilter,
+    pattern,
+    fixedRecordType,
+    defaultCurrency,
+    amountGroup,
+    discountGroup,
+    merchantGroup,
+    accountGroup,
+    toAccountGroup,
+    timeGroup,
+    currencyGroup,
+  );
+}
+
+/// Validates a single [CustomRegexExtractRule] for interactive UI saving,
+/// throwing `Failure(FailureCode.validation, ...)` on invalid pattern/fields.
+CustomRegexExtractRule validateCustomRegexExtractRule(
+  CustomRegexExtractRule rule,
+) {
+  final cleanId = rule.id.trim();
+  if (cleanId.isEmpty || cleanId.length > 80) {
+    throw const Failure(FailureCode.validation, '正则规则标识无效');
+  }
+  final cleanName = rule.name.trim();
+  if (cleanName.isEmpty || cleanName.length > 60) {
+    throw const Failure(FailureCode.validation, '规则名称须为 1–60 字');
+  }
+  final cleanPattern = rule.pattern.trim();
+  if (cleanPattern.isEmpty) {
+    throw const Failure(FailureCode.validation, '请输入正则表达式');
+  }
+  if (cleanPattern.length > maxCustomRegexPatternLength) {
+    throw const Failure(
+      FailureCode.validation,
+      '正则表达式长度不能超过 $maxCustomRegexPatternLength 个字符',
+    );
+  }
+  try {
+    RegExp(cleanPattern, multiLine: true);
+  } on FormatException catch (e) {
+    throw Failure(FailureCode.validation, '正则表达式语法无效：${e.message}');
+  }
+  final cleanFilter = rule.sourceFilter.trim();
+  if (cleanFilter.length > 120) {
+    throw const Failure(FailureCode.validation, '来源应用过滤条件过长（最多 120 字）');
+  }
+  return CustomRegexExtractRule(
+    id: cleanId,
+    name: cleanName,
+    enabled: rule.enabled,
+    sourceFilter: cleanFilter,
+    pattern: cleanPattern,
+    fixedRecordType: CustomRegexExtractRule._normalizeFixedType(
+      rule.fixedRecordType,
+    ),
+    defaultCurrency: CustomRegexExtractRule._normalizeCurrencyCode(
+      rule.defaultCurrency,
+    ),
+    amountGroup: CustomRegexExtractRule._normalizeGroupIndex(rule.amountGroup),
+    discountGroup: CustomRegexExtractRule._normalizeGroupIndex(
+      rule.discountGroup,
+    ),
+    merchantGroup: CustomRegexExtractRule._normalizeGroupIndex(
+      rule.merchantGroup,
+    ),
+    accountGroup: CustomRegexExtractRule._normalizeGroupIndex(
+      rule.accountGroup,
+    ),
+    toAccountGroup: CustomRegexExtractRule._normalizeGroupIndex(
+      rule.toAccountGroup,
+    ),
+    timeGroup: CustomRegexExtractRule._normalizeGroupIndex(rule.timeGroup),
+    currencyGroup: CustomRegexExtractRule._normalizeGroupIndex(
+      rule.currencyGroup,
+    ),
+  );
+}
+
+/// Normalizes persisted or untrusted [raw] custom regex rules (`<= 50` rules,
+/// pattern length `<= 500`, valid `RegExp` syntax, deduplicated by `id`).
+/// When [strict] is `true`, throws [Failure] on invalid entries instead of skipping.
+List<CustomRegexExtractRule> normalizeCustomRegexExtractRules(
+  Iterable<Object?>? raw, {
+  bool strict = false,
+}) {
+  if (raw == null) return const <CustomRegexExtractRule>[];
+  final out = <CustomRegexExtractRule>[];
+  final seenIds = <String>{};
+  var fallbackIdx = 1;
+  for (final item in raw) {
+    if (item == null) continue;
+    CustomRegexExtractRule candidate;
+    if (item is CustomRegexExtractRule) {
+      candidate = item;
+    } else if (item is Map) {
+      candidate = CustomRegexExtractRule.fromJson(<String, Object?>{
+        for (final e in item.entries) '${e.key}': e.value,
+      });
+    } else {
+      if (strict) {
+        throw const Failure(FailureCode.validation, '自定义正则规则格式无效');
+      }
+      continue;
+    }
+    if (candidate.id.trim().isEmpty) {
+      candidate = candidate.copyWith(id: 'regex_${fallbackIdx++}');
+    }
+    if (candidate.name.trim().isEmpty && !strict) {
+      candidate = candidate.copyWith(name: '自定义规则 ${out.length + 1}');
+    }
+    try {
+      final validated = validateCustomRegexExtractRule(candidate);
+      if (seenIds.add(validated.id)) {
+        out.add(validated);
+        if (out.length >= maxCustomRegexRuleCount) break;
+      }
+    } on Failure {
+      if (strict) rethrow;
+    }
+  }
+  return out.isEmpty
+      ? const <CustomRegexExtractRule>[]
+      : List.unmodifiable(out);
+}
+
+/// Extracts normalized `customRegexRules` directly from raw
+/// `ti_preference['auto_bill_settings']` JSON text (zero throws on corrupt JSON).
+List<CustomRegexExtractRule> parseCustomRegexRulesFromSettingsJson(
+  String? settingsJson,
+) {
+  if (settingsJson == null || settingsJson.trim().isEmpty) {
+    return const <CustomRegexExtractRule>[];
+  }
+  try {
+    final decoded = jsonDecode(settingsJson);
+    if (decoded is! Map) return const <CustomRegexExtractRule>[];
+    final rawRules = decoded['customRegexRules'];
+    if (rawRules is Iterable) {
+      return normalizeCustomRegexExtractRules(rawRules);
+    }
+  } on FormatException {
+    // Ignore malformed settings JSON.
+  }
+  return const <CustomRegexExtractRule>[];
+}
+
+/// Sandbox test outcome for [testCustomRegexRule] in the custom regex UI editor.
+final class CustomRegexTestResult {
+  const CustomRegexTestResult({
+    required this.matched,
+    this.parsed,
+    this.errorMessage,
+    this.sourceMatched = true,
+    this.extractedCurrency,
+  });
+
+  final bool matched;
+  final ParsedPaymentNotification? parsed;
+  final String? errorMessage;
+  final bool sourceMatched;
+  final String? extractedCurrency;
+}
+
+String _truncateForCustomRegex(String text) {
+  if (text.length <= maxCustomRegexSampleInputLength) return text;
+  final runes = text.runes;
+  if (runes.length <= maxCustomRegexSampleInputLength) return text;
+  return String.fromCharCodes(runes.take(maxCustomRegexSampleInputLength));
+}
+
+bool _matchesCustomRegexSourceFilter(
+  String sourceFilter, {
+  required String? packageOrApp,
+  required String detectedSourceApp,
+}) {
+  final trimmed = sourceFilter.trim();
+  if (trimmed.isEmpty) return true;
+  final pkg = (packageOrApp ?? '').trim().toLowerCase();
+  final friendly = friendlyAutoBillAppName(packageOrApp).trim().toLowerCase();
+  final detected = detectedSourceApp.trim().toLowerCase();
+  final tokens = trimmed
+      .split(RegExp(r'[,，|；;\s]+'))
+      .map((s) => s.trim().toLowerCase())
+      .where((s) => s.isNotEmpty);
+  for (final token in tokens) {
+    if (pkg.isNotEmpty && (pkg == token || pkg.contains(token))) return true;
+    if (friendly.isNotEmpty &&
+        friendly != '自动识别' &&
+        (friendly == token || friendly.contains(token))) {
+      return true;
+    }
+    if (detected.isNotEmpty &&
+        detected != '自动识别' &&
+        (detected == token || detected.contains(token))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+String? _readRegexGroup(
+  RegExpMatch match,
+  String groupName,
+  int? fallbackIndex, {
+  bool defaultFirstGroup = false,
+}) {
+  if (match.groupNames.contains(groupName)) {
+    final named = match.namedGroup(groupName)?.trim();
+    if (named != null && named.isNotEmpty) return named;
+  }
+  if (fallbackIndex != null &&
+      fallbackIndex >= 1 &&
+      fallbackIndex <= match.groupCount) {
+    final indexed = match.group(fallbackIndex)?.trim();
+    if (indexed != null && indexed.isNotEmpty) return indexed;
+  }
+  if (defaultFirstGroup &&
+      !match.groupNames.contains(groupName) &&
+      fallbackIndex == null &&
+      match.groupCount >= 1) {
+    final g1 = match.group(1)?.trim();
+    if (g1 != null && g1.isNotEmpty) return g1;
+  }
+  return null;
+}
+
+(Money, bool, bool)? _parseCustomCapturedMoney(String? rawToken) {
+  if (rawToken == null || rawToken.trim().isEmpty) return null;
+  final text = rawToken.trim();
+  final hasNeg = RegExp(r'(?:^|[¥￥$€£\s])-(?=\s*[¥￥$€£\d])').hasMatch(text);
+  final hasPos = RegExp(r'(?:^|[¥￥$€£\s])\+(?=\s*[¥￥$€£\d])').hasMatch(text);
+  final numMatch = RegExp(
+    r'((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,4})?)',
+  ).firstMatch(text);
+  if (numMatch == null) return null;
+  final money = _tryParsePositiveMoney(numMatch.group(1)!);
+  if (money == null) return null;
+  return (money, hasNeg, hasPos);
+}
+
+String? _normalizeCapturedCurrency(String? rawToken, String fallbackCurrency) {
+  if (rawToken != null && rawToken.trim().isNotEmpty) {
+    final detected = detectExplicitPaymentCurrency('$rawToken 1');
+    if (detected != null) return detected;
+    final upper = rawToken.trim().toUpperCase();
+    if (RegExp(r'^[A-Z]{3}$').hasMatch(upper)) return upper;
+  }
+  final normDefault = CustomRegexExtractRule._normalizeCurrencyCode(
+    fallbackCurrency,
+  );
+  return normDefault;
+}
+
+(ParsedPaymentNotification?, String?) _evaluateSingleCustomRegexRule(
+  CustomRegexExtractRule rule, {
+  required String truncatedText,
+  required List<String> lines,
+  required String? packageOrApp,
+  required String detectedSourceApp,
+  required int fallbackNowMs,
+  required bool enforceSourceFilterWhenSourceEmpty,
+}) {
+  final cleanPattern = rule.pattern.trim();
+  if (cleanPattern.isEmpty) {
+    return (null, '请输入正则表达式');
+  }
+  if (cleanPattern.length > maxCustomRegexPatternLength) {
+    return (null, '正则表达式长度不能超过 $maxCustomRegexPatternLength 个字符');
+  }
+  final hasSourceInput = packageOrApp != null && packageOrApp.trim().isNotEmpty;
+  if ((enforceSourceFilterWhenSourceEmpty || hasSourceInput) &&
+      !_matchesCustomRegexSourceFilter(
+        rule.sourceFilter,
+        packageOrApp: packageOrApp,
+        detectedSourceApp: detectedSourceApp,
+      )) {
+    return (null, '来源应用未匹配过滤条件「${rule.sourceFilter.trim()}」');
+  }
+
+  final RegExp regExp;
+  try {
+    regExp = RegExp(cleanPattern, multiLine: true);
+  } on FormatException catch (e) {
+    return (null, '正则表达式语法无效：${e.message}');
+  }
+
+  final match = regExp.firstMatch(truncatedText);
+  if (match == null) {
+    return (null, '未匹配样本文本');
+  }
+
+  final rawAmount = _readRegexGroup(
+    match,
+    'amount',
+    rule.amountGroup,
+    defaultFirstGroup: true,
+  );
+  final parsedAmount = _parseCustomCapturedMoney(rawAmount);
+  if (parsedAmount == null) {
+    return (null, '正则已命中文本，但未提取到有效正数金额');
+  }
+
+  final rawDiscount = _readRegexGroup(match, 'discount', rule.discountGroup);
+  final parsedDiscountTuple = _parseCustomCapturedMoney(rawDiscount);
+  var grossMoney = parsedAmount.$1;
+  Money? discount = parsedDiscountTuple?.$1;
+  if (discount != null) {
+    if (discount.isZero || discount.units > grossMoney.units) {
+      final reconciled = _reconcileGrossAndDiscount(
+        truncatedText,
+        grossMoney,
+        discount,
+      );
+      grossMoney = reconciled.$1;
+      discount = reconciled.$2;
+    }
+  } else {
+    final autoDisc = _extractDiscount(truncatedText);
+    if (autoDisc != null) {
+      final reconciled = _reconcileGrossAndDiscount(
+        truncatedText,
+        grossMoney,
+        autoDisc,
+      );
+      grossMoney = reconciled.$1;
+      discount = reconciled.$2;
+    }
+  }
+
+  final rawMerchant = _readRegexGroup(match, 'merchant', rule.merchantGroup);
+  final rawAccount = _readRegexGroup(match, 'account', rule.accountGroup);
+  final rawToAccount = _readRegexGroup(match, 'toAccount', rule.toAccountGroup);
+  final rawTime = _readRegexGroup(match, 'time', rule.timeGroup);
+  final rawCurrency = _readRegexGroup(match, 'currency', rule.currencyGroup);
+
+  final resolvedCurrency =
+      (rawCurrency != null && rawCurrency.trim().isNotEmpty
+          ? _normalizeCapturedCurrency(rawCurrency, rule.defaultCurrency)
+          : null) ??
+      detectExplicitPaymentCurrency(rawAmount) ??
+      detectExplicitPaymentCurrency(truncatedText) ??
+      _normalizeCapturedCurrency(null, rule.defaultCurrency);
+
+  final fallbackAccounts = _extractAccountHints(
+    truncatedText,
+    lines,
+    detectedSourceApp,
+  );
+  final account1 = rawAccount ?? fallbackAccounts.$1;
+  final account2 = rawToAccount ?? fallbackAccounts.$2;
+
+  final fixedType = CustomRegexExtractRule._normalizeFixedType(
+    rule.fixedRecordType,
+  );
+  final int recordType = switch (fixedType) {
+    'expense' => RecordType.expense,
+    'income' => RecordType.income,
+    'transfer' => RecordType.transfer,
+    _ =>
+      (rawToAccount != null && rawToAccount.isNotEmpty)
+          ? RecordType.transfer
+          : _detectDirection(
+              truncatedText,
+              hasNegativeSign: parsedAmount.$2,
+              hasPositiveSign: parsedAmount.$3,
+            ),
+  };
+
+  var merchant = rawMerchant?.trim() ?? '';
+  if (merchant.isEmpty) {
+    merchant = _extractMerchant(truncatedText, lines, account1: account1);
+  } else if (merchant.length > 40) {
+    merchant = merchant.substring(0, 40);
+  }
+
+  final recordTimeMs = rawTime != null
+      ? _extractCustomTimeMs(rawTime, fallbackNowMs)
+      : _extractDateTimeMs(truncatedText, fallbackNowMs);
+
+  final cardTail =
+      extractFourDigitCardTail(account1) ??
+      extractFourDigitCardTail(truncatedText);
+
+  return (
+    ParsedPaymentNotification(
+      recordType: recordType,
+      money: grossMoney,
+      discount: discount,
+      recordTimeMs: recordTimeMs,
+      sourceApp: detectedSourceApp,
+      merchant: merchant,
+      accountHint1: account1,
+      accountHint2: account2,
+      categoryHint: _inferCategoryKeyword(
+        merchant,
+        truncatedText,
+        isIncome: recordType == RecordType.income,
+      ),
+      rawText: truncatedText,
+      isRefund:
+          recordType == RecordType.income && _refundCue.hasMatch(truncatedText),
+      cardTail: cardTail,
+      explicitCurrency: resolvedCurrency,
+    ),
+    null,
+  );
+}
+
+int _extractCustomTimeMs(String rawTime, int fallbackNowMs) {
+  final compact = RegExp(
+    r'^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?$',
+  ).firstMatch(rawTime.trim());
+  if (compact != null) {
+    return DateTime(
+      int.parse(compact.group(1)!),
+      int.parse(compact.group(2)!),
+      int.parse(compact.group(3)!),
+      int.parse(compact.group(4)!),
+      int.parse(compact.group(5)!),
+      compact.group(6) == null ? 0 : int.parse(compact.group(6)!),
+    ).millisecondsSinceEpoch;
+  }
+  final parsed = _extractDateTimeMs(rawTime, -1);
+  if (parsed != -1) return parsed;
+  final hmOnly = RegExp(
+    r'^(\d{1,2}):(\d{2})(?::(\d{2}))?$',
+  ).firstMatch(rawTime.trim());
+  if (hmOnly != null) {
+    final base = DateTime.fromMillisecondsSinceEpoch(fallbackNowMs);
+    final h = int.parse(hmOnly.group(1)!);
+    final min = int.parse(hmOnly.group(2)!);
+    final sec = hmOnly.group(3) == null ? 0 : int.parse(hmOnly.group(3)!);
+    if (h <= 23 && min <= 59 && sec <= 59) {
+      return DateTime(
+        base.year,
+        base.month,
+        base.day,
+        h,
+        min,
+        sec,
+      ).millisecondsSinceEpoch;
+    }
+  }
+  return fallbackNowMs;
+}
+
+/// Interactive sandbox evaluator for testing a single [CustomRegexExtractRule]
+/// against [sampleText] in the UI rule editor (zero throws, zero `double`).
+CustomRegexTestResult testCustomRegexRule(
+  CustomRegexExtractRule rule,
+  String sampleText, {
+  String? sourceApp,
+  int? nowMs,
+}) {
+  final normalized = sampleText.replaceAll('\r\n', '\n').trim();
+  if (normalized.isEmpty) {
+    return const CustomRegexTestResult(
+      matched: false,
+      errorMessage: '请输入测试样本文本',
+    );
+  }
+  final truncated = _truncateForCustomRegex(normalized);
+  final lines = truncated
+      .split('\n')
+      .map((l) => l.trim())
+      .where((l) => l.isNotEmpty)
+      .toList(growable: false);
+  final fallbackNow = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+  final detectedSource = _detectSourceApp(truncated, sourceApp);
+  final hasExplicitSource = sourceApp != null && sourceApp.trim().isNotEmpty;
+  final sourceOk =
+      !hasExplicitSource ||
+      _matchesCustomRegexSourceFilter(
+        rule.sourceFilter,
+        packageOrApp: sourceApp,
+        detectedSourceApp: detectedSource,
+      );
+  final (parsed, err) = _evaluateSingleCustomRegexRule(
+    rule,
+    truncatedText: truncated,
+    lines: lines,
+    packageOrApp: sourceApp,
+    detectedSourceApp: detectedSource,
+    fallbackNowMs: fallbackNow,
+    enforceSourceFilterWhenSourceEmpty: false,
+  );
+  if (parsed == null) {
+    return CustomRegexTestResult(
+      matched: false,
+      errorMessage: err,
+      sourceMatched: sourceOk,
+    );
+  }
+  return CustomRegexTestResult(
+    matched: true,
+    parsed: parsed,
+    sourceMatched: sourceOk,
+    extractedCurrency: parsed.explicitCurrency,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 4-digit bank card tail & bank-alias account claiming
+// ---------------------------------------------------------------------------
+
+/// Pure domain projection of a `bank_card` row for [matchBankCardOrAssetByTail].
+final class BankCardTailCandidate {
+  const BankCardTailCandidate({
+    required this.id,
+    required this.cardType,
+    required this.cardName,
+    required this.cardNo,
+    required this.cardAssetId,
+    this.remark = '',
+  });
+
+  final int id;
+  final int cardType;
+  final String cardName;
+  final String cardNo;
+  final int cardAssetId;
+  final String remark;
+}
+
+/// Pure domain projection of an `asset` row for [matchBankCardOrAssetByTail].
+final class AssetTailCandidate {
+  const AssetTailCandidate({
+    required this.id,
+    required this.name,
+    required this.type,
+    this.status = AssetStatus.active,
+    this.visibleInBook = true,
+  });
+
+  final int id;
+  final String name;
+  final int type;
+  final int status;
+  final bool visibleInBook;
+}
+
+/// 25+ Chinese commercial bank short/full/app-brand alias groups.
+const List<(String, List<String>)> _bankTailAliasGroups =
+    <(String, List<String>)>[
+      ('cmb', <String>['招商银行', '招行', '掌上生活', 'cmb']),
+      ('icbc', <String>['工商银行', '中国工商银行', '工行', '工银', 'icbc']),
+      ('ccb', <String>['建设银行', '中国建设银行', '建行', '龙卡', 'ccb']),
+      ('abc', <String>['农业银行', '中国农业银行', '农行', '农银', 'abc']),
+      ('boc', <String>['中国银行', '中行', '中银', '缤纷生活', 'boc']),
+      ('bocom', <String>['交通银行', '交行', '买单吧', '沃德', 'bocom']),
+      ('psbc', <String>['邮储银行', '邮政储蓄银行', '中国邮政储蓄', '邮储', '邮政银行', 'psbc']),
+      ('citic', <String>['中信银行', '动卡空间', '中信', 'citic']),
+      ('ceb', <String>['光大银行', '中国光大银行', '阳光惠生活', '光大', 'ceb']),
+      ('spdb', <String>['浦发银行', '上海浦东发展银行', '浦大喜奔', '浦发', 'spdb']),
+      ('cmbc', <String>['民生银行', '中国民生银行', '全民生活', '民生', 'cmbc']),
+      ('cib', <String>['兴业银行', '好兴动', '兴业', 'cib']),
+      ('pingan', <String>['平安银行', '平安口袋银行', '口袋银行', '平安信用卡', '平安储蓄', 'pab']),
+      ('cgb', <String>['广发银行', '发现精彩', '广发卡', '广发', 'cgb']),
+      ('hxb', <String>['华夏银行', '华彩生活', '华夏卡', '华夏', 'hxb']),
+      ('czbank', <String>['浙商银行', '浙商', 'czbank']),
+      ('bohai', <String>['渤海银行', '渤海', 'cbhb']),
+      ('hengfeng', <String>['恒丰银行', '恒丰', 'hfbank']),
+      ('bjbank', <String>['北京银行', '京行', '掌上京彩']),
+      ('bosc', <String>['上海银行', '上行美好']),
+      ('nbcb', <String>['宁波银行', '宁行']),
+      ('jsbank', <String>['江苏银行', '苏银']),
+      ('njcb', <String>['南京银行', '你好银行']),
+      ('hzbank', <String>['杭州银行', '杭银']),
+      ('hsbank', <String>['徽商银行', '徽行']),
+      ('zabank', <String>['众安银行', 'zabank']),
+    ];
+
+/// Extracts a 4-digit bank card tail from [text] (never matching 4-digit years
+/// or timestamps).
+String? extractFourDigitCardTail(String? text) {
+  if (text == null || text.trim().isEmpty) return null;
+  final s = text.trim();
+  if (RegExp(r'^\d{4}$').hasMatch(s)) return s;
+  final byKeyword = RegExp(
+    r'(?:(?:尾号|末四位)(?:为|是)?|账户|卡号)\s*[*＊]*\s*(\d{4})(?!\d)',
+  ).firstMatch(s);
+  if (byKeyword != null) return byKeyword.group(1);
+  final byParens = RegExp(r'[（(\[【]\s*[*＊]*\s*(\d{4})\s*[)）\]】]').firstMatch(s);
+  if (byParens != null) return byParens.group(1);
+  final byCardNoun = RegExp(
+    r'(?:银行|储蓄卡|借记卡|信用卡|贷记卡|银行卡|一卡通|卡(?=[*＊\s]*\d{4}(?!\d)))[^\n\d]{0,6}[*＊]*\s*(\d{4})(?!\d)',
+  ).firstMatch(s);
+  if (byCardNoun != null) return byCardNoun.group(1);
+  return null;
+}
+
+String? _detectCanonicalBankCode(String? text) {
+  if (text == null || text.trim().isEmpty) return null;
+  final s = text.trim().toLowerCase();
+  // Avoid mistaking transit cards ("上海交通卡") for Bank of Communications.
+  final scrubbed = s.replaceAll(RegExp(r'交通卡|一卡通充值|公交|地铁'), ' ');
+  for (final (code, aliases) in _bankTailAliasGroups) {
+    for (final alias in aliases) {
+      if (RegExp(r'^[a-z]+$').hasMatch(alias)) {
+        if (RegExp('(?<![a-z0-9])$alias(?![a-z0-9])').hasMatch(scrubbed)) {
+          return code;
+        }
+      } else if (scrubbed.contains(alias)) {
+        return code;
+      }
+    }
+  }
+  if (scrubbed.contains('平安') &&
+      RegExp(r'银行|卡|储蓄|借记|信用|贷记').hasMatch(scrubbed)) {
+    return 'pingan';
+  }
+  return null;
+}
+
+/// Returns `'credit'` (`信用卡/贷记卡`), `'debit'` (`储蓄卡/借记卡/一卡通`), or `null`.
+String? _detectCardKindCue(String? text) {
+  if (text == null || text.trim().isEmpty) return null;
+  final hasCredit = RegExp(
+    r'信用卡|贷记卡|掌上生活|买单吧|动卡空间|发现精彩|阳光惠生活|浦大喜奔',
+  ).hasMatch(text);
+  final hasDebit = RegExp(r'储蓄卡|借记卡|一卡通|工资卡|活期账户|Ⅰ类户|I类户').hasMatch(text);
+  if (hasCredit && !hasDebit) return 'credit';
+  if (hasDebit && !hasCredit) return 'debit';
+  return null;
+}
+
+String? _assetCardKind(AssetTailCandidate asset) {
+  final cue = _detectCardKindCue(asset.name);
+  if (cue != null) return cue;
+  if (asset.type == AssetType.credit) return 'credit';
+  return null;
+}
+
+/// Claims an active visible funding/credit account ID using 4-digit [cardTail],
+/// 25+ bank short/full name aliases (`招行↔招商银行`), and card kind (`储蓄卡/借记卡` vs
+/// `信用卡/贷记卡`):
+/// - **Priority 1**: `bank_card` memo rows (`cardAssetId > 0`) bound to an
+///   eligible active visible `Asset` whose stripped `cardNo` ends with `cardTail`;
+/// - **Priority 2**: eligible active visible `Asset` whose `name` contains `cardTail`.
+///
+/// Returns `null` whenever no match exists or multiple distinct accounts remain
+/// tied after bank-alias and card-kind disambiguation (`宁待确认不乱猜`).
+int? matchBankCardOrAssetByTail({
+  String? cardTail,
+  String? rawHint,
+  String? rawText,
+  String? sourceApp,
+  required Iterable<BankCardTailCandidate> bankCards,
+  required Iterable<AssetTailCandidate> assets,
+}) {
+  final tail =
+      (cardTail != null && RegExp(r'^\d{4}$').hasMatch(cardTail.trim())
+          ? cardTail.trim()
+          : null) ??
+      extractFourDigitCardTail(rawHint) ??
+      extractFourDigitCardTail(rawText);
+  if (tail == null) return null;
+
+  final hintContext = [
+    if (rawHint != null && rawHint.trim().isNotEmpty) rawHint.trim(),
+  ].join(' ');
+  final fullContext = [
+    if (hintContext.isNotEmpty) hintContext,
+    if (sourceApp != null && sourceApp.trim().isNotEmpty) sourceApp.trim(),
+    if (rawText != null && rawText.trim().isNotEmpty) rawText.trim(),
+  ].join('\n');
+
+  final bankCode =
+      _detectCanonicalBankCode(hintContext) ??
+      _detectCanonicalBankCode(fullContext);
+  final cardKind =
+      _detectCardKindCue(hintContext) ?? _detectCardKindCue(fullContext);
+
+  final eligibleAssets = <int, AssetTailCandidate>{
+    for (final a in assets)
+      if (a.id > 0 &&
+          a.type != AssetType.debt &&
+          a.status == AssetStatus.active &&
+          a.visibleInBook)
+        a.id: a,
+  };
+  if (eligibleAssets.isEmpty) return null;
+
+  // Priority 1: `bank_card` memo folder rows bound to an active visible Asset.
+  final cardHits = <(BankCardTailCandidate, AssetTailCandidate)>[];
+  for (final c in bankCards) {
+    if (c.cardAssetId <= 0) continue;
+    final boundAsset = eligibleAssets[c.cardAssetId];
+    if (boundAsset == null) continue;
+    final strippedNo = stripCardSeparators(
+      c.cardNo,
+    ).replaceAll(RegExp(r'[*＊]'), '');
+    if (strippedNo.length < 4 || !strippedNo.endsWith(tail)) continue;
+    final candBank = _detectCanonicalBankCode(
+      '${c.cardName} ${c.remark} ${boundAsset.name}',
+    );
+    if (bankCode != null && candBank != null && candBank != bankCode) {
+      continue;
+    }
+    cardHits.add((c, boundAsset));
+  }
+
+  if (cardHits.isNotEmpty) {
+    var pool = cardHits;
+    Set<int> distinctIds(
+      Iterable<(BankCardTailCandidate, AssetTailCandidate)> items,
+    ) => <int>{for (final item in items) item.$2.id};
+
+    if (distinctIds(pool).length > 1 && bankCode != null) {
+      final byBank = pool
+          .where(
+            (pair) =>
+                _detectCanonicalBankCode(
+                  '${pair.$1.cardName} ${pair.$1.remark} ${pair.$2.name}',
+                ) ==
+                bankCode,
+          )
+          .toList(growable: false);
+      if (byBank.isNotEmpty) pool = byBank;
+    }
+    if (distinctIds(pool).length > 1 && cardKind != null) {
+      final byKind = pool
+          .where((pair) {
+            final kind = pair.$1.cardType == BankCardType.credit
+                ? 'credit'
+                : (pair.$1.cardType == BankCardType.debit
+                      ? 'debit'
+                      : _assetCardKind(pair.$2));
+            return kind == cardKind;
+          })
+          .toList(growable: false);
+      if (byKind.isNotEmpty) pool = byKind;
+    }
+    final resolvedIds = distinctIds(pool);
+    return resolvedIds.length == 1 ? resolvedIds.single : null;
+  }
+
+  // Priority 2: active visible `Asset.name` containing the 4-digit tail.
+  final tailInNamePattern = RegExp(
+    '(?:(?<!\\d)|\\d{4,})${RegExp.escape(tail)}(?!\\d)',
+  );
+  final assetHits = <AssetTailCandidate>[];
+  for (final a in eligibleAssets.values) {
+    final compactName = stripCardSeparators(a.name);
+    if (!tailInNamePattern.hasMatch(a.name) && !compactName.endsWith(tail)) {
+      continue;
+    }
+    final candBank = _detectCanonicalBankCode(a.name);
+    if (bankCode != null && candBank != null && candBank != bankCode) {
+      continue;
+    }
+    assetHits.add(a);
+  }
+  if (assetHits.isEmpty) return null;
+
+  var assetPool = assetHits;
+  if (assetPool.length > 1 && bankCode != null) {
+    final byBank = assetPool
+        .where((a) => _detectCanonicalBankCode(a.name) == bankCode)
+        .toList(growable: false);
+    if (byBank.isNotEmpty) assetPool = byBank;
+  }
+  if (assetPool.length > 1 && cardKind != null) {
+    final byExplicitKind = assetPool
+        .where((a) => _assetCardKind(a) == cardKind)
+        .toList(growable: false);
+    if (byExplicitKind.isNotEmpty) {
+      assetPool = byExplicitKind;
+    } else if (cardKind == 'debit') {
+      final nonCredit = assetPool
+          .where((a) => a.type == AssetType.normal)
+          .toList(growable: false);
+      if (nonCredit.isNotEmpty) assetPool = nonCredit;
+    }
+  }
+  return assetPool.length == 1 ? assetPool.single.id : null;
 }
 
 /// Detects an explicit currency marker in a payment notification / SMS text
@@ -1208,7 +2181,7 @@ final RegExp _trailingLoyaltyTailPattern = RegExp(
 );
 
 final RegExp _completedCheckoutAnchorPattern = RegExp(
-  r'付款成功|支付成功|成功付款|交易成功|扣款成功|消费成功|收款成功|成功收款|收款到账|二维码收款到账|转账成功|还款成功|提现成功|充值成功',
+  r'付款成功|支付成功|成功付款|交易成功|扣款成功|消费成功|收款成功|成功收款|收款到账|二维码收款到账|转账成功|还款成功|提现成功|充值成功|已存入零钱|已收款|已支付|已付款|已全额退款|退款成功',
 );
 
 final RegExp _postCheckoutPromoLinePattern = RegExp(
@@ -1252,22 +2225,22 @@ final RegExp _creditBillReminderPattern = RegExp(
 
 /// Layer 3b: Official WeChat Pay / receipt / service notification markers (`com.tencent.mm`).
 final RegExp _wechatOfficialChannelPattern = RegExp(
-  r'微信支付|微信支付凭证|微信收款助手|微信收款商业版|服务通知|二维码收款到账|收款到账|微信转账|微信红包|收到红包|零钱提现|付款金额|收款金额|支付方式|收款方',
+  r'微信支付|微信支付凭证|微信收款助手|微信收款商业版|商家收款(?!码)|服务通知|二维码收款(?!码)|收款到账|微信转账|微信红包|收到红包|已存入零钱|已收款|已全额退款|零钱提现|付款金额|收款金额|支付方式|付款方式|收款方|账单详情|交易详情|收款详情|红包详情|退款详情|(?:当前状态|交易状态|商品说明|商户全称|支付时间|到账时间|交易单号)[：:\s]',
 );
 
 /// Layer 3b: Bank client account / card / ledger header cues (`BANK_APP_PACKAGES`).
 final RegExp _bankChannelHeaderOrAccountPattern = RegExp(
-  r'尾号|末四位|账户|卡号|一卡通|储蓄卡|借记卡|信用卡|活期|电子账户|动账通知|动账提醒|交易提醒|消费提醒|扣款通知|扣款提醒|入账通知|入账提醒|还款通知|还款成功|已自动还款|转账成功|支付成功|付款成功|扣款成功',
+  r'尾号|末四位|账户|卡号|一卡通|储蓄卡|借记卡|信用卡|贷记卡|活期|电子账户|动账通知|动账提醒|交易提醒|消费提醒|扣款通知|扣款提醒|入账通知|入账提醒|还款通知|还款成功|已自动还款|转账成功|支付成功|付款成功|扣款成功|退款成功|已全额退款|账单详情|交易详情|收款详情|退款详情|(?:当前状态|交易状态|交易单号)[：:\s]',
 );
 
 /// Layer 3b: E-commerce explicit checkout / deduction / refund completion cues (`ECOMMERCE_PACKAGES`).
 final RegExp _ecommerceCompletionPattern = RegExp(
-  r'支付成功|付款成功|成功付款|交易成功|扣款成功|消费成功|免密支付|自动扣款|月付[^\n]{0,16}(?:成功|扣款|已付|支付)|白条[^\n]{0,16}(?:成功|扣款|已付|支付)|极速付|先用后付[^\n]{0,16}(?:扣款|成功|支付)|退款成功|退款到账|已退款|已原路退回',
+  r'支付成功|付款成功|成功付款|交易成功|扣款成功|消费成功|免密支付|自动扣款|月付[^\n]{0,16}(?:成功|扣款|已付|支付)|白条[^\n]{0,16}(?:成功|扣款|已付|支付)|极速付|先用后付[^\n]{0,16}(?:扣款|成功|支付)|退款成功|退款到账|已全额退款|已退款|已原路退回',
 );
 
 /// Layer 3a: Strict completed transaction predicate (zero standalone app names or vague nouns).
 final RegExp _strictVoucherContextPattern = RegExp(
-  r'付款金额|支付金额|实付金额|消费金额|扣款金额|支出金额|收款金额|入账金额|到账金额|退款金额|转账金额|交易金额|微信支付凭证|付款成功|支付成功|成功付款|交易成功|扣款成功|消费成功|自动扣款|免密支付|收款成功|成功收款|收款到账|二维码收款到账|已收钱|收到红包|红包入账|红包到账|转账成功|提现成功|提现到账|充值成功|退款成功|退款到账|已退款|已原路退回|原路退回|还款成功|已自动还款|入账成功|到账成功|交易提醒|动账通知|动账提醒|付款方式|支付方式|扣款账户|收款账户|入账账户|收款方|商户名称|(?:[(（](?:微信支付|支付宝|云闪付|银联|京东支付|美团支付|抖音支付)[)）])|(?:(?:HK\$|US\$|[€£])|(?<![A-Za-z])\$|(?:USD|EUR|GBP|HKD|JPY|CAD|AUD|SGD|CHF|KRW|THB|MYR|TWD|MOP)(?![A-Za-z]))[ \t]*[+-]?[ \t]*\d|(?:尾号|末四位|账户|卡号|一卡通|储蓄卡|借记卡|信用卡|活期)[^\n]{0,40}(?:消费(?!满|券|金|返)|扣款|支出|支取|付款|支付(?!宝|方式|券)|转出|转入|入账|存入|收款|到账|代发|工资|结息|退款|退回|还款(?!券|日|提醒))',
+  r'付款金额|支付金额|实付金额|消费金额|扣款金额|支出金额|收款金额|入账金额|到账金额|退款金额|转账金额|交易金额|微信支付凭证|付款成功|支付成功|成功付款|交易成功|扣款成功|消费成功|自动扣款|免密支付|商家收款(?!码)|收款成功|成功收款|收款到账|二维码收款(?!码)|已收钱|已收款|已存入零钱|已支付|已付款|收到红包|红包入账|红包到账|转账成功|提现成功|提现到账|充值成功|退款成功|退款到账|已全额退款|已退款|已原路退回|原路退回|还款成功|已自动还款|入账成功|到账成功|交易提醒|动账通知|动账提醒|付款方式|支付方式|扣款账户|收款账户|入账账户|收款方|商户名称|商户全称|(?:支付时间|到账时间|交易单号)[：:\s]|(?:[(（](?:微信支付|支付宝|云闪付|银联|京东支付|美团支付|抖音支付)[)）])|(?:(?:HK\$|US\$|[€£])|(?<![A-Za-z])\$|(?:USD|EUR|GBP|HKD|JPY|CAD|AUD|SGD|CHF|KRW|THB|MYR|TWD|MOP)(?![A-Za-z]))[ \t]*[+-]?[ \t]*\d|(?:尾号|末四位|账户|卡号|一卡通|储蓄卡|借记卡|信用卡|贷记卡|活期)[^\n]{0,40}(?:消费(?!满|券|金|返)|扣款|支出|支取|付款|支付(?!宝|方式|券)|转出|转入|入账|存入|收款|到账|代发|工资|结息|退款|退回|还款(?!券|日|提醒))',
   caseSensitive: false,
 );
 
@@ -1355,6 +2328,7 @@ ParsedPaymentNotification? parsePaymentText(
   required int fallbackNowMs,
   AutoBillCaptureStrictness strictness = AutoBillCaptureStrictness.strict,
   List<String> excludedKeywords = const [],
+  List<CustomRegexExtractRule> customRegexRules = const [],
 }) {
   final normalized = rawText.replaceAll('\r\n', '\n').trim();
   if (normalized.isEmpty) return null;
@@ -1363,6 +2337,36 @@ ParsedPaymentNotification? parsePaymentText(
     return null;
   }
   if (_otpNoisePattern.hasMatch(normalized)) return null;
+
+  final sourceApp = _detectSourceApp(normalized, packageOrApp);
+
+  // Evaluate user-defined offline regex extraction rules BEFORE built-in Layer 2/3 gates.
+  if (customRegexRules.isNotEmpty) {
+    final truncated = _truncateForCustomRegex(normalized);
+    final customLines = truncated
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList(growable: false);
+    if (customLines.isNotEmpty) {
+      for (final rule in customRegexRules) {
+        if (!rule.enabled) continue;
+        final (matchedNotification, _) = _evaluateSingleCustomRegexRule(
+          rule,
+          truncatedText: truncated,
+          lines: customLines,
+          packageOrApp: packageOrApp,
+          detectedSourceApp: sourceApp,
+          fallbackNowMs: fallbackNowMs,
+          enforceSourceFilterWhenSourceEmpty: true,
+        );
+        if (matchedNotification != null) {
+          return matchedNotification;
+        }
+      }
+    }
+  }
+
   final sanitized = _stripTrailingLoyaltyTail(normalized);
   if (sanitized.isEmpty) return null;
 
@@ -1411,7 +2415,6 @@ ParsedPaymentNotification? parsePaymentText(
     }
   }
 
-  final sourceApp = _detectSourceApp(normalized, packageOrApp);
   final rawDiscount = _extractDiscount(sanitized);
   final extractedAmount = _extractPrimaryAmount(
     sanitized,
@@ -1445,7 +2448,11 @@ ParsedPaymentNotification? parsePaymentText(
     merchant: merchant,
     accountHint1: accounts.$1,
     accountHint2: accounts.$2,
-    categoryHint: _inferCategoryKeyword(merchant, sanitized),
+    categoryHint: _inferCategoryKeyword(
+      merchant,
+      sanitized,
+      isIncome: recordType == RecordType.income,
+    ),
     rawText: normalized,
     isRefund: recordType == RecordType.income && _refundCue.hasMatch(sanitized),
     cardTail:
@@ -1453,13 +2460,13 @@ ParsedPaymentNotification? parsePaymentText(
           r'(?:(?:尾号|末四位)(?:为|是)?|账户|卡号)\s*[*＊]*\s*(\d{4})(?!\d)',
         ).firstMatch(sanitized)?.group(1) ??
         RegExp(
-          r'(?:银行|储蓄卡|借记卡|信用卡|银行卡|一卡通)[^\n（(]{0,8}[（(]\s*[*＊]*\s*(\d{4})\s*[)）]',
+          r'(?:银行|储蓄卡|借记卡|信用卡|贷记卡|银行卡|一卡通)[^\n（(]{0,8}[（(]\s*[*＊]*\s*(\d{4})\s*[)）]',
         ).firstMatch(sanitized)?.group(1),
   );
 }
 
 final RegExp _refundCue = RegExp(
-  r'退款成功|退款到账|已退款|退货退款|已原路退回|原路退回|款项已?退回|已退回|退回(?:至|到|零钱|账户|卡|原支付)|退款.{0,12}(?:到账|退回|原路)',
+  r'退款成功|退款到账|已全额退款|已退款|退货退款|已原路退回|原路退回|款项已?退回|已退回|退回(?:至|到|零钱|账户|卡|原支付)|退款.{0,12}(?:到账|退回|原路)',
 );
 
 String _detectSourceApp(String text, String? packageOrApp) {
@@ -1766,11 +2773,19 @@ final RegExp _expenseAmountBeforeCuePattern = RegExp(
   r'(?:元|美元|港币|港元|欧元|英镑|日元)的?(?:支出|消费|付款|扣款|转出|支付)',
 );
 
-final RegExp _incomeCuePattern = RegExp(
-  r'收款(?!方|人|码)|收到|转入(?!余额宝|零钱通)|收入|代发(?:工资)?|工资|奖金|退款到账|收益|红包入账|红包到账|入账',
+final RegExp _explicitExpenseCompletionPattern = RegExp(
+  r'付款成功|支付成功|成功付款|消费成功|扣款成功|已支付|已付款',
 );
 
-final RegExp _payeeFieldPattern = RegExp(r'(?:收款方|收款人|商户名称|商户)[：:\s]');
+final RegExp _explicitIncomingNoticePattern = RegExp(
+  r'商家收款(?!码)|二维码收款(?!码)|收款到账|收款成功|成功收款|已收款|已收钱|已存入零钱|收到红包|红包入账|红包到账|转入(?!余额宝|零钱通)',
+);
+
+final RegExp _incomeCuePattern = RegExp(
+  r'收款(?!方|人|码)|收到|转入(?!余额宝|零钱通)|已存入零钱|已收款|已收钱|收入|代发(?:工资)?|工资|奖金|退款到账|收益|红包入账|红包到账|入账',
+);
+
+final RegExp _payeeFieldPattern = RegExp(r'(?:收款方|收款人|商户名称|商户全称|商户)[：:\s]');
 
 int _detectDirection(
   String text, {
@@ -1791,6 +2806,12 @@ int _detectDirection(
   }
   if (_expenseAmountBeforeCuePattern.hasMatch(text)) {
     return RecordType.expense;
+  }
+  if (_explicitExpenseCompletionPattern.hasMatch(text)) {
+    return RecordType.expense;
+  }
+  if (_explicitIncomingNoticePattern.hasMatch(text)) {
+    return RecordType.income;
   }
   if (_incomeCuePattern.hasMatch(text)) {
     if (!_payeeFieldPattern.hasMatch(text) || hasPositiveSign) {
@@ -1993,6 +3014,9 @@ const Set<String> _genericMerchantNoiseTokens = {
   '账户变动提醒',
   '账单详情',
   '交易详情',
+  '收款详情',
+  '红包详情',
+  '退款详情',
   '账单提醒',
   '还款提醒',
   '账单日提醒',
@@ -2020,6 +3044,10 @@ const Set<String> _genericMerchantNoiseTokens = {
   '已支付',
   '已付款',
   '已收款',
+  '已收钱',
+  '已存入零钱',
+  '已全额退款',
+  '商家收款',
   '二维码收款到账',
   '收款到账',
 };
@@ -2091,7 +3119,7 @@ String _extractMerchant(
   required String? account1,
 }) {
   final explicit = RegExp(
-    r'(?:收款方|商户名称|商户|商品说明|交易对象|摘要)[：:\s]+([^\n，,。；;]+)',
+    r'(?:收款方|商户名称|商户全称|商户|商品说明|交易对象|摘要)[：:\s]+([^\n，,。；;]+)',
   ).firstMatch(text);
   if (explicit != null) {
     final candidate = explicit.group(1)!.trim();
@@ -2158,27 +3186,43 @@ String _extractMerchant(
   return '';
 }
 
-String? _inferCategoryKeyword(String merchant, String fullText) {
+String? _inferCategoryKeyword(
+  String merchant,
+  String fullText, {
+  bool isIncome = false,
+}) {
   final combined = '$merchant $fullText';
-  if (RegExp(
-    r'咖啡|瑞幸|星巴克|美团外卖|饿了么|餐饮|麦当劳|肯德基|奶茶|喜茶|霸王茶姬|早餐|午餐|晚餐|食堂|火锅',
-  ).hasMatch(combined)) {
-    return '餐饮';
+  if (!isIncome) {
+    if (RegExp(
+      r'咖啡|瑞幸|星巴克|美团外卖|饿了么|餐饮|麦当劳|肯德基|奶茶|喜茶|霸王茶姬|早餐|午餐|晚餐|食堂|火锅',
+    ).hasMatch(combined)) {
+      return '餐饮';
+    }
+    if (RegExp(r'地铁|公交|滴滴|打车|出行|高铁|12306|停车|加油|交通').hasMatch(combined)) {
+      return '交通';
+    }
+    if (RegExp(
+      r'超市|便利店|全家|罗森|7-11|沃尔玛|山姆|盒马|京东|淘宝|拼多多|购物',
+    ).hasMatch(combined)) {
+      return '购物';
+    }
+    if (RegExp(r'话费|流量|中国移动|中国联通|中国电信|宽带').hasMatch(combined)) {
+      return '话费';
+    }
+    if (RegExp(r'医院|药房|药店|门诊|医保|医疗').hasMatch(combined)) {
+      return '医疗';
+    }
+  } else {
+    if (RegExp(r'工资|代发工资|薪资').hasMatch(combined)) {
+      return '工资';
+    }
   }
-  if (RegExp(r'地铁|公交|滴滴|打车|出行|高铁|12306|停车|加油|交通').hasMatch(combined)) {
-    return '交通';
-  }
-  if (RegExp(r'超市|便利店|全家|罗森|7-11|沃尔玛|山姆|盒马|京东|淘宝|拼多多|购物').hasMatch(combined)) {
-    return '购物';
-  }
-  if (RegExp(r'话费|流量|中国移动|中国联通|中国电信|宽带').hasMatch(combined)) {
-    return '话费';
-  }
-  if (RegExp(r'医院|药房|药店|门诊|医保|医疗').hasMatch(combined)) {
-    return '医疗';
-  }
-  if (RegExp(r'工资|代发工资|薪资').hasMatch(combined)) {
-    return '工资';
+  final lexicon = inferCategoryCandidatesFromLexicon(
+    '$merchant\n$fullText',
+    isIncome: isIncome,
+  );
+  if (lexicon.isNotEmpty) {
+    return lexicon.last;
   }
   return null;
 }

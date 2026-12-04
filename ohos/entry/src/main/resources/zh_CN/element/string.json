@@ -107,6 +107,10 @@
     {
       "name": "widget_no_data",
       "value": "打开帐屿同步数据"
+    },
+    {
+      "name": "microphone_permission_reason",
+      "value": "仅在您按住或点击说话进行语音记账时使用麦克风"
     }
   ]
 }

@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:tallyisle/core/failure.dart';
 import 'package:tallyisle/core/money.dart';
+import 'package:tallyisle/data/catalog/currency_service.dart';
 import 'package:tallyisle/data/csv_import/csv_excel_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/db/seed.dart';
@@ -1139,6 +1140,62 @@ void main() {
       );
       expect((await getAsset(db2, debit2)).balanceMinor, BigInt.from(300000));
       expect((await getAsset(db2, card2)).balanceMinor, BigInt.from(-110000));
+    },
+  );
+
+  test(
+    'P3-03: strong vs weak currency inference prevents transfer account2 weak fallback from overriding explicit HKD on split target-fee row',
+    () async {
+      final (db, _, csvService, _) = await openTestEnv();
+      await CurrencyService(db).saveCurrency(
+        commandId: 'seed-hkd-p3-03',
+        code: 'HKD',
+        name: '港币',
+        symbol: r'HK$',
+        price: '0.92',
+      );
+      await CurrencyService(db).saveCurrency(
+        commandId: 'seed-usd-p3-03',
+        code: 'USD',
+        name: '美元',
+        symbol: r'$',
+        price: '7.20',
+      );
+
+      final csvText = [
+        '日期,类型,账本,一级分类,二级分类,金额,币种,账户,账户2,备注,标签,手续费,优惠,不计预算,不计收支',
+        '2026-06-01 10:00:00,转账,日常账本,,,1000.00,CNY,内地卡,香港卡,跨境汇款,,,0,否,否',
+        '2026-06-01 10:00:01,支出,日常账本,其他,,20.00,HKD,香港卡,,入账手续费,,,0,否,否',
+        '2026-06-02 10:00:00,转账,日常账本,,,100.00,USD,美金源户,美金目标户,美元互转,,,0,否,否',
+      ].join('\n');
+
+      final preview = await csvService.previewImport(
+        fileName: 'p3_03_currency_priority.csv',
+        bytes: Uint8List.fromList(utf8.encode(csvText)),
+        targetBookId: defaultBookId,
+        autoCreateMissingAccounts: true,
+      );
+      expect(preview.failRows, isEmpty);
+      expect(preview.validRows, hasLength(3));
+
+      final commit = await csvService.commitImport(
+        commandId: 'imp-p3-03',
+        preview: preview,
+        selectedBookId: defaultBookId,
+        autoCreateMissingAccounts: true,
+      );
+      expect(commit.importedBillCount, 3);
+
+      final assets = await db.select(db.assets).get();
+      final hkAcc = assets.singleWhere((a) => a.name == '香港卡');
+      final cnAcc = assets.singleWhere((a) => a.name == '内地卡');
+      final usdDstAcc = assets.singleWhere((a) => a.name == '美金目标户');
+      expect(hkAcc.currency, 'HKD');
+      expect(cnAcc.currency, isNull); // CNY default
+      expect(
+        usdDstAcc.currency,
+        'USD',
+      ); // weak fallback still works when no strong conflict
     },
   );
 }

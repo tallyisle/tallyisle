@@ -294,6 +294,7 @@ class AutomationBridge(
                 val monitoredPackages: Set<String>? = rawMonitored?.mapNotNull { item ->
                     (item as? String)?.trim()?.takeIf { it.isNotEmpty() }
                 }?.toSet()
+                val customRegexRules = call.argument<List<Map<*, *>>>("customRegexRules").orEmpty()
                 AutoBillNativeInbox.saveConfig(
                     context = appContext,
                     enableNotificationCapture =
@@ -308,6 +309,7 @@ class AutomationBridge(
                         ?: AutoBillNativeInbox.STRICTNESS_STRICT,
                     excludedKeywords = excludedKeywords,
                     monitoredPackages = monitoredPackages,
+                    customRegexRules = customRegexRules,
                 )
                 AutoBillAccessibilityService.syncActivePackageFilter(appContext)
                 result.success(true)

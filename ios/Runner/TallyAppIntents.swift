@@ -1,7 +1,6 @@
 #if canImport(AppIntents)
 import AppIntents
 import Foundation
-import UserNotifications
 
 /// Opens TallyIsle and feeds bill or screenshot OCR text into the Smart Bill confirmation flow.
 @available(iOS 16.0, *)
@@ -72,23 +71,6 @@ struct SilentQueueBillIntent: AppIntent {
       capturedAtMs: nowMs,
       channel: "app_intent"
     )
-
-    let center = UNUserNotificationCenter.current()
-    let settings = await center.notificationSettings()
-    if settings.authorizationStatus == .authorized
-      || settings.authorizationStatus == .provisional
-    {
-      let content = UNMutableNotificationContent()
-      content.title = "帐屿已收到待确认账单"
-      content.body = String(trimmed.prefix(80))
-      content.sound = .default
-      let request = UNNotificationRequest(
-        identifier: "tallyisle.appintent.\(UUID().uuidString)",
-        content: content,
-        trigger: nil
-      )
-      try? await center.add(request)
-    }
 
     return .result(dialog: IntentDialog("已加入帐屿待确认账单"))
   }

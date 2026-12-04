@@ -1,0 +1,616 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/native.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tallyisle/app/adaptive.dart';
+import 'package:tallyisle/app/providers.dart';
+import 'package:tallyisle/core/money.dart';
+import 'package:tallyisle/data/automation/auto_bill_service.dart';
+import 'package:tallyisle/data/automation/ocr_service.dart';
+import 'package:tallyisle/data/db/database.dart';
+import 'package:tallyisle/data/ledger/ledger_service.dart';
+import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/ocr_bill_rules.dart';
+import 'package:tallyisle/domain/rules/smart_bill_nlp_rules.dart';
+import 'package:tallyisle/features/automation/automation_providers.dart';
+import 'package:tallyisle/features/automation/ocr_ai_settings_page.dart';
+import 'package:tallyisle/features/automation/smart_quick_sheet.dart';
+import 'package:tallyisle/features/automation/voice_record_sheet.dart';
+import 'package:tallyisle/features/common/tally_button.dart';
+import 'package:tallyisle/features/common/tally_card.dart';
+import 'package:tallyisle/features/common/tally_form_fields.dart';
+import 'package:tallyisle/platform/app_widgets.dart';
+import 'package:tallyisle/platform/auto_bill_bridge.dart';
+import 'package:tallyisle/platform/speech_bridge.dart';
+
+Future<void> _settle(WidgetTester tester, [int ticks = 10]) async {
+  await tester.pump();
+  for (var i = 0; i < ticks; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 18)),
+    );
+    await tester.pump(const Duration(milliseconds: 45));
+  }
+}
+
+Future<void> _tearDownWidgetDb(
+  WidgetTester tester,
+  AppDatabase db, {
+  List<Future<void> Function()> extraDisposers = const [],
+}) async {
+  await tester.pumpWidget(const SizedBox.shrink());
+  await _settle(tester);
+  await tester.pump(const Duration(seconds: 1));
+  await tester.runAsync(() async {
+    for (final d in extraDisposers) {
+      await d();
+    }
+    await db.close();
+  });
+}
+
+ThemeData _testTheme({required bool isDesktop}) {
+  final scheme = ColorScheme.fromSeed(seedColor: const Color(0xFF2E7D6B));
+  return ThemeData(
+    colorScheme: scheme,
+    useMaterial3: true,
+    platform: isDesktop ? TargetPlatform.linux : TargetPlatform.android,
+    cardTheme: tallyCardTheme(scheme),
+    inputDecorationTheme: tallyInputDecorationTheme(
+      scheme,
+      isDesktop: isDesktop,
+    ),
+    chipTheme: tallyChipTheme(scheme, isDesktop: isDesktop),
+    segmentedButtonTheme: tallySegmentedButtonTheme(
+      scheme,
+      isDesktop: isDesktop,
+    ),
+    filledButtonTheme: tallyPrimaryButtonTheme(scheme, isDesktop: isDesktop),
+    outlinedButtonTheme: tallySoftOutlinedButtonTheme(
+      scheme,
+      isDesktop: isDesktop,
+    ),
+    textButtonTheme: tallyTextButtonTheme(scheme),
+  );
+}
+
+void main() {
+  setUpAll(() {
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+  });
+
+  test('pendingAutoBillDraftOpenProvider increments seq monotonically', () {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+
+    expect(
+      container.read(pendingAutoBillDraftOpenProvider),
+      equals((seq: 0, draftId: null, captureId: null)),
+    );
+
+    final notifier = container.read(pendingAutoBillDraftOpenProvider.notifier);
+    notifier.requestOpen(captureId: 'cap-101');
+    expect(
+      container.read(pendingAutoBillDraftOpenProvider),
+      equals((seq: 1, draftId: null, captureId: 'cap-101')),
+    );
+
+    notifier.requestOpen(draftId: 42, captureId: 'cap-101');
+    expect(
+      container.read(pendingAutoBillDraftOpenProvider),
+      equals((seq: 2, draftId: 42, captureId: 'cap-101')),
+    );
+
+    notifier.consume(seq: 2);
+    expect(
+      container.read(pendingAutoBillDraftOpenProvider),
+      equals((seq: 2, draftId: null, captureId: null)),
+    );
+  });
+
+  testWidgets(
+    'VoiceRecordSheet: slide-up cancel, default confirm spoken transfer, and voiceAutoConfirmWhenComplete with Undo SnackBar',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final ledger = LedgerService(db);
+      final autoBridge = InMemoryAutoBillBridge();
+      final widgetBridge = InMemoryAppWidgetBridge();
+      final speechBridge = InMemorySpeechBridge();
+
+      late int cmbDebitId;
+      late int cmbCreditId;
+      late int wechatId;
+      await tester.runAsync(() async {
+        cmbDebitId = await ledger.createAsset(
+          commandId: 'seed-cmb-debit',
+          name: '招商银行储蓄卡',
+          initial: Money.parse('5000.00'),
+        );
+        cmbCreditId = await ledger.createAsset(
+          commandId: 'seed-cmb-credit',
+          name: '招商银行信用卡',
+          type: AssetType.credit,
+          initial: Money.parse('-4000.00'),
+          limit: Money.parse('20000.00'),
+        );
+        wechatId = await ledger.createAsset(
+          commandId: 'seed-wechat',
+          name: '微信零钱',
+          initial: Money.parse('200.00'),
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            autoBillBridgeProvider.overrideWithValue(autoBridge),
+            appWidgetBridgeProvider.overrideWithValue(widgetBridge),
+            speechBridgeProvider.overrideWithValue(speechBridge),
+          ],
+          child: DesktopAdaptiveScope(
+            isDesktop: false,
+            child: MaterialApp(
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
+              supportedLocales: const [Locale('zh'), Locale('en')],
+              locale: const Locale('zh'),
+              theme: _testTheme(isDesktop: false),
+              home: Scaffold(
+                body: Consumer(
+                  builder: (ctx, ref, _) => Center(
+                    child: FilledButton(
+                      key: const Key('open_voice_sheet_btn'),
+                      onPressed: () => showVoiceRecordSheet(ctx, ref),
+                      child: const Text('语音记账'),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await _settle(tester);
+
+      // 1. Open VoiceRecordSheet and verify slide-up cancel
+      await tester.tap(find.byKey(const Key('open_voice_sheet_btn')));
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
+      expect(find.textContaining('用招行储蓄卡还招行信用卡3500'), findsOneWidget);
+
+      final holdFinder = find.byKey(const Key('voice_record_hold_button'));
+      final center = tester.getCenter(holdFinder);
+      final gesture = await tester.startGesture(center);
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 80));
+      await _settle(tester);
+      expect(speechBridge.isListening, isTrue);
+
+      speechBridge.emitPartial('误触说话内容');
+      await tester.pump();
+      expect(find.text('误触说话内容'), findsOneWidget);
+
+      // Drag upward > 36px from press origin to trigger slide-up cancel
+      await gesture.moveBy(const Offset(0, -80));
+      await tester.pump();
+      expect(find.text('松开手指取消本次语音'), findsOneWidget);
+      await gesture.up();
+      await _settle(tester);
+      expect(speechBridge.cancelListeningCount, greaterThanOrEqualTo(1));
+      expect(find.byKey(const Key('voice_confirm_card')), findsNothing);
+
+      // 2. Default mode: speak colloquial transfer "用招行储蓄卡还招行信用卡3500" -> expands confirm card -> save
+      speechBridge.autoFinalTranscriptOnStop = '用招行储蓄卡还招行信用卡3500';
+      await tester.tap(holdFinder);
+      await _settle(tester);
+      expect(speechBridge.isListening, isTrue);
+
+      await tester.tap(find.byKey(const Key('voice_record_finish_button')));
+      await _settle(tester);
+
+      expect(find.byKey(const Key('voice_confirm_card')), findsOneWidget);
+      final amtField = tester.widget<TextField>(
+        find.byKey(const Key('voice_confirm_amount_input')),
+      );
+      expect(amtField.controller?.text, '3500.00');
+
+      final saveBtn = find.byKey(const Key('voice_confirm_save_button'));
+      await tester.ensureVisible(saveBtn);
+      await _settle(tester);
+      await tester.tap(saveBtn);
+      await _settle(tester);
+
+      expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
+      final afterTransferAssets = await tester.runAsync(
+        () => db.select(db.assets).get(),
+      );
+      final debitAfter = afterTransferAssets!.firstWhere(
+        (a) => a.id == cmbDebitId,
+      );
+      final creditAfter = afterTransferAssets.firstWhere(
+        (a) => a.id == cmbCreditId,
+      );
+      expect(
+        debitAfter.balanceMinor,
+        BigInt.from(150000),
+      ); // 5000 - 3500 = 1500.00
+      expect(
+        creditAfter.balanceMinor,
+        BigInt.from(-50000),
+      ); // -4000 + 3500 = -500.00
+
+      // 3. Enable voiceAutoConfirmWhenComplete + voiceKeepRawTranscriptRemark -> direct booking + Undo
+      final autoSvc = AutoBillService(db, bridge: autoBridge);
+      await tester.runAsync(
+        () => autoSvc.saveSettings(
+          commandId: 'enable-voice-auto',
+          settings: const AutoBillSettings(
+            voiceAutoConfirmWhenComplete: true,
+            voiceKeepRawTranscriptRemark: true,
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const Key('open_voice_sheet_btn')));
+      await _settle(tester);
+
+      speechBridge.autoFinalTranscriptOnStop = '早饭买煎饼微信花了9块5';
+      await tester.tap(find.byKey(const Key('voice_record_hold_button')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('voice_record_finish_button')));
+      await _settle(tester);
+
+      // Auto-confirmed & sheet closed immediately
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
+      expect(find.textContaining('语音已入账 ¥9.50'), findsOneWidget);
+      expect(find.text('撤销'), findsOneWidget);
+
+      final recordsBeforeUndo = await tester.runAsync(
+        () => db.select(db.records).get(),
+      );
+      final bookedExpense = recordsBeforeUndo!.firstWhere(
+        (r) => r.type == RecordType.expense,
+      );
+      expect(bookedExpense.moneyMinor, BigInt.from(950));
+      expect(bookedExpense.remark, '早饭买煎饼微信花了9块5');
+      final wechatBooked = (await tester.runAsync(
+        () => db.select(db.assets).get(),
+      ))!.firstWhere((a) => a.id == wechatId);
+      expect(
+        wechatBooked.balanceMinor,
+        BigInt.from(19050),
+      ); // 200.00 - 9.50 = 190.50
+
+      // Tap Undo SnackBar action -> deletes record & restores exact balance
+      final snackAction = tester.widget<SnackBarAction>(
+        find.byType(SnackBarAction),
+      );
+      expect(snackAction.label, '撤销');
+      snackAction.onPressed();
+      await _settle(tester, 14);
+      final wechatRestored = (await tester.runAsync(
+        () => db.select(db.assets).get(),
+      ))!.firstWhere((a) => a.id == wechatId);
+      expect(wechatRestored.balanceMinor, BigInt.from(20000));
+
+      await _tearDownWidgetDb(
+        tester,
+        db,
+        extraDisposers: [
+          speechBridge.dispose,
+          autoBridge.dispose,
+          widgetBridge.dispose,
+        ],
+      );
+    },
+  );
+
+  testWidgets(
+    'SmartQuickContent voice button responsive layout at 320px/420px and desktop Custom HTTP STT visibility',
+    (tester) async {
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      late AppDatabase db;
+      await tester.runAsync(() async {
+        db = AppDatabase(NativeDatabase.memory());
+        await db.select(db.accountBooks).get();
+      });
+      final autoBridge = InMemoryAutoBillBridge();
+      final widgetBridge = InMemoryAppWidgetBridge();
+      final desktopSpeechBridge = InMemorySpeechBridge(
+        sttCapability: const SpeechSttCapability.unsupported(),
+        wavCapability: const WavCaptureCapability(
+          supported: true,
+          permissionGranted: true,
+          statusLabel: '麦克风录音就绪',
+        ),
+      );
+      final ocrSvc = OcrService(db, bridge: autoBridge);
+
+      Widget buildApp({required bool isDesktop, SpeechBridge? speechOverride}) {
+        return ProviderScope(
+          key: ValueKey('sq-$isDesktop-${speechOverride.hashCode}'),
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            autoBillBridgeProvider.overrideWithValue(autoBridge),
+            appWidgetBridgeProvider.overrideWithValue(widgetBridge),
+            if (speechOverride != null)
+              speechBridgeProvider.overrideWithValue(speechOverride),
+          ],
+          child: DesktopAdaptiveScope(
+            isDesktop: isDesktop,
+            child: MaterialApp(
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
+              supportedLocales: const [Locale('zh'), Locale('en')],
+              locale: const Locale('zh'),
+              theme: _testTheme(isDesktop: isDesktop),
+              home: const SmartQuickBillPage(),
+            ),
+          ),
+        );
+      }
+
+      final mobileSpeechBridge = InMemorySpeechBridge();
+      // 1. Mobile 320px & 420px: voice button shown on same row, zero RenderBox overflow
+      for (final width in const [320.0, 420.0]) {
+        tester.view.physicalSize = Size(width, 640);
+        tester.view.devicePixelRatio = 1.0;
+        await tester.pumpWidget(
+          buildApp(isDesktop: false, speechOverride: mobileSpeechBridge),
+        );
+        await _settle(tester);
+        expect(tester.takeException(), isNull);
+
+        final pickRect = tester.getRect(
+          find.byKey(const Key('smart_quick_pick_image_button')),
+        );
+        final voiceRect = tester.getRect(
+          find.byKey(const Key('smart_quick_voice_button')),
+        );
+        final pasteRect = tester.getRect(
+          find.byKey(const Key('smart_quick_paste_button')),
+        );
+        final parseRect = tester.getRect(
+          find.byKey(const Key('smart_quick_parse_button')),
+        );
+        expect((pickRect.top - voiceRect.top).abs(), lessThan(2.0));
+        expect((voiceRect.top - pasteRect.top).abs(), lessThan(2.0));
+        expect((pasteRect.top - parseRect.top).abs(), lessThan(2.0));
+      }
+
+      // 2. Desktop unconfigured native STT -> voice button hidden; configure Custom HTTP STT -> shown!
+      tester.view.physicalSize = const Size(1024, 720);
+      tester.view.devicePixelRatio = 1.0;
+      await tester.pumpWidget(
+        buildApp(isDesktop: true, speechOverride: desktopSpeechBridge),
+      );
+      await _settle(tester);
+      expect(find.byKey(const Key('smart_quick_voice_button')), findsNothing);
+
+      await tester.runAsync(
+        () => ocrSvc.saveSpeechConfig(
+          commandId: 'desk-speech-cfg',
+          config: const SpeechEngineConfig(
+            mode: SpeechEngineMode.customHttp,
+            endpointUrl: 'http://127.0.0.1:8000/v1',
+            model: 'Systran/faster-whisper-small',
+          ),
+        ),
+      );
+      await _settle(tester);
+      expect(find.byKey(const Key('smart_quick_voice_button')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await _tearDownWidgetDb(
+        tester,
+        db,
+        extraDisposers: [
+          mobileSpeechBridge.dispose,
+          desktopSpeechBridge.dispose,
+          autoBridge.dispose,
+          widgetBridge.dispose,
+        ],
+      );
+    },
+  );
+
+  testWidgets(
+    'Unified OcrAiSettingsPage (智能识别引擎设置): backward-compatible keys, presets, connectivity tests, persistence, and zero overflow',
+    (tester) async {
+      final previousOverrides = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() {
+        HttpOverrides.global = previousOverrides;
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      late HttpServer server;
+      late AppDatabase db;
+      await tester.runAsync(() async {
+        db = AppDatabase(NativeDatabase.memory());
+        await db.select(db.accountBooks).get();
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        server.listen((req) async {
+          await req.drain<void>();
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'text': 'OK',
+                'content': [
+                  {'type': 'text', 'text': 'OK'},
+                ],
+                'choices': [
+                  {
+                    'message': {'content': 'OK'},
+                  },
+                ],
+              }),
+            );
+          await req.response.close();
+        });
+      });
+
+      final autoBridge = InMemoryAutoBillBridge();
+      final widgetBridge = InMemoryAppWidgetBridge();
+      final port = server.port;
+
+      tester.view.physicalSize = const Size(420, 760);
+      tester.view.devicePixelRatio = 1.0;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            autoBillBridgeProvider.overrideWithValue(autoBridge),
+            appWidgetBridgeProvider.overrideWithValue(widgetBridge),
+          ],
+          child: DesktopAdaptiveScope(
+            isDesktop: true,
+            child: MaterialApp(
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
+              supportedLocales: const [Locale('zh'), Locale('en')],
+              locale: const Locale('zh'),
+              theme: _testTheme(isDesktop: true),
+              home: OcrAiSettingsPage(
+                initialOcr: OcrEndpointConfig(
+                  mode: OcrModePreference.customHttp,
+                  endpointUrl: 'http://127.0.0.1:$port/ocr',
+                ),
+                initialSpeech: SpeechEngineConfig(
+                  mode: SpeechEngineMode.customHttp,
+                  endpointUrl: 'http://127.0.0.1:$port/v1',
+                  model: 'whisper-1',
+                ),
+                initialAi: AiBillParserConfig(
+                  enabled: true,
+                  protocol: AiApiProtocol.anthropicMessages,
+                  baseUrl: 'http://127.0.0.1:$port',
+                  model: 'claude-3-5-haiku-latest',
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('ocr_config_dialog')), findsOneWidget);
+      expect(find.text('智能识别引擎设置'), findsOneWidget);
+
+      // Verify all legacy & new keys exist
+      for (final keyName in const [
+        'ocr_mode_segment',
+        'ocr_endpoint_input',
+        'ocr_apikey_input',
+        'ocr_payload_format_segment',
+        'ocr_file_field_input',
+        'ocr_response_path_input',
+        'ocr_custom_headers_input',
+        'ocr_test_endpoint_button',
+        'speech_mode_segment',
+        'speech_endpoint_input',
+        'speech_model_input',
+        'speech_test_connection_button',
+        'ocr_ai_enable_switch',
+        'ocr_ai_protocol_select',
+        'ocr_ai_baseurl_input',
+        'ocr_ai_model_input',
+        'ocr_ai_apikey_input',
+        'ocr_ai_custom_prompt_input',
+        'ocr_ai_vision_switch',
+        'ocr_ai_fallback_switch',
+        'ocr_ai_test_connection_button',
+        'ocr_config_save_button',
+        'ocr_config_clear_button',
+      ]) {
+        expect(
+          find.byKey(Key(keyName)),
+          findsOneWidget,
+          reason: 'Expected Key($keyName)',
+        );
+      }
+
+      // Test OCR endpoint button
+      await tester.ensureVisible(
+        find.byKey(const Key('ocr_test_endpoint_button')),
+      );
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('ocr_test_endpoint_button')));
+      await _settle(tester);
+      expect(find.byKey(const Key('ocr_test_result_banner')), findsOneWidget);
+      expect(find.textContaining('接口连通正常'), findsOneWidget);
+
+      // Test Speech connection button
+      await tester.ensureVisible(
+        find.byKey(const Key('speech_test_connection_button')),
+      );
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('speech_test_connection_button')));
+      await _settle(tester);
+      expect(
+        find.byKey(const Key('speech_test_result_banner')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('语音接口连通正常'), findsOneWidget);
+
+      // Enter customPrompt and test AI connection button
+      await tester.ensureVisible(
+        find.byKey(const Key('ocr_ai_custom_prompt_input')),
+      );
+      await _settle(tester);
+      await tester.enterText(
+        find.byKey(const Key('ocr_ai_custom_prompt_input')),
+        '瑞幸咖啡归入餐饮，默认微信零钱',
+      );
+      await tester.ensureVisible(
+        find.byKey(const Key('ocr_ai_test_connection_button')),
+      );
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('ocr_ai_test_connection_button')));
+      await _settle(tester);
+      expect(
+        find.byKey(const Key('ocr_ai_test_result_banner')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('连接正常'), findsOneWidget);
+
+      // Save all 3 engine configurations to ti_preference
+      await tester.tap(find.byKey(const Key('ocr_config_save_button')));
+      await _settle(tester);
+
+      final ocrSvc = OcrService(db, bridge: autoBridge);
+      final autoSvc = AutoBillService(db, bridge: autoBridge);
+      final savedSpeech = await tester.runAsync(ocrSvc.getSpeechConfig);
+      final savedAi = await tester.runAsync(autoSvc.getAiParserConfig);
+      expect(savedSpeech!.mode, SpeechEngineMode.customHttp);
+      expect(savedSpeech.model, 'whisper-1');
+      expect(savedAi!.protocol, AiApiProtocol.anthropicMessages);
+      expect(savedAi.customPrompt, '瑞幸咖啡归入餐饮，默认微信零钱');
+
+      await _tearDownWidgetDb(
+        tester,
+        db,
+        extraDisposers: [
+          () => server.close(force: true),
+          autoBridge.dispose,
+          widgetBridge.dispose,
+        ],
+      );
+    },
+  );
+}

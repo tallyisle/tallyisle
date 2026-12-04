@@ -10,7 +10,11 @@ import '../domain/model/codes.dart';
 import '../domain/rules/app_settings_rules.dart';
 import '../domain/rules/cloud_sync_rules.dart';
 import '../features/automation/automation_providers.dart'
-    show autoBillDraftCountProvider;
+    show
+        autoBillDraftCountProvider,
+        autoBillSettingsProvider,
+        speechInputAvailableProvider;
+import '../features/automation/voice_record_sheet.dart';
 import '../features/backup/backup_providers.dart';
 import '../features/books/book_switcher_modal.dart';
 import '../features/budget/budget_providers.dart' show budgetOffsetProvider;
@@ -691,6 +695,34 @@ class _DesktopNavigationScaffoldState
         : rawSyncCursor?.scopedToTarget(targetFingerprint);
     final modLabel = DesktopAdaptive.primaryModifierLabel(context);
     final showShortcutHints = DesktopAdaptive.isDesktop(context);
+    final speechAvailable = !showShortcutHints
+        ? (ref.watch(speechInputAvailableProvider).value ?? false)
+        : false;
+    final voiceLongPressEnabled = !showShortcutHints
+        ? ref.watch(
+            autoBillSettingsProvider.select(
+              (a) => a.value?.voiceLongPressQuickRecord ?? true,
+            ),
+          )
+        : false;
+    final appLocked = !showShortcutHints
+        ? ref.watch(appLockSessionProvider.select((s) => s.isLocked))
+        : false;
+    final VoidCallback? onLongPressAddRecord =
+        (!showShortcutHints &&
+            speechAvailable &&
+            voiceLongPressEnabled &&
+            !appLocked)
+        ? () {
+            if (ref
+                .read(appLockSessionProvider.notifier)
+                .evaluateEffectiveLocked()) {
+              return;
+            }
+            unawaited(HapticFeedback.lightImpact());
+            unawaited(showVoiceRecordSheet(context, ref));
+          }
+        : null;
 
     void handleOpenBackup() {
       if (effectivePinnedRoutes.contains('/backup')) {
@@ -729,6 +761,7 @@ class _DesktopNavigationScaffoldState
                         syncCursor: syncCursor,
                         onSwitchBook: _handleSwitchBook,
                         onAddRecord: () => openNewRecordEntry(context, ref),
+                        onLongPressAddRecord: onLongPressAddRecord,
                         onSelectBranch: _goBranch,
                         onSelectPinned: _openPinnedWorkspace,
                         onCustomizePinned: () =>
@@ -750,6 +783,7 @@ class _DesktopNavigationScaffoldState
                         syncCursor: syncCursor,
                         onSwitchBook: _handleSwitchBook,
                         onAddRecord: () => openNewRecordEntry(context, ref),
+                        onLongPressAddRecord: onLongPressAddRecord,
                         onSelectBranch: _goBranch,
                         onSelectPinned: _openPinnedWorkspace,
                         onCustomizePinned: () =>
@@ -858,7 +892,10 @@ class _DesktopNavigationScaffoldState
     icon: Icons.lock_outline,
     selectedIcon: Icons.lock_rounded,
   ),
-  '/settings' => (icon: Icons.tune_outlined, selectedIcon: Icons.tune_rounded),
+  '/settings' => (
+    icon: Icons.display_settings_outlined,
+    selectedIcon: Icons.display_settings_rounded,
+  ),
   '/about' => (icon: Icons.help_outline, selectedIcon: Icons.help_rounded),
   _ => (icon: Icons.widgets_outlined, selectedIcon: Icons.widgets_rounded),
 };
@@ -1313,6 +1350,7 @@ class _ExpandedDesktopSidebar extends StatelessWidget {
     required this.syncCursor,
     required this.onSwitchBook,
     required this.onAddRecord,
+    this.onLongPressAddRecord,
     required this.onSelectBranch,
     required this.onSelectPinned,
     required this.onCustomizePinned,
@@ -1333,6 +1371,7 @@ class _ExpandedDesktopSidebar extends StatelessWidget {
   final LocalSyncCursor? syncCursor;
   final VoidCallback onSwitchBook;
   final VoidCallback onAddRecord;
+  final VoidCallback? onLongPressAddRecord;
   final ValueChanged<int> onSelectBranch;
   final ValueChanged<String> onSelectPinned;
   final VoidCallback onCustomizePinned;
@@ -1422,6 +1461,7 @@ class _ExpandedDesktopSidebar extends StatelessWidget {
                 child: FilledButton(
                   key: const Key('add-record'),
                   onPressed: onAddRecord,
+                  onLongPress: onLongPressAddRecord,
                   style: FilledButton.styleFrom(
                     minimumSize: const Size.fromHeight(42),
                     padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -1681,6 +1721,7 @@ class _CompactDesktopRail extends StatelessWidget {
     required this.syncCursor,
     required this.onSwitchBook,
     required this.onAddRecord,
+    this.onLongPressAddRecord,
     required this.onSelectBranch,
     required this.onSelectPinned,
     required this.onCustomizePinned,
@@ -1701,6 +1742,7 @@ class _CompactDesktopRail extends StatelessWidget {
   final LocalSyncCursor? syncCursor;
   final VoidCallback onSwitchBook;
   final VoidCallback onAddRecord;
+  final VoidCallback? onLongPressAddRecord;
   final ValueChanged<int> onSelectBranch;
   final ValueChanged<String> onSelectPinned;
   final VoidCallback onCustomizePinned;
@@ -1735,6 +1777,7 @@ class _CompactDesktopRail extends StatelessWidget {
               key: const Key('add-record'),
               splashFactory: NoSplash.splashFactory,
               onTap: onAddRecord,
+              onLongPress: onLongPressAddRecord,
               child: SizedBox(
                 width: 46,
                 height: 42,

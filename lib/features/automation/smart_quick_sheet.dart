@@ -22,6 +22,7 @@ import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart'
     show RateTable, normalizeCurrency;
 import '../../domain/rules/auto_map_rules.dart';
+import '../../domain/rules/category_lexicon_rules.dart';
 import '../../domain/rules/currency_rates.dart'
     show baseCurrency, billSnapshot, transferSnapshot;
 import '../../domain/rules/ocr_bill_rules.dart';
@@ -29,11 +30,13 @@ import '../../domain/rules/record_keypad_calc.dart' show maxKeypadAmountMinor;
 import '../../domain/rules/smart_bill_nlp_rules.dart';
 import '../../domain/rules/url_scheme_rules.dart' show parseUrlMoney;
 import '../../platform/auto_bill_bridge.dart';
+import '../../platform/speech_bridge.dart' show MethodChannelSpeechBridge;
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import '../receipt/receipt_diy_providers.dart';
 import 'automation_providers.dart';
 import 'ocr_ai_settings_page.dart';
+import 'voice_record_sheet.dart';
 
 /// Typed in-place prefill payload returned to `RecordEditorPage`.
 final class SmartQuickPrefillResult {
@@ -243,7 +246,7 @@ class SmartQuickBillPage extends ConsumerWidget {
         actions: [
           IconButton(
             key: const Key('smart_quick_ocr_settings_button'),
-            tooltip: '识图与 AI 解析设置',
+            tooltip: '智能识别引擎设置',
             icon: const Icon(Icons.tune_rounded),
             onPressed: () {
               unawaited(
@@ -431,6 +434,18 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
       await _parseInputText(sourceOverride: widget.sourceApp);
     } catch (e) {
       if (mounted) setState(() => _error = safeMessage(e));
+    }
+  }
+
+  Future<void> _openVoiceInput() async {
+    if (_parsing || _submitting) return;
+    final saved = await showVoiceRecordSheet(
+      context,
+      ref,
+      widget.prefillMode ? widget.onPrefilled : null,
+    );
+    if (saved == true && !widget.prefillMode && mounted) {
+      widget.onStandaloneDone?.call();
     }
   }
 
@@ -664,7 +679,9 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
       final links =
           ref.read(assetBooksProvider).value ??
           await db.select(db.assetBooks).get();
+      final bankCards = await db.select(db.bankCards).get();
       final rules = await autoService.listRules();
+      final customRegexRules = await autoService.getCustomRegexRules();
 
       final visibleCategories = filterVisibleCategories(categories);
       final activeCategoryNames = [for (final c in visibleCategories) c.name];
@@ -699,6 +716,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
         fallbackNowMs: nowMs,
         strictness: settings.captureStrictness,
         excludedKeywords: excludedKeywords,
+        customRegexRules: customRegexRules,
       );
       if (payment != null) {
         final draft = _enrichParsedSingle(
@@ -710,6 +728,9 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
           accountHint1: payment.accountHint1,
           accountHint2: payment.accountHint2,
           categoryHint: payment.categoryHint,
+          cardTail: payment.cardTail,
+          explicitCurrency: payment.explicitCurrency,
+          isPaymentParse: true,
           sourceApp: payment.sourceApp,
           rawText: raw,
           bookId: bookId,
@@ -717,6 +738,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
           categories: categories,
           fundingAssets: fundingAssets,
           links: links,
+          bankCards: bankCards,
         );
         _applySingleDraft(draft, info: '已识别支付文本（${draft.sourceLabel}）');
         return;
@@ -777,6 +799,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
                 categories: categories,
                 fundingAssets: fundingAssets,
                 links: links,
+                bankCards: bankCards,
               );
               multi.add(
                 OcrBillCandidate(
@@ -830,6 +853,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
           categories: categories,
           fundingAssets: fundingAssets,
           links: links,
+          bankCards: bankCards,
         );
         _applySingleDraft(draft, info: '已识别（${draft.sourceLabel}），请核对后确认');
         return;
@@ -888,6 +912,9 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
     required String? accountHint1,
     required String? accountHint2,
     required String? categoryHint,
+    String? cardTail,
+    String? explicitCurrency,
+    bool isPaymentParse = false,
     required String sourceApp,
     required String rawText,
     required int bookId,
@@ -895,6 +922,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
     required List<RecordCategory> categories,
     required List<Asset> fundingAssets,
     required List<AssetBook> links,
+    required List<BankCard> bankCards,
   }) {
     final matched = matchAutoMapRules(rules, [
       merchant,
@@ -918,12 +946,36 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
             .firstOrNull
             ?.id;
       }
-      if (resolvedCatId == null && categoryHint != null) {
-        resolvedCatId = matchCategoryByRef(
-          dirCats,
-          categoryHint,
-          includeHidden: false,
-        )?.id;
+      if (resolvedCatId == null) {
+        final byHint = categoryHint != null
+            ? matchCategoryByRef(dirCats, categoryHint, includeHidden: false)
+            : null;
+        if (!isPaymentParse && byHint != null && byHint.parentCatId > 0) {
+          resolvedCatId = byHint.id;
+        } else {
+          final lexiconId = matchVisibleCategoryFromLexicon<RecordCategory>(
+            '$merchant\n$rawText',
+            categories,
+            recordTimeMs: recordTimeMs,
+            recordType: wantCatType,
+            idOf: (c) => c.id,
+            nameOf: (c) => c.name,
+            parentIdOf: (c) => c.parentCatId,
+            typeOf: (c) => c.type,
+            isHideOf: (c) => c.isHide,
+          );
+          final lexCat = lexiconId == null
+              ? null
+              : dirCats.where((c) => c.id == lexiconId).firstOrNull;
+          if (!isPaymentParse &&
+              byHint != null &&
+              (lexCat == null || lexCat.parentCatId <= 0) &&
+              rawText.contains(byHint.name)) {
+            resolvedCatId = byHint.id;
+          } else {
+            resolvedCatId = lexiconId ?? byHint?.id;
+          }
+        }
       }
       resolvedCatId ??= dirCats.firstOrNull?.id;
     }
@@ -938,8 +990,12 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
     resolvedAssetId ??= _matchAssetByHintOrTail(
       assets: fundingAssets,
       links: links,
+      bankCards: bankCards,
       bookId: bookId,
       rawHint: accountHint1 ?? sourceApp,
+      cardTail: cardTail,
+      rawText: rawText,
+      sourceApp: sourceApp,
     )?.id;
 
     int? resolvedToAssetId;
@@ -953,6 +1009,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
       resolvedToAssetId ??= _matchAssetByHintOrTail(
         assets: fundingAssets,
         links: links,
+        bankCards: bankCards,
         bookId: bookId,
         rawHint: accountHint2,
       )?.id;
@@ -969,7 +1026,8 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
       type: effectiveType,
       money: money,
       discount: discount,
-      sourceCurrency: detectExplicitPaymentCurrency(rawText),
+      sourceCurrency:
+          explicitCurrency ?? detectExplicitPaymentCurrency(rawText),
       recordTimeMs: recordTimeMs,
       categoryId: resolvedCatId,
       assetId: resolvedAssetId,
@@ -985,8 +1043,12 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
   Asset? _matchAssetByHintOrTail({
     required List<Asset> assets,
     required List<AssetBook> links,
+    required List<BankCard> bankCards,
     required int bookId,
     required String? rawHint,
+    String? cardTail,
+    String? rawText,
+    String? sourceApp,
   }) {
     final direct = matchFundingAssetByHint(
       assets: assets,
@@ -994,12 +1056,41 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
       bookId: bookId,
       rawHint: rawHint,
     );
-    if (direct != null || rawHint == null) return direct;
-    final tail = RegExp(
-      r'(?:(?:尾号|末四位)(?:为|是)?|\()\s*[*＊]*\s*(\d{4})(?!\d)',
-    ).firstMatch(rawHint)?.group(1);
-    if (tail == null) return null;
-    return assets.where((a) => a.name.contains(tail)).firstOrNull;
+    if (direct != null) return direct;
+    final boundBooks = <int, Set<int>>{};
+    for (final l in links) {
+      boundBooks.putIfAbsent(l.assetId, () => <int>{}).add(l.bookId);
+    }
+    final tailId = matchBankCardOrAssetByTail(
+      cardTail: cardTail,
+      rawHint: rawHint,
+      rawText: rawText,
+      sourceApp: sourceApp,
+      bankCards: [
+        for (final c in bankCards)
+          BankCardTailCandidate(
+            id: c.id,
+            cardType: c.cardType,
+            cardName: c.cardName,
+            cardNo: c.cardNo,
+            cardAssetId: c.cardAssetId,
+            remark: c.remark,
+          ),
+      ],
+      assets: [
+        for (final a in assets)
+          AssetTailCandidate(
+            id: a.id,
+            name: a.name,
+            type: a.type,
+            status: a.status,
+            visibleInBook:
+                boundBooks[a.id] == null || boundBooks[a.id]!.contains(bookId),
+          ),
+      ],
+    );
+    if (tailId == null) return null;
+    return assets.where((a) => a.id == tailId).firstOrNull;
   }
 
   Future<void> _pickDateTime() async {
@@ -1592,8 +1683,26 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
 
     final selectedBatchCount = _multiCandidates.where((c) => c.selected).length;
     final hasInputText = _textController.text.trim().isNotEmpty;
+    final speechCfg =
+        ref.watch(speechEngineConfigProvider).value ??
+        const SpeechEngineConfig();
+    final speechBridge = ref.watch(speechBridgeProvider);
+    final speechAvailAsync = ref.watch(speechInputAvailableProvider);
+    final bool showVoiceButton;
+    if (speechCfg.mode == SpeechEngineMode.customHttp) {
+      showVoiceButton =
+          speechCfg.isCustomHttpConfigured && (speechAvailAsync.value ?? true);
+    } else if (isDesktop && speechBridge is MethodChannelSpeechBridge) {
+      showVoiceButton = false;
+    } else {
+      showVoiceButton = speechAvailAsync.value ?? !isDesktop;
+    }
     final actionBtnMinSize = Size(0, isDesktop ? 40 : 38);
-    const actionBtnPad = EdgeInsets.symmetric(horizontal: 8, vertical: 6);
+    final actionBtnPad = EdgeInsets.symmetric(
+      horizontal: showVoiceButton ? 6 : 8,
+      vertical: 6,
+    );
+    final actionGap = showVoiceButton ? 6.0 : 8.0;
 
     Widget buildParseButtonChild() => FittedBox(
       fit: BoxFit.scaleDown,
@@ -1654,7 +1763,30 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
                 ),
               ),
             ),
-            const SizedBox(width: 8),
+            if (showVoiceButton) ...[
+              SizedBox(width: actionGap),
+              Expanded(
+                child: TallySoftButton(
+                  key: const Key('smart_quick_voice_button'),
+                  compact: !isDesktop,
+                  minimumSize: actionBtnMinSize,
+                  padding: actionBtnPad,
+                  onPressed: _parsing ? null : _openVoiceInput,
+                  child: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.mic_none_rounded, size: 16),
+                        SizedBox(width: 4),
+                        Text('语音输入', maxLines: 1, softWrap: false),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+            SizedBox(width: actionGap),
             Expanded(
               child: TallySoftButton(
                 key: const Key('smart_quick_paste_button'),
@@ -1675,7 +1807,7 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
                 ),
               ),
             ),
-            const SizedBox(width: 8),
+            SizedBox(width: actionGap),
             Expanded(
               child: hasInputText
                   ? FilledButton(

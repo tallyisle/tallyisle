@@ -483,8 +483,8 @@ class _InstallmentCard extends ConsumerWidget {
                   Expanded(
                     child: Text(
                       item.isFinished
-                          ? '总本金 ${hideItem ? '***' : '$currPrefix${formatMinor(inst.principalMinor)}'}'
-                          : '待还 ${hideItem ? '***' : '$currPrefix${formatMinor(progress.remainingTotalMinor)}'}',
+                          ? '总本金 ${hideItem ? '***' : _formatInstallmentCurrency(currPrefix, inst.principalMinor)}'
+                          : '待还 ${hideItem ? '***' : _formatInstallmentCurrency(currPrefix, progress.remainingTotalMinor)}',
                       style: theme.textTheme.bodyMedium?.copyWith(
                         fontWeight: FontWeight.w600,
                       ),
@@ -506,6 +506,11 @@ class _InstallmentCard extends ConsumerWidget {
     );
   }
 }
+
+String _formatInstallmentCurrency(String prefix, BigInt minor) =>
+    minor.isNegative
+    ? '-$prefix${formatMinor(minor.abs())}'
+    : '$prefix${formatMinor(minor)}';
 
 /// Pure integer-flex progress bar (zero floating-point `double` math).
 class InstallmentIntProgressBar extends StatelessWidget {

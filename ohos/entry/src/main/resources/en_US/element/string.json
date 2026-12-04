@@ -107,6 +107,10 @@
     {
       "name": "widget_no_data",
       "value": "Open TallyIsle to sync"
+    },
+    {
+      "name": "microphone_permission_reason",
+      "value": "Used only when you hold or tap to speak for voice bookkeeping"
     }
   ]
 }

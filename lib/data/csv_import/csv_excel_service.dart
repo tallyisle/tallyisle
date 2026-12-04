@@ -1877,27 +1877,67 @@ final class CsvExcelService {
   static Map<String, String> _inferNewAccountCurrencies(
     List<ValidImportRow> rows,
   ) {
-    final seenByAcc = <String, Set<String>>{};
-    void observe(String rawName, String? rawCurr) {
+    final strongNonZeroByAcc = <String, Set<String>>{};
+    final weakNonZeroByAcc = <String, Set<String>>{};
+    final zeroByAcc = <String, Set<String>>{};
+    void observe(
+      String rawName,
+      String? rawCurr, {
+      required bool isZeroRow,
+      bool isWeakTargetFallback = false,
+    }) {
       final name = truncateRunes(rawName.trim(), 50);
       final code = normalizeCurrency(rawCurr);
       if (name.isEmpty || code == null) return;
-      (seenByAcc[name] ??= <String>{}).add(code);
+      final target = isZeroRow
+          ? zeroByAcc
+          : (isWeakTargetFallback ? weakNonZeroByAcc : strongNonZeroByAcc);
+      (target[name] ??= <String>{}).add(code);
     }
 
     for (final r in rows) {
+      final isZero = r.moneyMinor == BigInt.zero;
       if (r.type == RecordType.transfer) {
-        observe(r.assetName, r.currencyCode);
-        observe(r.toAssetName, r.currencyCode);
+        observe(r.assetName, r.currencyCode, isZeroRow: isZero);
+        // Transfer row's `currencyCode` belongs to the source (`from`) side;
+        // using it for `toAssetName` (`account2`) is only a weak fallback so an
+        // explicit foreign currency on a split target-fee row or another
+        // non-transfer row (e.g. `HKD`) is never overridden or conflicted out.
+        observe(
+          r.toAssetName,
+          r.currencyCode,
+          isZeroRow: isZero,
+          isWeakTargetFallback: true,
+        );
       } else {
-        observe(r.assetName, r.currencyCode);
+        observe(r.assetName, r.currencyCode, isZeroRow: isZero);
       }
     }
 
+    final allNames = <String>{
+      ...strongNonZeroByAcc.keys,
+      ...weakNonZeroByAcc.keys,
+      ...zeroByAcc.keys,
+    };
     final resolved = <String, String>{};
-    for (final entry in seenByAcc.entries) {
-      if (entry.value.length == 1) {
-        resolved[entry.key] = entry.value.first;
+    for (final name in allNames) {
+      final strong = strongNonZeroByAcc[name];
+      if (strong != null && strong.isNotEmpty) {
+        if (strong.length == 1) {
+          resolved[name] = strong.first;
+        }
+      } else {
+        final weak = weakNonZeroByAcc[name];
+        if (weak != null && weak.isNotEmpty) {
+          if (weak.length == 1) {
+            resolved[name] = weak.first;
+          }
+        } else {
+          final zero = zeroByAcc[name];
+          if (zero != null && zero.length == 1) {
+            resolved[name] = zero.first;
+          }
+        }
       }
     }
     return resolved;

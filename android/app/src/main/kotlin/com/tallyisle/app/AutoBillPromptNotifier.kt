@@ -215,17 +215,22 @@ object AutoBillPromptNotifier {
         } else {
             "${preview.appName} · 点击进入核对"
         }
+        val captureRoute = if (event.captureId.isNotBlank()) {
+            "$ROUTE_AUTO_BILL?captureId=${android.net.Uri.encode(event.captureId)}"
+        } else {
+            ROUTE_AUTO_BILL
+        }
         val notification = baseBuilder(appContext)
             .setContentTitle(title)
             .setContentText(body)
             .setContentIntent(
-                launchPendingIntent(appContext, notifId, ROUTE_AUTO_BILL),
+                launchPendingIntent(appContext, notifId, captureRoute),
             )
             .addAction(
                 action(
                     appContext,
                     "核对入账",
-                    launchPendingIntent(appContext, notifId + 1, ROUTE_AUTO_BILL),
+                    launchPendingIntent(appContext, notifId + 1, captureRoute),
                 ),
             )
             .addAction(

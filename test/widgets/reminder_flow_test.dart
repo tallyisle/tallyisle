@@ -1,10 +1,15 @@
-import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tallyisle/app/adaptive.dart';
 import 'package:tallyisle/app/providers.dart';
+import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/db/database.dart';
+import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/fixed_deposit.dart';
+import 'package:tallyisle/domain/rules/reminder_rules.dart';
 import 'package:tallyisle/features/reminder/reminder_page.dart';
 import 'package:tallyisle/features/reminder/reminder_providers.dart';
 import 'package:tallyisle/platform/notifications.dart';
@@ -15,13 +20,24 @@ void main() {
   Widget buildApp({
     required AppDatabase db,
     required ReminderScheduler scheduler,
+    bool? isDesktopOverride,
   }) => ProviderScope(
+    key: UniqueKey(),
     retry: (_, _) => null,
     overrides: [
       databaseProvider.overrideWith((ref) async => db),
       reminderSchedulerProvider.overrideWithValue(scheduler),
+      desktopModeOverrideProvider.overrideWithValue(isDesktopOverride),
     ],
-    child: const MaterialApp(home: ReminderPage()),
+    child: MaterialApp(
+      builder: (context, child) => isDesktopOverride == null
+          ? (child ?? const SizedBox.shrink())
+          : DesktopAdaptiveScope(
+              isDesktop: isDesktopOverride,
+              child: child ?? const SizedBox.shrink(),
+            ),
+      home: const ReminderPage(),
+    ),
   );
 
   Future<void> settle(WidgetTester tester) async {
@@ -61,21 +77,18 @@ void main() {
       await tester.pumpWidget(buildApp(db: db, scheduler: scheduler));
       await settle(tester);
 
-      // Page stays open and displays non-blocking permission banner
       expect(find.byKey(const Key('reminder_page')), findsOneWidget);
       expect(
         find.byKey(const Key('reminder_permission_banner')),
         findsOneWidget,
       );
 
-      // Tapping action when runtime permission is denied falls back to opening OS settings
       await tester.tap(find.byKey(const Key('reminder_permission_action')));
       await settle(tester);
       expect(scheduler.requestPermissionCount, 1);
       expect(scheduler.openSettingsCount, 1);
       expect(find.byKey(const Key('reminder_page')), findsOneWidget);
 
-      // When permission is granted, banner disappears automatically
       scheduler.permissionGrantResult = true;
       await tester.tap(find.byKey(const Key('reminder_permission_action')));
       await settle(tester);
@@ -123,14 +136,12 @@ void main() {
       await tester.tap(find.byKey(const Key('save_reminder_button')));
       await settle(tester);
 
-      // Verify ascending visual order: 08:00 -> 12:30 -> 22:15 (RE-06)
       final y0800 = tester.getTopLeft(find.text('每天 08:00')).dy;
       final y1230 = tester.getTopLeft(find.text('每天 12:30')).dy;
       final y2215 = tester.getTopLeft(find.text('每天 22:15')).dy;
       expect(y0800, lessThan(y1230));
       expect(y1230, lessThan(y2215));
 
-      // Verify neutral default copy and absence of original brand (DR-RE-06, BRAND-001)
       expect(find.text('是时候来记账啦！'), findsNWidgets(2));
       expect(find.text('早安记一笔'), findsOneWidget);
       expect(find.textContaining('一羽记账'), findsNothing);
@@ -154,7 +165,6 @@ void main() {
       );
       expect(tipField.controller!.text, isEmpty);
 
-      // Change 12:30 -> 12:45 while leaving tip blank
       await enterReminderTime(tester, 12, 45);
       await tester.tap(find.byKey(const Key('save_reminder_button')));
       await settle(tester);
@@ -174,13 +184,11 @@ void main() {
       await settle(tester);
       expect(find.text('确认删除此提醒？'), findsOneWidget);
 
-      // Cancel keeps reminder intact
       await tester.tap(find.text('取消'));
       await settle(tester);
       expect(find.text('每天 12:45'), findsOneWidget);
       expect(scheduler.scheduledById.containsKey(row1245.id), isTrue);
 
-      // Confirm deletes reminder and removes from scheduler
       await tester.tap(find.byKey(Key('delete_reminder_${row1245.id}')));
       await settle(tester);
       expect(find.text('确认删除此提醒？'), findsOneWidget);
@@ -189,6 +197,147 @@ void main() {
 
       expect(find.text('每天 12:45'), findsNothing);
       expect(scheduler.scheduledById.containsKey(row1245.id), isFalse);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'Due reminder section: flat TallyFormCard, dynamic counts, switch toggles, and schedule editor sheet',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final scheduler = InMemoryReminderScheduler();
+
+      final dueMs = DateTime.now()
+          .add(const Duration(days: 10))
+          .millisecondsSinceEpoch;
+      final deposit = FixedDepositItem(
+        moneyMinor: BigInt.from(200000),
+        annualRate: DecimalValue.parse('0.022'),
+        depositDate: DateTime(2026, 1, 1).millisecondsSinceEpoch,
+        dueDate: dueMs,
+        expectedIncomeMinor: BigInt.from(4400),
+      );
+      await tester.runAsync(
+        () => db
+            .into(db.assets)
+            .insert(
+              AssetsCompanion.insert(
+                name: '招行定存户',
+                balanceMinor: BigInt.from(200000),
+                type: AssetType.normal,
+                createDate: DateTime(2026, 1, 1).millisecondsSinceEpoch,
+                initMoneyMinor: BigInt.from(200000),
+                fixedDepositInfo: Value(encodeFixedDepositList([deposit])),
+              ),
+            ),
+      );
+
+      await tester.pumpWidget(buildApp(db: db, scheduler: scheduler));
+      await settle(tester);
+
+      expect(find.byKey(const Key('due_reminder_card')), findsOneWidget);
+      expect(find.text('提前 3 天与当天 · 09:00'), findsOneWidget);
+      expect(find.text('当前 1 笔定期存款进行中'), findsOneWidget);
+
+      // Open due schedule dialog, switch to 提前 1 天 and 08:30
+      await tester.ensureVisible(
+        find.byKey(const Key('due_reminder_schedule_tile')),
+      );
+      await tester.tap(find.byKey(const Key('due_reminder_schedule_tile')));
+      await settle(tester);
+
+      await tester.tap(find.text('提前 1 天'));
+      await tester.pump();
+      await tester.enterText(find.byKey(const Key('due_hour_input')), '08');
+      await tester.enterText(find.byKey(const Key('due_minute_input')), '30');
+      await tester.tap(find.byKey(const Key('save_due_schedule_button')));
+      await settle(tester);
+
+      expect(find.text('提前 1 天与当天 · 08:30'), findsOneWidget);
+      expect(scheduler.scheduledList.where((r) => r.isOnce), hasLength(2));
+
+      // Toggle periodic reminder switch ON
+      final periodicSwitch = find.byKey(const Key('due_periodic_switch'));
+      await tester.ensureVisible(periodicSwitch);
+      await tester.tap(periodicSwitch);
+      await settle(tester);
+
+      final savedPref = await tester.runAsync(
+        () =>
+            (db.select(db.preferences)
+                  ..where((t) => t.key.equals(prefKeyDueReminderSettings)))
+                .getSingleOrNull(),
+      );
+      final parsed = DueReminderSettings.parse(savedPref?.value);
+      expect(parsed.periodicEnabled, isTrue);
+      expect(parsed.advanceDaysMode, 1);
+      expect(parsed.remindMinuteOfDay, 8 * 60 + 30);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'Android delivery protection card & honest desktop/sandboxed notices',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final scheduler = InMemoryReminderScheduler(
+        exactAlarmGranted: false,
+        ignoringBatteryOptimizations: false,
+        canOpenOemAutostart: true,
+      );
+
+      await tester.pumpWidget(buildApp(db: db, scheduler: scheduler));
+      await settle(tester);
+
+      expect(
+        find.byKey(const Key('reminder_android_protection_card')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('reminder_exact_alarm_action')));
+      await settle(tester);
+      expect(scheduler.openExactAlarmSettingsCount, 1);
+
+      await tester.tap(find.byKey(const Key('reminder_battery_opt_action')));
+      await settle(tester);
+      expect(scheduler.openBatteryOptimizationSettingsCount, 1);
+
+      await tester.tap(find.byKey(const Key('reminder_autostart_action')));
+      await settle(tester);
+      expect(scheduler.openAutostartSettingsCount, 1);
+
+      // Healthy desktop environment shows no blanket disclaimer banner, and shows
+      // limited-environment notice ONLY when sandboxed/agent-denied.
+      final desktopScheduler = InMemoryReminderScheduler();
+      await tester.pumpWidget(
+        buildApp(db: db, scheduler: desktopScheduler, isDesktopOverride: true),
+      );
+      await settle(tester);
+      expect(
+        find.byKey(const Key('reminder_desktop_sync_banner')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const Key('reminder_limited_env_banner')),
+        findsNothing,
+      );
+
+      final sandboxScheduler = InMemoryReminderScheduler(
+        isSandboxedLinux: true,
+      );
+      await tester.pumpWidget(
+        buildApp(db: db, scheduler: sandboxScheduler, isDesktopOverride: true),
+      );
+      await settle(tester);
+      expect(
+        find.byKey(const Key('reminder_limited_env_banner')),
+        findsOneWidget,
+      );
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);

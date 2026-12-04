@@ -3,12 +3,16 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../app/adaptive.dart';
 import '../../core/failure.dart';
 import '../../domain/rules/reminder_rules.dart';
+import '../../platform/notifications.dart';
 import '../common/common.dart';
 import 'reminder_providers.dart';
+
+const _uuid = Uuid();
 
 class ReminderPage extends ConsumerStatefulWidget {
   const ReminderPage({super.key});
@@ -20,6 +24,7 @@ class ReminderPage extends ConsumerStatefulWidget {
 class _ReminderPageState extends ConsumerState<ReminderPage>
     with WidgetsBindingObserver {
   final _ids = CommandIds();
+  bool _savingDueSettings = false;
 
   @override
   void initState() {
@@ -36,8 +41,17 @@ class _ReminderPageState extends ConsumerState<ReminderPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
-      ref.invalidate(reminderNotificationPermissionProvider);
+      ref
+        ..invalidate(reminderNotificationPermissionProvider)
+        ..invalidate(reminderDeliveryDiagnosticsProvider);
     }
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _handleEnablePermission() async {
@@ -48,13 +62,45 @@ class _ReminderPageState extends ConsumerState<ReminderPage>
         await service.openNotificationSettings();
       }
       if (mounted) {
-        ref.invalidate(reminderNotificationPermissionProvider);
+        ref
+          ..invalidate(reminderNotificationPermissionProvider)
+          ..invalidate(reminderDeliveryDiagnosticsProvider);
       }
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(safeMessage(e))));
+      _showMessage(safeMessage(e));
+    }
+  }
+
+  Future<void> _handleOpenExactAlarmSettings() async {
+    try {
+      final service = await ref.read(reminderServiceProvider.future);
+      await service.openExactAlarmSettings();
+      if (mounted) {
+        ref.invalidate(reminderDeliveryDiagnosticsProvider);
+      }
+    } catch (e) {
+      _showMessage(safeMessage(e));
+    }
+  }
+
+  Future<void> _handleOpenBatterySettings() async {
+    try {
+      final service = await ref.read(reminderServiceProvider.future);
+      await service.openBatteryOptimizationSettings();
+      if (mounted) {
+        ref.invalidate(reminderDeliveryDiagnosticsProvider);
+      }
+    } catch (e) {
+      _showMessage(safeMessage(e));
+    }
+  }
+
+  Future<void> _handleOpenAutostartSettings() async {
+    try {
+      final service = await ref.read(reminderServiceProvider.future);
+      await service.openAutostartSettings();
+    } catch (e) {
+      _showMessage(safeMessage(e));
     }
   }
 
@@ -63,6 +109,31 @@ class _ReminderPageState extends ConsumerState<ReminderPage>
       context: context,
       builder: (_) => _ReminderEditorDialog(existing: existing),
     );
+  }
+
+  Future<void> _openDueScheduleEditor(DueReminderSettings current) async {
+    await showTallyAdaptiveSheetOrDialog<bool>(
+      context: context,
+      builder: (_) => _DueScheduleSettingsDialog(current: current),
+    );
+  }
+
+  Future<void> _updateDueSettings(DueReminderSettings next) async {
+    if (_savingDueSettings) return;
+    setState(() => _savingDueSettings = true);
+    try {
+      final service = await ref.read(reminderServiceProvider.future);
+      await service.saveDueReminderSettings(
+        commandId: _uuid.v4(),
+        settings: next,
+      );
+    } catch (e) {
+      _showMessage(safeMessage(e));
+    } finally {
+      if (mounted) {
+        setState(() => _savingDueSettings = false);
+      }
+    }
   }
 
   Future<void> _confirmAndDelete(ReminderItem item) async {
@@ -80,10 +151,7 @@ class _ReminderPageState extends ConsumerState<ReminderPage>
         id: item.id,
       );
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(safeMessage(e))));
+      _showMessage(safeMessage(e));
     }
   }
 
@@ -92,94 +160,100 @@ class _ReminderPageState extends ConsumerState<ReminderPage>
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final remindersAsync = ref.watch(remindersProvider);
     final permissionAsync = ref.watch(reminderNotificationPermissionProvider);
-    final showPermissionBanner =
-        !isDesktop &&
-        permissionAsync.maybeWhen(
-          data: (enabled) => !enabled,
-          orElse: () => false,
-        );
+    final diagnosticsAsync = ref.watch(reminderDeliveryDiagnosticsProvider);
+    final dueSettingsAsync = ref.watch(dueReminderSettingsProvider);
+    final dueCountsAsync = ref.watch(dueReminderCountsProvider);
 
-    final bodyContent = Column(
-      children: [
-        if (isDesktop)
-          const _DesktopReminderSyncBanner()
-        else if (showPermissionBanner)
-          _PermissionBanner(onEnablePressed: _handleEnablePermission),
-        Expanded(
-          child: asyncBody(remindersAsync, (items) {
-            if (items.isEmpty) {
-              return const Center(
+    final diagnostics =
+        diagnosticsAsync.value ?? const ReminderDeliveryDiagnostics();
+    final notificationsEnabled = permissionAsync.maybeWhen(
+      data: (enabled) => enabled,
+      orElse: () => diagnostics.notificationsEnabled,
+    );
+    final showPermissionBanner = !notificationsEnabled;
+    final dueSettings = dueSettingsAsync.value ?? DueReminderSettings.defaults;
+    final dueCounts = dueCountsAsync.value ?? DueReminderCounts.zero;
+
+    final bodyContent = asyncBody(remindersAsync, (items) {
+      return ListView(
+        padding: EdgeInsets.fromLTRB(
+          kTallyPageHorizontalPadding,
+          12,
+          kTallyPageHorizontalPadding,
+          isDesktop ? 28 : 96,
+        ),
+        children: [
+          if (showPermissionBanner) ...[
+            _PermissionBanner(onEnablePressed: _handleEnablePermission),
+            const SizedBox(height: 12),
+          ],
+          if (diagnostics.needsAndroidDeliveryProtection) ...[
+            _AndroidDeliveryProtectionCard(
+              diagnostics: diagnostics,
+              onOpenExactAlarm: _handleOpenExactAlarmSettings,
+              onOpenBatteryOptimization: _handleOpenBatterySettings,
+              onOpenAutostart: _handleOpenAutostartSettings,
+            ),
+            const SizedBox(height: 12),
+          ] else if (!isDesktop && diagnostics.canOpenOemAutostart) ...[
+            TallyFormTile(
+              tileKey: const Key('reminder_android_autostart_compact_tile'),
+              leading: Icon(
+                Icons.verified_user_outlined,
+                size: 20,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              title: '后台送达保护已就绪',
+              subtitle: '如遇系统清理后台后漏收提醒，可点此检查应用自启动设置',
+              onTap: () => unawaited(_handleOpenAutostartSettings()),
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (diagnostics.hasLimitedDeliveryNotice) ...[
+            _LimitedEnvironmentBanner(diagnostics: diagnostics),
+            const SizedBox(height: 12),
+          ],
+          const _ReminderSectionTitle(title: '每日记账提醒'),
+          const SizedBox(height: 8),
+          if (items.isEmpty)
+            Card(
+              elevation: 0,
+              surfaceTintColor: Colors.transparent,
+              clipBehavior: Clip.antiAlias,
+              color: tallyCardColor(context),
+              shape: _tonalCardShape,
+              margin: EdgeInsets.zero,
+              child: const Padding(
+                padding: EdgeInsets.symmetric(vertical: 20),
                 child: TallyEmptyState(
                   key: Key('reminder_empty_state'),
                   icon: Icons.notifications_none_outlined,
                   title: '暂无记账提醒',
                   subtitle: '添加每日定时提醒，养成按时记账习惯',
                 ),
-              );
-            }
-
-            return ListView.separated(
-              padding: EdgeInsets.fromLTRB(16, 12, 16, isDesktop ? 24 : 96),
-              itemCount: items.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 8),
-              itemBuilder: (context, index) {
-                final item = items[index];
-                return Card(
-                  key: Key('reminder_item_${item.id}'),
-                  elevation: 0,
-                  surfaceTintColor: Colors.transparent,
-                  clipBehavior: Clip.antiAlias,
-                  color: _tonalCardColor(Theme.of(context)),
-                  shape: _tonalCardShape,
-                  margin: EdgeInsets.zero,
-                  child: ListTile(
-                    contentPadding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
-                    onTap: () => unawaited(_openEditor(existing: item)),
-                    leading: CircleAvatar(
-                      backgroundColor: Theme.of(
-                        context,
-                      ).colorScheme.primaryContainer,
-                      child: Icon(
-                        Icons.alarm,
-                        color: Theme.of(context).colorScheme.onPrimaryContainer,
-                      ),
-                    ),
-                    title: Text(
-                      item.displayTime,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 16,
-                      ),
-                    ),
-                    subtitle: Text(item.displayTip),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          key: Key('edit_reminder_${item.id}'),
-                          visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.edit_outlined),
-                          tooltip: '编辑',
-                          onPressed: () =>
-                              unawaited(_openEditor(existing: item)),
-                        ),
-                        IconButton(
-                          key: Key('delete_reminder_${item.id}'),
-                          visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.delete_outline),
-                          tooltip: '删除',
-                          onPressed: () => unawaited(_confirmAndDelete(item)),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              },
-            );
-          }),
-        ),
-      ],
-    );
+              ),
+            )
+          else
+            for (var i = 0; i < items.length; i++) ...[
+              if (i > 0) const SizedBox(height: 8),
+              _DailyReminderCard(
+                item: items[i],
+                onEdit: () => unawaited(_openEditor(existing: items[i])),
+                onDelete: () => unawaited(_confirmAndDelete(items[i])),
+              ),
+            ],
+          const SizedBox(height: 20),
+          _DueReminderSectionCard(
+            settings: dueSettings,
+            counts: dueCounts,
+            busy: _savingDueSettings,
+            onOpenSchedule: () =>
+                unawaited(_openDueScheduleEditor(dueSettings)),
+            onChanged: (next) => unawaited(_updateDueSettings(next)),
+          ),
+        ],
+      );
+    });
 
     return Scaffold(
       key: const Key('reminder_page'),
@@ -221,37 +295,194 @@ class _ReminderPageState extends ConsumerState<ReminderPage>
   }
 }
 
-class _DesktopReminderSyncBanner extends StatelessWidget {
-  const _DesktopReminderSyncBanner();
+class _ReminderSectionTitle extends StatelessWidget {
+  const _ReminderSectionTitle({required this.title});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: Text(
+        title,
+        style: theme.textTheme.titleSmall?.copyWith(
+          fontWeight: FontWeight.w600,
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+}
+
+class _DailyReminderCard extends StatelessWidget {
+  const _DailyReminderCard({
+    required this.item,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  final ReminderItem item;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Container(
-      key: const Key('reminder_desktop_sync_banner'),
-      width: double.infinity,
-      margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            Icons.phonelink_ring_outlined,
-            size: 20,
-            color: scheme.onSurfaceVariant,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              '桌面端关闭窗口后不常驻后台发通知；您在此配置的提醒规则会随本地 .tally 备份或 WebDAV / S3 云同步在 Android / HarmonyOS 移动端定时生效。',
-              style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
+    return Card(
+      key: Key('reminder_item_${item.id}'),
+      elevation: 0,
+      surfaceTintColor: Colors.transparent,
+      clipBehavior: Clip.antiAlias,
+      color: tallyCardColor(context),
+      shape: _tonalCardShape,
+      margin: EdgeInsets.zero,
+      child: ListTile(
+        contentPadding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
+        onTap: onEdit,
+        leading: CircleAvatar(
+          backgroundColor: scheme.primaryContainer,
+          child: Icon(Icons.alarm, color: scheme.onPrimaryContainer),
+        ),
+        title: Text(
+          item.displayTime,
+          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+        ),
+        subtitle: Text(item.displayTip),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              key: Key('edit_reminder_${item.id}'),
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.edit_outlined),
+              tooltip: '编辑',
+              onPressed: onEdit,
             ),
-          ),
-        ],
+            IconButton(
+              key: Key('delete_reminder_${item.id}'),
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.delete_outline),
+              tooltip: '删除',
+              onPressed: onDelete,
+            ),
+          ],
+        ),
       ),
+    );
+  }
+}
+
+class _DueReminderSectionCard extends StatelessWidget {
+  const _DueReminderSectionCard({
+    required this.settings,
+    required this.counts,
+    required this.busy,
+    required this.onOpenSchedule,
+    required this.onChanged,
+  });
+
+  final DueReminderSettings settings;
+  final DueReminderCounts counts;
+  final bool busy;
+  final VoidCallback onOpenSchedule;
+  final ValueChanged<DueReminderSettings> onChanged;
+
+  String _creditSubtitle() {
+    final n = counts.pendingCreditAccountCount;
+    if (n > 0) {
+      return '当前 $n 个信用账户有已出账待还账单';
+    }
+    return '账单出账且未还清时提醒，还清后自动取消';
+  }
+
+  String _depositSubtitle() {
+    final n = counts.runningFixedDepositCount;
+    if (n > 0) {
+      return '当前 $n 笔定期存款进行中';
+    }
+    return '进行中的定期存款临近到期日时提醒';
+  }
+
+  String _debtSubtitle() {
+    final n = counts.datedActiveDebtCount;
+    if (n > 0) {
+      return '当前 $n 笔未结清借贷已设到期日';
+    }
+    return '已设置约定到期日且未结清时提醒';
+  }
+
+  String _periodicSubtitle() {
+    final n = counts.activePeriodicRuleCount;
+    if (n > 0) {
+      return '当前 $n 条周期规则进行中，打开应用也会自动补记';
+    }
+    return '到达计划执行日时提醒，打开应用也会自动补记';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return TallyFormCard(
+      key: const Key('due_reminder_card'),
+      title: '账务到期提醒',
+      subtitle: '退回后台或关闭窗口后仍由系统准点提醒；开启隐私隐藏时通知正文不显示具体金额',
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+      children: [
+        TallyFormTile(
+          tileKey: const Key('due_reminder_schedule_tile'),
+          leading: Icon(
+            Icons.schedule_outlined,
+            size: 20,
+            color: scheme.primary,
+          ),
+          title: '提醒时间与提前天数',
+          subtitle: settings.scheduleSummaryLabel,
+          onTap: busy ? null : onOpenSchedule,
+        ),
+        const SizedBox(height: 6),
+        SwitchListTile(
+          key: const Key('due_credit_repay_switch'),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+          title: const Text('信用账户还款提醒'),
+          subtitle: Text(_creditSubtitle()),
+          value: settings.creditRepayEnabled,
+          onChanged: busy
+              ? null
+              : (val) => onChanged(settings.copyWith(creditRepayEnabled: val)),
+        ),
+        SwitchListTile(
+          key: const Key('due_fixed_deposit_switch'),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+          title: const Text('定期存款到期提醒'),
+          subtitle: Text(_depositSubtitle()),
+          value: settings.fixedDepositEnabled,
+          onChanged: busy
+              ? null
+              : (val) => onChanged(settings.copyWith(fixedDepositEnabled: val)),
+        ),
+        SwitchListTile(
+          key: const Key('due_debt_switch'),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+          title: const Text('借贷到期提醒'),
+          subtitle: Text(_debtSubtitle()),
+          value: settings.debtDueEnabled,
+          onChanged: busy
+              ? null
+              : (val) => onChanged(settings.copyWith(debtDueEnabled: val)),
+        ),
+        SwitchListTile(
+          key: const Key('due_periodic_switch'),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+          title: const Text('周期记账执行提醒'),
+          subtitle: Text(_periodicSubtitle()),
+          value: settings.periodicEnabled,
+          onChanged: busy
+              ? null
+              : (val) => onChanged(settings.copyWith(periodicEnabled: val)),
+        ),
+      ],
     );
   }
 }
@@ -267,11 +498,10 @@ class _PermissionBanner extends StatelessWidget {
     return Container(
       key: const Key('reminder_permission_banner'),
       width: double.infinity,
-      margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
         color: scheme.secondaryContainer,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
       ),
       child: Row(
         children: [
@@ -282,7 +512,7 @@ class _PermissionBanner extends StatelessWidget {
           const SizedBox(width: 12),
           Expanded(
             child: Text(
-              '系统通知权限未开启，到点后可能无法收到记账提醒',
+              '系统通知权限未开启，到点后可能无法收到记账或到期提醒',
               style: TextStyle(
                 color: scheme.onSecondaryContainer,
                 fontSize: 13,
@@ -298,6 +528,393 @@ class _PermissionBanner extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _AndroidDeliveryProtectionCard extends StatelessWidget {
+  const _AndroidDeliveryProtectionCard({
+    required this.diagnostics,
+    required this.onOpenExactAlarm,
+    required this.onOpenBatteryOptimization,
+    required this.onOpenAutostart,
+  });
+
+  final ReminderDeliveryDiagnostics diagnostics;
+  final Future<void> Function() onOpenExactAlarm;
+  final Future<void> Function() onOpenBatteryOptimization;
+  final Future<void> Function() onOpenAutostart;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Card(
+      key: const Key('reminder_android_protection_card'),
+      elevation: 0,
+      surfaceTintColor: Colors.transparent,
+      clipBehavior: Clip.antiAlias,
+      color: tallyCardColor(context),
+      shape: _tonalCardShape,
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.shield_outlined, size: 20, color: scheme.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '后台准时送达保护',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '开启系统精确闹钟与电池无限制策略后，划掉后台进程仍可准点发出提醒。',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (!diagnostics.exactAlarmGranted)
+                  TallySoftButton.icon(
+                    key: const Key('reminder_exact_alarm_action'),
+                    compact: true,
+                    onPressed: () => unawaited(onOpenExactAlarm()),
+                    icon: const Icon(Icons.alarm_on_outlined, size: 16),
+                    label: const Text('开启精确闹钟'),
+                  ),
+                if (!diagnostics.ignoringBatteryOptimizations)
+                  TallySoftButton.icon(
+                    key: const Key('reminder_battery_opt_action'),
+                    compact: true,
+                    onPressed: () => unawaited(onOpenBatteryOptimization()),
+                    icon: const Icon(Icons.battery_saver_outlined, size: 16),
+                    label: const Text('设为电池无限制'),
+                  ),
+                if (diagnostics.canOpenOemAutostart)
+                  TallySoftButton.icon(
+                    key: const Key('reminder_autostart_action'),
+                    compact: true,
+                    onPressed: () => unawaited(onOpenAutostart()),
+                    icon: const Icon(Icons.rocket_launch_outlined, size: 16),
+                    label: const Text('自启动设置'),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LimitedEnvironmentBanner extends StatelessWidget {
+  const _LimitedEnvironmentBanner({required this.diagnostics});
+
+  final ReminderDeliveryDiagnostics diagnostics;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final copy = diagnostics.isSandboxedLinux
+        ? '当前运行在受限沙箱环境中，关闭窗口后可能无法调用宿主系统定时器；安装系统原生包可支持退出后准点提醒。'
+        : '系统尚未授予后台代理提醒权限，退出后台后可能无法准点弹窗；可在系统设置中检查提醒权限。';
+
+    return Container(
+      key: const Key('reminder_limited_env_banner'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.info_outline, size: 20, color: scheme.onSurfaceVariant),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              copy,
+              style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DueScheduleSettingsDialog extends ConsumerStatefulWidget {
+  const _DueScheduleSettingsDialog({required this.current});
+
+  final DueReminderSettings current;
+
+  @override
+  ConsumerState<_DueScheduleSettingsDialog> createState() =>
+      _DueScheduleSettingsDialogState();
+}
+
+class _DueScheduleSettingsDialogState
+    extends ConsumerState<_DueScheduleSettingsDialog> {
+  final _ids = CommandIds();
+  late int _advanceDaysMode;
+  late final TextEditingController _hourController;
+  late final TextEditingController _minuteController;
+  String? _errorMessage;
+  bool _submitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _advanceDaysMode = widget.current.advanceDaysMode;
+    final t = widget.current.remindTime;
+    _hourController = TextEditingController(text: two(t.hour));
+    _minuteController = TextEditingController(text: two(t.minute));
+  }
+
+  @override
+  void dispose() {
+    _hourController.dispose();
+    _minuteController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickViaSystemClock() async {
+    final currentHour = (int.tryParse(_hourController.text.trim()) ?? 9).clamp(
+      0,
+      23,
+    );
+    final currentMinute = (int.tryParse(_minuteController.text.trim()) ?? 0)
+        .clamp(0, 59);
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay(hour: currentHour, minute: currentMinute),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+        child: child ?? const SizedBox.shrink(),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _hourController.text = two(picked.hour);
+      _minuteController.text = two(picked.minute);
+      _errorMessage = null;
+    });
+  }
+
+  Future<void> _save() async {
+    if (_submitting) return;
+    setState(() {
+      _submitting = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final parsedHour = int.tryParse(_hourController.text.trim());
+      final parsedMinute = int.tryParse(_minuteController.text.trim());
+      if (parsedHour == null || parsedMinute == null) {
+        throw const Failure(FailureCode.validation, '到期提醒时间无效');
+      }
+      final validTime = ReminderTime(parsedHour, parsedMinute);
+      final updated = widget.current
+          .copyWith(
+            remindMinuteOfDay: validTime.minuteOfDay,
+            advanceDaysMode: _advanceDaysMode,
+          )
+          .validated();
+
+      final service = await ref.read(reminderServiceProvider.future);
+      await service.saveDueReminderSettings(
+        commandId: _ids.forPayload([
+          'save-due-schedule',
+          updated.remindMinuteOfDay,
+          updated.advanceDaysMode,
+        ]),
+        settings: updated,
+      );
+
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _errorMessage = safeMessage(e);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDesktop = DesktopAdaptive.isDesktop(context);
+    final scheme = Theme.of(context).colorScheme;
+    return TallyModalScaffold(
+      title: '到期提醒时间设置',
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '提前提醒时机',
+            style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<int>(
+              key: const Key('due_advance_days_segmented'),
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment<int>(
+                  value: 0,
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('到期当天', maxLines: 1, softWrap: false),
+                  ),
+                ),
+                ButtonSegment<int>(
+                  value: 1,
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('提前 1 天', maxLines: 1, softWrap: false),
+                  ),
+                ),
+                ButtonSegment<int>(
+                  value: 3,
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('提前 3 天', maxLines: 1, softWrap: false),
+                  ),
+                ),
+              ],
+              selected: <int>{_advanceDaysMode},
+              onSelectionChanged: _submitting
+                  ? null
+                  : (selection) {
+                      if (selection.isEmpty) return;
+                      setState(() {
+                        _advanceDaysMode = selection.first;
+                        _errorMessage = null;
+                      });
+                    },
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            _advanceDaysMode == 0
+                ? '仅在还款日或到期日当天发送一次提醒'
+                : '将在提前 $_advanceDaysMode 天与到期日当天各提醒一次',
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            '统一提醒时间（24 小时制）',
+            style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              SizedBox(
+                width: isDesktop ? 84 : 68,
+                child: TextField(
+                  key: const Key('due_hour_input'),
+                  controller: _hourController,
+                  enabled: !_submitting,
+                  keyboardType: TextInputType.number,
+                  textAlign: TextAlign.center,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(2),
+                  ],
+                  decoration: isDesktop
+                      ? const InputDecoration(labelText: '时')
+                      : const InputDecoration(labelText: '时', isDense: true),
+                  onChanged: (_) {
+                    if (_errorMessage != null) {
+                      setState(() => _errorMessage = null);
+                    }
+                  },
+                ),
+              ),
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: isDesktop ? 10 : 8),
+                child: Text(
+                  ':',
+                  style: TextStyle(
+                    fontSize: isDesktop ? 20 : 18,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              SizedBox(
+                width: isDesktop ? 84 : 68,
+                child: TextField(
+                  key: const Key('due_minute_input'),
+                  controller: _minuteController,
+                  enabled: !_submitting,
+                  keyboardType: TextInputType.number,
+                  textAlign: TextAlign.center,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(2),
+                  ],
+                  decoration: isDesktop
+                      ? const InputDecoration(labelText: '分')
+                      : const InputDecoration(labelText: '分', isDense: true),
+                  onChanged: (_) {
+                    if (_errorMessage != null) {
+                      setState(() => _errorMessage = null);
+                    }
+                  },
+                ),
+              ),
+              const Spacer(),
+              IconButton(
+                key: const Key('due_clock_picker_button'),
+                icon: const Icon(Icons.access_time),
+                tooltip: '拨盘选择时间',
+                onPressed: _submitting
+                    ? null
+                    : () => unawaited(_pickViaSystemClock()),
+              ),
+            ],
+          ),
+          if (_errorMessage != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              _errorMessage!,
+              key: const Key('due_schedule_dialog_error'),
+              style: TextStyle(color: scheme.error, fontSize: 13),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TallySoftButton(
+          key: const Key('cancel_due_schedule_button'),
+          onPressed: _submitting ? null : () => Navigator.pop(context, false),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('save_due_schedule_button'),
+          onPressed: _submitting ? null : () => unawaited(_save()),
+          child: Text(_submitting ? '保存中…' : '保存'),
+        ),
+      ],
     );
   }
 }
@@ -561,21 +1178,13 @@ class _ReminderEditorDialogState extends ConsumerState<_ReminderEditorDialog> {
         FilledButton(
           key: const Key('save_reminder_button'),
           onPressed: _submitting ? null : () => unawaited(_save()),
-          child: const Text('保存'),
+          child: Text(_submitting ? '保存中…' : '保存'),
         ),
       ],
     );
   }
 }
 
-/// Borderless soft tonal card surface (16dp) shared by this feature's cards.
-Color _tonalCardColor(ThemeData theme) {
-  final scheme = theme.colorScheme;
-  return theme.brightness == Brightness.dark
-      ? scheme.surfaceContainerLow
-      : Color.lerp(scheme.surfaceContainerLow, scheme.surfaceContainer, 0.55)!;
-}
-
 const RoundedRectangleBorder _tonalCardShape = RoundedRectangleBorder(
-  borderRadius: BorderRadius.all(Radius.circular(16)),
+  borderRadius: BorderRadius.all(Radius.circular(kTallyCardRadius)),
 );

@@ -1,14 +1,32 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import '../../core/failure.dart';
 import '../../core/money.dart';
 import '../model/codes.dart';
 import 'auto_map_rules.dart' show detectExplicitPaymentCurrency;
 import 'smart_bill_nlp_rules.dart'
-    show SmartBillConfidence, parseNaturalLanguageBill;
+    show
+        SmartBillConfidence,
+        httpHeadersEqual,
+        httpHeadersHash,
+        normalizeHttpCustomHeaders,
+        parseNaturalLanguageBill,
+        truncateRunes;
+
+export 'smart_bill_nlp_rules.dart'
+    show
+        formatHttpCustomHeadersText,
+        normalizeHttpCustomHeaders,
+        parseHttpCustomHeadersText;
 
 /// Preference key storing `OcrEndpointConfig` in `ti_preference` (`ADR-017`).
 const String ocrProviderPreferenceKey = 'ocr_provider_config';
+
+/// Preference key storing [SpeechEngineConfig] in `ti_preference` (`ADR-013`).
+const String prefKeySpeechEngineConfig = 'speech_engine_config';
+
+const int maxSpeechPromptLength = 200;
 
 /// Explicit status label required by `ADR-017` when no OCR provider is configured.
 const String ocrUnconfiguredStatusLabel = '未配置';
@@ -46,14 +64,42 @@ enum OcrModePreference {
   }
 }
 
+/// Request payload encoding for [OcrModePreference.customHttp].
+enum OcrHttpPayloadFormat {
+  /// `application/json` body carrying Base64 image data (default).
+  base64Json('base64_json', 'Base64 JSON'),
+
+  /// `multipart/form-data` uploading binary image file bytes.
+  multipartForm('multipart_form', 'Multipart 表单文件');
+
+  const OcrHttpPayloadFormat(this.wireKey, this.label);
+
+  final String wireKey;
+  final String label;
+
+  static OcrHttpPayloadFormat fromWireKey(Object? raw) {
+    final key = raw?.toString().trim().toLowerCase();
+    for (final f in OcrHttpPayloadFormat.values) {
+      if (f.wireKey == key) return f;
+    }
+    return OcrHttpPayloadFormat.base64Json;
+  }
+}
+
+final RegExp _safeFieldNamePattern = RegExp(r'^[A-Za-z0-9_.\-\[\]]{1,64}$');
+
 /// User-configurable OCR settings (`F-021`, `ADR-017`): route [mode] plus the
-/// optional custom HTTP endpoint.
+/// optional custom HTTP endpoint, payload format, custom headers, and JSON path.
 final class OcrEndpointConfig {
   const OcrEndpointConfig({
     this.endpointUrl = '',
     this.apiKey = '',
     this.timeoutSeconds = 30,
     this.mode = OcrModePreference.nativeOffline,
+    this.payloadFormat = OcrHttpPayloadFormat.base64Json,
+    this.fileFieldName = '',
+    this.customHeaders = const <String, String>{},
+    this.responseTextPath = '',
   });
 
   final String endpointUrl;
@@ -63,6 +109,29 @@ final class OcrEndpointConfig {
   /// Requested route. A configured [endpointUrl] under [OcrModePreference.nativeOffline]
   /// acts as a custom HTTP override (see [effectiveMode]).
   final OcrModePreference mode;
+
+  /// Request body format (`base64Json` default | `multipartForm`).
+  final OcrHttpPayloadFormat payloadFormat;
+
+  /// Optional custom field name for the image payload (defaults to `'image'`
+  /// for JSON or `'file'` for multipart when empty).
+  final String fileFieldName;
+
+  /// Optional custom HTTP headers sent with OCR requests.
+  final Map<String, String> customHeaders;
+
+  /// Optional dot/array path extracting text from JSON responses
+  /// (e.g. `data.text` or `results[].words`).
+  final String responseTextPath;
+
+  /// Resolved field name (`'image'` for JSON, `'file'` for multipart by default).
+  String get effectiveFileFieldName {
+    final trimmed = fileFieldName.trim();
+    if (trimmed.isNotEmpty) return trimmed;
+    return payloadFormat == OcrHttpPayloadFormat.multipartForm
+        ? 'file'
+        : 'image';
+  }
 
   /// Resolved route: `nativeOffline` + configured endpoint → `customHttp`.
   OcrModePreference get effectiveMode =>
@@ -74,7 +143,12 @@ final class OcrEndpointConfig {
   bool get isDefault =>
       mode == OcrModePreference.nativeOffline &&
       endpointUrl.trim().isEmpty &&
-      apiKey.trim().isEmpty;
+      apiKey.trim().isEmpty &&
+      payloadFormat == OcrHttpPayloadFormat.base64Json &&
+      fileFieldName.trim().isEmpty &&
+      customHeaders.isEmpty &&
+      responseTextPath.trim().isEmpty &&
+      timeoutSeconds == 30;
 
   /// Whether the custom HTTP endpoint is valid (alias of [isConfigured]).
   bool get hasCustomHttpEndpoint => isConfigured;
@@ -104,12 +178,21 @@ final class OcrEndpointConfig {
     if (mode == OcrModePreference.customHttp && trimmedUrl.isEmpty) {
       throw const Failure(FailureCode.validation, '请填写自定义 OCR 接口地址');
     }
+    final cleanField = fileFieldName.trim();
+    if (cleanField.isNotEmpty && !_safeFieldNamePattern.hasMatch(cleanField)) {
+      throw const Failure(FailureCode.validation, '图片字段名仅支持字母、数字、下划线或短横线');
+    }
+    final cleanPath = truncateRunes(responseTextPath.trim(), 120);
     final clampedTimeout = timeoutSeconds.clamp(5, 120);
     return OcrEndpointConfig(
       endpointUrl: trimmedUrl,
       apiKey: apiKey.trim(),
       timeoutSeconds: clampedTimeout,
       mode: mode,
+      payloadFormat: payloadFormat,
+      fileFieldName: cleanField,
+      customHeaders: normalizeHttpCustomHeaders(customHeaders),
+      responseTextPath: cleanPath,
     );
   }
 
@@ -118,11 +201,21 @@ final class OcrEndpointConfig {
     String? apiKey,
     int? timeoutSeconds,
     OcrModePreference? mode,
+    OcrHttpPayloadFormat? payloadFormat,
+    String? fileFieldName,
+    Map<String, String>? customHeaders,
+    String? responseTextPath,
   }) => OcrEndpointConfig(
     endpointUrl: endpointUrl ?? this.endpointUrl,
     apiKey: apiKey ?? this.apiKey,
     timeoutSeconds: timeoutSeconds ?? this.timeoutSeconds,
     mode: mode ?? this.mode,
+    payloadFormat: payloadFormat ?? this.payloadFormat,
+    fileFieldName: fileFieldName ?? this.fileFieldName,
+    customHeaders: customHeaders != null
+        ? normalizeHttpCustomHeaders(customHeaders)
+        : this.customHeaders,
+    responseTextPath: responseTextPath ?? this.responseTextPath,
   );
 
   factory OcrEndpointConfig.parse(String? jsonText) {
@@ -138,6 +231,7 @@ final class OcrEndpointConfig {
       final timeout = rawTimeout is int ? rawTimeout.clamp(5, 120) : 30;
       final explicitMode = OcrModePreference.fromWireKey(decoded['mode']);
       final legacyHttp = OcrEndpointConfig(endpointUrl: url).isConfigured;
+      final rawHeaders = decoded['customHeaders'];
       return OcrEndpointConfig(
         endpointUrl: url,
         apiKey: key,
@@ -148,22 +242,472 @@ final class OcrEndpointConfig {
             (legacyHttp
                 ? OcrModePreference.customHttp
                 : OcrModePreference.nativeOffline),
+        payloadFormat: OcrHttpPayloadFormat.fromWireKey(
+          decoded['payloadFormat'],
+        ),
+        fileFieldName: (decoded['fileFieldName'] as String?)?.trim() ?? '',
+        customHeaders: rawHeaders is Map
+            ? normalizeHttpCustomHeaders(rawHeaders)
+            : const <String, String>{},
+        responseTextPath: truncateRunes(
+          (decoded['responseTextPath'] as String?)?.trim() ?? '',
+          120,
+        ),
       );
     } on FormatException {
       return const OcrEndpointConfig();
     }
   }
 
-  String encode() => jsonEncode({
-    'mode': mode.wireKey,
-    'endpointUrl': endpointUrl.trim(),
-    'apiKey': apiKey.trim(),
-    'timeoutSeconds': timeoutSeconds.clamp(5, 120),
-  });
+  String encode() {
+    final normHeaders = normalizeHttpCustomHeaders(customHeaders);
+    final cleanField = fileFieldName.trim();
+    final cleanPath = truncateRunes(responseTextPath.trim(), 120);
+    return jsonEncode({
+      'mode': mode.wireKey,
+      'endpointUrl': endpointUrl.trim(),
+      'apiKey': apiKey.trim(),
+      'timeoutSeconds': timeoutSeconds.clamp(5, 120),
+      if (payloadFormat != OcrHttpPayloadFormat.base64Json)
+        'payloadFormat': payloadFormat.wireKey,
+      if (cleanField.isNotEmpty) 'fileFieldName': cleanField,
+      if (normHeaders.isNotEmpty) 'customHeaders': normHeaders,
+      if (cleanPath.isNotEmpty) 'responseTextPath': cleanPath,
+    });
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is OcrEndpointConfig &&
+          endpointUrl.trim() == other.endpointUrl.trim() &&
+          apiKey.trim() == other.apiKey.trim() &&
+          timeoutSeconds == other.timeoutSeconds &&
+          mode == other.mode &&
+          payloadFormat == other.payloadFormat &&
+          fileFieldName.trim() == other.fileFieldName.trim() &&
+          responseTextPath.trim() == other.responseTextPath.trim() &&
+          httpHeadersEqual(customHeaders, other.customHeaders);
+
+  @override
+  int get hashCode => Object.hash(
+    endpointUrl.trim(),
+    apiKey.trim(),
+    timeoutSeconds,
+    mode,
+    payloadFormat,
+    fileFieldName.trim(),
+    responseTextPath.trim(),
+    httpHeadersHash(customHeaders),
+  );
 }
 
-/// Extracts recognized plain text from common HTTP OCR JSON payloads (`F-021`).
-String extractTextFromOcrJsonResponse(String responseBody) {
+// ---------------------------------------------------------------------------
+// Speech recognition engine config (`ti_preference['speech_engine_config']`)
+// ---------------------------------------------------------------------------
+
+/// Speech-to-text route preference (`ADR-013`, `P-03`).
+enum SpeechEngineMode {
+  /// Built-in platform on-device / system STT (Android / iOS / HarmonyOS). Default.
+  nativeOffline('native_offline', '系统端侧离线'),
+
+  /// OpenAI `/v1/audio/transcriptions` compatible HTTP STT (Whisper / SenseVoice).
+  customHttp('custom_http', '自定义语音接口');
+
+  const SpeechEngineMode(this.wireKey, this.label);
+
+  final String wireKey;
+  final String label;
+
+  static SpeechEngineMode fromWireKey(Object? raw) {
+    final key = raw?.toString().trim().toLowerCase();
+    for (final m in SpeechEngineMode.values) {
+      if (m.wireKey == key) return m;
+    }
+    return SpeechEngineMode.nativeOffline;
+  }
+}
+
+/// Quick-fill preset for Whisper / SenseVoice speech endpoints (zero hardcoded keys).
+final class SpeechProviderPreset {
+  const SpeechProviderPreset({
+    required this.id,
+    required this.name,
+    required this.endpointUrl,
+    required this.model,
+    this.requiresApiKey = true,
+  });
+
+  final String id;
+  final String name;
+  final String endpointUrl;
+  final String model;
+  final bool requiresApiKey;
+}
+
+const List<SpeechProviderPreset> speechProviderPresets = <SpeechProviderPreset>[
+  SpeechProviderPreset(
+    id: 'siliconflow_sensevoice',
+    name: '硅基流动 SenseVoice',
+    endpointUrl: 'https://api.siliconflow.cn/v1',
+    model: 'FunAudioLLM/SenseVoiceSmall',
+  ),
+  SpeechProviderPreset(
+    id: 'groq_whisper',
+    name: 'Groq Whisper',
+    endpointUrl: 'https://api.groq.com/openai/v1',
+    model: 'whisper-large-v3-turbo',
+  ),
+  SpeechProviderPreset(
+    id: 'openai_whisper',
+    name: 'OpenAI Whisper',
+    endpointUrl: 'https://api.openai.com/v1',
+    model: 'whisper-1',
+  ),
+  SpeechProviderPreset(
+    id: 'local_faster_whisper',
+    name: '本地 faster-whisper',
+    endpointUrl: 'http://127.0.0.1:8000/v1',
+    model: 'Systran/faster-whisper-small',
+    requiresApiKey: false,
+  ),
+];
+
+/// Speech engine configuration persisted in `ti_preference['speech_engine_config']`.
+final class SpeechEngineConfig {
+  const SpeechEngineConfig({
+    this.mode = SpeechEngineMode.nativeOffline,
+    this.endpointUrl = '',
+    this.apiKey = '',
+    this.model = '',
+    this.language = 'zh',
+    this.prompt = '',
+    this.customHeaders = const <String, String>{},
+    this.timeoutSeconds = 30,
+  });
+
+  final SpeechEngineMode mode;
+  final String endpointUrl;
+  final String apiKey;
+  final String model;
+  final String language;
+  final String prompt;
+  final Map<String, String> customHeaders;
+  final int timeoutSeconds;
+
+  bool get hasValidEndpointUrl {
+    final trimmed = endpointUrl.trim();
+    if (trimmed.isEmpty) return false;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasAuthority || uri.host.trim().isEmpty) {
+      return false;
+    }
+    final scheme = uri.scheme.toLowerCase();
+    return scheme == 'http' || scheme == 'https';
+  }
+
+  /// `true` when [mode] is [SpeechEngineMode.customHttp] with valid URL + model.
+  bool get isCustomHttpConfigured =>
+      mode == SpeechEngineMode.customHttp &&
+      hasValidEndpointUrl &&
+      model.trim().isNotEmpty;
+
+  bool get isDefault =>
+      mode == SpeechEngineMode.nativeOffline &&
+      endpointUrl.trim().isEmpty &&
+      apiKey.trim().isEmpty &&
+      model.trim().isEmpty &&
+      (language.trim().isEmpty || language.trim() == 'zh') &&
+      prompt.trim().isEmpty &&
+      customHeaders.isEmpty &&
+      timeoutSeconds == 30;
+
+  /// Resolves `<endpointUrl>/audio/transcriptions` idempotently.
+  Uri get transcriptionsUri {
+    var base = endpointUrl.trim();
+    while (base.endsWith('/')) {
+      base = base.substring(0, base.length - 1);
+    }
+    final lower = base.toLowerCase();
+    if (lower.endsWith('/audio/transcriptions')) {
+      return Uri.parse(base);
+    }
+    final parsed = Uri.tryParse(base);
+    if (parsed != null && (parsed.path.isEmpty || parsed.path == '/')) {
+      return Uri.parse('$base/v1/audio/transcriptions');
+    }
+    return Uri.parse('$base/audio/transcriptions');
+  }
+
+  SpeechEngineConfig validated() {
+    final url = endpointUrl.trim();
+    if (url.isNotEmpty && !hasValidEndpointUrl) {
+      throw const Failure(
+        FailureCode.validation,
+        '语音接口地址须以 http:// 或 https:// 开头且包含有效域名或 IP',
+      );
+    }
+    if (mode == SpeechEngineMode.customHttp) {
+      if (url.isEmpty) {
+        throw const Failure(FailureCode.validation, '请填写自定义语音接口地址');
+      }
+      if (model.trim().isEmpty) {
+        throw const Failure(FailureCode.validation, '请填写语音识别模型名称');
+      }
+    }
+    final cleanLang = language.trim().isEmpty
+        ? 'zh'
+        : truncateRunes(language.trim(), 16);
+    return SpeechEngineConfig(
+      mode: mode,
+      endpointUrl: url,
+      apiKey: apiKey.trim(),
+      model: model.trim(),
+      language: cleanLang,
+      prompt: truncateRunes(prompt.trim(), maxSpeechPromptLength),
+      customHeaders: normalizeHttpCustomHeaders(customHeaders),
+      timeoutSeconds: timeoutSeconds.clamp(5, 120),
+    );
+  }
+
+  factory SpeechEngineConfig.parse(String? jsonText) {
+    if (jsonText == null || jsonText.trim().isEmpty) {
+      return const SpeechEngineConfig();
+    }
+    try {
+      final decoded = jsonDecode(jsonText);
+      if (decoded is! Map) return const SpeechEngineConfig();
+      String str(String k) => decoded[k]?.toString().trim() ?? '';
+      final rawTimeout = decoded['timeoutSeconds'];
+      final rawHeaders = decoded['customHeaders'];
+      final lang = str('language');
+      return SpeechEngineConfig(
+        mode: SpeechEngineMode.fromWireKey(decoded['mode']),
+        endpointUrl: str('endpointUrl'),
+        apiKey: str('apiKey'),
+        model: str('model'),
+        language: lang.isEmpty ? 'zh' : truncateRunes(lang, 16),
+        prompt: truncateRunes(str('prompt'), maxSpeechPromptLength),
+        customHeaders: rawHeaders is Map
+            ? normalizeHttpCustomHeaders(rawHeaders)
+            : const <String, String>{},
+        timeoutSeconds: rawTimeout is int ? rawTimeout.clamp(5, 120) : 30,
+      );
+    } on FormatException {
+      return const SpeechEngineConfig();
+    }
+  }
+
+  String encode() {
+    final normHeaders = normalizeHttpCustomHeaders(customHeaders);
+    final normPrompt = truncateRunes(prompt.trim(), maxSpeechPromptLength);
+    final cleanLang = language.trim().isEmpty
+        ? 'zh'
+        : truncateRunes(language.trim(), 16);
+    return jsonEncode({
+      'v': 1,
+      'mode': mode.wireKey,
+      'endpointUrl': endpointUrl.trim(),
+      'apiKey': apiKey.trim(),
+      'model': model.trim(),
+      'language': cleanLang,
+      if (normPrompt.isNotEmpty) 'prompt': normPrompt,
+      if (normHeaders.isNotEmpty) 'customHeaders': normHeaders,
+      'timeoutSeconds': timeoutSeconds.clamp(5, 120),
+    });
+  }
+
+  SpeechEngineConfig copyWith({
+    SpeechEngineMode? mode,
+    String? endpointUrl,
+    String? apiKey,
+    String? model,
+    String? language,
+    String? prompt,
+    Map<String, String>? customHeaders,
+    int? timeoutSeconds,
+  }) => SpeechEngineConfig(
+    mode: mode ?? this.mode,
+    endpointUrl: endpointUrl ?? this.endpointUrl,
+    apiKey: apiKey ?? this.apiKey,
+    model: model ?? this.model,
+    language: language ?? this.language,
+    prompt: prompt != null
+        ? truncateRunes(prompt.trim(), maxSpeechPromptLength)
+        : this.prompt,
+    customHeaders: customHeaders != null
+        ? normalizeHttpCustomHeaders(customHeaders)
+        : this.customHeaders,
+    timeoutSeconds: timeoutSeconds ?? this.timeoutSeconds,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SpeechEngineConfig &&
+          mode == other.mode &&
+          endpointUrl.trim() == other.endpointUrl.trim() &&
+          apiKey.trim() == other.apiKey.trim() &&
+          model.trim() == other.model.trim() &&
+          language.trim() == other.language.trim() &&
+          truncateRunes(prompt.trim(), maxSpeechPromptLength) ==
+              truncateRunes(other.prompt.trim(), maxSpeechPromptLength) &&
+          timeoutSeconds == other.timeoutSeconds &&
+          httpHeadersEqual(customHeaders, other.customHeaders);
+
+  @override
+  int get hashCode => Object.hash(
+    mode,
+    endpointUrl.trim(),
+    apiKey.trim(),
+    model.trim(),
+    language.trim(),
+    truncateRunes(prompt.trim(), maxSpeechPromptLength),
+    timeoutSeconds,
+    httpHeadersHash(customHeaders),
+  );
+}
+
+/// Wraps raw 16-bit little-endian mono PCM bytes into a standard 44-byte RIFF WAV container.
+Uint8List wrapPcm16MonoAsWav(Uint8List pcmBytes, {int sampleRate = 16000}) {
+  final dataLen = pcmBytes.length;
+  final out = Uint8List(44 + dataLen);
+  final bd = ByteData.sublistView(out);
+  const riff = [0x52, 0x49, 0x46, 0x46]; // 'RIFF'
+  const wave = [0x57, 0x41, 0x56, 0x45]; // 'WAVE'
+  const fmt = [0x66, 0x6D, 0x74, 0x20]; // 'fmt '
+  const data = [0x64, 0x61, 0x74, 0x61]; // 'data'
+  out.setRange(0, 4, riff);
+  bd.setUint32(4, 36 + dataLen, Endian.little);
+  out.setRange(8, 12, wave);
+  out.setRange(12, 16, fmt);
+  bd.setUint32(16, 16, Endian.little); // PCM fmt chunk size
+  bd.setUint16(20, 1, Endian.little); // AudioFormat = 1 (PCM)
+  bd.setUint16(22, 1, Endian.little); // NumChannels = 1 (mono)
+  bd.setUint32(24, sampleRate, Endian.little);
+  bd.setUint32(28, sampleRate * 2, Endian.little); // ByteRate = sr * 1 * 2
+  bd.setUint16(32, 2, Endian.little); // BlockAlign = 1 * 2
+  bd.setUint16(34, 16, Endian.little); // BitsPerSample = 16
+  out.setRange(36, 40, data);
+  bd.setUint32(40, dataLen, Endian.little);
+  if (dataLen > 0) {
+    out.setRange(44, 44 + dataLen, pcmBytes);
+  }
+  return out;
+}
+
+/// Builds a tiny valid silent `16kHz 16-bit mono WAV` payload for connectivity probes.
+Uint8List buildSilentMono16kWavBytes({int durationMs = 200}) {
+  final clampedMs = durationMs.clamp(50, 2000);
+  final sampleCount = (16000 * clampedMs) ~/ 1000;
+  return wrapPcm16MonoAsWav(Uint8List(sampleCount * 2), sampleRate: 16000);
+}
+
+// ---------------------------------------------------------------------------
+// Pure JSON path & multi-vendor OCR response extraction
+// ---------------------------------------------------------------------------
+
+final RegExp _pathSegmentPattern = RegExp(r'^([^\[\]]*)(?:\[(\d*)\])?$');
+
+/// Pure Dart JSON dot/array path extractor supporting expressions such as
+/// `data.text`, `results[].words`, `Response.TextDetections[].DetectedText`,
+/// or `items[0].content`.
+String extractTextByJsonPath(Object? root, String path) {
+  final cleanPath = path.trim();
+  if (root == null || cleanPath.isEmpty) return '';
+
+  final rawSegments = cleanPath
+      .split('.')
+      .map((s) => s.trim())
+      .where((s) => s.isNotEmpty)
+      .toList(growable: false);
+  if (rawSegments.isEmpty) return '';
+
+  final collected = <String>[];
+
+  void collectLeaf(Object? leaf) {
+    if (leaf == null) return;
+    if (leaf is String) {
+      final s = leaf.trim();
+      if (s.isNotEmpty) collected.add(s);
+      return;
+    }
+    if (leaf is num || leaf is bool) {
+      collected.add(leaf.toString());
+      return;
+    }
+    if (leaf is List) {
+      for (final item in leaf) {
+        collectLeaf(item);
+      }
+      return;
+    }
+    if (leaf is Map) {
+      final direct =
+          leaf['text'] ??
+          leaf['words'] ??
+          leaf['DetectedText'] ??
+          leaf['content'];
+      if (direct != null) {
+        collectLeaf(direct);
+      }
+    }
+  }
+
+  void walk(Object? current, int segIndex) {
+    if (current == null) return;
+    if (segIndex >= rawSegments.length) {
+      collectLeaf(current);
+      return;
+    }
+    final seg = rawSegments[segIndex];
+    final m = _pathSegmentPattern.firstMatch(seg);
+    if (m == null) return;
+    final key = m.group(1) ?? '';
+    final bracket = m.group(2); // null = no brackets, '' = [], '0' = [0]
+
+    Object? target = current;
+    if (key.isNotEmpty) {
+      if (target is Map) {
+        target = target[key];
+      } else if (target is List) {
+        for (final el in target) {
+          walk(el, segIndex);
+        }
+        return;
+      } else {
+        return;
+      }
+    }
+    if (target == null) return;
+
+    if (bracket != null) {
+      if (target is! List) return;
+      if (bracket.isEmpty) {
+        for (final el in target) {
+          walk(el, segIndex + 1);
+        }
+      } else {
+        final idx = int.tryParse(bracket);
+        if (idx != null && idx >= 0 && idx < target.length) {
+          walk(target[idx], segIndex + 1);
+        }
+      }
+    } else {
+      walk(target, segIndex + 1);
+    }
+  }
+
+  walk(root, 0);
+  return collected.join('\n').trim();
+}
+
+/// Extracts recognized plain text from common HTTP OCR JSON payloads (`F-021`),
+/// or via user-configured [responseTextPath] when non-empty.
+String extractTextFromOcrJsonResponse(
+  String responseBody, {
+  String responseTextPath = '',
+}) {
   final trimmed = responseBody.trim();
   if (trimmed.isEmpty) {
     throw const Failure(FailureCode.validation, 'OCR 接口返回了空响应');
@@ -174,7 +718,17 @@ String extractTextFromOcrJsonResponse(String responseBody) {
   } on FormatException {
     throw const Failure(FailureCode.validation, 'OCR 接口返回的不是有效 JSON');
   }
-  if (decoded is! Map) {
+
+  final customPath = responseTextPath.trim();
+  if (customPath.isNotEmpty) {
+    final byPath = extractTextByJsonPath(decoded, customPath);
+    if (byPath.isEmpty) {
+      throw const Failure(FailureCode.validation, '按指定响应路径未提取到可识别文本');
+    }
+    return byPath;
+  }
+
+  if (decoded is! Map && decoded is! List) {
     throw const Failure(FailureCode.validation, 'OCR 接口响应格式不受支持');
   }
 
@@ -191,7 +745,22 @@ String extractTextFromOcrJsonResponse(String responseBody) {
         if (item is String) {
           collect(item);
         } else if (item is Map) {
-          collect(item['text'] ?? item['words'] ?? item['content']);
+          collect(
+            item['text'] ??
+                item['words'] ??
+                item['DetectedText'] ??
+                item['content'],
+          );
+        } else if (item is List) {
+          // PaddleOCR nested tuple shape: [[box, ["瑞幸咖啡", 0.99]], ...]
+          if (item.length >= 2 &&
+              item[1] is List &&
+              (item[1] as List).isNotEmpty &&
+              (item[1] as List).first is String) {
+            collect((item[1] as List).first);
+          } else {
+            collect(item);
+          }
         }
       }
       return;
@@ -205,18 +774,32 @@ String extractTextFromOcrJsonResponse(String responseBody) {
         collect(node['lines']);
         return;
       }
+      // Baidu OCR: {"words_result": [{"words": "..."}]}
       if (node['words_result'] != null) {
         collect(node['words_result']);
+        return;
+      }
+      // Tencent Cloud OCR: {"TextDetections": [{"DetectedText": "..."}]}
+      // or {"Response": {"TextDetections": [{"DetectedText": "..."}]}}
+      if (node['TextDetections'] != null) {
+        collect(node['TextDetections']);
+        return;
+      }
+      if (node['Response'] is Map) {
+        collect(node['Response']);
         return;
       }
       if (node['results'] != null) {
         collect(node['results']);
         return;
       }
-      if (node['result'] is String || node['result'] is List) {
+      if (node['result'] is String ||
+          node['result'] is List ||
+          node['result'] is Map) {
         collect(node['result']);
         return;
       }
+      // PaddleOCR / Umi-OCR: {"data": [{"text": "..."}]} or {"data": "..."}
       if (node['data'] != null) {
         collect(node['data']);
         return;

@@ -1,4 +1,7 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -8,10 +11,14 @@ import '../features/assets/assets_page.dart';
 import '../features/attachments/bill_images_page.dart';
 import '../features/automation/auto_bill_page.dart';
 import '../features/automation/automation_providers.dart'
-    show autoBillDraftCountProvider;
+    show
+        autoBillDraftCountProvider,
+        autoBillSettingsProvider,
+        speechInputAvailableProvider;
 import '../features/automation/external_integration_hub_page.dart';
 import '../features/automation/ocr_ai_settings_page.dart';
 import '../features/automation/smart_quick_sheet.dart';
+import '../features/automation/voice_record_sheet.dart';
 import '../features/backup/backup_page.dart';
 import '../features/backup/s3_config_page.dart';
 import '../features/backup/webdav_config_page.dart';
@@ -50,6 +57,8 @@ import '../features/savings/savings_deposit_hub_page.dart';
 import '../features/savings/savings_detail_page.dart';
 import '../features/savings/savings_editor_page.dart';
 import '../features/search/search_page.dart';
+import '../features/security/app_lock_providers.dart'
+    show appLockSessionProvider;
 import '../features/security/app_lock_settings_page.dart';
 import '../features/settings/about_help_page.dart';
 import '../features/settings/data_health_page.dart';
@@ -658,6 +667,7 @@ GoRouter buildRouter({
         final q = state.uri.queryParameters;
         return AutoBillPage(
           initialDraftId: int.tryParse(q['draftId'] ?? ''),
+          initialCaptureId: q['captureId'],
           initialTab: q['tab'],
         );
       },
@@ -717,6 +727,32 @@ class _Shell extends ConsumerWidget {
       ),
     );
     final draftCount = ref.watch(autoBillDraftCountProvider);
+    final isDesktop = DesktopAdaptive.isDesktop(context);
+    final speechAvailable = !isDesktop
+        ? (ref.watch(speechInputAvailableProvider).value ?? false)
+        : false;
+    final voiceLongPressEnabled = !isDesktop
+        ? ref.watch(
+            autoBillSettingsProvider.select(
+              (a) => a.value?.voiceLongPressQuickRecord ?? true,
+            ),
+          )
+        : false;
+    final appLocked = !isDesktop
+        ? ref.watch(appLockSessionProvider.select((s) => s.isLocked))
+        : false;
+    final VoidCallback? onLongPressAdd =
+        (!isDesktop && speechAvailable && voiceLongPressEnabled && !appLocked)
+        ? () {
+            if (ref
+                .read(appLockSessionProvider.notifier)
+                .evaluateEffectiveLocked()) {
+              return;
+            }
+            unawaited(HapticFeedback.lightImpact());
+            unawaited(showVoiceRecordSheet(context, ref));
+          }
+        : null;
     final scheme = Theme.of(context).colorScheme;
     final selectedIndex = shell.currentIndex;
 
@@ -760,6 +796,7 @@ class _Shell extends ConsumerWidget {
                   child: Center(
                     child: _ShellAddRecordButton(
                       onTap: () => openNewRecordEntry(context, ref),
+                      onLongPress: onLongPressAdd,
                     ),
                   ),
                 ),
@@ -790,9 +827,10 @@ class _Shell extends ConsumerWidget {
 }
 
 class _ShellAddRecordButton extends StatefulWidget {
-  const _ShellAddRecordButton({required this.onTap});
+  const _ShellAddRecordButton({required this.onTap, this.onLongPress});
 
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   @override
   State<_ShellAddRecordButton> createState() => _ShellAddRecordButtonState();
@@ -842,6 +880,7 @@ class _ShellAddRecordButtonState extends State<_ShellAddRecordButton> {
                 if (_hovered != value) setState(() => _hovered = value);
               },
               onTap: widget.onTap,
+              onLongPress: widget.onLongPress,
               child: SizedBox(
                 width: 46,
                 height: 40,

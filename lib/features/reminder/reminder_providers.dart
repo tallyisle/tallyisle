@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:drift/drift.dart' show TableUpdateQuery;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
@@ -40,6 +41,32 @@ final reminderNotificationPermissionProvider = FutureProvider<bool>((
 ) async {
   final scheduler = ref.watch(reminderSchedulerProvider);
   return scheduler.areNotificationsEnabled();
+});
+
+final reminderDeliveryDiagnosticsProvider =
+    FutureProvider<ReminderDeliveryDiagnostics>((ref) async {
+      final scheduler = ref.watch(reminderSchedulerProvider);
+      return scheduler.getDeliveryDiagnostics();
+    });
+
+final dueReminderSettingsProvider = StreamProvider<DueReminderSettings>((
+  ref,
+) async* {
+  final service = await ref.watch(reminderServiceProvider.future);
+  yield* service.watchDueReminderSettings();
+});
+
+final dueReminderCountsProvider = StreamProvider<DueReminderCounts>((
+  ref,
+) async* {
+  final db = await ref.watch(databaseProvider.future);
+  final service = await ref.watch(reminderServiceProvider.future);
+  yield await service.getDueReminderCounts();
+  await for (final _ in db.tableUpdates(
+    TableUpdateQuery.onAllTables([db.assets, db.records, db.recordPeriods]),
+  )) {
+    yield await service.getDueReminderCounts();
+  }
 });
 
 /// Optional bootstrap provider for cold-start idempotent alarm synchronization (`CE-RE-04`).

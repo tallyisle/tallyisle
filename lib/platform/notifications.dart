@@ -7,72 +7,107 @@ import '../core/failure.dart';
 import '../domain/rules/reminder_rules.dart';
 import 'files.dart';
 
-/// Platform payload for a single daily repeating reminder (ADR-008, F-032).
-final class ScheduledReminder {
-  const ScheduledReminder({
-    required this.id,
-    required this.hour,
-    required this.minute,
-    required this.title,
-    required this.body,
-    this.route = reminderLaunchRoute,
+export '../domain/rules/reminder_rules.dart'
+    show ScheduledReminder, ScheduledReminderKind;
+
+/// Snapshot of OS-level background notification delivery health & environment gates.
+final class ReminderDeliveryDiagnostics {
+  const ReminderDeliveryDiagnostics({
+    this.notificationsEnabled = true,
+    this.exactAlarmGranted = true,
+    this.ignoringBatteryOptimizations = true,
+    this.canOpenOemAutostart = false,
+    this.isSandboxedLinux = false,
+    this.agentReminderDenied = false,
   });
 
-  factory ScheduledReminder.fromItem(ReminderItem item) => ScheduledReminder(
-    id: item.id,
-    hour: item.time.hour,
-    minute: item.time.minute,
-    title: item.notificationTitle,
-    body: item.notificationBody,
-    route: reminderLaunchRoute,
+  factory ReminderDeliveryDiagnostics.fromMap(Map<Object?, Object?> map) {
+    bool readBool(String key, bool fallback) => switch (map[key]) {
+      final bool b => b,
+      final int n => n != 0,
+      _ => fallback,
+    };
+    return ReminderDeliveryDiagnostics(
+      notificationsEnabled: readBool('notificationsEnabled', true),
+      exactAlarmGranted: readBool('exactAlarmGranted', true),
+      ignoringBatteryOptimizations: readBool(
+        'ignoringBatteryOptimizations',
+        true,
+      ),
+      canOpenOemAutostart: readBool('canOpenOemAutostart', false),
+      isSandboxedLinux: readBool('isSandboxedLinux', false),
+      agentReminderDenied: readBool('agentReminderDenied', false),
+    );
+  }
+
+  final bool notificationsEnabled;
+  final bool exactAlarmGranted;
+  final bool ignoringBatteryOptimizations;
+  final bool canOpenOemAutostart;
+  final bool isSandboxedLinux;
+  final bool agentReminderDenied;
+
+  /// True on Android when exact alarm or unrestricted battery optimization is missing.
+  bool get needsAndroidDeliveryProtection =>
+      !exactAlarmGranted || !ignoringBatteryOptimizations;
+
+  /// True ONLY when running inside a real OS sandbox/agent restriction
+  /// (e.g. Flatpak Linux without host systemd access or HarmonyOS `201` ACL).
+  bool get hasLimitedDeliveryNotice => isSandboxedLinux || agentReminderDenied;
+
+  ReminderDeliveryDiagnostics copyWith({
+    bool? notificationsEnabled,
+    bool? exactAlarmGranted,
+    bool? ignoringBatteryOptimizations,
+    bool? canOpenOemAutostart,
+    bool? isSandboxedLinux,
+    bool? agentReminderDenied,
+  }) => ReminderDeliveryDiagnostics(
+    notificationsEnabled: notificationsEnabled ?? this.notificationsEnabled,
+    exactAlarmGranted: exactAlarmGranted ?? this.exactAlarmGranted,
+    ignoringBatteryOptimizations:
+        ignoringBatteryOptimizations ?? this.ignoringBatteryOptimizations,
+    canOpenOemAutostart: canOpenOemAutostart ?? this.canOpenOemAutostart,
+    isSandboxedLinux: isSandboxedLinux ?? this.isSandboxedLinux,
+    agentReminderDenied: agentReminderDenied ?? this.agentReminderDenied,
   );
 
-  factory ScheduledReminder.fromMap(Map<Object?, Object?> map) =>
-      ScheduledReminder(
-        id: map['id'] as int,
-        hour: map['hour'] as int,
-        minute: map['minute'] as int,
-        title: (map['title'] as String?) ?? defaultReminderTip,
-        body: (map['body'] as String?) ?? '',
-        route: (map['route'] as String?) ?? reminderLaunchRoute,
-      );
-
-  final int id;
-  final int hour;
-  final int minute;
-  final String title;
-  final String body;
-  final String route;
-
-  Map<String, Object> toMap() => {
-    'id': id,
-    'hour': hour,
-    'minute': minute,
-    'title': title,
-    'body': body,
-    'route': route,
+  Map<String, Object> toMap() => <String, Object>{
+    'notificationsEnabled': notificationsEnabled,
+    'exactAlarmGranted': exactAlarmGranted,
+    'ignoringBatteryOptimizations': ignoringBatteryOptimizations,
+    'canOpenOemAutostart': canOpenOemAutostart,
+    'isSandboxedLinux': isSandboxedLinux,
+    'agentReminderDenied': agentReminderDenied,
   };
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is ScheduledReminder &&
-          id == other.id &&
-          hour == other.hour &&
-          minute == other.minute &&
-          title == other.title &&
-          body == other.body &&
-          route == other.route;
+      other is ReminderDeliveryDiagnostics &&
+          notificationsEnabled == other.notificationsEnabled &&
+          exactAlarmGranted == other.exactAlarmGranted &&
+          ignoringBatteryOptimizations == other.ignoringBatteryOptimizations &&
+          canOpenOemAutostart == other.canOpenOemAutostart &&
+          isSandboxedLinux == other.isSandboxedLinux &&
+          agentReminderDenied == other.agentReminderDenied;
 
   @override
-  int get hashCode => Object.hash(id, hour, minute, title, body, route);
+  int get hashCode => Object.hash(
+    notificationsEnabled,
+    exactAlarmGranted,
+    ignoringBatteryOptimizations,
+    canOpenOemAutostart,
+    isSandboxedLinux,
+    agentReminderDenied,
+  );
 }
 
-/// Platform boundary for local daily bookkeeping notifications (ADR-008).
+/// Platform boundary for local daily & one-shot bookkeeping notifications (ADR-008).
 abstract interface class ReminderScheduler {
   Capability get capability;
 
-  /// Idempotently synchronizes all active daily reminders with OS scheduling.
+  /// Idempotently synchronizes all active daily and one-shot reminders with OS scheduling.
   Future<void> syncReminders(List<ScheduledReminder> reminders);
 
   /// Cancels a single scheduled reminder by [id].
@@ -84,14 +119,14 @@ abstract interface class ReminderScheduler {
   /// Checks whether system notifications are currently enabled for this app.
   Future<bool> areNotificationsEnabled();
 
-  /// Requests runtime notification permission (Android 13+ `POST_NOTIFICATIONS`).
+  /// Requests runtime notification permission (Android 13+, iOS/macOS, HarmonyOS).
   Future<bool> requestPermission();
 
   /// Opens the OS notification settings page for this app.
   Future<void> openNotificationSettings();
 
   /// Consumes and clears any pending deep-link route triggered by tapping a
-  /// reminder notification (e.g. `'/record/new'`).
+  /// reminder notification (e.g. `'/record/new'` or `'/assets/1'`).
   Future<String?> consumePendingLaunchRoute();
 
   /// Emits routes when a reminder notification is tapped while the app is alive.
@@ -101,31 +136,84 @@ abstract interface class ReminderScheduler {
   Future<void> dispose();
 }
 
+/// Extended delivery-protection and diagnostics interface implemented by
+/// [MethodChannelReminderScheduler] and [InMemoryReminderScheduler].
+abstract interface class ReminderDeliveryScheduler
+    implements ReminderScheduler {
+  Future<ReminderDeliveryDiagnostics> getDeliveryDiagnostics();
+
+  Future<void> openExactAlarmSettings();
+
+  Future<void> openBatteryOptimizationSettings();
+
+  Future<void> openAutostartSettings();
+}
+
+/// Convenience extension so any [ReminderScheduler] reference (including minimal
+/// test wrappers implementing [ReminderScheduler]) exposes delivery diagnostics
+/// and settings shortcuts seamlessly.
+extension ReminderSchedulerDeliveryExtension on ReminderScheduler {
+  Future<ReminderDeliveryDiagnostics> getDeliveryDiagnostics() async {
+    final self = this;
+    if (self is ReminderDeliveryScheduler) {
+      return self.getDeliveryDiagnostics();
+    }
+    return ReminderDeliveryDiagnostics(
+      notificationsEnabled: await areNotificationsEnabled(),
+    );
+  }
+
+  Future<void> openExactAlarmSettings() async {
+    final self = this;
+    if (self is ReminderDeliveryScheduler) {
+      await self.openExactAlarmSettings();
+    }
+  }
+
+  Future<void> openBatteryOptimizationSettings() async {
+    final self = this;
+    if (self is ReminderDeliveryScheduler) {
+      await self.openBatteryOptimizationSettings();
+    }
+  }
+
+  Future<void> openAutostartSettings() async {
+    final self = this;
+    if (self is ReminderDeliveryScheduler) {
+      await self.openAutostartSettings();
+    }
+  }
+}
+
 const String reminderChannelName = 'com.tallyisle/reminders';
 
-/// Creates the platform-appropriate [ReminderScheduler].
+/// Creates the platform-appropriate [ReminderScheduler] across all non-web
+/// platforms (`Android`, `HarmonyOS`, `iOS`, `macOS`, `Windows`, `Linux`).
 ReminderScheduler createReminderScheduler({bool? isOhosOverride}) {
   if (!kIsWeb) {
     final isOhos = isOhosOverride ?? (defaultTargetPlatform.name == 'ohos');
-    if (defaultTargetPlatform == TargetPlatform.android || isOhos) {
+    if (isOhos ||
+        defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS ||
+        defaultTargetPlatform == TargetPlatform.macOS ||
+        defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.linux) {
       return MethodChannelReminderScheduler(isOhosOverride: isOhosOverride);
     }
   }
   return InMemoryReminderScheduler(
-    capability: const Capability(
-      CapabilityState.unsupported,
-      '当前平台使用内存态提醒调度器，系统本地通知仅在 Android 原生端生效',
-    ),
+    capability: const Capability(CapabilityState.unsupported, '当前环境使用内存态提醒调度器'),
   );
 }
 
 /// Native implementation bridged via `MethodChannel('com.tallyisle/reminders')`
-/// on Android and HarmonyOS.
+/// across Android, HarmonyOS, iOS, macOS, Windows, and Linux.
 ///
 /// If invoked inside headless Flutter widget tests where no native host is
 /// attached (`MissingPluginException`), degrades cleanly to an internal
 /// [InMemoryReminderScheduler] while surfacing real `PlatformException`s.
-final class MethodChannelReminderScheduler implements ReminderScheduler {
+final class MethodChannelReminderScheduler
+    implements ReminderDeliveryScheduler {
   MethodChannelReminderScheduler({MethodChannel? channel, bool? isOhosOverride})
     : _channel = channel ?? const MethodChannel(reminderChannelName),
       _isOhosOverride = isOhosOverride {
@@ -141,11 +229,21 @@ final class MethodChannelReminderScheduler implements ReminderScheduler {
   bool get _isOhos =>
       !kIsWeb && (_isOhosOverride ?? (defaultTargetPlatform.name == 'ohos'));
 
+  String get _platformLabel {
+    if (_isOhos) return 'HarmonyOS';
+    return switch (defaultTargetPlatform) {
+      TargetPlatform.android => 'Android',
+      TargetPlatform.iOS => 'iOS',
+      TargetPlatform.macOS => 'macOS',
+      TargetPlatform.windows => 'Windows',
+      TargetPlatform.linux => 'Linux',
+      _ => '系统',
+    };
+  }
+
   @override
-  Capability get capability => Capability(
-    CapabilityState.available,
-    _isOhos ? 'HarmonyOS 原生每日提醒通知已接入' : 'Android 原生每日提醒通知已接入',
-  );
+  Capability get capability =>
+      Capability(CapabilityState.available, '$_platformLabel 原生定时提醒通知已接入');
 
   @override
   Stream<String> get onLaunchRoute => _launchRouteController.stream;
@@ -247,6 +345,67 @@ final class MethodChannelReminderScheduler implements ReminderScheduler {
   }
 
   @override
+  Future<ReminderDeliveryDiagnostics> getDeliveryDiagnostics() async {
+    try {
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'getDeliveryDiagnostics',
+      );
+      if (raw != null) {
+        return ReminderDeliveryDiagnostics.fromMap(raw);
+      }
+      final enabled = await areNotificationsEnabled();
+      return ReminderDeliveryDiagnostics(notificationsEnabled: enabled);
+    } on MissingPluginException {
+      return _fallback.getDeliveryDiagnostics();
+    } on PlatformException {
+      final enabled = await areNotificationsEnabled();
+      return ReminderDeliveryDiagnostics(notificationsEnabled: enabled);
+    }
+  }
+
+  @override
+  Future<void> openExactAlarmSettings() async {
+    try {
+      await _channel.invokeMethod<void>('openExactAlarmSettings');
+    } on MissingPluginException {
+      await _fallback.openExactAlarmSettings();
+    } on PlatformException catch (e) {
+      throw Failure(
+        FailureCode.unsupportedCapability,
+        e.message ?? '无法打开精确闹钟设置',
+      );
+    }
+  }
+
+  @override
+  Future<void> openBatteryOptimizationSettings() async {
+    try {
+      await _channel.invokeMethod<void>('openBatteryOptimizationSettings');
+    } on MissingPluginException {
+      await _fallback.openBatteryOptimizationSettings();
+    } on PlatformException catch (e) {
+      throw Failure(
+        FailureCode.unsupportedCapability,
+        e.message ?? '无法打开电池优化设置',
+      );
+    }
+  }
+
+  @override
+  Future<void> openAutostartSettings() async {
+    try {
+      await _channel.invokeMethod<void>('openAutostartSettings');
+    } on MissingPluginException {
+      await _fallback.openAutostartSettings();
+    } on PlatformException catch (e) {
+      throw Failure(
+        FailureCode.unsupportedCapability,
+        e.message ?? '无法打开应用自启动设置',
+      );
+    }
+  }
+
+  @override
   Future<String?> consumePendingLaunchRoute() async {
     try {
       return await _channel.invokeMethod<String>('consumePendingLaunchRoute');
@@ -265,13 +424,18 @@ final class MethodChannelReminderScheduler implements ReminderScheduler {
   }
 }
 
-/// Clean deterministic in-memory / no-op implementation for non-Android hosts
-/// and automated tests.
-final class InMemoryReminderScheduler implements ReminderScheduler {
+/// Clean deterministic in-memory implementation for headless widget tests and
+/// non-native environments.
+final class InMemoryReminderScheduler implements ReminderDeliveryScheduler {
   InMemoryReminderScheduler({
     this.capability = const Capability(CapabilityState.available, '内存提醒调度器'),
     this.notificationsEnabled = true,
     this.permissionGrantResult = true,
+    this.exactAlarmGranted = true,
+    this.ignoringBatteryOptimizations = true,
+    this.canOpenOemAutostart = false,
+    this.isSandboxedLinux = false,
+    this.agentReminderDenied = false,
     String? initialPendingLaunchRoute,
   }) : _pendingLaunchRoute = initialPendingLaunchRoute;
 
@@ -280,6 +444,11 @@ final class InMemoryReminderScheduler implements ReminderScheduler {
 
   bool notificationsEnabled;
   bool permissionGrantResult;
+  bool exactAlarmGranted;
+  bool ignoringBatteryOptimizations;
+  bool canOpenOemAutostart;
+  bool isSandboxedLinux;
+  bool agentReminderDenied;
 
   final Map<int, ScheduledReminder> _scheduled = <int, ScheduledReminder>{};
   final List<List<ScheduledReminder>> _syncHistory =
@@ -290,6 +459,9 @@ final class InMemoryReminderScheduler implements ReminderScheduler {
   String? _pendingLaunchRoute;
   int requestPermissionCount = 0;
   int openSettingsCount = 0;
+  int openExactAlarmSettingsCount = 0;
+  int openBatteryOptimizationSettingsCount = 0;
+  int openAutostartSettingsCount = 0;
 
   /// Active reminders currently registered in the scheduler, keyed by `reminder.id`.
   Map<int, ScheduledReminder> get scheduledById =>
@@ -342,6 +514,32 @@ final class InMemoryReminderScheduler implements ReminderScheduler {
   @override
   Future<void> openNotificationSettings() async {
     openSettingsCount++;
+  }
+
+  @override
+  Future<ReminderDeliveryDiagnostics> getDeliveryDiagnostics() async =>
+      ReminderDeliveryDiagnostics(
+        notificationsEnabled: notificationsEnabled,
+        exactAlarmGranted: exactAlarmGranted,
+        ignoringBatteryOptimizations: ignoringBatteryOptimizations,
+        canOpenOemAutostart: canOpenOemAutostart,
+        isSandboxedLinux: isSandboxedLinux,
+        agentReminderDenied: agentReminderDenied,
+      );
+
+  @override
+  Future<void> openExactAlarmSettings() async {
+    openExactAlarmSettingsCount++;
+  }
+
+  @override
+  Future<void> openBatteryOptimizationSettings() async {
+    openBatteryOptimizationSettingsCount++;
+  }
+
+  @override
+  Future<void> openAutostartSettings() async {
+    openAutostartSettingsCount++;
   }
 
   @override

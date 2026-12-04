@@ -296,7 +296,7 @@ final class NativeOfflineOcrProvider implements OcrProvider {
   }
 }
 
-/// Optional OpenAI-compatible AI client (text parsing & image transcription).
+/// Optional multi-protocol AI client (text parsing & image transcription).
 abstract interface class AiBillParserClient {
   /// Parses free text into validated bills (`parseAiBillJsonResponse`).
   Future<List<SmartBillParseResult>> parseText(
@@ -315,9 +315,71 @@ abstract interface class AiBillParserClient {
   });
 }
 
-/// `dart:io` `HttpClient` implementation of an OpenAI-compatible
-/// `/chat/completions` client (DeepSeek / 通义千问 / OpenAI …). Zero third-party
-/// packages; only used when the user explicitly enables it (`P-03`).
+extension AiBillParserClientConnectionExtension on AiBillParserClient {
+  /// Probes endpoint reachability, authentication, and model availability.
+  Future<String> testConnection(AiBillParserConfig config) async {
+    final self = this;
+    if (self is OpenAiCompatibleBillParserClient) {
+      return self.testConnection(config);
+    }
+    final validated = config.copyWith(enabled: true).validated();
+    final sw = Stopwatch()..start();
+    await parseText(
+      '午饭 15 元',
+      config: validated,
+      nowMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    sw.stop();
+    return '连接正常（${validated.protocol.label} · ${validated.model} · ${sw.elapsedMilliseconds}ms）';
+  }
+}
+
+Uint8List _encodeMultipartFormData({
+  required String boundary,
+  Map<String, String> fields = const <String, String>{},
+  required String fileFieldName,
+  required String fileName,
+  required String contentType,
+  required Uint8List fileBytes,
+}) {
+  String esc(String s) =>
+      s.replaceAll('"', '%22').replaceAll('\r', '').replaceAll('\n', '');
+  final out = BytesBuilder(copy: false);
+  for (final entry in fields.entries) {
+    out.add(
+      utf8.encode(
+        '--$boundary\r\n'
+        'Content-Disposition: form-data; name="${esc(entry.key)}"\r\n\r\n'
+        '${entry.value}\r\n',
+      ),
+    );
+  }
+  out.add(
+    utf8.encode(
+      '--$boundary\r\n'
+      'Content-Disposition: form-data; name="${esc(fileFieldName)}"; filename="${esc(fileName)}"\r\n'
+      'Content-Type: $contentType\r\n\r\n',
+    ),
+  );
+  out.add(fileBytes);
+  out.add(utf8.encode('\r\n--$boundary--\r\n'));
+  return out.takeBytes();
+}
+
+void _applyCustomHeaders(HttpHeaders headers, Map<String, String> custom) {
+  final normalized = normalizeHttpCustomHeaders(custom);
+  for (final entry in normalized.entries) {
+    headers.set(entry.key, entry.value);
+  }
+}
+
+final Uint8List _probeOnePixelPng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
+);
+
+/// `dart:io` `HttpClient` implementation supporting all 4 LLM protocols
+/// (`openaiCompatible`, `anthropicMessages`, `geminiGenerateContent`, `ollamaChat`).
+/// Zero third-party packages; only used when the user explicitly enables it (`P-03`).
 final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
   OpenAiCompatibleBillParserClient({HttpClient Function()? httpClientFactory})
     : _httpClientFactory = httpClientFactory ?? HttpClient.new;
@@ -337,15 +399,28 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
     if (text.trim().isEmpty) {
       throw const Failure(FailureCode.validation, '待识别文本为空');
     }
-    final content = await _chat(config, [
-      for (final m in buildAiBillParserMessages(
-        text,
-        nowMs: nowMs,
-        categoryNames: categoryNames,
-        assetNames: assetNames,
-      ))
-        m,
-    ]);
+    final msgs = buildAiBillParserMessages(
+      text,
+      nowMs: nowMs,
+      categoryNames: categoryNames,
+      assetNames: assetNames,
+      customPrompt: config.customPrompt,
+    );
+    final systemPrompt = msgs
+        .where((m) => m['role'] == 'system')
+        .map((m) => m['content'] ?? '')
+        .join('\n')
+        .trim();
+    final userPrompt = msgs
+        .where((m) => m['role'] != 'system')
+        .map((m) => m['content'] ?? '')
+        .join('\n')
+        .trim();
+    final content = await _dispatchChat(
+      config,
+      systemPrompt: systemPrompt,
+      userText: userPrompt,
+    );
     return parseAiBillJsonResponse(content, nowMs: nowMs);
   }
 
@@ -362,38 +437,49 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
       imageBytes,
       fileName: fileName,
     );
-    final text = await _chat(config, [
-      {
-        'role': 'user',
-        'content': [
-          {'type': 'text', 'text': '请逐行原样输出这张账单图片中的全部文字，不要解释、不要总结。'},
-          {
-            'type': 'image_url',
-            'image_url': {
-              'url':
-                  'data:${prepared.mime};base64,${base64Encode(prepared.bytes)}',
-            },
-          },
-        ],
-      },
-    ]);
+    final text = await _dispatchChat(
+      config,
+      userText: '请逐行原样输出这张账单图片中的全部文字，不要解释、不要总结。',
+      imageBytes: prepared.bytes,
+      imageMime: prepared.mime,
+    );
     if (text.trim().isEmpty) {
       throw const Failure(FailureCode.validation, 'AI 未识别到图片文字');
     }
     return text.trim();
   }
 
-  Future<String> _chat(
-    AiBillParserConfig config,
-    List<Map<String, Object>> messages,
-  ) async {
+  /// Validates endpoint reachability, authentication, and model availability.
+  Future<String> testConnection(AiBillParserConfig config) async {
+    final probeConfig = config.copyWith(enabled: true).validated();
+    final sw = Stopwatch()..start();
+    final reply = await _dispatchChat(
+      probeConfig,
+      userText: '请仅回复 OK',
+      maxTokens: 32,
+    );
+    sw.stop();
+    if (reply.trim().isEmpty) {
+      throw const Failure(FailureCode.validation, 'AI 接口返回了空响应');
+    }
+    return '连接正常（${probeConfig.protocol.label} · ${probeConfig.model} · ${sw.elapsedMilliseconds}ms）';
+  }
+
+  Future<String> _dispatchChat(
+    AiBillParserConfig config, {
+    String systemPrompt = '',
+    required String userText,
+    Uint8List? imageBytes,
+    String? imageMime,
+    int maxTokens = 1024,
+  }) async {
     if (!config.isConfigured) {
       throw const Failure(
         FailureCode.unsupportedCapability,
         'AI 识账未配置：请先填写接口地址与模型名称并启用',
       );
     }
-    final uri = config.chatCompletionsUri;
+    final uri = config.resolveEndpointUri();
     final timeout = Duration(seconds: config.timeoutSeconds.clamp(5, 120));
     final client = _httpClientFactory()..connectionTimeout = timeout;
     try {
@@ -404,19 +490,44 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
       );
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
       final token = config.apiKey.trim();
-      if (token.isNotEmpty) {
-        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+
+      switch (config.protocol) {
+        case AiApiProtocol.openaiCompatible:
+          if (token.isNotEmpty) {
+            request.headers.set(
+              HttpHeaders.authorizationHeader,
+              'Bearer $token',
+            );
+          }
+        case AiApiProtocol.anthropicMessages:
+          if (token.isNotEmpty) {
+            request.headers.set('x-api-key', token);
+          }
+          request.headers.set('anthropic-version', '2023-06-01');
+        case AiApiProtocol.geminiGenerateContent:
+          if (token.isNotEmpty) {
+            request.headers.set('x-goog-api-key', token);
+          }
+        case AiApiProtocol.ollamaChat:
+          if (token.isNotEmpty) {
+            request.headers.set(
+              HttpHeaders.authorizationHeader,
+              'Bearer $token',
+            );
+          }
       }
-      request.add(
-        utf8.encode(
-          jsonEncode({
-            'model': config.model.trim(),
-            'messages': messages,
-            'temperature': 0,
-            'stream': false,
-          }),
-        ),
+      _applyCustomHeaders(request.headers, config.customHeaders);
+
+      final requestPayload = _buildProtocolPayload(
+        config,
+        systemPrompt: systemPrompt,
+        userText: userText,
+        imageBytes: imageBytes,
+        imageMime: imageMime,
+        maxTokens: maxTokens,
       );
+      request.add(utf8.encode(jsonEncode(requestPayload)));
+
       final response = await request.close().timeout(timeout);
       final chunks = BytesBuilder(copy: false);
       await for (final chunk in response.timeout(timeout)) {
@@ -444,21 +555,7 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
       } on FormatException {
         throw const Failure(FailureCode.validation, 'AI 接口返回的不是有效 JSON');
       }
-      if (decoded is Map) {
-        final choices = decoded['choices'];
-        if (choices is List && choices.isNotEmpty && choices.first is Map) {
-          final first = choices.first as Map;
-          final message = first['message'];
-          if (message is Map && message['content'] is String) {
-            return message['content'] as String;
-          }
-          if (first['text'] is String) return first['text'] as String;
-        }
-      }
-      throw const Failure(
-        FailureCode.validation,
-        'AI 接口响应缺少 choices[0].message.content',
-      );
+      return _extractProtocolReply(config.protocol, decoded);
     } on Failure {
       rethrow;
     } on TimeoutException {
@@ -476,7 +573,194 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
       client.close(force: true);
     }
   }
+
+  Map<String, Object?> _buildProtocolPayload(
+    AiBillParserConfig config, {
+    required String systemPrompt,
+    required String userText,
+    required Uint8List? imageBytes,
+    required String? imageMime,
+    required int maxTokens,
+  }) {
+    final model = config.model.trim();
+    final hasImage = imageBytes != null && imageMime != null;
+    switch (config.protocol) {
+      case AiApiProtocol.openaiCompatible:
+        final messages = <Map<String, Object>>[
+          if (systemPrompt.isNotEmpty)
+            {'role': 'system', 'content': systemPrompt},
+          if (hasImage)
+            {
+              'role': 'user',
+              'content': [
+                {'type': 'text', 'text': userText},
+                {
+                  'type': 'image_url',
+                  'image_url': {
+                    'url': 'data:$imageMime;base64,${base64Encode(imageBytes)}',
+                  },
+                },
+              ],
+            }
+          else
+            {'role': 'user', 'content': userText},
+        ];
+        return {
+          'model': model,
+          'messages': messages,
+          'temperature': 0,
+          'stream': false,
+        };
+
+      case AiApiProtocol.anthropicMessages:
+        final userContent = hasImage
+            ? <Map<String, Object>>[
+                {
+                  'type': 'image',
+                  'source': {
+                    'type': 'base64',
+                    'media_type': imageMime,
+                    'data': base64Encode(imageBytes),
+                  },
+                },
+                {'type': 'text', 'text': userText},
+              ]
+            : userText;
+        return {
+          'model': model,
+          'max_tokens': maxTokens,
+          'temperature': 0,
+          if (systemPrompt.isNotEmpty) 'system': systemPrompt,
+          'messages': [
+            {'role': 'user', 'content': userContent},
+          ],
+        };
+
+      case AiApiProtocol.geminiGenerateContent:
+        final parts = <Map<String, Object>>[
+          {'text': userText},
+          if (hasImage)
+            {
+              'inline_data': {
+                'mime_type': imageMime,
+                'data': base64Encode(imageBytes),
+              },
+            },
+        ];
+        return {
+          if (systemPrompt.isNotEmpty)
+            'systemInstruction': {
+              'parts': [
+                {'text': systemPrompt},
+              ],
+            },
+          'contents': [
+            {'role': 'user', 'parts': parts},
+          ],
+          'generationConfig': {'temperature': 0, 'maxOutputTokens': maxTokens},
+        };
+
+      case AiApiProtocol.ollamaChat:
+        final messages = <Map<String, Object>>[
+          if (systemPrompt.isNotEmpty)
+            {'role': 'system', 'content': systemPrompt},
+          {
+            'role': 'user',
+            'content': userText,
+            if (hasImage) 'images': [base64Encode(imageBytes)],
+          },
+        ];
+        return {
+          'model': model,
+          'messages': messages,
+          'stream': false,
+          'options': {'temperature': 0},
+        };
+    }
+  }
+
+  String _extractProtocolReply(AiApiProtocol protocol, Object? decoded) {
+    if (decoded is! Map) {
+      throw const Failure(FailureCode.validation, 'AI 接口响应结构不受支持');
+    }
+    switch (protocol) {
+      case AiApiProtocol.openaiCompatible:
+        final choices = decoded['choices'];
+        if (choices is List && choices.isNotEmpty && choices.first is Map) {
+          final first = choices.first as Map;
+          final message = first['message'];
+          if (message is Map && message['content'] is String) {
+            return message['content'] as String;
+          }
+          if (first['text'] is String) return first['text'] as String;
+        }
+        throw const Failure(
+          FailureCode.validation,
+          'AI 接口响应缺少 choices[0].message.content',
+        );
+
+      case AiApiProtocol.anthropicMessages:
+        final content = decoded['content'];
+        if (content is List) {
+          final texts = <String>[];
+          for (final block in content) {
+            if (block is Map && block['text'] is String) {
+              texts.add(block['text'] as String);
+            }
+          }
+          if (texts.isNotEmpty) return texts.join('\n');
+        }
+        throw const Failure(
+          FailureCode.validation,
+          'Anthropic 接口响应缺少 content[].text',
+        );
+
+      case AiApiProtocol.geminiGenerateContent:
+        final candidates = decoded['candidates'];
+        if (candidates is List &&
+            candidates.isNotEmpty &&
+            candidates.first is Map) {
+          final content = (candidates.first as Map)['content'];
+          if (content is Map && content['parts'] is List) {
+            final texts = <String>[];
+            for (final part in content['parts'] as List) {
+              if (part is Map && part['text'] is String) {
+                texts.add(part['text'] as String);
+              }
+            }
+            if (texts.isNotEmpty) return texts.join('\n');
+          }
+        }
+        throw const Failure(
+          FailureCode.validation,
+          'Gemini 接口响应缺少 candidates[0].content.parts',
+        );
+
+      case AiApiProtocol.ollamaChat:
+        final msg = decoded['message'];
+        if (msg is Map && msg['content'] is String) {
+          return msg['content'] as String;
+        }
+        if (decoded['response'] is String) {
+          return decoded['response'] as String;
+        }
+        final choices = decoded['choices'];
+        if (choices is List && choices.isNotEmpty && choices.first is Map) {
+          final first = choices.first as Map;
+          final message = first['message'];
+          if (message is Map && message['content'] is String) {
+            return message['content'] as String;
+          }
+        }
+        throw const Failure(
+          FailureCode.validation,
+          'Ollama 接口响应缺少 message.content',
+        );
+    }
+  }
 }
+
+typedef MultiProtocolAiBillParserClient = OpenAiCompatibleBillParserClient;
 
 /// Multimodal AI image transcription provider (`OcrModePreference.aiVision`).
 final class AiVisionOcrProvider implements OcrProvider {
@@ -526,6 +810,7 @@ final class AiVisionOcrProvider implements OcrProvider {
 }
 
 /// User-configured HTTP OCR provider backed by `dart:io` `HttpClient` (`ADR-017`, `P-03`).
+/// Supports both `base64Json` and `multipart/form-data`, custom headers, and `responseTextPath`.
 final class ConfigurableHttpOcrProvider implements OcrProvider {
   ConfigurableHttpOcrProvider(
     this.config, {
@@ -574,29 +859,94 @@ final class ConfigurableHttpOcrProvider implements OcrProvider {
     if (imageBytes.isEmpty) {
       throw const Failure(FailureCode.validation, '所选图片内容为空');
     }
+    final (bodyText, _) = await _sendOcrHttpRequest(
+      config,
+      imageBytes,
+      fileName: fileName,
+    );
+    return extractTextFromOcrJsonResponse(
+      bodyText,
+      responseTextPath: config.responseTextPath,
+    );
+  }
 
-    final uri = Uri.parse(config.endpointUrl.trim());
-    final timeout = Duration(seconds: config.timeoutSeconds.clamp(5, 120));
+  /// Sends a tiny 1x1 PNG probe to validate endpoint reachability, auth, and JSON response.
+  Future<String> testEndpoint([OcrEndpointConfig? overrideConfig]) async {
+    final target = (overrideConfig ?? config)
+        .copyWith(mode: OcrModePreference.customHttp)
+        .validated();
+    final sw = Stopwatch()..start();
+    final (bodyText, statusCode) = await _sendOcrHttpRequest(
+      target,
+      _probeOnePixelPng,
+      fileName: 'probe.png',
+    );
+    sw.stop();
+    if (bodyText.trim().isEmpty) {
+      throw const Failure(FailureCode.validation, 'OCR 接口返回了空响应');
+    }
+    try {
+      jsonDecode(bodyText);
+    } on FormatException {
+      throw const Failure(FailureCode.validation, 'OCR 接口返回的不是有效 JSON');
+    }
+    return '接口连通正常（HTTP $statusCode · ${sw.elapsedMilliseconds}ms）';
+  }
+
+  Future<(String, int)> _sendOcrHttpRequest(
+    OcrEndpointConfig cfg,
+    Uint8List imageBytes, {
+    String? fileName,
+  }) async {
+    final uri = Uri.parse(cfg.endpointUrl.trim());
+    final timeout = Duration(seconds: cfg.timeoutSeconds.clamp(5, 120));
     final client = _httpClientFactory()..connectionTimeout = timeout;
 
     try {
       final request = await client.postUrl(uri).timeout(timeout);
-      request.headers.set(
-        HttpHeaders.contentTypeHeader,
-        'application/json; charset=utf-8',
-      );
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      final token = config.apiKey.trim();
+      final token = cfg.apiKey.trim();
       if (token.isNotEmpty) {
         request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
       }
+      _applyCustomHeaders(request.headers, cfg.customHeaders);
 
-      final requestPayload = jsonEncode({
-        'image_base64': base64Encode(imageBytes),
-        if (fileName != null && fileName.trim().isNotEmpty)
-          'file_name': fileName.trim(),
-      });
-      request.add(utf8.encode(requestPayload));
+      final fieldName = cfg.effectiveFileFieldName;
+      if (cfg.payloadFormat == OcrHttpPayloadFormat.multipartForm) {
+        final boundary =
+            '----TallyIsleOcrBoundary${DateTime.now().microsecondsSinceEpoch}';
+        final resolvedName = (fileName != null && fileName.trim().isNotEmpty)
+            ? fileName.trim()
+            : 'bill.png';
+        final mime = detectImageMimeType(imageBytes, fileName: resolvedName);
+        final bodyBytes = _encodeMultipartFormData(
+          boundary: boundary,
+          fileFieldName: fieldName,
+          fileName: resolvedName,
+          contentType: mime,
+          fileBytes: imageBytes,
+        );
+        request.headers.set(
+          HttpHeaders.contentTypeHeader,
+          'multipart/form-data; boundary=$boundary',
+        );
+        request.contentLength = bodyBytes.length;
+        request.add(bodyBytes);
+      } else {
+        request.headers.set(
+          HttpHeaders.contentTypeHeader,
+          'application/json; charset=utf-8',
+        );
+        final b64 = base64Encode(imageBytes);
+        final payloadMap = <String, Object?>{
+          fieldName: b64,
+          if (cfg.fileFieldName.trim().isEmpty && fieldName != 'image_base64')
+            'image_base64': b64,
+          if (fileName != null && fileName.trim().isNotEmpty)
+            'file_name': fileName.trim(),
+        };
+        request.add(utf8.encode(jsonEncode(payloadMap)));
+      }
 
       final response = await request.close().timeout(timeout);
       final chunks = BytesBuilder(copy: false);
@@ -621,7 +971,7 @@ final class ConfigurableHttpOcrProvider implements OcrProvider {
       }
 
       final bodyText = utf8.decode(chunks.takeBytes(), allowMalformed: true);
-      return extractTextFromOcrJsonResponse(bodyText);
+      return (bodyText, response.statusCode);
     } on Failure {
       rethrow;
     } on TimeoutException {
@@ -635,6 +985,159 @@ final class ConfigurableHttpOcrProvider implements OcrProvider {
       throw Failure(FailureCode.remoteUnavailable, 'OCR 接口通信异常：${e.message}');
     } catch (_) {
       throw const Failure(FailureCode.remoteUnavailable, 'OCR 识别请求未完成，请检查接口配置');
+    } finally {
+      client.close(force: true);
+    }
+  }
+}
+
+typedef HttpOcrProvider = ConfigurableHttpOcrProvider;
+
+/// OpenAI `/v1/audio/transcriptions` compatible HTTP speech transcriber
+/// (Whisper / SenseVoice / Groq / faster-whisper). Zero third-party packages (`P-03`).
+final class CustomHttpSpeechTranscriber {
+  CustomHttpSpeechTranscriber({HttpClient Function()? httpClientFactory})
+    : _httpClientFactory = httpClientFactory ?? HttpClient.new;
+
+  final HttpClient Function() _httpClientFactory;
+
+  static const int _maxResponseBytes = 2 * 1024 * 1024;
+
+  /// Uploads `16kHz 16-bit mono WAV` audio via `multipart/form-data` and returns
+  /// the transcribed plain text.
+  Future<String> transcribeWav(
+    Uint8List wavBytes, {
+    required SpeechEngineConfig config,
+    String fileName = 'speech.wav',
+  }) async {
+    if (!config.isCustomHttpConfigured) {
+      throw const Failure(
+        FailureCode.unsupportedCapability,
+        '自定义语音接口未配置：请先填写接口地址与模型名称',
+      );
+    }
+    if (wavBytes.isEmpty) {
+      throw const Failure(FailureCode.validation, '录音数据为空，请按住说话后重试');
+    }
+    final (text, _) = await _postTranscription(
+      config.validated(),
+      wavBytes,
+      fileName: fileName,
+    );
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) {
+      throw const Failure(FailureCode.validation, '未识别到有效语音内容，请靠近麦克风重试');
+    }
+    return trimmed;
+  }
+
+  /// Validates endpoint reachability and authentication using a tiny 0.2s silent WAV probe.
+  Future<String> testConnection(SpeechEngineConfig config) async {
+    final validated = config
+        .copyWith(mode: SpeechEngineMode.customHttp)
+        .validated();
+    final silentWav = buildSilentMono16kWavBytes(durationMs: 200);
+    final sw = Stopwatch()..start();
+    await _postTranscription(validated, silentWav, fileName: 'probe.wav');
+    sw.stop();
+    return '语音接口连通正常（${validated.model} · ${sw.elapsedMilliseconds}ms）';
+  }
+
+  Future<(String, int)> _postTranscription(
+    SpeechEngineConfig cfg,
+    Uint8List wavBytes, {
+    required String fileName,
+  }) async {
+    final uri = cfg.transcriptionsUri;
+    final timeout = Duration(seconds: cfg.timeoutSeconds.clamp(5, 120));
+    final client = _httpClientFactory()..connectionTimeout = timeout;
+
+    try {
+      final request = await client.postUrl(uri).timeout(timeout);
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      final token = cfg.apiKey.trim();
+      if (token.isNotEmpty) {
+        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      }
+      _applyCustomHeaders(request.headers, cfg.customHeaders);
+
+      final boundary =
+          '----TallyIsleSpeechBoundary${DateTime.now().microsecondsSinceEpoch}';
+      final fields = <String, String>{
+        'model': cfg.model.trim(),
+        if (cfg.language.trim().isNotEmpty) 'language': cfg.language.trim(),
+        if (cfg.prompt.trim().isNotEmpty) 'prompt': cfg.prompt.trim(),
+        'response_format': 'json',
+      };
+      final bodyBytes = _encodeMultipartFormData(
+        boundary: boundary,
+        fields: fields,
+        fileFieldName: 'file',
+        fileName: fileName,
+        contentType: 'audio/wav',
+        fileBytes: wavBytes,
+      );
+      request.headers.set(
+        HttpHeaders.contentTypeHeader,
+        'multipart/form-data; boundary=$boundary',
+      );
+      request.contentLength = bodyBytes.length;
+      request.add(bodyBytes);
+
+      final response = await request.close().timeout(timeout);
+      final chunks = BytesBuilder(copy: false);
+      await for (final chunk in response.timeout(timeout)) {
+        if (chunks.length + chunk.length > _maxResponseBytes) {
+          throw const Failure(FailureCode.validation, '语音接口响应体积超出限制');
+        }
+        chunks.add(chunk);
+      }
+
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        throw Failure(
+          FailureCode.authRequired,
+          '语音接口鉴权未通过（HTTP ${response.statusCode}），请检查 API Key',
+        );
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw Failure(
+          FailureCode.remoteUnavailable,
+          '语音接口请求失败（HTTP ${response.statusCode}）',
+        );
+      }
+
+      final body = utf8.decode(chunks.takeBytes(), allowMalformed: true).trim();
+      if (body.isEmpty) {
+        throw const Failure(FailureCode.validation, '语音接口返回了空响应');
+      }
+      final Object? decoded;
+      try {
+        decoded = jsonDecode(body);
+      } on FormatException {
+        throw const Failure(FailureCode.validation, '语音接口返回的不是有效 JSON');
+      }
+      if (decoded is! Map) {
+        throw const Failure(FailureCode.validation, '语音接口响应格式不受支持');
+      }
+      final text =
+          (decoded['text'] ??
+                  decoded['result'] ??
+                  (decoded['data'] is Map
+                      ? (decoded['data'] as Map)['text']
+                      : null))
+              ?.toString() ??
+          '';
+      return (text, response.statusCode);
+    } on Failure {
+      rethrow;
+    } on TimeoutException {
+      throw const Failure(FailureCode.remoteUnavailable, '语音接口请求超时，请检查网络或服务状态');
+    } on SocketException catch (e) {
+      throw Failure(FailureCode.remoteUnavailable, '无法连接语音接口：${e.message}');
+    } on HttpException catch (e) {
+      throw Failure(FailureCode.remoteUnavailable, '语音接口通信异常：${e.message}');
+    } catch (_) {
+      throw const Failure(FailureCode.remoteUnavailable, '语音识别请求未完成，请检查接口配置');
     } finally {
       client.close(force: true);
     }
@@ -823,6 +1326,61 @@ final class OcrService {
         await (db.delete(
           db.preferences,
         )..where((t) => t.key.equals(ocrProviderPreferenceKey))).go();
+        return 'cleared';
+      }, (_) {});
+
+  /// Tests a custom HTTP OCR endpoint configuration without persisting it.
+  Future<String> testHttpEndpoint(OcrEndpointConfig config) =>
+      ConfigurableHttpOcrProvider(
+        config,
+        httpClientFactory: _httpClientFactory,
+      ).testEndpoint(config);
+
+  /// Watches `SpeechEngineConfig` stored in `ti_preference['speech_engine_config']`.
+  Stream<SpeechEngineConfig> watchSpeechConfig() =>
+      (db.select(db.preferences)
+            ..where((t) => t.key.equals(prefKeySpeechEngineConfig)))
+          .watchSingleOrNull()
+          .map((row) => SpeechEngineConfig.parse(row?.value));
+
+  /// Reads current `SpeechEngineConfig` once.
+  Future<SpeechEngineConfig> getSpeechConfig() => guardDatabase(() async {
+    final row = await (db.select(
+      db.preferences,
+    )..where((t) => t.key.equals(prefKeySpeechEngineConfig))).getSingleOrNull();
+    return SpeechEngineConfig.parse(row?.value);
+  });
+
+  /// Validates and persists `SpeechEngineConfig` in `ti_preference` (`ADR-013`).
+  Future<SpeechEngineConfig> saveSpeechConfig({
+    required String commandId,
+    required SpeechEngineConfig config,
+  }) =>
+      _command(commandId, ['speech-save-config-v1', config.encode()], () async {
+        final validated = config.validated();
+        if (validated.isDefault) {
+          await (db.delete(
+            db.preferences,
+          )..where((t) => t.key.equals(prefKeySpeechEngineConfig))).go();
+        } else {
+          await db
+              .into(db.preferences)
+              .insertOnConflictUpdate(
+                PreferencesCompanion.insert(
+                  key: prefKeySpeechEngineConfig,
+                  value: validated.encode(),
+                ),
+              );
+        }
+        return validated.encode();
+      }, SpeechEngineConfig.parse);
+
+  /// Resets `SpeechEngineConfig` back to `SpeechEngineMode.nativeOffline`.
+  Future<void> clearSpeechConfig({required String commandId}) =>
+      _command(commandId, const ['speech-clear-config-v1'], () async {
+        await (db.delete(
+          db.preferences,
+        )..where((t) => t.key.equals(prefKeySpeechEngineConfig))).go();
         return 'cleared';
       }, (_) {});
 

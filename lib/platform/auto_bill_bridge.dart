@@ -493,6 +493,7 @@ final class AutoBillNativeConfig {
     this.captureStrictness = 'strict',
     this.excludedKeywords = const [],
     this.monitoredPackages,
+    this.customRegexRules = const [],
     this.categories = const [],
     this.assets = const [],
   });
@@ -503,6 +504,7 @@ final class AutoBillNativeConfig {
   final String captureStrictness;
   final List<String> excludedKeywords;
   final List<String>? monitoredPackages;
+  final List<Map<String, Object?>> customRegexRules;
   final List<Map<String, Object>> categories;
   final List<Map<String, Object>> assets;
 
@@ -513,6 +515,7 @@ final class AutoBillNativeConfig {
     'captureStrictness': captureStrictness,
     'excludedKeywords': excludedKeywords,
     'monitoredPackages': ?monitoredPackages,
+    'customRegexRules': customRegexRules,
     'categories': categories,
     'assets': assets,
   };

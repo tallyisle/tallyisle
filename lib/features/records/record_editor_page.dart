@@ -346,6 +346,10 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       widget.embeddedInDesktopDialog ||
       (mounted && DesktopRecordDialogScope.isEmbedded(context));
 
+  bool get _isCenteredModalPopup =>
+      mounted &&
+      (_isEmbeddedInDesktopDialog || isCenteredModalPopupRoute(context));
+
   bool get _isImperativeDialogRoute {
     if (!mounted) return false;
     final route = ModalRoute.of(context);
@@ -652,11 +656,26 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     }
   }
 
+  bool _isAnyTextFieldComposing() {
+    for (final c in <TextEditingController>[
+      remark,
+      fee,
+      discount,
+      converted,
+      amount,
+    ]) {
+      if (c.value.composing.isValid && !c.value.composing.isCollapsed) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   KeyEventResult _handleSharedDesktopShortcuts(
     KeyEvent event, {
     required bool isTextFieldComposing,
   }) {
-    if (!_isDesktopActive || !_isTopmostRoute) {
+    if (!_isTopmostRoute) {
       return KeyEventResult.ignored;
     }
     if (event is! KeyDownEvent) {
@@ -665,7 +684,8 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     final hw = HardwareKeyboard.instance;
     final key = event.logicalKey;
 
-    if (key == LogicalKeyboardKey.escape &&
+    if ((_isDesktopActive || _isCenteredModalPopup) &&
+        key == LogicalKeyboardKey.escape &&
         !hw.isControlPressed &&
         !hw.isAltPressed &&
         !hw.isMetaPressed &&
@@ -675,6 +695,10 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         _closeEditor();
       }
       return KeyEventResult.handled;
+    }
+
+    if (!_isDesktopActive) {
+      return KeyEventResult.ignored;
     }
 
     if (key == LogicalKeyboardKey.tab &&
@@ -708,7 +732,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   }
 
   KeyEventResult _handleAmountFieldKeyEvent(FocusNode node, KeyEvent event) {
-    if (!_isDesktopActive || !_isTopmostRoute) {
+    if (!_isTopmostRoute) {
       return KeyEventResult.ignored;
     }
     final shared = _handleSharedDesktopShortcuts(
@@ -717,6 +741,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     );
     if (shared != KeyEventResult.ignored) {
       return shared;
+    }
+    if (!_isDesktopActive) {
+      return KeyEventResult.ignored;
     }
     final token = _mapDesktopKeyToKeypadToken(event, HardwareKeyboard.instance);
     if (token != null) {
@@ -727,7 +754,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   }
 
   KeyEventResult _handleAuxFieldKeyEvent(FocusNode node, KeyEvent event) {
-    if (!_isDesktopActive || !_isTopmostRoute) {
+    if (!_isTopmostRoute) {
       return KeyEventResult.ignored;
     }
     final activeCtrl = identical(node, _feeFocus) ? fee : remark;
@@ -741,7 +768,16 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   }
 
   KeyEventResult _handleDesktopScopeKeyEvent(FocusNode node, KeyEvent event) {
-    if (!_isDesktopActive || !_isTopmostRoute || _hasOsKeyboardFieldFocus) {
+    if (!_isTopmostRoute) {
+      return KeyEventResult.ignored;
+    }
+    if (!_isDesktopActive) {
+      return _handleSharedDesktopShortcuts(
+        event,
+        isTextFieldComposing: _isAnyTextFieldComposing(),
+      );
+    }
+    if (_hasOsKeyboardFieldFocus) {
       return KeyEventResult.ignored;
     }
     final shared = _handleSharedDesktopShortcuts(
@@ -1895,6 +1931,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     final childOf = rel.refunds?.originId ?? rel.reimbursements?.originId;
     if (childOf != null && childOf.trim().isNotEmpty) {
       throw const Failure(FailureCode.validation, '这是退款/报销记录，请删除后在原账单上重新添加');
+    }
+    if (r.moneyMinor < BigInt.zero) {
+      throw const Failure(FailureCode.validation, '导入的负额冲减账单不支持编辑，请删除后重记');
     }
     if (isInstallmentGeneratedRecord(r.installment)) {
       throw const Failure(FailureCode.validation, '分期生成的账单不支持直接编辑，请前往分期详情管理');
@@ -4381,12 +4420,15 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       );
     }
 
+    final showModalClose =
+        embeddedInDialog || isCenteredModalPopupRoute(context);
+
     final scaffold = Scaffold(
       resizeToAvoidBottomInset: false,
       appBar: AppBar(
         toolbarHeight: 48,
         leading: canPopRoute
-            ? (isDesktop && embeddedInDialog
+            ? (showModalClose
                   ? CloseButton(
                       key: const Key('desktop-editor-close-btn'),
                       onPressed: busy ? null : _closeEditor,
@@ -4465,8 +4507,12 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           _activateCustomKeypad();
         }
       },
-      child: isDesktop
-          ? Focus(focusNode: _desktopScopeFocus, child: scaffold)
+      child: (isDesktop || showModalClose)
+          ? Focus(
+              focusNode: _desktopScopeFocus,
+              autofocus: !isDesktop && showModalClose,
+              child: scaffold,
+            )
           : scaffold,
     );
   }

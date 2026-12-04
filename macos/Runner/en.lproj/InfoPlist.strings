@@ -1,2 +1,3 @@
 "CFBundleDisplayName" = "TallyIsle";
 "CFBundleName" = "TallyIsle";
+"NSMicrophoneUsageDescription" = "TallyIsle uses the microphone only when you hold or tap to speak for voice bookkeeping.";

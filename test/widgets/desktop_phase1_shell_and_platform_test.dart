@@ -672,13 +672,21 @@ void main() {
       expect(find.byKey(const Key('auto_bill_desktop_banner')), findsOneWidget);
       expect(find.byKey(const Key('auto_bill_status_badge')), findsNothing);
 
-      // 2. ReminderPage shows honest desktop sync banner instead of Android permission banner
+      // 2. ReminderPage on macOS supports UNUserNotificationCenter permissions & due reminders without Android-only cards
       await tester.pumpWidget(wrap(const ReminderPage()));
       await _settle(tester);
+      expect(find.byKey(const Key('due_reminder_card')), findsOneWidget);
       expect(
-        find.byKey(const Key('reminder_desktop_sync_banner')),
+        find.byKey(const Key('reminder_android_protection_card')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const Key('reminder_permission_banner')),
         findsOneWidget,
       );
+      await tester.tap(find.byKey(const Key('reminder_permission_action')));
+      await _settle(tester);
+      expect(reminderScheduler.requestPermissionCount, 1);
       expect(find.byKey(const Key('reminder_permission_banner')), findsNothing);
 
       // 3. AppLockSettingsPage hides Android biometric switch

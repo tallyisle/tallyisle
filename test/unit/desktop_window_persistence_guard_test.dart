@@ -462,5 +462,242 @@ void main() {
         }
       },
     );
+
+    test(
+      'Six-platform reminder & speech native bridge wiring guards: _HAS_EXCEPTIONS=0, CMakeLists, main.cc --fire-due-reminders, Xcode project.pbxproj & macOS entitlements',
+      () {
+        // 1. Windows: reminder_bridge.* and speech_bridge.* must be 100% _HAS_EXCEPTIONS=0 safe,
+        //    listed in windows/runner/CMakeLists.txt with Win32/WinRT libs, and attached/detached in FlutterWindow.
+        final winReminderH = _readRepoFile('windows/runner/reminder_bridge.h');
+        final winReminderCpp = _readRepoFile(
+          'windows/runner/reminder_bridge.cpp',
+        );
+        final winSpeechH = _readRepoFile('windows/runner/speech_bridge.h');
+        final winSpeechCpp = _readRepoFile('windows/runner/speech_bridge.cpp');
+        for (final entry in <String, String>{
+          'reminder_bridge.h': _stripCppComments(winReminderH),
+          'reminder_bridge.cpp': _stripCppComments(winReminderCpp),
+          'speech_bridge.h': _stripCppComments(winSpeechH),
+          'speech_bridge.cpp': _stripCppComments(winSpeechCpp),
+        }.entries) {
+          for (final forbiddenPattern in <RegExp>[
+            RegExp(r'\btry\b'),
+            RegExp(r'\bcatch\b'),
+            RegExp(r'\bthrow\b'),
+            RegExp(r'\bstd::sto[a-z]+\b'),
+            RegExp(r'\bstd::filesystem\b'),
+          ]) {
+            expect(
+              forbiddenPattern.hasMatch(entry.value),
+              isFalse,
+              reason:
+                  '${entry.key} must not match ${forbiddenPattern.pattern} under _HAS_EXCEPTIONS=0',
+            );
+          }
+        }
+
+        final winRunnerCmake = _readRepoFile('windows/runner/CMakeLists.txt');
+        for (final token in const <String>[
+          '"reminder_bridge.cpp"',
+          '"speech_bridge.cpp"',
+          '"runtimeobject.lib"',
+          '"advapi32.lib"',
+          '"ole32.lib"',
+          '"winmm.lib"',
+        ]) {
+          expect(
+            winRunnerCmake,
+            contains(token),
+            reason: 'windows/runner/CMakeLists.txt must contain $token',
+          );
+        }
+        final winFlutterCpp = _stripCppComments(
+          _readRepoFile('windows/runner/flutter_window.cpp'),
+        );
+        expect(winFlutterCpp, contains('reminder_bridge_.Attach('));
+        expect(winFlutterCpp, contains('speech_bridge_.Attach('));
+        expect(winFlutterCpp, contains('speech_bridge_.Detach()'));
+        expect(winFlutterCpp, contains('reminder_bridge_.Detach()'));
+
+        // Guard <windows.h> include order before <roapi.h>/<shellapi.h> and WinRT IScheduledToastNotification2 usage.
+        final winReminderStripped = _stripCppComments(winReminderCpp);
+        final winHIdx = winReminderStripped.indexOf('#include <windows.h>');
+        final roapiIdx = winReminderStripped.indexOf('#include <roapi.h>');
+        final shellapiIdx = winReminderStripped.indexOf(
+          '#include <shellapi.h>',
+        );
+        expect(winHIdx, greaterThan(0));
+        expect(roapiIdx, greaterThan(winHIdx));
+        expect(shellapiIdx, greaterThan(winHIdx));
+        expect(winReminderStripped, contains('IScheduledToastNotification2'));
+        expect(winReminderStripped, contains('item2->get_Group('));
+        expect(winReminderStripped, contains('toast2->put_Group('));
+        expect(winReminderStripped.contains('item->get_Group('), isFalse);
+        expect(winReminderStripped.contains('toast->put_Group('), isFalse);
+
+        // 2. Linux: reminder_bridge.cc & speech_bridge.cc in CMakeLists.txt,
+        //    --fire-due-reminders handled at top of main() before shim, and bridges wired/freed in my_application.cc.
+        final linuxRunnerCmake = _readRepoFile('linux/runner/CMakeLists.txt');
+        expect(linuxRunnerCmake, contains('"reminder_bridge.cc"'));
+        expect(linuxRunnerCmake, contains('"speech_bridge.cc"'));
+
+        final linuxMain = _stripCppComments(
+          _readRepoFile('linux/runner/main.cc'),
+        );
+        final mainFnBody = linuxMain.substring(linuxMain.indexOf('int main('));
+        final fireIdx = mainFnBody.indexOf('"--fire-due-reminders"');
+        final callFireIdx = mainFnBody.indexOf(
+          'tallyisle_fire_due_reminders()',
+        );
+        final installShimIdx = mainFnBody.indexOf(
+          'install_epoxy_egl_choose_config_shim()',
+        );
+        expect(fireIdx, greaterThan(0));
+        expect(callFireIdx, greaterThan(fireIdx));
+        expect(installShimIdx, greaterThan(callFireIdx));
+
+        final linuxApp = _stripCppComments(
+          _readRepoFile('linux/runner/my_application.cc'),
+        );
+        expect(linuxApp, contains('tallyisle_reminder_bridge_new('));
+        expect(linuxApp, contains('tallyisle_reminder_bridge_free'));
+        expect(linuxApp, contains('speech_bridge_new('));
+        expect(linuxApp, contains('speech_bridge_free'));
+
+        // Guard -Werror=unused-result under -O3 on GLib / Flutter Linux calls.
+        final linuxReminderCc = _stripCppComments(
+          _readRepoFile('linux/runner/reminder_bridge.cc'),
+        );
+        expect(
+          linuxReminderCc,
+          contains('!g_key_file_save_to_file(key_file, path, &error)'),
+        );
+        expect(linuxReminderCc, contains('!g_file_set_contents(service_path,'));
+        final linuxSpeechCc = _stripCppComments(
+          _readRepoFile('linux/runner/speech_bridge.cc'),
+        );
+        expect(
+          linuxSpeechCc,
+          contains('!fl_method_call_respond(method_call, response, &error)'),
+        );
+
+        // 3. iOS & macOS: Info.plist usage descriptions, macOS audio-input entitlements,
+        //    AppDelegate attachments, and 4-section Xcode project.pbxproj registration.
+        final iosPlist = _readRepoFile('ios/Runner/Info.plist');
+        expect(iosPlist, contains('<key>NSMicrophoneUsageDescription</key>'));
+        expect(
+          iosPlist,
+          contains('<key>NSSpeechRecognitionUsageDescription</key>'),
+        );
+        final iosDelegate = _readRepoFile('ios/Runner/AppDelegate.swift');
+        expect(
+          RegExp(
+            r'ReminderBridge\.shared\.attach\(',
+          ).allMatches(iosDelegate).length,
+          greaterThanOrEqualTo(2),
+        );
+        expect(
+          RegExp(
+            r'SpeechBridge\.shared\.attach\(',
+          ).allMatches(iosDelegate).length,
+          greaterThanOrEqualTo(2),
+        );
+        expect(iosDelegate, contains('_ = ReminderBridge.shared'));
+        final iosSceneDelegate = _readRepoFile(
+          'ios/Runner/SceneDelegate.swift',
+        );
+        expect(
+          iosSceneDelegate,
+          contains('ReminderBridge.shared.attachIfNeeded('),
+        );
+        expect(
+          iosSceneDelegate,
+          contains('SpeechBridge.shared.attachIfNeeded('),
+        );
+
+        final macPlist = _readRepoFile('macos/Runner/Info.plist');
+        expect(macPlist, contains('<key>NSMicrophoneUsageDescription</key>'));
+        for (final entPath in const <String>[
+          'macos/Runner/DebugProfile.entitlements',
+          'macos/Runner/Release.entitlements',
+        ]) {
+          final ent = _readRepoFile(entPath);
+          expect(
+            RegExp(
+              r'<key>com\.apple\.security\.device\.audio-input</key>\s*<true/>',
+            ).hasMatch(ent),
+            isTrue,
+            reason:
+                '$entPath must enable com.apple.security.device.audio-input',
+          );
+        }
+        final macDelegate = _readRepoFile('macos/Runner/AppDelegate.swift');
+        expect(macDelegate, contains('ReminderBridge.shared.attach('));
+        expect(macDelegate, contains('SpeechBridge.shared.attach('));
+
+        for (final pbxPath in const <String>[
+          'ios/Runner.xcodeproj/project.pbxproj',
+          'macos/Runner.xcodeproj/project.pbxproj',
+        ]) {
+          final pbx = _readRepoFile(pbxPath);
+          for (final section in const <String>[
+            'PBXBuildFile',
+            'PBXFileReference',
+            'PBXGroup',
+            'PBXSourcesBuildPhase',
+          ]) {
+            final blockMatch = RegExp(
+              'Begin $section section \\*/([\\s\\S]*?)/\\* End $section section',
+            ).firstMatch(pbx);
+            expect(
+              blockMatch,
+              isNotNull,
+              reason: '$pbxPath missing $section section',
+            );
+            final block = blockMatch!.group(1)!;
+            expect(
+              block,
+              contains('ReminderBridge.swift'),
+              reason: '$pbxPath $section missing ReminderBridge.swift',
+            );
+            expect(
+              block,
+              contains('SpeechBridge.swift'),
+              reason: '$pbxPath $section missing SpeechBridge.swift',
+            );
+          }
+        }
+
+        // 4. Android: AndroidManifest.xml RECORD_AUDIO + RecognitionService query & MainActivity wiring.
+        final androidManifest = _readRepoFile(
+          'android/app/src/main/AndroidManifest.xml',
+        );
+        expect(androidManifest, contains('android.permission.RECORD_AUDIO'));
+        expect(androidManifest, contains('android.speech.RecognitionService'));
+        final mainActivityKt = _readRepoFile(
+          'android/app/src/main/kotlin/com/tallyisle/app/MainActivity.kt',
+        );
+        expect(
+          mainActivityKt,
+          contains('ReminderNativeScheduler.handleCommonMethodCall('),
+        );
+        expect(mainActivityKt, contains('SpeechBridge('));
+        expect(
+          mainActivityKt,
+          contains('speechBridge?.onRequestPermissionsResult('),
+        );
+        final a11yServiceKt = _readRepoFile(
+          'android/app/src/main/kotlin/com/tallyisle/app/AutoBillAccessibilityService.kt',
+        );
+        expect(
+          a11yServiceKt,
+          contains('AutoBillNativeInbox.matchesCustomRegexOnly('),
+        );
+        expect(
+          a11yServiceKt.contains('config.customRegexRules.isEmpty()'),
+          isFalse,
+        );
+      },
+    );
   });
 }

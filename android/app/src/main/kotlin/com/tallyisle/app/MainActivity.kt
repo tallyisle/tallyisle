@@ -15,6 +15,7 @@ class MainActivity : FlutterActivity() {
     private var fileBridge: FileBridge? = null
     private var biometricBridge: BiometricBridge? = null
     private var automationBridge: AutomationBridge? = null
+    private var speechBridge: SpeechBridge? = null
     private var pendingLaunchRoute: String? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
 
@@ -79,6 +80,9 @@ class MainActivity : FlutterActivity() {
         val bio = biometricBridge ?: BiometricBridge(this).also { biometricBridge = it }
         bio.attach(messenger)
 
+        val speech = speechBridge ?: SpeechBridge(this).also { speechBridge = it }
+        speech.attach(messenger)
+
         ensureAutomationBridge().attach(messenger)
     }
 
@@ -87,6 +91,7 @@ class MainActivity : FlutterActivity() {
         reminderChannel = null
         fileBridge?.detach()
         biometricBridge?.detach()
+        speechBridge?.detach()
         automationBridge?.detach()
         super.cleanUpFlutterEngine(flutterEngine)
     }
@@ -96,6 +101,8 @@ class MainActivity : FlutterActivity() {
         fileBridge = null
         biometricBridge?.shutdown()
         biometricBridge = null
+        speechBridge?.shutdown()
+        speechBridge = null
         automationBridge?.detach()
         automationBridge = null
         super.onDestroy()
@@ -109,50 +116,12 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handleMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        if (ReminderNativeScheduler.handleCommonMethodCall(this, call, result)) {
+            return
+        }
         when (call.method) {
-            "syncReminders" -> {
-                val rawList = call.argument<List<Map<String, Any?>>>("reminders").orEmpty()
-                val parsed = rawList.mapNotNull { map ->
-                    val id = (map["id"] as? Number)?.toInt() ?: return@mapNotNull null
-                    val hour = (map["hour"] as? Number)?.toInt() ?: 20
-                    val minute = (map["minute"] as? Number)?.toInt() ?: 0
-                    val title = (map["title"] as? String)
-                        ?: ReminderNativeScheduler.DEFAULT_REMINDER_TIP
-                    val body = (map["body"] as? String).orEmpty()
-                    val route = (map["route"] as? String)
-                        ?: ReminderNativeScheduler.DEFAULT_LAUNCH_ROUTE
-                    PersistedReminder(
-                        id = id,
-                        hour = hour,
-                        minute = minute,
-                        title = title,
-                        body = body,
-                        route = route,
-                    )
-                }
-                ReminderNativeScheduler.syncReminders(this, parsed)
-                result.success(null)
-            }
-            "cancelReminder" -> {
-                val id = call.argument<Number>("id")?.toInt()
-                if (id != null) {
-                    ReminderNativeScheduler.cancelReminder(this, id)
-                }
-                result.success(null)
-            }
-            "cancelAll" -> {
-                ReminderNativeScheduler.cancelAll(this)
-                result.success(null)
-            }
-            "areNotificationsEnabled" -> {
-                result.success(ReminderNativeScheduler.areNotificationsEnabled(this))
-            }
             "requestPermission" -> {
                 handleRequestPermission(result)
-            }
-            "openNotificationSettings" -> {
-                ReminderNativeScheduler.openNotificationSettings(this)
-                result.success(null)
             }
             "consumePendingLaunchRoute" -> {
                 val route = pendingLaunchRoute
@@ -188,6 +157,9 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (speechBridge?.onRequestPermissionsResult(requestCode, permissions, grantResults) == true) {
+            return
+        }
         if (requestCode == REQUEST_CODE_POST_NOTIFICATIONS) {
             val callback = pendingPermissionResult
             pendingPermissionResult = null

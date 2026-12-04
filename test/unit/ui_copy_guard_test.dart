@@ -238,6 +238,8 @@ void main() {
       '秒开',
       '(F01)',
       '（F01）',
+      '草稿箱',
+      '待确认草稿',
     ];
 
     test('lib/features/ non-comment code contains no forbidden UI terms', () {

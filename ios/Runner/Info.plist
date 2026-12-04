@@ -67,6 +67,10 @@
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>TallyIsle uses the local network to connect to your private WebDAV / S3 backup server or expose the optional local-network MCP ledger endpoint across your trusted devices.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>TallyIsle uses the microphone only when you hold or tap to speak for voice bookkeeping.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>TallyIsle uses system speech recognition to convert your spoken bill description into text locally on your device.</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

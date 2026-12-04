@@ -2354,4 +2354,222 @@ void main() {
       );
     },
   );
+
+  group('Wave 1A Audit: P1-NEW-01 & P3-01', () {
+    test(
+      'P1-NEW-01: unlinked negative offset bills reject addRefund, saveRecord edit, and MCP record_refund/update_record while remaining deletable',
+      () async {
+        final (expCatId, _) = await seedCats();
+        final cashId = await ledger.createAsset(
+          commandId: cmd(),
+          name: '负额测试现金',
+          initial: m('1000.00'),
+        );
+        const negId = 'csv-unlinked-neg-expense-1';
+        await db
+            .into(db.records)
+            .insert(
+              RecordsCompanion.insert(
+                recordId: negId,
+                type: RecordType.expense,
+                moneyMinor: BigInt.from(-5000),
+                recordTime: DateTime(2026, 6, 1, 10).millisecondsSinceEpoch,
+                recordCatId: Value(expCatId),
+                assetId: Value(cashId),
+                accountBookId: defaultBookId,
+                remark: const Value('导入负额冲减'),
+                createDate: const Value(1000),
+              ),
+            );
+        await (db.update(db.assets)..where((t) => t.id.equals(cashId))).write(
+          AssetsCompanion(balanceMinor: Value(BigInt.from(105000))),
+        );
+
+        await expectLater(
+          ledger.addRefund(
+            commandId: cmd(),
+            originId: negId,
+            amount: m('10.00'),
+            assetId: cashId,
+            recordTime: DateTime(2026, 6, 2, 10).millisecondsSinceEpoch,
+          ),
+          throwsA(
+            isA<Failure>()
+                .having((f) => f.code, 'code', FailureCode.validation)
+                .having((f) => f.message, 'message', '负额冲减账单不支持添加退款'),
+          ),
+        );
+
+        await expectLater(
+          ledger.saveRecord(
+            commandId: cmd(),
+            recordId: negId,
+            draft: RecordDraft(
+              type: RecordType.expense,
+              money: m('50.00'),
+              bookId: defaultBookId,
+              categoryId: expCatId,
+              assetId: cashId,
+              recordTime: DateTime(2026, 6, 1, 10).millisecondsSinceEpoch,
+              remark: '试图编辑负额单',
+            ),
+          ),
+          throwsA(
+            isA<Failure>()
+                .having((f) => f.code, 'code', FailureCode.validation)
+                .having((f) => f.message, 'message', '导入的负额冲减账单不支持编辑，请删除后重记'),
+          ),
+        );
+
+        final mcp = McpToolDispatcher(db);
+        final mcpRefundRes = await mcp.dispatchDecoded({
+          'jsonrpc': '2.0',
+          'id': 101,
+          'method': 'tools/call',
+          'params': {
+            'name': 'record_refund',
+            'arguments': {
+              'origin_id': negId,
+              'amount': '10.00',
+              'asset': '$cashId',
+            },
+          },
+        }, permissionTier: McpPermissionTier.fullAccess);
+        expect(
+          mcpRefundRes!['error'] != null ||
+              ((mcpRefundRes['result'] as Map?)?['isError'] == true),
+          isTrue,
+        );
+
+        final mcpUpdateRes = await mcp.dispatchDecoded({
+          'jsonrpc': '2.0',
+          'id': 102,
+          'method': 'tools/call',
+          'params': {
+            'name': 'update_record',
+            'arguments': {'record_id': negId, 'remark': 'MCP 试图修改负额单'},
+          },
+        }, permissionTier: McpPermissionTier.fullAccess);
+        expect(
+          mcpUpdateRes!['error'] != null ||
+              ((mcpUpdateRes['result'] as Map?)?['isError'] == true),
+          isTrue,
+        );
+
+        // Deleting the unlinked negative record remains supported and restores balance.
+        await ledger.deleteRecord(commandId: cmd(), recordId: negId);
+        expect(await recordOf(negId), isNull);
+        expect((await assetOf(cashId)).balanceMinor, BigInt.from(100000));
+      },
+    );
+
+    test(
+      'P3-01: deleting a capped middle FX refund child re-anchors surviving children with 0 rounding drift',
+      () async {
+        await currencies.saveCurrency(
+          commandId: cmd(),
+          code: 'USD',
+          name: '美元',
+          symbol: r'$',
+          price: '7.2033',
+        );
+        final (expCatId, _) = await seedCats();
+        final usdCard = await ledger.createAsset(
+          commandId: cmd(),
+          name: '美元卡',
+          initial: m('100.00', 'USD'),
+          currency: 'USD',
+        );
+
+        // Parent: $3.00 USD with historical baseAmount = 2161 (¥21.61).
+        final t0 = DateTime(2026, 6, 1, 10).millisecondsSinceEpoch;
+        final parentId = await ledger.saveRecord(
+          commandId: cmd(),
+          draft: RecordDraft(
+            type: RecordType.expense,
+            money: m('3.00', 'USD'),
+            bookId: defaultBookId,
+            categoryId: expCatId,
+            assetId: usdCard,
+            recordTime: t0,
+            extra: RecordExtra()
+              ..currency = CurrencySnapshot(
+                sourceCode: 'USD',
+                sourceGross: BigInt.from(300),
+                assetCode: 'USD',
+                assetNet: BigInt.from(300),
+                baseCode: 'CNY',
+                baseAmount: BigInt.from(2161),
+              ),
+          ),
+        );
+
+        // 4 chronological $1.00 refunds -> #1=720, #2=720, #3=721 (100% cap), #4=720 (over-refund).
+        final r1 = await ledger.addRefund(
+          commandId: cmd(),
+          originId: parentId,
+          amount: m('1.00', 'USD'),
+          assetId: usdCard,
+          recordTime: t0 + 1000,
+        );
+        final r2 = await ledger.addRefund(
+          commandId: cmd(),
+          originId: parentId,
+          amount: m('1.00', 'USD'),
+          assetId: usdCard,
+          recordTime: t0 + 2000,
+        );
+        final r3 = await ledger.addRefund(
+          commandId: cmd(),
+          originId: parentId,
+          amount: m('1.00', 'USD'),
+          assetId: usdCard,
+          recordTime: t0 + 3000,
+        );
+        final r4 = await ledger.addRefund(
+          commandId: cmd(),
+          originId: parentId,
+          amount: m('1.00', 'USD'),
+          assetId: usdCard,
+          recordTime: t0 + 4000,
+        );
+
+        final relBefore = RecordRelations.parse(
+          (await recordOf(parentId))!.relInfo,
+        );
+        expect(relBefore.refunds!.children.map((c) => c.baseAmount).toList(), [
+          BigInt.from(720),
+          BigInt.from(720),
+          BigInt.from(721),
+          BigInt.from(720),
+        ]);
+
+        // Delete capped middle child r3 -> surviving r1 + r2 + r4 total $3.00 (exact 100%).
+        // Without re-anchoring, r1(720) + r2(720) + r4(720) = 2160 (1 cent drift!).
+        await ledger.deleteRecord(commandId: cmd(), recordId: r3);
+
+        final relAfter = RecordRelations.parse(
+          (await recordOf(parentId))!.relInfo,
+        );
+        final surviving = relAfter.refunds!.children;
+        expect(surviving.map((c) => c.billId).toList(), [r1, r2, r4]);
+        expect(surviving.map((c) => c.baseAmount).toList(), [
+          BigInt.from(720),
+          BigInt.from(720),
+          BigInt.from(721),
+        ]);
+        final sumBase = surviving.fold<BigInt>(
+          BigInt.zero,
+          (acc, c) => acc + (c.baseAmount ?? BigInt.zero),
+        );
+        expect(sumBase, BigInt.from(2161));
+
+        // Surviving child #4's own `extraInfo.currency.baseAmount` is also updated to -721.
+        final r4Snap = RecordExtra.parse(
+          (await recordOf(r4))!.extraInfo,
+        ).currency;
+        expect(r4Snap?.baseAmount, BigInt.from(-721));
+      },
+    );
+  });
 }

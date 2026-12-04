@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart'
@@ -34,9 +36,13 @@ import 'package:tallyisle/features/common/catalog_icons.dart';
 import 'package:tallyisle/features/common/common.dart';
 import 'package:tallyisle/features/home/home_page.dart';
 import 'package:tallyisle/features/records/record_editor_page.dart';
+import 'package:tallyisle/features/reminder/reminder_providers.dart';
+import 'package:tallyisle/domain/rules/reminder_rules.dart';
 import 'package:tallyisle/platform/app_widgets.dart';
 import 'package:tallyisle/platform/auto_bill_bridge.dart';
 import 'package:tallyisle/platform/files.dart';
+import 'package:tallyisle/platform/notifications.dart';
+import 'package:tallyisle/platform/speech_bridge.dart';
 
 final class _FakeImageFileAccess extends FileAccess {
   const _FakeImageFileAccess(this._bytes);
@@ -1199,7 +1205,9 @@ void main() {
       expect(find.byKey(const Key('smart_quick_single_card')), findsOneWidget);
       expect(find.text('26.00'), findsWidgets);
 
+      debugPrint('TRACE: before closeCleanly');
       await closeCleanly();
+      debugPrint('TRACE: after closeCleanly');
     },
   );
 
@@ -1805,6 +1813,32 @@ void main() {
         }
         expectZeroOverflowAndZeroTruncation('$vpName RuleEditorPanel');
         await tester.tap(find.text('取消'));
+        await settle(tester);
+
+        // E) CustomRegexRulesPanel + editor + live sandbox tester
+        await tester.tap(
+          find.byKey(const Key('auto_bill_custom_regex_button')),
+        );
+        await settle(tester);
+        expect(
+          find.byKey(const Key('custom_regex_rules_sheet')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const Key('custom_regex_template_0')));
+        await settle(tester);
+        await tester.enterText(
+          find.byKey(const Key('custom_regex_sample_input')),
+          '【鄞州银行】您尾号8899卡于12月04日消费36.50元，商户：老娘舅',
+        );
+        await settle(tester);
+        expectZeroOverflowAndZeroTruncation('$vpName CustomRegexRulesSheet');
+        await tester.tap(
+          find.byKey(const Key('custom_regex_cancel_edit_button')),
+        );
+        await settle(tester);
+        await tester.tap(
+          find.byKey(const Key('custom_regex_sheet_done_button')),
+        );
         await settle(tester);
       }
 
@@ -2513,6 +2547,498 @@ void main() {
         autoBridge: autoBridge,
         widgetBridge: widgetBridge,
       );
+    },
+  );
+
+  testWidgets(
+    'Notification tap (cold captureId & live draftId) auto-pops ConfirmDraftPanel without duplicate prompt or duplicate route stacking, and debounced due-reminder resync disposes cleanly',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final ledger = LedgerService(db);
+      final autoBridge = InMemoryAutoBillBridge(
+        notificationListenerStatus:
+            const AutoBillPermissionStatus.notificationListener(enabled: true),
+      );
+      final widgetBridge = InMemoryAppWidgetBridge();
+      final reminderScheduler = InMemoryReminderScheduler();
+
+      // Queue cold-start captured event matching an auto-confirm rule AND notification tap launch route BEFORE app mounts.
+      // Even with autoConfirmMatchedRules == true + allowAutoConfirm rule, tapping "核对入账" (?captureId=...)
+      // must keep it as a pending draft (0 booked records) and open _ConfirmDraftPanel!
+      await tester.runAsync(() async {
+        final walletId = await ledger.createAsset(
+          commandId: 'cold-tap-wallet',
+          name: '微信零钱',
+          initial: Money.parse('300.00'),
+        );
+        final cats = await (db.select(
+          db.recordCategories,
+        )..where((t) => t.accountBookId.equals(1))).get();
+        final expCat = filterVisibleCategories(
+          cats,
+          type: RecordType.expense,
+        ).first;
+        final svc = AutoBillService(
+          db,
+          ledgerService: ledger,
+          bridge: autoBridge,
+        );
+        await svc.saveSettings(
+          commandId: 'cold-tap-autoconfirm-on',
+          settings: const AutoBillSettings(autoConfirmMatchedRules: true),
+        );
+        await svc.saveRule(
+          commandId: 'cold-tap-heytea-rule',
+          key: '喜茶门店',
+          info: AutoMapInfo(
+            recordType: RecordType.expense,
+            mapCategoryId: expCat.id,
+            mapAssetId: walletId,
+            bookId: 1,
+            allowAutoConfirm: true,
+          ),
+        );
+      });
+
+      autoBridge.simulateCapturedEvent(
+        const CapturedPaymentEvent(
+          captureId: 'cap-cold-101',
+          packageName: 'com.tencent.mm',
+          rawText: '微信支付收款 42.00 元 喜茶门店',
+          capturedAtMs: 1762870000000,
+          channel: 'notification',
+        ),
+      );
+      reminderScheduler.simulateNotificationTap(
+        route: '/automation/auto-bill?captureId=cap-cold-101',
+      );
+
+      var closed = false;
+      Future<void> closeCleanly() async {
+        if (closed) return;
+        closed = true;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(() async {
+          await reminderScheduler.dispose();
+          await autoBridge.dispose();
+          await widgetBridge.dispose();
+          await db.close();
+        });
+      }
+
+      addTearDown(closeCleanly);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            autoBillBridgeProvider.overrideWithValue(autoBridge),
+            appWidgetBridgeProvider.overrideWithValue(widgetBridge),
+            reminderSchedulerProvider.overrideWithValue(reminderScheduler),
+          ],
+          child: const TallyIsleApp(),
+        ),
+      );
+      await settle(tester, 24);
+      expect(tester.takeException(), isNull);
+
+      // 1) Cold-start ingestion suppressed duplicate notification AND suppressed silent auto-confirm
+      //    so 0 records were booked and ConfirmDraftPanel opened for user review!
+      expect(autoBridge.prompts, isEmpty);
+      final bookedOnColdTap = await db.select(db.records).get();
+      expect(bookedOnColdTap, isEmpty);
+      expect(find.byType(AutoBillPage), findsOneWidget);
+      expect(
+        find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+        findsOneWidget,
+      );
+      expect(find.text('42.00'), findsWidgets);
+      expect(find.textContaining('喜茶门店'), findsWidgets);
+
+      // Dismiss first dialog
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+          matching: find.text('取消'),
+        ),
+      );
+      await settle(tester);
+      expect(
+        find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+        findsNothing,
+      );
+
+      // 2) Simulate live event & live notification tap while ALREADY on /automation/auto-bill
+      autoBridge.simulateCapturedEvent(
+        const CapturedPaymentEvent(
+          captureId: 'cap-live-202',
+          packageName: 'com.eg.android.AlipayGphone',
+          rawText: '支付宝付款 68.50 元 山姆会员店',
+          capturedAtMs: 1762870120000,
+          channel: 'notification',
+        ),
+      );
+      await settle(tester, 16);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(Scaffold).first),
+      );
+      final liveDrafts =
+          container.read(autoBillDraftsProvider).value ?? const [];
+      final secondDraftId = liveDrafts
+          .firstWhere((d) => d.captureId == 'cap-live-202')
+          .id!;
+
+      reminderScheduler.simulateNotificationTap(
+        route: '/automation/auto-bill?draftId=$secondDraftId',
+      );
+      await settle(tester, 16);
+
+      // Reused active AutoBillPage (single instance) and immediately auto-popped ConfirmDraftPanel for 68.50!
+      expect(find.byType(AutoBillPage), findsOneWidget);
+      expect(
+        find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+        findsOneWidget,
+      );
+      expect(find.text('68.50'), findsWidgets);
+      expect(find.textContaining('山姆会员店'), findsWidgets);
+
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+          matching: find.text('取消'),
+        ),
+      );
+      await settle(tester);
+
+      // 3) Verify 800ms debounced due-reminder resync fires on DB changes and cancels cleanly in dispose()
+      final syncCountBefore = reminderScheduler.syncHistory.length;
+      // Run in widget test zone so Drift tableUpdates streams advance cleanly without zone deadlock.
+      unawaited(
+        db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: prefKeyDueReminderSettings,
+                value: const DueReminderSettings(
+                  creditRepayEnabled: true,
+                  remindMinuteOfDay: 540,
+                ).encode(),
+              ),
+            ),
+      );
+      unawaited(
+        ledger.createAsset(
+          commandId: 'due-resync-card',
+          name: '招行信用卡',
+          type: AssetType.credit,
+          initial: Money.parse('-500.00'),
+          limit: Money.parse('10000.00'),
+        ),
+      );
+      await settle(tester, 6);
+      await tester.pump(const Duration(milliseconds: 900));
+      await settle(tester, 12);
+      expect(
+        reminderScheduler.syncHistory.length,
+        greaterThan(syncCountBefore),
+      );
+
+      await closeCleanly();
+    },
+  );
+
+  testWidgets(
+    'Custom regex rules sheet (starter templates, live sandbox tester, CRUD) & mobile bottom bar long-press + VoiceRecordSheet',
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final autoBridge = InMemoryAutoBillBridge();
+      final widgetBridge = InMemoryAppWidgetBridge();
+      final reminderScheduler = InMemoryReminderScheduler();
+      final speechBridge = InMemorySpeechBridge(
+        sttCapability: const SpeechSttCapability(
+          supported: true,
+          permissionGranted: true,
+          offlineAvailable: true,
+          statusLabel: '系统语音识别就绪',
+        ),
+      );
+
+      var closed = false;
+      Future<void> closeCleanly() async {
+        if (closed) return;
+        closed = true;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(() async {
+          await speechBridge.dispose();
+          await reminderScheduler.dispose();
+          await autoBridge.dispose();
+          await widgetBridge.dispose();
+          await db.close();
+        });
+      }
+
+      addTearDown(closeCleanly);
+
+      // Part A: Mobile bottom bar long-press Key('add-record') opens VoiceRecordSheet
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            autoBillBridgeProvider.overrideWithValue(autoBridge),
+            appWidgetBridgeProvider.overrideWithValue(widgetBridge),
+            reminderSchedulerProvider.overrideWithValue(reminderScheduler),
+            speechBridgeProvider.overrideWithValue(speechBridge),
+          ],
+          child: const TallyIsleApp(),
+        ),
+      );
+      await settle(tester, 18);
+
+      await tester.longPress(find.byKey(const Key('add-record')));
+      await settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
+      Navigator.of(
+        tester.element(find.byKey(const Key('voice_record_sheet'))),
+      ).pop();
+      await settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
+
+      // Part B: Navigate to AutoBillPage, toggle voice settings & test CustomRegexRulesPanel
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey('regex-and-voice-scope'),
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            autoBillBridgeProvider.overrideWithValue(autoBridge),
+            appWidgetBridgeProvider.overrideWithValue(widgetBridge),
+            speechBridgeProvider.overrideWithValue(speechBridge),
+          ],
+          child: const MaterialApp(
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            supportedLocales: [Locale('zh'), Locale('en')],
+            locale: Locale('zh'),
+            home: AutoBillPage(initialTab: 'rules'),
+          ),
+        ),
+      );
+      await settle(tester);
+
+      // Open CustomRegexRulesPanel from Tab 2
+      await tester.tap(find.byKey(const Key('auto_bill_custom_regex_button')));
+      await settle(tester);
+      expect(find.byKey(const Key('custom_regex_rules_sheet')), findsOneWidget);
+
+      // Apply starter template 0 ('地方银行消费短信') & run live sample sandbox
+      await tester.tap(find.byKey(const Key('custom_regex_template_0')));
+      await settle(tester);
+      final sampleInput = find.byKey(const Key('custom_regex_sample_input'));
+      await tester.ensureVisible(sampleInput);
+      await settle(tester);
+      await tester.enterText(
+        sampleInput,
+        '【鄞州银行】您的账户8899于12月04日18:15在老娘舅消费36.50元',
+      );
+      await settle(tester);
+
+      final sandboxResult = find.byKey(
+        const Key('custom_regex_sandbox_result'),
+      );
+      expect(sandboxResult, findsOneWidget);
+      expect(
+        find.descendant(of: sandboxResult, matching: find.text('试跑匹配成功')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: sandboxResult,
+          matching: find.textContaining('36.50'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: sandboxResult,
+          matching: find.textContaining('老娘舅'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: sandboxResult,
+          matching: find.textContaining('8899'),
+        ),
+        findsOneWidget,
+      );
+
+      final saveBtn = find.byKey(const Key('custom_regex_save_button'));
+      await tester.ensureVisible(saveBtn);
+      await settle(tester);
+      await tester.tap(saveBtn);
+      await settle(tester);
+
+      final scopeContainer = ProviderScope.containerOf(
+        tester.element(find.byType(AutoBillPage)),
+      );
+      final savedRegexRules =
+          scopeContainer.read(customRegexRulesProvider).value ?? const [];
+      expect(savedRegexRules, hasLength(1));
+      expect(savedRegexRules.single.name, '地方银行消费短信');
+      expect(savedRegexRules.single.enabled, isTrue);
+
+      // Close CustomRegexRulesPanel
+      await tester.tap(find.byKey(const Key('custom_regex_sheet_done_button')));
+      await settle(tester);
+      expect(find.byKey(const Key('custom_regex_rules_sheet')), findsNothing);
+
+      // Verify strategy settings sheet renders voice settings switches on mobile
+      await tester.tap(find.byKey(const Key('auto_bill_tab_drafts')));
+      await settle(tester);
+      await tester.tap(
+        find.byKey(const Key('auto_bill_open_strategy_sheet_button')),
+      );
+      await settle(tester);
+      final lpSwitch = find.byKey(
+        const Key('auto_bill_voice_long_press_switch'),
+      );
+      await tester.ensureVisible(lpSwitch);
+      await settle(tester);
+      expect(lpSwitch, findsOneWidget);
+      await tester.tap(lpSwitch);
+      await settle(tester);
+      final updatedSettings = scopeContainer
+          .read(autoBillSettingsProvider)
+          .value!;
+      expect(updatedSettings.voiceLongPressQuickRecord, isFalse);
+
+      await closeCleanly();
+    },
+  );
+
+  testWidgets(
+    'Offstage AutoBillPage in StatefulShellRoute.indexedStack does not stack duplicate ConfirmDraftPanel when notification tap pushes foreground AutoBillPage',
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final autoBridge = InMemoryAutoBillBridge();
+      final widgetBridge = InMemoryAppWidgetBridge();
+      final reminderScheduler = InMemoryReminderScheduler();
+      late final int draftId;
+
+      await tester.runAsync(() async {
+        await db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: appSettingsPreferenceKey,
+                value: AppSettings.defaults
+                    .copyWith(
+                      sidebarPinnedRoutes: const [
+                        '/automation/auto-bill',
+                        '/budget',
+                      ],
+                    )
+                    .encode(),
+              ),
+            );
+        final svc = AutoBillService(db, bridge: autoBridge);
+        final out = await svc.ingestPaymentTextWithOutcome(
+          commandId: 'offstage-dup-guard-draft',
+          rawText: '支付宝付款 38.00 元 霸王茶姬',
+          dispatchPrompt: false,
+        );
+        draftId = out.draftId!;
+      });
+
+      var closed = false;
+      Future<void> closeCleanly() async {
+        if (closed) return;
+        closed = true;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(() async {
+          await reminderScheduler.dispose();
+          await autoBridge.dispose();
+          await widgetBridge.dispose();
+          await db.close();
+        });
+      }
+
+      addTearDown(closeCleanly);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            autoBillBridgeProvider.overrideWithValue(autoBridge),
+            appWidgetBridgeProvider.overrideWithValue(widgetBridge),
+            reminderSchedulerProvider.overrideWithValue(reminderScheduler),
+          ],
+          child: const TallyIsleApp(),
+        ),
+      );
+      await settle(tester, 20);
+
+      // Visit pinned /automation/auto-bill in Branch 4 so StatefulShellRoute keeps it alive in Offstage,
+      // then switch back to Home (Branch 0).
+      await tester.tap(
+        find.byKey(const Key('nav-pinned-/automation/auto-bill')),
+      );
+      await settle(tester, 12);
+      expect(find.byType(AutoBillPage), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('nav-slot-home')));
+      await settle(tester, 12);
+      expect(find.byType(HomePage), findsOneWidget);
+
+      // Simulate notification tap pushing foreground /automation/auto-bill?draftId=...
+      reminderScheduler.simulateNotificationTap(
+        route: '/automation/auto-bill?draftId=$draftId',
+      );
+      await settle(tester, 16);
+
+      // Exactly ONE ConfirmDraftPanel modal is mounted; tapping 取消 once closes it completely!
+      expect(
+        find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+          matching: find.text('取消'),
+        ),
+      );
+      await settle(tester);
+      expect(
+        find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+        findsNothing,
+      );
+
+      await closeCleanly();
     },
   );
 }

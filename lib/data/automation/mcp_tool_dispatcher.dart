@@ -4191,6 +4191,9 @@ final class McpToolDispatcher {
         '退款或报销关联子单不支持通过普通改单修改，请删除后在原账单重新登记',
       );
     }
+    if (existing.moneyMinor < BigInt.zero) {
+      throw const Failure(FailureCode.validation, '导入的负额冲减账单不支持编辑，请删除后重记');
+    }
     await _ensureRecordNotPlanLocked(existing, actionLabel: '修改');
 
     final assets = await _queries.getAssets();
@@ -4891,6 +4894,9 @@ final class McpToolDispatcher {
     final origin = await _queries.getRecord(originId);
     if (origin == null) {
       throw Failure(FailureCode.validation, '找不到原账单：$originId');
+    }
+    if (origin.moneyMinor <= BigInt.zero) {
+      throw const Failure(FailureCode.validation, '负额冲减账单不支持添加退款');
     }
     await _ensureRecordNotPlanLocked(origin, actionLabel: '添加退款');
 

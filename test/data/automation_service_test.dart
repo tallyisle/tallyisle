@@ -28,6 +28,8 @@ import 'package:tallyisle/domain/rules/currency_rates.dart'
     show rateToAnchorFromPrice;
 import 'package:tallyisle/domain/rules/ocr_bill_rules.dart';
 import 'package:tallyisle/domain/rules/smart_bill_nlp_rules.dart';
+import 'package:tallyisle/domain/rules/template_card_rules.dart'
+    show BankCardType;
 import 'package:tallyisle/domain/rules/url_scheme_rules.dart';
 import 'package:tallyisle/platform/app_widgets.dart';
 import 'package:tallyisle/platform/auto_bill_bridge.dart';
@@ -2737,6 +2739,356 @@ void main() {
             fileName: 'photo.heic',
           ),
           'image/heic',
+        );
+      },
+    );
+
+    test(
+      'P1-NEW-02: 15s cross-app twin merge upgrades gross money when net-only draft merges with discounted gateway voucher',
+      () async {
+        final bridge = InMemoryAutoBillBridge();
+        addTearDown(bridge.dispose);
+        final service = AutoBillService(
+          db,
+          ledgerService: ledger,
+          bridge: bridge,
+        );
+
+        // 1. Bank SMS arrives first with net paid ¥15.00 (no discount info)
+        final bankOut = await service.ingestCapturedEvent(
+          const CapturedPaymentEvent(
+            packageName: 'cmb.pb',
+            rawText: '【招商银行】您尾号8888储蓄卡消费人民币15.00元',
+            capturedAtMs: 1762845000000,
+            channel: captureChannelNotification,
+            captureId: 'cap_bank_first',
+          ),
+        );
+        expect(bankOut.kind, AutoBillIngestKind.draftQueued);
+
+        // 2. WeChat arrives 2s later with order gross ¥18.00, discount ¥3.00, net ¥15.00
+        final wxOut = await service.ingestCapturedEvent(
+          const CapturedPaymentEvent(
+            packageName: 'com.tencent.mm',
+            rawText:
+                '微信支付\n付款成功\n收款方：瑞幸咖啡\n订单金额：¥18.00\n支付立减金抵扣：-¥3.00\n实付金额：¥15.00',
+            capturedAtMs: 1762845002000,
+            channel: captureChannelNotification,
+            captureId: 'cap_wx_second',
+          ),
+        );
+        expect(wxOut.kind, AutoBillIngestKind.duplicate);
+        expect(wxOut.draftId, bankOut.draftId);
+
+        final merged = (await service.listDrafts()).single;
+        expect(merged.money.storageMinor, BigInt.from(1800));
+        expect(merged.discount?.storageMinor, BigInt.from(300));
+        expect(merged.netMoney.storageMinor, BigInt.from(1500));
+        expect(merged.primaryRemark, '瑞幸咖啡');
+
+        // Both captureIds resolve to the same fused draftId!
+        expect(
+          await service.resolveDraftIdForCaptureId('cap_bank_first'),
+          merged.id,
+        );
+        expect(
+          await service.resolveDraftIdForCaptureId('cap_wx_second'),
+          merged.id,
+        );
+
+        // Confirming books exact net ¥15.00 + discount ¥3.00 (never double-deducted ¥12.00!)
+        final recId = await service.confirmDraft(
+          commandId: cmd(),
+          draftId: merged.id!,
+        );
+        final booked = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(recId))).getSingle();
+        expect(booked.moneyMinor, BigInt.from(1500));
+        expect(booked.discountMinor, BigInt.from(300));
+
+        // Once confirmed, resolveDraftIdForCaptureId returns null cleanly
+        expect(
+          await service.resolveDraftIdForCaptureId('cap_wx_second'),
+          isNull,
+        );
+      },
+    );
+
+    test(
+      '90s accessibility detail-page dedup skips duplicate against record & active draft while allowing historical backfill',
+      () async {
+        final foodCat =
+            await (db.select(db.recordCategories)..where(
+                  (t) => t.name.equals('餐饮') & t.accountBookId.equals(1),
+                ))
+                .getSingle();
+        final payTimeMs = DateTime(
+          2026,
+          12,
+          4,
+          12,
+          10,
+          0,
+        ).millisecondsSinceEpoch;
+
+        await ledger.saveRecord(
+          commandId: cmd(),
+          draft: RecordDraft(
+            type: RecordType.expense,
+            money: Money.minor(BigInt.from(1850)),
+            bookId: 1,
+            recordTime: payTimeMs,
+            categoryId: foodCat.id,
+            remark: '生椰拿铁',
+          ),
+        );
+
+        final bridge = InMemoryAutoBillBridge();
+        addTearDown(bridge.dispose);
+        final service = AutoBillService(
+          db,
+          ledgerService: ledger,
+          bridge: bridge,
+        );
+
+        // 1. Opening detail page 65s later (same day, same direction, exact ¥18.50) -> skipped as duplicate
+        final dupToRecord = await service.ingestCapturedEvent(
+          CapturedPaymentEvent(
+            packageName: 'com.tencent.mm',
+            rawText:
+                '账单详情\n-18.50\n当前状态：支付成功\n商品说明：生椰拿铁\n支付时间：2026-12-04 12:11:05\n交易单号：420001',
+            capturedAtMs: payTimeMs + 65000,
+            channel: captureChannelAccessibility,
+          ),
+        );
+        expect(dupToRecord.created, isFalse);
+        expect(await service.listDrafts(), isEmpty);
+
+        // 2. Notification queues draft at 18:00:00; accessibility detail page at 18:01:10 -> skipped as duplicate
+        final eveningMs = DateTime(
+          2026,
+          12,
+          4,
+          18,
+          0,
+          0,
+        ).millisecondsSinceEpoch;
+        final draftOut = await service.ingestCapturedEvent(
+          CapturedPaymentEvent(
+            packageName: 'com.tencent.mm',
+            rawText: '微信支付\n霸王茶姬\n-¥22.00',
+            capturedAtMs: eveningMs,
+            channel: captureChannelNotification,
+          ),
+        );
+        expect(draftOut.kind, AutoBillIngestKind.draftQueued);
+
+        final dupToDraft = await service.ingestCapturedEvent(
+          CapturedPaymentEvent(
+            packageName: 'com.tencent.mm',
+            rawText:
+                '账单详情\n-22.00\n当前状态：支付成功\n商品说明：伯牙绝弦\n支付时间：2026-12-04 18:01:10\n交易单号：420002',
+            capturedAtMs: eveningMs + 70000,
+            channel: captureChannelAccessibility,
+          ),
+        );
+        expect(dupToDraft.created, isFalse);
+        expect(await service.listDrafts(), hasLength(1));
+
+        // 3. Opening an unrecorded historical bill detail page from yesterday -> enqueued cleanly!
+        final yesterdayDetail = await service.ingestCapturedEvent(
+          CapturedPaymentEvent(
+            packageName: 'com.tencent.mm',
+            rawText:
+                '账单详情\n-18.50\n当前状态：支付成功\n商品说明：补记昨日咖啡\n支付时间：2026-12-03 09:15:00\n交易单号：420000',
+            capturedAtMs: eveningMs + 80000,
+            channel: captureChannelAccessibility,
+          ),
+        );
+        expect(yesterdayDetail.kind, AutoBillIngestKind.draftQueued);
+        expect(await service.listDrafts(), hasLength(2));
+      },
+    );
+
+    test(
+      'strict prefill isolation: lexicon + meal slot & bank_card tail prefill drafts without ever triggering canAutoConfirm',
+      () async {
+        final foodCat =
+            await (db.select(db.recordCategories)..where(
+                  (t) => t.name.equals('餐饮') & t.accountBookId.equals(1),
+                ))
+                .getSingle();
+        final breakfastCatId = await db
+            .into(db.recordCategories)
+            .insert(
+              RecordCategoriesCompanion.insert(
+                name: '早餐',
+                type: RecordType.expense,
+                parentCatId: Value(foodCat.id),
+                accountBookId: 1,
+              ),
+            );
+        final cmbDebitAssetId = await ledger.createAsset(
+          commandId: cmd(),
+          name: '工资主卡',
+          initial: Money.minor(BigInt.from(100000)),
+        );
+        await db
+            .into(db.bankCards)
+            .insert(
+              BankCardsCompanion.insert(
+                cardType: BankCardType.debit,
+                cardName: '招商银行储蓄卡',
+                cardNo: '6225 8810 0000 7788',
+                cardOwner: '本人',
+                createDate: fixedNow.millisecondsSinceEpoch,
+                cardAssetId: Value(cmbDebitAssetId),
+              ),
+            );
+
+        final bridge = InMemoryAutoBillBridge();
+        addTearDown(bridge.dispose);
+        final service = AutoBillService(
+          db,
+          ledgerService: ledger,
+          bridge: bridge,
+        );
+        await service.saveSettings(
+          commandId: cmd(),
+          settings: const AutoBillSettings(autoConfirmMatchedRules: true),
+        );
+
+        // Rule 1: maps ONLY category (no asset in rule)
+        await service.saveRule(
+          commandId: cmd(),
+          key: '肯德基',
+          info: AutoMapInfo(mapCategoryId: foodCat.id, allowAutoConfirm: true),
+        );
+        // Rule 2: maps ONLY asset (no category in rule)
+        await service.saveRule(
+          commandId: cmd(),
+          key: '永和大王',
+          info: AutoMapInfo(
+            mapAssetId: cmbDebitAssetId,
+            allowAutoConfirm: true,
+          ),
+        );
+
+        // Case A: Rule supplies category, bank_card tail 7788 claims asset -> MUST stay draftQueued!
+        final morningMs = DateTime(2026, 12, 4, 8, 20).millisecondsSinceEpoch;
+        final outA = await service.ingestPaymentTextWithOutcome(
+          commandId: cmd(),
+          rawText: '【招商银行】您尾号7788储蓄卡于12月04日08:20在肯德基消费19.50元',
+          packageName: 'cmb.pb',
+          capturedAtMs: morningMs,
+          channel: captureChannelNotification,
+          dispatchPrompt: false,
+        );
+        expect(outA.kind, AutoBillIngestKind.draftQueued);
+        expect(outA.categoryId, foodCat.id);
+        expect(outA.assetId, cmbDebitAssetId);
+
+        // Case B: Rule supplies asset, lexicon + 08:25 morning slot infers '早餐' -> MUST stay draftQueued!
+        final outB = await service.ingestPaymentTextWithOutcome(
+          commandId: cmd(),
+          rawText: '【招商银行】您尾号7788储蓄卡于12月04日08:25在永和大王消费12.00元',
+          packageName: 'cmb.pb',
+          capturedAtMs: morningMs + 300000,
+          channel: captureChannelNotification,
+          dispatchPrompt: false,
+        );
+        expect(outB.kind, AutoBillIngestKind.draftQueued);
+        expect(outB.categoryId, breakfastCatId);
+        expect(outB.assetId, cmbDebitAssetId);
+        expect(await db.select(db.records).get(), isEmpty);
+      },
+    );
+
+    test(
+      'suppressNotificationCaptureIds, P3-02 app_intent no-AI guard, and customRegexRules persistence & native sync',
+      () async {
+        final fakeAi = _FakeAiClient();
+        final bridge = InMemoryAutoBillBridge(
+          status: const AccessibilityBridgeStatus.android(enabled: true),
+          notificationListenerStatus:
+              const AutoBillPermissionStatus.notificationListener(
+                enabled: true,
+              ),
+          initialCapturedEvents: const [
+            CapturedPaymentEvent(
+              packageName: 'Shortcuts',
+              rawText: '完全无法离线识别的杂音文本但不是验证码',
+              capturedAtMs: 1762845000000,
+              channel: captureChannelAppIntent,
+              captureId: 'cap_ios_noise',
+            ),
+            CapturedPaymentEvent(
+              packageName: 'com.icbc',
+              rawText: '工行园区卡#档口=二楼面馆#实扣=16.50',
+              capturedAtMs: 1762845005000,
+              channel: captureChannelNotification,
+              captureId: 'cap_clicked_cold',
+            ),
+          ],
+        );
+        addTearDown(bridge.dispose);
+        final service = AutoBillService(
+          db,
+          ledgerService: ledger,
+          bridge: bridge,
+          aiClient: fakeAi,
+        );
+        await service.saveAiParserConfig(
+          commandId: cmd(),
+          config: const AiBillParserConfig(
+            enabled: true,
+            baseUrl: 'https://api.example.com/v1',
+            apiKey: 'sk-test',
+            model: 'gpt-4o-mini',
+          ),
+        );
+
+        // Save custom regex rule -> persisted in auto_bill_settings & synced to native config
+        final savedRules = await service.saveCustomRegexRules(
+          commandId: cmd(),
+          rules: const [
+            CustomRegexExtractRule(
+              id: 'icbc_canteen',
+              name: '工行园区卡',
+              sourceFilter: 'com.icbc',
+              pattern: r'档口=(?<merchant>[^#]+)#实扣=(?<amount>\d+\.\d{2})',
+              fixedRecordType: 'expense',
+            ),
+          ],
+        );
+        expect(savedRules, hasLength(1));
+        expect(bridge.lastSyncedConfig?.customRegexRules, hasLength(1));
+
+        // Subsequent saveSettings preserves customRegexRules in ti_preference
+        await service.saveSettings(
+          commandId: cmd(),
+          settings: const AutoBillSettings(
+            captureStrictness: AutoBillCaptureStrictness.strict,
+          ),
+        );
+        expect(await service.getCustomRegexRules(), hasLength(1));
+
+        final outcomes = await service.ingestCapturedEventsWithOutcomes(
+          suppressNotificationCaptureIds: const {'cap_clicked_cold'},
+        );
+        // 1. P3-02: app_intent miss NEVER calls external AI endpoint!
+        expect(outcomes[0].kind, AutoBillIngestKind.skipped);
+        expect(fakeAi.calls, 0);
+
+        // 2. Custom regex matched ICBC canteen text, resolved captureId -> draftId, and suppressed duplicate prompt!
+        expect(outcomes[1].kind, AutoBillIngestKind.draftQueued);
+        expect(outcomes[1].money?.storageMinor, BigInt.from(1650));
+        expect(outcomes[1].merchant, '二楼面馆');
+        expect(bridge.prompts, isEmpty);
+        expect(
+          await service.resolveDraftIdForCaptureId('cap_clicked_cold'),
+          outcomes[1].draftId,
         );
       },
     );

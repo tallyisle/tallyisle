@@ -32,6 +32,9 @@ class AppDelegate: FlutterAppDelegate {
     }
     self.automationChannel = autoChannel
 
+    ReminderBridge.shared.attach(messenger: messenger)
+    SpeechBridge.shared.attach(messenger: messenger)
+
     if let pending = pendingDeepLinkUri {
       autoChannel.invokeMethod("onDeepLink", arguments: pending) { [weak self] reply in
         if let accepted = reply as? Bool, accepted, self?.pendingDeepLinkUri == pending {

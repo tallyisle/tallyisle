@@ -472,16 +472,40 @@ void main() {
           ]),
         );
 
-        final permissions = (module['requestPermissions']! as List<Object?>)
-            .map((e) => (e! as Map<String, Object?>)['name'] as String)
+        final permissionEntries =
+            (module['requestPermissions']! as List<Object?>)
+                .cast<Map<String, Object?>>();
+        final permissions = permissionEntries
+            .map((e) => e['name'] as String)
             .toSet();
         expect(
           permissions,
           containsAll(const <String>[
             'ohos.permission.INTERNET',
             'ohos.permission.ACCESS_BIOMETRIC',
+            'ohos.permission.PUBLISH_AGENT_REMINDER',
+            'ohos.permission.MICROPHONE',
           ]),
         );
+
+        final micPerm = permissionEntries.singleWhere(
+          (e) => e['name'] == 'ohos.permission.MICROPHONE',
+        );
+        expect(micPerm['reason'], r'$string:microphone_permission_reason');
+        final usedScene = micPerm['usedScene']! as Map<String, Object?>;
+        expect(usedScene['abilities'], const <String>['EntryAbility']);
+        expect(usedScene['when'], 'inuse');
+
+        final entryAbilityEts = File(
+          'ohos/entry/src/main/ets/entryability/EntryAbility.ets',
+        ).readAsStringSync();
+        expect(entryAbilityEts, contains('new SpeechBridge(this.context)'));
+        expect(
+          entryAbilityEts,
+          contains('this.speechBridge.attach(messenger)'),
+        );
+        expect(entryAbilityEts, contains('this.speechBridge.detach()'));
+        expect(entryAbilityEts, contains('this.speechBridge.shutdown()'));
       },
     );
 
@@ -524,6 +548,13 @@ void main() {
               'EntryAbility_label',
             ),
             expectedLabel,
+          );
+          expect(
+            readStringEntry(
+              'ohos/entry/src/main/resources/$qualifier/element/string.json',
+              'microphone_permission_reason',
+            ).trim(),
+            isNotEmpty,
           );
         }
       },

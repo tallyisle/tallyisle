@@ -9,6 +9,8 @@
 #include <memory>
 #include <string>
 
+#include "reminder_bridge.h"
+#include "speech_bridge.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -44,6 +46,8 @@ class FlutterWindow : public Win32Window {
       files_channel_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       automation_channel_;
+  tallyisle::ReminderBridge reminder_bridge_;
+  SpeechBridge speech_bridge_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

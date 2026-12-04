@@ -17,6 +17,7 @@ import '../../domain/rules/smart_bill_nlp_rules.dart';
 import '../../platform/app_widgets.dart';
 import '../../platform/auto_bill_bridge.dart';
 import '../../platform/files.dart';
+import '../../platform/speech_bridge.dart';
 import '../security/app_lock_providers.dart';
 
 final appWidgetBridgeProvider = Provider<AppWidgetBridge>((ref) {
@@ -31,17 +32,29 @@ final autoBillBridgeProvider = Provider<AutoBillBridge>((ref) {
   return bridge;
 });
 
+final speechBridgeProvider = Provider<SpeechBridge>((ref) {
+  final bridge = createSpeechBridge();
+  ref.onDispose(() => unawaited(bridge.dispose()));
+  return bridge;
+});
+
 final ocrFileAccessProvider = Provider<FileAccess>((ref) => const FileAccess());
 
 final ocrHttpClientFactoryProvider = Provider<HttpClient Function()?>(
   (ref) => null,
 );
 
-/// Optional user-enabled OpenAI-compatible client (never called unless the
+/// Optional user-enabled multi-protocol AI client (never called unless the
 /// user enables `AiBillParserConfig`).
 final aiBillParserClientProvider = Provider<AiBillParserClient>((ref) {
   final clientFactory = ref.watch(ocrHttpClientFactoryProvider);
   return OpenAiCompatibleBillParserClient(httpClientFactory: clientFactory);
+});
+
+/// Optional user-configured HTTP speech transcriber (Whisper / SenseVoice).
+final speechTranscriberProvider = Provider<CustomHttpSpeechTranscriber>((ref) {
+  final clientFactory = ref.watch(ocrHttpClientFactoryProvider);
+  return CustomHttpSpeechTranscriber(httpClientFactory: clientFactory);
 });
 
 final urlSchemeServiceProvider = FutureProvider<UrlSchemeService>((ref) async {
@@ -207,6 +220,46 @@ final pendingSharedPayloadProvider =
       PendingSharedPayloadNotifier.new,
     );
 
+/// Monotonic handoff request so cold-start, warm-resume, and re-entrant taps on
+/// auto-bill notifications open the target draft's confirm panel on `AutoBillPage`.
+typedef PendingAutoBillDraftOpen = ({int seq, int? draftId, String? captureId});
+
+final class PendingAutoBillDraftOpenNotifier
+    extends Notifier<PendingAutoBillDraftOpen> {
+  int _seq = 0;
+
+  @override
+  PendingAutoBillDraftOpen build() => (seq: 0, draftId: null, captureId: null);
+
+  void requestOpen({int? draftId, String? captureId}) {
+    final cleanCid = captureId?.trim();
+    final validDid = (draftId != null && draftId > 0) ? draftId : null;
+    final validCid = (cleanCid != null && cleanCid.isNotEmpty)
+        ? cleanCid
+        : null;
+    if (validDid == null && validCid == null) return;
+    _seq++;
+    state = (seq: _seq, draftId: validDid, captureId: validCid);
+  }
+
+  void push({int? draftId, String? captureId}) =>
+      requestOpen(draftId: draftId, captureId: captureId);
+
+  void consume({int? seq}) {
+    if (seq != null && state.seq != seq) return;
+    if (state.draftId == null && state.captureId == null) return;
+    state = (seq: state.seq, draftId: null, captureId: null);
+  }
+
+  void clear() => consume();
+}
+
+final pendingAutoBillDraftOpenProvider =
+    NotifierProvider<
+      PendingAutoBillDraftOpenNotifier,
+      PendingAutoBillDraftOpen
+    >(PendingAutoBillDraftOpenNotifier.new);
+
 final activeWidgetCountsProvider = FutureProvider<Map<DesktopWidgetKind, int>>((
   ref,
 ) async {
@@ -236,6 +289,16 @@ final overlayPermissionStatusProvider =
 final autoBillSettingsProvider = StreamProvider<AutoBillSettings>((ref) async* {
   final service = await ref.watch(autoBillServiceProvider.future);
   yield* service.watchSettings();
+});
+
+final customRegexRulesProvider = StreamProvider<List<CustomRegexExtractRule>>((
+  ref,
+) async* {
+  final db = await ref.watch(databaseProvider.future);
+  yield* (db.select(db.preferences)
+        ..where((t) => t.key.equals(autoBillSettingsPreferenceKey)))
+      .watchSingleOrNull()
+      .map((row) => parseCustomRegexRulesFromSettingsJson(row?.value));
 });
 
 final aiBillParserConfigProvider = StreamProvider<AiBillParserConfig>((
@@ -276,6 +339,29 @@ final ocrConfigProvider = StreamProvider<OcrEndpointConfig>((ref) async* {
 final ocrProviderInstanceProvider = StreamProvider<OcrProvider>((ref) async* {
   final service = await ref.watch(ocrServiceProvider.future);
   yield* service.watchProvider();
+});
+
+final speechEngineConfigProvider = StreamProvider<SpeechEngineConfig>((
+  ref,
+) async* {
+  final service = await ref.watch(ocrServiceProvider.future);
+  yield* service.watchSpeechConfig();
+});
+
+/// Returns `true` whenever voice input can run: either via native on-device STT
+/// (mobile / HarmonyOS) or via a configured custom HTTP STT endpoint + WAV capture
+/// (including on Windows / Linux / macOS desktop!).
+final speechInputAvailableProvider = FutureProvider<bool>((ref) async {
+  final config =
+      ref.watch(speechEngineConfigProvider).value ?? const SpeechEngineConfig();
+  final bridge = ref.watch(speechBridgeProvider);
+  if (config.mode == SpeechEngineMode.customHttp) {
+    if (!config.isCustomHttpConfigured) return false;
+    final wavCap = await bridge.getWavCaptureCapability();
+    return wavCap.supported;
+  }
+  final sttCap = await bridge.getCapability();
+  return sttCap.supported;
 });
 
 final mcpServerServiceProvider = FutureProvider<McpServerService>((ref) async {

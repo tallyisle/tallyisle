@@ -107,6 +107,10 @@
     {
       "name": "widget_no_data",
       "value": "開啟帐屿同步資料"
+    },
+    {
+      "name": "microphone_permission_reason",
+      "value": "僅在您按住或點擊說話進行語音記帳時使用麥克風"
     }
   ]
 }

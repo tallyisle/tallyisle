@@ -67,11 +67,16 @@ private final class DocumentPickerDelegateBox: NSObject,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     let ok = super.application(application, didFinishLaunchingWithOptions: launchOptions)
+    // Always instantiate ReminderBridge before didFinishLaunchingWithOptions returns
+    // so UNUserNotificationCenter.current().delegate is active on UIScene cold launch.
+    _ = ReminderBridge.shared
     if let controller = window?.rootViewController as? FlutterViewController {
       if fileChannel == nil {
         registerFileChannel(messenger: controller.binaryMessenger)
       }
       AutomationBridge.shared.attach(messenger: controller.binaryMessenger)
+      ReminderBridge.shared.attach(messenger: controller.binaryMessenger)
+      SpeechBridge.shared.attach(messenger: controller.binaryMessenger)
     }
     return ok
   }
@@ -81,6 +86,8 @@ private final class DocumentPickerDelegateBox: NSObject,
     let messenger = engineBridge.applicationRegistrar.messenger()
     registerFileChannel(messenger: messenger)
     AutomationBridge.shared.attach(messenger: messenger)
+    ReminderBridge.shared.attach(messenger: messenger)
+    SpeechBridge.shared.attach(messenger: messenger)
   }
 
   private func registerFileChannel(messenger: FlutterBinaryMessenger) {

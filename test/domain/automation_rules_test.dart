@@ -7,6 +7,8 @@ import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/auto_map_rules.dart';
 import 'package:tallyisle/domain/rules/ocr_bill_rules.dart';
 import 'package:tallyisle/domain/rules/smart_bill_nlp_rules.dart';
+import 'package:tallyisle/domain/rules/template_card_rules.dart'
+    show BankCardType;
 import 'package:tallyisle/domain/rules/url_scheme_rules.dart';
 
 void main() {
@@ -1795,6 +1797,11 @@ ChatGPT Plus 订阅
           ('_transferCuePattern', 'TRANSFER_CUE_REGEX'),
           ('_incomeAmountBeforeCuePattern', 'INCOME_AMOUNT_BEFORE_CUE_REGEX'),
           ('_expenseAmountBeforeCuePattern', 'EXPENSE_AMOUNT_BEFORE_CUE_REGEX'),
+          (
+            '_explicitExpenseCompletionPattern',
+            'EXPLICIT_EXPENSE_COMPLETION_REGEX',
+          ),
+          ('_explicitIncomingNoticePattern', 'EXPLICIT_INCOMING_NOTICE_REGEX'),
           ('_incomeCuePattern', 'INCOME_CUE_REGEX'),
           ('_payeeFieldPattern', 'PAYEE_FIELD_REGEX'),
         ];
@@ -1854,6 +1861,12 @@ ChatGPT Plus 订阅
         final transferCue = ktRegex('TRANSFER_CUE_REGEX');
         final incomeBeforeCue = ktRegex('INCOME_AMOUNT_BEFORE_CUE_REGEX');
         final expenseBeforeCue = ktRegex('EXPENSE_AMOUNT_BEFORE_CUE_REGEX');
+        final explicitExpenseCompletion = ktRegex(
+          'EXPLICIT_EXPENSE_COMPLETION_REGEX',
+        );
+        final explicitIncomingNotice = ktRegex(
+          'EXPLICIT_INCOMING_NOTICE_REGEX',
+        );
         final incomeCue = ktRegex('INCOME_CUE_REGEX');
         final payeeField = ktRegex('PAYEE_FIELD_REGEX');
 
@@ -2066,6 +2079,10 @@ ChatGPT Plus 订阅
               isIncome = true;
             } else if (expenseBeforeCue.hasMatch(sanitized)) {
               isIncome = false;
+            } else if (explicitExpenseCompletion.hasMatch(sanitized)) {
+              isIncome = false;
+            } else if (explicitIncomingNotice.hasMatch(sanitized)) {
+              isIncome = true;
             } else if (incomeCue.hasMatch(sanitized) &&
                 (!payeeField.hasMatch(sanitized) || pos)) {
               isIncome = true;
@@ -2122,6 +2139,26 @@ ChatGPT Plus 订阅
           ('cmb.pb', '招商银行\n您的奖品“0.8元消费返现券（满10元可用）”即将到期，请及时使用（如已使用，请忽略）'),
           ('com.tencent.mm', '张三\n今晚聚餐我先付款 180.00 元，回头AA'),
           ('com.eg.android.AlipayGphone', '交易提醒\n你有一笔13.20元的支出，点击领取2个支付宝积分。'),
+          // P2-RES-01: unsigned direction disambiguation
+          ('com.tencent.mm', '微信支付\n付款成功\n商品说明：工资条密封袋\n实付金额：¥15.00'),
+          ('com.tencent.mm', '微信收款商业版\n商家收款 ¥25.00\n商户名称：老张包子铺\n收款人：张三'),
+          ('com.eg.android.AlipayGphone', '支付宝通知\n二维码收款到账 ¥18.50\n商户名称：社区便利店'),
+          ('com.eg.android.AlipayGphone', '支付宝通知：通过商家收款码付款 ¥15.00，商户：早餐铺'),
+          ('cmb.pb', '【招商银行】您尾号8888储蓄卡转入人民币500.00元，收款人：王五'),
+          // Accessibility detail-page merged key-value cues
+          (
+            'com.tencent.mm',
+            '账单详情\n瑞幸咖啡\n-18.50\n当前状态：支付成功\n商品说明：生椰拿铁\n商户全称：瑞幸咖啡（北京）有限公司\n支付时间：2026-12-04 08:35:12\n支付方式：招商银行信用卡(8888)\n交易单号：4200001234',
+          ),
+          ('com.tencent.mm', '红包详情\n李四的红包\n8.88元\n当前状态：已存入零钱'),
+          (
+            'com.tencent.mm',
+            '收款详情\n+66.00\n当前状态：已收款\n创建时间：2026-12-04 10:20:00\n交易单号：100005678',
+          ),
+          (
+            'com.tencent.mm',
+            '退款详情\n瑞幸咖啡\n+18.50\n当前状态：已全额退款\n到账时间：2026-12-04 11:00:00\n交易单号：4200009999',
+          ),
         ];
 
         for (final (pkg, raw) in vectors) {
@@ -2231,6 +2268,370 @@ ChatGPT Plus 订阅
           isNull,
         );
         expect(tryResolvePureUiUrlSchemeRoute('tallyisle://unknown'), isNull);
+      },
+    );
+
+    test(
+      'P2-RES-01 unsigned direction disambiguation & accessibility detail-page cues',
+      () {
+        final now = DateTime(2026, 12, 4, 12, 0).millisecondsSinceEpoch;
+
+        // 1. Explicit payment completion header locks to expense even when item contains "工资"
+        final salaryBag = parsePaymentText(
+          '微信支付\n付款成功\n商品说明：工资条密封袋\n实付金额：¥15.00',
+          packageOrApp: 'com.tencent.mm',
+          fallbackNowMs: now,
+        )!;
+        expect(salaryBag.recordType, RecordType.expense);
+        expect(salaryBag.money.storageMinor, BigInt.from(1500));
+        expect(salaryBag.merchant, '工资条密封袋');
+
+        // 2. Explicit merchant collection / QR incoming / bank transfer-in stay income even with 商户名称： / 收款人：
+        final merchantCollect = parsePaymentText(
+          '微信收款助手\n商家收款 ¥25.00\n商户名称：老张早餐铺\n收款人：张三',
+          packageOrApp: 'com.tencent.mm',
+          fallbackNowMs: now,
+        )!;
+        expect(merchantCollect.recordType, RecordType.income);
+        expect(merchantCollect.money.storageMinor, BigInt.from(2500));
+        expect(merchantCollect.merchant, '老张早餐铺');
+
+        final qrCollect = parsePaymentText(
+          '二维码收款到账\n商户名称：便民小店\n收款金额：¥18.50',
+          packageOrApp: 'com.tencent.mm',
+          fallbackNowMs: now,
+        )!;
+        expect(qrCollect.recordType, RecordType.income);
+        expect(qrCollect.money.storageMinor, BigInt.from(1850));
+
+        final transferIn = parsePaymentText(
+          '【招商银行】您尾号8888账户转入人民币500.00元，收款人：王五',
+          packageOrApp: 'cmb.pb',
+          fallbackNowMs: now,
+        )!;
+        expect(transferIn.recordType, RecordType.income);
+        expect(transferIn.money.storageMinor, BigInt.from(50000));
+
+        // Paying via merchant QR code ("商家收款码") remains expense!
+        final payViaQrCode = parsePaymentText(
+          '支付宝通知：通过商家收款码付款 ¥15.00，商户：早餐铺',
+          packageOrApp: 'com.eg.android.AlipayGphone',
+          fallbackNowMs: now,
+        )!;
+        expect(payViaQrCode.recordType, RecordType.expense);
+
+        // 3. Accessibility detail-page merged key-value lines & completion statuses
+        final detailExpense = parsePaymentText(
+          '账单详情\n-18.50\n当前状态：支付成功\n商品说明：生椰拿铁\n商户全称：瑞幸咖啡（北京）有限公司\n支付方式：招商银行信用卡(8888)\n支付时间：2026-12-04 08:35:12\n交易单号：4200001234',
+          packageOrApp: 'com.tencent.mm',
+          fallbackNowMs: now,
+        )!;
+        expect(detailExpense.recordType, RecordType.expense);
+        expect(detailExpense.money.storageMinor, BigInt.from(1850));
+        expect(detailExpense.merchant, '生椰拿铁');
+        expect(detailExpense.accountHint1, '招商银行信用卡(8888)');
+        expect(detailExpense.cardTail, '8888');
+        expect(
+          detailExpense.recordTimeMs,
+          DateTime(2026, 12, 4, 8, 35, 12).millisecondsSinceEpoch,
+        );
+
+        final redPacketDetail = parsePaymentText(
+          '红包详情\n李四的红包\n8.88元\n当前状态：已存入零钱',
+          packageOrApp: 'com.tencent.mm',
+          fallbackNowMs: now,
+        )!;
+        expect(redPacketDetail.recordType, RecordType.income);
+        expect(redPacketDetail.money.storageMinor, BigInt.from(888));
+
+        final fullRefundDetail = parsePaymentText(
+          '退款详情\n商户全称：肯德基餐厅\n+28.50\n当前状态：已全额退款\n到账时间：2026-12-04 11:20:00\n交易单号：4200009999',
+          packageOrApp: 'com.tencent.mm',
+          fallbackNowMs: now,
+        )!;
+        expect(fullRefundDetail.recordType, RecordType.income);
+        expect(fullRefundDetail.isRefund, isTrue);
+        expect(fullRefundDetail.merchant, '肯德基餐厅');
+
+        // Native XML / Kotlin / Swift guard checks
+        final a11yXml = File(
+          'android/app/src/main/res/xml/accessibility_service_config.xml',
+        ).readAsStringSync();
+        expect(a11yXml, contains('flagRetrieveInteractiveWindows'));
+        expect(
+          a11yXml,
+          contains('android:canRequestEnhancedWebAccessibility="true"'),
+        );
+
+        final a11yKt = File(
+          'android/app/src/main/kotlin/com/tallyisle/app/AutoBillAccessibilityService.kt',
+        ).readAsStringSync();
+        expect(a11yKt, contains('MAX_COLLECTED_LINES = 140'));
+        expect(a11yKt, contains('isEligibleAccessibilityWindow'));
+        expect(a11yKt, contains('isBillListWindow'));
+
+        final notifierKt = File(
+          'android/app/src/main/kotlin/com/tallyisle/app/AutoBillPromptNotifier.kt',
+        ).readAsStringSync();
+        expect(
+          notifierKt,
+          contains(
+            r'$ROUTE_AUTO_BILL?captureId=${android.net.Uri.encode(event.captureId)}',
+          ),
+        );
+
+        final intentsSwift = File(
+          'ios/Runner/TallyAppIntents.swift',
+        ).readAsStringSync();
+        expect(intentsSwift.contains('UNMutableNotificationContent'), isFalse);
+      },
+    );
+
+    test(
+      'CustomRegexExtractRule engine: named/indexed groups, sandbox tester, validation, and pre-Layer-2 priority',
+      () {
+        final now = DateTime(2026, 12, 4, 15, 0).millisecondsSinceEpoch;
+        const namedRule = CustomRegexExtractRule(
+          id: 'rural_credit_1',
+          name: '地方农信专属动账',
+          sourceFilter: 'com.android.mms,短信',
+          pattern:
+              r'农信快讯：卡(?<account>\d{4})在【(?<merchant>[^】]+)】发生(?<currency>USD|CNY)?(?<amount>\d+(?:\.\d{1,2})?)，减免(?<discount>\d+(?:\.\d{1,2})?)，时点(?<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})',
+          fixedRecordType: 'expense',
+        );
+
+        final jsonRoundTrip = CustomRegexExtractRule.fromJson(
+          namedRule.toJson(),
+        );
+        expect(jsonRoundTrip, namedRule);
+
+        // Sandbox tester succeeds without sourceApp or with matching sourceApp
+        const sample =
+            '农信快讯：卡6688在【老乡鸡快餐】发生CNY25.00，减免3.50，时点2026-12-04 12:15:30';
+        final testHit = testCustomRegexRule(namedRule, sample, nowMs: now);
+        expect(testHit.matched, isTrue);
+        expect(testHit.parsed!.money.storageMinor, BigInt.from(2500));
+        expect(testHit.parsed!.discount?.storageMinor, BigInt.from(350));
+        expect(testHit.parsed!.merchant, '老乡鸡快餐');
+        expect(testHit.parsed!.accountHint1, '6688');
+        expect(testHit.parsed!.cardTail, '6688');
+        expect(
+          testHit.parsed!.recordTimeMs,
+          DateTime(2026, 12, 4, 12, 15, 30).millisecondsSinceEpoch,
+        );
+
+        // Non-matching text failed by built-in strict parser succeeds when custom rule is active
+        const obscureBankText = '内部饭卡扣费回执#商户=园区一食堂#扣款=14.80';
+        expect(
+          parsePaymentText(
+            obscureBankText,
+            packageOrApp: 'com.icbc',
+            fallbackNowMs: now,
+            strictness: AutoBillCaptureStrictness.strict,
+          ),
+          isNull,
+        );
+        const indexedRule = CustomRegexExtractRule(
+          id: 'canteen_idx',
+          name: '饭卡回执',
+          pattern: r'商户=([^#]+)#扣款=(\d+\.\d{2})',
+          fixedRecordType: 'expense',
+          merchantGroup: 1,
+          amountGroup: 2,
+        );
+        final viaCustom = parsePaymentText(
+          obscureBankText,
+          packageOrApp: 'com.icbc',
+          fallbackNowMs: now,
+          strictness: AutoBillCaptureStrictness.strict,
+          customRegexRules: const [indexedRule],
+        )!;
+        expect(viaCustom.money.storageMinor, BigInt.from(1480));
+        expect(viaCustom.merchant, '园区一食堂');
+
+        // OTP & excludedKeywords still block BEFORE customRegexRules!
+        expect(
+          parsePaymentText(
+            '验证码123456 商户=园区一食堂#扣款=14.80',
+            fallbackNowMs: now,
+            customRegexRules: const [indexedRule],
+          ),
+          isNull,
+        );
+        expect(
+          parsePaymentText(
+            obscureBankText,
+            fallbackNowMs: now,
+            excludedKeywords: const ['内部饭卡'],
+            customRegexRules: const [indexedRule],
+          ),
+          isNull,
+        );
+
+        // Validation & normalization caps (max 50 rules, <= 500 pattern len, invalid syntax skipped)
+        expect(
+          () => validateCustomRegexExtractRule(
+            const CustomRegexExtractRule(
+              id: 'bad',
+              name: '坏正则',
+              pattern: '[unclosed',
+            ),
+          ),
+          throwsA(isA<Failure>()),
+        );
+        expect(
+          () => validateCustomRegexExtractRule(
+            CustomRegexExtractRule(
+              id: 'long',
+              name: '超长正则',
+              pattern: 'a' * 501,
+            ),
+          ),
+          throwsA(isA<Failure>()),
+        );
+        final many = List.generate(
+          60,
+          (i) => CustomRegexExtractRule(
+            id: 'r_$i',
+            name: 'Rule $i',
+            pattern: 'amt=(\\d+)',
+          ).toJson(),
+        );
+        final normalized = normalizeCustomRegexExtractRules([
+          ...many,
+          {'id': 'broken', 'name': 'Broken', 'pattern': '(unclosed'},
+        ]);
+        expect(normalized, hasLength(maxCustomRegexRuleCount));
+      },
+    );
+
+    test(
+      'matchBankCardOrAssetByTail claims via bank_card (Priority 1) & Asset name (Priority 2) with bank-alias & card-kind disambiguation',
+      () {
+        const assets = <AssetTailCandidate>[
+          AssetTailCandidate(id: 1, name: '日常工资卡', type: AssetType.normal),
+          AssetTailCandidate(id: 2, name: '招行生活卡', type: AssetType.credit),
+          AssetTailCandidate(id: 3, name: '工行备用卡', type: AssetType.normal),
+          AssetTailCandidate(
+            id: 4,
+            name: '建设银行储蓄卡(6677)',
+            type: AssetType.normal,
+          ),
+          AssetTailCandidate(
+            id: 5,
+            name: '建设银行信用卡(6677)',
+            type: AssetType.credit,
+          ),
+        ];
+        const bankCards = <BankCardTailCandidate>[
+          BankCardTailCandidate(
+            id: 101,
+            cardType: BankCardType.debit,
+            cardName: '招商银行一卡通',
+            cardNo: '6225 8810 1234 8888',
+            cardAssetId: 1,
+          ),
+          BankCardTailCandidate(
+            id: 102,
+            cardType: BankCardType.credit,
+            cardName: '招商银行经典白',
+            cardNo: '4392-2500-9999-8888',
+            cardAssetId: 2,
+          ),
+          BankCardTailCandidate(
+            id: 103,
+            cardType: BankCardType.debit,
+            cardName: '工商银行储蓄卡',
+            cardNo: '6222020011118888',
+            cardAssetId: 3,
+          ),
+        ];
+
+        // Priority 1a: Disambiguates 3 cards sharing tail 8888 using bank alias ("招行" <-> "招商银行") + card kind ("信用卡")
+        expect(
+          matchBankCardOrAssetByTail(
+            rawHint: '招行信用卡(8888)',
+            bankCards: bankCards,
+            assets: assets,
+          ),
+          2,
+        );
+        expect(
+          matchBankCardOrAssetByTail(
+            rawHint: '招行储蓄卡(8888)',
+            bankCards: bankCards,
+            assets: assets,
+          ),
+          1,
+        );
+        expect(
+          matchBankCardOrAssetByTail(
+            rawHint: '工行(8888)',
+            bankCards: bankCards,
+            assets: assets,
+          ),
+          3,
+        );
+
+        // Priority 1b: Still ambiguous (both CMB debit & credit end in 8888, no card kind cue) -> returns null!
+        expect(
+          matchBankCardOrAssetByTail(
+            rawHint: '招商银行(8888)',
+            bankCards: bankCards,
+            assets: assets,
+          ),
+          isNull,
+        );
+
+        // Bank conflict -> returns null instead of claiming wrong bank's card
+        expect(
+          matchBankCardOrAssetByTail(
+            rawHint: '中国银行(6677)',
+            bankCards: bankCards,
+            assets: assets,
+          ),
+          isNull,
+        );
+
+        // Priority 2: Asset name containing tail 6677 disambiguated by card kind
+        expect(
+          matchBankCardOrAssetByTail(
+            rawHint: '建行信用卡(6677)',
+            bankCards: bankCards,
+            assets: assets,
+          ),
+          5,
+        );
+        expect(
+          matchBankCardOrAssetByTail(
+            rawHint: '建行借记卡(6677)',
+            bankCards: bankCards,
+            assets: assets,
+          ),
+          4,
+        );
+        // Ambiguous without card kind -> null
+        expect(
+          matchBankCardOrAssetByTail(
+            rawHint: '尾号6677',
+            bankCards: bankCards,
+            assets: assets,
+          ),
+          isNull,
+        );
+
+        // AutoBillDraft.captureId ('cid') round-trip
+        final draft = AutoBillDraft(
+          money: Money.minor(BigInt.from(1850)),
+          recordTimeMs: 1762845000000,
+          sourceApp: 'com.tencent.mm',
+          captureId: 'cap_1762845000000_1_abc',
+        );
+        final parsedDraft = AutoBillDraft.parse(
+          draft.encode(),
+          fallbackNowMs: 1762845000000,
+        );
+        expect(parsedDraft.captureId, 'cap_1762845000000_1_abc');
       },
     );
   });

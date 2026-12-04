@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' show AppExitResponse, PointerDeviceKind;
 
+import 'package:drift/drift.dart' show TableUpdate, TableUpdateQuery;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -240,7 +241,10 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   StreamSubscription<AutoBillPromptActionEvent>? _promptActionSub;
   StreamSubscription<SyncBackoffState>? _backoffStateSub;
   StreamSubscription<DatabaseReplaceEvent>? _dbReplacedSub;
+  StreamSubscription<Set<TableUpdate>>? _reminderTableUpdatesSub;
+  Timer? _reminderResyncDebounceTimer;
   AppDatabase? _subscribedDb;
+  final Set<String> _suppressedNotificationCaptureIds = <String>{};
   final List<String> _deferredLaunchRoutes = <String>[];
   final List<String> _deferredDeepLinks = <String>[];
   final List<AutoBillSharedPayload> _deferredSharedPayloads =
@@ -288,13 +292,57 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
 
   void _attachDatabaseReplaceListenerIfNeeded(AppDatabase? db) {
     if (_disposed || !mounted || db == null) return;
-    if (identical(_subscribedDb, db) && _dbReplacedSub != null) return;
+    if (identical(_subscribedDb, db) &&
+        _dbReplacedSub != null &&
+        _reminderTableUpdatesSub != null) {
+      return;
+    }
+    _reminderResyncDebounceTimer?.cancel();
+    _reminderResyncDebounceTimer = null;
     unawaited(_dbReplacedSub?.cancel());
+    unawaited(_reminderTableUpdatesSub?.cancel());
     _subscribedDb = db;
     _dbReplacedSub = db.watchDatabaseReplaced().listen((event) {
       if (_disposed || !mounted) return;
       unawaited(_handleRootDatabaseReplaced(db, event));
     });
+    _reminderTableUpdatesSub = db
+        .tableUpdates(
+          TableUpdateQuery.onAllTables([
+            db.assets,
+            db.records,
+            db.recordPeriods,
+            db.installments,
+            db.preferences,
+          ]),
+        )
+        .listen(_onReminderWatchedTablesUpdated);
+  }
+
+  void _onReminderWatchedTablesUpdated(Set<TableUpdate> _) {
+    if (_disposed || !mounted || _syncRunning) return;
+    if (_schedulerService?.isSuppressingTableChangeTriggers == true) {
+      _reminderResyncDebounceTimer?.cancel();
+      _reminderResyncDebounceTimer = null;
+      return;
+    }
+    _reminderResyncDebounceTimer?.cancel();
+    _reminderResyncDebounceTimer = Timer(const Duration(milliseconds: 800), () {
+      _reminderResyncDebounceTimer = null;
+      if (_disposed || !mounted) return;
+      unawaited(_resyncRemindersBestEffort());
+    });
+  }
+
+  Future<void> _resyncRemindersBestEffort() async {
+    if (_disposed || !mounted) return;
+    try {
+      final service = await ref.read(reminderServiceProvider.future);
+      if (_disposed || !mounted) return;
+      await service.resyncAll();
+    } catch (_) {
+      // Non-blocking debounced due-reminder sync.
+    }
   }
 
   Future<void> _handleRootDatabaseReplaced(
@@ -872,10 +920,36 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     return top;
   }
 
+  void _recordClickedAutoBillCaptureId(String captureId) {
+    if (_suppressedNotificationCaptureIds.length >= 32) {
+      _suppressedNotificationCaptureIds.remove(
+        _suppressedNotificationCaptureIds.first,
+      );
+    }
+    _suppressedNotificationCaptureIds.add(captureId);
+  }
+
   void _handleLaunchRoute(String? route) {
     if (_disposed || !mounted || route == null || route.isEmpty) return;
     _didHandleStartupExternalLaunch = true;
+    final targetUri = Uri.tryParse(route);
+    var requestedAutoBillDraftOpen = false;
+    if (targetUri != null && targetUri.path == autoBillHubRoute) {
+      final draftId = int.tryParse(targetUri.queryParameters['draftId'] ?? '');
+      final rawCid = targetUri.queryParameters['captureId']?.trim();
+      final captureId = (rawCid != null && rawCid.isNotEmpty) ? rawCid : null;
+      if ((draftId != null && draftId > 0) || captureId != null) {
+        requestedAutoBillDraftOpen = true;
+        if (captureId != null) {
+          _recordClickedAutoBillCaptureId(captureId);
+        }
+        ref
+            .read(pendingAutoBillDraftOpenProvider.notifier)
+            .requestOpen(draftId: draftId, captureId: captureId);
+      }
+    }
     final currentUri = _currentTopRouteUri;
+    final effectiveUri = _effectiveTopRouteUri;
     final current = currentUri.toString();
     final replaceAutoOpenedEditor =
         _autoOpenedStartupRecordEditor &&
@@ -885,7 +959,11 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       _autoOpenedStartupRecordEditor = false;
       _userInteractedWithAutoOpenedEditor = false;
       if (current == route) return;
-    } else if (current == route || _effectiveTopRouteUri.toString() == route) {
+    } else if (requestedAutoBillDraftOpen &&
+        (currentUri.path == autoBillHubRoute ||
+            effectiveUri.path == autoBillHubRoute)) {
+      return;
+    } else if (current == route || effectiveUri.toString() == route) {
       return;
     }
     if (route == '/' ||
@@ -975,6 +1053,11 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       final service = await ref.read(autoBillServiceProvider.future);
       if (_disposed || !mounted) return;
       final forceDraftOnly = startedInBackground || _isBackgroundedLifecycle;
+      final evCid = event.captureId?.trim();
+      final suppressPrompt =
+          evCid != null &&
+          evCid.isNotEmpty &&
+          _suppressedNotificationCaptureIds.remove(evCid);
       if (forceDraftOnly) {
         final backupSvc = await ref.read(tallyBackupServiceProvider.future);
         if (_disposed || !mounted) return;
@@ -983,10 +1066,15 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
             event,
             index: _capturedEventSeq++,
             forceDraftOnly: true,
+            suppressPrompt: suppressPrompt,
           ),
         );
       } else {
-        await service.ingestCapturedEvent(event, index: _capturedEventSeq++);
+        await service.ingestCapturedEvent(
+          event,
+          index: _capturedEventSeq++,
+          suppressPrompt: suppressPrompt,
+        );
       }
     } catch (_) {
       // Non-blocking capture event ingestion.
@@ -1118,14 +1206,23 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
         }
       }
       if (await _isAppLockedNow()) return;
+      final suppressedIds = _suppressedNotificationCaptureIds.isEmpty
+          ? null
+          : Set<String>.of(_suppressedNotificationCaptureIds);
+      _suppressedNotificationCaptureIds.clear();
       if (_isBackgroundedLifecycle) {
         final backupSvc = await ref.read(tallyBackupServiceProvider.future);
         if (_disposed || !mounted) return;
         await backupSvc.runInBackgroundCaptureScope(
-          () => service.ingestCapturedEvents(forceDraftOnly: true),
+          () => service.ingestCapturedEvents(
+            forceDraftOnly: true,
+            suppressNotificationCaptureIds: suppressedIds,
+          ),
         );
       } else {
-        await service.ingestCapturedEvents();
+        await service.ingestCapturedEvents(
+          suppressNotificationCaptureIds: suppressedIds,
+        );
       }
       if (_disposed || !mounted) return;
       final notif = await service.getNotificationListenerStatus();
@@ -1465,6 +1562,8 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
 
         // ⑤ System Reminder Re-sync:
         await safeStep(() async {
+          _reminderResyncDebounceTimer?.cancel();
+          _reminderResyncDebounceTimer = null;
           final service = await ref.read(reminderServiceProvider.future);
           if (_disposed || !mounted) return;
           await service.resyncAll();
@@ -1506,6 +1605,10 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     unawaited(mcpService?.stop());
     unawaited(_backoffStateSub?.cancel());
     _backoffStateSub = null;
+    _reminderResyncDebounceTimer?.cancel();
+    _reminderResyncDebounceTimer = null;
+    unawaited(_reminderTableUpdatesSub?.cancel());
+    _reminderTableUpdatesSub = null;
     unawaited(_dbReplacedSub?.cancel());
     _dbReplacedSub = null;
     _subscribedDb = null;

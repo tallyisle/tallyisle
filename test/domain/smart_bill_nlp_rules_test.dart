@@ -425,5 +425,187 @@ void main() {
         expect(paySalaryOut!.recordType, RecordType.expense);
       },
     );
+
+    test(
+      'colloquial dual-account spoken transfer syntax (forward, 把, preposition repay/top-up, target-first repay)',
+      () {
+        const assets = <String>[
+          '招商银行储蓄卡',
+          '招商银行信用卡',
+          '工商银行储蓄卡',
+          '建设银行储蓄卡',
+          '微信零钱',
+          '零钱通',
+          '余额宝',
+        ];
+
+        final fwd1 = parseNaturalLanguageBill(
+          '招行储蓄卡转零钱通1000',
+          nowMs: nowMs,
+          assetNames: assets,
+        )!;
+        expect(fwd1.recordType, RecordType.transfer);
+        expect(fwd1.assetHint, '招商银行储蓄卡');
+        expect(fwd1.toAssetHint, '零钱通');
+        expect(fwd1.money.storageMinor, BigInt.from(100000));
+
+        final fwdBa = parseNaturalLanguageBill(
+          '把余额宝的500转微信',
+          nowMs: nowMs,
+          assetNames: assets,
+        )!;
+        expect(fwdBa.recordType, RecordType.transfer);
+        expect(fwdBa.assetHint, '余额宝');
+        expect(fwdBa.toAssetHint, '微信零钱');
+        expect(fwdBa.money.storageMinor, BigInt.from(50000));
+
+        final fwdFromTo = parseNaturalLanguageBill(
+          '从工行卡转2000到建行卡',
+          nowMs: nowMs,
+          assetNames: assets,
+        )!;
+        expect(fwdFromTo.recordType, RecordType.transfer);
+        expect(fwdFromTo.assetHint, '工商银行储蓄卡');
+        expect(fwdFromTo.toAssetHint, '建设银行储蓄卡');
+        expect(fwdFromTo.money.storageMinor, BigInt.from(200000));
+
+        final withdraw = parseNaturalLanguageBill(
+          '微信零钱提现800到招行卡',
+          nowMs: nowMs,
+          assetNames: const ['微信零钱', '招商银行储蓄卡'],
+        )!;
+        expect(withdraw.recordType, RecordType.transfer);
+        expect(withdraw.assetHint, '微信零钱');
+        expect(withdraw.toAssetHint, '招商银行储蓄卡');
+        expect(withdraw.money.storageMinor, BigInt.from(80000));
+
+        final prepRepay = parseNaturalLanguageBill(
+          '用招行储蓄卡还招行信用卡3500',
+          nowMs: nowMs,
+          assetNames: assets,
+        )!;
+        expect(prepRepay.recordType, RecordType.transfer);
+        expect(prepRepay.assetHint, '招商银行储蓄卡');
+        expect(prepRepay.toAssetHint, '招商银行信用卡');
+        expect(prepRepay.money.storageMinor, BigInt.from(350000));
+
+        final prepTopUp = parseNaturalLanguageBill(
+          '拿微信给零钱通充200',
+          nowMs: nowMs,
+          assetNames: assets,
+        )!;
+        expect(prepTopUp.recordType, RecordType.transfer);
+        expect(prepTopUp.assetHint, '微信零钱');
+        expect(prepTopUp.toAssetHint, '零钱通');
+        expect(prepTopUp.money.storageMinor, BigInt.from(20000));
+
+        final targetFirstRepay = parseNaturalLanguageBill(
+          '招行信用卡还款3500从招行储蓄卡扣',
+          nowMs: nowMs,
+          assetNames: assets,
+        )!;
+        expect(targetFirstRepay.recordType, RecordType.transfer);
+        expect(targetFirstRepay.assetHint, '招商银行储蓄卡');
+        expect(targetFirstRepay.toAssetHint, '招商银行信用卡');
+        expect(targetFirstRepay.money.storageMinor, BigInt.from(350000));
+
+        // Without user assetNames list, raw spoken hints still disambiguate cleanly.
+        final rawRepay = parseNaturalLanguageBill(
+          '招行信用卡还款3500从招行储蓄卡扣',
+          nowMs: nowMs,
+        )!;
+        expect(rawRepay.recordType, RecordType.transfer);
+        expect(rawRepay.assetHint, '招行储蓄卡');
+        expect(rawRepay.toAssetHint, '招行信用卡');
+      },
+    );
+
+    test(
+      'AutoBillSettings voice fields and forward-compatible customRegexRules round-trip',
+      () {
+        const defaults = AutoBillSettings();
+        expect(defaults.voiceLongPressQuickRecord, isTrue);
+        expect(defaults.voiceAutoConfirmWhenComplete, isFalse);
+        expect(defaults.voiceKeepRawTranscriptRemark, isFalse);
+
+        const rawWithCustomRegex =
+            '{"v":1,"enableNotificationCapture":true,"customRegexRules":[{"id":"cmb1","name":"招行专属","pattern":"消费(?<amount>\\\\d+\\\\.\\\\d{2})"}]}';
+        final parsed = AutoBillSettings.parse(rawWithCustomRegex);
+        final updated = parsed.copyWith(
+          voiceLongPressQuickRecord: false,
+          voiceAutoConfirmWhenComplete: true,
+          voiceKeepRawTranscriptRemark: true,
+        );
+        final reEncoded = updated.encode();
+        expect(reEncoded, contains('"customRegexRules"'));
+        expect(reEncoded, contains('"id":"cmb1"'));
+        final roundTripped = AutoBillSettings.parse(reEncoded);
+        expect(roundTripped, equals(updated));
+        expect(roundTripped.voiceLongPressQuickRecord, isFalse);
+        expect(roundTripped.voiceAutoConfirmWhenComplete, isTrue);
+        expect(roundTripped.voiceKeepRawTranscriptRemark, isTrue);
+      },
+    );
+
+    test(
+      'Multi-protocol AiBillParserConfig, 8 presets, customHeaders, and customPrompt',
+      () {
+        expect(aiProviderPresets, hasLength(8));
+        for (final preset in aiProviderPresets) {
+          expect(preset.baseUrl, startsWith('http'));
+          expect(preset.exampleModel, isNotEmpty);
+        }
+
+        const claudeCfg = AiBillParserConfig(
+          enabled: true,
+          protocol: AiApiProtocol.anthropicMessages,
+          baseUrl: 'https://api.anthropic.com/',
+          apiKey: 'sk-ant-test',
+          model: 'claude-3-5-haiku-latest',
+          customPrompt: '  瑞幸咖啡归入零食饮料  ',
+          customHeaders: {'X-Trace-Id': 'trace-1'},
+        );
+        expect(
+          claudeCfg.resolveEndpointUri().toString(),
+          'https://api.anthropic.com/v1/messages',
+        );
+        expect(
+          AiBillParserConfig.parse(claudeCfg.encode()),
+          claudeCfg.validated(),
+        );
+
+        const geminiCfg = AiBillParserConfig(
+          enabled: true,
+          protocol: AiApiProtocol.geminiGenerateContent,
+          baseUrl: 'https://generativelanguage.googleapis.com',
+          apiKey: 'gm-key',
+          model: 'models/gemini-2.0-flash',
+        );
+        expect(
+          geminiCfg.resolveEndpointUri().toString(),
+          'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
+        );
+
+        const ollamaCfg = AiBillParserConfig(
+          enabled: true,
+          protocol: AiApiProtocol.ollamaChat,
+          baseUrl: 'http://127.0.0.1:11434',
+          model: 'qwen2.5:7b',
+        );
+        expect(ollamaCfg.isConfigured, isTrue);
+        expect(
+          ollamaCfg.resolveEndpointUri().toString(),
+          'http://127.0.0.1:11434/api/chat',
+        );
+
+        final msgs = buildAiBillParserMessages(
+          '瑞幸生椰拿铁 9.9',
+          nowMs: nowMs,
+          customPrompt: '瑞幸一律归为咖啡茶饮，默认微信零钱',
+        );
+        expect(msgs.first['content'], contains('瑞幸一律归为咖啡茶饮'));
+        expect(msgs.first['content'], contains('{"bills":[]}'));
+      },
+    );
   });
 }

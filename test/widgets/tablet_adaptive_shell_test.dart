@@ -404,7 +404,7 @@ void main() {
         dialogSize.height,
         lessThanOrEqualTo(kTabletRecordDialogMaxHeight),
       );
-      await tester.tap(find.byType(BackButton).last);
+      await tester.tap(find.byType(CloseButton).last);
       await _settle(tester);
       expect(recordDialog, findsNothing);
 
@@ -644,7 +644,7 @@ void main() {
       );
       expect(dialogBox.constraints.maxHeight, kTabletRecordDialogMaxHeight);
 
-      await tester.tap(find.byType(BackButton).last);
+      await tester.tap(find.byType(CloseButton).last);
       await _settle(tester);
 
       // 500x1024 iPad Split View: falls back to 5-slot bottom bar

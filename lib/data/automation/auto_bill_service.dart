@@ -10,6 +10,7 @@ import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart'
     show RateTable, normalizeCurrency;
 import '../../domain/rules/auto_map_rules.dart';
+import '../../domain/rules/category_lexicon_rules.dart';
 import '../../domain/rules/currency_rates.dart'
     show baseCurrency, billSnapshot, transferSnapshot;
 import '../../domain/rules/record_keypad_calc.dart' show maxKeypadAmountMinor;
@@ -273,15 +274,32 @@ final class AutoBillService {
     required String commandId,
     required AutoBillSettings settings,
   }) async {
+    final encodedSettings = settings.encode();
     final saved = await _command(
       commandId,
-      ['auto-bill-save-settings-v1', settings.encode()],
+      ['auto-bill-save-settings-v1', encodedSettings],
       () async {
-        await _writePreference(
-          autoBillSettingsPreferenceKey,
-          settings.encode(),
-        );
-        return settings.encode();
+        var jsonToStore = encodedSettings;
+        final prevRaw = await _readPreference(autoBillSettingsPreferenceKey);
+        if (prevRaw != null && prevRaw.trim().isNotEmpty) {
+          try {
+            final prevMap = jsonDecode(prevRaw);
+            final nextMap = jsonDecode(encodedSettings);
+            if (prevMap is Map &&
+                nextMap is Map &&
+                prevMap.containsKey('customRegexRules') &&
+                !nextMap.containsKey('customRegexRules')) {
+              jsonToStore = jsonEncode(<String, Object?>{
+                for (final e in nextMap.entries) '${e.key}': e.value,
+                'customRegexRules': prevMap['customRegexRules'],
+              });
+            }
+          } on FormatException {
+            // Keep encodedSettings as-is.
+          }
+        }
+        await _writePreference(autoBillSettingsPreferenceKey, jsonToStore);
+        return jsonToStore;
       },
       AutoBillSettings.parse,
     );
@@ -289,10 +307,65 @@ final class AutoBillService {
     return saved;
   }
 
+  /// Reads normalized user custom offline regex rules from
+  /// `ti_preference['auto_bill_settings']`.
+  Future<List<CustomRegexExtractRule>> getCustomRegexRules() => guardDatabase(
+    () => _readPreference(autoBillSettingsPreferenceKey),
+  ).then(parseCustomRegexRulesFromSettingsJson);
+
+  /// Validates, persists [rules] into `ti_preference['auto_bill_settings']`
+  /// (`customRegexRules` JSON array), and syncs native Android capture config.
+  Future<List<CustomRegexExtractRule>> saveCustomRegexRules({
+    required String commandId,
+    required List<CustomRegexExtractRule> rules,
+  }) async {
+    final normalized = normalizeCustomRegexExtractRules(rules, strict: true);
+    final rulesJson = [for (final r in normalized) r.toJson()];
+    final saved = await _command(
+      commandId,
+      ['auto-bill-save-custom-regex-v1', rulesJson],
+      () async {
+        final prevRaw = await _readPreference(autoBillSettingsPreferenceKey);
+        Map<String, Object?> merged;
+        try {
+          final decoded = prevRaw == null || prevRaw.trim().isEmpty
+              ? null
+              : jsonDecode(prevRaw);
+          if (decoded is Map) {
+            merged = <String, Object?>{
+              for (final e in decoded.entries) '${e.key}': e.value,
+            };
+          } else {
+            merged =
+                jsonDecode(const AutoBillSettings().encode())
+                    as Map<String, Object?>;
+          }
+        } on FormatException {
+          merged =
+              jsonDecode(const AutoBillSettings().encode())
+                  as Map<String, Object?>;
+        }
+        merged['customRegexRules'] = rulesJson;
+        await _writePreference(
+          autoBillSettingsPreferenceKey,
+          jsonEncode(merged),
+        );
+        return jsonEncode(rulesJson);
+      },
+      (raw) => normalizeCustomRegexExtractRules(jsonDecode(raw) as List),
+    );
+    await syncNativeConfig();
+    return saved;
+  }
+
   /// Pushes current settings + category/asset pick lists to native.
   Future<bool> syncNativeConfig({AutoBillSettings? settings}) async {
     try {
-      final effective = settings ?? await getSettings();
+      final rawPref = await guardDatabase(
+        () => _readPreference(autoBillSettingsPreferenceKey),
+      );
+      final effective = settings ?? AutoBillSettings.parse(rawPref);
+      final customRegexRules = parseCustomRegexRulesFromSettingsJson(rawPref);
       final config = await guardDatabase(() async {
         final book = await _resolveBook(null);
         final cats =
@@ -324,6 +397,7 @@ final class AutoBillService {
             effective.excludedKeywords,
           ),
           monitoredPackages: effective.effectiveMonitoredPackages,
+          customRegexRules: [for (final r in customRegexRules) r.toJson()],
           categories: [
             for (final c in visibleCats)
               if (c.type == RecordType.expense || c.type == RecordType.income)
@@ -442,15 +516,31 @@ final class AutoBillService {
     bool allowNonPaymentSkip = false,
     bool? allowColloquialFallback,
     String? channel,
+    String? captureId,
     bool allowAutoConfirm = true,
     bool dispatchPrompt = true,
   }) async {
     final normalizedChannel = channel?.trim().isEmpty ?? true
         ? null
         : channel!.trim();
-    final effectiveAllowFallbacks =
+    final cleanCaptureId = captureId?.trim().isEmpty ?? true
+        ? null
+        : captureId!.trim();
+    final effectiveAllowColloquial =
         allowColloquialFallback ?? !allowNonPaymentSkip;
-    final settings = await getSettings();
+    // P3-02: Background `app_intent` must NEVER invoke external AI endpoints on
+    // rejected/missed texts; AI fallback is reserved for interactive smart parse.
+    final effectiveAllowAi =
+        effectiveAllowColloquial &&
+        normalizedChannel != captureChannelAppIntent &&
+        !allowNonPaymentSkip;
+    final rawSettingsJson = await guardDatabase(
+      () => _readPreference(autoBillSettingsPreferenceKey),
+    );
+    final settings = AutoBillSettings.parse(rawSettingsJson);
+    final customRegexRules = parseCustomRegexRulesFromSettingsJson(
+      rawSettingsJson,
+    );
     final normalizedExcluded = normalizeAutoBillExcludedKeywords(
       settings.excludedKeywords,
     );
@@ -464,6 +554,8 @@ final class AutoBillService {
       allowAutoConfirm,
       settings.captureStrictness.wireKey,
       if (normalizedExcluded.isNotEmpty) normalizedExcluded,
+      if (customRegexRules.isNotEmpty)
+        [for (final r in customRegexRules) r.toJson()],
       if (allowColloquialFallback != null)
         'colloquial:$allowColloquialFallback',
     ];
@@ -475,9 +567,11 @@ final class AutoBillService {
       rawText,
       packageName: packageName,
       fallbackMs: fallbackMs,
-      allowFallbacks: effectiveAllowFallbacks,
+      allowColloquialFallback: effectiveAllowColloquial,
+      allowAiFallback: effectiveAllowAi,
       strictness: settings.captureStrictness,
       excludedKeywords: normalizedExcluded,
+      customRegexRules: customRegexRules,
     );
 
     var executed = false;
@@ -495,6 +589,7 @@ final class AutoBillService {
           candidate,
           innerCommandSeed: commandId,
           channel: normalizedChannel,
+          captureId: cleanCaptureId,
           captureMs: capturedAtMs ?? candidate.recordTimeMs,
           allowAutoConfirm: allowAutoConfirm,
         );
@@ -566,9 +661,11 @@ final class AutoBillService {
     String rawText, {
     required String? packageName,
     required int fallbackMs,
-    required bool allowFallbacks,
+    required bool allowColloquialFallback,
+    required bool allowAiFallback,
     required AutoBillCaptureStrictness strictness,
     List<String> excludedKeywords = const [],
+    List<CustomRegexExtractRule> customRegexRules = const [],
   }) async {
     final normalized = rawText.replaceAll('\r\n', '\n').trim();
     if (normalized.isEmpty) return null;
@@ -581,9 +678,10 @@ final class AutoBillService {
       fallbackNowMs: fallbackMs,
       strictness: strictness,
       excludedKeywords: excludedKeywords,
+      customRegexRules: customRegexRules,
     );
     if (parsed != null) return _IngestCandidate.fromPayment(parsed);
-    if (!allowFallbacks) return null;
+    if (!allowColloquialFallback) return null;
     if (isExplicitlyRejectedPaymentNoise(rawText, strictness: strictness)) {
       return null;
     }
@@ -597,7 +695,8 @@ final class AutoBillService {
     );
 
     final client = _aiClient;
-    if (client != null &&
+    if (allowAiFallback &&
+        client != null &&
         (nlp == null || nlp.confidence == SmartBillConfidence.low)) {
       final aiConfig = await getAiParserConfig();
       if (aiConfig.isConfigured) {
@@ -658,6 +757,7 @@ final class AutoBillService {
     _IngestCandidate parsed, {
     required String innerCommandSeed,
     required String? channel,
+    String? captureId,
     required int captureMs,
     required bool allowAutoConfirm,
   }) async {
@@ -689,6 +789,8 @@ final class AutoBillService {
     final book = await _resolveBook(matched.bookId);
     final recordType = matched.recordType ?? parsed.recordType;
 
+    // Strict prefill isolation: `ruleCategoryId` ONLY comes from explicit user
+    // `auto_map` keyword rules so `canAutoConfirm` NEVER triggers from lexicon.
     final ruleCategoryId = await _tryPreMatchCategory(
       bookId: book.id,
       recordType: recordType,
@@ -697,12 +799,12 @@ final class AutoBillService {
     );
     final resolvedCatId =
         ruleCategoryId ??
-        await _tryPreMatchCategory(
+        await _inferDraftPrefillCategory(
           bookId: book.id,
           recordType: recordType,
-          explicitId: null,
-          hint: parsed.categoryHint,
+          parsed: parsed,
         );
+
     final assets =
         await (db.select(db.assets)..orderBy([
               (t) => OrderingTerm.asc(t.sort),
@@ -710,33 +812,67 @@ final class AutoBillService {
             ]))
             .get();
     final links = await db.select(db.assetBooks).get();
+    final bankCards = await db.select(db.bankCards).get();
 
-    final resolvedAssetId =
-        _verifyFundingAssetId(
-          assets,
-          links: links,
-          bookId: book.id,
-          id: matched.assetId,
-        ) ??
-        _matchFundingAssetByHintOrTail(
-          assets: assets,
-          links: links,
-          bookId: book.id,
-          rawHint: parsed.accountHint1 ?? parsed.sourceApp,
-        )?.id;
-    final resolvedToAssetId =
-        _verifyFundingAssetId(
-          assets,
-          links: links,
-          bookId: book.id,
-          id: matched.toAssetId,
-        ) ??
-        _matchFundingAssetByHintOrTail(
-          assets: assets,
-          links: links,
-          bookId: book.id,
-          rawHint: parsed.accountHint2,
-        )?.id;
+    final ruleAssetId = _verifyFundingAssetId(
+      assets,
+      links: links,
+      bookId: book.id,
+      id: matched.assetId,
+    );
+    final directHintAssetId = matchFundingAssetByHint(
+      assets: assets,
+      links: links,
+      bookId: book.id,
+      rawHint: parsed.accountHint1 ?? parsed.sourceApp,
+    )?.id;
+    final tailClaimedAssetId =
+        (ruleAssetId == null && directHintAssetId == null)
+        ? _claimAssetByBankCardOrTail(
+            bankCards: bankCards,
+            assets: assets,
+            links: links,
+            bookId: book.id,
+            cardTail: parsed.cardTail,
+            rawHint: parsed.accountHint1,
+            rawText: parsed.rawText,
+            sourceApp: parsed.sourceApp,
+          )
+        : null;
+    // `autoConfirmAssetId` strictly excludes `tailClaimedAssetId` so tail
+    // inference only prefills pending drafts and NEVER triggers auto-booking.
+    final autoConfirmAssetId = ruleAssetId ?? directHintAssetId;
+    final resolvedAssetId = autoConfirmAssetId ?? tailClaimedAssetId;
+
+    final ruleToAssetId = _verifyFundingAssetId(
+      assets,
+      links: links,
+      bookId: book.id,
+      id: matched.toAssetId,
+    );
+    final directHintToAssetId = matchFundingAssetByHint(
+      assets: assets,
+      links: links,
+      bookId: book.id,
+      rawHint: parsed.accountHint2,
+    )?.id;
+    final tailClaimedToAssetId =
+        (ruleToAssetId == null &&
+            directHintToAssetId == null &&
+            parsed.accountHint2 != null)
+        ? _claimAssetByBankCardOrTail(
+            bankCards: bankCards,
+            assets: assets,
+            links: links,
+            bookId: book.id,
+            cardTail: null,
+            rawHint: parsed.accountHint2,
+            rawText: null,
+            sourceApp: null,
+          )
+        : null;
+    final autoConfirmToAssetId = ruleToAssetId ?? directHintToAssetId;
+    final resolvedToAssetId = autoConfirmToAssetId ?? tailClaimedToAssetId;
 
     final remark =
         (matched.remark != null && matched.remark!.trim().isNotEmpty
@@ -764,6 +900,10 @@ final class AutoBillService {
             parsed.discount!.units <= parsed.money.units
         ? (parsed.money - parsed.discount!).storageMinor
         : parsed.money.storageMinor;
+
+    final log = _RecentCaptureLog.parse(
+      await _readPreference(_recentCapturesPreferenceKey),
+    );
 
     // 1. Pending drafts: identical fingerprint, cross-channel twin, or cross-app
     //    gateway+bank twin within 15 s (enriching the existing draft in place).
@@ -815,7 +955,12 @@ final class AutoBillService {
             incomingAssetId: resolvedAssetId,
             incomingToAssetId: resolvedToAssetId,
             incomingRuleMatchedAsset: matched.assetId != null,
+            incomingCaptureId: captureId,
           );
+          if (captureId != null &&
+              log.bindCaptureIdToDraft(captureId, row.id)) {
+            await _writePreference(_recentCapturesPreferenceKey, log.encode());
+          }
           return (AutoBillIngestOutcome.duplicate(draftId: row.id), null);
         }
       } on Failure {
@@ -823,10 +968,63 @@ final class AutoBillService {
       }
     }
 
+    // 1b. 90 s accessibility detail-page dedup against active drafts & booked records.
+    if (channel == captureChannelAccessibility) {
+      for (final row in existingDraftRows) {
+        try {
+          final existing = AutoBillDraft.parse(
+            row.draft,
+            id: row.id,
+            fallbackNowMs: captureMs,
+          );
+          if (existing.recordType == recordType &&
+              _isSameDayWithin90s(parsed.recordTimeMs, existing.recordTimeMs) &&
+              (existing.netMoney.storageMinor == effectiveNetMinor ||
+                  existing.money.storageMinor == parsed.money.storageMinor)) {
+            if (captureId != null &&
+                log.bindCaptureIdToDraft(captureId, row.id)) {
+              await _writePreference(
+                _recentCapturesPreferenceKey,
+                log.encode(),
+              );
+            }
+            return (AutoBillIngestOutcome.duplicate(draftId: row.id), null);
+          }
+        } on Failure {
+          // Ignore malformed rows.
+        }
+      }
+
+      final minTime = parsed.recordTimeMs - 90000;
+      final maxTime = parsed.recordTimeMs + 90000;
+      final nearbyRecords =
+          await (db.select(db.records)..where(
+                (t) =>
+                    t.type.equals(recordType) &
+                    t.recordTime.isBetweenValues(minTime, maxTime),
+              ))
+              .get();
+      for (final rec in nearbyRecords) {
+        if (!_isSameDayWithin90s(parsed.recordTimeMs, rec.recordTime)) continue;
+        final recGross = rec.moneyMinor + (rec.discountMinor ?? BigInt.zero);
+        final snap = RecordExtra.parse(rec.extraInfo).currency;
+        final snapMatch =
+            snap != null &&
+            snap.isValid &&
+            (snap.sourceGross == effectiveNetMinor ||
+                snap.sourceGross == parsed.money.storageMinor);
+        if (rec.moneyMinor == effectiveNetMinor ||
+            recGross == parsed.money.storageMinor ||
+            snapMatch) {
+          return (
+            AutoBillIngestOutcome.duplicate(recordId: rec.recordId),
+            null,
+          );
+        }
+      }
+    }
+
     // 2. Recent captures (covers already auto-confirmed bills).
-    final log = _RecentCaptureLog.parse(
-      await _readPreference(_recentCapturesPreferenceKey),
-    );
     for (final entry in log.entries) {
       if (entry.undone) continue;
       final isSameFp = entry.fingerprint == fingerprint;
@@ -872,6 +1070,10 @@ final class AutoBillService {
           }
         } else if (entry.draftId != null) {
           // Draft already handled (confirmed / ignored) — never resurrect it.
+          if (captureId != null &&
+              log.bindCaptureIdToDraft(captureId, entry.draftId!)) {
+            await _writePreference(_recentCapturesPreferenceKey, log.encode());
+          }
           return (
             AutoBillIngestOutcome.duplicate(draftId: entry.draftId),
             null,
@@ -886,8 +1088,8 @@ final class AutoBillService {
           globalAutoConfirmEnabled: settings.autoConfirmMatchedRules,
           resolvedRecordType: recordType,
           resolvedRuleCategoryId: ruleCategoryId,
-          resolvedPrimaryAssetId: resolvedAssetId,
-          resolvedSecondaryAssetId: resolvedToAssetId,
+          resolvedPrimaryAssetId: autoConfirmAssetId,
+          resolvedSecondaryAssetId: autoConfirmToAssetId,
         );
 
     final primaryAsset = assets
@@ -902,9 +1104,9 @@ final class AutoBillService {
             db.recordCategories,
           )..where((t) => t.id.equals(resolvedCatId))).getSingleOrNull())?.name;
     final currencySymbol = await _currencySymbolFor(primaryAsset);
-    final explicitSourceCurrency = detectExplicitPaymentCurrency(
-      parsed.rawText,
-    );
+    final explicitSourceCurrency =
+        parsed.explicitCurrency ??
+        detectExplicitPaymentCurrency(parsed.rawText);
 
     if (canAuto) {
       final discount = parsed.discount;
@@ -955,6 +1157,7 @@ final class AutoBillService {
           fingerprint: fingerprint,
           crossFingerprint: crossFingerprint,
           channel: channel,
+          captureId: captureId,
           atMs: captureMs,
           recordId: recordId,
           sourceApp: parsed.sourceApp,
@@ -1019,12 +1222,14 @@ final class AutoBillService {
       toAssetId: resolvedToAssetId,
       rawText: parsed.rawText,
       fingerprint: fingerprint,
+      captureId: captureId,
       isRefund: parsed.isRefund,
       raw: {
         'xcfp': crossFingerprint,
         'channel': ?channel,
         'capturedAtMs': captureMs,
         'parseSource': parsed.source,
+        if (captureId != null) 'cids': <String>[captureId],
         if (explicitSourceCurrency != null)
           'sourceCurrency': explicitSourceCurrency,
       },
@@ -1042,6 +1247,7 @@ final class AutoBillService {
         fingerprint: fingerprint,
         crossFingerprint: crossFingerprint,
         channel: channel,
+        captureId: captureId,
         atMs: captureMs,
         draftId: insertedId,
         sourceApp: parsed.sourceApp,
@@ -1179,6 +1385,13 @@ final class AutoBillService {
         grossMinor == otherNetMinor;
   }
 
+  static bool _isSameDayWithin90s(int aMs, int bMs) {
+    if ((aMs - bMs).abs() > 90000) return false;
+    final a = DateTime.fromMillisecondsSinceEpoch(aMs);
+    final b = DateTime.fromMillisecondsSinceEpoch(bMs);
+    return a.year == b.year && a.month == b.month && a.day == b.day;
+  }
+
   Future<void> _maybeEnrichExistingDraft({
     required int existingRowId,
     required AutoBillDraft existing,
@@ -1188,6 +1401,7 @@ final class AutoBillService {
     required int? incomingAssetId,
     required int? incomingToAssetId,
     required bool incomingRuleMatchedAsset,
+    String? incomingCaptureId,
   }) async {
     final existingRemark = existing.primaryRemark;
     final nextRemarks =
@@ -1195,7 +1409,26 @@ final class AutoBillService {
             _normalizeMerchantForTwin(incomingRemark).isNotEmpty)
         ? <String>[incomingRemark]
         : existing.remarks;
-    final nextDiscount = existing.discount ?? incoming.discount;
+
+    // P1-NEW-02: When `existing` captured the net amount without discount (e.g.
+    // bank SMS ¥15.00) and `incoming` brings gross + discount (e.g. WeChat
+    // gross ¥18.00, discount ¥3.00 -> net ¥15.00), upgrade `money` to gross as
+    // well so `netMoney` stays ¥15.00 instead of double-deducting to ¥12.00.
+    var nextMoney = existing.money;
+    var nextDiscount = existing.discount;
+    if (existing.discount == null &&
+        incoming.discount != null &&
+        !incoming.discount!.isZero) {
+      if (incoming.discount!.units <= incoming.money.units &&
+          (incoming.money - incoming.discount!).storageMinor ==
+              existing.money.storageMinor) {
+        nextMoney = incoming.money;
+        nextDiscount = incoming.discount;
+      } else if (incoming.discount!.units <= existing.money.units) {
+        nextDiscount = incoming.discount;
+      }
+    }
+
     final nextCatId = existing.categoryId ?? incomingCatId;
     final nextCatHint = existing.categoryHint ?? incoming.categoryHint;
     final incomingIsBank =
@@ -1216,18 +1449,42 @@ final class AutoBillService {
     final nextToAssetId = existing.toAssetId ?? incomingToAssetId;
     final nextHint2 = existing.accountHint2 ?? incoming.accountHint2;
 
+    final nextCaptureId = existing.captureId ?? incomingCaptureId;
+    var rawChanged = false;
+    var nextRaw = existing.raw;
+    if (incomingCaptureId != null && incomingCaptureId.isNotEmpty) {
+      final prevCids = <String>[
+        if (existing.captureId != null && existing.captureId!.isNotEmpty)
+          existing.captureId!,
+        if (existing.raw['cids'] is List)
+          for (final item in existing.raw['cids'] as List)
+            if (item is String && item.trim().isNotEmpty) item.trim(),
+      ];
+      if (!prevCids.contains(incomingCaptureId)) {
+        nextRaw = <String, Object?>{
+          ...existing.raw,
+          'cids': <String>[...prevCids, incomingCaptureId],
+        };
+        rawChanged = true;
+      }
+    }
+
     if (identical(nextRemarks, existing.remarks) &&
+        nextMoney == existing.money &&
         nextDiscount == existing.discount &&
         nextCatId == existing.categoryId &&
         nextCatHint == existing.categoryHint &&
         nextAssetId == existing.assetId &&
         nextHint1 == existing.accountHint1 &&
         nextToAssetId == existing.toAssetId &&
-        nextHint2 == existing.accountHint2) {
+        nextHint2 == existing.accountHint2 &&
+        nextCaptureId == existing.captureId &&
+        !rawChanged) {
       return;
     }
 
     final updated = existing.copyWith(
+      money: nextMoney,
       remarks: nextRemarks,
       discount: nextDiscount,
       categoryId: nextCatId,
@@ -1236,6 +1493,8 @@ final class AutoBillService {
       accountHint1: nextHint1,
       toAssetId: nextToAssetId,
       accountHint2: nextHint2,
+      captureId: nextCaptureId,
+      raw: nextRaw,
     );
     await (db.update(db.autoMaps)..where((t) => t.id.equals(existingRowId)))
         .write(AutoMapsCompanion(draft: Value(updated.encode())));
@@ -1256,11 +1515,63 @@ final class AutoBillService {
     return symbol == null || symbol.isEmpty ? code : symbol;
   }
 
+  /// Resolves a cold-background notification's [captureId] to an active pending
+  /// `KEY_DRAFT` row ID (including drafts merged via the 15 s cross-app twin
+  /// window). Returns `null` if no matching pending draft exists.
+  Future<int?> resolveDraftIdForCaptureId(String captureId) =>
+      guardDatabase(() async {
+        final target = captureId.trim();
+        if (target.isEmpty) return null;
+        final draftRows =
+            await (db.select(db.autoMaps)
+                  ..where((t) => t.key.equals(autoMapDraftKey))
+                  ..orderBy([(t) => OrderingTerm.desc(t.id)]))
+                .get();
+        final activeDraftIds = <int>{for (final r in draftRows) r.id};
+        if (activeDraftIds.isEmpty) return null;
+
+        final now = db.nowMs();
+        for (final row in draftRows) {
+          try {
+            final draft = AutoBillDraft.parse(
+              row.draft,
+              id: row.id,
+              fallbackNowMs: now,
+            );
+            if (draft.captureId == target) return row.id;
+            final rawCids = draft.raw['cids'];
+            if (rawCids is List &&
+                rawCids.any((c) => c is String && c.trim() == target)) {
+              return row.id;
+            }
+          } on Failure {
+            // Skip malformed draft rows.
+          }
+        }
+
+        final log = _RecentCaptureLog.parse(
+          await _readPreference(_recentCapturesPreferenceKey),
+        );
+        for (final entry in log.entries.reversed) {
+          final did = entry.draftId;
+          if (did == null || !activeDraftIds.contains(did)) continue;
+          if (entry.captureId == target ||
+              entry.mergedCaptureIds.contains(target)) {
+            return did;
+          }
+        }
+        return null;
+      });
+
   /// Pulls any queued events from [AutoBillBridge] and ingests valid payment
   /// bills (draft or auto-confirmed). Returns the number created.
-  Future<int> ingestCapturedEvents({bool forceDraftOnly = false}) async {
+  Future<int> ingestCapturedEvents({
+    bool forceDraftOnly = false,
+    Set<String>? suppressNotificationCaptureIds,
+  }) async {
     final outcomes = await ingestCapturedEventsWithOutcomes(
       forceDraftOnly: forceDraftOnly,
+      suppressNotificationCaptureIds: suppressNotificationCaptureIds,
     );
     return outcomes.where((o) => o.created).length;
   }
@@ -1268,19 +1579,29 @@ final class AutoBillService {
   /// Like [ingestCapturedEvents] but returns every outcome.
   Future<List<AutoBillIngestOutcome>> ingestCapturedEventsWithOutcomes({
     bool forceDraftOnly = false,
+    Set<String>? suppressNotificationCaptureIds,
   }) async {
     final events = await _bridge.consumeCapturedEvents();
     final settings = events.isEmpty
         ? const AutoBillSettings()
         : await getSettings();
+    final suppressed = suppressNotificationCaptureIds == null
+        ? const <String>{}
+        : <String>{
+            for (final id in suppressNotificationCaptureIds)
+              if (id.trim().isNotEmpty) id.trim(),
+          };
     final out = <AutoBillIngestOutcome>[];
     for (var i = 0; i < events.length; i++) {
+      final ev = events[i];
+      final evCid = ev.captureId?.trim();
       out.add(
         await ingestCapturedEvent(
-          events[i],
+          ev,
           index: i,
           settings: settings,
           forceDraftOnly: forceDraftOnly,
+          suppressPrompt: evCid != null && suppressed.contains(evCid),
         ),
       );
     }
@@ -1299,6 +1620,7 @@ final class AutoBillService {
     int index = 0,
     AutoBillSettings? settings,
     bool forceDraftOnly = false,
+    bool suppressPrompt = false,
   }) async {
     final effective = settings ?? await getSettings();
     final isAppIntent = ev.channel == captureChannelAppIntent;
@@ -1324,7 +1646,7 @@ final class AutoBillService {
             '${ev.packageName}|${ev.capturedAtMs}|${ev.rawText}|$index|'
             '${effective.captureStrictness.wireKey}'
             '${normalizedExcluded.isEmpty ? '' : '|ex:${normalizedExcluded.join('\u0000')}'}'
-            '${forceDraftOnly || isAppIntent ? '|draft' : ''}'
+            '${forceDraftOnly || isAppIntent || suppressPrompt ? '|draft' : ''}'
             '${isAppIntent ? '|intent' : ''}',
           ),
         )
@@ -1338,8 +1660,9 @@ final class AutoBillService {
       allowNonPaymentSkip: true,
       allowColloquialFallback: isAppIntent ? true : null,
       channel: ev.channel,
-      allowAutoConfirm: !isAppIntent && !forceDraftOnly,
-      dispatchPrompt: !isAppIntent,
+      captureId: ev.captureId,
+      allowAutoConfirm: !isAppIntent && !forceDraftOnly && !suppressPrompt,
+      dispatchPrompt: !isAppIntent && !suppressPrompt,
     );
   }
 
@@ -1529,24 +1852,31 @@ final class AutoBillService {
               ]))
               .get();
       final links = await db.select(db.assetBooks).get();
+      final bankCards = await db.select(db.bankCards).get();
 
       final primaryAsset = await _resolveAssetOptionalOrExplicit(
         assets: assets,
         links: links,
+        bankCards: bankCards,
         bookId: book.id,
         explicitId: assetId,
         fallbackId: parsedDraft.assetId ?? ruleMatch.assetId,
         hint: parsedDraft.accountHint1 ?? parsedDraft.sourceApp,
+        rawText: parsedDraft.rawText,
+        sourceApp: parsedDraft.sourceApp,
         label: effectiveType == RecordType.transfer ? '转出账户' : '账户',
       );
       final secondaryAsset = effectiveType == RecordType.transfer
           ? await _resolveAssetOptionalOrExplicit(
               assets: assets,
               links: links,
+              bankCards: bankCards,
               bookId: book.id,
               explicitId: toAssetId,
               fallbackId: parsedDraft.toAssetId ?? ruleMatch.toAssetId,
               hint: parsedDraft.accountHint2,
+              rawText: null,
+              sourceApp: null,
               label: '转入账户',
             )
           : null;
@@ -2032,6 +2362,62 @@ final class AutoBillService {
     return fallback;
   }
 
+  Future<int?> _inferDraftPrefillCategory({
+    required int bookId,
+    required int recordType,
+    required _IngestCandidate parsed,
+  }) async {
+    if (recordType == RecordType.transfer) return null;
+    final wantType = recordType == RecordType.income
+        ? RecordType.income
+        : RecordType.expense;
+    final categories =
+        await (db.select(db.recordCategories)
+              ..where(
+                (t) => t.accountBookId.equals(bookId) & t.type.equals(wantType),
+              )
+              ..orderBy([
+                (t) => OrderingTerm.asc(t.sort),
+                (t) => OrderingTerm.asc(t.id),
+              ]))
+            .get();
+    final visible = filterVisibleCategories(categories);
+    if (visible.isEmpty) return null;
+
+    // If NLP / AI explicitly picked a category path or user-custom category, honor it first.
+    final rawHint = parsed.categoryHint?.trim();
+    if (parsed.source != 'payment' && rawHint != null && rawHint.isNotEmpty) {
+      final byExplicitHint = matchCategoryByRef(
+        visible,
+        rawHint,
+        includeHidden: false,
+      );
+      if (byExplicitHint != null && byExplicitHint.parentCatId > 0) {
+        return byExplicitHint.id;
+      }
+    }
+
+    // Match 1,900+ offline brand/consumption lexicon + meal time-slot subdivision.
+    final lexiconId = matchVisibleCategoryFromLexicon<RecordCategory>(
+      '${parsed.merchant}\n${parsed.rawText}',
+      categories,
+      recordTimeMs: parsed.recordTimeMs,
+      recordType: wantType,
+      idOf: (c) => c.id,
+      nameOf: (c) => c.name,
+      parentIdOf: (c) => c.parentCatId,
+      typeOf: (c) => c.type,
+      isHideOf: (c) => c.isHide,
+    );
+    if (lexiconId != null) return lexiconId;
+
+    if (rawHint != null && rawHint.isNotEmpty) {
+      final byHint = matchCategoryByRef(visible, rawHint, includeHidden: false);
+      if (byHint != null) return byHint.id;
+    }
+    return null;
+  }
+
   Future<int?> _tryPreMatchCategory({
     required int bookId,
     required int recordType,
@@ -2131,13 +2517,60 @@ final class AutoBillService {
     return hit?.id;
   }
 
+  int? _claimAssetByBankCardOrTail({
+    required List<BankCard> bankCards,
+    required List<Asset> assets,
+    required List<AssetBook> links,
+    required int bookId,
+    required String? cardTail,
+    required String? rawHint,
+    required String? rawText,
+    required String? sourceApp,
+  }) {
+    final boundBooks = <int, Set<int>>{};
+    for (final l in links) {
+      boundBooks.putIfAbsent(l.assetId, () => <int>{}).add(l.bookId);
+    }
+    return matchBankCardOrAssetByTail(
+      cardTail: cardTail,
+      rawHint: rawHint,
+      rawText: rawText,
+      sourceApp: sourceApp,
+      bankCards: [
+        for (final c in bankCards)
+          BankCardTailCandidate(
+            id: c.id,
+            cardType: c.cardType,
+            cardName: c.cardName,
+            cardNo: c.cardNo,
+            cardAssetId: c.cardAssetId,
+            remark: c.remark,
+          ),
+      ],
+      assets: [
+        for (final a in assets)
+          AssetTailCandidate(
+            id: a.id,
+            name: a.name,
+            type: a.type,
+            status: a.status,
+            visibleInBook:
+                boundBooks[a.id] == null || boundBooks[a.id]!.contains(bookId),
+          ),
+      ],
+    );
+  }
+
   Future<Asset?> _resolveAssetOptionalOrExplicit({
     required List<Asset> assets,
     required List<AssetBook> links,
+    required List<BankCard> bankCards,
     required int bookId,
     required int? explicitId,
     required int? fallbackId,
     required String? hint,
+    required String? rawText,
+    required String? sourceApp,
     required String label,
   }) async {
     final boundBooks = <int, Set<int>>{};
@@ -2175,45 +2608,25 @@ final class AutoBillService {
           .firstOrNull;
       if (byFallback != null) return byFallback;
     }
-    return _matchFundingAssetByHintOrTail(
+    final direct = matchFundingAssetByHint(
       assets: assets,
       links: links,
       bookId: bookId,
       rawHint: hint,
     );
-  }
-
-  Asset? _matchFundingAssetByHintOrTail({
-    required List<Asset> assets,
-    required List<AssetBook> links,
-    required int bookId,
-    required String? rawHint,
-  }) {
-    final direct = matchFundingAssetByHint(
+    if (direct != null) return direct;
+    final tailId = _claimAssetByBankCardOrTail(
+      bankCards: bankCards,
       assets: assets,
       links: links,
       bookId: bookId,
-      rawHint: rawHint,
+      cardTail: null,
+      rawHint: hint,
+      rawText: rawText,
+      sourceApp: sourceApp,
     );
-    if (direct != null || rawHint == null) return direct;
-    final tail = RegExp(
-      r'(?:(?:尾号|末四位)(?:为|是)?|\()\s*[*＊]*\s*(\d{4})(?!\d)',
-    ).firstMatch(rawHint)?.group(1);
-    if (tail == null) return null;
-    final boundBooks = <int, Set<int>>{};
-    for (final l in links) {
-      boundBooks.putIfAbsent(l.assetId, () => <int>{}).add(l.bookId);
-    }
-    return assets
-        .where(
-          (a) =>
-              a.type != AssetType.debt &&
-              a.status == AssetStatus.active &&
-              (boundBooks[a.id] == null ||
-                  boundBooks[a.id]!.contains(bookId)) &&
-              a.name.contains(tail),
-        )
-        .firstOrNull;
+    if (tailId == null) return null;
+    return assets.where((a) => a.id == tailId).firstOrNull;
   }
 
   Future<(Money, Money?, RecordExtra)> _buildCurrencyExtra({
@@ -2558,6 +2971,8 @@ final class _IngestCandidate {
     this.accountHint1,
     this.accountHint2,
     this.categoryHint,
+    this.cardTail,
+    this.explicitCurrency,
     required this.rawText,
     this.isRefund = false,
     required this.source,
@@ -2574,6 +2989,8 @@ final class _IngestCandidate {
         accountHint1: p.accountHint1,
         accountHint2: p.accountHint2,
         categoryHint: p.categoryHint,
+        cardTail: p.cardTail,
+        explicitCurrency: p.explicitCurrency,
         rawText: p.rawText,
         isRefund: p.isRefund,
         source: 'payment',
@@ -2605,6 +3022,8 @@ final class _IngestCandidate {
   final String? accountHint1;
   final String? accountHint2;
   final String? categoryHint;
+  final String? cardTail;
+  final String? explicitCurrency;
   final String rawText;
   final bool isRefund;
   final String source;
@@ -2615,6 +3034,8 @@ final class _RecentCaptureEntry {
     required this.fingerprint,
     required this.crossFingerprint,
     this.channel,
+    this.captureId,
+    List<String>? mergedCaptureIds,
     required this.atMs,
     this.recordId,
     this.draftId,
@@ -2624,7 +3045,7 @@ final class _RecentCaptureEntry {
     this.netMinor,
     this.merchant,
     this.undone = false,
-  });
+  }) : mergedCaptureIds = [...?mergedCaptureIds];
 
   static _RecentCaptureEntry? fromJson(Object? raw) {
     if (raw is! Map) return null;
@@ -2632,10 +3053,17 @@ final class _RecentCaptureEntry {
     final xc = raw['xc'];
     final at = raw['at'];
     if (fp is! String || xc is! String || at is! int) return null;
+    final rawCids = raw['cids'];
     return _RecentCaptureEntry(
       fingerprint: fp,
       crossFingerprint: xc,
       channel: raw['ch'] as String?,
+      captureId: raw['cid'] as String?,
+      mergedCaptureIds: [
+        if (rawCids is List)
+          for (final c in rawCids)
+            if (c is String && c.trim().isNotEmpty) c.trim(),
+      ],
       atMs: at,
       recordId: raw['rid'] as String?,
       draftId: raw['did'] as int?,
@@ -2655,6 +3083,8 @@ final class _RecentCaptureEntry {
   final String fingerprint;
   final String crossFingerprint;
   final String? channel;
+  final String? captureId;
+  final List<String> mergedCaptureIds;
   final int atMs;
   final String? recordId;
   final int? draftId;
@@ -2669,6 +3099,8 @@ final class _RecentCaptureEntry {
     'fp': fingerprint,
     'xc': crossFingerprint,
     'ch': ?channel,
+    'cid': ?captureId,
+    if (mergedCaptureIds.isNotEmpty) 'cids': mergedCaptureIds,
     'at': atMs,
     'rid': ?recordId,
     'did': ?draftId,
@@ -2707,6 +3139,32 @@ final class _RecentCaptureLog {
     if (entries.length > maxEntries) {
       entries.removeRange(0, entries.length - maxEntries);
     }
+  }
+
+  /// Associates [captureId] with an existing [draftId] entry (or appends a
+  /// lightweight mapping entry when the draft predates the log).
+  bool bindCaptureIdToDraft(String captureId, int draftId) {
+    final clean = captureId.trim();
+    if (clean.isEmpty) return false;
+    for (final e in entries.reversed) {
+      if (e.draftId == draftId) {
+        if (e.captureId == clean || e.mergedCaptureIds.contains(clean)) {
+          return false;
+        }
+        e.mergedCaptureIds.add(clean);
+        return true;
+      }
+    }
+    add(
+      _RecentCaptureEntry(
+        fingerprint: 'cid:$clean',
+        crossFingerprint: 'cid:$clean',
+        captureId: clean,
+        atMs: 0,
+        draftId: draftId,
+      ),
+    );
+    return true;
   }
 
   void markUndone(String recordId) {

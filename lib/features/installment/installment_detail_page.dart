@@ -71,7 +71,7 @@ class _InstallmentDetailPageState extends ConsumerState<InstallmentDetailPage> {
     final currPrefix = currCode == baseCurrency ? '¥' : '$currCode ';
     final feeLine = item.feeMinor == BigInt.zero
         ? ''
-        : '\n手续费：$currPrefix${formatMinor(item.feeMinor)}';
+        : '\n手续费：${_formatInstallmentDetailCurrency(currPrefix, item.feeMinor)}';
     final ok = await showTallyAdaptiveSheetOrDialog<bool>(
       context: context,
       builder: (ctx) => TallyModalScaffold(
@@ -82,7 +82,7 @@ class _InstallmentDetailPageState extends ConsumerState<InstallmentDetailPage> {
             : '提前入账第 ${item.period} 期？',
         body: Text(
           '分期：${inst.name}（第 ${item.period}/${inst.periods} 期）\n'
-          '本金：$currPrefix${formatMinor(item.principalMinor)}'
+          '本金：${_formatInstallmentDetailCurrency(currPrefix, item.principalMinor)}'
           '$feeLine\n'
           '入账后将生成对应账单并更新账户余额。',
         ),
@@ -453,7 +453,10 @@ class _DetailSummaryCard extends StatelessWidget {
                     ? '***'
                     : (summary.isFinished
                           ? '${currPrefix}0.00'
-                          : '$currPrefix${formatMinor(progress.remainingTotalMinor)}'),
+                          : _formatInstallmentDetailCurrency(
+                              currPrefix,
+                              progress.remainingTotalMinor,
+                            )),
                 maxLines: 1,
                 softWrap: false,
                 style: theme.textTheme.headlineMedium?.copyWith(
@@ -472,16 +475,16 @@ class _DetailSummaryCard extends StatelessWidget {
               runSpacing: 6,
               children: [
                 Text(
-                  '总本金: ${masked ? '***' : '$currPrefix${formatMinor(inst.principalMinor)}'}',
+                  '总本金: ${masked ? '***' : _formatInstallmentDetailCurrency(currPrefix, inst.principalMinor)}',
                 ),
                 Text(
-                  '总手续费: ${masked ? '***' : '$currPrefix${formatMinor(inst.chargeMinor)}'}',
+                  '总手续费: ${masked ? '***' : _formatInstallmentDetailCurrency(currPrefix, inst.chargeMinor)}',
                 ),
                 Text(
-                  '剩余本金: ${masked ? '***' : '$currPrefix${formatMinor(progress.remainingPrincipalMinor)}'}',
+                  '剩余本金: ${masked ? '***' : _formatInstallmentDetailCurrency(currPrefix, progress.remainingPrincipalMinor)}',
                 ),
                 Text(
-                  '剩余手续费: ${masked ? '***' : '$currPrefix${formatMinor(progress.remainingFeeMinor)}'}',
+                  '剩余手续费: ${masked ? '***' : _formatInstallmentDetailCurrency(currPrefix, progress.remainingFeeMinor)}',
                 ),
               ],
             ),
@@ -531,9 +534,9 @@ class _DetailSummaryCard extends StatelessWidget {
                         masked
                             ? '已于第 ${extra.settledPeriod ?? '-'} 期提前结清：结清本金 ***，实收结清手续费 ***'
                             : '已于第 ${extra.settledPeriod ?? '-'} 期提前结清：'
-                                  '结清本金 $currPrefix${formatMinor(extra.settledPrincipalMinor ?? BigInt.zero)}，'
-                                  '实收结清手续费 $currPrefix${formatMinor(extra.settledFeeMinor ?? BigInt.zero)}'
-                                  '${(extra.waivedFeeMinor ?? BigInt.zero) > BigInt.zero ? '（已免除手续费 $currPrefix${formatMinor(extra.waivedFeeMinor!)}）' : ''}',
+                                  '结清本金 ${_formatInstallmentDetailCurrency(currPrefix, extra.settledPrincipalMinor ?? BigInt.zero)}，'
+                                  '实收结清手续费 ${_formatInstallmentDetailCurrency(currPrefix, extra.settledFeeMinor ?? BigInt.zero)}'
+                                  '${(extra.waivedFeeMinor ?? BigInt.zero) > BigInt.zero ? '（已免除手续费 ${_formatInstallmentDetailCurrency(currPrefix, extra.waivedFeeMinor!)}）' : ''}',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onTertiaryContainer,
                         ),
@@ -679,15 +682,18 @@ class _PeriodScheduleCard extends StatelessWidget {
                               ? '计划本金 ***'
                               : '计划本金 *** + 手续费 ***')
                         : (item.feeMinor == BigInt.zero
-                              ? '计划本金 $currencyPrefix${formatMinor(item.principalMinor)}'
-                              : '计划本金 $currencyPrefix${formatMinor(item.principalMinor)} + 手续费 $currencyPrefix${formatMinor(item.feeMinor)}'),
+                              ? '计划本金 ${_formatInstallmentDetailCurrency(currencyPrefix, item.principalMinor)}'
+                              : '计划本金 ${_formatInstallmentDetailCurrency(currencyPrefix, item.principalMinor)} + 手续费 ${_formatInstallmentDetailCurrency(currencyPrefix, item.feeMinor)}'),
                     style: theme.textTheme.bodySmall,
                   ),
                 ),
                 Text(
                   masked
                       ? '***'
-                      : '$currencyPrefix${formatMinor(item.totalMinor)}',
+                      : _formatInstallmentDetailCurrency(
+                          currencyPrefix,
+                          item.totalMinor,
+                        ),
                   style: theme.textTheme.bodyMedium?.copyWith(
                     fontWeight: FontWeight.w600,
                   ),
@@ -853,7 +859,7 @@ class _EarlySettleDialogState extends State<_EarlySettleDialog> {
           Text(
             '分期：${widget.installmentName}\n'
             '剩余未入账期数：${widget.remainingPeriods} 期\n'
-            '一次性结清剩余本金：$currPrefix${formatMinor(widget.remainingPrincipalMinor)}',
+            '一次性结清剩余本金：${_formatInstallmentDetailCurrency(currPrefix, widget.remainingPrincipalMinor)}',
           ),
           const SizedBox(height: 12),
           SwitchListTile(
@@ -955,6 +961,11 @@ class _DeleteInstallmentDialogState extends State<_DeleteInstallmentDialog> {
     );
   }
 }
+
+String _formatInstallmentDetailCurrency(String prefix, BigInt minor) =>
+    minor.isNegative
+    ? '-$prefix${formatMinor(minor.abs())}'
+    : '$prefix${formatMinor(minor)}';
 
 /// Borderless soft tonal card surface (16dp) shared by this feature's cards.
 Color _tonalCardColor(ThemeData theme) {

@@ -8,6 +8,8 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
+import java.util.regex.Matcher
+import java.util.regex.Pattern
 
 /** One raw payment text captured by the notification listener or the accessibility service. */
 data class CapturedPaymentEvent(
@@ -53,6 +55,24 @@ data class PromptOption(
     val recordType: Int?,
 )
 
+/** User-defined offline regex extraction rule mirrored from Dart `CustomRegexExtractRule`. */
+data class NativeCustomRegexRule(
+    val id: String,
+    val name: String,
+    val enabled: Boolean = true,
+    val sourceFilter: String = "",
+    val pattern: String,
+    val fixedRecordType: String = "auto",
+    val defaultCurrency: String = "CNY",
+    val amountGroup: Int? = null,
+    val discountGroup: Int? = null,
+    val merchantGroup: Int? = null,
+    val accountGroup: Int? = null,
+    val toAccountGroup: Int? = null,
+    val timeGroup: Int? = null,
+    val currencyGroup: Int? = null,
+)
+
 /** Android-side snapshot of `AutoBillSettings` pushed by `syncAndroidAutoBillConfig`. */
 data class AutoBillNativeConfig(
     val enableNotificationCapture: Boolean,
@@ -63,6 +83,7 @@ data class AutoBillNativeConfig(
     val captureStrictness: String = AutoBillNativeInbox.STRICTNESS_STRICT,
     val excludedKeywords: List<String> = emptyList(),
     val monitoredPackages: Set<String> = AutoBillNativeInbox.DEFAULT_MONITORED_PACKAGES,
+    val customRegexRules: List<NativeCustomRegexRule> = emptyList(),
 )
 
 /**
@@ -98,11 +119,15 @@ object AutoBillNativeInbox {
     private const val KEY_CAPTURE_STRICTNESS = "capture_strictness"
     private const val KEY_EXCLUDED_KEYWORDS = "excluded_keywords_json"
     private const val KEY_MONITORED_PACKAGES = "monitored_packages_json"
+    private const val KEY_CUSTOM_REGEX_RULES = "custom_regex_rules_json"
     private const val KEY_CATEGORIES = "categories_json"
     private const val KEY_ASSETS = "assets_json"
     private const val MAX_QUEUED = 50
     private const val MAX_EXCLUDED_KEYWORDS = 50
     private const val MAX_EXCLUDED_KEYWORD_LEN = 40
+    private const val MAX_CUSTOM_REGEX_RULES = 50
+    private const val MAX_CUSTOM_REGEX_PATTERN_LEN = 500
+    private const val MAX_CUSTOM_REGEX_INPUT_LEN = 4000
 
     val PAYMENT_CORE_PACKAGES: Set<String> = setOf(
         "com.tencent.mm",
@@ -228,7 +253,7 @@ object AutoBillNativeInbox {
         """玩赚中心|活动邀请|任务达标|抽奖|立抽|抽最高|赢最高|最高可?(?:抽|赢|减|领|享|得|借)|瓜分|中奖|您的?奖品|奖品|今晚失效|即将失效|已失效|到期失效|过期失效|即将到期|快到期|即将过期|已过期|无门槛|满\s*\d+(?:\.\d+)?\s*元?\s*(?:可用|使用|可抵|抵扣|立减|起用|减|返|赠|抽|送)|请及时使用|尽快使用|如已使用|请忽略|点我|点击领取|立即领取|免费领|待领取|快去领取|去使用|立即使用|限时抢|秒杀|拼团|0元购|免单机会|定金膨胀|膨胀|签到领|达标可领|积分兑|领券|送您一张|获得.{0,12}(?:券|红包|机会|资格)|消费满\s*\d|仅差\s*\d|低至\s*\d|\d+(?:\.\d+)?\s*折起|到手价|补贴价|降价\s*\d|最高可借|可借额度|授信额度|年化收益|七日年化|昨日收益|万份收益|免费保额|赠险|生意兴隆|财源不断|财源广进|已发货|派送中|已签收|取件码|(?:已到达|到达|放至|送至|存入).{0,10}驿站|待取件|套餐余量|剩余流量|通用流量|(?:\d+(?:\.\d+)?\s*元起)\s*(?:优惠券|代金券|消费券|立减券|折扣券|住|订|飞|游|抢|享)|(?:送您|赠送您?|送你|免费送).{0,12}(?:优惠券|代金券|消费券|立减券|折扣券|出行券|酒店券|机票券|红包)|真划算|限时特惠|拒收请?回复|退订请?回|回\s*[A-Za-z0-9]{1,4}\s*退订|回复\s*[A-Za-z0-9]{1,4}\s*(?:退订|拒收)?$""",
     )
     private val CHECKOUT_COMPLETION_ANCHOR_REGEX = Regex(
-        """付款成功|支付成功|成功付款|交易成功|扣款成功|消费成功|收款成功|成功收款|收款到账|二维码收款到账|转账成功|还款成功|提现成功|充值成功""",
+        """付款成功|支付成功|成功付款|交易成功|扣款成功|消费成功|收款成功|成功收款|收款到账|二维码收款到账|转账成功|还款成功|提现成功|充值成功|已存入零钱|已收款|已支付|已付款|已全额退款|退款成功""",
     )
     private val POST_CHECKOUT_PROMO_LINE_REGEX = Regex(
         """^(?:(?:恭喜(?:您|你)?[，,\s]*)?(?:本单|本次|支付)?(?:获得|赠送|返|得)[^\n]{0,20}(?:支付券|立减券|优惠券|代金券|消费券|返现券|券|立减金|奖励金|体验金|红包|积分|能量)[^\n]*|(?:立即领取|点击领取|去领取|快去领取|开心收下)[>》！!\s]*)$""",
@@ -241,16 +266,16 @@ object AutoBillNativeInbox {
         """(?:本期|当期|本月|\d{1,2}月)账单.{0,20}(?:应还|最低还款|已出)|月付.{0,8}账单提醒|花呗.{0,8}账单|白条.{0,8}账单|最低还款|距离还款日|最后还款日|到期还款日|还款提醒|账单日提醒""",
     )
     private val WECHAT_OFFICIAL_CHANNEL_REGEX = Regex(
-        """微信支付|微信支付凭证|微信收款助手|微信收款商业版|服务通知|二维码收款到账|收款到账|微信转账|微信红包|收到红包|零钱提现|付款金额|收款金额|支付方式|收款方""",
+        """微信支付|微信支付凭证|微信收款助手|微信收款商业版|商家收款(?!码)|服务通知|二维码收款(?!码)|收款到账|微信转账|微信红包|收到红包|已存入零钱|已收款|已全额退款|零钱提现|付款金额|收款金额|支付方式|付款方式|收款方|账单详情|交易详情|收款详情|红包详情|退款详情|(?:当前状态|交易状态|商品说明|商户全称|支付时间|到账时间|交易单号)[：:\s]""",
     )
     private val BANK_CHANNEL_HEADER_OR_ACCOUNT_REGEX = Regex(
-        """尾号|末四位|账户|卡号|一卡通|储蓄卡|借记卡|信用卡|活期|电子账户|动账通知|动账提醒|交易提醒|消费提醒|扣款通知|扣款提醒|入账通知|入账提醒|还款通知|还款成功|已自动还款|转账成功|支付成功|付款成功|扣款成功""",
+        """尾号|末四位|账户|卡号|一卡通|储蓄卡|借记卡|信用卡|贷记卡|活期|电子账户|动账通知|动账提醒|交易提醒|消费提醒|扣款通知|扣款提醒|入账通知|入账提醒|还款通知|还款成功|已自动还款|转账成功|支付成功|付款成功|扣款成功|退款成功|已全额退款|账单详情|交易详情|收款详情|退款详情|(?:当前状态|交易状态|交易单号)[：:\s]""",
     )
     private val ECOMMERCE_COMPLETION_REGEX = Regex(
-        """支付成功|付款成功|成功付款|交易成功|扣款成功|消费成功|免密支付|自动扣款|月付[^\n]{0,16}(?:成功|扣款|已付|支付)|白条[^\n]{0,16}(?:成功|扣款|已付|支付)|极速付|先用后付[^\n]{0,16}(?:扣款|成功|支付)|退款成功|退款到账|已退款|已原路退回""",
+        """支付成功|付款成功|成功付款|交易成功|扣款成功|消费成功|免密支付|自动扣款|月付[^\n]{0,16}(?:成功|扣款|已付|支付)|白条[^\n]{0,16}(?:成功|扣款|已付|支付)|极速付|先用后付[^\n]{0,16}(?:扣款|成功|支付)|退款成功|退款到账|已全额退款|已退款|已原路退回""",
     )
     private val STRICT_VOUCHER_CONTEXT_REGEX = Regex(
-        """付款金额|支付金额|实付金额|消费金额|扣款金额|支出金额|收款金额|入账金额|到账金额|退款金额|转账金额|交易金额|微信支付凭证|付款成功|支付成功|成功付款|交易成功|扣款成功|消费成功|自动扣款|免密支付|收款成功|成功收款|收款到账|二维码收款到账|已收钱|收到红包|红包入账|红包到账|转账成功|提现成功|提现到账|充值成功|退款成功|退款到账|已退款|已原路退回|原路退回|还款成功|已自动还款|入账成功|到账成功|交易提醒|动账通知|动账提醒|付款方式|支付方式|扣款账户|收款账户|入账账户|收款方|商户名称|(?:[(（](?:微信支付|支付宝|云闪付|银联|京东支付|美团支付|抖音支付)[)）])|(?:(?:HK\$|US\$|[€£])|(?<![A-Za-z])\$|(?:USD|EUR|GBP|HKD|JPY|CAD|AUD|SGD|CHF|KRW|THB|MYR|TWD|MOP)(?![A-Za-z]))[ \t]*[+-]?[ \t]*\d|(?:尾号|末四位|账户|卡号|一卡通|储蓄卡|借记卡|信用卡|活期)[^\n]{0,40}(?:消费(?!满|券|金|返)|扣款|支出|支取|付款|支付(?!宝|方式|券)|转出|转入|入账|存入|收款|到账|代发|工资|结息|退款|退回|还款(?!券|日|提醒))""",
+        """付款金额|支付金额|实付金额|消费金额|扣款金额|支出金额|收款金额|入账金额|到账金额|退款金额|转账金额|交易金额|微信支付凭证|付款成功|支付成功|成功付款|交易成功|扣款成功|消费成功|自动扣款|免密支付|商家收款(?!码)|收款成功|成功收款|收款到账|二维码收款(?!码)|已收钱|已收款|已存入零钱|已支付|已付款|收到红包|红包入账|红包到账|转账成功|提现成功|提现到账|充值成功|退款成功|退款到账|已全额退款|已退款|已原路退回|原路退回|还款成功|已自动还款|入账成功|到账成功|交易提醒|动账通知|动账提醒|付款方式|支付方式|扣款账户|收款账户|入账账户|收款方|商户名称|商户全称|(?:支付时间|到账时间|交易单号)[：:\s]|(?:[(（](?:微信支付|支付宝|云闪付|银联|京东支付|美团支付|抖音支付)[)）])|(?:(?:HK\$|US\$|[€£])|(?<![A-Za-z])\$|(?:USD|EUR|GBP|HKD|JPY|CAD|AUD|SGD|CHF|KRW|THB|MYR|TWD|MOP)(?![A-Za-z]))[ \t]*[+-]?[ \t]*\d|(?:尾号|末四位|账户|卡号|一卡通|储蓄卡|借记卡|信用卡|贷记卡|活期)[^\n]{0,40}(?:消费(?!满|券|金|返)|扣款|支出|支取|付款|支付(?!宝|方式|券)|转出|转入|入账|存入|收款|到账|代发|工资|结息|退款|退回|还款(?!券|日|提醒))""",
         RegexOption.IGNORE_CASE,
     )
     private val BALANCED_PAYMENT_CONTEXT_REGEX = Regex(
@@ -295,7 +320,7 @@ object AutoBillNativeInbox {
     )
 
     private val REFUND_CUE_REGEX = Regex(
-        """退款成功|退款到账|已退款|退货退款|已原路退回|原路退回|款项已?退回|已退回|退回(?:至|到|零钱|账户|卡|原支付)|退款.{0,12}(?:到账|退回|原路)""",
+        """退款成功|退款到账|已全额退款|已退款|退货退款|已原路退回|原路退回|款项已?退回|已退回|退回(?:至|到|零钱|账户|卡|原支付)|退款.{0,12}(?:到账|退回|原路)""",
     )
     private val TRANSFER_CUE_REGEX = Regex(
         """信用卡还款|零钱提现|提现到|提现至|转入余额宝|转入零钱通|向.{1,20}转账.*转入|储蓄卡向.*转账""",
@@ -306,10 +331,16 @@ object AutoBillNativeInbox {
     private val EXPENSE_AMOUNT_BEFORE_CUE_REGEX = Regex(
         """(?:元|美元|港币|港元|欧元|英镑|日元)的?(?:支出|消费|付款|扣款|转出|支付)""",
     )
-    private val INCOME_CUE_REGEX = Regex(
-        """收款(?!方|人|码)|收到|转入(?!余额宝|零钱通)|收入|代发(?:工资)?|工资|奖金|退款到账|收益|红包入账|红包到账|入账""",
+    private val EXPLICIT_EXPENSE_COMPLETION_REGEX = Regex(
+        """付款成功|支付成功|成功付款|消费成功|扣款成功|已支付|已付款""",
     )
-    private val PAYEE_FIELD_REGEX = Regex("""(?:收款方|收款人|商户名称|商户)[：:\s]""")
+    private val EXPLICIT_INCOMING_NOTICE_REGEX = Regex(
+        """商家收款(?!码)|二维码收款(?!码)|收款到账|收款成功|成功收款|已收款|已收钱|已存入零钱|收到红包|红包入账|红包到账|转入(?!余额宝|零钱通)""",
+    )
+    private val INCOME_CUE_REGEX = Regex(
+        """收款(?!方|人|码)|收到|转入(?!余额宝|零钱通)|已存入零钱|已收款|已收钱|收入|代发(?:工资)?|工资|奖金|退款到账|收益|红包入账|红包到账|入账""",
+    )
+    private val PAYEE_FIELD_REGEX = Regex("""(?:收款方|收款人|商户名称|商户全称|商户)[：:\s]""")
     private val ACCOUNT_FIELD_REGEX = Regex(
         """(?:支付方式|付款方式|扣款账户|交易方式|收款账户|入账账户|提现到|提现至)[：:\s]*([^\n，,。；;]+)""",
     )
@@ -318,7 +349,7 @@ object AutoBillNativeInbox {
         """(招商银行|工商银行|建设银行|农业银行|中国银行|交通银行|邮储银行|中信银行|光大银行|浦发银行|民生银行|兴业银行|平安银行|华夏银行|广发银行|北京银行|上海银行|宁波银行|江苏银行|浙商银行|招行|工行|建行|农行|中行|交行|邮储|余额宝|零钱通|花呗|白条)""",
     )
     private val EXPLICIT_MERCHANT_REGEX = Regex(
-        """(?:收款方|商户名称|商户|商品说明|交易对象|摘要)[：:\s]+([^\n，,。；;]+)""",
+        """(?:收款方|商户名称|商户全称|商户|商品说明|交易对象|摘要)[：:\s]+([^\n，,。；;]+)""",
     )
     private val SMS_AT_MERCHANT_REGEX = Regex(
         """(?:(?<!正)在|于(?:\d{1,2}月)?\d{1,2}日(?:\s*\d{1,2}(?::|时)\d{1,2}分?)?在)([^\n，,。；;]{2,24}?)(?:消费|支付|扣款)""",
@@ -359,11 +390,12 @@ object AutoBillNativeInbox {
         "云闪付", "云闪付通知", "数字人民币", "抖音支付", "抖音月付", "京东支付", "美团支付", "多多支付",
         "自动识别", "短信", "支付助手", "玩赚中心", "消息通知", "消息中心", "交易提醒", "动账通知", "动账提醒",
         "消费提醒", "消费通知", "付款通知", "付款提醒", "收款通知", "收款提醒", "服务通知", "服务提醒",
-        "账户通知", "账户变动提醒", "账单详情", "交易详情", "账单提醒", "还款提醒", "账单日提醒",
+        "账户通知", "账户变动提醒", "账单详情", "交易详情", "收款详情", "红包详情", "退款详情",
+        "账单提醒", "还款提醒", "账单日提醒",
         "入账通知", "入账提醒", "扣款通知", "扣款提醒", "转账通知", "退款通知", "活动邀请", "任务达标提醒",
         "支付成功", "交易成功", "付款成功", "扣款成功", "消费成功", "收款成功", "转账成功", "退款成功",
         "还款成功", "充值成功", "提现成功", "入账成功", "到账成功", "已支付", "已付款", "已收款",
-        "二维码收款到账", "收款到账",
+        "已收钱", "已存入零钱", "已全额退款", "商家收款", "二维码收款到账", "收款到账",
     )
 
     @Volatile
@@ -371,6 +403,9 @@ object AutoBillNativeInbox {
 
     @Volatile
     private var lastKnownExcludedKeywords: List<String> = emptyList()
+
+    @Volatile
+    private var lastKnownCustomRegexRules: List<NativeCustomRegexRule> = emptyList()
 
     /** Live delivery hooks, non-null only while a Flutter engine is attached. */
     @Volatile
@@ -481,6 +516,103 @@ object AutoBillNativeInbox {
         }
     }
 
+    private fun optGroupIdx(raw: Any?): Int? {
+        val v = when (raw) {
+            is Number -> raw.toInt()
+            is String -> raw.trim().toIntOrNull()
+            else -> null
+        }
+        return if (v != null && v in 1..99) v else null
+    }
+
+    private fun normalizeCustomRegexRules(raw: List<Map<*, *>>): List<NativeCustomRegexRule> {
+        val out = ArrayList<NativeCustomRegexRule>()
+        val seen = HashSet<String>()
+        var idx = 1
+        for (item in raw) {
+            val pattern = (item["pattern"] as? String)?.trim().orEmpty()
+            if (pattern.isEmpty() || pattern.length > MAX_CUSTOM_REGEX_PATTERN_LEN) continue
+            try {
+                Pattern.compile(pattern, Pattern.MULTILINE)
+            } catch (_: Exception) {
+                continue
+            }
+            val id = (item["id"] as? String)?.trim().takeUnless { it.isNullOrEmpty() }
+                ?: "regex_${idx++}"
+            if (!seen.add(id)) continue
+            val name = (item["name"] as? String)?.trim().takeUnless { it.isNullOrEmpty() }
+                ?: "自定义规则 ${out.size + 1}"
+            val enabled = item["enabled"] != false && item["enabled"] != 0
+            val sourceFilter = (item["sourceFilter"] as? String)?.trim().orEmpty()
+            val fixedTypeRaw = (item["fixedRecordType"] as? String)?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val fixedType = if (fixedTypeRaw in setOf("auto", "expense", "income", "transfer")) {
+                fixedTypeRaw
+            } else {
+                "auto"
+            }
+            val currRaw = (item["defaultCurrency"] as? String)?.trim()?.uppercase(Locale.ROOT).orEmpty()
+            val defaultCurr = if (currRaw.length == 3 && currRaw.all { it in 'A'..'Z' }) currRaw else "CNY"
+            out.add(
+                NativeCustomRegexRule(
+                    id = id,
+                    name = name,
+                    enabled = enabled,
+                    sourceFilter = sourceFilter,
+                    pattern = pattern,
+                    fixedRecordType = fixedType,
+                    defaultCurrency = defaultCurr,
+                    amountGroup = optGroupIdx(item["amountGroup"]),
+                    discountGroup = optGroupIdx(item["discountGroup"]),
+                    merchantGroup = optGroupIdx(item["merchantGroup"]),
+                    accountGroup = optGroupIdx(item["accountGroup"]),
+                    toAccountGroup = optGroupIdx(item["toAccountGroup"]),
+                    timeGroup = optGroupIdx(item["timeGroup"]),
+                    currencyGroup = optGroupIdx(item["currencyGroup"]),
+                ),
+            )
+            if (out.size >= MAX_CUSTOM_REGEX_RULES) break
+        }
+        return out
+    }
+
+    private fun customRegexRulesToJson(rules: List<NativeCustomRegexRule>): JSONArray {
+        val arr = JSONArray()
+        for (r in rules) {
+            val obj = JSONObject()
+            obj.put("id", r.id)
+            obj.put("name", r.name)
+            obj.put("enabled", r.enabled)
+            if (r.sourceFilter.isNotEmpty()) obj.put("sourceFilter", r.sourceFilter)
+            obj.put("pattern", r.pattern)
+            obj.put("fixedRecordType", r.fixedRecordType)
+            obj.put("defaultCurrency", r.defaultCurrency)
+            r.amountGroup?.let { obj.put("amountGroup", it) }
+            r.discountGroup?.let { obj.put("discountGroup", it) }
+            r.merchantGroup?.let { obj.put("merchantGroup", it) }
+            r.accountGroup?.let { obj.put("accountGroup", it) }
+            r.toAccountGroup?.let { obj.put("toAccountGroup", it) }
+            r.timeGroup?.let { obj.put("timeGroup", it) }
+            r.currencyGroup?.let { obj.put("currencyGroup", it) }
+            arr.put(obj)
+        }
+        return arr
+    }
+
+    private fun customRegexRulesFromJson(raw: String?): List<NativeCustomRegexRule> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val maps = ArrayList<Map<*, *>>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                maps.add(jsonToMap(obj))
+            }
+            normalizeCustomRegexRules(maps)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     fun saveConfig(
         context: Context,
         enableNotificationCapture: Boolean,
@@ -491,6 +623,7 @@ object AutoBillNativeInbox {
         captureStrictness: String = STRICTNESS_STRICT,
         excludedKeywords: List<String> = emptyList(),
         monitoredPackages: Set<String>? = null,
+        customRegexRules: List<Map<*, *>> = emptyList(),
     ) {
         val mode = when (promptMode) {
             PROMPT_MODE_OVERLAY, PROMPT_MODE_SILENT -> promptMode
@@ -499,8 +632,10 @@ object AutoBillNativeInbox {
         val normalizedStrictness = normalizeStrictness(captureStrictness)
         val normalizedExcluded = normalizeExcludedKeywords(excludedKeywords)
         val normalizedMonitored = monitoredPackages?.let { normalizeMonitoredPackages(it) }
+        val normalizedCustomRegex = normalizeCustomRegexRules(customRegexRules)
         lastKnownStrictness = normalizedStrictness
         lastKnownExcludedKeywords = normalizedExcluded
+        lastKnownCustomRegexRules = normalizedCustomRegex
         synchronized(lock) {
             val editor = prefs(context).edit()
                 .putBoolean(KEY_ENABLE_NOTIFICATION, enableNotificationCapture)
@@ -508,6 +643,7 @@ object AutoBillNativeInbox {
                 .putString(KEY_PROMPT_MODE, mode)
                 .putString(KEY_CAPTURE_STRICTNESS, normalizedStrictness)
                 .putString(KEY_EXCLUDED_KEYWORDS, stringsToJson(normalizedExcluded).toString())
+                .putString(KEY_CUSTOM_REGEX_RULES, customRegexRulesToJson(normalizedCustomRegex).toString())
                 .putString(KEY_CATEGORIES, optionsToJson(categories).toString())
                 .putString(KEY_ASSETS, optionsToJson(assets).toString())
             if (normalizedMonitored != null) {
@@ -526,8 +662,10 @@ object AutoBillNativeInbox {
         )
         val excluded = keywordsFromJson(p.getString(KEY_EXCLUDED_KEYWORDS, null))
         val monitored = monitoredPackagesFromJson(p.getString(KEY_MONITORED_PACKAGES, null))
+        val customRegex = customRegexRulesFromJson(p.getString(KEY_CUSTOM_REGEX_RULES, null))
         lastKnownStrictness = strictness
         lastKnownExcludedKeywords = excluded
+        lastKnownCustomRegexRules = customRegex
         return AutoBillNativeConfig(
             enableNotificationCapture = p.getBoolean(KEY_ENABLE_NOTIFICATION, true),
             enableAccessibilityCapture = p.getBoolean(KEY_ENABLE_ACCESSIBILITY, true),
@@ -538,6 +676,7 @@ object AutoBillNativeInbox {
             captureStrictness = strictness,
             excludedKeywords = excluded,
             monitoredPackages = monitored,
+            customRegexRules = customRegex,
         )
     }
 
@@ -773,11 +912,176 @@ object AutoBillNativeInbox {
         return null
     }
 
+    private data class CustomRegexNativeHit(
+        val amountFormatted: String,
+        val isIncome: Boolean,
+        val merchant: String,
+        val currencySymbol: String,
+    )
+
+    private fun truncateForCustomRegex(text: String): String {
+        if (text.length <= MAX_CUSTOM_REGEX_INPUT_LEN) return text
+        val cpCount = text.codePointCount(0, text.length)
+        if (cpCount <= MAX_CUSTOM_REGEX_INPUT_LEN) return text
+        val endOffset = text.offsetByCodePoints(0, MAX_CUSTOM_REGEX_INPUT_LEN)
+        return text.substring(0, endOffset)
+    }
+
+    private fun matchesCustomSourceFilter(
+        sourceFilter: String,
+        packageName: String?,
+        appName: String,
+    ): Boolean {
+        val trimmed = sourceFilter.trim()
+        if (trimmed.isEmpty()) return true
+        val pkg = packageName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val friendly = appName.trim().lowercase(Locale.ROOT)
+        val tokens = trimmed.split(Regex("""[,，|；;\s]+"""))
+            .map { it.trim().lowercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+        for (token in tokens) {
+            if (pkg.isNotEmpty() && (pkg == token || pkg.contains(token))) return true
+            if (friendly.isNotEmpty() && friendly != "自动识别" &&
+                (friendly == token || friendly.contains(token))
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun readMatcherGroup(
+        matcher: Matcher,
+        groupName: String,
+        fallbackIndex: Int?,
+        defaultFirstGroup: Boolean = false,
+    ): String? {
+        var hadNamedGroup = false
+        try {
+            val named = matcher.group(groupName)?.trim()
+            hadNamedGroup = true
+            if (!named.isNullOrEmpty()) return named
+        } catch (_: IllegalArgumentException) {
+            // Group name not declared in pattern; try numeric fallback.
+        }
+        if (fallbackIndex != null && fallbackIndex >= 1 && fallbackIndex <= matcher.groupCount()) {
+            val indexed = matcher.group(fallbackIndex)?.trim()
+            if (!indexed.isNullOrEmpty()) return indexed
+        }
+        if (defaultFirstGroup && !hadNamedGroup && fallbackIndex == null && matcher.groupCount() >= 1) {
+            val g1 = matcher.group(1)?.trim()
+            if (!g1.isNullOrEmpty()) return g1
+        }
+        return null
+    }
+
+    private fun currencySymbolForCodeOrText(rawCodeOrText: String?, defaultCode: String): String {
+        if (!rawCodeOrText.isNullOrBlank()) {
+            val sym = detectCurrencySymbol("$rawCodeOrText 1")
+            if (sym != "¥" || Regex("""(?:人民币|CNY|RMB|[¥￥])""", RegexOption.IGNORE_CASE).containsMatchIn(rawCodeOrText)) {
+                return sym
+            }
+        }
+        return when (defaultCode.uppercase(Locale.ROOT)) {
+            "USD" -> "$"
+            "HKD" -> "HK$"
+            "EUR" -> "€"
+            "GBP" -> "£"
+            "JPY" -> "JP¥"
+            else -> "¥"
+        }
+    }
+
+    private fun matchCustomRegexRules(
+        normalizedText: String,
+        packageName: String?,
+        rules: List<NativeCustomRegexRule>,
+    ): CustomRegexNativeHit? {
+        if (rules.isEmpty()) return null
+        val truncated = truncateForCustomRegex(normalizedText)
+        val appName = friendlyAppName(packageName?.trim().orEmpty(), truncated)
+        val lines = truncated.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return null
+        val digitExtractor = Regex("""((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,4})?)""")
+        val negSignRegex = Regex("""(?:^|[¥￥$€£\s])-(?=\s*[¥￥$€£\d])""")
+        val posSignRegex = Regex("""(?:^|[¥￥$€£\s])\+(?=\s*[¥￥$€£\d])""")
+
+        for (rule in rules) {
+            if (!rule.enabled) continue
+            if (!matchesCustomSourceFilter(rule.sourceFilter, packageName, appName)) continue
+            val matcher = try {
+                Pattern.compile(rule.pattern, Pattern.MULTILINE).matcher(truncated)
+            } catch (_: Exception) {
+                continue
+            }
+            if (!matcher.find()) continue
+            val rawAmount = readMatcherGroup(
+                matcher,
+                "amount",
+                rule.amountGroup,
+                defaultFirstGroup = true,
+            ) ?: continue
+            val numMatch = digitExtractor.find(rawAmount) ?: continue
+            val formatted = parsePositiveDecimalFormatted(numMatch.groupValues.getOrNull(1)) ?: continue
+            val hasNeg = negSignRegex.containsMatchIn(rawAmount)
+            val hasPos = posSignRegex.containsMatchIn(rawAmount)
+            val rawToAccount = readMatcherGroup(matcher, "toAccount", rule.toAccountGroup)
+            val isIncome = when (rule.fixedRecordType) {
+                "income" -> true
+                "expense", "transfer" -> false
+                else -> if (!rawToAccount.isNullOrEmpty()) {
+                    false
+                } else {
+                    detectIsIncome(truncated, hasNeg, hasPos)
+                }
+            }
+            val rawMerchant = readMatcherGroup(matcher, "merchant", rule.merchantGroup).orEmpty()
+            val merchant = if (rawMerchant.isNotEmpty()) {
+                rawMerchant.take(40)
+            } else {
+                extractMerchantPreview(truncated, lines)
+            }
+            val rawCurrency = readMatcherGroup(matcher, "currency", rule.currencyGroup)
+            val symbol = currencySymbolForCodeOrText(
+                rawCurrency ?: rawAmount.takeIf { detectCurrencySymbol(it) != "¥" } ?: truncated,
+                rule.defaultCurrency,
+            )
+            return CustomRegexNativeHit(
+                amountFormatted = formatted,
+                isIncome = isIncome,
+                merchant = merchant,
+                currencySymbol = symbol,
+            )
+        }
+        return null
+    }
+
+    internal fun matchesCustomRegexOnly(
+        text: String,
+        excludedKeywords: List<String> = lastKnownExcludedKeywords,
+        packageName: String? = null,
+        customRegexRules: List<NativeCustomRegexRule> = lastKnownCustomRegexRules,
+    ): Boolean {
+        if (customRegexRules.isEmpty()) return false
+        val normalized = text.replace("\r\n", "\n").trim()
+        if (normalized.isEmpty()) return false
+        if (excludedKeywords.isNotEmpty()) {
+            val lowerText = normalized.lowercase(Locale.ROOT)
+            for (rawKw in excludedKeywords) {
+                val kw = rawKw.trim().lowercase(Locale.ROOT)
+                if (kw.isNotEmpty() && lowerText.contains(kw)) return false
+            }
+        }
+        if (OTP_NOISE_REGEX.containsMatchIn(normalized)) return false
+        return matchCustomRegexRules(normalized, packageName, customRegexRules) != null
+    }
+
     internal fun looksLikePaymentText(
         text: String,
         strictness: String = lastKnownStrictness,
         excludedKeywords: List<String> = lastKnownExcludedKeywords,
         packageName: String? = null,
+        customRegexRules: List<NativeCustomRegexRule> = lastKnownCustomRegexRules,
     ): Boolean {
         val normalized = text.replace("\r\n", "\n").trim()
         if (normalized.isEmpty()) return false
@@ -789,6 +1093,7 @@ object AutoBillNativeInbox {
             }
         }
         if (OTP_NOISE_REGEX.containsMatchIn(normalized)) return false
+        if (matchCustomRegexRules(normalized, packageName, customRegexRules) != null) return true
 
         val sanitized = stripTrailingLoyaltyTail(normalized)
         if (sanitized.isEmpty() || sanitized.none { it in '0'..'9' }) return false
@@ -836,6 +1141,18 @@ object AutoBillNativeInbox {
         val pkg = event.packageName.trim()
         val raw = event.rawText.replace("\r\n", "\n").trim()
         val appName = friendlyAppName(pkg, raw)
+        if (raw.isNotEmpty() && !OTP_NOISE_REGEX.containsMatchIn(raw)) {
+            val customHit = matchCustomRegexRules(raw, pkg, lastKnownCustomRegexRules)
+            if (customHit != null) {
+                return NativeCapturePreview(
+                    appName = appName,
+                    amountFormatted = customHit.amountFormatted,
+                    currencySymbol = customHit.currencySymbol,
+                    isIncome = customHit.isIncome,
+                    merchant = customHit.merchant,
+                )
+            }
+        }
         val currencySymbol = detectCurrencySymbol(raw)
         val sanitized = stripTrailingLoyaltyTail(raw)
         val lines = sanitized.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
@@ -912,6 +1229,8 @@ object AutoBillNativeInbox {
         if (REFUND_CUE_REGEX.containsMatchIn(text)) return true
         if (INCOME_AMOUNT_BEFORE_CUE_REGEX.containsMatchIn(text)) return true
         if (EXPENSE_AMOUNT_BEFORE_CUE_REGEX.containsMatchIn(text)) return false
+        if (EXPLICIT_EXPENSE_COMPLETION_REGEX.containsMatchIn(text)) return false
+        if (EXPLICIT_INCOMING_NOTICE_REGEX.containsMatchIn(text)) return true
         if (INCOME_CUE_REGEX.containsMatchIn(text)) {
             if (!PAYEE_FIELD_REGEX.containsMatchIn(text) || hasPositiveSign) return true
         }
@@ -1037,6 +1356,7 @@ object AutoBillNativeInbox {
                 config.captureStrictness,
                 config.excludedKeywords,
                 pkg,
+                config.customRegexRules,
             )
         ) {
             return false
@@ -1069,10 +1389,18 @@ object AutoBillNativeInbox {
         val suppressNotification: Boolean = false,
     )
 
-    private fun extractAmounts(text: String, strictness: String = lastKnownStrictness): Set<String> {
-        val sanitized = stripTrailingLoyaltyTail(text.replace("\r\n", "\n").trim())
+    private fun extractAmounts(
+        text: String,
+        strictness: String = lastKnownStrictness,
+        packageName: String? = null,
+    ): Set<String> {
+        val normalized = text.replace("\r\n", "\n").trim()
+        val sanitized = stripTrailingLoyaltyTail(normalized)
         val lines = sanitized.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
         val out = LinkedHashSet<String>()
+        matchCustomRegexRules(normalized, packageName, lastKnownCustomRegexRules)?.let {
+            out.add(it.amountFormatted)
+        }
         if (lines.isNotEmpty()) {
             extractPrimaryAmount(sanitized, lines, strictness)?.let { out.add(it.formatted) }
         }

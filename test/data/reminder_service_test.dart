@@ -1,11 +1,23 @@
+import 'dart:io';
+
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/core/failure.dart';
+import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/reminder/reminder_service.dart';
 import 'package:tallyisle/data/repo/reminder_queries.dart';
+import 'package:tallyisle/domain/ledger/asset_json.dart';
+import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/app_settings_rules.dart';
+import 'package:tallyisle/domain/rules/asset_overview.dart';
+import 'package:tallyisle/domain/rules/debt_rules.dart';
+import 'package:tallyisle/domain/rules/fixed_deposit.dart';
+import 'package:tallyisle/domain/rules/periodic_records.dart';
+import 'package:tallyisle/domain/rules/reminder_rules.dart';
 import 'package:tallyisle/platform/notifications.dart';
 
 void main() {
@@ -53,7 +65,6 @@ void main() {
           tip: null,
         );
 
-        // Sorted 08:00 -> 12:30 -> 22:15
         final items = await queries.getReminders();
         expect(items.map((e) => e.displayTime).toList(), [
           '每天 08:00',
@@ -64,13 +75,11 @@ void main() {
         expect(items[1].customTip, isEmpty);
         expect(items[1].displayTip, '是时候来记账啦！');
 
-        // Verify raw SQLite storage: minuteOfDay (0..1439) and empty string for blank tip
         final rawRows = await db.select(db.reminderEvents).get();
         final row2215 = rawRows.firstWhere((r) => r.id == id2215);
         expect(row2215.reminderTime, 22 * 60 + 15);
         expect(row2215.reminderTip, '');
 
-        // Verify scheduler synced all 3 reminders with independent IDs and '/record/new'
         expect(
           scheduler.scheduledById.keys,
           containsAll([id2215, id0800, id1230]),
@@ -86,7 +95,6 @@ void main() {
     test(
       'normalizes legacy imported epoch-ms timestamps for sorting, duplicate check, editing, and resyncAll (CE-RE-01, CE-RE-04, RE-08)',
       () async {
-        // Simulate imported rows from original backup with different base dates
         final legacyEveningId = await db
             .into(db.reminderEvents)
             .insert(
@@ -116,7 +124,6 @@ void main() {
               ),
             );
 
-        // Cold-start / post-restore resyncAll normalizes both legacy rows
         await service.resyncAll();
         expect(scheduler.scheduledById[legacyMorningId]!.hour, 7);
         expect(scheduler.scheduledById[legacyMorningId]!.minute, 45);
@@ -124,14 +131,12 @@ void main() {
         expect(scheduler.scheduledById[legacyEveningId]!.minute, 0);
         expect(scheduler.scheduledById[legacyEveningId]!.title, '是时候来记账啦！');
 
-        // Queries return 07:45 before 20:00 despite 2024 epoch > 2020 epoch
         final list = await queries.getReminders();
         expect(list.map((e) => e.displayTime).toList(), [
           '每天 07:45',
           '每天 20:00',
         ]);
 
-        // Duplicate 20:00 creation is rejected against legacy 20:00 row (RE-08)
         await expectLater(
           service.createReminder(commandId: cmd(), hour: 20, minute: 0),
           throwsA(
@@ -141,7 +146,6 @@ void main() {
           ),
         );
 
-        // Editing only the tip of the legacy 20:00 row succeeds and upgrades DB column to minuteOfDay
         await service.updateReminder(
           commandId: cmd(),
           id: legacyEveningId,
@@ -177,7 +181,6 @@ void main() {
         expect(idRetry, id1);
         expect(await queries.getReminders(), hasLength(1));
 
-        // Same commandId with different time triggers conflict
         await expectLater(
           service.createReminder(
             commandId: createCmd,
@@ -190,7 +193,6 @@ void main() {
           ),
         );
 
-        // Delete removes DB row and cancels alarm from scheduler
         await service.deleteReminder(commandId: cmd(), id: id1);
         expect(await queries.getReminders(), isEmpty);
         expect(scheduler.scheduledById, isEmpty);
@@ -208,80 +210,409 @@ void main() {
 
         final received = <String>[];
         final sub = service.onLaunchRoute.listen(received.add);
-        scheduler.simulateNotificationTap();
+        scheduler.simulateNotificationTap(route: '/assets/5');
         await Future<void>.delayed(Duration.zero);
-        expect(received, ['/record/new']);
+        expect(received, ['/assets/5']);
         await sub.cancel();
       },
     );
   });
 
-  group('MethodChannelReminderScheduler wire protocol', () {
-    test('invokes com.tallyisle/reminders native methods accurately', () async {
-      const channel = MethodChannel('com.tallyisle/reminders_test');
-      final calls = <MethodCall>[];
-      var pendingRoute = '/record/new';
+  group('DueReminderSettings & SQLite resyncAll integration', () {
+    test(
+      'saves due_reminder_settings idempotently, syncs 4 financial due types, auto-clears on repayment, masks hidden accounts, and trims OHOS 30 quota',
+      () async {
+        final fixedNow = DateTime(2026, 12, 10, 10, 0);
 
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, (call) async {
-            calls.add(call);
-            switch (call.method) {
-              case 'areNotificationsEnabled':
-                return false;
-              case 'requestPermission':
-                return true;
-              case 'consumePendingLaunchRoute':
-                final r = pendingRoute;
-                pendingRoute = '';
-                return r.isEmpty ? null : r;
-              default:
-                return null;
-            }
-          });
+        final settingsCmd = cmd();
+        const customSettings = DueReminderSettings(
+          creditRepayEnabled: true,
+          fixedDepositEnabled: true,
+          debtDueEnabled: true,
+          periodicEnabled: true,
+          remindMinuteOfDay: 9 * 60 + 30,
+          advanceDaysMode: 0,
+        );
+        await service.saveDueReminderSettings(
+          commandId: settingsCmd,
+          settings: customSettings,
+        );
+        await service.saveDueReminderSettings(
+          commandId: settingsCmd,
+          settings: customSettings,
+        );
+        expect(await service.getDueReminderSettings(), customSettings);
 
-      final mcScheduler = MethodChannelReminderScheduler(channel: channel);
-      addTearDown(() async {
-        await mcScheduler.dispose();
+        await expectLater(
+          service.saveDueReminderSettings(
+            commandId: settingsCmd,
+            settings: customSettings.copyWith(advanceDaysMode: 3),
+          ),
+          throwsA(
+            isA<Failure>().having((f) => f.code, 'code', FailureCode.conflict),
+          ),
+        );
+
+        // 1. Active credit card with issued unpaid statement due 2026-12-25
+        final creditInfo = CreditInfo()
+          ..billDay = 5
+          ..repaymentDay = 25
+          ..billDayCounted = true;
+        final cardId = await db
+            .into(db.assets)
+            .insert(
+              AssetsCompanion.insert(
+                name: '招行信用卡',
+                balanceMinor: BigInt.from(-68000),
+                type: AssetType.credit,
+                createDate: fixedNow.millisecondsSinceEpoch,
+                initMoneyMinor: BigInt.from(2000000),
+                creditInfo: Value(creditInfo.encode()),
+              ),
+            );
+        await db
+            .into(db.records)
+            .insert(
+              RecordsCompanion.insert(
+                recordId: 'rec-card-1',
+                type: RecordType.expense,
+                moneyMinor: BigInt.from(68000),
+                recordTime: DateTime(2026, 12, 1, 12, 0).millisecondsSinceEpoch,
+                assetId: Value(cardId),
+                accountBookId: 1,
+              ),
+            );
+
+        // 2. Active funding account with running fixed deposit due 2026-12-18
+        final deposit = FixedDepositItem(
+          moneyMinor: BigInt.from(1000000),
+          annualRate: DecimalValue.parse('0.02'),
+          depositDate: DateTime(2025, 12, 18).millisecondsSinceEpoch,
+          dueDate: DateTime(2026, 12, 18).millisecondsSinceEpoch,
+          expectedIncomeMinor: BigInt.from(20000),
+        );
+        final fundId = await db
+            .into(db.assets)
+            .insert(
+              AssetsCompanion.insert(
+                name: '建行储蓄卡',
+                balanceMinor: BigInt.from(1000000),
+                type: AssetType.normal,
+                createDate: fixedNow.millisecondsSinceEpoch,
+                initMoneyMinor: BigInt.from(1000000),
+                fixedDepositInfo: Value(encodeFixedDepositList([deposit])),
+              ),
+            );
+
+        // 3. Active debt due 2026-12-20
+        final loan = LoanInfo(
+          startDate: DateTime(2026, 6, 1).millisecondsSinceEpoch,
+          endDate: DateTime(2026, 12, 20).millisecondsSinceEpoch,
+          totalDebtMoneyMinor: BigInt.from(50000),
+        );
+        final debtId = await db
+            .into(db.assets)
+            .insert(
+              AssetsCompanion.insert(
+                name: '借款给阿明',
+                balanceMinor: BigInt.from(50000),
+                type: AssetType.debt,
+                subType: const Value(AssetType.debtLend),
+                isEffectiveAsset: const Value(0),
+                createDate: fixedNow.millisecondsSinceEpoch,
+                initMoneyMinor: BigInt.zero,
+                loanInfo: Value(loan.encode()),
+              ),
+            );
+
+        // 4. Active periodic rule due 2026-12-15
+        await db
+            .into(db.recordPeriods)
+            .insert(
+              RecordPeriodsCompanion.insert(
+                recordType: RecordType.expense,
+                moneyMinor: BigInt.from(3900),
+                remark: const Value('视频会员'),
+                assetId: Value(fundId),
+                bookId: 1,
+                periodType: PeriodType.monthly,
+                periodTypeDate: '["15"]',
+                periodStartDate: DateTime(2026, 1, 15).millisecondsSinceEpoch,
+                periodEndDate: periodEndNever,
+                lastAddDate: Value(
+                  DateTime(2026, 11, 15).millisecondsSinceEpoch,
+                ),
+                createTime: fixedNow.millisecondsSinceEpoch,
+              ),
+            );
+
+        final counts = await service.getDueReminderCounts(now: fixedNow);
+        expect(counts.pendingCreditAccountCount, 1);
+        expect(counts.runningFixedDepositCount, 1);
+        expect(counts.datedActiveDebtCount, 1);
+        expect(counts.activePeriodicRuleCount, 1);
+
+        await service.resyncAll(now: fixedNow);
+        expect(scheduler.scheduledList, hasLength(4));
+        expect(scheduler.scheduledList.map((r) => r.route).toSet(), {
+          '/assets/$cardId',
+          '/deposits?assetId=$fundId',
+          '/debts/$debtId',
+          '/periodic',
+        });
+
+        // Hide fundId amount in asset_list_display_prefs -> deposit & periodic amounts masked
+        final displayPrefs = AssetListDisplayPrefs(
+          hiddenAmountAssetIds: <int>[fundId],
+        );
+        await db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: prefKeyAssetListDisplayPrefs,
+                value: displayPrefs.encode(),
+              ),
+            );
+        await service.resyncAll(now: fixedNow);
+        final maskedDep = scheduler.scheduledList.singleWhere(
+          (r) => r.route == '/deposits?assetId=$fundId',
+        );
+        final unmaskedCard = scheduler.scheduledList.singleWhere(
+          (r) => r.route == '/assets/$cardId',
+        );
+        expect(maskedDep.body, isNot(contains('10000')));
+        expect(unmaskedCard.body, contains('¥680.00'));
+
+        // Enable global hideAssetMoney -> card amount is also masked
+        await db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: appSettingsPreferenceKey,
+                value: const AppSettings(hideAssetMoney: true).encode(),
+              ),
+            );
+        await service.resyncAll(now: fixedNow);
+        final globalMaskedCard = scheduler.scheduledList.singleWhere(
+          (r) => r.route == '/assets/$cardId',
+        );
+        expect(globalMaskedCard.body, isNot(contains('680')));
+
+        // Repay credit card -> card reminder auto-clears
+        await (db.update(db.assets)..where((t) => t.id.equals(cardId))).write(
+          AssetsCompanion(balanceMinor: Value(BigInt.zero)),
+        );
+        await service.resyncAll(now: fixedNow);
+        expect(
+          scheduler.scheduledList.any((r) => r.route == '/assets/$cardId'),
+          isFalse,
+        );
+
+        // Verify OHOS 30-item quota trimming in ReminderService
+        for (var i = 0; i < 35; i++) {
+          await db
+              .into(db.recordPeriods)
+              .insert(
+                RecordPeriodsCompanion.insert(
+                  recordType: RecordType.expense,
+                  moneyMinor: BigInt.from(1000),
+                  remark: Value('订阅-$i'),
+                  bookId: 1,
+                  periodType: PeriodType.monthly,
+                  periodTypeDate: '["16"]',
+                  periodStartDate: DateTime(2026, 1, 16).millisecondsSinceEpoch,
+                  periodEndDate: periodEndNever,
+                  lastAddDate: Value(
+                    DateTime(2026, 11, 16).millisecondsSinceEpoch,
+                  ),
+                  createTime: fixedNow.millisecondsSinceEpoch,
+                ),
+              );
+        }
+        await service.createReminder(commandId: cmd(), hour: 20, minute: 0);
+        final ohosScheduler = InMemoryReminderScheduler();
+        addTearDown(ohosScheduler.dispose);
+        final ohosService = ReminderService(
+          db,
+          scheduler: ohosScheduler,
+          platformNameOverride: 'ohos',
+        );
+        await ohosService.resyncAll(now: fixedNow);
+        expect(ohosScheduler.scheduledList, hasLength(30));
+        expect(
+          ohosScheduler.scheduledList.where((r) => r.isDaily),
+          hasLength(1),
+        );
+      },
+    );
+  });
+
+  group('MethodChannelReminderScheduler wire protocol & native bridge guards', () {
+    test(
+      'invokes com.tallyisle/reminders native methods & diagnostics accurately',
+      () async {
+        const channel = MethodChannel('com.tallyisle/reminders_test');
+        final calls = <MethodCall>[];
+        var pendingRoute = '/record/new';
+
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(channel, null);
-      });
+            .setMockMethodCallHandler(channel, (call) async {
+              calls.add(call);
+              switch (call.method) {
+                case 'areNotificationsEnabled':
+                  return false;
+                case 'requestPermission':
+                  return true;
+                case 'getDeliveryDiagnostics':
+                  return <String, Object>{
+                    'notificationsEnabled': true,
+                    'exactAlarmGranted': false,
+                    'ignoringBatteryOptimizations': false,
+                    'canOpenOemAutostart': true,
+                    'isSandboxedLinux': false,
+                    'agentReminderDenied': false,
+                  };
+                case 'consumePendingLaunchRoute':
+                  final r = pendingRoute;
+                  pendingRoute = '';
+                  return r.isEmpty ? null : r;
+                default:
+                  return null;
+              }
+            });
 
-      await mcScheduler.syncReminders([
-        const ScheduledReminder(
-          id: 7,
-          hour: 20,
-          minute: 0,
-          title: '是时候来记账啦！',
-          body: '每天 20:00 · 点击记一笔',
-        ),
-      ]);
-      expect(await mcScheduler.areNotificationsEnabled(), isFalse);
-      expect(await mcScheduler.requestPermission(), isTrue);
-      await mcScheduler.openNotificationSettings();
-      expect(await mcScheduler.consumePendingLaunchRoute(), '/record/new');
-      expect(await mcScheduler.consumePendingLaunchRoute(), isNull);
-      await mcScheduler.cancelReminder(7);
-      await mcScheduler.cancelAll();
+        final mcScheduler = MethodChannelReminderScheduler(channel: channel);
+        addTearDown(() async {
+          await mcScheduler.dispose();
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(channel, null);
+        });
 
-      expect(calls.map((c) => c.method).toList(), [
-        'syncReminders',
-        'areNotificationsEnabled',
-        'requestPermission',
-        'openNotificationSettings',
-        'consumePendingLaunchRoute',
-        'consumePendingLaunchRoute',
-        'cancelReminder',
-        'cancelAll',
-      ]);
-      final syncArg =
-          (calls.first.arguments as Map<Object?, Object?>)['reminders']
-              as List<Object?>;
-      final firstMap = syncArg.single as Map<Object?, Object?>;
-      expect(firstMap['id'], 7);
-      expect(firstMap['hour'], 20);
-      expect(firstMap['minute'], 0);
-      expect(firstMap['title'], '是时候来记账啦！');
-      expect(firstMap['route'], '/record/new');
-    });
+        await mcScheduler.syncReminders([
+          const ScheduledReminder(
+            id: 7,
+            hour: 20,
+            minute: 0,
+            title: '是时候来记账啦！',
+            body: '每天 20:00 · 点击记一笔',
+          ),
+          ScheduledReminder.once(
+            id: 1000099,
+            year: 2026,
+            month: 12,
+            day: 25,
+            hour: 9,
+            minute: 0,
+            title: '招行信用卡 今日到期还款',
+            body: '本期已出账单待还 ¥680.00',
+            route: '/assets/8',
+          ),
+        ]);
+        expect(await mcScheduler.areNotificationsEnabled(), isFalse);
+        expect(await mcScheduler.requestPermission(), isTrue);
+        await mcScheduler.openNotificationSettings();
+        final diag = await mcScheduler.getDeliveryDiagnostics();
+        expect(diag.needsAndroidDeliveryProtection, isTrue);
+        expect(diag.canOpenOemAutostart, isTrue);
+        await mcScheduler.openExactAlarmSettings();
+        await mcScheduler.openBatteryOptimizationSettings();
+        await mcScheduler.openAutostartSettings();
+        expect(await mcScheduler.consumePendingLaunchRoute(), '/record/new');
+        expect(await mcScheduler.consumePendingLaunchRoute(), isNull);
+        await mcScheduler.cancelReminder(7);
+        await mcScheduler.cancelAll();
+
+        expect(calls.map((c) => c.method).toList(), [
+          'syncReminders',
+          'areNotificationsEnabled',
+          'requestPermission',
+          'openNotificationSettings',
+          'getDeliveryDiagnostics',
+          'openExactAlarmSettings',
+          'openBatteryOptimizationSettings',
+          'openAutostartSettings',
+          'consumePendingLaunchRoute',
+          'consumePendingLaunchRoute',
+          'cancelReminder',
+          'cancelAll',
+        ]);
+        final syncArg =
+            (calls.first.arguments as Map<Object?, Object?>)['reminders']
+                as List<Object?>;
+        expect(syncArg, hasLength(2));
+        final firstMap = syncArg[0] as Map<Object?, Object?>;
+        expect(firstMap['id'], 7);
+        expect(firstMap['kind'], 'daily');
+        expect(firstMap['route'], '/record/new');
+        final secondMap = syncArg[1] as Map<Object?, Object?>;
+        expect(secondMap['id'], 1000099);
+        expect(secondMap['kind'], 'once');
+        expect(secondMap['year'], 2026);
+        expect(secondMap['route'], '/assets/8');
+      },
+    );
+
+    test(
+      'createReminderScheduler enables MethodChannel across all 6 target platforms',
+      () async {
+        for (final platform in const <TargetPlatform>[
+          TargetPlatform.android,
+          TargetPlatform.iOS,
+          TargetPlatform.macOS,
+          TargetPlatform.windows,
+          TargetPlatform.linux,
+        ]) {
+          debugDefaultTargetPlatformOverride = platform;
+          final s = createReminderScheduler();
+          expect(s, isA<MethodChannelReminderScheduler>());
+          await s.dispose();
+        }
+        debugDefaultTargetPlatformOverride = null;
+        final ohos = createReminderScheduler(isOhosOverride: true);
+        expect(ohos, isA<MethodChannelReminderScheduler>());
+        await ohos.dispose();
+      },
+    );
+
+    test(
+      'six-platform native reminder bridge files exist and obey strict compiler redlines',
+      () {
+        final androidKt = File(
+          'android/app/src/main/kotlin/com/tallyisle/app/ReminderScheduler.kt',
+        ).readAsStringSync();
+        expect(androidKt, contains('ACTION_REQUEST_SCHEDULE_EXACT_ALARM'));
+        expect(
+          androidKt,
+          contains('ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS'),
+        );
+        expect(androidKt, contains('AutoStartManagementActivity'));
+
+        final ohosEts = File(
+          'ohos/entry/src/main/ets/plugins/ReminderBridge.ets',
+        ).readAsStringSync();
+        expect(ohosEts, contains('REMINDER_TYPE_CALENDAR'));
+        expect(ohosEts, contains('agentReminderDenied'));
+
+        expect(File('ios/Runner/ReminderBridge.swift').existsSync(), isTrue);
+        expect(File('macos/Runner/ReminderBridge.swift').existsSync(), isTrue);
+
+        final winCpp = File(
+          'windows/runner/reminder_bridge.cpp',
+        ).readAsStringSync();
+        expect(winCpp, contains('ScheduledToastNotification'));
+        expect(winCpp, contains('runtimeobject.lib'));
+        expect(RegExp(r'\b(try|catch|throw)\b').hasMatch(winCpp), isFalse);
+        expect(RegExp(r'\bstd::sto[a-z]+\b').hasMatch(winCpp), isFalse);
+        expect(winCpp.contains('std::filesystem'), isFalse);
+
+        final linuxCc = File(
+          'linux/runner/reminder_bridge.cc',
+        ).readAsStringSync();
+        expect(linuxCc, contains('tallyisle_fire_due_reminders'));
+        expect(linuxCc, contains('org.freedesktop.Notifications'));
+        expect(linuxCc, contains('tallyisle-reminder.timer'));
+        expect(linuxCc.contains('reinterpret_cast'), isFalse);
+      },
+    );
   });
 }

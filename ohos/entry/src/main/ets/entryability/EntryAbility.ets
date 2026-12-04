@@ -6,12 +6,14 @@ import { BiometricBridge } from '../plugins/BiometricBridge';
 import { FileBridge } from '../plugins/FileBridge';
 import { GeneratedPluginRegistrant } from '../plugins/GeneratedPluginRegistrant';
 import { ReminderBridge } from '../plugins/ReminderBridge';
+import { SpeechBridge } from '../plugins/SpeechBridge';
 
 export default class EntryAbility extends FlutterAbility {
   private fileBridge: FileBridge | null = null;
   private biometricBridge: BiometricBridge | null = null;
   private automationBridge: AutomationBridge | null = null;
   private reminderBridge: ReminderBridge | null = null;
+  private speechBridge: SpeechBridge | null = null;
 
   private ensureAutomationBridge(): AutomationBridge {
     if (this.automationBridge == null) {
@@ -61,6 +63,11 @@ export default class EntryAbility extends FlutterAbility {
 
     this.ensureAutomationBridge().attach(messenger);
     this.ensureReminderBridge().attach(messenger);
+
+    if (this.speechBridge == null) {
+      this.speechBridge = new SpeechBridge(this.context);
+    }
+    this.speechBridge.attach(messenger);
   }
 
   cleanUpFlutterEngine(flutterEngine: FlutterEngine): void {
@@ -75,6 +82,9 @@ export default class EntryAbility extends FlutterAbility {
     }
     if (this.reminderBridge != null) {
       this.reminderBridge.detach();
+    }
+    if (this.speechBridge != null) {
+      this.speechBridge.detach();
     }
     super.cleanUpFlutterEngine(flutterEngine);
   }
@@ -95,6 +105,10 @@ export default class EntryAbility extends FlutterAbility {
     if (this.reminderBridge != null) {
       this.reminderBridge.detach();
       this.reminderBridge = null;
+    }
+    if (this.speechBridge != null) {
+      this.speechBridge.shutdown();
+      this.speechBridge = null;
     }
     super.onDestroy();
   }

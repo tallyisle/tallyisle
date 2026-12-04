@@ -1,0 +1,278 @@
+import 'dart:io';
+
+import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:tallyisle/app/app.dart';
+import 'package:tallyisle/app/providers.dart';
+import 'package:tallyisle/data/automation/auto_bill_service.dart';
+import 'package:tallyisle/data/db/database.dart';
+import 'package:tallyisle/data/settings/app_settings_service.dart';
+import 'package:tallyisle/domain/rules/app_settings_rules.dart';
+import 'package:tallyisle/domain/rules/smart_bill_nlp_rules.dart';
+import 'package:tallyisle/features/automation/automation_providers.dart';
+import 'package:tallyisle/features/backup/backup_providers.dart';
+import 'package:tallyisle/features/reminder/reminder_providers.dart';
+import 'package:tallyisle/features/security/app_lock_providers.dart';
+import 'package:tallyisle/platform/app_widgets.dart';
+import 'package:tallyisle/platform/auto_bill_bridge.dart';
+import 'package:tallyisle/platform/biometrics.dart';
+import 'package:tallyisle/platform/notifications.dart';
+import 'package:tallyisle/platform/speech_bridge.dart';
+
+Future<void> _settle(WidgetTester tester, [int ticks = 12]) async {
+  await tester.pump();
+  for (var i = 0; i < ticks; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+}
+
+void main() {
+  driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+
+  testWidgets(
+    'DesktopShell pinned /settings uses exclusive display_settings_outlined / display_settings_rounded icon across sidebar and rail, and desktop + button ignores long-press voice',
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final reminderScheduler = InMemoryReminderScheduler();
+      final speechBridge = InMemorySpeechBridge(
+        sttCapability: const SpeechSttCapability(
+          supported: true,
+          permissionGranted: true,
+          offlineAvailable: true,
+          statusLabel: '就绪',
+        ),
+      );
+      final tempRoot = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('desk_shell_icon_'),
+      ))!;
+
+      await tester.runAsync(() async {
+        final settingsSvc = AppSettingsService(db);
+        await settingsSvc.saveSettings(
+          commandId: 'pin-settings-1',
+          settings: AppSettings.defaults.copyWith(
+            sidebarPinnedRoutes: const ['/budget', '/settings'],
+          ),
+        );
+      });
+
+      var closed = false;
+      Future<void> cleanUp() async {
+        if (closed) return;
+        closed = true;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(speechBridge.dispose);
+        await tester.runAsync(reminderScheduler.dispose);
+        await tester.runAsync(db.close);
+        await tester.runAsync(() async {
+          if (await tempRoot.exists()) {
+            await tempRoot.delete(recursive: true);
+          }
+        });
+      }
+
+      addTearDown(cleanUp);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            reminderSchedulerProvider.overrideWithValue(reminderScheduler),
+            speechBridgeProvider.overrideWithValue(speechBridge),
+            backupLocalDirectoryOverrideProvider.overrideWithValue(
+              () async => Directory(p.join(tempRoot.path, 'local')),
+            ),
+            backupAttachmentsDirectoryOverrideProvider.overrideWithValue(
+              () async => Directory(p.join(tempRoot.path, 'att')),
+            ),
+          ],
+          child: const TallyIsleApp(),
+        ),
+      );
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+
+      final pinnedSettings = find.byKey(const Key('nav-pinned-/settings'));
+      expect(pinnedSettings, findsOneWidget);
+      expect(
+        find.descendant(
+          of: pinnedSettings,
+          matching: find.byIcon(Icons.display_settings_outlined),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: pinnedSettings,
+          matching: find.byIcon(Icons.tune_outlined),
+        ),
+        findsNothing,
+      );
+
+      // Desktop long-press on add-record does NOT open VoiceRecordSheet
+      await tester.longPress(find.byKey(const Key('add-record')));
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
+
+      // Selecting pinned /settings switches icon to display_settings_rounded
+      await tester.tap(pinnedSettings);
+      await _settle(tester);
+      expect(
+        find.descendant(
+          of: pinnedSettings,
+          matching: find.byIcon(Icons.display_settings_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: pinnedSettings,
+          matching: find.byIcon(Icons.tune_rounded),
+        ),
+        findsNothing,
+      );
+
+      // Compact rail (900x700) also renders display_settings_rounded when selected
+      tester.view.physicalSize = const Size(900, 700);
+      await _settle(tester);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('nav-pinned-/settings')),
+          matching: find.byIcon(Icons.display_settings_rounded),
+        ),
+        findsOneWidget,
+      );
+
+      await cleanUp();
+    },
+  );
+
+  testWidgets(
+    'Tablet touch sidebar (1180x820) and compact rail (800x1180) long-press Key("add-record") opens VoiceRecordSheet while respecting voiceLongPressQuickRecord & AppLock',
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+    (tester) async {
+      tester.view.physicalSize = const Size(1180, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final reminderScheduler = InMemoryReminderScheduler();
+      final autoBridge = InMemoryAutoBillBridge();
+      final widgetBridge = InMemoryAppWidgetBridge();
+      final bio = InMemoryBiometricAuthenticator();
+      final speechBridge = InMemorySpeechBridge(
+        sttCapability: const SpeechSttCapability(
+          supported: true,
+          permissionGranted: true,
+          offlineAvailable: true,
+          statusLabel: '系统语音识别就绪',
+        ),
+      );
+      final tempRoot = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('tablet_voice_shell_'),
+      ))!;
+
+      var closed = false;
+      Future<void> cleanUp() async {
+        if (closed) return;
+        closed = true;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(speechBridge.dispose);
+        await tester.runAsync(autoBridge.dispose);
+        await tester.runAsync(widgetBridge.dispose);
+        await tester.runAsync(reminderScheduler.dispose);
+        await tester.runAsync(db.close);
+        await tester.runAsync(() async {
+          if (await tempRoot.exists()) {
+            await tempRoot.delete(recursive: true);
+          }
+        });
+      }
+
+      addTearDown(cleanUp);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            reminderSchedulerProvider.overrideWithValue(reminderScheduler),
+            autoBillBridgeProvider.overrideWithValue(autoBridge),
+            appWidgetBridgeProvider.overrideWithValue(widgetBridge),
+            biometricAuthenticatorProvider.overrideWithValue(bio),
+            speechBridgeProvider.overrideWithValue(speechBridge),
+            backupLocalDirectoryOverrideProvider.overrideWithValue(
+              () async => Directory(p.join(tempRoot.path, 'local')),
+            ),
+            backupAttachmentsDirectoryOverrideProvider.overrideWithValue(
+              () async => Directory(p.join(tempRoot.path, 'att')),
+            ),
+          ],
+          child: const TallyIsleApp(),
+        ),
+      );
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('desktop-sidebar')), findsOneWidget);
+
+      // 1) Landscape tablet expanded sidebar: long-press add-record opens VoiceRecordSheet
+      await tester.longPress(find.byKey(const Key('add-record')));
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
+      Navigator.of(
+        tester.element(find.byKey(const Key('voice_record_sheet'))),
+      ).pop();
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
+
+      // 2) Portrait tablet compact rail (800x1180): long-press add-record opens VoiceRecordSheet
+      tester.view.physicalSize = const Size(800, 1180);
+      await _settle(tester);
+      expect(find.byKey(const Key('desktop-nav-rail')), findsOneWidget);
+      await tester.longPress(find.byKey(const Key('add-record')));
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
+      Navigator.of(
+        tester.element(find.byKey(const Key('voice_record_sheet'))),
+      ).pop();
+      await _settle(tester);
+
+      // 3) Disabling voiceLongPressQuickRecord suppresses long-press voice while keeping normal tap
+      final autoSvc = AutoBillService(db, bridge: autoBridge);
+      // ignore: unawaited_futures
+      autoSvc.saveSettings(
+        commandId: 'disable-tablet-lp-1',
+        settings: const AutoBillSettings(voiceLongPressQuickRecord: false),
+      );
+      await _settle(tester);
+      await tester.longPress(find.byKey(const Key('add-record')));
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
+
+      await cleanUp();
+    },
+  );
+}

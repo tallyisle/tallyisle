@@ -933,7 +933,7 @@ class _AnnualReportHighlightView extends StatelessWidget {
                   child: _buildMetricBox(
                     icon: Icons.savings_outlined,
                     title: '年度储蓄率',
-                    value: '${(data.savingsRate * 100).toStringAsFixed(1)}%',
+                    value: formatAnnualSavingsRate(data.savingsRate),
                     mutedColor: mutedColor,
                   ),
                 ),
@@ -1553,6 +1553,14 @@ class _AnnualReportHighlightView extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Formats annual savings rate as `X.X%`, normalizing tiny negative deficits in
+/// `(-0.0005, 0]` to `'0.0%'` so `'-0.0%'` is never displayed.
+String formatAnnualSavingsRate(double rate) {
+  if (rate > -0.0005 && rate <= 0) return '0.0%';
+  final formatted = '${(rate * 100).toStringAsFixed(1)}%';
+  return formatted == '-0.0%' ? '0.0%' : formatted;
 }
 
 /// 12-Month CustomPaint Bar Chart Painter.

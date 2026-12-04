@@ -278,6 +278,9 @@ bool FlutterWindow::OnCreate() {
         result->NotImplemented();
       });
 
+  reminder_bridge_.Attach(flutter_controller_->engine()->messenger());
+  speech_bridge_.Attach(flutter_controller_->engine()->messenger());
+
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -293,6 +296,8 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  speech_bridge_.Detach();
+  reminder_bridge_.Detach();
   if (automation_channel_) {
     automation_channel_->SetMethodCallHandler(nullptr);
     automation_channel_ = nullptr;
