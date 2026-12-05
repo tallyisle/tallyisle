@@ -2231,6 +2231,79 @@ void main() {
           isTrue,
         );
         expect(captured, hasLength(1));
+
+        // Never returns `true` prematurely on synchronous `_emit`:
+        // 1) Async stream listener holds MethodChannel reply pending until Future finishes!
+        await s1.cancel();
+        final asyncCommitCompleter = Completer<void>();
+        final sAsync = bridge.onCapturedEvent.listen((_) async {
+          await asyncCommitCompleter.future;
+        });
+        addTearDown(sAsync.cancel);
+
+        var ackResolvedEarly = false;
+        final pendingAckFuture =
+            sendToDart('onCapturedEvent', const {
+              'packageName': 'com.tencent.mm',
+              'rawText': '微信支付\n全家便利店\n-¥12.50',
+              'capturedAtMs': 1762845003000,
+              'captureId': 'cap_async_wait_1',
+            }).then((v) {
+              ackResolvedEarly = true;
+              return v;
+            });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(ackResolvedEarly, isFalse);
+
+        asyncCommitCompleter.complete();
+        expect(await pendingAckFuture, isTrue);
+
+        // 2) Throwing async listener returns `false` so native keeps persisted event & posts fallback
+        await sAsync.cancel();
+        final sThrowing = bridge.onCapturedEvent.listen((_) async {
+          throw StateError('simulated DB busy');
+        });
+        addTearDown(sThrowing.cancel);
+        expect(
+          await sendToDart('onCapturedEvent', const {
+            'packageName': 'com.tencent.mm',
+            'rawText': '微信支付\n全家便利店\n-¥13.50',
+            'capturedAtMs': 1762845004000,
+            'captureId': 'cap_async_throw_1',
+          }),
+          isFalse,
+        );
+
+        // 3) Registered `setLiveCapturedEventHandler` awaits real SQLite commit before returning `true`
+        await sThrowing.cancel();
+        final handlerGate = Completer<void>();
+        final liveService = AutoBillService(db, bridge: bridge);
+        bridge.setLiveCapturedEventHandler((ev) async {
+          await handlerGate.future;
+          await liveService.ingestCapturedEvent(ev);
+          return true;
+        });
+        var handlerAckDone = false;
+        final handlerFuture =
+            sendToDart('onCapturedEvent', const {
+              'packageName': 'com.tencent.mm',
+              'rawText': '微信支付\n霸王茶姬\n-¥21.00',
+              'capturedAtMs': 1762845005000,
+              'channel': 'notification',
+              'captureId': 'cap_real_db_ack_1',
+            }).then((v) {
+              handlerAckDone = true;
+              return v;
+            });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(handlerAckDone, isFalse);
+        expect(await liveService.listDrafts(), isEmpty);
+
+        handlerGate.complete();
+        expect(await handlerFuture, isTrue);
+        final persistedDrafts = await liveService.listDrafts();
+        expect(persistedDrafts, hasLength(1));
+        expect(persistedDrafts.single.captureId, 'cap_real_db_ack_1');
       },
     );
   });

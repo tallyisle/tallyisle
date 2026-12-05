@@ -16,8 +16,10 @@ import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Unified Android native MethodChannel bridge (`com.tallyisle/automation`) for:
@@ -45,17 +47,18 @@ class AutomationBridge(
     private var channel: MethodChannel? = null
     private var pendingDeepLinkUri: String? = null
 
-    private val eventListener: (CapturedPaymentEvent, Boolean) -> Boolean = { event, suppressFallback ->
-        invokeFlutter("onCapturedEvent", event.toMap()) {
-            AutoBillNativeInbox.persistEvent(appContext, event)
-            if (!suppressFallback) {
-                val cfg = AutoBillNativeInbox.loadConfig(appContext)
-                if (cfg.promptMode != AutoBillNativeInbox.PROMPT_MODE_SILENT) {
-                    AutoBillPromptNotifier.postCaptureFallback(appContext, event)
-                }
-            }
+    private class PendingLiveCapture(
+        val event: CapturedPaymentEvent,
+        val settled: AtomicBoolean = AtomicBoolean(false),
+        @Volatile var timeoutRunnable: Runnable? = null,
+    )
+
+    private val pendingLiveCaptures = ConcurrentHashMap<String, PendingLiveCapture>()
+
+    private val liveCaptureDispatcher: (Context, CapturedPaymentEvent, Long) -> Boolean =
+        { targetCtx, event, timeoutMs ->
+            dispatchCapturedEventLive(targetCtx, event, timeoutMs)
         }
-    }
     private val sharedListener: (Map<String, Any?>) -> Boolean = { payload ->
         invokeFlutter("onSharedPayload", payload) {
             AutoBillNativeInbox.enqueueSharedPayload(appContext, payload)
@@ -71,14 +74,18 @@ class AutomationBridge(
         val mc = MethodChannel(messenger, CHANNEL_NAME)
         mc.setMethodCallHandler(::handleMethodCall)
         channel = mc
-        AutoBillNativeInbox.eventListener = eventListener
+        AutoBillNativeInbox.liveCaptureDispatcher = liveCaptureDispatcher
         AutoBillNativeInbox.sharedListener = sharedListener
         AutoBillNativeInbox.actionListener = actionListener
     }
 
+    fun onHostActivityPaused() {
+        flushPendingLiveCapturesToFallback()
+    }
+
     fun detach() {
-        if (AutoBillNativeInbox.eventListener === eventListener) {
-            AutoBillNativeInbox.eventListener = null
+        if (AutoBillNativeInbox.liveCaptureDispatcher === liveCaptureDispatcher) {
+            AutoBillNativeInbox.liveCaptureDispatcher = null
         }
         if (AutoBillNativeInbox.sharedListener === sharedListener) {
             AutoBillNativeInbox.sharedListener = null
@@ -86,8 +93,110 @@ class AutomationBridge(
         if (AutoBillNativeInbox.actionListener === actionListener) {
             AutoBillNativeInbox.actionListener = null
         }
+        flushPendingLiveCapturesToFallback()
         channel?.setMethodCallHandler(null)
         channel = null
+    }
+
+    private fun flushPendingLiveCapturesToFallback() {
+        val snapshot = ArrayList(pendingLiveCaptures.values)
+        pendingLiveCaptures.clear()
+        for (pending in snapshot) {
+            pending.timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            if (pending.settled.compareAndSet(false, true)) {
+                AutoBillNativeInbox.onLiveCaptureRejectedOrTimedOut(appContext, pending.event)
+            }
+        }
+    }
+
+    private fun dispatchCapturedEventLive(
+        targetContext: Context,
+        event: CapturedPaymentEvent,
+        timeoutMs: Long,
+    ): Boolean {
+        if (channel == null || !AutoBillNativeInbox.isMainActivityInForeground()) {
+            return false
+        }
+        val pending = PendingLiveCapture(event = event)
+        val timeoutRunnable = Runnable {
+            pendingLiveCaptures.remove(event.captureId, pending)
+            if (pending.settled.compareAndSet(false, true)) {
+                AutoBillNativeInbox.onLiveCaptureRejectedOrTimedOut(targetContext, event)
+            }
+        }
+        pending.timeoutRunnable = timeoutRunnable
+        pendingLiveCaptures[event.captureId] = pending
+        mainHandler.postDelayed(timeoutRunnable, timeoutMs.coerceAtLeast(100L))
+
+        runOnMain {
+            if (pending.settled.get()) return@runOnMain
+            val activeChannel = channel
+            if (activeChannel == null || !AutoBillNativeInbox.isMainActivityInForeground()) {
+                pendingLiveCaptures.remove(event.captureId, pending)
+                mainHandler.removeCallbacks(timeoutRunnable)
+                if (pending.settled.compareAndSet(false, true)) {
+                    AutoBillNativeInbox.onLiveCaptureRejectedOrTimedOut(targetContext, event)
+                }
+                return@runOnMain
+            }
+            try {
+                activeChannel.invokeMethod(
+                    "onCapturedEvent",
+                    event.toMap(),
+                    object : MethodChannel.Result {
+                        override fun success(result: Any?) {
+                            pendingLiveCaptures.remove(event.captureId, pending)
+                            mainHandler.removeCallbacks(timeoutRunnable)
+                            if (result == true) {
+                                pending.settled.set(true)
+                                AutoBillNativeInbox.onLiveCaptureAcked(
+                                    targetContext,
+                                    event.captureId,
+                                )
+                            } else if (pending.settled.compareAndSet(false, true)) {
+                                AutoBillNativeInbox.onLiveCaptureRejectedOrTimedOut(
+                                    targetContext,
+                                    event,
+                                )
+                            }
+                        }
+
+                        override fun error(
+                            errorCode: String,
+                            errorMessage: String?,
+                            errorDetails: Any?,
+                        ) {
+                            pendingLiveCaptures.remove(event.captureId, pending)
+                            mainHandler.removeCallbacks(timeoutRunnable)
+                            if (pending.settled.compareAndSet(false, true)) {
+                                AutoBillNativeInbox.onLiveCaptureRejectedOrTimedOut(
+                                    targetContext,
+                                    event,
+                                )
+                            }
+                        }
+
+                        override fun notImplemented() {
+                            pendingLiveCaptures.remove(event.captureId, pending)
+                            mainHandler.removeCallbacks(timeoutRunnable)
+                            if (pending.settled.compareAndSet(false, true)) {
+                                AutoBillNativeInbox.onLiveCaptureRejectedOrTimedOut(
+                                    targetContext,
+                                    event,
+                                )
+                            }
+                        }
+                    },
+                )
+            } catch (_: Throwable) {
+                pendingLiveCaptures.remove(event.captureId, pending)
+                mainHandler.removeCallbacks(timeoutRunnable)
+                if (pending.settled.compareAndSet(false, true)) {
+                    AutoBillNativeInbox.onLiveCaptureRejectedOrTimedOut(targetContext, event)
+                }
+            }
+        }
+        return true
     }
 
     /**
@@ -252,9 +361,11 @@ class AutomationBridge(
                 )
             }
             "getNotificationListenerStatus" -> {
-                result.success(
-                    statusMap(AutoBillNotificationListenerService.isListenerEnabled(appContext)),
-                )
+                val enabled = AutoBillNotificationListenerService.isListenerEnabled(appContext)
+                if (enabled && !AutoBillNotificationListenerService.isListenerConnected) {
+                    AutoBillNotificationListenerService.ensureConnectedIfEnabled(appContext)
+                }
+                result.success(statusMap(enabled))
             }
             "openNotificationListenerSettings" -> {
                 openSettings(
@@ -312,6 +423,9 @@ class AutomationBridge(
                     customRegexRules = customRegexRules,
                 )
                 AutoBillAccessibilityService.syncActivePackageFilter(appContext)
+                if (call.argument<Boolean>("enableNotificationCapture") != false) {
+                    AutoBillNotificationListenerService.ensureConnectedIfEnabled(appContext)
+                }
                 result.success(true)
             }
             "showAutoBillPrompt" -> showAutoBillPrompt(call, result)

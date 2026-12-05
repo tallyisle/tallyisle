@@ -641,6 +641,15 @@ abstract interface class LiveGatedAutoBillBridge implements AutoBillBridge {
   void setLiveCallDeliveryGate(
     FutureOr<bool> Function(String method, Object? arguments)? canDeliverCall,
   );
+
+  void setLiveCapturedEventHandler(
+    Future<bool> Function(CapturedPaymentEvent event)? handler,
+  );
+
+  Future<bool> Function(CapturedPaymentEvent event)?
+  get liveCapturedEventHandler;
+
+  void notifyHostBackgrounded();
 }
 
 /// Native implementation bridged via `MethodChannel('com.tallyisle/automation')`
@@ -662,6 +671,8 @@ final class MethodChannelAutoBillBridge implements LiveGatedAutoBillBridge {
   late final InMemoryAutoBillBridge _fallback;
   FutureOr<bool> Function()? _canAcceptLive;
   FutureOr<bool> Function(String method, Object? arguments)? _canDeliverCall;
+  Future<bool> Function(CapturedPaymentEvent event)? _liveCapturedEventHandler;
+  int _backgroundGeneration = 0;
 
   @override
   void setLiveDeliveryGate(FutureOr<bool> Function()? canAcceptLive) {
@@ -675,10 +686,25 @@ final class MethodChannelAutoBillBridge implements LiveGatedAutoBillBridge {
     _canDeliverCall = canDeliverCall;
   }
 
+  @override
+  void setLiveCapturedEventHandler(
+    Future<bool> Function(CapturedPaymentEvent event)? handler,
+  ) {
+    _liveCapturedEventHandler = handler;
+  }
+
+  @override
+  Future<bool> Function(CapturedPaymentEvent event)?
+  get liveCapturedEventHandler => _liveCapturedEventHandler;
+
+  @override
+  void notifyHostBackgrounded() {
+    _backgroundGeneration++;
+  }
+
   final StreamController<String> _deepLinkController =
       StreamController<String>.broadcast();
-  final StreamController<CapturedPaymentEvent> _eventController =
-      StreamController<CapturedPaymentEvent>.broadcast();
+  final _AwaitableCapturedEventHub _eventHub = _AwaitableCapturedEventHub();
   final StreamController<AutoBillSharedPayload> _sharedController =
       StreamController<AutoBillSharedPayload>.broadcast();
   final StreamController<AutoBillPromptActionEvent> _promptController =
@@ -721,7 +747,7 @@ final class MethodChannelAutoBillBridge implements LiveGatedAutoBillBridge {
   Stream<String> get onDeepLink => _deepLinkController.stream;
 
   @override
-  Stream<CapturedPaymentEvent> get onCapturedEvent => _eventController.stream;
+  Stream<CapturedPaymentEvent> get onCapturedEvent => _eventHub;
 
   @override
   Stream<AutoBillSharedPayload> get onSharedPayload => _sharedController.stream;
@@ -758,9 +784,24 @@ final class MethodChannelAutoBillBridge implements LiveGatedAutoBillBridge {
         );
       case 'onCapturedEvent':
         if (args is! Map) return false;
+        final startBgGen = _backgroundGeneration;
+        final sw = Stopwatch()..start();
         if (!(await _passesLiveGate(call.method, args))) return false;
+        if (_backgroundGeneration != startBgGen ||
+            sw.elapsedMilliseconds >= 1000) {
+          return false;
+        }
         final event = CapturedPaymentEvent.fromMap(args);
-        return _emit(_eventController, event.rawText.isEmpty ? null : event);
+        if (event.rawText.isEmpty) return false;
+        final handler = _liveCapturedEventHandler;
+        if (handler != null) {
+          try {
+            return await handler(event);
+          } catch (_) {
+            return false;
+          }
+        }
+        return _eventHub.dispatchAndAwait(event);
       case 'onSharedPayload':
         if (args is! Map) return false;
         if (!(await _passesLiveGate(call.method, args))) return false;
@@ -974,11 +1015,171 @@ final class MethodChannelAutoBillBridge implements LiveGatedAutoBillBridge {
   @override
   Future<void> dispose() async {
     _channel.setMethodCallHandler(null);
+    _liveCapturedEventHandler = null;
     await _fallback.dispose();
     await _deepLinkController.close();
-    await _eventController.close();
+    await _eventHub.close();
     await _sharedController.close();
     await _promptController.close();
+  }
+}
+
+final class _AwaitableCapturedEventHub extends Stream<CapturedPaymentEvent> {
+  final List<_AwaitableCapturedEventSubscription> _subs =
+      <_AwaitableCapturedEventSubscription>[];
+  bool _closed = false;
+
+  @override
+  bool get isBroadcast => true;
+
+  @override
+  StreamSubscription<CapturedPaymentEvent> listen(
+    void Function(CapturedPaymentEvent event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    final sub = _AwaitableCapturedEventSubscription(
+      this,
+      onData: onData,
+      onError: onError,
+      onDone: onDone,
+    );
+    if (_closed) {
+      scheduleMicrotask(sub._notifyDone);
+      return sub;
+    }
+    _subs.add(sub);
+    return sub;
+  }
+
+  Future<bool> dispatchAndAwait(CapturedPaymentEvent event) async {
+    if (_closed) return false;
+    final active = _subs
+        .where((s) => !s._canceled && !s.isPaused)
+        .toList(growable: false);
+    if (active.isEmpty) return false;
+    var allSucceeded = true;
+    for (final sub in active) {
+      if (_closed || sub._canceled || sub.isPaused) continue;
+      try {
+        final result = await sub._invoke(event);
+        if (result == false) {
+          allSucceeded = false;
+        }
+      } catch (e, st) {
+        allSucceeded = false;
+        sub._notifyError(e, st);
+      }
+    }
+    return allSucceeded;
+  }
+
+  void _remove(_AwaitableCapturedEventSubscription sub) {
+    _subs.remove(sub);
+  }
+
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    final snapshot = List<_AwaitableCapturedEventSubscription>.of(_subs);
+    _subs.clear();
+    for (final sub in snapshot) {
+      sub._notifyDone();
+    }
+  }
+}
+
+final class _AwaitableCapturedEventSubscription
+    implements StreamSubscription<CapturedPaymentEvent> {
+  _AwaitableCapturedEventSubscription(
+    this._hub, {
+    void Function(CapturedPaymentEvent event)? onData,
+    Function? onError,
+    void Function()? onDone,
+  }) : _onData = onData,
+       _onError = onError,
+       _onDone = onDone;
+
+  final _AwaitableCapturedEventHub _hub;
+  void Function(CapturedPaymentEvent event)? _onData;
+  Function? _onError;
+  void Function()? _onDone;
+  int _pauseCount = 0;
+  bool _canceled = false;
+
+  Future<Object?> _invoke(CapturedPaymentEvent event) {
+    final fn = _onData;
+    if (fn == null) return Future<Object?>.value(true);
+    final dynamic raw = fn;
+    return Future<Object?>.sync(() => raw(event));
+  }
+
+  void _notifyError(Object error, StackTrace stackTrace) {
+    if (_canceled) return;
+    final errFn = _onError;
+    if (errFn is void Function(Object, StackTrace)) {
+      errFn(error, stackTrace);
+    } else if (errFn is void Function(Object)) {
+      errFn(error);
+    }
+  }
+
+  void _notifyDone() {
+    if (_canceled) return;
+    _canceled = true;
+    _onDone?.call();
+  }
+
+  @override
+  Future<void> cancel() async {
+    if (_canceled) return;
+    _canceled = true;
+    _hub._remove(this);
+  }
+
+  @override
+  void onData(void Function(CapturedPaymentEvent data)? handleData) {
+    _onData = handleData;
+  }
+
+  @override
+  void onError(Function? handleError) {
+    _onError = handleError;
+  }
+
+  @override
+  void onDone(void Function()? handleDone) {
+    _onDone = handleDone;
+  }
+
+  @override
+  void pause([Future<void>? resumeSignal]) {
+    if (_canceled) return;
+    _pauseCount++;
+    resumeSignal?.whenComplete(resume);
+  }
+
+  @override
+  void resume() {
+    if (_canceled || _pauseCount == 0) return;
+    _pauseCount--;
+  }
+
+  @override
+  bool get isPaused => _pauseCount > 0;
+
+  @override
+  Future<E> asFuture<E>([E? futureValue]) {
+    final completer = Completer<E>();
+    final prevDone = _onDone;
+    _onDone = () {
+      prevDone?.call();
+      if (!completer.isCompleted) {
+        completer.complete(futureValue as E);
+      }
+    };
+    return completer.future;
   }
 }
 
@@ -1023,12 +1224,20 @@ final class InMemoryAutoBillBridge implements LiveGatedAutoBillBridge {
   int offlineOcrCalls = 0;
   FutureOr<bool> Function()? _canAcceptLive;
   FutureOr<bool> Function(String method, Object? arguments)? _canDeliverCall;
+  Future<bool> Function(CapturedPaymentEvent event)? _liveCapturedEventHandler;
+  int _backgroundGeneration = 0;
+
+  int get backgroundGeneration => _backgroundGeneration;
 
   /// Exposes the registered live-delivery gate for verification in tests.
   FutureOr<bool> Function()? get liveDeliveryGate => _canAcceptLive;
 
   FutureOr<bool> Function(String method, Object? arguments)?
   get liveCallDeliveryGate => _canDeliverCall;
+
+  @override
+  Future<bool> Function(CapturedPaymentEvent event)?
+  get liveCapturedEventHandler => _liveCapturedEventHandler;
 
   @override
   void setLiveDeliveryGate(FutureOr<bool> Function()? canAcceptLive) {
@@ -1040,6 +1249,18 @@ final class InMemoryAutoBillBridge implements LiveGatedAutoBillBridge {
     FutureOr<bool> Function(String method, Object? arguments)? canDeliverCall,
   ) {
     _canDeliverCall = canDeliverCall;
+  }
+
+  @override
+  void setLiveCapturedEventHandler(
+    Future<bool> Function(CapturedPaymentEvent event)? handler,
+  ) {
+    _liveCapturedEventHandler = handler;
+  }
+
+  @override
+  void notifyHostBackgrounded() {
+    _backgroundGeneration++;
   }
 
   final StreamController<String> _deepLinkController =

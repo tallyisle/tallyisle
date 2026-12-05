@@ -37,7 +37,7 @@ void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
 
   testWidgets(
-    'DesktopShell pinned /settings uses exclusive display_settings_outlined / display_settings_rounded icon across sidebar and rail, and desktop + button ignores long-press voice',
+    'DesktopShell pinned /settings uses classic gear settings_outlined / settings_rounded icon across sidebar and rail, and desktop + button ignores long-press voice',
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
     (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
@@ -115,9 +115,16 @@ void main() {
       expect(
         find.descendant(
           of: pinnedSettings,
-          matching: find.byIcon(Icons.display_settings_outlined),
+          matching: find.byIcon(Icons.settings_outlined),
         ),
         findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: pinnedSettings,
+          matching: find.byIcon(Icons.display_settings_outlined),
+        ),
+        findsNothing,
       );
       expect(
         find.descendant(
@@ -132,13 +139,13 @@ void main() {
       await _settle(tester);
       expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
 
-      // Selecting pinned /settings switches icon to display_settings_rounded
+      // Selecting pinned /settings switches icon to settings_rounded
       await tester.tap(pinnedSettings);
       await _settle(tester);
       expect(
         find.descendant(
           of: pinnedSettings,
-          matching: find.byIcon(Icons.display_settings_rounded),
+          matching: find.byIcon(Icons.settings_rounded),
         ),
         findsOneWidget,
       );
@@ -150,13 +157,13 @@ void main() {
         findsNothing,
       );
 
-      // Compact rail (900x700) also renders display_settings_rounded when selected
+      // Compact rail (900x700) also renders settings_rounded when selected
       tester.view.physicalSize = const Size(900, 700);
       await _settle(tester);
       expect(
         find.descendant(
           of: find.byKey(const Key('nav-pinned-/settings')),
-          matching: find.byIcon(Icons.display_settings_rounded),
+          matching: find.byIcon(Icons.settings_rounded),
         ),
         findsOneWidget,
       );

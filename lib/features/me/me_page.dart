@@ -954,8 +954,8 @@ class _MePageState extends ConsumerState<MePage> {
                                 context,
                                 actionKey: const Key('me-settings'),
                                 tooltip: '系统与首页设置',
-                                icon: Icons.display_settings_outlined,
-                                selectedIcon: Icons.display_settings_rounded,
+                                icon: Icons.settings_outlined,
+                                selectedIcon: Icons.settings_rounded,
                                 route: '/settings',
                                 selected: effectiveTarget.route == '/settings',
                               ),
@@ -1066,7 +1066,7 @@ class _MePageState extends ConsumerState<MePage> {
         TallyAppBarIconButton(
           key: const Key('me-settings'),
           tooltip: '系统与首页设置',
-          icon: const Icon(Icons.display_settings_outlined),
+          icon: const Icon(Icons.settings_outlined),
           onPressed: () => context.push('/settings'),
         ),
         TallyAppBarIconButton(

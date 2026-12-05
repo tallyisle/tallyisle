@@ -893,8 +893,8 @@ class _DesktopNavigationScaffoldState
     selectedIcon: Icons.lock_rounded,
   ),
   '/settings' => (
-    icon: Icons.display_settings_outlined,
-    selectedIcon: Icons.display_settings_rounded,
+    icon: Icons.settings_outlined,
+    selectedIcon: Icons.settings_rounded,
   ),
   '/about' => (icon: Icons.help_outline, selectedIcon: Icons.help_rounded),
   _ => (icon: Icons.widgets_outlined, selectedIcon: Icons.widgets_rounded),

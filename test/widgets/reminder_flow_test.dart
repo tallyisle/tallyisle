@@ -101,24 +101,56 @@ void main() {
   );
 
   testWidgets(
-    'ReminderPage flow: create, sort (RE-06), reject duplicate (RE-08), edit blank tip safely (CE-RE-05), and confirm before delete (R5)',
+    'ReminderPage flow: unified TallyFormCards, zero mobile FAB, compact tap-to-create empty state, create, sort (RE-06), reject duplicate (RE-08), edit blank tip safely (CE-RE-05), and confirm before delete (R5)',
     (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
       final db = AppDatabase(NativeDatabase.memory());
       final scheduler = InMemoryReminderScheduler();
 
       await tester.pumpWidget(buildApp(db: db, scheduler: scheduler));
       await settle(tester);
 
+      // Both daily and due cards render as unified TallyFormCards on the first screen
+      // without any floating FAB occluding the bottom switches.
+      expect(find.byType(FloatingActionButton), findsNothing);
+      expect(find.byKey(const Key('daily_reminder_card')), findsOneWidget);
+      expect(find.byKey(const Key('due_reminder_card')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('daily_reminder_card')),
+          matching: find.byKey(const Key('add_reminder_fab')),
+        ),
+        findsOneWidget,
+      );
       expect(find.byKey(const Key('reminder_empty_state')), findsOneWidget);
+      expect(find.text('暂未添加每日定时提醒'), findsOneWidget);
+      expect(find.text('暂无记账提醒'), findsNothing);
 
-      // 1. Create 22:15 with blank tip
-      await tester.tap(find.byKey(const Key('add_reminder_fab')));
+      final dailyRect = tester.getRect(
+        find.byKey(const Key('daily_reminder_card')),
+      );
+      final dueRect = tester.getRect(
+        find.byKey(const Key('due_reminder_card')),
+      );
+      expect(dailyRect.top, greaterThanOrEqualTo(0));
+      expect(dueRect.top, greaterThan(dailyRect.bottom));
+      expect(dueRect.bottom, lessThanOrEqualTo(844));
+
+      // 1. Tap compact empty state row directly to create 22:15 with blank tip
+      await tester.tap(find.byKey(const Key('reminder_empty_state')));
       await settle(tester);
       await enterReminderTime(tester, 22, 15);
       await tester.tap(find.byKey(const Key('save_reminder_button')));
       await settle(tester);
+      expect(find.byKey(const Key('reminder_empty_state')), findsNothing);
 
-      // 2. Create 08:00 with custom tip
+      // 2. Create 08:00 with custom tip via card header `+ 新建提醒` button
       await tester.tap(find.byKey(const Key('add_reminder_fab')));
       await settle(tester);
       await enterReminderTime(tester, 8, 0);
@@ -338,6 +370,52 @@ void main() {
         find.byKey(const Key('reminder_limited_env_banner')),
         findsOneWidget,
       );
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'ReminderPage ultra-narrow 320px + 1.8x textScaler renders empty & populated cards without overflow',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final scheduler = InMemoryReminderScheduler();
+
+      Widget buildScaled() => MediaQuery(
+        data: const MediaQueryData(
+          size: Size(320, 640),
+          textScaler: TextScaler.linear(1.8),
+        ),
+        child: buildApp(db: db, scheduler: scheduler),
+      );
+
+      await tester.pumpWidget(buildScaled());
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('daily_reminder_card')), findsOneWidget);
+      expect(find.byKey(const Key('reminder_empty_state')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('add_reminder_fab')));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      await enterReminderTime(tester, 21, 30);
+      await tester.enterText(
+        find.byKey(const Key('reminder_tip_input')),
+        '超长文案大字号窄屏不溢出验证测试提醒备注',
+      );
+      await tester.tap(find.byKey(const Key('save_reminder_button')));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.text('每天 21:30'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);

@@ -176,11 +176,11 @@ class _ReminderPageState extends ConsumerState<ReminderPage>
 
     final bodyContent = asyncBody(remindersAsync, (items) {
       return ListView(
-        padding: EdgeInsets.fromLTRB(
+        padding: const EdgeInsets.fromLTRB(
           kTallyPageHorizontalPadding,
           12,
           kTallyPageHorizontalPadding,
-          isDesktop ? 28 : 96,
+          28,
         ),
         children: [
           if (showPermissionBanner) ...[
@@ -213,36 +213,13 @@ class _ReminderPageState extends ConsumerState<ReminderPage>
             _LimitedEnvironmentBanner(diagnostics: diagnostics),
             const SizedBox(height: 12),
           ],
-          const _ReminderSectionTitle(title: '每日记账提醒'),
-          const SizedBox(height: 8),
-          if (items.isEmpty)
-            Card(
-              elevation: 0,
-              surfaceTintColor: Colors.transparent,
-              clipBehavior: Clip.antiAlias,
-              color: tallyCardColor(context),
-              shape: _tonalCardShape,
-              margin: EdgeInsets.zero,
-              child: const Padding(
-                padding: EdgeInsets.symmetric(vertical: 20),
-                child: TallyEmptyState(
-                  key: Key('reminder_empty_state'),
-                  icon: Icons.notifications_none_outlined,
-                  title: '暂无记账提醒',
-                  subtitle: '添加每日定时提醒，养成按时记账习惯',
-                ),
-              ),
-            )
-          else
-            for (var i = 0; i < items.length; i++) ...[
-              if (i > 0) const SizedBox(height: 8),
-              _DailyReminderCard(
-                item: items[i],
-                onEdit: () => unawaited(_openEditor(existing: items[i])),
-                onDelete: () => unawaited(_confirmAndDelete(items[i])),
-              ),
-            ],
-          const SizedBox(height: 20),
+          _DailyReminderSectionCard(
+            items: items,
+            onAdd: () => unawaited(_openEditor()),
+            onEdit: (item) => unawaited(_openEditor(existing: item)),
+            onDelete: (item) => unawaited(_confirmAndDelete(item)),
+          ),
+          const SizedBox(height: 12),
           _DueReminderSectionCard(
             settings: dueSettings,
             counts: dueCounts,
@@ -257,23 +234,7 @@ class _ReminderPageState extends ConsumerState<ReminderPage>
 
     return Scaffold(
       key: const Key('reminder_page'),
-      appBar: AppBar(
-        title: const Text('记账提醒'),
-        actions: isDesktop
-            ? [
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: TallySoftButton.icon(
-                    key: const Key('add_reminder_fab'),
-                    compact: true,
-                    onPressed: () => unawaited(_openEditor()),
-                    icon: const Icon(Icons.add, size: 18),
-                    label: const Text('新建提醒'),
-                  ),
-                ),
-              ]
-            : null,
-      ),
+      appBar: AppBar(title: const Text('记账提醒')),
       body: isDesktop
           ? Center(
               child: ConstrainedBox(
@@ -282,42 +243,66 @@ class _ReminderPageState extends ConsumerState<ReminderPage>
               ),
             )
           : bodyContent,
-      floatingActionButton: isDesktop
-          ? null
-          : FloatingActionButton.extended(
-              key: const Key('add_reminder_fab'),
-              heroTag: 'fab-add-reminder',
-              onPressed: () => unawaited(_openEditor()),
-              icon: const Icon(Icons.add),
-              label: const Text('新建提醒'),
-            ),
     );
   }
 }
 
-class _ReminderSectionTitle extends StatelessWidget {
-  const _ReminderSectionTitle({required this.title});
+class _DailyReminderSectionCard extends StatelessWidget {
+  const _DailyReminderSectionCard({
+    required this.items,
+    required this.onAdd,
+    required this.onEdit,
+    required this.onDelete,
+  });
 
-  final String title;
+  final List<ReminderItem> items;
+  final VoidCallback onAdd;
+  final ValueChanged<ReminderItem> onEdit;
+  final ValueChanged<ReminderItem> onDelete;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 2),
-      child: Text(
-        title,
-        style: theme.textTheme.titleSmall?.copyWith(
-          fontWeight: FontWeight.w600,
-          color: theme.colorScheme.onSurfaceVariant,
-        ),
+    final scheme = Theme.of(context).colorScheme;
+    return TallyFormCard(
+      key: const Key('daily_reminder_card'),
+      title: '每日记账提醒',
+      subtitle: '按设定时间每天提醒，点击通知直达记一笔',
+      trailing: TallySoftButton.icon(
+        key: const Key('add_reminder_fab'),
+        compact: true,
+        onPressed: onAdd,
+        icon: const Icon(Icons.add, size: 18),
+        label: const Text('新建提醒'),
       ),
+      spacing: 8,
+      children: items.isEmpty
+          ? [
+              TallyFormTile(
+                key: const Key('reminder_empty_state'),
+                leading: Icon(
+                  Icons.notifications_none_outlined,
+                  size: 20,
+                  color: scheme.primary,
+                ),
+                title: '暂未添加每日定时提醒',
+                subtitle: '点此添加固定时间，养成按时记账习惯',
+                onTap: onAdd,
+              ),
+            ]
+          : [
+              for (final item in items)
+                _DailyReminderTile(
+                  item: item,
+                  onEdit: () => onEdit(item),
+                  onDelete: () => onDelete(item),
+                ),
+            ],
     );
   }
 }
 
-class _DailyReminderCard extends StatelessWidget {
-  const _DailyReminderCard({
+class _DailyReminderTile extends StatelessWidget {
+  const _DailyReminderTile({
     required this.item,
     required this.onEdit,
     required this.onDelete,
@@ -329,45 +314,83 @@ class _DailyReminderCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Card(
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Material(
       key: Key('reminder_item_${item.id}'),
+      color: tallyNestedSurfaceColor(scheme),
       elevation: 0,
       surfaceTintColor: Colors.transparent,
+      borderRadius: BorderRadius.circular(kTallyNestedRadius),
       clipBehavior: Clip.antiAlias,
-      color: tallyCardColor(context),
-      shape: _tonalCardShape,
-      margin: EdgeInsets.zero,
-      child: ListTile(
-        contentPadding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
         onTap: onEdit,
-        leading: CircleAvatar(
-          backgroundColor: scheme.primaryContainer,
-          child: Icon(Icons.alarm, color: scheme.onPrimaryContainer),
-        ),
-        title: Text(
-          item.displayTime,
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-        ),
-        subtitle: Text(item.displayTip),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            IconButton(
-              key: Key('edit_reminder_${item.id}'),
-              visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.edit_outlined),
-              tooltip: '编辑',
-              onPressed: onEdit,
-            ),
-            IconButton(
-              key: Key('delete_reminder_${item.id}'),
-              visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.delete_outline),
-              tooltip: '删除',
-              onPressed: onDelete,
-            ),
-          ],
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+          child: Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  Icons.alarm,
+                  size: 18,
+                  color: scheme.onPrimaryContainer,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.displayTime,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      item.displayTip,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 4),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    key: Key('edit_reminder_${item.id}'),
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.edit_outlined, size: 20),
+                    tooltip: '编辑',
+                    onPressed: onEdit,
+                  ),
+                  IconButton(
+                    key: Key('delete_reminder_${item.id}'),
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.delete_outline, size: 20),
+                    tooltip: '删除',
+                    onPressed: onDelete,
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );

@@ -836,7 +836,101 @@ void main() {
         final draftsAfterSyncA = (await tester.runAsync(
           () => dbA.select(dbA.autoMaps).get(),
         ))!;
-        expect(draftsAfterSyncA, isNotEmpty);
+        expect(draftsAfterSyncA, hasLength(1));
+
+        // Backgrounded `TallyIsleApp` (`AppLifecycleState.paused`) refuses live
+        // `onCapturedEvent` (`false`) so Android keeps it persisted & posts
+        // `postCaptureFallback` immediately without touching a frozen isolate.
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        final bgEventMap = <String, Object?>{
+          'packageName': 'com.tencent.mm',
+          'rawText': '微信支付\n全家便利店\n-¥11.20',
+          'capturedAtMs': 1700000030000,
+          'channel': 'notification',
+          'captureId': 'cap_bg_paused_1',
+        };
+        late final Object? bgReply;
+        await tester.runAsync(() async {
+          bgReply = await sendNativeAutomationCall(
+            'onCapturedEvent',
+            bgEventMap,
+          );
+        });
+        expect(bgReply, isFalse);
+        nativePersistedEvents.add(bgEventMap);
+        final draftsWhilePaused = (await tester.runAsync(
+          () => dbA.select(dbA.autoMaps).get(),
+        ))!;
+        expect(draftsWhilePaused, hasLength(1));
+
+        // Resuming to foreground drains `consumeCapturedEvents()` and live
+        // foreground `onCapturedEvent` returns `true` ONLY after SQLite commit!
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await _settle(tester, 12);
+        expect(nativePersistedEvents, isEmpty);
+        final draftsAfterResume = (await tester.runAsync(
+          () => dbA.select(dbA.autoMaps).get(),
+        ))!;
+        expect(draftsAfterResume, hasLength(2));
+
+        final fgLiveEventMap = <String, Object?>{
+          'packageName': 'com.eg.android.AlipayGphone',
+          'rawText': '支付宝付款 29.90 元 喜茶门店',
+          'capturedAtMs': 1700000040000,
+          'channel': 'notification',
+          'captureId': 'cap_fg_live_ack_1',
+        };
+        Object? fgLiveReply;
+        var fgAcked = false;
+        unawaited(
+          sendNativeAutomationCall('onCapturedEvent', fgLiveEventMap).then((v) {
+            fgLiveReply = v;
+            fgAcked = true;
+          }),
+        );
+        await _settle(tester, 12);
+        expect(fgAcked, isTrue);
+        expect(fgLiveReply, isTrue);
+        final draftsAfterFgLive = (await tester.runAsync(
+          () => dbA.select(dbA.autoMaps).get(),
+        ))!;
+        expect(draftsAfterFgLive, hasLength(3));
+
+        // Pause-during-live-call + user dismissing fallback notification in background:
+        // If `onCapturedEvent` starts while resumed, then lifecycle transitions to
+        // `paused` (cached-app freeze) while user taps `忽略` on `postCaptureFallback`
+        // (removing the persisted entry), resuming later MUST NOT resurrect the
+        // dismissed capture into SQLite!
+        final pausedRaceEventMap = <String, Object?>{
+          'packageName': 'com.tencent.mm',
+          'rawText': '微信支付\n肯德基\n-¥39.00',
+          'capturedAtMs': 1700000050000,
+          'channel': 'notification',
+          'captureId': 'cap_paused_dismissed_race_1',
+        };
+        Object? pausedRaceReply;
+        unawaited(
+          sendNativeAutomationCall('onCapturedEvent', pausedRaceEventMap).then((
+            v,
+          ) {
+            pausedRaceReply = v;
+          }),
+        );
+        // Immediately background before async provider/lock microtasks finish:
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        // User taps `忽略` in status bar while in background -> NOT in `nativePersistedEvents`!
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await _settle(tester, 12);
+        expect(pausedRaceReply, isFalse);
+        final draftsAfterDismissedRace = (await tester.runAsync(
+          () => dbA.select(dbA.autoMaps).get(),
+        ))!;
+        expect(draftsAfterDismissedRace, hasLength(3));
         await closeA();
 
         // Part B: queued `ignore_draft` NEVER closes auto-opened RecordEditorPage, and

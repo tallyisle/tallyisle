@@ -110,7 +110,7 @@ void main() {
     );
 
     testWidgets(
-      'Exclusive Settings Icon: MePage renders Icons.display_settings_outlined in narrow mobile mode',
+      'Classic Gear Settings Icon: MePage renders Icons.settings_outlined in narrow mobile mode',
       (tester) async {
         final db = AppDatabase(NativeDatabase.memory());
         tester.view.physicalSize = const Size(390, 844);
@@ -135,9 +135,16 @@ void main() {
         expect(
           find.descendant(
             of: mobileSettingsBtn,
-            matching: find.byIcon(Icons.display_settings_outlined),
+            matching: find.byIcon(Icons.settings_outlined),
           ),
           findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: mobileSettingsBtn,
+            matching: find.byIcon(Icons.display_settings_outlined),
+          ),
+          findsNothing,
         );
         expect(
           find.descendant(
@@ -151,7 +158,7 @@ void main() {
     );
 
     testWidgets(
-      'Exclusive Settings Icon: MePage renders Icons.display_settings_outlined -> display_settings_rounded in expanded desktop mode',
+      'Classic Gear Settings Icon: MePage renders Icons.settings_outlined -> settings_rounded in expanded desktop mode',
       variant: TargetPlatformVariant.only(TargetPlatform.linux),
       (tester) async {
         final db = AppDatabase(NativeDatabase.memory());
@@ -177,9 +184,16 @@ void main() {
         expect(
           find.descendant(
             of: desktopSettingsBtn,
-            matching: find.byIcon(Icons.display_settings_outlined),
+            matching: find.byIcon(Icons.settings_outlined),
           ),
           findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: desktopSettingsBtn,
+            matching: find.byIcon(Icons.display_settings_outlined),
+          ),
+          findsNothing,
         );
         expect(
           find.descendant(
@@ -194,7 +208,7 @@ void main() {
         expect(
           find.descendant(
             of: desktopSettingsBtn,
-            matching: find.byIcon(Icons.display_settings_rounded),
+            matching: find.byIcon(Icons.settings_rounded),
           ),
           findsOneWidget,
         );

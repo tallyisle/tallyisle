@@ -193,7 +193,19 @@ import android.content.Context
 
 object AutoBillPromptNotifier {
     fun cancelCaptureNotification(context: Context, captureId: String) {}
-    fun postCaptureFallback(context: Context, event: CapturedPaymentEvent) {}
+    fun postCaptureFallback(context: Context, event: CapturedPaymentEvent): Boolean = true
+}
+
+object ReminderNativeScheduler {
+    const val ACTION_FIRE_REMINDER = "com.tallyisle.app.action.FIRE_REMINDER"
+    const val EXTRA_REMINDER_ID = "reminder_id"
+    const val EXTRA_SCHEDULED_AT = "scheduled_at"
+    var rescheduleCalls: Int = 0
+
+    fun onAlarmFired(context: Context, reminderId: Int, scheduledAt: Long) {}
+    fun rescheduleFromPrefs(context: Context) {
+        rescheduleCalls += 1
+    }
 }
 
 object JvmNativeParityRunner {
@@ -395,6 +407,217 @@ $matrixKotlinLines        )
         checkEq("multiDiscAmounts.netFormatted", multiDiscAmounts.netFormatted, "15.00")
         checkEq("multiDiscAmounts.discountFormatted", multiDiscAmounts.discountFormatted, "3.00")
 
+        // Task 1A/1B: Live capture timeout & MainActivity foreground state tracking
+        checkEq("LIVE_CAPTURE_ACK_TIMEOUT_MS", AutoBillNativeInbox.LIVE_CAPTURE_ACK_TIMEOUT_MS, 1_200L)
+        checkEq("initial foreground state false", AutoBillNativeInbox.isMainActivityInForeground(), false)
+        AutoBillNativeInbox.setMainActivityInForeground(true)
+        checkEq("resumed foreground state true", AutoBillNativeInbox.isMainActivityInForeground(), true)
+        AutoBillNativeInbox.setMainActivityInForeground(false)
+        checkEq("paused foreground state false", AutoBillNativeInbox.isMainActivityInForeground(), false)
+
+        checkEq("initial listenerConnected false", AutoBillNotificationListenerService.isListenerConnected, false)
+        AutoBillNotificationListenerService.setListenerConnectedForTesting(true)
+        checkEq("listenerConnected true", AutoBillNotificationListenerService.isListenerConnected, true)
+        AutoBillNotificationListenerService.setListenerConnectedForTesting(false)
+
+        // Task 1C-1: Notification extras (`EXTRA_TITLE_BIG`, `EXTRA_SUMMARY_TEXT`, `EXTRA_TEXT_LINES`,
+        // `EXTRA_MESSAGES` with 5s stale-thread SMS guard, and `tickerText` fallback)
+        val inboxLines = AutoBillNotificationListenerService.mergeExtractedNotificationFields(
+            titleBig = "微信支付凭证",
+            summaryText = "招商银行储蓄卡(1234)",
+            textLines = listOf("商户名称：瑞幸咖啡", "付款金额：¥18.50"),
+        )
+        val inboxJoined = inboxLines.joinToString("\\n")
+        checkEq(
+            "InboxStyle + EXTRA_TITLE_BIG + EXTRA_SUMMARY_TEXT recognized",
+            AutoBillNativeInbox.looksLikePaymentText(
+                inboxJoined,
+                AutoBillNativeInbox.STRICTNESS_STRICT,
+                emptyList(),
+                "com.tencent.mm",
+            ),
+            true,
+        )
+        val inboxPreview = AutoBillNativeInbox.extractNativePreview(
+            CapturedPaymentEvent("com.tencent.mm", inboxJoined, 80_000L),
+        )
+        checkEq("InboxStyle amount", inboxPreview.amountFormatted, "18.50")
+        checkEq("InboxStyle merchant", inboxPreview.merchant, "瑞幸咖啡")
+
+        // MessagingStyle `EXTRA_MESSAGES`: old unread SMS from 2 hours ago (50.00) must NOT shadow
+        // newly arrived SMS (18.50)!
+        val smsMessages = listOf(
+            AutoBillNotificationListenerService.Companion.ExtractedMessage(
+                sender = "95555",
+                text = "【招商银行】您尾号1234账户于09:00消费50.00元",
+                timeMs = 1_000_000L,
+            ),
+            AutoBillNotificationListenerService.Companion.ExtractedMessage(
+                sender = "95555",
+                text = "【招商银行】您尾号1234账户于11:00在全家便利店消费18.50元",
+                timeMs = 8_200_000L,
+            ),
+        )
+        val msgLines = AutoBillNotificationListenerService.mergeExtractedNotificationFields(
+            messages = smsMessages,
+        )
+        val msgJoined = msgLines.joinToString("\\n")
+        checkEq("MessagingStyle drops 2h stale SMS", msgJoined.contains("50.00"), false)
+        val msgPreview = AutoBillNativeInbox.extractNativePreview(
+            CapturedPaymentEvent("com.google.android.apps.messaging", msgJoined, 8_200_000L),
+        )
+        checkEq("MessagingStyle extracts newest 18.50", msgPreview.amountFormatted, "18.50")
+        checkEq("MessagingStyle extracts merchant", msgPreview.merchant, "全家便利店")
+
+        // Rapid consecutive MessagingStyle SMSes 2s apart (100_000L vs 102_000L) & zero-timestamp
+        // bundles: ONLY the latest message is extracted so rapid back-to-back bills never shadow
+        // the newly arrived transaction as a 15s duplicate!
+        val rapidSmsMessages = listOf(
+            AutoBillNotificationListenerService.Companion.ExtractedMessage(
+                sender = "95555",
+                text = "【招商银行】您尾号1234账户消费10.00元",
+                timeMs = 100_000L,
+            ),
+            AutoBillNotificationListenerService.Companion.ExtractedMessage(
+                sender = "95555",
+                text = "【招商银行】您尾号1234账户在喜茶消费25.00元",
+                timeMs = 102_000L,
+            ),
+        )
+        val rapidJoined = AutoBillNotificationListenerService.mergeExtractedNotificationFields(
+            title = "招商银行",
+            text = "2条新信息",
+            messages = rapidSmsMessages,
+        ).joinToString("\\n")
+        checkEq("rapid 2s SMS drops prior 10.00", rapidJoined.contains("10.00"), false)
+        val rapidPreview = AutoBillNativeInbox.extractNativePreview(
+            CapturedPaymentEvent("com.android.mms", rapidJoined, 102_000L),
+        )
+        checkEq("rapid 2s SMS extracts newest 25.00", rapidPreview.amountFormatted, "25.00")
+        checkEq("rapid 2s SMS extracts merchant", rapidPreview.merchant, "喜茶")
+
+        val zeroTsMessages = listOf(
+            AutoBillNotificationListenerService.Companion.ExtractedMessage(
+                sender = "95588",
+                text = "【工商银行】您尾号8888卡昨日消费50.00元",
+                timeMs = 0L,
+            ),
+            AutoBillNotificationListenerService.Companion.ExtractedMessage(
+                sender = "95588",
+                text = "【工商银行】您尾号8888卡在罗森消费16.80元",
+                timeMs = 0L,
+            ),
+        )
+        val zeroTsJoined = AutoBillNotificationListenerService.mergeExtractedNotificationFields(
+            messages = zeroTsMessages,
+        ).joinToString("\\n")
+        checkEq("zero-ts MessagingStyle drops older message", zeroTsJoined.contains("50.00"), false)
+        val zeroTsPreview = AutoBillNativeInbox.extractNativePreview(
+            CapturedPaymentEvent("com.android.mms", zeroTsJoined, 200_000L),
+        )
+        checkEq("zero-ts MessagingStyle extracts latest 16.80", zeroTsPreview.amountFormatted, "16.80")
+
+        // Truncated collapsed `EXTRA_TEXT` mid-number ("...消费人民币12" or "...消费人民币12...") must
+        // NEVER shadow full `EXTRA_BIG_TEXT` ("...消费人民币128.50元")!
+        val truncatedBigTextLines = AutoBillNotificationListenerService.mergeExtractedNotificationFields(
+            title = "【招商银行】动账通...",
+            titleBig = "【招商银行】动账通知",
+            text = "【招商银行】您尾号1234储蓄卡于12月06日在星巴克消费人民币12",
+            bigText = "【招商银行】您尾号1234储蓄卡于12月06日在星巴克消费人民币128.50元，余额5000.00元。",
+            tickerText = "【招商银行】您尾号1234储蓄卡于12月06日在星巴克消费...",
+        )
+        val truncatedBigJoined = truncatedBigTextLines.joinToString("\\n")
+        val truncatedBigPreview = AutoBillNativeInbox.extractNativePreview(
+            CapturedPaymentEvent("cmb.pb", truncatedBigJoined, 300_000L),
+        )
+        checkEq("truncated EXTRA_TEXT does not corrupt 128.50 to 12.00", truncatedBigPreview.amountFormatted, "128.50")
+        checkEq("truncated tickerText suppressed when already covered", truncatedBigTextLines.size, 2)
+
+        // Group summary filtering (`FLAG_GROUP_SUMMARY` = 0x200, `FLAG_AUTOGROUP_SUMMARY` = 0x400):
+        checkEq(
+            "non-summary InboxStyle multi-line receipt kept",
+            AutoBillNotificationListenerService.shouldSkipGroupSummaryNotification(
+                flags = 0,
+                hasActiveChildren = false,
+                textLinesCount = 4,
+            ),
+            false,
+        )
+        checkEq(
+            "autogroup summary skipped",
+            AutoBillNotificationListenerService.shouldSkipGroupSummaryNotification(
+                flags = 0x00000200 or 0x00000400,
+                hasActiveChildren = false,
+                textLinesCount = 1,
+            ),
+            true,
+        )
+        checkEq(
+            "group summary with active children skipped",
+            AutoBillNotificationListenerService.shouldSkipGroupSummaryNotification(
+                flags = 0x00000200,
+                hasActiveChildren = true,
+                textLinesCount = 1,
+            ),
+            true,
+        )
+        checkEq(
+            "group summary with >1 InboxStyle lines skipped",
+            AutoBillNotificationListenerService.shouldSkipGroupSummaryNotification(
+                flags = 0x00000200,
+                hasActiveChildren = false,
+                textLinesCount = 2,
+            ),
+            true,
+        )
+        checkEq(
+            "standalone single-item group summary with 0 children kept",
+            AutoBillNotificationListenerService.shouldSkipGroupSummaryNotification(
+                flags = 0x00000200,
+                hasActiveChildren = false,
+                textLinesCount = 1,
+            ),
+            false,
+        )
+
+        // Legacy `tickerText`-only notification (when extras has no text):
+        val tickerLines = AutoBillNotificationListenerService.mergeExtractedNotificationFields(
+            tickerText = "支付宝：付款成功 ¥26.80",
+        )
+        checkEq("tickerText extracted", tickerLines, listOf("支付宝：付款成功 ¥26.80"))
+
+        // Task 1C-2: `TYPE_NOTIFICATION_STATE_CHANGED` extracts strictly notification text, drops both
+        // standard and custom-View Toasts, and preserves >200-char bank SMS bodies without window scraping:
+        val toastLines = AutoBillAccessibilityService.extractNotificationEventLines(
+            className = "android.widget.Toast",
+            parcelableNotification = null,
+            hasNonNotificationParcelable = false,
+            eventTexts = listOf("微信支付：付款成功 ¥18.50"),
+            contentDescription = null,
+        )
+        checkEq("Toast notification event dropped", toastLines.isEmpty(), true)
+        val customToastLines = AutoBillAccessibilityService.extractNotificationEventLines(
+            className = "android.widget.LinearLayout",
+            parcelableNotification = null,
+            hasNonNotificationParcelable = false,
+            eventTexts = listOf("微信支付：付款成功 ¥18.50"),
+            contentDescription = null,
+        )
+        checkEq("Custom-View Toast notification event dropped", customToastLines.isEmpty(), true)
+
+        val longBankSms = "【工商银行】您尾号8888的借记卡于2026年12月05日14时28分在星巴克咖啡门店跨行消费支出人民币36.00元，" +
+            "交易流水号2026120514280001234567890000111122223333444455556666777788889999，当前活期账户可用余额人民币12345.67元。" +
+            "如非本人交易请立即致电95588客服核实处理，谨防冒充公检法、客服退款、刷单返利等电信网络诈骗，切勿向他人透露短信验证码、卡号密码或点击不明链接。"
+        checkEq("longBankSms > 200 chars", longBankSms.length > 200, true)
+        val a11yNotifLines = AutoBillAccessibilityService.extractNotificationEventLines(
+            className = "android.app.Notification",
+            parcelableNotification = null,
+            hasNonNotificationParcelable = false,
+            eventTexts = listOf(longBankSms),
+            contentDescription = null,
+        )
+        checkEq("a11y notification keeps >200-char SMS intact", a11yNotifLines, listOf(longBankSms))
+
         println("ALL_JVM_ASSERTIONS_PASSED")
     }
 }
@@ -420,7 +643,9 @@ $matrixKotlinLines        )
         '-d',
         classesDir.path,
         'android/app/src/main/kotlin/com/tallyisle/app/AutoBillNativeInbox.kt',
+        'android/app/src/main/kotlin/com/tallyisle/app/AutoBillNotificationListenerService.kt',
         'android/app/src/main/kotlin/com/tallyisle/app/AutoBillAccessibilityService.kt',
+        'android/app/src/main/kotlin/com/tallyisle/app/ReminderReceiver.kt',
         stubKt.path,
       ]);
       expect(

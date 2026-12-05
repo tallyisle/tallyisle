@@ -110,6 +110,7 @@ object AutoBillNativeInbox {
     const val STRICTNESS_BALANCED = "balanced"
     const val STRICTNESS_RELAXED = "relaxed"
     const val DEDUP_WINDOW_MS = 15_000L
+    const val LIVE_CAPTURE_ACK_TIMEOUT_MS = 1_200L
 
     private const val KEY_CAPTURED_EVENTS = "captured_events_json"
     private const val KEY_SHARED_PAYLOADS = "shared_payloads_json"
@@ -424,9 +425,22 @@ object AutoBillNativeInbox {
 
     private var cachedConfigSnapshot: CachedConfigSnapshot? = null
 
-    /** Live delivery hooks, non-null only while a Flutter engine is attached. */
+    /**
+     * Live foreground capture dispatcher, non-null only while [AutomationBridge] is attached.
+     * Receives `(appContext, event, timeoutMs)` and returns `true` when asynchronous live delivery
+     * + timeout tracking has been started on the main thread.
+     */
     @Volatile
-    internal var eventListener: ((CapturedPaymentEvent, Boolean) -> Boolean)? = null
+    internal var liveCaptureDispatcher: ((Context, CapturedPaymentEvent, Long) -> Boolean)? = null
+
+    @Volatile
+    private var mainActivityInForeground: Boolean = false
+
+    fun setMainActivityInForeground(inForeground: Boolean) {
+        mainActivityInForeground = inForeground
+    }
+
+    fun isMainActivityInForeground(): Boolean = mainActivityInForeground
 
     @Volatile
     internal var sharedListener: ((Map<String, Any?>) -> Boolean)? = null
@@ -435,6 +449,12 @@ object AutoBillNativeInbox {
     internal var actionListener: ((Map<String, Any?>) -> Boolean)? = null
 
     private val lock = Any()
+
+    private class InFlightCaptureState(
+        var suppressFallback: Boolean,
+    )
+
+    private val inFlightCaptures = LinkedHashMap<String, InFlightCaptureState>()
 
     private class Fingerprint(
         val packageName: String,
@@ -456,7 +476,10 @@ object AutoBillNativeInbox {
     private val recentFingerprints = ArrayList<Fingerprint>()
 
     private fun prefs(context: Context): SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        (context.applicationContext ?: context).getSharedPreferences(
+            PREFS_NAME,
+            Context.MODE_PRIVATE,
+        )
 
     // ---------------------------------------------------------------- config
 
@@ -2201,7 +2224,7 @@ object AutoBillNativeInbox {
      * 15 second de-duplication, then delivers the event live or persists it.
      */
     fun ingestCaptured(context: Context, event: CapturedPaymentEvent): Boolean {
-        val appContext = context.applicationContext
+        val appContext = context.applicationContext ?: context
         val config = loadConfig(appContext)
         val allowed = when (event.channel) {
             CHANNEL_NOTIFICATION -> config.enableNotificationCapture
@@ -2248,20 +2271,32 @@ object AutoBillNativeInbox {
         val decision = checkDuplicateOrSupersede(event, config.captureStrictness, customHit)
         if (decision.dropEvent) return false
         if (decision.cancelCaptureId != null) {
+            suppressInFlightFallback(decision.cancelCaptureId)
             if (decision.removeOldPersisted) {
                 removePersistedEvent(appContext, decision.cancelCaptureId)
             }
             AutoBillPromptNotifier.cancelCaptureNotification(appContext, decision.cancelCaptureId)
         }
 
-        val listener = eventListener
-        if (listener != null && listener(event, decision.suppressNotification)) return true
+        // Persist synchronously FIRST so background freezes or sudden process kills never drop bills.
         persistEvent(appContext, event)
-        if (listener == null &&
-            !decision.suppressNotification &&
-            config.promptMode != PROMPT_MODE_SILENT
-        ) {
-            AutoBillPromptNotifier.postCaptureFallback(appContext, event)
+
+        val dispatcher = liveCaptureDispatcher
+        if (!isMainActivityInForeground() || dispatcher == null) {
+            if (!decision.suppressNotification && config.promptMode != PROMPT_MODE_SILENT) {
+                AutoBillPromptNotifier.postCaptureFallback(appContext, event)
+            }
+            return true
+        }
+
+        markCaptureInFlight(event.captureId, suppressFallback = decision.suppressNotification)
+        val dispatched = try {
+            dispatcher(appContext, event, LIVE_CAPTURE_ACK_TIMEOUT_MS)
+        } catch (_: Throwable) {
+            false
+        }
+        if (!dispatched) {
+            onLiveCaptureRejectedOrTimedOut(appContext, event)
         }
         return true
     }
@@ -2276,6 +2311,7 @@ object AutoBillNativeInbox {
     internal fun clearRecentFingerprintsForTesting() {
         synchronized(lock) {
             recentFingerprints.clear()
+            inFlightCaptures.clear()
         }
     }
 
@@ -2759,7 +2795,127 @@ object AutoBillNativeInbox {
         obj.put("capturedAtMs", event.capturedAtMs)
         obj.put("captureId", event.captureId)
         if (event.channel != null) obj.put("channel", event.channel)
-        enqueueJson(context, KEY_CAPTURED_EVENTS, obj)
+        synchronized(lock) {
+            val p = prefs(context)
+            val existing = parseArray(p.getString(KEY_CAPTURED_EVENTS, null))
+            val cid = event.captureId.trim()
+            val updated = JSONArray()
+            var replaced = false
+            for (i in 0 until existing.length()) {
+                val item = existing.optJSONObject(i) ?: continue
+                if (cid.isNotEmpty() && item.optString("captureId", "") == cid) {
+                    if (!replaced) {
+                        updated.put(obj)
+                        replaced = true
+                    }
+                } else {
+                    updated.put(item)
+                }
+            }
+            if (!replaced) {
+                updated.put(obj)
+            }
+            val trimmed = if (updated.length() > MAX_QUEUED) {
+                val copy = JSONArray()
+                for (i in updated.length() - MAX_QUEUED until updated.length()) {
+                    copy.put(updated.get(i))
+                }
+                copy
+            } else {
+                updated
+            }
+            p.edit().putString(KEY_CAPTURED_EVENTS, trimmed.toString()).commit()
+        }
+    }
+
+    internal fun markCaptureInFlight(captureId: String, suppressFallback: Boolean) {
+        val cid = captureId.trim()
+        if (cid.isEmpty()) return
+        synchronized(lock) {
+            inFlightCaptures[cid] = InFlightCaptureState(suppressFallback = suppressFallback)
+        }
+    }
+
+    internal fun suppressInFlightFallback(captureId: String) {
+        val cid = captureId.trim()
+        if (cid.isEmpty()) return
+        synchronized(lock) {
+            inFlightCaptures[cid]?.suppressFallback = true
+        }
+    }
+
+    private fun isEventPersistedLocked(context: Context, captureId: String): Boolean {
+        val target = captureId.trim()
+        if (target.isEmpty()) return false
+        val raw = prefs(context).getString(KEY_CAPTURED_EVENTS, null) ?: return false
+        val arr = parseArray(raw)
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            if (obj.optString("captureId", "") == target) return true
+        }
+        return false
+    }
+
+    /**
+     * Called when Dart finishes real SQLite ingestion and replies `true` to `onCapturedEvent`.
+     * Removes ONLY [captureId] from native persistence and cancels any fallback notification
+     * (including when a late Dart acknowledgement arrives after the 1.2s fallback timeout).
+     */
+    fun onLiveCaptureAcked(context: Context, captureId: String): Boolean {
+        val appContext = context.applicationContext ?: context
+        val target = captureId.trim()
+        if (target.isEmpty()) return false
+        var removedFromDisk = false
+        synchronized(lock) {
+            inFlightCaptures.remove(target)
+            val p = prefs(appContext)
+            val raw = p.getString(KEY_CAPTURED_EVENTS, null)
+            if (!raw.isNullOrBlank()) {
+                val arr = parseArray(raw)
+                val kept = JSONArray()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    if (obj.optString("captureId", "") == target) {
+                        removedFromDisk = true
+                    } else {
+                        kept.put(obj)
+                    }
+                }
+                if (removedFromDisk) {
+                    if (kept.length() == 0) {
+                        p.edit().remove(KEY_CAPTURED_EVENTS).commit()
+                    } else {
+                        p.edit().putString(KEY_CAPTURED_EVENTS, kept.toString()).commit()
+                    }
+                }
+            }
+        }
+        AutoBillPromptNotifier.cancelCaptureNotification(appContext, target)
+        return removedFromDisk
+    }
+
+    /**
+     * Called when Dart rejects live delivery (`false` due to AppLock / startup sync / background),
+     * errors, detaches, or fails to acknowledge within [LIVE_CAPTURE_ACK_TIMEOUT_MS] (`1.2s`).
+     * Keeps [event] safely persisted on disk and immediately posts [AutoBillPromptNotifier.postCaptureFallback].
+     */
+    fun onLiveCaptureRejectedOrTimedOut(context: Context, event: CapturedPaymentEvent) {
+        val appContext = context.applicationContext ?: context
+        val cid = event.captureId.trim()
+        var shouldNotify = false
+        synchronized(lock) {
+            val state = if (cid.isNotEmpty()) inFlightCaptures.remove(cid) else null
+            if (state == null) return
+            if (!state.suppressFallback && isEventPersistedLocked(appContext, cid)) {
+                shouldNotify = true
+            }
+        }
+        if (shouldNotify) {
+            val cfg = loadConfig(appContext)
+            if (cfg.promptMode != PROMPT_MODE_SILENT) {
+                AutoBillPromptNotifier.postCaptureFallback(appContext, event)
+            }
+        }
     }
 
     /** Removes a single cold-background captured event by [captureId] (1-tap notification ignore). */
@@ -2850,8 +3006,29 @@ object AutoBillNativeInbox {
     }
 
     fun consumePersistedEvents(context: Context): List<CapturedPaymentEvent> {
-        val out = ArrayList<CapturedPaymentEvent>()
-        for (obj in consumeJson(context, KEY_CAPTURED_EVENTS)) {
+        val consumedObjs = ArrayList<JSONObject>()
+        synchronized(lock) {
+            val p = prefs(context)
+            val raw = p.getString(KEY_CAPTURED_EVENTS, null) ?: return emptyList()
+            val arr = parseArray(raw)
+            val stillInFlight = JSONArray()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val cid = obj.optString("captureId", "").trim()
+                if (cid.isNotEmpty() && inFlightCaptures.containsKey(cid)) {
+                    stillInFlight.put(obj)
+                } else {
+                    consumedObjs.add(obj)
+                }
+            }
+            if (stillInFlight.length() == 0) {
+                p.edit().remove(KEY_CAPTURED_EVENTS).commit()
+            } else {
+                p.edit().putString(KEY_CAPTURED_EVENTS, stillInFlight.toString()).commit()
+            }
+        }
+        val out = ArrayList<CapturedPaymentEvent>(consumedObjs.size)
+        for (obj in consumedObjs) {
             val text = obj.optString("rawText", "").trim()
             if (text.isEmpty()) continue
             val pkg = obj.optString("packageName", "").trim()

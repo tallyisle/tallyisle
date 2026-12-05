@@ -1783,17 +1783,22 @@ void main() {
           'ReminderPage+Dialog',
           () => const ReminderPage(),
           (scene) async {
+            expect(find.byType(FloatingActionButton), findsNothing);
+            expect(
+              find.byKey(const Key('daily_reminder_card')),
+              findsOneWidget,
+            );
+            expect(find.byKey(const Key('due_reminder_card')), findsOneWidget);
             final fab = find.byKey(const Key('add_reminder_fab'));
-            if (fab.evaluate().isNotEmpty) {
-              await tester.tap(fab);
-              await _settleProbe(tester, violations, '$scene+ReminderDialog');
-              _probeCurrentTree(
-                tester,
-                scene: '$scene+ReminderDialog',
-                viewport: const Size(1280, 800),
-                violations: violations,
-              );
-            }
+            expect(fab, findsOneWidget);
+            await tester.tap(fab);
+            await _settleProbe(tester, violations, '$scene+ReminderDialog');
+            _probeCurrentTree(
+              tester,
+              scene: '$scene+ReminderDialog',
+              viewport: const Size(1280, 800),
+              violations: violations,
+            );
           },
         ),
         (

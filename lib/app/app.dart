@@ -261,6 +261,8 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   static const int _maxDeferredExternalItems = 64;
   int _deepLinkSeq = 0;
   int _capturedEventSeq = 0;
+  int _backgroundLifecycleEpoch = 0;
+  Future<bool> Function(CapturedPaymentEvent event)? _registeredLiveHandler;
   AppLifecycleState? _lifecycleState;
   bool _disposed = false;
   bool _syncRunning = false;
@@ -557,6 +559,13 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (_disposed || !mounted) return;
     _lifecycleState = state;
+    if (state != AppLifecycleState.resumed) {
+      _backgroundLifecycleEpoch++;
+      final autoBridge = ref.read(autoBillBridgeProvider);
+      if (autoBridge is LiveGatedAutoBillBridge) {
+        autoBridge.notifyHostBackgrounded();
+      }
+    }
     if (state == AppLifecycleState.resumed) {
       ref.read(appLockSessionProvider.notifier).onAppResumed();
       ref
@@ -731,6 +740,8 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     if (autoBridge is LiveGatedAutoBillBridge) {
       autoBridge.setLiveDeliveryGate(() async => !(await _isAppLockedNow()));
       autoBridge.setLiveCallDeliveryGate(_canAcceptLiveAutomationCall);
+      _registeredLiveHandler ??= _handleLiveCapturedEvent;
+      autoBridge.setLiveCapturedEventHandler(_registeredLiveHandler);
     }
     _deepLinkSub ??= autoBridge.onDeepLink.listen(
       (uri) => unawaited(_handleDeepLink(uri)),
@@ -811,6 +822,9 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   ) async {
     if (_disposed || !mounted) return false;
     if (await _isAppLockedNow()) return false;
+    if (method == 'onCapturedEvent' && _isBackgroundedLifecycle) {
+      return false;
+    }
     if (!_initialCloudAndFxSyncPending && !_cloudAndFxStepInProgress) {
       return true;
     }
@@ -1051,6 +1065,62 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       return navigated;
     } catch (_) {
       // Non-blocking external deep-link handling.
+      return false;
+    }
+  }
+
+  /// Handles live native `onCapturedEvent` MethodChannel calls and returns
+  /// `true` ONLY after SQLite ingestion genuinely completes. When backgrounded,
+  /// locked, or gated behind startup Cloud/FX sync, returns `false` without
+  /// volatile in-memory buffering so native keeps the persisted event on disk
+  /// and immediately posts `postCaptureFallback`.
+  Future<bool> _handleLiveCapturedEvent(CapturedPaymentEvent event) async {
+    if (_disposed || !mounted) return false;
+    final startBgEpoch = _backgroundLifecycleEpoch;
+    final sw = Stopwatch()..start();
+    if (_isBackgroundedLifecycle ||
+        await _isAppLockedNow() ||
+        _disposed ||
+        !mounted ||
+        _isBackgroundedLifecycle ||
+        _backgroundLifecycleEpoch != startBgEpoch ||
+        sw.elapsedMilliseconds >= 1000 ||
+        _initialCloudAndFxSyncPending ||
+        _cloudAndFxStepInProgress) {
+      return false;
+    }
+    try {
+      final service = await ref.read(autoBillServiceProvider.future);
+      if (_disposed ||
+          !mounted ||
+          _isBackgroundedLifecycle ||
+          _backgroundLifecycleEpoch != startBgEpoch ||
+          sw.elapsedMilliseconds >= 1000 ||
+          await _isAppLockedNow() ||
+          _disposed ||
+          !mounted ||
+          _isBackgroundedLifecycle ||
+          _backgroundLifecycleEpoch != startBgEpoch ||
+          sw.elapsedMilliseconds >= 1000 ||
+          _initialCloudAndFxSyncPending ||
+          _cloudAndFxStepInProgress) {
+        return false;
+      }
+      final evCid = event.captureId?.trim();
+      final suppressPrompt =
+          evCid != null &&
+          evCid.isNotEmpty &&
+          _suppressedNotificationCaptureIds.remove(evCid);
+      await service.ingestCapturedEvent(
+        event,
+        index: _capturedEventSeq++,
+        suppressPrompt: suppressPrompt,
+      );
+      if (!_disposed && mounted) {
+        ref.read(pendingAutoBillDraftOpenProvider.notifier).bumpIfPending();
+      }
+      return true;
+    } catch (_) {
       return false;
     }
   }
@@ -1672,6 +1742,12 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       if (autoBridge is LiveGatedAutoBillBridge) {
         autoBridge.setLiveDeliveryGate(null);
         autoBridge.setLiveCallDeliveryGate(null);
+        if (identical(
+          autoBridge.liveCapturedEventHandler,
+          _registeredLiveHandler,
+        )) {
+          autoBridge.setLiveCapturedEventHandler(null);
+        }
       }
     } catch (_) {}
     router.dispose();

@@ -24,7 +24,10 @@ class ReminderRescheduleReceiver : BroadcastReceiver() {
             Intent.ACTION_TIMEZONE_CHANGED,
             ACTION_QUICKBOOT_POWERON,
             ACTION_EXACT_ALARM_PERMISSION_CHANGED,
-            -> ReminderNativeScheduler.rescheduleFromPrefs(context)
+            -> {
+                ReminderNativeScheduler.rescheduleFromPrefs(context)
+                AutoBillNotificationListenerService.ensureConnectedIfEnabled(context)
+            }
         }
     }
 

@@ -1,6 +1,7 @@
 package com.tallyisle.app
 
 import android.accessibilityservice.AccessibilityService
+import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.provider.Settings
@@ -61,6 +62,53 @@ class AutoBillAccessibilityService : AccessibilityService() {
         val unlistedCustomAllowed = pkg !in SUPPORTED_PACKAGES &&
             AutoBillNativeInbox.canInspectUnlistedPackage(pkg, config)
         if (!monitoredBuiltIn && !unlistedCustomAllowed) return
+
+        if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+            val parcelable = try {
+                event.parcelableData
+            } catch (_: Throwable) {
+                null
+            }
+            val notifLines = extractNotificationEventLines(
+                className = event.className,
+                parcelableNotification = parcelable as? Notification,
+                hasNonNotificationParcelable = parcelable != null && parcelable !is Notification,
+                eventTexts = event.text,
+                contentDescription = event.contentDescription,
+            )
+            if (notifLines.isEmpty()) return
+            val joined = notifLines.joinToString("\n")
+            val passed = if (!unlistedCustomAllowed) {
+                AutoBillNativeInbox.looksLikePaymentText(
+                    joined,
+                    config.captureStrictness,
+                    config.excludedKeywords,
+                    pkg,
+                    config.customRegexRules,
+                )
+            } else {
+                !DETAIL_UNPAID_OR_CLOSED_STATUS_REGEX.containsMatchIn(joined) &&
+                    CUSTOM_WINDOW_PAYMENT_SIGNAL_REGEX.containsMatchIn(joined) &&
+                    AutoBillNativeInbox.matchesCustomRegexOnly(
+                        joined,
+                        config.excludedKeywords,
+                        pkg,
+                        config.customRegexRules,
+                        config.captureStrictness,
+                    )
+            }
+            if (!passed) return
+            AutoBillNativeInbox.ingestCaptured(
+                applicationContext,
+                CapturedPaymentEvent(
+                    packageName = pkg,
+                    rawText = joined,
+                    capturedAtMs = System.currentTimeMillis(),
+                    channel = AutoBillNativeInbox.CHANNEL_ACCESSIBILITY,
+                ),
+            )
+            return
+        }
 
         val collected = ArrayList<String>(32)
         for (seq in event.text) {
@@ -167,9 +215,72 @@ class AutoBillAccessibilityService : AccessibilityService() {
         private const val MAX_VISITED_NODES = 220
         private const val MAX_TREE_DEPTH = 16
         private const val MAX_SINGLE_LINE_CHARS = 200
+        private const val MAX_NOTIFICATION_LINE_CHARS = 2000
 
         @Volatile
         private var activeInstance: AutoBillAccessibilityService? = null
+
+        /**
+         * Extracts strictly notification-owned lines for `TYPE_NOTIFICATION_STATE_CHANGED` without
+         * ever scraping `rootInActiveWindow` or interactive `windows` (preventing underlying chat
+         * history or bill-list timestamps from polluting or suppressing real notifications).
+         */
+        internal fun extractNotificationEventLines(
+            className: CharSequence?,
+            parcelableNotification: Notification?,
+            hasNonNotificationParcelable: Boolean = false,
+            eventTexts: Iterable<CharSequence?>,
+            contentDescription: CharSequence?,
+        ): List<String> {
+            val cls = className?.toString()?.trim().orEmpty()
+            if (parcelableNotification == null &&
+                (hasNonNotificationParcelable ||
+                    cls.contains("Toast", ignoreCase = true) ||
+                    (cls.isNotEmpty() && !cls.contains("Notification", ignoreCase = true)))
+            ) {
+                return emptyList()
+            }
+            if (parcelableNotification != null) {
+                if (parcelableNotification.flags and (
+                        Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE
+                    ) != 0
+                ) {
+                    return emptyList()
+                }
+                if (AutoBillNotificationListenerService.shouldSkipGroupSummaryNotification(
+                        flags = parcelableNotification.flags,
+                        hasActiveChildren = false,
+                        textLinesCount =
+                            AutoBillNotificationListenerService.countNotificationTextLines(
+                                parcelableNotification,
+                            ),
+                    )
+                ) {
+                    return emptyList()
+                }
+            }
+            val lines = ArrayList<String>(8)
+            if (parcelableNotification != null) {
+                for (line in AutoBillNotificationListenerService.extractNotificationLines(
+                    parcelableNotification,
+                )) {
+                    if (line.isNotEmpty() && line.length <= MAX_NOTIFICATION_LINE_CHARS) {
+                        appendCollectedNodeText(lines, line)
+                    }
+                }
+            }
+            for (seq in eventTexts) {
+                val s = seq?.toString()?.trim().orEmpty()
+                if (s.isNotEmpty() && s.length <= MAX_NOTIFICATION_LINE_CHARS) {
+                    appendCollectedNodeText(lines, s)
+                }
+            }
+            val desc = contentDescription?.toString()?.trim().orEmpty()
+            if (desc.isNotEmpty() && desc.length <= MAX_NOTIFICATION_LINE_CHARS) {
+                appendCollectedNodeText(lines, desc)
+            }
+            return lines
+        }
 
         internal fun appendCollectedNodeText(out: MutableList<String>, candidate: String) {
             if (candidate.isEmpty() || out.size >= MAX_COLLECTED_LINES) return

@@ -47,6 +47,8 @@ final class AutomationBridge: NSObject {
   private var channel: FlutterMethodChannel?
   private var pendingDeepLinkUri: String?
   private var pendingSharedPayloads: [QueuedSharedPayload] = []
+  private var inFlightCaptureIds = Set<String>()
+  private var captureSeq: Int64 = 0
 
   private override init() {
     super.init()
@@ -261,34 +263,47 @@ final class AutomationBridge: NSObject {
     guard !trimmedText.isEmpty else { return }
 
     let trimmedPackage = packageName.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    capturedEventsLock.lock()
+    captureSeq &+= 1
+    let captureId = "ios_cap_\(capturedAtMs)_\(captureSeq)"
     let eventMap: [String: Any] = [
       "packageName": trimmedPackage.isEmpty ? "Shortcuts" : trimmedPackage,
       "rawText": trimmedText,
       "capturedAtMs": capturedAtMs,
       "channel": sourceChannel,
+      "captureId": captureId,
     ]
-
-    capturedEventsLock.lock()
     appendCapturedEventLocked(eventMap)
     capturedEventsLock.unlock()
 
     guard notifyFlutter else { return }
 
     DispatchQueue.main.async { [weak self] in
-      guard let self = self, let activeChannel = self.channel else { return }
+      guard
+        let self = self,
+        UIApplication.shared.applicationState == .active,
+        let activeChannel = self.channel
+      else {
+        return
+      }
 
       self.capturedEventsLock.lock()
-      let popped = self.removeMatchingCapturedEventLocked(eventMap)
+      let stillPersisted = self.isCaptureEventPersistedLocked(captureId: captureId)
+      if stillPersisted {
+        self.inFlightCaptureIds.insert(captureId)
+      }
       self.capturedEventsLock.unlock()
-      guard popped else { return }
+      guard stillPersisted else { return }
 
       activeChannel.invokeMethod("onCapturedEvent", arguments: eventMap) { [weak self] response in
         guard let self = self else { return }
-        if (response as? Bool) != true {
-          self.capturedEventsLock.lock()
-          self.appendCapturedEventLocked(eventMap)
-          self.capturedEventsLock.unlock()
+        self.capturedEventsLock.lock()
+        self.inFlightCaptureIds.remove(captureId)
+        if (response as? Bool) == true {
+          _ = self.removeCapturedEventByIdLocked(captureId)
         }
+        self.capturedEventsLock.unlock()
       }
     }
   }
@@ -345,12 +360,23 @@ final class AutomationBridge: NSObject {
 
     case "consumeCapturedEvents":
       capturedEventsLock.lock()
-      let events = loadCapturedEventsLocked()
-      if !events.isEmpty {
+      let stored = loadCapturedEventsLocked()
+      var ready: [[String: Any]] = []
+      var stillInFlight: [[String: Any]] = []
+      for item in stored {
+        if let cid = item["captureId"] as? String, !cid.isEmpty, inFlightCaptureIds.contains(cid) {
+          stillInFlight.append(item)
+        } else {
+          ready.append(item)
+        }
+      }
+      if stillInFlight.isEmpty {
         UserDefaults.standard.removeObject(forKey: Self.capturedEventsDefaultsKey)
+      } else {
+        UserDefaults.standard.set(stillInFlight, forKey: Self.capturedEventsDefaultsKey)
       }
       capturedEventsLock.unlock()
-      result(events)
+      result(ready)
 
     case "consumePendingSharedPayloads":
       stateLock.lock()
@@ -592,24 +618,23 @@ final class AutomationBridge: NSObject {
     UserDefaults.standard.set(items, forKey: Self.capturedEventsDefaultsKey)
   }
 
-  private func removeMatchingCapturedEventLocked(_ target: [String: Any]) -> Bool {
-    var items = loadCapturedEventsLocked()
-    let targetPkg = target["packageName"] as? String
-    let targetText = target["rawText"] as? String
-    let targetTs = (target["capturedAtMs"] as? NSNumber)?.int64Value
-    let targetChannel = target["channel"] as? String
+  private func isCaptureEventPersistedLocked(captureId: String) -> Bool {
+    guard !captureId.isEmpty else { return false }
+    return loadCapturedEventsLocked().contains { item in
+      (item["captureId"] as? String) == captureId
+    }
+  }
 
+  private func removeCapturedEventByIdLocked(_ captureId: String) -> Bool {
+    guard !captureId.isEmpty else { return false }
+    var items = loadCapturedEventsLocked()
     guard
       let idx = items.firstIndex(where: { item in
-        (item["packageName"] as? String) == targetPkg
-          && (item["rawText"] as? String) == targetText
-          && ((item["capturedAtMs"] as? NSNumber)?.int64Value) == targetTs
-          && (item["channel"] as? String) == targetChannel
+        (item["captureId"] as? String) == captureId
       })
     else {
       return false
     }
-
     items.remove(at: idx)
     if items.isEmpty {
       UserDefaults.standard.removeObject(forKey: Self.capturedEventsDefaultsKey)

@@ -278,10 +278,12 @@ void main() {
         expect(bioSwitch, findsOneWidget);
         expect(tester.widget<SwitchListTile>(bioSwitch).onChanged, isNotNull);
 
-        // 2. ReminderPage: mobile reminder FAB & permission banner visible (not desktop banner)
+        // 2. ReminderPage: unified daily card header button & permission banner visible (zero floating FAB)
         await tester.pumpWidget(buildApp(const ReminderPage()));
         await _settle(tester);
+        expect(find.byKey(const Key('daily_reminder_card')), findsOneWidget);
         expect(find.byKey(const Key('add_reminder_fab')), findsOneWidget);
+        expect(find.byType(FloatingActionButton), findsNothing);
         expect(
           find.byKey(const Key('reminder_permission_banner')),
           findsOneWidget,

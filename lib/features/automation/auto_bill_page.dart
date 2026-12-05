@@ -86,6 +86,9 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
   ProviderSubscription<AsyncValue<List<AutoBillDraft>>>? _firstDraftSnapshotSub;
   ProviderSubscription<AppLockSessionState>? _appLockSub;
   StreamSubscription<CapturedPaymentEvent>? _liveSub;
+  LiveGatedAutoBillBridge? _standaloneGatedBridge;
+  Future<bool> Function(CapturedPaymentEvent event)? _standaloneLiveHandler;
+  int _standaloneBackgroundEpoch = 0;
   final List<CapturedPaymentEvent> _deferredLiveEvents =
       <CapturedPaymentEvent>[];
 
@@ -215,6 +218,10 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) {
+      _standaloneBackgroundEpoch++;
+      _standaloneGatedBridge?.notifyHostBackgrounded();
+    }
     if (state == AppLifecycleState.resumed) {
       if (mounted && TallyRootAutoBillLifecycleScope.isManaged(context)) {
         _invalidatePermissionProviders();
@@ -234,6 +241,47 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
 
   void _subscribeLiveEvents() {
     final bridge = ref.read(autoBillBridgeProvider);
+    if (bridge is LiveGatedAutoBillBridge) {
+      _standaloneGatedBridge = bridge;
+      Future<bool> handler(CapturedPaymentEvent event) async {
+        if (!mounted) return false;
+        final startEpoch = _standaloneBackgroundEpoch;
+        final sw = Stopwatch()..start();
+        final lifecycle = WidgetsBinding.instance.lifecycleState;
+        if (lifecycle != null && lifecycle != AppLifecycleState.resumed) {
+          return false;
+        }
+        final isLocked = await ref
+            .read(appLockSessionProvider.notifier)
+            .evaluateEffectiveLockedAsync();
+        if (!mounted ||
+            isLocked ||
+            _standaloneBackgroundEpoch != startEpoch ||
+            sw.elapsedMilliseconds >= 1000) {
+          return false;
+        }
+        try {
+          final service = await ref.read(autoBillServiceProvider.future);
+          if (!mounted ||
+              _standaloneBackgroundEpoch != startEpoch ||
+              sw.elapsedMilliseconds >= 1000) {
+            return false;
+          }
+          final nowLifecycle = WidgetsBinding.instance.lifecycleState;
+          if (nowLifecycle != null &&
+              nowLifecycle != AppLifecycleState.resumed) {
+            return false;
+          }
+          await service.ingestCapturedEvent(event, index: _nonce++);
+          return true;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      _standaloneLiveHandler = handler;
+      bridge.setLiveCapturedEventHandler(handler);
+    }
     _liveSub = bridge.onCapturedEvent.listen((event) async {
       if (!mounted) return;
       try {
@@ -336,6 +384,13 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
     WidgetsBinding.instance.removeObserver(this);
     _firstDraftSnapshotSub?.close();
     _appLockSub?.close();
+    final gated = _standaloneGatedBridge;
+    if (gated != null &&
+        identical(gated.liveCapturedEventHandler, _standaloneLiveHandler)) {
+      gated.setLiveCapturedEventHandler(null);
+    }
+    _standaloneGatedBridge = null;
+    _standaloneLiveHandler = null;
     unawaited(_liveSub?.cancel());
     _tabController.dispose();
     super.dispose();

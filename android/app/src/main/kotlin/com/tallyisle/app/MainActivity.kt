@@ -32,6 +32,7 @@ class MainActivity : FlutterActivity() {
         super.onCreate(savedInstanceState)
         intent?.data = incomingData
         ReminderNativeScheduler.ensureNotificationChannel(this)
+        AutoBillNotificationListenerService.ensureConnectedIfEnabled(this)
         cancelNotificationFromIntentIfNeeded(intent)
         val bridge = ensureAutomationBridge()
         val handledDeepLink = bridge.captureIntent(
@@ -109,7 +110,36 @@ class MainActivity : FlutterActivity() {
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
+    override fun onResume() {
+        super.onResume()
+        activeResumedActivity = this
+        AutoBillNativeInbox.setMainActivityInForeground(true)
+        AutoBillNotificationListenerService.ensureConnectedIfEnabled(this)
+    }
+
+    override fun onPause() {
+        if (activeResumedActivity === this) {
+            activeResumedActivity = null
+            AutoBillNativeInbox.setMainActivityInForeground(false)
+        }
+        automationBridge?.onHostActivityPaused()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        if (activeResumedActivity === this) {
+            activeResumedActivity = null
+            AutoBillNativeInbox.setMainActivityInForeground(false)
+        }
+        automationBridge?.onHostActivityPaused()
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        if (activeResumedActivity === this) {
+            activeResumedActivity = null
+            AutoBillNativeInbox.setMainActivityInForeground(false)
+        }
         fileBridge?.shutdown()
         fileBridge = null
         biometricBridge?.shutdown()
@@ -250,6 +280,14 @@ class MainActivity : FlutterActivity() {
     }
 
     companion object {
+        @Volatile
+        private var activeResumedActivity: MainActivity? = null
+
+        fun isInForeground(): Boolean {
+            val act = activeResumedActivity ?: return false
+            return !act.isFinishing && !act.isDestroyed
+        }
+
         private const val REQUEST_CODE_POST_NOTIFICATIONS = 4032
         private const val LAUNCH_PREFS_NAME = "tallyisle_launch_route_prefs"
         private const val KEY_PENDING_LAUNCH_ROUTE = "pending_launch_route"
