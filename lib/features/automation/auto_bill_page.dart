@@ -96,6 +96,7 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
   String? _lastMissLookupKey;
   BuildContext? _openConfirmPanelContext;
   int? _openConfirmPanelDraftId;
+  int _confirmPanelEpoch = 0;
   bool _userChangedTab = false;
   bool _resolvedInitialAutoTab = false;
 
@@ -319,6 +320,9 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
         forceDraftOnly: isBackground,
         suppressNotificationCaptureIds: suppressed.isEmpty ? null : suppressed,
       );
+      if (mounted) {
+        ref.read(pendingAutoBillDraftOpenProvider.notifier).bumpIfPending();
+      }
       await service.syncNativeConfig();
     } catch (_) {
       // Non-blocking: permission providers must still refresh in finally.
@@ -519,6 +523,32 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
     }
   }
 
+  void _dismissStackedImperativeRoutesAboveHost() {
+    if (!mounted) return;
+    _confirmPanelEpoch++;
+    _openConfirmPanelDraftId = null;
+    _openConfirmPanelContext = null;
+    final hostRoute = ModalRoute.of(context);
+    final localNav = Navigator.maybeOf(context);
+    if (localNav != null && hostRoute != null) {
+      localNav.popUntil(
+        (route) =>
+            identical(route, hostRoute) ||
+            route.isFirst ||
+            (route.settings is Page<dynamic> && !identical(route, hostRoute)),
+      );
+    }
+    final rootNav = Navigator.maybeOf(context, rootNavigator: true);
+    if (rootNav != null && !identical(rootNav, localNav)) {
+      rootNav.popUntil(
+        (route) =>
+            identical(route, hostRoute) ||
+            route.isFirst ||
+            route.settings is Page<dynamic>,
+      );
+    }
+  }
+
   Future<void> _openEditConfirmDialog(
     AutoBillDraft draft,
     List<RecordCategory> categories,
@@ -531,8 +561,9 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
       return;
     }
     if (_openConfirmPanelContext != null && _openConfirmPanelContext!.mounted) {
-      Navigator.of(_openConfirmPanelContext!).pop(false);
+      _dismissStackedImperativeRoutesAboveHost();
     }
+    final panelEpoch = ++_confirmPanelEpoch;
     _openConfirmPanelDraftId = draft.id;
     bool? confirmed;
     try {
@@ -540,7 +571,9 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
         context,
         panelKey: const Key('auto_bill_confirm_draft_dialog'),
         builder: (panelCtx) {
-          _openConfirmPanelContext = panelCtx;
+          if (_confirmPanelEpoch == panelEpoch) {
+            _openConfirmPanelContext = panelCtx;
+          }
           return _ConfirmDraftPanel(
             draft: draft,
             categories: categories,
@@ -549,7 +582,7 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
         },
       );
     } finally {
-      if (_openConfirmPanelDraftId == draft.id) {
+      if (_confirmPanelEpoch == panelEpoch) {
         _openConfirmPanelDraftId = null;
         _openConfirmPanelContext = null;
       }
@@ -590,7 +623,10 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
     return null;
   }
 
-  bool _isForegroundActiveAutoBillHost(BuildContext context) {
+  bool _isForegroundActiveAutoBillHost(
+    BuildContext context, {
+    bool allowImperativeModalCover = false,
+  }) {
     var insideOffstage = false;
     context.visitAncestorElements((element) {
       final w = element.widget;
@@ -601,19 +637,42 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
       return true;
     });
     if (insideOffstage) return false;
-    if (!TickerMode.valuesOf(context).enabled) return false;
+    if (!TickerMode.valuesOf(context).enabled && !allowImperativeModalCover) {
+      return false;
+    }
+
+    final router = GoRouter.maybeOf(context);
+    if (router != null) {
+      final config = router.routerDelegate.currentConfiguration;
+      if (config.isNotEmpty) {
+        final top = config.last;
+        final topUri = top is ImperativeRouteMatch
+            ? top.matches.uri
+            : config.uri;
+        if (topUri.path == '/workspace') {
+          final target = topUri.queryParameters['target']?.trim() ?? '';
+          final parsedTarget = target.isEmpty ? null : Uri.tryParse(target);
+          if (parsedTarget != null &&
+              parsedTarget.path != '/automation/auto-bill') {
+            return false;
+          }
+        } else if (topUri.path != '/automation/auto-bill') {
+          return false;
+        }
+      }
+    }
 
     final hasOwnOpenConfirmPanel = _openConfirmPanelContext?.mounted ?? false;
-    if (ModalRoute.of(context)?.isCurrent == false && !hasOwnOpenConfirmPanel) {
+    if (ModalRoute.of(context)?.isCurrent == false &&
+        !hasOwnOpenConfirmPanel &&
+        !allowImperativeModalCover) {
       return false;
     }
 
     final localNav = Navigator.maybeOf(context);
     final rootNav = Navigator.maybeOf(context, rootNavigator: true);
     if (localNav != null && rootNav != null && !identical(localNav, rootNav)) {
-      final config = GoRouter.maybeOf(
-        context,
-      )?.routerDelegate.currentConfiguration;
+      final config = router?.routerDelegate.currentConfiguration;
       if (config != null &&
           config.isNotEmpty &&
           config.last is ImperativeRouteMatch) {
@@ -634,8 +693,18 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
     _openingTargetDraftDialog = true;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       try {
-        if (!mounted || !_isForegroundActiveAutoBillHost(context)) return;
+        if (!mounted ||
+            !_isForegroundActiveAutoBillHost(
+              context,
+              allowImperativeModalCover: fromProvider,
+            )) {
+          return;
+        }
         if (fromProvider) {
+          _dismissStackedImperativeRoutesAboveHost();
+          if (!mounted || ModalRoute.of(context)?.isCurrent == false) {
+            return;
+          }
           _lastHandledOpenSeq = providerSeq;
           ref
               .read(pendingAutoBillDraftOpenProvider.notifier)
@@ -696,7 +765,10 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
           )
           .toList(growable: false);
       if (_openingTargetDraftDialog ||
-          !_isForegroundActiveAutoBillHost(context)) {
+          !_isForegroundActiveAutoBillHost(
+            context,
+            allowImperativeModalCover: fromProvider,
+          )) {
         return;
       }
       _consumeAndScheduleOpenTargetDraft(
@@ -904,13 +976,19 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
         (widget.initialDraftId != null ||
             (widgetCid != null && widgetCid.isNotEmpty));
 
-    final isForegroundHost = _isForegroundActiveAutoBillHost(context);
+    final isForegroundHost = _isForegroundActiveAutoBillHost(
+      context,
+      allowImperativeModalCover: hasProviderOpenReq,
+    );
     if (isForegroundHost &&
         (hasProviderOpenReq || hasWidgetOpenReq) &&
         _tabController.index != 1) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted &&
-            _isForegroundActiveAutoBillHost(context) &&
+            _isForegroundActiveAutoBillHost(
+              context,
+              allowImperativeModalCover: hasProviderOpenReq,
+            ) &&
             _tabController.index != 1) {
           _tabController.animateTo(1);
         }
@@ -951,9 +1029,15 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
           alsoSatisfiesWidgetProps: alsoMatchesWidget,
         );
       } else if (reqCaptureId != null && drafts.isNotEmpty) {
+        final draftsSig = [
+          for (final d in drafts)
+            '${d.id}:${d.captureId ?? ''}:${d.raw['cids'] is List ? (d.raw['cids'] as List).join(',') : ''}',
+        ].join(';');
+        final recentCapturesSig =
+            ref.watch(autoBillRecentCapturesSigProvider).value ?? 0;
         final lookupKey =
             '${hasProviderOpenReq ? pendingOpen.seq : 0}|$reqCaptureId|'
-            '${drafts.length}|${drafts.first.id}';
+            '${recentAutoAsync.value?.length ?? 0}|$recentCapturesSig|$draftsSig';
         if (_asyncLookupKeyInFlight != lookupKey &&
             _lastMissLookupKey != lookupKey) {
           unawaited(
@@ -3974,7 +4058,12 @@ class _CustomRegexRulesPanelState
   final TextEditingController _toAccountGroupController =
       TextEditingController();
   final TextEditingController _timeGroupController = TextEditingController();
+  final TextEditingController _currencyGroupController =
+      TextEditingController();
+  final TextEditingController _sampleSourceController = TextEditingController();
   final TextEditingController _sampleController = TextEditingController();
+  String? _cachedSandboxKey;
+  CustomRegexTestResult? _cachedSandboxResult;
 
   @override
   void dispose() {
@@ -3988,6 +4077,8 @@ class _CustomRegexRulesPanelState
     _accountGroupController.dispose();
     _toAccountGroupController.dispose();
     _timeGroupController.dispose();
+    _currencyGroupController.dispose();
+    _sampleSourceController.dispose();
     _sampleController.dispose();
     super.dispose();
   }
@@ -4010,7 +4101,11 @@ class _CustomRegexRulesPanelState
       _accountGroupController.clear();
       _toAccountGroupController.clear();
       _timeGroupController.clear();
+      _currencyGroupController.clear();
+      _sampleSourceController.clear();
       _sampleController.text = template?.sampleText ?? '';
+      _cachedSandboxKey = null;
+      _cachedSandboxResult = null;
     });
   }
 
@@ -4021,7 +4116,10 @@ class _CustomRegexRulesPanelState
       _sourceController.text = template.sourceFilter;
       _fixedRecordType = template.fixedRecordType;
       _patternController.text = template.pattern;
+      _sampleSourceController.clear();
       _sampleController.text = template.sampleText;
+      _cachedSandboxKey = null;
+      _cachedSandboxResult = null;
     });
   }
 
@@ -4042,13 +4140,18 @@ class _CustomRegexRulesPanelState
       _accountGroupController.text = rule.accountGroup?.toString() ?? '';
       _toAccountGroupController.text = rule.toAccountGroup?.toString() ?? '';
       _timeGroupController.text = rule.timeGroup?.toString() ?? '';
+      _currencyGroupController.text = rule.currencyGroup?.toString() ?? '';
+      _sampleSourceController.clear();
+      _cachedSandboxKey = null;
+      _cachedSandboxResult = null;
       _showGroupIndexFields =
           rule.amountGroup != null ||
           rule.discountGroup != null ||
           rule.merchantGroup != null ||
           rule.accountGroup != null ||
           rule.toAccountGroup != null ||
-          rule.timeGroup != null;
+          rule.timeGroup != null ||
+          rule.currencyGroup != null;
     });
   }
 
@@ -4076,6 +4179,7 @@ class _CustomRegexRulesPanelState
       accountGroup: _parseOptionalGroup(_accountGroupController),
       toAccountGroup: _parseOptionalGroup(_toAccountGroupController),
       timeGroup: _parseOptionalGroup(_timeGroupController),
+      currencyGroup: _parseOptionalGroup(_currencyGroupController),
     );
   }
 
@@ -4187,20 +4291,42 @@ class _CustomRegexRulesPanelState
     final scheme = theme.colorScheme;
     final rulesAsync = ref.watch(customRegexRulesProvider);
     final rules = rulesAsync.value ?? const <CustomRegexExtractRule>[];
+    final settings =
+        ref.watch(autoBillSettingsProvider).value ?? const AutoBillSettings();
 
     if (_editing) {
       final draftRule = _buildDraftRule();
       final sampleText = _sampleController.text;
+      final sampleSource = _sampleSourceController.text.trim();
       final hasSample = sampleText.trim().isNotEmpty;
-      final testResult = hasSample
-          ? testCustomRegexRule(
-              draftRule,
-              sampleText,
-              sourceApp: draftRule.sourceFilter.isEmpty
-                  ? null
-                  : draftRule.sourceFilter,
-            )
-          : null;
+      CustomRegexTestResult? testResult;
+      if (hasSample) {
+        final sandboxKey =
+            '${draftRule.sourceFilter}\u0000${draftRule.pattern}\u0000'
+            '${draftRule.fixedRecordType}\u0000${draftRule.defaultCurrency}\u0000'
+            '${draftRule.amountGroup}\u0000${draftRule.discountGroup}\u0000'
+            '${draftRule.merchantGroup}\u0000${draftRule.accountGroup}\u0000'
+            '${draftRule.toAccountGroup}\u0000${draftRule.timeGroup}\u0000'
+            '${draftRule.currencyGroup}\u0000${settings.captureStrictness.wireKey}\u0000'
+            '${settings.excludedKeywords.join('\u0001')}\u0000'
+            '$sampleSource\u0000$sampleText';
+        if (_cachedSandboxKey == sandboxKey && _cachedSandboxResult != null) {
+          testResult = _cachedSandboxResult;
+        } else {
+          testResult = testCustomRegexRule(
+            draftRule,
+            sampleText,
+            sourceApp: sampleSource.isEmpty ? null : sampleSource,
+            strictness: settings.captureStrictness,
+            excludedKeywords: settings.excludedKeywords,
+          );
+          _cachedSandboxKey = sandboxKey;
+          _cachedSandboxResult = testResult;
+        }
+      } else {
+        _cachedSandboxKey = null;
+        _cachedSandboxResult = null;
+      }
 
       return AutomationAdaptivePanel(
         title: _editingRuleId == null ? '新增自定义正则规则' : '编辑自定义正则规则',
@@ -4449,16 +4575,36 @@ class _CustomRegexRulesPanelState
                 ],
               ),
               const SizedBox(height: 8),
-              TextField(
-                key: const Key('custom_regex_time_group_input'),
-                controller: _timeGroupController,
-                enabled: !_saving,
-                keyboardType: TextInputType.number,
-                onChanged: (_) => setState(() {}),
-                decoration: const InputDecoration(
-                  labelText: '时间组号',
-                  isDense: true,
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      key: const Key('custom_regex_time_group_input'),
+                      controller: _timeGroupController,
+                      enabled: !_saving,
+                      keyboardType: TextInputType.number,
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: '时间组号',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      key: const Key('custom_regex_currency_group_input'),
+                      controller: _currencyGroupController,
+                      enabled: !_saving,
+                      keyboardType: TextInputType.number,
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: '币种组号',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
             const SizedBox(height: 12),
@@ -4480,6 +4626,21 @@ class _CustomRegexRulesPanelState
                     ),
                   ),
                   const SizedBox(height: 8),
+                  if (draftRule.sourceFilter.isNotEmpty) ...[
+                    TextField(
+                      key: const Key('custom_regex_sample_source_input'),
+                      controller: _sampleSourceController,
+                      minLines: 1,
+                      maxLines: 1,
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: '模拟来源应用或包名',
+                        hintText: '可选，如 com.company.canteen 或 短信',
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
                   TextField(
                     key: const Key('custom_regex_sample_input'),
                     controller: _sampleController,
@@ -4784,6 +4945,17 @@ class _CustomRegexSandboxResultBox extends StatelessWidget {
               color: scheme.onPrimaryContainer,
             ),
           ),
+          if (!result.sourceMatched) ...[
+            const SizedBox(height: 4),
+            Text(
+              '提示：当前样本或模拟来源未命中来源过滤条件，后台仅在来源匹配时采集',
+              key: const Key('custom_regex_sandbox_source_warning'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.error,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
         ],
       ),
     );

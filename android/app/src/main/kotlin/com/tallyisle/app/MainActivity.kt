@@ -25,6 +25,7 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ReminderNativeScheduler.ensureNotificationChannel(this)
+        cancelNotificationFromIntentIfNeeded(intent)
         val bridge = ensureAutomationBridge()
         val handledDeepLink = bridge.captureIntent(
             intent,
@@ -49,6 +50,7 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         // Capture (and strip) `tallyisle://` data and share / shortcut payloads *before* the
         // Flutter embedding can route them to GoRouter.
+        cancelNotificationFromIntentIfNeeded(intent)
         val bridge = ensureAutomationBridge()
         val handledDeepLink = bridge.captureIntent(
             intent,
@@ -124,8 +126,9 @@ class MainActivity : FlutterActivity() {
                 handleRequestPermission(result)
             }
             "consumePendingLaunchRoute" -> {
-                val route = pendingLaunchRoute
+                val route = pendingLaunchRoute ?: readPersistedLaunchRoute()
                 pendingLaunchRoute = null
+                clearPersistedLaunchRoute()
                 result.success(route)
             }
             else -> result.notImplemented()
@@ -167,11 +170,43 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun cancelNotificationFromIntentIfNeeded(incomingIntent: Intent?) {
+        if (incomingIntent == null) return
+        if (incomingIntent.hasExtra(AutoBillPromptNotifier.EXTRA_NOTIFICATION_ID)) {
+            val notifId = incomingIntent.getIntExtra(
+                AutoBillPromptNotifier.EXTRA_NOTIFICATION_ID,
+                0,
+            )
+            incomingIntent.removeExtra(AutoBillPromptNotifier.EXTRA_NOTIFICATION_ID)
+            AutoBillPromptNotifier.cancel(this, notifId)
+        }
+    }
+
+    private fun persistLaunchRoute(route: String) {
+        getSharedPreferences(LAUNCH_PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PENDING_LAUNCH_ROUTE, route)
+            .apply()
+    }
+
+    private fun readPersistedLaunchRoute(): String? =
+        getSharedPreferences(LAUNCH_PREFS_NAME, MODE_PRIVATE)
+            .getString(KEY_PENDING_LAUNCH_ROUTE, null)
+            ?.takeIf { it.isNotBlank() }
+
+    private fun clearPersistedLaunchRoute() {
+        getSharedPreferences(LAUNCH_PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .remove(KEY_PENDING_LAUNCH_ROUTE)
+            .apply()
+    }
+
     private fun captureLaunchRoute(incomingIntent: Intent?, notifyFlutter: Boolean) {
         val route = incomingIntent?.getStringExtra(ReminderNativeScheduler.EXTRA_LAUNCH_ROUTE)
         if (route.isNullOrBlank()) return
         incomingIntent.removeExtra(ReminderNativeScheduler.EXTRA_LAUNCH_ROUTE)
         pendingLaunchRoute = route
+        persistLaunchRoute(route)
 
         val channel = reminderChannel
         if (notifyFlutter && channel != null) {
@@ -181,7 +216,12 @@ class MainActivity : FlutterActivity() {
                 object : MethodChannel.Result {
                     override fun success(handled: Any?) {
                         if (handled == true) {
-                            pendingLaunchRoute = null
+                            if (pendingLaunchRoute == route) {
+                                pendingLaunchRoute = null
+                            }
+                            if (readPersistedLaunchRoute() == route) {
+                                clearPersistedLaunchRoute()
+                            }
                         }
                     }
 
@@ -195,5 +235,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val REQUEST_CODE_POST_NOTIFICATIONS = 4032
+        private const val LAUNCH_PREFS_NAME = "tallyisle_launch_route_prefs"
+        private const val KEY_PENDING_LAUNCH_ROUTE = "pending_launch_route"
     }
 }

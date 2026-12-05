@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import '../../core/failure.dart';
@@ -1143,7 +1144,608 @@ const int maxCustomRegexRuleCount = 50;
 const int maxCustomRegexPatternLength = 500;
 
 /// Maximum input text length evaluated by custom regex rules (ReDoS / perf guard).
-const int maxCustomRegexSampleInputLength = 4000;
+const int maxCustomRegexSampleInputLength = 2000;
+
+const int _maxCompiledCustomRegexCacheEntries = 128;
+const int _maxCustomRegexQuantifierBound = 200;
+
+final LinkedHashMap<String, RegExp> _compiledCustomRegexCache =
+    LinkedHashMap<String, RegExp>();
+
+RegExp _getOrCompileCustomRegex(String cleanPattern) {
+  final hit = _compiledCustomRegexCache.remove(cleanPattern);
+  if (hit != null) {
+    _compiledCustomRegexCache[cleanPattern] = hit;
+    return hit;
+  }
+  final compiled = RegExp(cleanPattern, multiLine: true);
+  if (_compiledCustomRegexCache.length >= _maxCompiledCustomRegexCacheEntries) {
+    _compiledCustomRegexCache.remove(_compiledCustomRegexCache.keys.first);
+  }
+  _compiledCustomRegexCache[cleanPattern] = compiled;
+  return compiled;
+}
+
+final class _RegexGroupFrame {
+  _RegexGroupFrame({required this.isLookbehind, required this.isCapturing});
+
+  final bool isLookbehind;
+  final bool isCapturing;
+  bool hasInnerQuantifier = false;
+  int branchCount = 1;
+  final Set<String> branchFirstTokens = <String>{};
+  bool currentBranchNeedsFirstToken = true;
+  bool hasAmbiguousBranchOverlap = false;
+}
+
+bool _isAsciiHexCodeUnit(int cu) =>
+    (cu >= 0x30 && cu <= 0x39) ||
+    (cu >= 0x41 && cu <= 0x46) ||
+    (cu >= 0x61 && cu <= 0x66);
+
+bool _isAsciiDigitCodeUnit(int cu) => cu >= 0x30 && cu <= 0x39;
+
+bool _isAsciiLetterCodeUnit(int cu) =>
+    (cu >= 0x41 && cu <= 0x5A) || (cu >= 0x61 && cu <= 0x7A);
+
+bool _isRegexSpaceCodeUnit(int cu) =>
+    cu == 0x20 ||
+    (cu >= 0x09 && cu <= 0x0D) ||
+    cu == 0xA0 ||
+    cu == 0x1680 ||
+    (cu >= 0x2000 && cu <= 0x200A) ||
+    cu == 0x2028 ||
+    cu == 0x2029 ||
+    cu == 0x202F ||
+    cu == 0x205F ||
+    cu == 0x3000 ||
+    cu == 0xFEFF;
+
+/// Lexical ReDoS & cross-engine (Dart ECMA-262 + Android ICU `Pattern`) guard.
+/// Returns a human-readable error message when [pattern] uses nested repeating
+/// quantifiers, backreferences, variable-length lookbehinds, or JS/ICU-divergent
+/// constructs; returns `null` when safe.
+String? inspectCustomRegexSafetyAndDialect(String pattern) {
+  final n = pattern.length;
+  if (n == 0) return '请输入正则表达式';
+  if (n > maxCustomRegexPatternLength) {
+    return '正则表达式长度不能超过 $maxCustomRegexPatternLength 个字符';
+  }
+
+  final stack = <_RegexGroupFrame>[];
+  var capturingGroupCount = 0;
+  var unboundedWildcardCount = 0;
+  var lastAtomWasUnboundedWildcard = false;
+  var lastAtomWasQuantifiable = false;
+  var lastClosedGroupHadInnerQuantifier = false;
+  var lastClosedGroupHadBranchOverlap = false;
+  var lastClosedGroupJustEnded = false;
+  var lastTokenWasWildcardDotOrAll = false;
+  var prevUnboundedToken = '';
+  var currentAtomToken = '';
+  var consecutiveUnboundedCount = 0;
+  var groupEndedWithUnquantifiedAtom = false;
+
+  bool areDisjointSpacePair(String a, String b) =>
+      (a == r'\s' &&
+          (b == r'\S' || b == r'\d' || b == r'\w' || b.startsWith('lit:'))) ||
+      (b == r'\s' &&
+          (a == r'\S' || a == r'\d' || a == r'\w' || a.startsWith('lit:')));
+
+  void resetUnboundedChainIfPreviousAtomUnquantified() {
+    if (lastAtomWasQuantifiable &&
+        (!lastClosedGroupJustEnded || groupEndedWithUnquantifiedAtom)) {
+      prevUnboundedToken = '';
+      consecutiveUnboundedCount = 0;
+    }
+    groupEndedWithUnquantifiedAtom = false;
+  }
+
+  void recordBranchStartToken(String tokenKey) {
+    if (stack.isEmpty) return;
+    final top = stack.last;
+    if (!top.currentBranchNeedsFirstToken) return;
+    top.currentBranchNeedsFirstToken = false;
+    if (top.branchFirstTokens.isNotEmpty &&
+        (tokenKey == '*' ||
+            top.branchFirstTokens.contains('*') ||
+            top.branchFirstTokens.contains(tokenKey))) {
+      top.hasAmbiguousBranchOverlap = true;
+    }
+    top.branchFirstTokens.add(tokenKey);
+  }
+
+  var i = 0;
+  while (i < n) {
+    final ch = pattern[i];
+
+    // 1. Escape sequence `\...`
+    if (ch == r'\') {
+      if (i + 1 >= n) return '正则表达式末尾存在未闭合转义符「\\」';
+      final next = pattern[i + 1];
+      final nextCu = next.codeUnitAt(0);
+      if (_isAsciiDigitCodeUnit(nextCu)) {
+        return '不支持反向引用或八进制转义（\\$next），以防止回溯卡死与双端分歧';
+      }
+      if (next == 'k') {
+        return '不支持命名反向引用（\\k<...>），以防止灾难性回溯卡死';
+      }
+      if (next == 'A' || next == 'Z' || next == 'z' || next == 'G') {
+        return '不支持跨引擎语义不一致的转义锚点「\\$next」，请改用 ^ 或 \$';
+      }
+      if (next == 'x') {
+        if (i + 3 >= n ||
+            !_isAsciiHexCodeUnit(pattern.codeUnitAt(i + 2)) ||
+            !_isAsciiHexCodeUnit(pattern.codeUnitAt(i + 3))) {
+          return '十六进制转义「\\x」后须紧跟 2 位十六进制数字（如 \\x20）';
+        }
+        resetUnboundedChainIfPreviousAtomUnquantified();
+        final decodedCu = int.parse(pattern.substring(i + 2, i + 4), radix: 16);
+        final decodedChar = String.fromCharCode(decodedCu);
+        recordBranchStartToken(decodedChar);
+        currentAtomToken = _isRegexSpaceCodeUnit(decodedCu)
+            ? r'\s'
+            : 'lit:$decodedChar';
+        lastAtomWasQuantifiable = true;
+        lastClosedGroupJustEnded = false;
+        lastTokenWasWildcardDotOrAll = false;
+        if (!_isRegexSpaceCodeUnit(decodedCu)) {
+          lastAtomWasUnboundedWildcard = false;
+        }
+        i += 4;
+        continue;
+      }
+      if (next == 'u') {
+        if (i + 5 >= n ||
+            !_isAsciiHexCodeUnit(pattern.codeUnitAt(i + 2)) ||
+            !_isAsciiHexCodeUnit(pattern.codeUnitAt(i + 3)) ||
+            !_isAsciiHexCodeUnit(pattern.codeUnitAt(i + 4)) ||
+            !_isAsciiHexCodeUnit(pattern.codeUnitAt(i + 5))) {
+          return 'Unicode 转义「\\u」后须紧跟 4 位十六进制数字（如 \\u00A5）';
+        }
+        resetUnboundedChainIfPreviousAtomUnquantified();
+        final decodedCu = int.parse(pattern.substring(i + 2, i + 6), radix: 16);
+        final decodedChar = String.fromCharCode(decodedCu);
+        recordBranchStartToken(decodedChar);
+        currentAtomToken = _isRegexSpaceCodeUnit(decodedCu)
+            ? r'\s'
+            : 'lit:$decodedChar';
+        lastAtomWasQuantifiable = true;
+        lastClosedGroupJustEnded = false;
+        lastTokenWasWildcardDotOrAll = false;
+        if (!_isRegexSpaceCodeUnit(decodedCu)) {
+          lastAtomWasUnboundedWildcard = false;
+        }
+        i += 6;
+        continue;
+      }
+      if (next == 'b' || next == 'B') {
+        resetUnboundedChainIfPreviousAtomUnquantified();
+        lastAtomWasQuantifiable = false;
+        lastClosedGroupJustEnded = false;
+        lastTokenWasWildcardDotOrAll = false;
+        i += 2;
+        continue;
+      }
+      if (_isAsciiLetterCodeUnit(nextCu) &&
+          next != 'd' &&
+          next != 'D' &&
+          next != 'w' &&
+          next != 'W' &&
+          next != 's' &&
+          next != 'S' &&
+          next != 'n' &&
+          next != 'r' &&
+          next != 't' &&
+          next != 'f') {
+        return '不支持跨引擎行为不一致的字母转义「\\$next」';
+      }
+      resetUnboundedChainIfPreviousAtomUnquantified();
+      final isBroadClass =
+          next == 'd' ||
+          next == 'D' ||
+          next == 'w' ||
+          next == 'W' ||
+          next == 's' ||
+          next == 'S';
+      final decodedEsc = switch (next) {
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        'f' => '\f',
+        _ => next,
+      };
+      recordBranchStartToken(isBroadClass ? '*' : decodedEsc);
+      currentAtomToken = isBroadClass
+          ? '\\$next'
+          : (_isRegexSpaceCodeUnit(decodedEsc.codeUnitAt(0))
+                ? r'\s'
+                : 'lit:$decodedEsc');
+      lastAtomWasQuantifiable = true;
+      lastClosedGroupJustEnded = false;
+      lastTokenWasWildcardDotOrAll = next == 'D' || next == 'W' || next == 'S';
+      if (!lastTokenWasWildcardDotOrAll &&
+          next != 's' &&
+          next != 'n' &&
+          next != 'r' &&
+          next != 't' &&
+          next != 'f') {
+        lastAtomWasUnboundedWildcard = false;
+      }
+      i += 2;
+      continue;
+    }
+
+    // 2. Character class `[...]`
+    if (ch == '[') {
+      resetUnboundedChainIfPreviousAtomUnquantified();
+      var j = i + 1;
+      var isNegated = false;
+      if (j < n && pattern[j] == '^') {
+        isNegated = true;
+        j++;
+      }
+      if (j < n && pattern[j] == ']') {
+        return '字符组 [...] 不能为空，且字面「]」请转义为「\\]」以确保双端一致';
+      }
+      final startBody = j;
+      var closed = false;
+      var sawLowerS = false;
+      var sawUpperS = false;
+      var sawLowerD = false;
+      var sawUpperD = false;
+      var sawLowerW = false;
+      var sawUpperW = false;
+      while (j < n) {
+        final c = pattern[j];
+        if (c == r'\') {
+          if (j + 1 >= n) return '字符组 [...] 内存在未闭合转义符';
+          final esc = pattern[j + 1];
+          final escCu = esc.codeUnitAt(0);
+          if (esc == 'x') {
+            if (j + 3 >= n ||
+                !_isAsciiHexCodeUnit(pattern.codeUnitAt(j + 2)) ||
+                !_isAsciiHexCodeUnit(pattern.codeUnitAt(j + 3))) {
+              return '字符组 [...] 内「\\x」后须紧跟 2 位十六进制数字';
+            }
+            j += 4;
+            continue;
+          }
+          if (esc == 'u') {
+            if (j + 5 >= n ||
+                !_isAsciiHexCodeUnit(pattern.codeUnitAt(j + 2)) ||
+                !_isAsciiHexCodeUnit(pattern.codeUnitAt(j + 3)) ||
+                !_isAsciiHexCodeUnit(pattern.codeUnitAt(j + 4)) ||
+                !_isAsciiHexCodeUnit(pattern.codeUnitAt(j + 5))) {
+              return '字符组 [...] 内「\\u」后须紧跟 4 位十六进制数字';
+            }
+            j += 6;
+            continue;
+          }
+          if (_isAsciiDigitCodeUnit(escCu) ||
+              (_isAsciiLetterCodeUnit(escCu) &&
+                  esc != 'd' &&
+                  esc != 'D' &&
+                  esc != 'w' &&
+                  esc != 'W' &&
+                  esc != 's' &&
+                  esc != 'S' &&
+                  esc != 'n' &&
+                  esc != 'r' &&
+                  esc != 't' &&
+                  esc != 'f')) {
+            return '字符组 [...] 内不支持转义符「\\$esc」以确保双端一致';
+          }
+          if (esc == 's') sawLowerS = true;
+          if (esc == 'S') sawUpperS = true;
+          if (esc == 'd') sawLowerD = true;
+          if (esc == 'D') sawUpperD = true;
+          if (esc == 'w') sawLowerW = true;
+          if (esc == 'W') sawUpperW = true;
+          j += 2;
+          continue;
+        }
+        if (c == '[') {
+          return '字符组 [...] 内的字面「[」请转义为「\\[」，以确保后台引擎一致';
+        }
+        if ((c == '&' && j + 1 < n && pattern[j + 1] == '&') ||
+            (c == '-' && j + 1 < n && pattern[j + 1] == '-') ||
+            (c == '~' && j + 1 < n && pattern[j + 1] == '~')) {
+          return '字符组 [...] 内不支持集合操作符「$c$c」，请使用「\\$c」转义以确保双端一致';
+        }
+        if (c == ']') {
+          closed = true;
+          break;
+        }
+        j++;
+      }
+      if (!closed || j == startBody) return '正则表达式存在未闭合字符组「[」';
+      final isAllChars =
+          (sawLowerS && sawUpperS) ||
+          (sawLowerD && sawUpperD) ||
+          (sawLowerW && sawUpperW);
+      recordBranchStartToken('*');
+      currentAtomToken = 'cls:${pattern.substring(i, j + 1)}';
+      lastAtomWasQuantifiable = true;
+      lastClosedGroupJustEnded = false;
+      lastTokenWasWildcardDotOrAll = isAllChars || isNegated;
+      if (!lastTokenWasWildcardDotOrAll) {
+        lastAtomWasUnboundedWildcard = false;
+      }
+      i = j + 1;
+      continue;
+    }
+
+    // 3. Group open `(`
+    if (ch == '(') {
+      resetUnboundedChainIfPreviousAtomUnquantified();
+      var j = i + 1;
+      var isLookbehind = false;
+      var isCapturing = true;
+      if (j < n && pattern[j] == '?') {
+        isCapturing = false;
+        j++;
+        if (j >= n) return '括号分组「(?」语法不完整';
+        if (pattern.startsWith('<=', j) || pattern.startsWith('<!', j)) {
+          isLookbehind = true;
+          j += 2;
+        } else if (pattern[j] == ':' ||
+            pattern[j] == '=' ||
+            pattern[j] == '!') {
+          j += 1;
+        } else if (pattern[j] == '<') {
+          final closeIdx = pattern.indexOf('>', j + 1);
+          if (closeIdx < 0) return '命名捕获组「(?<...>」缺少右尖括号';
+          final groupName = pattern.substring(j + 1, closeIdx);
+          if (!RegExp(r'^[A-Za-z][A-Za-z0-9]*$').hasMatch(groupName)) {
+            return '命名捕获组名称「$groupName」仅支持英文字母开头与字母数字（不可含下划线或中文）';
+          }
+          isCapturing = true;
+          capturingGroupCount++;
+          j = closeIdx + 1;
+        } else {
+          return '不支持内联分组修饰符「(?${pattern[j]}」，请移除修饰符';
+        }
+      } else {
+        capturingGroupCount++;
+      }
+      final parentLookbehind = stack.isNotEmpty && stack.last.isLookbehind;
+      recordBranchStartToken('*');
+      stack.add(
+        _RegexGroupFrame(
+          isLookbehind: isLookbehind || parentLookbehind,
+          isCapturing: isCapturing,
+        ),
+      );
+      lastAtomWasQuantifiable = false;
+      lastClosedGroupJustEnded = false;
+      lastTokenWasWildcardDotOrAll = false;
+      i = j;
+      continue;
+    }
+
+    // 4. Group close `)`
+    if (ch == ')') {
+      if (stack.isEmpty) return '正则表达式存在多余的右括号「)」';
+      final closed = stack.removeLast();
+      if (closed.branchCount > 1 && closed.currentBranchNeedsFirstToken) {
+        closed.hasInnerQuantifier = true;
+        closed.hasAmbiguousBranchOverlap = true;
+      }
+      if (stack.isNotEmpty) {
+        if (closed.hasInnerQuantifier) {
+          stack.last.hasInnerQuantifier = true;
+        }
+        if (closed.hasAmbiguousBranchOverlap) {
+          stack.last.hasAmbiguousBranchOverlap = true;
+        }
+      }
+      final innerEndedUnquantified =
+          lastAtomWasQuantifiable &&
+          (!lastClosedGroupJustEnded || groupEndedWithUnquantifiedAtom);
+      groupEndedWithUnquantifiedAtom = innerEndedUnquantified;
+      lastAtomWasQuantifiable = true;
+      currentAtomToken = 'grp';
+      lastClosedGroupHadInnerQuantifier = closed.hasInnerQuantifier;
+      lastClosedGroupHadBranchOverlap = closed.hasAmbiguousBranchOverlap;
+      lastClosedGroupJustEnded = true;
+      lastTokenWasWildcardDotOrAll = false;
+      i++;
+      continue;
+    }
+
+    // 5. Alternation `|`
+    if (ch == '|') {
+      if (stack.isNotEmpty) {
+        final top = stack.last;
+        if (top.currentBranchNeedsFirstToken) {
+          top.hasInnerQuantifier = true;
+          top.hasAmbiguousBranchOverlap = true;
+        }
+        top.branchCount++;
+        top.currentBranchNeedsFirstToken = true;
+      }
+      prevUnboundedToken = '';
+      consecutiveUnboundedCount = 0;
+      groupEndedWithUnquantifiedAtom = false;
+      lastAtomWasQuantifiable = false;
+      lastClosedGroupJustEnded = false;
+      lastTokenWasWildcardDotOrAll = false;
+      lastAtomWasUnboundedWildcard = false;
+      i++;
+      continue;
+    }
+
+    // 6. Quantifiers `*`, `+`, `?`, `{m,n}`
+    if (ch == '*' || ch == '+' || ch == '?' || ch == '{') {
+      var repeatsMultiple = false;
+      var isUnbounded = false;
+      var isVariableLength = false;
+      var nextIdx = i + 1;
+
+      if (ch == '{') {
+        final braceMatch = RegExp(
+          r'^\{(\d+)(?:,(\d*))?\}',
+        ).firstMatch(pattern.substring(i));
+        if (braceMatch == null) {
+          return '未转义的字面「{」请写为「\\{」，或使用合法量词 {m,n}';
+        }
+        if (!lastAtomWasQuantifiable) {
+          return '量词「${braceMatch.group(0)}」前缺少可重复匹配的表达式';
+        }
+        final minVal = int.tryParse(braceMatch.group(1)!);
+        final maxPart = braceMatch.group(2);
+        if (minVal == null || minVal > _maxCustomRegexQuantifierBound) {
+          return '量词重复上限不能超过 $_maxCustomRegexQuantifierBound';
+        }
+        if (maxPart == null) {
+          // Exact {m}
+          repeatsMultiple = minVal >= 2;
+          isUnbounded = false;
+          isVariableLength = false;
+        } else if (maxPart.isEmpty) {
+          // {m,}
+          repeatsMultiple = true;
+          isUnbounded = true;
+          isVariableLength = true;
+        } else {
+          final maxVal = int.tryParse(maxPart);
+          if (maxVal == null || maxVal > _maxCustomRegexQuantifierBound) {
+            return '量词重复上限不能超过 $_maxCustomRegexQuantifierBound';
+          }
+          if (maxVal < minVal) {
+            return '量词区间「${braceMatch.group(0)}」下界不能大于上界';
+          }
+          repeatsMultiple = maxVal >= 2;
+          isUnbounded = false;
+          isVariableLength = minVal != maxVal;
+        }
+        nextIdx = i + braceMatch.end;
+      } else {
+        if (!lastAtomWasQuantifiable) {
+          return '量词「$ch」前缺少可重复匹配的表达式';
+        }
+        repeatsMultiple = ch == '*' || ch == '+';
+        isUnbounded = ch == '*' || ch == '+';
+        isVariableLength = true;
+      }
+
+      // Consume optional lazy modifier `?` (reject possessive `+` for JS parity)
+      if (nextIdx < n) {
+        if (pattern[nextIdx] == '?') {
+          nextIdx++;
+        } else if (pattern[nextIdx] == '+' || pattern[nextIdx] == '*') {
+          return '不支持占有量词或连续量词「${pattern.substring(i, nextIdx + 1)}」';
+        }
+      }
+
+      if (stack.isNotEmpty && stack.last.isLookbehind && isVariableLength) {
+        return '后行断言 (?<=...) 内不支持可变长度量词，请改用普通分组';
+      }
+
+      if (lastClosedGroupJustEnded && repeatsMultiple) {
+        if (lastClosedGroupHadInnerQuantifier) {
+          return '正则表达式包含嵌套可变长重复量词（存在灾难性回溯风险），请移除外层或内层量词';
+        }
+        if (lastClosedGroupHadBranchOverlap) {
+          return '分支括号组外带重复量词存在重叠回溯风险，请精简分支结构';
+        }
+      }
+
+      if (stack.isNotEmpty && isVariableLength) {
+        stack.last.hasInnerQuantifier = true;
+      }
+
+      if (isUnbounded) {
+        if (prevUnboundedToken.isNotEmpty &&
+            prevUnboundedToken == currentAtomToken) {
+          return '正则表达式包含连续重复的无界量词（如 \\d+\\d+），请合并为单个量词';
+        }
+        if (prevUnboundedToken.isNotEmpty &&
+            !areDisjointSpacePair(prevUnboundedToken, currentAtomToken)) {
+          consecutiveUnboundedCount++;
+          if (consecutiveUnboundedCount > 3) {
+            return '正则表达式包含过多紧邻重叠的无界量词，请补充定界符或改用 {m,n} 限定长度';
+          }
+        } else {
+          consecutiveUnboundedCount = 1;
+        }
+        prevUnboundedToken = currentAtomToken;
+      } else {
+        prevUnboundedToken = '';
+        consecutiveUnboundedCount = 0;
+      }
+
+      if (lastTokenWasWildcardDotOrAll) {
+        if (isUnbounded) {
+          if (lastAtomWasUnboundedWildcard) {
+            return '正则表达式包含连续无界通配符（如 .*.*），请合并为单个通配符';
+          }
+          unboundedWildcardCount++;
+          if (unboundedWildcardCount > 4) {
+            return '单条正则表达式最多包含 4 处无界通配符（.* / .+），请使用更精确的字符范围';
+          }
+          lastAtomWasUnboundedWildcard = true;
+        } else {
+          lastAtomWasUnboundedWildcard = false;
+        }
+      }
+
+      groupEndedWithUnquantifiedAtom = false;
+      lastAtomWasQuantifiable = false;
+      lastClosedGroupJustEnded = false;
+      lastTokenWasWildcardDotOrAll = false;
+      i = nextIdx;
+      continue;
+    }
+
+    if (ch == '}') {
+      return '未转义的字面「}」请写为「\\}」以确保后台引擎一致';
+    }
+
+    // 7. Anchors `^`, `$` vs ordinary literal / `.`
+    if (ch == '^' || ch == r'$') {
+      resetUnboundedChainIfPreviousAtomUnquantified();
+      lastAtomWasQuantifiable = false;
+      lastClosedGroupJustEnded = false;
+      lastTokenWasWildcardDotOrAll = false;
+      i++;
+      continue;
+    }
+
+    if (ch == '.') {
+      resetUnboundedChainIfPreviousAtomUnquantified();
+      recordBranchStartToken('*');
+      currentAtomToken = '.';
+      lastAtomWasQuantifiable = true;
+      lastClosedGroupJustEnded = false;
+      lastTokenWasWildcardDotOrAll = true;
+      i++;
+      continue;
+    }
+
+    resetUnboundedChainIfPreviousAtomUnquantified();
+    recordBranchStartToken(ch);
+    currentAtomToken = _isRegexSpaceCodeUnit(ch.codeUnitAt(0))
+        ? r'\s'
+        : 'lit:$ch';
+    lastAtomWasQuantifiable = true;
+    lastClosedGroupJustEnded = false;
+    lastTokenWasWildcardDotOrAll = false;
+    if (!_isRegexSpaceCodeUnit(ch.codeUnitAt(0))) {
+      lastAtomWasUnboundedWildcard = false;
+    }
+    i++;
+  }
+
+  if (stack.isNotEmpty) {
+    return '正则表达式存在未闭合左括号「(」';
+  }
+  if (capturingGroupCount <= 0) {
+    return '正则表达式至少需要包含一个金额捕获组，如 (?<amount>\\d+\\.\\d{2})';
+  }
+  return null;
+}
 
 const Set<String> _validCustomRegexFixedTypes = <String>{
   'auto',
@@ -1351,10 +1953,21 @@ CustomRegexExtractRule validateCustomRegexExtractRule(
       '正则表达式长度不能超过 $maxCustomRegexPatternLength 个字符',
     );
   }
+  final safetyErr = inspectCustomRegexSafetyAndDialect(cleanPattern);
+  if (safetyErr != null) {
+    throw Failure(FailureCode.validation, safetyErr);
+  }
+  final RegExp compiled;
   try {
-    RegExp(cleanPattern, multiLine: true);
+    compiled = _getOrCompileCustomRegex(cleanPattern);
   } on FormatException catch (e) {
     throw Failure(FailureCode.validation, '正则表达式语法无效：${e.message}');
+  }
+  if (compiled.firstMatch('') != null) {
+    throw const Failure(
+      FailureCode.validation,
+      '正则表达式不能匹配空文本（请避免单独使用 .* 或 \\d*）',
+    );
   }
   final cleanFilter = rule.sourceFilter.trim();
   if (cleanFilter.length > 120) {
@@ -1460,6 +2073,45 @@ List<CustomRegexExtractRule> parseCustomRegexRulesFromSettingsJson(
   return const <CustomRegexExtractRule>[];
 }
 
+/// Returns `true` when [packageName] is NOT one of the 40 built-in packages in
+/// [autoBillKnownAppPackages] (nor TallyIsle itself or OS system shells) and at
+/// least one enabled [CustomRegexExtractRule] can apply to it (either via a
+/// wildcard `sourceFilter` or a matching token).
+bool canCustomRegexInspectUnlistedPackage(
+  String? packageName,
+  Iterable<CustomRegexExtractRule> rules,
+) {
+  final pkg = packageName?.trim() ?? '';
+  if (pkg.isEmpty) return false;
+  final lower = pkg.toLowerCase();
+  if (lower == 'com.tallyisle.app' ||
+      lower == 'android' ||
+      lower == 'com.android.systemui' ||
+      lower == 'com.android.settings' ||
+      lower.contains('inputmethod') ||
+      lower.contains('.launcher')) {
+    return false;
+  }
+  if (autoBillKnownAppPackages.containsKey(pkg)) return false;
+  for (final rule in rules) {
+    if (!rule.enabled) continue;
+    final filter = rule.sourceFilter.trim();
+    if (filter.isEmpty) return true;
+    final tokens = filter
+        .split(RegExp(r'[,，|；;\s]+'))
+        .map((s) => s.trim().toLowerCase())
+        .where((s) => s.isNotEmpty);
+    for (final token in tokens) {
+      if (token.contains('.')) {
+        if (lower == token || lower.contains(token)) return true;
+      } else if (token != '微信' && token != '支付宝') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /// Sandbox test outcome for [testCustomRegexRule] in the custom regex UI editor.
 final class CustomRegexTestResult {
   const CustomRegexTestResult({
@@ -1478,22 +2130,56 @@ final class CustomRegexTestResult {
 }
 
 String _truncateForCustomRegex(String text) {
-  if (text.length <= maxCustomRegexSampleInputLength) return text;
-  final runes = text.runes;
-  if (runes.length <= maxCustomRegexSampleInputLength) return text;
-  return String.fromCharCodes(runes.take(maxCustomRegexSampleInputLength));
+  String sliced = text;
+  if (text.length > maxCustomRegexSampleInputLength) {
+    final runes = text.runes;
+    if (runes.length > maxCustomRegexSampleInputLength) {
+      sliced = String.fromCharCodes(
+        runes.take(maxCustomRegexSampleInputLength),
+      );
+    }
+  }
+  var hasFullwidthDigit = false;
+  for (var i = 0; i < sliced.length; i++) {
+    final cu = sliced.codeUnitAt(i);
+    if (cu >= 0xFF10 && cu <= 0xFF19) {
+      hasFullwidthDigit = true;
+      break;
+    }
+  }
+  if (!hasFullwidthDigit) return sliced;
+  final buf = StringBuffer();
+  for (var i = 0; i < sliced.length; i++) {
+    final cu = sliced.codeUnitAt(i);
+    if (cu >= 0xFF10 && cu <= 0xFF19) {
+      buf.writeCharCode(cu - 0xFF10 + 0x30);
+    } else {
+      buf.writeCharCode(cu);
+    }
+  }
+  return buf.toString();
 }
 
 bool _matchesCustomRegexSourceFilter(
   String sourceFilter, {
   required String? packageOrApp,
   required String detectedSourceApp,
+  String? headerLine,
 }) {
   final trimmed = sourceFilter.trim();
   if (trimmed.isEmpty) return true;
-  final pkg = (packageOrApp ?? '').trim().toLowerCase();
+  final rawPkg = (packageOrApp ?? '').trim();
+  final pkg = rawPkg.toLowerCase();
   final friendly = friendlyAutoBillAppName(packageOrApp).trim().toLowerCase();
   final detected = detectedSourceApp.trim().toLowerCase();
+  final allowHeaderMatch =
+      rawPkg.isEmpty || !autoBillKnownAppPackages.containsKey(rawPkg);
+  final cleanHeader = allowHeaderMatch && headerLine != null
+      ? (headerLine.trim().length > 40
+                ? headerLine.trim().substring(0, 40)
+                : headerLine.trim())
+            .toLowerCase()
+      : '';
   final tokens = trimmed
       .split(RegExp(r'[,，|；;\s]+'))
       .map((s) => s.trim().toLowerCase())
@@ -1508,6 +2194,13 @@ bool _matchesCustomRegexSourceFilter(
     if (detected.isNotEmpty &&
         detected != '自动识别' &&
         (detected == token || detected.contains(token))) {
+      return true;
+    }
+    if (cleanHeader.isNotEmpty &&
+        token != '短信' &&
+        token != '微信' &&
+        token != '支付宝' &&
+        cleanHeader.contains(token)) {
       return true;
     }
   }
@@ -1546,7 +2239,7 @@ String? _readRegexGroup(
   final hasNeg = RegExp(r'(?:^|[¥￥$€£\s])-(?=\s*[¥￥$€£\d])').hasMatch(text);
   final hasPos = RegExp(r'(?:^|[¥￥$€£\s])\+(?=\s*[¥￥$€£\d])').hasMatch(text);
   final numMatch = RegExp(
-    r'((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,4})?)',
+    r'(?<![\d.,])((?:\d{1,3}(?:,\d{3})+|\d{1,4}(?:,\d{4})+|\d+)(?:\.\d{1,4})?)(?![\d.,])',
   ).firstMatch(text);
   if (numMatch == null) return null;
   final money = _tryParsePositiveMoney(numMatch.group(1)!);
@@ -1589,18 +2282,36 @@ String? _normalizeCapturedCurrency(String? rawToken, String fallbackCurrency) {
         rule.sourceFilter,
         packageOrApp: packageOrApp,
         detectedSourceApp: detectedSourceApp,
+        headerLine: lines.firstOrNull,
       )) {
     return (null, '来源应用未匹配过滤条件「${rule.sourceFilter.trim()}」');
   }
 
+  final safetyErr = inspectCustomRegexSafetyAndDialect(cleanPattern);
+  if (safetyErr != null) {
+    return (null, safetyErr);
+  }
+
   final RegExp regExp;
   try {
-    regExp = RegExp(cleanPattern, multiLine: true);
+    regExp = _getOrCompileCustomRegex(cleanPattern);
   } on FormatException catch (e) {
     return (null, '正则表达式语法无效：${e.message}');
   }
+  if (regExp.firstMatch('') != null) {
+    return (null, '正则表达式不能匹配空文本（请避免单独使用 .* 或 \\d*）');
+  }
 
-  final match = regExp.firstMatch(truncatedText);
+  RegExpMatch? match;
+  var scannedMatches = 0;
+  for (final candidate in regExp.allMatches(truncatedText)) {
+    scannedMatches++;
+    if (candidate.end > candidate.start) {
+      match = candidate;
+      break;
+    }
+    if (scannedMatches >= 8) break;
+  }
   if (match == null) {
     return (null, '未匹配样本文本');
   }
@@ -1621,15 +2332,13 @@ String? _normalizeCapturedCurrency(String? rawToken, String fallbackCurrency) {
   var grossMoney = parsedAmount.$1;
   Money? discount = parsedDiscountTuple?.$1;
   if (discount != null) {
-    if (discount.isZero || discount.units > grossMoney.units) {
-      final reconciled = _reconcileGrossAndDiscount(
-        truncatedText,
-        grossMoney,
-        discount,
-      );
-      grossMoney = reconciled.$1;
-      discount = reconciled.$2;
-    }
+    final reconciled = _reconcileGrossAndDiscount(
+      truncatedText,
+      grossMoney,
+      discount,
+    );
+    grossMoney = reconciled.$1;
+    discount = reconciled.$2;
   } else {
     final autoDisc = _extractDiscount(truncatedText);
     if (autoDisc != null) {
@@ -1684,7 +2393,12 @@ String? _normalizeCapturedCurrency(String? rawToken, String fallbackCurrency) {
 
   var merchant = rawMerchant?.trim() ?? '';
   if (merchant.isEmpty) {
-    merchant = _extractMerchant(truncatedText, lines, account1: account1);
+    merchant = _extractMerchant(
+      truncatedText,
+      lines,
+      account1: account1,
+      sourceApp: detectedSourceApp,
+    );
   } else if (merchant.length > 40) {
     merchant = merchant.substring(0, 40);
   }
@@ -1760,6 +2474,53 @@ int _extractCustomTimeMs(String rawTime, int fallbackNowMs) {
   return fallbackNowMs;
 }
 
+String? _checkPreCustomAntiNoiseGateReason(
+  String normalized, {
+  required AutoBillCaptureStrictness strictness,
+  required List<String> excludedKeywords,
+}) {
+  if (matchesAutoBillExcludedKeywords(normalized, excludedKeywords)) {
+    return '文本包含已配置的屏蔽词，后台将自动忽略';
+  }
+  if (_otpNoisePattern.hasMatch(normalized)) {
+    return '命中验证码防误抓门禁，后台将自动忽略该文本';
+  }
+  final sanitized = _stripTrailingLoyaltyTail(normalized);
+  if (sanitized.isEmpty) {
+    return '未包含有效账务文本';
+  }
+  final lines = sanitized
+      .split('\n')
+      .map((l) => l.trim())
+      .where((l) => l.isNotEmpty)
+      .toList(growable: false);
+  if (lines.isEmpty) {
+    return '未包含有效账务文本';
+  }
+  if (strictness != AutoBillCaptureStrictness.relaxed) {
+    if (_nonLedgerTitlePattern.hasMatch(lines.first)) {
+      return '命中非账务子模块标题门禁（当前过滤强度拦截）';
+    }
+    final scrubbedForGuard = sanitized
+        .replaceAll(_scrubInterferencePattern, ' ')
+        .replaceAll(_scrubSuffixCouponPattern, ' ');
+    if (_unpaidOrFailedPattern.hasMatch(sanitized)) {
+      return '命中待付款/交易失败防误抓门禁（当前过滤强度拦截）';
+    }
+    if (_generalizedCouponOrFundPattern.hasMatch(scrubbedForGuard) ||
+        _inventoryReminderPattern.hasMatch(sanitized) ||
+        _marketingOrLoanPromoPattern.hasMatch(sanitized)) {
+      return '命中卡券/红包/营销防扰门禁（当前过滤强度拦截）';
+    }
+    if (!_repaymentCompletedPattern.hasMatch(sanitized) &&
+        (_periodicSummaryDigestPattern.hasMatch(sanitized) ||
+            _creditBillReminderPattern.hasMatch(sanitized))) {
+      return '命中周期汇总/账单提醒防扰门禁（当前过滤强度拦截）';
+    }
+  }
+  return null;
+}
+
 /// Interactive sandbox evaluator for testing a single [CustomRegexExtractRule]
 /// against [sampleText] in the UI rule editor (zero throws, zero `double`).
 CustomRegexTestResult testCustomRegexRule(
@@ -1767,6 +2528,8 @@ CustomRegexTestResult testCustomRegexRule(
   String sampleText, {
   String? sourceApp,
   int? nowMs,
+  AutoBillCaptureStrictness strictness = AutoBillCaptureStrictness.strict,
+  List<String> excludedKeywords = const [],
 }) {
   final normalized = sampleText.replaceAll('\r\n', '\n').trim();
   if (normalized.isEmpty) {
@@ -1783,14 +2546,82 @@ CustomRegexTestResult testCustomRegexRule(
       .toList(growable: false);
   final fallbackNow = nowMs ?? DateTime.now().millisecondsSinceEpoch;
   final detectedSource = _detectSourceApp(truncated, sourceApp);
-  final hasExplicitSource = sourceApp != null && sourceApp.trim().isNotEmpty;
-  final sourceOk =
-      !hasExplicitSource ||
-      _matchesCustomRegexSourceFilter(
-        rule.sourceFilter,
-        packageOrApp: sourceApp,
-        detectedSourceApp: detectedSource,
+  final sourceOk = _matchesCustomRegexSourceFilter(
+    rule.sourceFilter,
+    packageOrApp: sourceApp,
+    detectedSourceApp: detectedSource,
+    headerLine: lines.firstOrNull,
+  );
+
+  // Validate rule pattern syntax & dialect first so broken regexes report syntax errors immediately.
+  final cleanPattern = rule.pattern.trim();
+  if (cleanPattern.isEmpty) {
+    return CustomRegexTestResult(
+      matched: false,
+      errorMessage: '请输入正则表达式',
+      sourceMatched: sourceOk,
+    );
+  }
+  if (cleanPattern.length > maxCustomRegexPatternLength) {
+    return CustomRegexTestResult(
+      matched: false,
+      errorMessage: '正则表达式长度不能超过 $maxCustomRegexPatternLength 个字符',
+      sourceMatched: sourceOk,
+    );
+  }
+  final safetyErr = inspectCustomRegexSafetyAndDialect(cleanPattern);
+  if (safetyErr != null) {
+    return CustomRegexTestResult(
+      matched: false,
+      errorMessage: safetyErr,
+      sourceMatched: sourceOk,
+    );
+  }
+  try {
+    final compiled = _getOrCompileCustomRegex(cleanPattern);
+    if (compiled.firstMatch('') != null) {
+      return CustomRegexTestResult(
+        matched: false,
+        errorMessage: '正则表达式不能匹配空文本（请避免单独使用 .* 或 \\d*）',
+        sourceMatched: sourceOk,
       );
+    }
+  } on FormatException catch (e) {
+    return CustomRegexTestResult(
+      matched: false,
+      errorMessage: '正则表达式语法无效：${e.message}',
+      sourceMatched: sourceOk,
+    );
+  }
+
+  // Enforce the exact same OTP, excludedKeywords, Layer-2 anti-noise, and WeChat
+  // friend-chat gates as `parsePaymentText` and `AutoBillNativeInbox` (`P1-4`).
+  final noiseReason = _checkPreCustomAntiNoiseGateReason(
+    normalized,
+    strictness: strictness,
+    excludedKeywords: excludedKeywords,
+  );
+  if (noiseReason != null) {
+    return CustomRegexTestResult(
+      matched: false,
+      errorMessage: noiseReason,
+      sourceMatched: sourceOk,
+    );
+  }
+  final pkg = sourceApp?.trim() ?? '';
+  if (strictness != AutoBillCaptureStrictness.relaxed &&
+      (pkg == 'com.tencent.mm' || pkg == '微信') &&
+      !_wechatOfficialChannelPattern.hasMatch(
+        _stripTrailingLoyaltyTail(normalized),
+      ) &&
+      rule.sourceFilter.trim().isEmpty) {
+    return CustomRegexTestResult(
+      matched: false,
+      errorMessage: '普通微信聊天消息默认拦截（未含官方微信支付凭证）',
+      sourceMatched: sourceOk,
+    );
+  }
+
   final (parsed, err) = _evaluateSingleCustomRegexRule(
     rule,
     truncatedText: truncated,
@@ -1886,21 +2717,28 @@ const List<(String, List<String>)> _bankTailAliasGroups =
       ('zabank', <String>['众安银行', 'zabank']),
     ];
 
-/// Extracts a 4-digit bank card tail from [text] (never matching 4-digit years
-/// or timestamps).
+final RegExp _nonCardFourDigitContextScrub = RegExp(
+  r'(?:取餐|取件|提货|核销|排队|叫号|桌|座位|手机|电话|客服|订单|商户单|交易单|商家订单|流水|凭证|验证|动态|校验)(?:号|码|编号)?(?:\s*(?:尾号|末四位)(?:为|是)?)?\s*[*＊]*\s*\d{4}',
+);
+
+/// Extracts a 4-digit bank card tail from [text] (never matching 4-digit years,
+/// timestamps, pickup codes, or phone/order numbers).
 String? extractFourDigitCardTail(String? text) {
   if (text == null || text.trim().isEmpty) return null;
   final s = text.trim();
   if (RegExp(r'^\d{4}$').hasMatch(s)) return s;
+  final scrubbed = s.replaceAll(_nonCardFourDigitContextScrub, ' ');
   final byKeyword = RegExp(
     r'(?:(?:尾号|末四位)(?:为|是)?|账户|卡号)\s*[*＊]*\s*(\d{4})(?!\d)',
-  ).firstMatch(s);
+  ).firstMatch(scrubbed);
   if (byKeyword != null) return byKeyword.group(1);
-  final byParens = RegExp(r'[（(\[【]\s*[*＊]*\s*(\d{4})\s*[)）\]】]').firstMatch(s);
+  final byParens = RegExp(
+    r'[（(\[【]\s*[*＊]*\s*(\d{4})\s*[)）\]】]',
+  ).firstMatch(scrubbed);
   if (byParens != null) return byParens.group(1);
   final byCardNoun = RegExp(
     r'(?:银行|储蓄卡|借记卡|信用卡|贷记卡|银行卡|一卡通|卡(?=[*＊\s]*\d{4}(?!\d)))[^\n\d]{0,6}[*＊]*\s*(\d{4})(?!\d)',
-  ).firstMatch(s);
+  ).firstMatch(scrubbed);
   if (byCardNoun != null) return byCardNoun.group(1);
   return null;
 }
@@ -1997,8 +2835,12 @@ int? matchBankCardOrAssetByTail({
   };
   if (eligibleAssets.isEmpty) return null;
 
-  // Priority 1: `bank_card` memo folder rows bound to an active visible Asset.
-  final cardHits = <(BankCardTailCandidate, AssetTailCandidate)>[];
+  // Pool distinct tail-matched candidate assets across BOTH `bank_card` memo
+  // rows and `Asset.name` tail hits so a card registered in `bank_card` never
+  // masks a tied duplicate-tail card in `Asset.name` (`P1-3`).
+  final candidatesByAssetId =
+      <int, ({AssetTailCandidate asset, String? bank, String? kind})>{};
+
   for (final c in bankCards) {
     if (c.cardAssetId <= 0) continue;
     final boundAsset = eligibleAssets[c.cardAssetId];
@@ -2013,50 +2855,24 @@ int? matchBankCardOrAssetByTail({
     if (bankCode != null && candBank != null && candBank != bankCode) {
       continue;
     }
-    cardHits.add((c, boundAsset));
+    final candKind = c.cardType == BankCardType.credit
+        ? 'credit'
+        : (c.cardType == BankCardType.debit
+              ? 'debit'
+              : _assetCardKind(boundAsset));
+    final prev = candidatesByAssetId[boundAsset.id];
+    candidatesByAssetId[boundAsset.id] = (
+      asset: boundAsset,
+      bank: prev?.bank ?? candBank,
+      kind: prev?.kind ?? candKind,
+    );
   }
 
-  if (cardHits.isNotEmpty) {
-    var pool = cardHits;
-    Set<int> distinctIds(
-      Iterable<(BankCardTailCandidate, AssetTailCandidate)> items,
-    ) => <int>{for (final item in items) item.$2.id};
-
-    if (distinctIds(pool).length > 1 && bankCode != null) {
-      final byBank = pool
-          .where(
-            (pair) =>
-                _detectCanonicalBankCode(
-                  '${pair.$1.cardName} ${pair.$1.remark} ${pair.$2.name}',
-                ) ==
-                bankCode,
-          )
-          .toList(growable: false);
-      if (byBank.isNotEmpty) pool = byBank;
-    }
-    if (distinctIds(pool).length > 1 && cardKind != null) {
-      final byKind = pool
-          .where((pair) {
-            final kind = pair.$1.cardType == BankCardType.credit
-                ? 'credit'
-                : (pair.$1.cardType == BankCardType.debit
-                      ? 'debit'
-                      : _assetCardKind(pair.$2));
-            return kind == cardKind;
-          })
-          .toList(growable: false);
-      if (byKind.isNotEmpty) pool = byKind;
-    }
-    final resolvedIds = distinctIds(pool);
-    return resolvedIds.length == 1 ? resolvedIds.single : null;
-  }
-
-  // Priority 2: active visible `Asset.name` containing the 4-digit tail.
   final tailInNamePattern = RegExp(
     '(?:(?<!\\d)|\\d{4,})${RegExp.escape(tail)}(?!\\d)',
   );
-  final assetHits = <AssetTailCandidate>[];
   for (final a in eligibleAssets.values) {
+    if (candidatesByAssetId.containsKey(a.id)) continue;
     final compactName = stripCardSeparators(a.name);
     if (!tailInNamePattern.hasMatch(a.name) && !compactName.endsWith(tail)) {
       continue;
@@ -2065,31 +2881,78 @@ int? matchBankCardOrAssetByTail({
     if (bankCode != null && candBank != null && candBank != bankCode) {
       continue;
     }
-    assetHits.add(a);
+    candidatesByAssetId[a.id] = (
+      asset: a,
+      bank: candBank,
+      kind: _assetCardKind(a),
+    );
   }
-  if (assetHits.isEmpty) return null;
 
-  var assetPool = assetHits;
-  if (assetPool.length > 1 && bankCode != null) {
-    final byBank = assetPool
-        .where((a) => _detectCanonicalBankCode(a.name) == bankCode)
+  if (candidatesByAssetId.isEmpty) return null;
+
+  var pool = candidatesByAssetId.values.toList(growable: false);
+  if (pool.length > 1 && bankCode != null) {
+    final byBank = pool
+        .where((item) => item.bank == bankCode)
         .toList(growable: false);
-    if (byBank.isNotEmpty) assetPool = byBank;
+    if (byBank.isNotEmpty) pool = byBank;
   }
-  if (assetPool.length > 1 && cardKind != null) {
-    final byExplicitKind = assetPool
-        .where((a) => _assetCardKind(a) == cardKind)
+  if (pool.length > 1 && cardKind != null) {
+    final byExplicitKind = pool
+        .where((item) => item.kind == cardKind)
         .toList(growable: false);
     if (byExplicitKind.isNotEmpty) {
-      assetPool = byExplicitKind;
+      pool = byExplicitKind;
     } else if (cardKind == 'debit') {
-      final nonCredit = assetPool
-          .where((a) => a.type == AssetType.normal)
+      final nonCredit = pool
+          .where((item) => item.asset.type == AssetType.normal)
           .toList(growable: false);
-      if (nonCredit.isNotEmpty) assetPool = nonCredit;
+      if (nonCredit.isNotEmpty) pool = nonCredit;
     }
   }
-  return assetPool.length == 1 ? assetPool.single.id : null;
+  return pool.length == 1 ? pool.single.asset.id : null;
+}
+
+/// Returns how many distinct active visible accounts match 4-digit [tail]
+/// across `bank_card` rows and `Asset.name` (`0`, `1`, or `>= 2`).
+int countDistinctAssetsWithCardTail({
+  required String tail,
+  required Iterable<BankCardTailCandidate> bankCards,
+  required Iterable<AssetTailCandidate> assets,
+}) {
+  final cleanTail = tail.trim();
+  if (!RegExp(r'^\d{4}$').hasMatch(cleanTail)) return 0;
+  final eligibleAssets = <int, AssetTailCandidate>{
+    for (final a in assets)
+      if (a.id > 0 &&
+          a.type != AssetType.debt &&
+          a.status == AssetStatus.active &&
+          a.visibleInBook)
+        a.id: a,
+  };
+  if (eligibleAssets.isEmpty) return 0;
+  final matchedIds = <int>{};
+  for (final c in bankCards) {
+    if (c.cardAssetId <= 0 || !eligibleAssets.containsKey(c.cardAssetId)) {
+      continue;
+    }
+    final strippedNo = stripCardSeparators(
+      c.cardNo,
+    ).replaceAll(RegExp(r'[*＊]'), '');
+    if (strippedNo.length >= 4 && strippedNo.endsWith(cleanTail)) {
+      matchedIds.add(c.cardAssetId);
+    }
+  }
+  final tailInNamePattern = RegExp(
+    '(?:(?<!\\d)|\\d{4,})${RegExp.escape(cleanTail)}(?!\\d)',
+  );
+  for (final a in eligibleAssets.values) {
+    final compactName = stripCardSeparators(a.name);
+    if (tailInNamePattern.hasMatch(a.name) || compactName.endsWith(cleanTail)) {
+      matchedIds.add(a.id);
+    }
+  }
+  return matchedIds.length;
 }
 
 /// Detects an explicit currency marker in a payment notification / SMS text
@@ -2200,13 +3063,13 @@ final RegExp _unpaidOrFailedPattern = RegExp(
 
 /// Layer 2b: Generalized coupons & promo funds (`消费返现券`, `闪购券`, `立减金`, `体验金`, `津贴`, etc.).
 final RegExp _generalizedCouponOrFundPattern = RegExp(
-  r'''[^\s，,。；;：:“”"''（）()【】]{0,8}(?:优惠券|代金券|消费券|立减券|折扣券|返现券|支付券|还款券|免息券|抵扣券|出行券|打车券|外卖券|话费券|流量券|酒店券|机票券|闪购券|神券|好券|礼券|卡券|券包|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)''',
+  r'''[^\s，,。；;：:“”"''（）()【】]{0,8}(?:优惠券|代金券|消费券|立减券|折扣券|返现券|支付券|还款券|免息券|抵扣券|出行券|打车券|外卖券|话费券|流量券|酒店券|机票券|闪购券|神券|好券|礼券|卡券|券包|立减金(?!额)|体验金|消费金(?!额)|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)''',
 );
 
 /// Layer 2b: Red-packet / coupon possession & expiry reminder (`你有淘宝闪购无门槛5元红包今晚失效`),
 /// preserving real transaction sentences (`你有一笔13.20元的支出` / `好利来礼品店的消费`).
 final RegExp _inventoryReminderPattern = RegExp(
-  r'(?:你|您)有(?!一笔\s*(?:人民币|CNY|RMB)?\s*[+-]?\s*[¥￥]?\s*[\d,.]+\s*元的?(?:转账)?(?:支出|消费|付款|扣款|转出|转账|收款|收入|入账|到账|退款|还款))[^\n。！!？?]{0,30}(?:红包(?!入账|到账|收款)|券|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|好礼|礼包|礼金|礼品卡|礼遇|新人礼|专属礼|礼券|福利|权益|免单|津贴|失效|到期|过期|待领|待用|可用(?!余额|额度))',
+  r'(?:你|您)有(?!一笔\s*(?:人民币|CNY|RMB)?\s*[+-]?\s*[¥￥]?\s*[\d,.]+\s*元的?(?:转账)?(?:支出|消费|付款|扣款|转出|转账|收款|收入|入账|到账|退款|还款))[^\n。！!？?]{0,30}(?:红包(?!入账|到账|收款)|券|立减金(?!额)|体验金|消费金(?!额)|奖励金|福利金|备用金|鼓励金|淘礼金|好礼|礼包|礼金|礼品卡|礼遇|新人礼|专属礼|礼券|福利|权益|免单|津贴|失效|到期|过期|待领|待用|可用(?!余额|额度))',
 );
 
 final RegExp _marketingOrLoanPromoPattern = RegExp(
@@ -2240,7 +3103,7 @@ final RegExp _ecommerceCompletionPattern = RegExp(
 
 /// Layer 3a: Strict completed transaction predicate (zero standalone app names or vague nouns).
 final RegExp _strictVoucherContextPattern = RegExp(
-  r'付款金额|支付金额|实付金额|消费金额|扣款金额|支出金额|收款金额|入账金额|到账金额|退款金额|转账金额|交易金额|微信支付凭证|付款成功|支付成功|成功付款|交易成功|扣款成功|消费成功|自动扣款|免密支付|商家收款(?!码)|收款成功|成功收款|收款到账|二维码收款(?!码)|已收钱|已收款|已存入零钱|已支付|已付款|收到红包|红包入账|红包到账|转账成功|提现成功|提现到账|充值成功|退款成功|退款到账|已全额退款|已退款|已原路退回|原路退回|还款成功|已自动还款|入账成功|到账成功|交易提醒|动账通知|动账提醒|付款方式|支付方式|扣款账户|收款账户|入账账户|收款方|商户名称|商户全称|(?:支付时间|到账时间|交易单号)[：:\s]|(?:[(（](?:微信支付|支付宝|云闪付|银联|京东支付|美团支付|抖音支付)[)）])|(?:(?:HK\$|US\$|[€£])|(?<![A-Za-z])\$|(?:USD|EUR|GBP|HKD|JPY|CAD|AUD|SGD|CHF|KRW|THB|MYR|TWD|MOP)(?![A-Za-z]))[ \t]*[+-]?[ \t]*\d|(?:尾号|末四位|账户|卡号|一卡通|储蓄卡|借记卡|信用卡|贷记卡|活期)[^\n]{0,40}(?:消费(?!满|券|金|返)|扣款|支出|支取|付款|支付(?!宝|方式|券)|转出|转入|入账|存入|收款|到账|代发|工资|结息|退款|退回|还款(?!券|日|提醒))',
+  r'付款金额|支付金额|实付金额|消费金额|扣款金额|支出金额|收款金额|入账金额|到账金额|退款金额|转账金额|交易金额|微信支付凭证|付款成功|支付成功|成功付款|交易成功|扣款成功|消费成功|自动扣款|免密支付|商家收款(?!码)|收款成功|成功收款|收款到账|二维码收款(?!码)|已收钱|已收款|已存入零钱|已支付|已付款|收到红包|红包入账|红包到账|转账成功|提现成功|提现到账|充值成功|退款成功|退款到账|已全额退款|已退款|已原路退回|原路退回|还款成功|已自动还款|入账成功|到账成功|交易提醒|动账通知|动账提醒|付款方式|支付方式|扣款账户|收款账户|入账账户|收款方|商户名称|商户全称|(?:支付时间|到账时间|交易单号)[：:\s]|(?:[(（](?:微信支付|支付宝|云闪付|银联|京东支付|美团支付|抖音支付)[)）])|(?:(?:HK\$|US\$|[€£])|(?<![A-Za-z])\$|(?:USD|EUR|GBP|HKD|JPY|CAD|AUD|SGD|CHF|KRW|THB|MYR|TWD|MOP)(?![A-Za-z]))[ \t]*[+-]?[ \t]*\d|(?:尾号|末四位|账户|卡号|一卡通|储蓄卡|借记卡|信用卡|贷记卡|活期)[^\n]{0,40}(?:消费(?!满|券|金(?!额)|返)|扣款|支出|支取|付款|支付(?!宝|方式|券)|转出|转入|入账|存入|收款|到账|代发|工资|结息|退款|退回|还款(?!券|日|提醒))',
   caseSensitive: false,
 );
 
@@ -2329,6 +3192,7 @@ ParsedPaymentNotification? parsePaymentText(
   AutoBillCaptureStrictness strictness = AutoBillCaptureStrictness.strict,
   List<String> excludedKeywords = const [],
   List<CustomRegexExtractRule> customRegexRules = const [],
+  bool customRegexOnly = false,
 }) {
   final normalized = rawText.replaceAll('\r\n', '\n').trim();
   if (normalized.isEmpty) return null;
@@ -2337,35 +3201,6 @@ ParsedPaymentNotification? parsePaymentText(
     return null;
   }
   if (_otpNoisePattern.hasMatch(normalized)) return null;
-
-  final sourceApp = _detectSourceApp(normalized, packageOrApp);
-
-  // Evaluate user-defined offline regex extraction rules BEFORE built-in Layer 2/3 gates.
-  if (customRegexRules.isNotEmpty) {
-    final truncated = _truncateForCustomRegex(normalized);
-    final customLines = truncated
-        .split('\n')
-        .map((l) => l.trim())
-        .where((l) => l.isNotEmpty)
-        .toList(growable: false);
-    if (customLines.isNotEmpty) {
-      for (final rule in customRegexRules) {
-        if (!rule.enabled) continue;
-        final (matchedNotification, _) = _evaluateSingleCustomRegexRule(
-          rule,
-          truncatedText: truncated,
-          lines: customLines,
-          packageOrApp: packageOrApp,
-          detectedSourceApp: sourceApp,
-          fallbackNowMs: fallbackNowMs,
-          enforceSourceFilterWhenSourceEmpty: true,
-        );
-        if (matchedNotification != null) {
-          return matchedNotification;
-        }
-      }
-    }
-  }
 
   final sanitized = _stripTrailingLoyaltyTail(normalized);
   if (sanitized.isEmpty) return null;
@@ -2383,6 +3218,9 @@ ParsedPaymentNotification? parsePaymentText(
       .replaceAll(_scrubInterferencePattern, ' ')
       .replaceAll(_scrubSuffixCouponPattern, ' ');
 
+  // Apply Layer-2 anti-noise gates BEFORE custom regex rules too so unpaid/closed
+  // orders, coupon expirations, periodic digests, and ordinary WeChat friend chats
+  // cannot bypass noise rejection via broad custom patterns (`P1-1`).
   if (strictness != AutoBillCaptureStrictness.relaxed) {
     if (_nonLedgerTitlePattern.hasMatch(lines.first)) {
       return null;
@@ -2398,8 +3236,50 @@ ParsedPaymentNotification? parsePaymentText(
             _creditBillReminderPattern.hasMatch(sanitized))) {
       return null;
     }
+  }
 
-    final pkg = packageOrApp?.trim() ?? '';
+  final sourceApp = _detectSourceApp(normalized, packageOrApp);
+  final pkg = packageOrApp?.trim() ?? '';
+
+  // Evaluate user-defined offline regex extraction rules BEFORE built-in Layer 3 gates.
+  if (customRegexRules.isNotEmpty) {
+    final truncated = _truncateForCustomRegex(normalized);
+    final customLines = truncated
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList(growable: false);
+    if (customLines.isNotEmpty) {
+      final isWechatUnofficial =
+          strictness != AutoBillCaptureStrictness.relaxed &&
+          pkg == 'com.tencent.mm' &&
+          !_wechatOfficialChannelPattern.hasMatch(sanitized);
+      for (final rule in customRegexRules) {
+        if (!rule.enabled) continue;
+        // Wildcard custom rules without an explicit WeChat sourceFilter must
+        // never fire on ordinary WeChat friend/group chat messages.
+        if (isWechatUnofficial && rule.sourceFilter.trim().isEmpty) continue;
+        final (matchedNotification, _) = _evaluateSingleCustomRegexRule(
+          rule,
+          truncatedText: truncated,
+          lines: customLines,
+          packageOrApp: packageOrApp,
+          detectedSourceApp: sourceApp,
+          fallbackNowMs: fallbackNowMs,
+          enforceSourceFilterWhenSourceEmpty: true,
+        );
+        if (matchedNotification != null) {
+          return matchedNotification;
+        }
+      }
+    }
+  }
+
+  if (customRegexOnly) {
+    return null;
+  }
+
+  if (strictness != AutoBillCaptureStrictness.relaxed) {
     if (pkg == 'com.tencent.mm') {
       if (!_wechatOfficialChannelPattern.hasMatch(sanitized)) {
         return null;
@@ -2437,7 +3317,12 @@ ParsedPaymentNotification? parsePaymentText(
   );
   final recordTimeMs = _extractDateTimeMs(sanitized, fallbackNowMs);
   final accounts = _extractAccountHints(sanitized, lines, sourceApp);
-  final merchant = _extractMerchant(sanitized, lines, account1: accounts.$1);
+  final merchant = _extractMerchant(
+    sanitized,
+    lines,
+    account1: accounts.$1,
+    sourceApp: sourceApp,
+  );
 
   return ParsedPaymentNotification(
     recordType: recordType,
@@ -2456,12 +3341,8 @@ ParsedPaymentNotification? parsePaymentText(
     rawText: normalized,
     isRefund: recordType == RecordType.income && _refundCue.hasMatch(sanitized),
     cardTail:
-        RegExp(
-          r'(?:(?:尾号|末四位)(?:为|是)?|账户|卡号)\s*[*＊]*\s*(\d{4})(?!\d)',
-        ).firstMatch(sanitized)?.group(1) ??
-        RegExp(
-          r'(?:银行|储蓄卡|借记卡|信用卡|贷记卡|银行卡|一卡通)[^\n（(]{0,8}[（(]\s*[*＊]*\s*(\d{4})\s*[)）]',
-        ).firstMatch(sanitized)?.group(1),
+        extractFourDigitCardTail(accounts.$1) ??
+        extractFourDigitCardTail(sanitized),
   );
 }
 
@@ -2512,13 +3393,13 @@ String _detectSourceApp(String text, String? packageOrApp) {
 }
 
 final RegExp _scrubInterferencePattern = RegExp(
-  r'''(?:可用余额|账户余额|当前余额|余额|可用额度|信用额度|总额度|额度|保额|保障额度|最低还款额|最低还款金额|最低还款|[^\s，,。；;：:“”"''（）()【】\d]{0,6}(?:优惠券|代金券|消费券|立减券|折扣券|返现券|支付券|还款券|免息券|抵扣券|出行券|打车券|外卖券|话费券|流量券|酒店券|机票券|闪购券|神券|好券|礼券|卡券|券包|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)(?:抵扣|立减|优惠|减免|直减)?|随机立减|红包抵扣|立减|优惠|消费满|满减|立抽|抽最高|手续费)[：: \t]*(?:人民币|CNY|RMB)?[ \t]*[+-]?[¥￥]?[ \t]*\d[\d,]*(?:\.\d+)?[ \t]*元?''',
+  r'''(?:可用余额|账户余额|当前余额|余额|可用额度|信用额度|总额度|额度|保额|保障额度|最低还款额|最低还款金额|最低还款|[^\s，,。；;：:“”"''（）()【】\d]{0,6}(?:优惠券|代金券|消费券|立减券|折扣券|返现券|支付券|还款券|免息券|抵扣券|出行券|打车券|外卖券|话费券|流量券|酒店券|机票券|闪购券|神券|好券|礼券|卡券|券包|立减金(?!额)|体验金|消费金(?!额)|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)(?:抵扣|立减|优惠|减免|直减)?|随机立减|红包抵扣|立减|优惠|消费满|满减|立抽|抽最高|手续费)[：: \t]*(?:人民币|CNY|RMB)?[ \t]*[+-]?[¥￥]?[ \t]*\d[\d,]*(?:\.\d+)?[ \t]*元?''',
 );
 
 /// Layer 2c: Scrubs amounts immediately followed ON THE SAME LINE by promo/coupon/non-cash nouns
 /// (`0.8元消费返现券`, `无门槛5元红包`, `10元可用`), using `[ \t]*` so newlines never swallow the main bill amount.
 final RegExp _scrubSuffixCouponPattern = RegExp(
-  r'''[+-]?[ \t]*[¥￥]?[ \t]*\d[\d,]*(?:\.\d+)?[ \t]*(?:元|块)?[ \t]*(?:起|无门槛|专属|大额|闪购|通用)?[ \t]*(?:[^\s，,。；;：:“”"''（）()【】\d]{0,8}(?:券|卡券|券包|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)|红包(?!入账|到账|收款)|礼包|礼金|好礼|礼券|积分|能量|金币|京豆|淘金币|豆|折(?![算扣])|可用(?!余额|额度)|封顶|保额)''',
+  r'''[+-]?[ \t]*[¥￥]?[ \t]*\d[\d,]*(?:\.\d+)?[ \t]*(?:元|块)?[ \t]*(?:起|无门槛|专属|大额|闪购|通用)?[ \t]*(?:[^\s，,。；;：:“”"''（）()【】\d]{0,8}(?:券|卡券|券包|立减金(?!额)|体验金|消费金(?!额)|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)|红包(?!入账|到账|收款)|礼包|礼金|好礼|礼券|积分|能量|金币|京豆|淘金币|豆|折(?![算扣])|可用(?!余额|额度)|封顶|保额)''',
 );
 
 final RegExp _scrubBalanceOnlyPattern = RegExp(
@@ -2526,7 +3407,7 @@ final RegExp _scrubBalanceOnlyPattern = RegExp(
 );
 
 final RegExp _explicitActionAmountPattern = RegExp(
-  r'''(?<!累计|最高|预计|最低|满额|单笔|日均|待还|应还|可借|未还)(?:(?:付款|实付|消费(?!满|券|金|返)|支付(?!宝|方式|券)|扣款|支出|支取|转出|转入|转账|收款(?!方|人|码)|收到|收入|入账|到账|存入|代发(?:工资)?|工资|结息|充值|还款(?!券|日|提醒)|提现|退回|退款)(?:金额|成功|到账)?(?:[（(][^）)\n]{1,16}[)）])?|交易金额|入账金额|支付金额)[：:\s]*(?:人民币|CNY|RMB|美元|USD|港币|港元|HKD|欧元|EUR|英镑|GBP|日元|JPY)?[ \t]*([+-])?[ \t]*(?:HK\$|US\$|[¥￥$€£])?[ \t]*(?:USD|HKD|EUR|GBP|JPY|CNY|RMB)?[ \t]*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])(?:[ \t]*(?:元|美元|港币|港元|欧元|英镑|日元))?(?![ \t]*元|[ \t]*(?:起|无门槛|专属|大额|闪购|通用)?[ \t]*(?:[^\s，,。；;：:“”"''（）()【】\d]{0,8}(?:券|卡券|券包|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)|红包(?!入账|到账|收款)|礼包|礼金|好礼|礼券|积分|能量|金币|京豆|淘金币|豆|折(?![算扣])|可用(?!余额|额度)|封顶|保额)|起(?!点))''',
+  r'''(?<!累计|最高|预计|最低|满额|单笔|日均|待还|应还|可借|未还)(?:(?:付款|实付|消费(?!满|券|金(?!额)|返)|支付(?!宝|方式|券)|扣款|支出|支取|转出|转入|转账|收款(?!方|人|码)|收到|收入|入账|到账|存入|代发(?:工资)?|工资|结息|充值|还款(?!券|日|提醒)|提现|退回|退款)(?:金额|成功|到账)?(?:[（(][^）)\n]{1,16}[)）])?|交易金额|入账金额|支付金额)[：:\s]*(?:人民币|CNY|RMB|美元|USD|港币|港元|HKD|欧元|EUR|英镑|GBP|日元|JPY)?[ \t]*([+-])?[ \t]*(?:HK\$|US\$|[¥￥$€£])?[ \t]*(?:USD|HKD|EUR|GBP|JPY|CNY|RMB)?[ \t]*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])(?:[ \t]*(?:元|美元|港币|港元|欧元|英镑|日元))?(?![ \t]*元|[ \t]*(?:起|无门槛|专属|大额|闪购|通用)?[ \t]*(?:[^\s，,。；;：:“”"''（）()【】\d]{0,8}(?:券|卡券|券包|立减金(?!额)|体验金|消费金(?!额)|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)|红包(?!入账|到账|收款)|礼包|礼金|好礼|礼券|积分|能量|金币|京豆|淘金币|豆|折(?![算扣])|可用(?!余额|额度)|封顶|保额)|起(?!点))''',
   caseSensitive: false,
 );
 
@@ -2695,12 +3576,12 @@ final RegExp _relaxedStandaloneLinePattern = RegExp(
 }
 
 final RegExp _explicitOrderGrossPattern = RegExp(
-  r'(?:订单金额|商品金额|商品总价|应付金额|原价)[：:\s]*(?:人民币|CNY|RMB|美元|USD|港币|港元|HKD|欧元|EUR|英镑|GBP|日元|JPY)?[ \t]*[+-]?[ \t]*(?:HK\$|US\$|[¥￥$€£])?[ \t]*(?:USD|HKD|EUR|GBP|JPY|CNY|RMB)?[ \t]*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])',
+  r'(?:订单金额|商品金额|商品总价|应付金额|原价|消费金额)[：:\s]*(?:人民币|CNY|RMB|美元|USD|港币|港元|HKD|欧元|EUR|英镑|GBP|日元|JPY)?[ \t]*[+-]?[ \t]*(?:HK\$|US\$|[¥￥$€£])?[ \t]*(?:USD|HKD|EUR|GBP|JPY|CNY|RMB)?[ \t]*((?:\d{1,3}(?:,\d{3})+|\d{1,4}(?:,\d{4})+|\d+)(?:\.\d{1,4})?)(?![\d.,])',
   caseSensitive: false,
 );
 
 final RegExp _explicitNetPaidPattern = RegExp(
-  r'(?:实付|实际支付|实扣|实际扣款)(?:金额)?[：:\s]*(?:人民币|CNY|RMB|美元|USD|港币|港元|HKD|欧元|EUR|英镑|GBP|日元|JPY)?[ \t]*[+-]?[ \t]*(?:HK\$|US\$|[¥￥$€£])?[ \t]*(?:USD|HKD|EUR|GBP|JPY|CNY|RMB)?[ \t]*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])',
+  r'(?:实付|实际支付|实扣|实际扣款|支付金额|付款金额|扣款金额|折后(?:实付|金额|价)?|补贴后(?:实付|金额)?|券后(?:实付|金额|价)?|优惠后(?:实付|金额)?)(?:金额)?[：:\s]*(?:人民币|CNY|RMB|美元|USD|港币|港元|HKD|欧元|EUR|英镑|GBP|日元|JPY)?[ \t]*[+-]?[ \t]*(?:HK\$|US\$|[¥￥$€£])?[ \t]*(?:USD|HKD|EUR|GBP|JPY|CNY|RMB)?[ \t]*((?:\d{1,3}(?:,\d{3})+|\d{1,4}(?:,\d{4})+|\d+)(?:\.\d{1,4})?)(?![\d.,])',
   caseSensitive: false,
 );
 
@@ -2715,21 +3596,32 @@ final BigInt _maxAutoBillAmountMinor = BigInt.parse('8888888888800');
     return (primaryMoney, null);
   }
   final orderGrossMatch = _explicitOrderGrossPattern.firstMatch(sanitized);
-  if (orderGrossMatch != null) {
-    final orderGross = _tryParsePositiveMoney(orderGrossMatch.group(1)!);
-    if (orderGross != null &&
-        orderGross.units == (primaryMoney + rawDiscount).units) {
-      return (orderGross, rawDiscount);
+  final orderGross = orderGrossMatch != null
+      ? _tryParsePositiveMoney(orderGrossMatch.group(1)!)
+      : null;
+  final netPaidMatch = _explicitNetPaidPattern.firstMatch(sanitized);
+  final netPaid = netPaidMatch != null
+      ? _tryParsePositiveMoney(netPaidMatch.group(1)!)
+      : null;
+
+  if (orderGross != null &&
+      netPaid != null &&
+      orderGross.units > netPaid.units) {
+    final totalDiff = orderGross - netPaid;
+    if ((primaryMoney.units == netPaid.units ||
+            primaryMoney.units == orderGross.units) &&
+        rawDiscount.units <= totalDiff.units) {
+      return (orderGross, totalDiff);
     }
   }
-  final netPaidMatch = _explicitNetPaidPattern.firstMatch(sanitized);
-  if (netPaidMatch != null) {
-    final netPaid = _tryParsePositiveMoney(netPaidMatch.group(1)!);
-    if (netPaid != null && netPaid.units == primaryMoney.units) {
-      final sumUnits = (primaryMoney + rawDiscount).units;
-      if (sumUnits <= _maxAutoBillAmountMinor) {
-        return (Money.minor(sumUnits), rawDiscount);
-      }
+  if (orderGross != null &&
+      orderGross.units == (primaryMoney + rawDiscount).units) {
+    return (orderGross, rawDiscount);
+  }
+  if (netPaid != null && netPaid.units == primaryMoney.units) {
+    final sumUnits = (primaryMoney + rawDiscount).units;
+    if (sumUnits <= _maxAutoBillAmountMinor) {
+      return (Money.minor(sumUnits), rawDiscount);
     }
   }
   if (rawDiscount.units > primaryMoney.units) {
@@ -2740,7 +3632,7 @@ final BigInt _maxAutoBillAmountMinor = BigInt.parse('8888888888800');
 
 Money? _extractDiscount(String fullText) {
   final m = RegExp(
-    r'''(?:优惠|立减|随机立减|红包抵扣|[^\s，,。；;：:“”"''（）()【】\d]{0,6}(?:优惠券|代金券|消费券|立减券|折扣券|返现券|支付券|立减金|消费金|奖励金|福利金|鼓励金|津贴)(?:抵扣|立减|优惠|减免|直减)?)[：: \t]*[+-]?[¥￥]?[ \t]*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])[ \t]*元?''',
+    r'''(?:优惠|立减|随机立减|红包抵扣|[^\s，,。；;：:“”"''（）()【】\d]{0,6}(?:优惠券|代金券|消费券|立减券|折扣券|返现券|支付券|立减金(?!额)|消费金(?!额)|奖励金|福利金|鼓励金|津贴)(?:抵扣|立减|优惠|减免|直减)?)[：: \t]*[+-]?[¥￥]?[ \t]*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])[ \t]*元?''',
   ).firstMatch(fullText);
   if (m == null) return null;
   return _tryParsePositiveMoney(m.group(1)!);
@@ -2909,6 +3801,13 @@ int _extractDateTimeMs(String text, int fallbackNowMs) {
     }
   }
 
+  final transferTo = RegExp(
+    r'(?:向尾号|转入尾号|转至|提现到|提现至)[：:\s]*([^\n，,。；;0-9]*\d{4}|余额宝|零钱通|微信零钱|[^\n，,。；;]{2,12}(?:银行|储蓄卡|借记卡|一卡通)(?:[（(]\d{4}[)）])?)',
+  ).firstMatch(text);
+  if (transferTo != null) {
+    a2 = transferTo.group(1)!.trim();
+  }
+
   if (a1 == null) {
     final bankSms = RegExp(
       r'【([^】]{2,12}银行)】.*?(?:(?:尾号|末四位)(?:为|是)?|账户)\s*[*＊]*\s*(\d{4})(?!\d)',
@@ -2916,9 +3815,13 @@ int _extractDateTimeMs(String text, int fallbackNowMs) {
     if (bankSms != null) {
       a1 = '${bankSms.group(1)}(${bankSms.group(2)})';
     } else {
+      var scrubbedText = text.replaceAll(_nonCardFourDigitContextScrub, ' ');
+      if (transferTo != null) {
+        scrubbedText = scrubbedText.replaceFirst(transferTo.group(0)!, ' ');
+      }
       final tailOnly = RegExp(
         r'尾号(?:为|是)?\s*[*＊]*\s*(\d{4})(?!\d)(?:的?(?:银行卡|储蓄卡|借记卡|信用卡|卡))?',
-      ).firstMatch(text);
+      ).firstMatch(scrubbedText);
       final bankHeader = RegExp(
         r'【([^】]{2,12}(?:银行|农信|信用社|信用卡|邮储))】',
       ).firstMatch(text);
@@ -2926,15 +3829,15 @@ int _extractDateTimeMs(String text, int fallbackNowMs) {
         a1 = '${bankHeader.group(1)}(${tailOnly.group(1)})';
       } else if (tailOnly != null) {
         a1 = '尾号${tailOnly.group(1)}';
+      } else {
+        final parenBankCard = RegExp(
+          r'([^\n，,。；;：:\s]{2,18}(?:银行|储蓄卡|借记卡|信用卡|贷记卡|一卡通)\s*[（(\[【]\s*[*＊]*\s*\d{4}\s*[)）\]】])',
+        ).firstMatch(scrubbedText);
+        if (parenBankCard != null) {
+          a1 = parenBankCard.group(1)!.trim();
+        }
       }
     }
-  }
-
-  final transferTo = RegExp(
-    r'(?:向尾号|转入尾号|转至|提现到|提现至)[：:\s]*([^\n，,。；;0-9]*\d{4}|余额宝|零钱通|微信零钱|[^\n，,。；;]{2,12}(?:银行|储蓄卡|借记卡|一卡通)(?:[（(]\d{4}[)）])?)',
-  ).firstMatch(text);
-  if (transferTo != null) {
-    a2 = transferTo.group(1)!.trim();
   }
 
   if (a1 == null) {
@@ -3050,6 +3953,22 @@ const Set<String> _genericMerchantNoiseTokens = {
   '商家收款',
   '二维码收款到账',
   '收款到账',
+  '收单机构',
+  '清算机构',
+  '服务商',
+  '商品',
+  '商品说明',
+  '商品名称',
+  '商品详情',
+  '商户全称',
+  '商户名称',
+  '收款方',
+  '收款方全称',
+  '付款方',
+  '对方账户',
+  '转账备注',
+  '收款方备注',
+  '商家订单号',
 };
 
 final RegExp _compoundModuleStatusPattern = RegExp(
@@ -3113,10 +4032,15 @@ final RegExp _edgeGenericPaymentPhrasePattern = RegExp(
   r'^(?:[\s：:，,。；;·\-—]|微信支付|微信|支付宝通知|支付宝|云闪付通知|云闪付|抖音支付|数字人民币|支付助手|二维码收款到账|收款到账|付款成功|支付成功|交易成功|扣款成功|收款成功|退款成功|还款成功|已自动还款|已还款|已原路退回|原路退回|付款金额|实付金额|消费金额|订单金额|交易金额|入账金额|支付金额|付款|实付|消费|支付|收款|扣款|入账|到账)+|(?:[\s：:，,。；;·\-—]|微信支付|微信|支付宝通知|支付宝|云闪付通知|云闪付|抖音支付|数字人民币|支付助手|二维码收款到账|收款到账|付款成功|支付成功|交易成功|扣款成功|收款成功|退款成功|还款成功|已自动还款|已还款|已原路退回|原路退回|付款金额|实付金额|消费金额|订单金额|交易金额|入账金额|支付金额|付款|实付|消费|支付|收款|扣款|入账|到账)+$',
 );
 
+final RegExp _bareBankSenderTitlePattern = RegExp(
+  r'^(?:(?:中国)?(?:招商|工商|建设|农业|中国|交通|邮储|邮政储蓄|中信|光大|浦发|民生|兴业|平安|华夏|广发|浙商|渤海|恒丰|北京|上海|江苏|宁波|南京|杭州|徽商|众安|微众|网商)银行(?:信用卡|掌上生活|买单吧|动卡空间|发现精彩|口袋银行|缤纷生活)?|掌上生活|买单吧|动卡空间|发现精彩|平安口袋银行|缤纷生活)$',
+);
+
 String _extractMerchant(
   String text,
   List<String> lines, {
   required String? account1,
+  String? sourceApp,
 }) {
   final explicit = RegExp(
     r'(?:收款方|商户名称|商户全称|商户|商品说明|交易对象|摘要)[：:\s]+([^\n，,。；;]+)',
@@ -3158,11 +4082,18 @@ String _extractMerchant(
       continue;
     }
     if (RegExp(
-      r'^(?:支付方式|付款方式|扣款账户|交易方式|收款账户|入账账户|交易时间|支付时间|创建时间|到账时间|订单号|交易单号|商户单号|当前状态|交易状态|账单分类|可用余额|账户余额|当前余额|余额|优惠|立减|随机立减|红包抵扣)',
+      r'^(?:支付方式|付款方式|扣款账户|交易方式|收款账户|入账账户|收单机构|清算机构|服务商|交易时间|支付时间|付款时间|创建时间|到账时间|收款时间|转账时间|退款时间|订单号|交易单号|商户单号|商家订单号|凭证号|当前状态|交易状态|收款状态|退款状态|账单分类|转账备注|收款方备注|可用余额|账户余额|当前余额|余额|优惠|立减|随机立减|红包抵扣)',
     ).hasMatch(cleaned)) {
       continue;
     }
     if (account1 != null && cleaned == account1) continue;
+    if (sourceApp != null &&
+        sourceApp != '自动识别' &&
+        sourceApp != '短信' &&
+        cleaned == sourceApp) {
+      continue;
+    }
+    if (_bareBankSenderTitlePattern.hasMatch(cleaned)) continue;
     if (_isBankCardNarrativeWithoutMerchant(cleaned)) continue;
 
     if (_inlineAmountTokenPattern.hasMatch(cleaned)) {
@@ -3174,10 +4105,17 @@ String _extractMerchant(
           .trim();
       if (cleaned.isEmpty ||
           _isGenericTitleOrStatus(cleaned) ||
+          _bareBankSenderTitlePattern.hasMatch(cleaned) ||
           _isBankCardNarrativeWithoutMerchant(cleaned)) {
         continue;
       }
       if (account1 != null && cleaned == account1) continue;
+      if (sourceApp != null &&
+          sourceApp != '自动识别' &&
+          sourceApp != '短信' &&
+          cleaned == sourceApp) {
+        continue;
+      }
     }
 
     if (cleaned.length <= 40) return cleaned;

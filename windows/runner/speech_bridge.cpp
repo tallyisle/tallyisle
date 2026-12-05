@@ -109,13 +109,42 @@ void SpeechBridge::HandleMethodCall(
   if (method == "getWavCaptureCapability") {
     const UINT num_devs = ::waveInGetNumDevs();
     const bool has_mic = num_devs > 0;
+    bool privacy_allowed = true;
+    if (has_mic) {
+      wchar_t val[32] = {};
+      DWORD val_bytes = sizeof(val);
+      if (::RegGetValueW(
+              HKEY_CURRENT_USER,
+              L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged",
+              L"Value", RRF_RT_REG_SZ, nullptr, val,
+              &val_bytes) == ERROR_SUCCESS &&
+          ::_wcsicmp(val, L"Deny") == 0) {
+        privacy_allowed = false;
+      } else {
+        val_bytes = sizeof(val);
+        if (::RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged",
+                L"Value", RRF_RT_REG_SZ, nullptr, val,
+                &val_bytes) == ERROR_SUCCESS &&
+            ::_wcsicmp(val, L"Deny") == 0) {
+          privacy_allowed = false;
+        }
+      }
+    }
+    const bool granted = has_mic && privacy_allowed;
+    const char* label = !has_mic
+                            ? "未检测到可用的音频输入设备"
+                            : (privacy_allowed
+                                   ? "麦克风录音就绪"
+                                   : "需要开启 Windows 麦克风隐私权限");
     flutter::EncodableMap map;
     map[flutter::EncodableValue("supported")] =
         flutter::EncodableValue(has_mic);
     map[flutter::EncodableValue("permissionGranted")] =
-        flutter::EncodableValue(has_mic);
-    map[flutter::EncodableValue("statusLabel")] = flutter::EncodableValue(
-        has_mic ? "麦克风录音就绪" : "未检测到可用的音频输入设备");
+        flutter::EncodableValue(granted);
+    map[flutter::EncodableValue("statusLabel")] =
+        flutter::EncodableValue(label);
     result->Success(flutter::EncodableValue(map));
     return;
   }
@@ -186,6 +215,12 @@ bool SpeechBridge::StartWavRecording(const char** error_code,
     if (open_res == MMSYSERR_NODRIVER || open_res == MMSYSERR_BADDEVICEID) {
       *error_code = "NO_DEVICE";
       *error_message = "未检测到可用的麦克风驱动";
+    } else if (open_res == WAVERR_BADFORMAT) {
+      *error_code = "UNSUPPORTED";
+      *error_message = "当前音频输入设备不支持 16kHz PCM 采样格式";
+    } else if (open_res == MMSYSERR_ALLOCATED) {
+      *error_code = "AUDIO_BUSY";
+      *error_message = "麦克风正被其他独占应用占用，请关闭后重试";
     } else {
       *error_code = "PERMISSION_DENIED";
       *error_message = "无法打开麦克风，请在 Windows 隐私设置中允许桌面应用访问麦克风";
@@ -250,9 +285,9 @@ void SpeechBridge::CaptureThreadLoop() noexcept {
           recording_.store(false);
         }
       }
+      hdr.dwBytesRecorded = 0;
+      hdr.dwFlags &= ~static_cast<DWORD>(WHDR_DONE);
       if (recording_.load()) {
-        hdr.dwBytesRecorded = 0;
-        hdr.dwFlags &= ~static_cast<DWORD>(WHDR_DONE);
         ::waveInAddBuffer(wave_in_, &hdr, sizeof(WAVEHDR));
       }
     }
@@ -301,7 +336,7 @@ std::vector<uint8_t> SpeechBridge::StopWavRecording() noexcept {
     std::lock_guard<std::mutex> lock(pcm_mutex_);
     captured.swap(pcm_bytes_);
   }
-  if (captured.empty()) {
+  if (captured.size() < 3200u) {
     return {};
   }
   return WrapPcm16MonoAsWav(captured, kSampleRateHz);

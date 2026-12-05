@@ -17,7 +17,6 @@ class AutoBillNotificationListenerService : NotificationListenerService() {
         if (sbn == null) return
         val pkg = sbn.packageName?.trim().orEmpty()
         if (pkg.isEmpty() || pkg == packageName) return
-        if (pkg !in SUPPORTED_PACKAGES) return
         val notification = sbn.notification ?: return
         if (sbn.isOngoing) return
         if (notification.flags and (
@@ -27,7 +26,11 @@ class AutoBillNotificationListenerService : NotificationListenerService() {
             return
         }
         val config = AutoBillNativeInbox.loadConfig(applicationContext)
-        if (!config.enableNotificationCapture || pkg !in config.monitoredPackages) return
+        if (!config.enableNotificationCapture) return
+        val monitoredBuiltIn = pkg in SUPPORTED_PACKAGES && pkg in config.monitoredPackages
+        val unlistedCustomAllowed = pkg !in SUPPORTED_PACKAGES &&
+            AutoBillNativeInbox.canInspectUnlistedPackage(pkg, config)
+        if (!monitoredBuiltIn && !unlistedCustomAllowed) return
 
         val extras = notification.extras ?: return
         val lines = LinkedHashSet<String>()

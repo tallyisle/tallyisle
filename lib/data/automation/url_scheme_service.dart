@@ -9,6 +9,7 @@ import '../../domain/ledger/record_extra.dart';
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart'
     show RateTable, normalizeCurrency;
+import '../../domain/rules/auto_map_rules.dart' show extractFourDigitCardTail;
 import '../../domain/rules/currency_rates.dart'
     show baseCurrency, billSnapshot, transferSnapshot;
 import '../../domain/rules/record_keypad_calc.dart' show maxKeypadAmountMinor;
@@ -448,7 +449,7 @@ final class UrlSchemeService {
       void resolveAssetQueryKey(String key) {
         final raw = q[key];
         if (raw == null || raw.trim().isEmpty) return;
-        if (int.tryParse(raw.trim()) != null) return;
+        if (RegExp(r'^[1-9]\d*$').hasMatch(raw.trim())) return;
         final matched =
             matchFundingAssetByRef(
               assets: assets,
@@ -841,6 +842,7 @@ Asset? matchFundingAssetByRef({
   links: links,
   bookId: bookId,
   ref: rawRef,
+  allowNumericId: true,
   allowSubstringFallback: false,
 );
 
@@ -857,6 +859,7 @@ Asset? matchFundingAssetByHint({
     links: links,
     bookId: bookId,
     ref: rawHint,
+    allowNumericId: false,
     allowSubstringFallback: true,
   );
 }
@@ -866,6 +869,7 @@ Asset? _matchAssetInternal({
   required List<AssetBook> links,
   required int bookId,
   required String ref,
+  required bool allowNumericId,
   required bool allowSubstringFallback,
 }) {
   final trimmed = ref.trim();
@@ -887,10 +891,12 @@ Asset? _matchAssetInternal({
       )
       .toList(growable: false);
 
-  final numericId = int.tryParse(trimmed);
-  if (numericId != null) {
-    final byId = eligible.where((a) => a.id == numericId).firstOrNull;
-    if (byId != null) return byId;
+  if (allowNumericId && RegExp(r'^[1-9]\d*$').hasMatch(trimmed)) {
+    final numericId = int.tryParse(trimmed);
+    if (numericId != null) {
+      final byId = eligible.where((a) => a.id == numericId).firstOrNull;
+      if (byId != null) return byId;
+    }
   }
 
   final lower = trimmed.toLowerCase();
@@ -911,6 +917,9 @@ Asset? _matchAssetInternal({
       })
       .toList(growable: false);
   if (fuzzyCandidates.isEmpty) return null;
+  if (fuzzyCandidates.length > 1 && extractFourDigitCardTail(trimmed) != null) {
+    return null;
+  }
   fuzzyCandidates.sort((a, b) => b.name.length.compareTo(a.name.length));
   return fuzzyCandidates.first;
 }

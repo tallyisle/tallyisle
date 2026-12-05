@@ -1691,7 +1691,8 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
     final bool showVoiceButton;
     if (speechCfg.mode == SpeechEngineMode.customHttp) {
       showVoiceButton =
-          speechCfg.isCustomHttpConfigured && (speechAvailAsync.value ?? true);
+          speechCfg.isCustomHttpConfigured &&
+          (speechAvailAsync.value ?? !isDesktop);
     } else if (isDesktop && speechBridge is MethodChannelSpeechBridge) {
       showVoiceButton = false;
     } else {

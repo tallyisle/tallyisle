@@ -16,12 +16,55 @@ final class SpeechBridge: NSObject {
   private var recognitionTask: SFSpeechRecognitionTask?
   private var lastTranscript: String = ""
   private var sttActive = false
+  private var tapInstalled = false
 
   private var wavRecorder: AVAudioRecorder?
   private var wavTempUrl: URL?
+  private var sessionGen: UInt64 = 0
+  private var interruptionObserver: NSObjectProtocol?
 
   private override init() {
     super.init()
+    interruptionObserver = NotificationCenter.default.addObserver(
+      forName: AVAudioSession.interruptionNotification,
+      object: AVAudioSession.sharedInstance(),
+      queue: .main
+    ) { [weak self] notification in
+      self?.handleAudioInterruption(notification)
+    }
+  }
+
+  deinit {
+    if let obs = interruptionObserver {
+      NotificationCenter.default.removeObserver(obs)
+    }
+  }
+
+  private func handleAudioInterruption(_ notification: Notification) {
+    guard let info = notification.userInfo,
+      let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+      let type = AVAudioSession.InterruptionType(rawValue: rawType),
+      type == .began
+    else {
+      return
+    }
+    let wasActive = sttActive || wavRecorder != nil
+    guard wasActive else { return }
+    let fallback = lastTranscript
+    sessionGen &+= 1
+    cancelListening(bumpGen: false)
+    cancelWavRecording(bumpGen: false)
+    if !fallback.isEmpty {
+      channel?.invokeMethod("onSpeechFinal", arguments: ["text": fallback])
+    } else {
+      channel?.invokeMethod(
+        "onSpeechError",
+        arguments: [
+          "code": "AUDIO_INTERRUPTED",
+          "message": "录音被来电或系统音频中断，请稍后重试",
+        ]
+      )
+    }
   }
 
   func attach(messenger: FlutterBinaryMessenger) {
@@ -105,10 +148,16 @@ final class SpeechBridge: NSObject {
   }
 
   private func startListening(locale: String, result: @escaping FlutterResult) {
+    sessionGen &+= 1
+    let myGen = sessionGen
     SFSpeechRecognizer.requestAuthorization { [weak self] authStatus in
       guard let self = self else { return }
       guard authStatus == .authorized else {
         DispatchQueue.main.async {
+          if self.sessionGen != myGen {
+            result(false)
+            return
+          }
           result(
             FlutterError(
               code: "PERMISSION_DENIED",
@@ -121,6 +170,10 @@ final class SpeechBridge: NSObject {
       }
       AVAudioSession.sharedInstance().requestRecordPermission { micGranted in
         DispatchQueue.main.async {
+          if self.sessionGen != myGen {
+            result(false)
+            return
+          }
           guard micGranted else {
             result(
               FlutterError(
@@ -131,15 +184,23 @@ final class SpeechBridge: NSObject {
             )
             return
           }
-          self.beginStreamingSession(locale: locale, result: result)
+          self.beginStreamingSession(locale: locale, expectedGen: myGen, result: result)
         }
       }
     }
   }
 
-  private func beginStreamingSession(locale: String, result: @escaping FlutterResult) {
-    cancelWavRecording()
-    cancelListening()
+  private func beginStreamingSession(
+    locale: String,
+    expectedGen: UInt64,
+    result: @escaping FlutterResult
+  ) {
+    if sessionGen != expectedGen {
+      result(false)
+      return
+    }
+    cancelWavRecording(bumpGen: false)
+    cancelListening(bumpGen: false)
 
     guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale)),
       recognizer.isAvailable
@@ -183,12 +244,31 @@ final class SpeechBridge: NSObject {
     sttActive = true
 
     let inputNode = audioEngine.inputNode
-    inputNode.removeTap(onBus: 0)
-    let recordingFormat = inputNode.outputFormat(forBus: 0)
-    inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) {
-      [weak self] buffer, _ in
-      self?.recognitionRequest?.append(buffer)
+    if tapInstalled {
+      inputNode.removeTap(onBus: 0)
+      tapInstalled = false
     }
+    let inputFormat = inputNode.inputFormat(forBus: 0)
+    let recordingFormat = inputNode.outputFormat(forBus: 0)
+    guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0,
+      recordingFormat.sampleRate > 0, recordingFormat.channelCount > 0
+    else {
+      sttActive = false
+      cleanupStreamingEngine()
+      result(
+        FlutterError(
+          code: "AUDIO_ROUTE_BUSY",
+          message: "当前音频输入通道被占用或不可用（如通话中），请稍后重试",
+          details: nil
+        )
+      )
+      return
+    }
+    let localRequest = request
+    inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { buffer, _ in
+      localRequest.append(buffer)
+    }
+    tapInstalled = true
 
     audioEngine.prepare()
     do {
@@ -248,12 +328,18 @@ final class SpeechBridge: NSObject {
   private func stopListening() {
     if audioEngine.isRunning {
       audioEngine.stop()
+    }
+    if tapInstalled {
       audioEngine.inputNode.removeTap(onBus: 0)
+      tapInstalled = false
     }
     recognitionRequest?.endAudio()
   }
 
-  private func cancelListening() {
+  private func cancelListening(bumpGen: Bool = true) {
+    if bumpGen {
+      sessionGen &+= 1
+    }
     sttActive = false
     lastTranscript = ""
     cleanupStreamingEngine()
@@ -263,7 +349,10 @@ final class SpeechBridge: NSObject {
     if audioEngine.isRunning {
       audioEngine.stop()
     }
-    audioEngine.inputNode.removeTap(onBus: 0)
+    if tapInstalled {
+      audioEngine.inputNode.removeTap(onBus: 0)
+      tapInstalled = false
+    }
     recognitionRequest?.endAudio()
     recognitionTask?.cancel()
     recognitionRequest = nil
@@ -272,9 +361,15 @@ final class SpeechBridge: NSObject {
   }
 
   private func startWavRecording(result: @escaping FlutterResult) {
+    sessionGen &+= 1
+    let myGen = sessionGen
     AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
       DispatchQueue.main.async {
         guard let self = self else { return }
+        if self.sessionGen != myGen {
+          result(false)
+          return
+        }
         guard granted else {
           result(
             FlutterError(
@@ -285,8 +380,8 @@ final class SpeechBridge: NSObject {
           )
           return
         }
-        self.cancelListening()
-        self.cancelWavRecording()
+        self.cancelListening(bumpGen: false)
+        self.cancelWavRecording(bumpGen: false)
 
         do {
           let session = AVAudioSession.sharedInstance()
@@ -351,14 +446,17 @@ final class SpeechBridge: NSObject {
     defer {
       try? FileManager.default.removeItem(at: url)
     }
-    guard let data = try? Data(contentsOf: url), data.count > 44 else {
+    guard let data = try? Data(contentsOf: url), Self.hasMeaningfulWavPcmData(data) else {
       result(FlutterError(code: "EMPTY_AUDIO", message: "未采集到有效语音，请按住说话稍长一些", details: nil))
       return
     }
     result(FlutterStandardTypedData(bytes: data))
   }
 
-  private func cancelWavRecording() {
+  private func cancelWavRecording(bumpGen: Bool = true) {
+    if bumpGen {
+      sessionGen &+= 1
+    }
     let recorder = wavRecorder
     let fileUrl = wavTempUrl
     wavRecorder = nil
@@ -368,5 +466,42 @@ final class SpeechBridge: NSObject {
       try? FileManager.default.removeItem(at: url)
     }
     try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+  }
+
+  /// Verifies that a RIFF/WAVE container holds at least `3,200` bytes (`>= 100ms`
+  /// at 16kHz 16-bit mono) inside its `"data"` chunk, skipping Apple's `4,096`-byte
+  /// `FLLR` alignment header when 0 samples were recorded (`P2-1.3`).
+  private static func hasMeaningfulWavPcmData(_ data: Data) -> Bool {
+    guard data.count >= 44 else { return false }
+    return data.withUnsafeBytes { rawBuf -> Bool in
+      guard let base = rawBuf.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+        return false
+      }
+      let len = rawBuf.count
+      guard base[0] == 0x52, base[1] == 0x49, base[2] == 0x46, base[3] == 0x46,
+        base[8] == 0x57, base[9] == 0x41, base[10] == 0x56, base[11] == 0x45
+      else {
+        return false
+      }
+      var offset = 12
+      while offset + 8 <= len {
+        let isData = base[offset] == 0x64 && base[offset + 1] == 0x61 &&
+          base[offset + 2] == 0x74 && base[offset + 3] == 0x61
+        let chunkSize = Int(base[offset + 4]) |
+          (Int(base[offset + 5]) << 8) |
+          (Int(base[offset + 6]) << 16) |
+          (Int(base[offset + 7]) << 24)
+        if chunkSize < 0 { return false }
+        let payloadStart = offset + 8
+        if isData {
+          let available = min(chunkSize, len - payloadStart)
+          return available >= 3200
+        }
+        let padded = chunkSize + (chunkSize & 1)
+        if padded < 0 || payloadStart + padded > len { break }
+        offset = payloadStart + padded
+      }
+      return false
+    }
   }
 }

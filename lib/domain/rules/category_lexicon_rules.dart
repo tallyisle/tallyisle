@@ -2470,7 +2470,20 @@ const Map<String, List<String>> _canonicalShortRoots = <String, List<String>>{
     '药房',
     '药店',
     '大药房',
+    '感冒药',
+    '退烧药',
+    '消炎药',
+    '止痛药',
+    '肠胃药',
+    '过敏药',
+    '咳嗽药',
+    '眼药水',
+    '创可贴',
+    '药品',
+    '购药',
+    '配药',
     '买药',
+    '看病',
     '医保',
     '体检',
     '口腔',
@@ -2778,10 +2791,24 @@ final class _CompiledLexiconRule {
   final CategoryLexiconGroup group;
 }
 
+const Set<String> _genericPlatformLexiconGroupIds = <String>{
+  'expense_ecommerce_malls',
+  'expense_supermarket_convenience',
+};
+
 List<_CompiledLexiconRule> _buildCompiledRules() {
   final out = <_CompiledLexiconRule>[];
   final seenPerSide = <String>{};
-  for (final group in categoryLexiconGroups) {
+  // Index non-generic vertical groups BEFORE generic e-commerce / supermarket
+  // platform groups so equal-length roots (e.g. "买药" vs "京东") always prefer
+  // the concrete consumption purpose (`P2-3`).
+  final orderedGroups = <CategoryLexiconGroup>[
+    for (final g in categoryLexiconGroups)
+      if (!_genericPlatformLexiconGroupIds.contains(g.id)) g,
+    for (final g in categoryLexiconGroups)
+      if (_genericPlatformLexiconGroupIds.contains(g.id)) g,
+  ];
+  for (final group in orderedGroups) {
     final allKeywords = <String>[
       ...group.keywords,
       ...?_supplementalGroupKeywords[group.id],
@@ -2843,9 +2870,37 @@ String? _explicitMealInText(String cleanedText) {
   return null;
 }
 
-final RegExp _paymentGatewayChannelScrub = RegExp(
-  r'(?:微信|支付宝|云闪付|京东|美团|抖音|多多|翼|苏宁)支付(?:凭证|助手|通知)?',
+final RegExp _hotpotSpecialtyCue = RegExp(
+  r'海底捞|呷哺呷哺|凑凑|巴奴|小龙坎|大龙燚|蜀大侠|谭鸭血|楠火锅|怂重庆火锅|怂火锅|朱光玉|佩姐|周师兄|后火锅|电台巷|东来顺|小肥羊|八合里|左庭右院|陈记顺和|季季红|捞王|哥老官|贤合庄|小郡肝|马路边边|签王之王|袁老四|朝天门|德庄|刘一手|秦妈|椰子鸡|同仁四季|猪肚鸡|潮汕牛肉锅|铜锅涮肉|涮羊肉|羊蝎子|寿喜烧|串串香|冒菜|钵钵鸡|麻辣香锅|朱富贵|萍姐火锅|熊喵来了|大渝火锅|蜀九香|皇城老妈|香天下|镇三关|火锅',
+  caseSensitive: false,
 );
+
+final RegExp _barbecueSpecialtyCue = RegExp(
+  r'木屋烧烤|丰茂烤串|很久以前羊肉串|冰城串吧|聚点串吧|管氏翅吧|疯狂烤翅|正新烤串|九田家|西塔老太太|汉拿山|姜虎东|酒拾烤肉|安三胖|牛角日本烧肉|肉问屋|大叹号烤肉|北木南烤肉|望京小腰|烧烤|烤串|烤肉|烧肉',
+  caseSensitive: false,
+);
+
+CategoryLexiconGroup? _matchBestLexiconGroup(
+  String targetLower, {
+  required bool isIncome,
+}) {
+  CategoryLexiconGroup? firstHit;
+  for (final rule in _compiledLexiconRules) {
+    if (rule.group.isIncome != isIncome) continue;
+    if (!targetLower.contains(rule.keywordLower)) continue;
+    firstHit ??= rule.group;
+    // If the longest hit was a generic e-commerce platform name (e.g. "京东商城买药"),
+    // check whether a specific consumption vertical (>= 2 chars) also matches.
+    if (firstHit.id != 'expense_ecommerce_malls') {
+      return firstHit;
+    }
+    if (rule.group.id != 'expense_ecommerce_malls' &&
+        rule.keywordLower.runes.length >= 2) {
+      return rule.group;
+    }
+  }
+  return firstHit;
+}
 
 /// Returns ordered category candidate names
 /// `[specificSubcategoryNames..., builtinParentCategoryName]` for [text], or
@@ -2868,18 +2923,14 @@ List<String> inferCategoryCandidatesFromLexicon(
   final scrubbed = rawTrimmed
       .replaceAll(_paymentMetadataLineScrub, ' ')
       .replaceAll(_bankInstitutionScrub, ' ')
-      .replaceAll(_paymentGatewayChannelScrub, ' ')
+      .replaceAll(
+        RegExp(r'(?:微信|支付宝|云闪付|京东|美团|抖音|多多|翼|苏宁)支付(?:凭证|助手|通知)?'),
+        ' ',
+      )
       .trim();
   final targetLower = (scrubbed.isEmpty ? rawTrimmed : scrubbed).toLowerCase();
 
-  CategoryLexiconGroup? primaryGroup;
-  for (final rule in _compiledLexiconRules) {
-    if (rule.group.isIncome != isIncome) continue;
-    if (targetLower.contains(rule.keywordLower)) {
-      primaryGroup = rule.group;
-      break;
-    }
-  }
+  final primaryGroup = _matchBestLexiconGroup(targetLower, isIncome: isIncome);
   if (primaryGroup == null) return const <String>[];
 
   final out = <String>[];
@@ -2937,12 +2988,34 @@ int? matchVisibleCategoryFromLexicon<T>(
       ? RecordType.income
       : RecordType.expense;
 
-  final candidates = inferCategoryCandidatesFromLexicon(
+  final rawCandidates = inferCategoryCandidatesFromLexicon(
     text,
     recordTimeMs: recordTimeMs,
     isIncome: wantType == RecordType.income,
   );
-  if (candidates.isEmpty) return null;
+  if (rawCandidates.isEmpty) return null;
+
+  final normalizedLower = text.trim().toLowerCase();
+  final hasExplicitMeal = _explicitMealInText(normalizedLower) != null;
+  final isHotpot = _hotpotSpecialtyCue.hasMatch(normalizedLower);
+  final isBarbecue = _barbecueSpecialtyCue.hasMatch(normalizedLower);
+
+  final candidates = <String>[];
+  if (wantType == RecordType.expense && !hasExplicitMeal) {
+    if (isHotpot) {
+      candidates.add('火锅');
+    } else if (isBarbecue) {
+      candidates.addAll(const <String>['烧烤', '烤肉']);
+    }
+  }
+  for (final c in rawCandidates) {
+    // Non-hotpot Chinese restaurants (e.g. 外婆家/绿茶) in `expense_dining_hotpot_cuisine`
+    // must not claim a user's dedicated `火锅` subcategory.
+    if (c == '火锅' && !isHotpot) continue;
+    if (!candidates.contains(c)) {
+      candidates.add(c);
+    }
+  }
 
   int extractId(T item) {
     if (idOf != null) return idOf(item);

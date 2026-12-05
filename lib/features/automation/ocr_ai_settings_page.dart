@@ -505,6 +505,10 @@ class _OcrAiSettingsPageState extends ConsumerState<OcrAiSettingsPage> {
   String? _aiTestMessage;
   bool _aiTestSuccess = false;
 
+  bool _hideOcrHeaders = true;
+  bool _hideSpeechHeaders = true;
+  bool _hideAiHeaders = true;
+
   @override
   void initState() {
     super.initState();
@@ -1218,7 +1222,7 @@ class _OcrAiSettingsPageState extends ConsumerState<OcrAiSettingsPage> {
                   onChanged: (_) => _userTouched = true,
                   decoration: const InputDecoration(
                     labelText: '图片字段名',
-                    hintText: '可选，默认 image（JSON）或 file（表单）',
+                    hintText: '可选，默认 image_base64（JSON）或 file（表单）',
                   ),
                 ),
                 TextField(
@@ -1235,12 +1239,28 @@ class _OcrAiSettingsPageState extends ConsumerState<OcrAiSettingsPage> {
                   key: const Key('ocr_custom_headers_input'),
                   controller: _ocrHeadersController,
                   enabled: !_saving,
-                  maxLines: 2,
+                  obscureText: _hideOcrHeaders,
+                  maxLines: _hideOcrHeaders ? 1 : 2,
                   minLines: 1,
                   onChanged: (_) => _userTouched = true,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: '自定义请求头',
                     hintText: '可选，每行一条 Header-Name: 值',
+                    suffixIcon: IconButton(
+                      key: const Key('ocr_custom_headers_visibility_toggle'),
+                      tooltip: _hideOcrHeaders ? '显示请求头' : '隐藏请求头',
+                      onPressed: _saving
+                          ? null
+                          : () => setState(
+                              () => _hideOcrHeaders = !_hideOcrHeaders,
+                            ),
+                      icon: Icon(
+                        _hideOcrHeaders
+                            ? Icons.visibility_off_outlined
+                            : Icons.visibility_outlined,
+                        size: 18,
+                      ),
+                    ),
                   ),
                 ),
                 Align(
@@ -1365,6 +1385,7 @@ class _OcrAiSettingsPageState extends ConsumerState<OcrAiSettingsPage> {
                   key: const Key('speech_prompt_input'),
                   controller: _speechPromptController,
                   enabled: !_saving,
+                  maxLength: maxSpeechPromptLength,
                   onChanged: (_) => _userTouched = true,
                   decoration: const InputDecoration(
                     labelText: '识别提示词',
@@ -1375,12 +1396,28 @@ class _OcrAiSettingsPageState extends ConsumerState<OcrAiSettingsPage> {
                   key: const Key('speech_headers_input'),
                   controller: _speechHeadersController,
                   enabled: !_saving,
-                  maxLines: 2,
+                  obscureText: _hideSpeechHeaders,
+                  maxLines: _hideSpeechHeaders ? 1 : 2,
                   minLines: 1,
                   onChanged: (_) => _userTouched = true,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: '自定义请求头',
                     hintText: '可选，每行一条 Header-Name: 值',
+                    suffixIcon: IconButton(
+                      key: const Key('speech_headers_visibility_toggle'),
+                      tooltip: _hideSpeechHeaders ? '显示请求头' : '隐藏请求头',
+                      onPressed: _saving
+                          ? null
+                          : () => setState(
+                              () => _hideSpeechHeaders = !_hideSpeechHeaders,
+                            ),
+                      icon: Icon(
+                        _hideSpeechHeaders
+                            ? Icons.visibility_off_outlined
+                            : Icons.visibility_outlined,
+                        size: 18,
+                      ),
+                    ),
                   ),
                 ),
                 Align(
@@ -1507,24 +1544,41 @@ class _OcrAiSettingsPageState extends ConsumerState<OcrAiSettingsPage> {
                   key: const Key('ocr_ai_custom_prompt_input'),
                   controller: _aiCustomPromptController,
                   enabled: !_saving,
+                  maxLength: maxAiCustomPromptLength,
                   maxLines: 3,
                   minLines: 1,
                   onChanged: (_) => _userTouched = true,
                   decoration: const InputDecoration(
                     labelText: '记账偏好提示词',
-                    hintText: '可选，例：咖啡归入零食饮料，默认优先选招行卡（最长 500 字）',
+                    hintText: '可选，例：咖啡归入零食饮料，默认优先选招行卡（最长 1000 字）',
                   ),
                 ),
                 TextField(
                   key: const Key('ocr_ai_headers_input'),
                   controller: _aiHeadersController,
                   enabled: !_saving,
-                  maxLines: 2,
+                  obscureText: _hideAiHeaders,
+                  maxLines: _hideAiHeaders ? 1 : 2,
                   minLines: 1,
                   onChanged: (_) => _userTouched = true,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: '自定义请求头',
                     hintText: '可选，每行一条 Header-Name: 值',
+                    suffixIcon: IconButton(
+                      key: const Key('ocr_ai_headers_visibility_toggle'),
+                      tooltip: _hideAiHeaders ? '显示请求头' : '隐藏请求头',
+                      onPressed: _saving
+                          ? null
+                          : () => setState(
+                              () => _hideAiHeaders = !_hideAiHeaders,
+                            ),
+                      icon: Icon(
+                        _hideAiHeaders
+                            ? Icons.visibility_off_outlined
+                            : Icons.visibility_outlined,
+                        size: 18,
+                      ),
+                    ),
                   ),
                 ),
                 SwitchListTile(

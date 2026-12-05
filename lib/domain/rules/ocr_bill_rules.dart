@@ -422,21 +422,33 @@ final class SpeechEngineConfig {
       customHeaders.isEmpty &&
       timeoutSeconds == 30;
 
-  /// Resolves `<endpointUrl>/audio/transcriptions` idempotently.
+  /// Resolves `<endpointUrl>/audio/transcriptions` idempotently while preserving
+  /// any query parameters (e.g. `?api-version=...`) and fragments (`P1-7`).
   Uri get transcriptionsUri {
-    var base = endpointUrl.trim();
-    while (base.endsWith('/')) {
-      base = base.substring(0, base.length - 1);
-    }
-    final lower = base.toLowerCase();
-    if (lower.endsWith('/audio/transcriptions')) {
-      return Uri.parse(base);
-    }
-    final parsed = Uri.tryParse(base);
-    if (parsed != null && (parsed.path.isEmpty || parsed.path == '/')) {
+    final trimmed = endpointUrl.trim();
+    final parsed = Uri.tryParse(trimmed);
+    if (parsed == null || !parsed.hasAuthority) {
+      var base = trimmed;
+      while (base.endsWith('/')) {
+        base = base.substring(0, base.length - 1);
+      }
       return Uri.parse('$base/v1/audio/transcriptions');
     }
-    return Uri.parse('$base/audio/transcriptions');
+    var basePath = parsed.path;
+    while (basePath.length > 1 && basePath.endsWith('/')) {
+      basePath = basePath.substring(0, basePath.length - 1);
+    }
+    if (basePath == '/') basePath = '';
+    final lowerPath = basePath.toLowerCase();
+    final String nextPath;
+    if (lowerPath.endsWith('/audio/transcriptions')) {
+      nextPath = basePath;
+    } else if (basePath.isEmpty) {
+      nextPath = '/v1/audio/transcriptions';
+    } else {
+      nextPath = '$basePath/audio/transcriptions';
+    }
+    return parsed.replace(path: nextPath);
   }
 
   SpeechEngineConfig validated() {
@@ -607,21 +619,109 @@ Uint8List buildSilentMono16kWavBytes({int durationMs = 200}) {
 // Pure JSON path & multi-vendor OCR response extraction
 // ---------------------------------------------------------------------------
 
-final RegExp _pathSegmentPattern = RegExp(r'^([^\[\]]*)(?:\[(\d*)\])?$');
+/// Pure integer target-dimension calculator for OCR / AI vision upload scaling
+/// (`zero double`, `P2-4`).
+///
+/// Preserves at least [minReadableShortEdge] pixels on stitched tall/wide bill
+/// screenshots (e.g. `1080 × 12000` -> `737 × 8192` instead of `172 × 1920`),
+/// while respecting [maxTextureEdge] so platform GPU/image codecs never overflow.
+(int?, int?) computeVisionTargetDimensions(
+  int width,
+  int height, {
+  int maxDimension = 1920,
+  int minReadableShortEdge = 720,
+  int maxTextureEdge = 8192,
+}) {
+  if (width <= 0 || height <= 0) return (null, null);
+  if (width <= maxDimension && height <= maxDimension) return (null, null);
 
-/// Pure Dart JSON dot/array path extractor supporting expressions such as
-/// `data.text`, `results[].words`, `Response.TextDetections[].DetectedText`,
-/// or `items[0].content`.
-String extractTextByJsonPath(Object? root, String path) {
-  final cleanPath = path.trim();
-  if (root == null || cleanPath.isEmpty) return '';
+  final bool landscape = width >= height;
+  final int longSide = landscape ? width : height;
+  final int shortSide = landscape ? height : width;
 
+  // Standard aspect ratio: scale long side to `maxDimension` when doing so keeps
+  // the short side >= `minReadableShortEdge` (or >= original `shortSide`).
+  final int desiredFloor = shortSide < minReadableShortEdge
+      ? shortSide
+      : minReadableShortEdge;
+  final int scaledShortAtMaxDim = (shortSide * maxDimension) ~/ longSide;
+  int targetLong;
+  int targetShort;
+  if (scaledShortAtMaxDim >= desiredFloor) {
+    targetLong = maxDimension;
+    targetShort = scaledShortAtMaxDim < 1 ? 1 : scaledShortAtMaxDim;
+  } else {
+    // Tall/wide stitched screenshot: keep short side at `desiredFloor` (up to
+    // `min(shortSide, 1080)`), capped only by `maxTextureEdge` on the long side.
+    final int idealLong = (longSide * desiredFloor) ~/ shortSide;
+    if (idealLong <= maxTextureEdge) {
+      targetShort = desiredFloor;
+      targetLong = idealLong;
+    } else {
+      targetLong = maxTextureEdge;
+      final int cappedShort = (shortSide * maxTextureEdge) ~/ longSide;
+      targetShort = cappedShort < 1 ? 1 : cappedShort;
+    }
+  }
+
+  return landscape ? (targetLong, targetShort) : (targetShort, targetLong);
+}
+
+final RegExp _multiBracketSegmentPattern = RegExp(
+  r'^([^\[\]]*)((?:\[\d*\])*)$',
+);
+final RegExp _singleBracketTokenPattern = RegExp(r'\[(\d*)\]');
+
+final class _ParsedPathSegment {
+  const _ParsedPathSegment(this.key, this.brackets);
+  final String key;
+
+  /// `null` means `[]` (all elements); non-null `>= 0` means `[idx]`.
+  final List<int?> brackets;
+}
+
+List<_ParsedPathSegment>? _parseJsonPathSegments(String cleanPath) {
   final rawSegments = cleanPath
       .split('.')
       .map((s) => s.trim())
       .where((s) => s.isNotEmpty)
       .toList(growable: false);
-  if (rawSegments.isEmpty) return '';
+  if (rawSegments.isEmpty) return null;
+  final out = <_ParsedPathSegment>[];
+  for (final seg in rawSegments) {
+    final m = _multiBracketSegmentPattern.firstMatch(seg);
+    if (m == null) return null;
+    final key = m.group(1) ?? '';
+    final bracketChain = m.group(2) ?? '';
+    if (key.isEmpty && bracketChain.isEmpty) return null;
+    final brackets = <int?>[];
+    for (final bm in _singleBracketTokenPattern.allMatches(bracketChain)) {
+      final rawIdx = bm.group(1) ?? '';
+      if (rawIdx.isEmpty) {
+        brackets.add(null);
+      } else {
+        final parsed = int.tryParse(rawIdx);
+        if (parsed == null || parsed < 0) return null;
+        brackets.add(parsed);
+      }
+    }
+    out.add(_ParsedPathSegment(key, brackets));
+  }
+  return out;
+}
+
+/// Pure Dart JSON dot & multi-dimensional array path extractor supporting
+/// expressions such as `data.text`, `results[].words`, `result[0][1]`,
+/// `result[][1][0]`, or `Response.TextDetections[].DetectedText` (`P2-4`).
+///
+/// Strictly ignores `num` / `bool` leaves so bounding-box coordinates and
+/// float confidence scores never pollute extracted bill text.
+String extractTextByJsonPath(Object? root, String path) {
+  final cleanPath = path.trim();
+  if (root == null || cleanPath.isEmpty) return '';
+
+  final segments = _parseJsonPathSegments(cleanPath);
+  if (segments == null || segments.isEmpty) return '';
 
   final collected = <String>[];
 
@@ -632,10 +732,8 @@ String extractTextByJsonPath(Object? root, String path) {
       if (s.isNotEmpty) collected.add(s);
       return;
     }
-    if (leaf is num || leaf is bool) {
-      collected.add(leaf.toString());
-      return;
-    }
+    // Never collect `num` or `bool`: OCR bounding boxes `[[12,34],...]` and
+    // confidence scores `0.99` must never be turned into synthetic amount lines.
     if (leaf is List) {
       for (final item in leaf) {
         collectLeaf(item);
@@ -647,29 +745,33 @@ String extractTextByJsonPath(Object? root, String path) {
           leaf['text'] ??
           leaf['words'] ??
           leaf['DetectedText'] ??
-          leaf['content'];
+          leaf['content'] ??
+          leaf['line'];
       if (direct != null) {
         collectLeaf(direct);
       }
     }
   }
 
+  late void Function(
+    Object? target,
+    List<int?> brackets,
+    int bracketIdx,
+    int nextSegIndex,
+  )
+  walkBrackets;
+
   void walk(Object? current, int segIndex) {
     if (current == null) return;
-    if (segIndex >= rawSegments.length) {
+    if (segIndex >= segments.length) {
       collectLeaf(current);
       return;
     }
-    final seg = rawSegments[segIndex];
-    final m = _pathSegmentPattern.firstMatch(seg);
-    if (m == null) return;
-    final key = m.group(1) ?? '';
-    final bracket = m.group(2); // null = no brackets, '' = [], '0' = [0]
-
+    final seg = segments[segIndex];
     Object? target = current;
-    if (key.isNotEmpty) {
+    if (seg.key.isNotEmpty) {
       if (target is Map) {
-        target = target[key];
+        target = target[seg.key];
       } else if (target is List) {
         for (final el in target) {
           walk(el, segIndex);
@@ -680,26 +782,250 @@ String extractTextByJsonPath(Object? root, String path) {
       }
     }
     if (target == null) return;
-
-    if (bracket != null) {
-      if (target is! List) return;
-      if (bracket.isEmpty) {
-        for (final el in target) {
-          walk(el, segIndex + 1);
-        }
-      } else {
-        final idx = int.tryParse(bracket);
-        if (idx != null && idx >= 0 && idx < target.length) {
-          walk(target[idx], segIndex + 1);
-        }
-      }
-    } else {
-      walk(target, segIndex + 1);
-    }
+    walkBrackets(target, seg.brackets, 0, segIndex + 1);
   }
+
+  walkBrackets =
+      (Object? target, List<int?> brackets, int bracketIdx, int nextSegIndex) {
+        if (target == null) return;
+        if (bracketIdx >= brackets.length) {
+          walk(target, nextSegIndex);
+          return;
+        }
+        if (target is! List) return;
+        final idx = brackets[bracketIdx];
+        if (idx == null) {
+          for (final el in target) {
+            walkBrackets(el, brackets, bracketIdx + 1, nextSegIndex);
+          }
+        } else if (idx >= 0 && idx < target.length) {
+          walkBrackets(target[idx], brackets, bracketIdx + 1, nextSegIndex);
+        }
+      };
 
   walk(root, 0);
   return collected.join('\n').trim();
+}
+
+bool _isAuthBusinessErrorCode(Object? rawCode, String msgLower) {
+  final codeStr = rawCode?.toString().trim().toLowerCase() ?? '';
+  if (const {
+    '401',
+    '403',
+    '100',
+    '110',
+    '111',
+    '3302',
+    'invalid_api_key',
+    'unauthorized',
+    'forbidden',
+    'authentication_error',
+    'permission_denied',
+  }.contains(codeStr)) {
+    return true;
+  }
+  return msgLower.contains('api key') ||
+      msgLower.contains('apikey') ||
+      msgLower.contains('access token') ||
+      msgLower.contains('unauthorized') ||
+      msgLower.contains('unauthenticated') ||
+      msgLower.contains('鉴权') ||
+      msgLower.contains('密钥');
+}
+
+/// Throws [Failure] when an HTTP 200 JSON payload actually encodes a vendor
+/// business/auth error (e.g. Baidu `{"error_code":110,"error_msg":"..."}`,
+/// Tencent `{"Response":{"Error":...}}`, OpenAI `{"error":{...}}`, or generic
+/// `{"code":401,"msg":"invalid api key"}`) (`P1-7`).
+void throwIfHttpApiBusinessError(
+  Object? decoded, {
+  required String serviceLabel,
+}) {
+  if (decoded is! Map) return;
+
+  void failWith(Object? rawCode, Object? rawMsg) {
+    final msg = (rawMsg?.toString().trim() ?? '');
+    final msgLower = msg.toLowerCase();
+    final isAuth = _isAuthBusinessErrorCode(rawCode, msgLower);
+    final detail = msg.isNotEmpty
+        ? msg
+        : (rawCode != null ? '错误码 $rawCode' : '接口返回业务错误');
+    throw Failure(
+      isAuth ? FailureCode.authRequired : FailureCode.validation,
+      '$serviceLabel返回错误：$detail',
+    );
+  }
+
+  final errObj = decoded['error'];
+  if (errObj is Map) {
+    failWith(
+      errObj['code'] ?? errObj['type'] ?? errObj['status'],
+      errObj['message'] ?? errObj['msg'] ?? errObj['detail'],
+    );
+  } else if (errObj is String && errObj.trim().isNotEmpty) {
+    failWith(decoded['code'] ?? decoded['status'], errObj);
+  } else if (errObj == true) {
+    failWith(
+      decoded['code'],
+      decoded['message'] ?? decoded['msg'] ?? decoded['reason'],
+    );
+  }
+
+  final resp = decoded['Response'];
+  if (resp is Map && resp['Error'] is Map) {
+    final tErr = resp['Error'] as Map;
+    failWith(tErr['Code'], tErr['Message']);
+  }
+
+  for (final errCodeKey in const ['error_code', 'errcode', 'err_no', 'errno']) {
+    final raw = decoded[errCodeKey];
+    if (raw == null) continue;
+    final asInt = raw is int ? raw : int.tryParse(raw.toString().trim());
+    if ((asInt != null && asInt != 0) ||
+        (asInt == null &&
+            raw.toString().trim().isNotEmpty &&
+            raw.toString().trim() != '0')) {
+      failWith(
+        raw,
+        decoded['error_msg'] ??
+            decoded['errmsg'] ??
+            decoded['err_msg'] ??
+            decoded['message'] ??
+            decoded['msg'],
+      );
+    }
+  }
+
+  if (decoded['success'] == false || decoded['ok'] == false) {
+    failWith(
+      decoded['code'] ?? decoded['status'],
+      decoded['message'] ?? decoded['msg'] ?? decoded['error_msg'],
+    );
+  }
+
+  final rawCode = decoded['code'] ?? decoded['status_code'] ?? decoded['ret'];
+  if (rawCode != null) {
+    final codeInt = rawCode is int
+        ? rawCode
+        : int.tryParse(rawCode.toString().trim());
+    // `0`, `200`, and Umi-OCR `100`/`101` are success codes; `< 0` or `>= 400`
+    // (or non-zero accompanied by explicit error message) are business failures.
+    if (codeInt != null) {
+      if (codeInt < 0 || codeInt >= 400) {
+        failWith(
+          codeInt,
+          decoded['message'] ??
+              decoded['msg'] ??
+              decoded['detail'] ??
+              decoded['error_msg'],
+        );
+      } else if (codeInt != 0 &&
+          codeInt != 200 &&
+          codeInt != 100 &&
+          codeInt != 101 &&
+          (decoded['error_msg'] != null ||
+              decoded['err_msg'] != null ||
+              decoded['errmsg'] != null)) {
+        failWith(
+          codeInt,
+          decoded['error_msg'] ?? decoded['err_msg'] ?? decoded['errmsg'],
+        );
+      }
+    }
+  }
+}
+
+bool _jsonPathContainerExists(Object? root, String cleanPath) {
+  final segments = _parseJsonPathSegments(cleanPath);
+  if (segments == null || segments.isEmpty || root == null) return false;
+  final first = segments.first;
+  if (first.key.isEmpty) return root is List;
+  return root is Map && root.containsKey(first.key);
+}
+
+/// Validates an HTTP OCR `testEndpoint` probe JSON response (`1x1` blank PNG):
+/// 1. Rejects HTTP 200 business/auth error envelopes (`throwIfHttpApiBusinessError`);
+/// 2. Requires either the user's [responseTextPath] container or a recognized
+///    OCR schema field (`text`, `words_result`, `results`, `result`, `data`,
+///    `lines`, `TextDetections`, `Response.TextDetections`, `choices`), so
+///    arbitrary unrelated JSON endpoints (`{}` or `httpbin.org/json`) never
+///    report false-positive connectivity (`P1-7`).
+void validateOcrProbeJsonResponse(
+  Object? decoded, {
+  String responseTextPath = '',
+}) {
+  throwIfHttpApiBusinessError(decoded, serviceLabel: 'OCR 接口');
+  if (decoded is! Map && decoded is! List) {
+    throw const Failure(FailureCode.validation, 'OCR 接口响应格式不受支持');
+  }
+  final customPath = responseTextPath.trim();
+  if (customPath.isNotEmpty) {
+    if (!_jsonPathContainerExists(decoded, customPath)) {
+      throw Failure(FailureCode.validation, 'OCR 接口响应未包含指定路径字段「$customPath」');
+    }
+    return;
+  }
+  if (decoded is List) return;
+  final map = decoded as Map;
+  const knownKeys = <String>[
+    'text',
+    'words_result',
+    'results',
+    'result',
+    'data',
+    'lines',
+    'TextDetections',
+    'choices',
+    'blocks',
+    'pages',
+    'items',
+    'content',
+    'ocr_lines',
+  ];
+  for (final k in knownKeys) {
+    if (map.containsKey(k)) return;
+  }
+  final resp = map['Response'];
+  if (resp is Map &&
+      (resp.containsKey('TextDetections') || resp.containsKey('Detections'))) {
+    return;
+  }
+  throw const Failure(
+    FailureCode.validation,
+    'OCR 接口虽返回 JSON，但未包含已知识别结果字段（请检查接口地址或配置响应文本路径）',
+  );
+}
+
+/// Validates a Custom Speech `/audio/transcriptions` JSON payload and returns
+/// the extracted transcript text (`P1-7`).
+String validateSpeechJsonEnvelope(Object? decoded) {
+  throwIfHttpApiBusinessError(decoded, serviceLabel: '语音接口');
+  if (decoded is! Map) {
+    throw const Failure(FailureCode.validation, '语音接口响应格式不受支持');
+  }
+  if (decoded.containsKey('text') ||
+      decoded.containsKey('result') ||
+      decoded.containsKey('transcript') ||
+      decoded.containsKey('results')) {
+    return (decoded['text'] ??
+                decoded['result'] ??
+                decoded['transcript'] ??
+                decoded['results'])
+            ?.toString() ??
+        '';
+  }
+  final data = decoded['data'];
+  if (data is Map &&
+      (data.containsKey('text') ||
+          data.containsKey('result') ||
+          data.containsKey('transcript'))) {
+    return (data['text'] ?? data['result'] ?? data['transcript'])?.toString() ??
+        '';
+  }
+  throw const Failure(
+    FailureCode.validation,
+    '语音接口响应缺少识别文本字段（text / result），请检查接口地址与鉴权配置',
+  );
 }
 
 /// Extracts recognized plain text from common HTTP OCR JSON payloads (`F-021`),
@@ -718,6 +1044,7 @@ String extractTextFromOcrJsonResponse(
   } on FormatException {
     throw const Failure(FailureCode.validation, 'OCR 接口返回的不是有效 JSON');
   }
+  throwIfHttpApiBusinessError(decoded, serviceLabel: 'OCR 接口');
 
   final customPath = responseTextPath.trim();
   if (customPath.isNotEmpty) {

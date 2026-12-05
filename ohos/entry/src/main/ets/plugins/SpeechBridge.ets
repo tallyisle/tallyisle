@@ -116,6 +116,7 @@ export class SpeechBridge implements MethodCallHandler {
   private pcmChunks: Array<Uint8Array> = [];
   private pcmByteLength: number = 0;
   private wavRecording: boolean = false;
+  private sessionGen: number = 0;
 
   constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -129,12 +130,13 @@ export class SpeechBridge implements MethodCallHandler {
   }
 
   detach(): void {
+    this.sessionGen += 1;
     if (this.channel != null) {
       this.channel.setMethodCallHandler(null);
       this.channel = null;
     }
-    this.cancelListeningSync();
-    this.cancelWavSync();
+    this.cancelListeningSync(false);
+    this.cancelWavSync(false);
   }
 
   shutdown(): void {
@@ -241,14 +243,19 @@ export class SpeechBridge implements MethodCallHandler {
       );
       return;
     }
+    const myGen: number = ++this.sessionGen;
     const granted: boolean = await this.ensureMicPermission();
+    if (myGen !== this.sessionGen) {
+      result.success(false);
+      return;
+    }
     if (!granted) {
       result.error('PERMISSION_DENIED', '未获得麦克风权限，请在系统设置中授权', null);
       return;
     }
 
-    this.cancelWavSync();
-    this.cancelListeningSync();
+    this.cancelWavSync(false);
+    this.cancelListeningSync(false);
 
     try {
       const extraInit: Record<string, Object> = {
@@ -262,6 +269,14 @@ export class SpeechBridge implements MethodCallHandler {
       };
       const engine: speechRecognizer.SpeechRecognitionEngine =
         await speechRecognizer.createEngine(initParams);
+      if (myGen !== this.sessionGen) {
+        try {
+          engine.shutdown();
+        } catch (_err) {
+        }
+        result.success(false);
+        return;
+      }
       const sessionId: string = `ti_${Date.now()}`;
       this.sttEngine = engine;
       this.sttSessionId = sessionId;
@@ -287,7 +302,7 @@ export class SpeechBridge implements MethodCallHandler {
       engine.startListening(startParams);
       result.success(true);
     } catch (_err) {
-      this.cancelListeningSync();
+      this.cancelListeningSync(false);
       Log.w(TAG, 'CoreSpeechKit engine unavailable on current device/emulator');
       result.error(
         'UNSUPPORTED',
@@ -363,7 +378,10 @@ export class SpeechBridge implements MethodCallHandler {
     this.channel?.invokeMethod('onSpeechError', errMap);
   }
 
-  private cancelListeningSync(): void {
+  private cancelListeningSync(bumpGen: boolean = true): void {
+    if (bumpGen) {
+      this.sessionGen += 1;
+    }
     this.sttActive = false;
     this.lastTranscript = '';
     const engine: speechRecognizer.SpeechRecognitionEngine | null = this.sttEngine;
@@ -392,14 +410,23 @@ export class SpeechBridge implements MethodCallHandler {
   }
 
   private async handleStartWavRecording(result: MethodResult): Promise<void> {
+    const myGen: number = ++this.sessionGen;
     const granted: boolean = await this.ensureMicPermission();
+    if (myGen !== this.sessionGen) {
+      result.success(false);
+      return;
+    }
     if (!granted) {
       result.error('PERMISSION_DENIED', '未获得麦克风权限，请在系统设置中授权', null);
       return;
     }
 
-    this.cancelListeningSync();
+    this.cancelListeningSync(false);
     await this.releaseCapturerAsync();
+    if (myGen !== this.sessionGen) {
+      result.success(false);
+      return;
+    }
 
     try {
       const streamInfo: audio.AudioStreamInfo = {
@@ -417,13 +444,21 @@ export class SpeechBridge implements MethodCallHandler {
         capturerInfo: capturerInfo,
       };
       const cap: audio.AudioCapturer = await audio.createAudioCapturer(options);
+      if (myGen !== this.sessionGen) {
+        try {
+          await cap.release();
+        } catch (_err) {
+        }
+        result.success(false);
+        return;
+      }
       this.pcmChunks = [];
       this.pcmByteLength = 0;
       this.wavRecording = true;
       this.capturer = cap;
 
       cap.on('readData', (buffer: ArrayBuffer): void => {
-        if (!this.wavRecording || buffer.byteLength <= 0) {
+        if (!this.wavRecording || myGen !== this.sessionGen || buffer.byteLength <= 0) {
           return;
         }
         if (this.pcmByteLength + buffer.byteLength <= MAX_PCM_BYTES) {
@@ -437,14 +472,24 @@ export class SpeechBridge implements MethodCallHandler {
       });
 
       await cap.start();
+      if (myGen !== this.sessionGen) {
+        await this.releaseCapturerAsync();
+        result.success(false);
+        return;
+      }
       result.success(true);
     } catch (_err) {
       await this.releaseCapturerAsync();
+      if (myGen !== this.sessionGen) {
+        result.success(false);
+        return;
+      }
       result.error('AUDIO_START_FAILED', '无法启动麦克风录音，请检查录音权限与设备', null);
     }
   }
 
   private async handleStopWavRecording(result: MethodResult): Promise<void> {
+    this.sessionGen += 1;
     this.wavRecording = false;
     const chunks: Array<Uint8Array> = this.pcmChunks;
     const totalBytes: number = this.pcmByteLength;
@@ -452,7 +497,7 @@ export class SpeechBridge implements MethodCallHandler {
     this.pcmByteLength = 0;
     await this.releaseCapturerAsync();
 
-    if (totalBytes <= 0) {
+    if (totalBytes < 3200) {
       result.error('EMPTY_AUDIO', '未采集到有效语音，请按住说话稍长一些', null);
       return;
     }
@@ -460,7 +505,10 @@ export class SpeechBridge implements MethodCallHandler {
     result.success(wavBytes);
   }
 
-  private cancelWavSync(): void {
+  private cancelWavSync(bumpGen: boolean = true): void {
+    if (bumpGen) {
+      this.sessionGen += 1;
+    }
     this.wavRecording = false;
     this.pcmChunks = [];
     this.pcmByteLength = 0;

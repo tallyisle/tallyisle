@@ -66,6 +66,7 @@ private final class DocumentPickerDelegateBox: NSObject,
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    excludeDatabaseDirectoryFromBackup()
     let ok = super.application(application, didFinishLaunchingWithOptions: launchOptions)
     // Always instantiate ReminderBridge before didFinishLaunchingWithOptions returns
     // so UNUserNotificationCenter.current().delegate is active on UIScene cold launch.
@@ -82,6 +83,7 @@ private final class DocumentPickerDelegateBox: NSObject,
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+    excludeDatabaseDirectoryFromBackup()
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     let messenger = engineBridge.applicationRegistrar.messenger()
     registerFileChannel(messenger: messenger)
@@ -894,5 +896,25 @@ private final class DocumentPickerDelegateBox: NSObject,
       return fallback
     }
     return cleaned
+  }
+
+  private func excludeDatabaseDirectoryFromBackup() {
+    let fm = FileManager.default
+    guard var dataDir = try? fm.url(
+      for: .applicationSupportDirectory,
+      in: .userDomainMask,
+      appropriateFor: nil,
+      create: true
+    ).appendingPathComponent("data", isDirectory: true) else {
+      return
+    }
+    try? fm.createDirectory(at: dataDir, withIntermediateDirectories: true)
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try? dataDir.setResourceValues(values)
+    var dbFile = dataDir.appendingPathComponent("tallyisle.sqlite", isDirectory: false)
+    if fm.fileExists(atPath: dbFile.path) {
+      try? dbFile.setResourceValues(values)
+    }
   }
 }

@@ -282,6 +282,15 @@ final class PendingAutoBillDraftOpenNotifier
   }
 
   void clear() => consume();
+
+  /// Bumps `seq` while preserving an active pending `draftId`/`captureId` so
+  /// `AutoBillPage` re-evaluates `resolveDraftIdForCaptureId` after background
+  /// capture ingestion completes (`P1-6.3`).
+  void bumpIfPending() {
+    if (state.draftId == null && state.captureId == null) return;
+    _seq++;
+    state = (seq: _seq, draftId: state.draftId, captureId: state.captureId);
+  }
 }
 
 final pendingAutoBillDraftOpenProvider =
@@ -329,6 +338,14 @@ final customRegexRulesProvider = StreamProvider<List<CustomRegexExtractRule>>((
         ..where((t) => t.key.equals(autoBillSettingsPreferenceKey)))
       .watchSingleOrNull()
       .map((row) => parseCustomRegexRulesFromSettingsJson(row?.value));
+});
+
+final autoBillRecentCapturesSigProvider = StreamProvider<int>((ref) async* {
+  final db = await ref.watch(databaseProvider.future);
+  yield* (db.select(db.preferences)
+        ..where((t) => t.key.equals('auto_bill_recent_captures')))
+      .watchSingleOrNull()
+      .map((row) => row?.value.hashCode ?? 0);
 });
 
 final aiBillParserConfigProvider = StreamProvider<AiBillParserConfig>((
@@ -382,8 +399,7 @@ final speechEngineConfigProvider = StreamProvider<SpeechEngineConfig>((
 /// (mobile / HarmonyOS) or via a configured custom HTTP STT endpoint + WAV capture
 /// (including on Windows / Linux / macOS desktop!).
 final speechInputAvailableProvider = FutureProvider<bool>((ref) async {
-  final config =
-      ref.watch(speechEngineConfigProvider).value ?? const SpeechEngineConfig();
+  final config = await ref.watch(speechEngineConfigProvider.future);
   final bridge = ref.watch(speechBridgeProvider);
   if (config.mode == SpeechEngineMode.customHttp) {
     if (!config.isCustomHttpConfigured) return false;

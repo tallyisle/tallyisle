@@ -7,6 +7,7 @@ import 'auto_map_rules.dart'
     show
         AutoBillCaptureStrictness,
         defaultAutoBillMonitoredPackages,
+        detectExplicitPaymentCurrency,
         normalizeAutoBillExcludedKeywords,
         normalizeAutoBillMonitoredPackages;
 import 'url_scheme_rules.dart' show parseUrlDateTimeMs, parseUrlMoney;
@@ -358,7 +359,7 @@ bool isAutoBillPackageMonitored(String? pkg, AutoBillSettings settings) =>
 // Shared HTTP custom headers & rune truncation helpers
 // ---------------------------------------------------------------------------
 
-const int maxAiCustomPromptLength = 500;
+const int maxAiCustomPromptLength = 1000;
 const int maxCustomHttpHeaderCount = 20;
 
 final RegExp _httpHeaderTokenPattern = RegExp(
@@ -597,7 +598,7 @@ final class AiBillParserConfig {
   final bool fallbackOnly;
   final int timeoutSeconds;
 
-  /// Optional user bookkeeping habit guidance (max 500 runes).
+  /// Optional user bookkeeping habit guidance (max 1,000 runes).
   final String customPrompt;
 
   /// Optional custom HTTP headers sent with AI requests.
@@ -620,55 +621,71 @@ final class AiBillParserConfig {
 
   String get statusLabel => isConfigured ? '已配置' : '未配置';
 
-  /// Resolves the protocol-specific request URI idempotently.
+  /// Resolves the protocol-specific request URI idempotently while preserving
+  /// any query parameters (e.g. Azure `?api-version=...`) and fragments (`P1-7`).
   Uri resolveEndpointUri() {
-    var base = baseUrl.trim();
-    while (base.endsWith('/')) {
-      base = base.substring(0, base.length - 1);
+    final trimmed = baseUrl.trim();
+    final parsed = Uri.tryParse(trimmed);
+    if (parsed == null || !parsed.hasAuthority) {
+      var base = trimmed;
+      while (base.endsWith('/')) {
+        base = base.substring(0, base.length - 1);
+      }
+      return Uri.parse('$base/v1/chat/completions');
     }
-    final lower = base.toLowerCase();
+
+    var basePath = parsed.path;
+    while (basePath.length > 1 && basePath.endsWith('/')) {
+      basePath = basePath.substring(0, basePath.length - 1);
+    }
+    if (basePath == '/') basePath = '';
+    final lowerPath = basePath.toLowerCase();
+
+    final String nextPath;
     switch (protocol) {
       case AiApiProtocol.openaiCompatible:
-        if (lower.endsWith('/chat/completions')) {
-          return Uri.parse(base);
+        if (lowerPath.endsWith('/chat/completions')) {
+          nextPath = basePath;
+        } else if (basePath.isEmpty) {
+          nextPath = '/v1/chat/completions';
+        } else {
+          nextPath = '$basePath/chat/completions';
         }
-        final parsed = Uri.tryParse(base);
-        if (parsed != null && (parsed.path.isEmpty || parsed.path == '/')) {
-          return Uri.parse('$base/v1/chat/completions');
-        }
-        return Uri.parse('$base/chat/completions');
       case AiApiProtocol.anthropicMessages:
-        if (lower.endsWith('/messages')) {
-          return Uri.parse(base);
+        if (lowerPath.endsWith('/messages')) {
+          nextPath = basePath;
+        } else if (lowerPath.endsWith('/v1')) {
+          nextPath = '$basePath/messages';
+        } else {
+          nextPath = '$basePath/v1/messages';
         }
-        if (lower.endsWith('/v1')) {
-          return Uri.parse('$base/messages');
-        }
-        return Uri.parse('$base/v1/messages');
       case AiApiProtocol.geminiGenerateContent:
-        if (lower.contains(':generatecontent')) {
-          return Uri.parse(base);
+        if (lowerPath.contains(':generatecontent')) {
+          nextPath = basePath;
+        } else {
+          var cleanModel = model.trim();
+          if (cleanModel.startsWith('models/')) {
+            cleanModel = cleanModel.substring('models/'.length);
+          }
+          if (cleanModel.isEmpty) cleanModel = 'gemini-2.0-flash';
+          final encodedModel = Uri.encodeComponent(cleanModel);
+          if (lowerPath.endsWith('/v1beta') || lowerPath.endsWith('/v1')) {
+            nextPath = '$basePath/models/$encodedModel:generateContent';
+          } else {
+            nextPath = '$basePath/v1beta/models/$encodedModel:generateContent';
+          }
         }
-        var cleanModel = model.trim();
-        if (cleanModel.startsWith('models/')) {
-          cleanModel = cleanModel.substring('models/'.length);
-        }
-        if (cleanModel.isEmpty) cleanModel = 'gemini-2.0-flash';
-        final encodedModel = Uri.encodeComponent(cleanModel);
-        if (lower.endsWith('/v1beta') || lower.endsWith('/v1')) {
-          return Uri.parse('$base/models/$encodedModel:generateContent');
-        }
-        return Uri.parse('$base/v1beta/models/$encodedModel:generateContent');
       case AiApiProtocol.ollamaChat:
-        if (lower.endsWith('/api/chat') ||
-            lower.endsWith('/chat/completions')) {
-          return Uri.parse(base);
+        if (lowerPath.endsWith('/api/chat') ||
+            lowerPath.endsWith('/chat/completions')) {
+          nextPath = basePath;
+        } else if (lowerPath.endsWith('/api')) {
+          nextPath = '$basePath/chat';
+        } else {
+          nextPath = '$basePath/api/chat';
         }
-        if (lower.endsWith('/api')) {
-          return Uri.parse('$base/chat');
-        }
-        return Uri.parse('$base/api/chat');
     }
+    return parsed.replace(path: nextPath);
   }
 
   /// Resolves `<baseUrl>/chat/completions` (or the active protocol endpoint).
@@ -844,6 +861,9 @@ final class SmartBillParseResult {
     this.confidence = SmartBillConfidence.medium,
     required this.rawText,
     this.source = 'nlp',
+    this.explicitCurrency,
+    this.assetAmbiguous = false,
+    this.toAssetAmbiguous = false,
   });
 
   final int recordType;
@@ -862,6 +882,10 @@ final class SmartBillParseResult {
 
   /// `'nlp'` (offline colloquial rules) or `'ai'` (user AI endpoint).
   final String source;
+
+  final String? explicitCurrency;
+  final bool assetAmbiguous;
+  final bool toAssetAmbiguous;
 
   /// Merchant-like display text (same as [remark]; may be empty).
   String get merchant => remark;
@@ -1388,7 +1412,7 @@ _TimeResult _resolveTime(String text, int nowMs) {
 // ---------------------------------------------------------------------------
 
 final RegExp _transferCue = RegExp(
-  r'转到|转入到|转账到|转存到|转存|还款到|还信用卡|信用卡还款|还花呗|还白条|提现到|提现至|零钱提现|转入余额宝|转入零钱通|充值到',
+  r'转到|转入到|转账到|转存到|转存|还款到|还信用卡|信用卡还款|还花呗|还白条|还[^\n，,。0-9]{1,10}(?:信用卡|贷记卡|花呗|白条)|提现到|提现至|零钱提现|转入余额宝|转入零钱通|充值到',
 );
 final RegExp _expenseOverrideCue = RegExp(
   r'(?:还|付|交|扣|扣收|支付|偿还)[^\n，,。]{0,10}利息|(?:房贷|车贷|贷款|信用卡|分期|借款|花呗|白条|借呗|微粒贷|网贷|透支|逾期)利息|利息(?:支出|扣款|费用)|罚息|(?:垫付|先垫|先付|代付|花了|付了|支付)[^\n，,。]{0,10}报销|(?:发|包|随|送)[^\n，,。]{0,8}红包|给[^\n，,。]{0,8}发(?:工资|薪水|薪资|奖金|红包)|发(?:工资|薪水|薪资|奖金)[^\n，,。]{0,6}给(?!我|自己|本人)|退回[^\n，,。]{0,10}给(?!我|自己|本人)',
@@ -1398,8 +1422,8 @@ final RegExp _incomeCue = RegExp(
 );
 
 int _detectNlpDirection(String text) {
-  if (_transferCue.hasMatch(text)) return RecordType.transfer;
   if (_expenseOverrideCue.hasMatch(text)) return RecordType.expense;
+  if (_transferCue.hasMatch(text)) return RecordType.transfer;
   if (_incomeCue.hasMatch(text)) return RecordType.income;
   return RecordType.expense;
 }
@@ -1469,11 +1493,16 @@ const Map<String, List<String>> _assetAliases = {
 };
 
 final class _AssetHit {
-  const _AssetHit(this.name, this.start, this.end);
+  const _AssetHit(this.name, this.start, this.end, {this.ambiguous = false});
   final String name;
   final int start;
   final int end;
+  final bool ambiguous;
 }
+
+final RegExp _nonCardTailPrefixInNlp = RegExp(
+  r'(?:取餐|取件|提货|核销|排队|叫号|桌|座位|手机|电话|客服|订单|单|流水|凭证)(?:号|码|编号)?\s*$',
+);
 
 bool _isCreditLikeLabel(String label) =>
     label.contains('信用') ||
@@ -1529,7 +1558,8 @@ List<_AssetHit> _findAssetHits(String text, List<String> assetNames) {
       final wantsDebit = _isDebitLikeLabel(rawSpan);
       final aliases = _assetAliases[token] ?? [token];
       final matchingNames = <String>[];
-      for (final name in sortedNames.reversed) {
+      // Iterate longest-first (`sortedNames`) to match `matchFundingAssetByHint`.
+      for (final name in sortedNames) {
         final ln = name.toLowerCase();
         if (ln.contains('零钱通') && token != '零钱通') continue;
         final aliasHit =
@@ -1543,24 +1573,53 @@ List<_AssetHit> _findAssetHits(String text, List<String> assetNames) {
       }
 
       String? mapped;
+      var isAmbiguous = false;
       if (matchingNames.isNotEmpty) {
-        if (wantsDebit) {
-          mapped =
-              matchingNames.where(_isDebitLikeLabel).firstOrNull ??
-              matchingNames.first;
+        final exact = matchingNames
+            .where((n) => n.toLowerCase() == rawSpan.toLowerCase())
+            .firstOrNull;
+        if (exact != null) {
+          mapped = exact;
+        } else if (wantsDebit) {
+          final debitFiltered = matchingNames.where(_isDebitLikeLabel).toList();
+          if (debitFiltered.isNotEmpty) {
+            mapped = debitFiltered.first;
+            isAmbiguous = debitFiltered.length > 1;
+          } else {
+            mapped = matchingNames.first;
+            isAmbiguous = matchingNames.length > 1;
+          }
         } else {
           mapped = matchingNames.first;
+          isAmbiguous = matchingNames.length > 1;
         }
       }
-      hits.add(_AssetHit(mapped ?? rawSpan, idx, end));
+      hits.add(_AssetHit(mapped ?? rawSpan, idx, end, ambiguous: isAmbiguous));
     }
   }
 
-  final tailNo = RegExp(r'尾号\s*(\d{4})').firstMatch(text);
-  if (tailNo != null && !overlaps(tailNo.start, tailNo.end)) {
+  for (final tailNo in RegExp(r'尾号\s*(\d{4})(?!\d)').allMatches(text)) {
+    if (overlaps(tailNo.start, tailNo.end)) continue;
+    final prefix = text.substring(0, tailNo.start);
+    if (_nonCardTailPrefixInNlp.hasMatch(prefix)) continue;
     final digits = tailNo.group(1)!;
-    final byTail = sortedNames.where((n) => n.contains(digits)).firstOrNull;
-    hits.add(_AssetHit(byTail ?? '尾号$digits', tailNo.start, tailNo.end));
+    final tailMatches = sortedNames.where((n) => n.contains(digits)).toList();
+    // Only pre-bind a name when unique; if >= 2 cards in `assetNames` share the
+    // same tail, emit an empty hint (`assetHint == null`) with `ambiguous: true`
+    // (`P1-3.2`). When 0 `assetNames` contain the digits, emit `尾号XXXX` with
+    // `ambiguous: true` so `ti_bank_card` lookup can still prefill without auto-confirming.
+    final resolvedTailName = tailMatches.length == 1
+        ? tailMatches.single
+        : (tailMatches.isEmpty ? '尾号$digits' : '');
+    hits.add(
+      _AssetHit(
+        resolvedTailName,
+        tailNo.start,
+        tailNo.end,
+        ambiguous: tailMatches.length != 1,
+      ),
+    );
+    break;
   }
 
   hits.sort((a, b) => a.start.compareTo(b.start));
@@ -1568,9 +1627,49 @@ List<_AssetHit> _findAssetHits(String text, List<String> assetNames) {
 }
 
 final class _ResolvedColloquialTransfer {
-  const _ResolvedColloquialTransfer({this.fromAsset, this.toAsset});
+  const _ResolvedColloquialTransfer({
+    this.fromAsset,
+    this.toAsset,
+    this.fromAmbiguous = false,
+    this.toAmbiguous = false,
+  });
   final String? fromAsset;
   final String? toAsset;
+  final bool fromAmbiguous;
+  final bool toAmbiguous;
+}
+
+final RegExp _externalThirdPartyExpenseCue = RegExp(
+  r'(?:交|付|缴)(?:房租|水电|电费|水费|燃气|物业|学费|押金|货款|定金)|买[^\s，,。0-9]{1,8}',
+);
+
+bool _hasExternalThirdPartyPayee(
+  String textWithoutAmountSpaces,
+  List<_AssetHit> assetHits,
+) {
+  if (_externalThirdPartyExpenseCue.hasMatch(textWithoutAmountSpaces)) {
+    return true;
+  }
+  final payeePattern = RegExp(
+    r'(?:给|付给|转给|打给|汇给)\s*(?!我|自己|本人)([^\s，,。；;0-9]{1,10})',
+  );
+  for (final m in payeePattern.allMatches(textWithoutAmountSpaces)) {
+    final targetSpanStart = m.start;
+    final targetSpanEnd = m.end;
+    final overlapsAsset = assetHits.any(
+      (h) => targetSpanStart < h.end && targetSpanEnd > h.start,
+    );
+    if (overlapsAsset) continue;
+    final who = (m.group(1) ?? '').trim();
+    if (who.isEmpty) continue;
+    if (RegExp(
+      r'^(?:信用卡|储蓄卡|借记卡|贷记卡|银行卡|工资卡|花呗|白条|余额宝|零钱通|微信|支付宝|现金|卡|账户)',
+    ).hasMatch(who)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
 }
 
 _ResolvedColloquialTransfer? _resolveColloquialTransfer(
@@ -1579,6 +1678,9 @@ _ResolvedColloquialTransfer? _resolveColloquialTransfer(
   bool hasExplicitTransferCue,
 ) {
   if (_expenseOverrideCue.hasMatch(textWithoutAmountSpaces)) {
+    return null;
+  }
+  if (_hasExternalThirdPartyPayee(textWithoutAmountSpaces, assetHits)) {
     return null;
   }
   if (assetHits.length >= 2) {
@@ -1598,13 +1700,15 @@ _ResolvedColloquialTransfer? _resolveColloquialTransfer(
       //    "招行信用卡还款3500从招行储蓄卡扣", "给招行信用卡还款3500用招行储蓄卡"
       if (!hasSourcePrepBefore0 &&
           (RegExp(
-                r'(?:还款|还账|还|充值|充入|充|转入|存入)[\s的]*(?:从|用|拿|由|通过)\s*$',
+                r'(?:还款|还账|还|充值|充入|充|转入|存入)[\s,，、；;的]*(?:从|用|拿|由|通过)\s*$',
               ).hasMatch(between) ||
               (hasTargetPrepBefore0 &&
-                  RegExp(r'(?:从|用|拿|由|通过)\s*$').hasMatch(between)))) {
+                  RegExp(r'[\s,，、；;]*(?:从|用|拿|由|通过)\s*$').hasMatch(between)))) {
         return _ResolvedColloquialTransfer(
           fromAsset: h1.name,
           toAsset: h0.name,
+          fromAmbiguous: h1.ambiguous,
+          toAmbiguous: h0.ambiguous,
         );
       }
 
@@ -1617,6 +1721,8 @@ _ResolvedColloquialTransfer? _resolveColloquialTransfer(
         return _ResolvedColloquialTransfer(
           fromAsset: h0.name,
           toAsset: h1.name,
+          fromAmbiguous: h0.ambiguous,
+          toAmbiguous: h1.ambiguous,
         );
       }
 
@@ -1624,26 +1730,30 @@ _ResolvedColloquialTransfer? _resolveColloquialTransfer(
       //    "用招行储蓄卡还招行信用卡3500", "拿微信给零钱通充200", "从工行卡转2000到建行卡"
       if (hasSourcePrepBefore0 &&
           (RegExp(
-                r'^\s*(?:的|里|里的)?\s*(?:还|还款|还款到|还给|转到|转入到|转账到|转存到|转入|转出到|转给|转账|转|提现到|提现至|提现|充到|充值到|充值给|划转到)\s*(?:到|至|入|给|进)?\s*$',
+                r'^[\s,，、；;：:→\-—]*(?:的|里|里的)?[\s,，、；;]*(?:还|还款|还款到|还给|转到|转入到|转账到|转存到|转入|转出到|转给|转账|转|提现到|提现至|提现|充到|充值到|充值给|划转到)\s*(?:到|至|入|给|进)?\s*$',
               ).hasMatch(between) ||
-              (RegExp(r'^\s*(?:给|向|往)\s*$').hasMatch(between) &&
+              (RegExp(r'^[\s,，、；;]*(?:给|向|往)\s*$').hasMatch(between) &&
                   RegExp(
                     r'^\s*(?:充|充值|转|转入|转账|存|存入|还|还款)',
                   ).hasMatch(after1)))) {
         return _ResolvedColloquialTransfer(
           fromAsset: h0.name,
           toAsset: h1.name,
+          fromAmbiguous: h0.ambiguous,
+          toAmbiguous: h1.ambiguous,
         );
       }
 
-      // 4. Direct forward transfer between two accounts:
-      //    "招行储蓄卡转零钱通1000", "微信零钱提现800到招行卡"
+      // 4. Direct forward transfer between two accounts (supports ASR commas):
+      //    "招行储蓄卡转零钱通1000", "招行储蓄卡，还招行信用卡3500"
       if (RegExp(
-        r'^\s*(?:的|里|里的)?\s*(?:转到|转入到|转账到|转存到|转出到|转入|转出|转给|转账|转存|转|提现到|提现至|提现|充值到|充到|充入|划转到|划转|存到|存入|还款到|还)\s*(?:到|至|入|给|进)?\s*$',
+        r'^[\s,，、；;：:→\-—]*(?:的|里|里的)?[\s,，、；;：:→\-—]*(?:转到|转入到|转账到|转存到|转出到|转入|转出|转给|转账|转存|转|提现到|提现至|提现|充值到|充到|充入|划转到|划转|存到|存入|还款到|还款|还)\s*(?:到|至|入|给|进)?\s*$',
       ).hasMatch(between)) {
         return _ResolvedColloquialTransfer(
           fromAsset: h0.name,
           toAsset: h1.name,
+          fromAmbiguous: h0.ambiguous,
+          toAmbiguous: h1.ambiguous,
         );
       }
     }
@@ -1656,11 +1766,16 @@ _ResolvedColloquialTransfer? _resolveColloquialTransfer(
   final cueIdx = cue?.start ?? 0;
   final after = assetHits.where((h) => h.start >= cueIdx).toList();
   final before = assetHits.where((h) => h.start < cueIdx).toList();
-  final to = after.isNotEmpty ? after.first.name : null;
-  final from = before.isNotEmpty
-      ? before.first.name
-      : assetHits.where((h) => h.name != to).firstOrNull?.name;
-  return _ResolvedColloquialTransfer(fromAsset: from, toAsset: to);
+  final toHit = after.isNotEmpty ? after.first : null;
+  final fromHit = before.isNotEmpty
+      ? before.first
+      : assetHits.where((h) => h.name != toHit?.name).firstOrNull;
+  return _ResolvedColloquialTransfer(
+    fromAsset: fromHit?.name,
+    toAsset: toHit?.name,
+    fromAmbiguous: fromHit?.ambiguous ?? false,
+    toAmbiguous: toHit?.ambiguous ?? false,
+  );
 }
 
 const Map<String, String> _categorySynonyms = {
@@ -1807,22 +1922,37 @@ SmartBillParseResult? parseNaturalLanguageBill(
     (amount.start, amount.end),
     ...time.spans,
   ], fill: ' ');
-  final resolvedTransfer = _resolveColloquialTransfer(
+  final hasExternalPayee = _hasExternalThirdPartyPayee(
     textWithoutAmountSpaces,
     assetHits,
-    baseDirection == RecordType.transfer,
   );
+  final resolvedTransfer = hasExternalPayee
+      ? null
+      : _resolveColloquialTransfer(
+          textWithoutAmountSpaces,
+          assetHits,
+          baseDirection == RecordType.transfer,
+        );
   final recordType = resolvedTransfer != null
       ? RecordType.transfer
-      : baseDirection;
+      : (hasExternalPayee && baseDirection == RecordType.transfer
+            ? RecordType.expense
+            : baseDirection);
 
   String? assetHint;
   String? toAssetHint;
+  var assetAmbiguous = false;
+  var toAssetAmbiguous = false;
   if (recordType == RecordType.transfer) {
-    assetHint = resolvedTransfer?.fromAsset;
-    toAssetHint = resolvedTransfer?.toAsset;
+    final fromRaw = resolvedTransfer?.fromAsset;
+    final toRaw = resolvedTransfer?.toAsset;
+    assetHint = (fromRaw == null || fromRaw.isEmpty) ? null : fromRaw;
+    toAssetHint = (toRaw == null || toRaw.isEmpty) ? null : toRaw;
+    assetAmbiguous = resolvedTransfer?.fromAmbiguous ?? false;
+    toAssetAmbiguous = resolvedTransfer?.toAmbiguous ?? false;
   } else if (assetHits.isNotEmpty) {
-    assetHint = assetHits.first.name;
+    assetHint = assetHits.first.name.isEmpty ? null : assetHits.first.name;
+    assetAmbiguous = assetHits.first.ambiguous;
   }
 
   final (categoryHint, catStart, catEnd) = _findCategoryHint(
@@ -1831,11 +1961,17 @@ SmartBillParseResult? parseNaturalLanguageBill(
     recordType,
   );
 
-  // Remark: drop amount, time words, asset tokens; keep the rest.
+  // Remark: drop amount, time words, and booked asset tokens; keep the rest.
+  final strippedAssetHits =
+      (recordType != RecordType.transfer &&
+          hasExternalPayee &&
+          assetHits.isNotEmpty)
+      ? <_AssetHit>[assetHits.first]
+      : assetHits;
   final baseSpans = <(int, int)>[
     (amount.start, amount.end),
     ...time.spans,
-    for (final h in assetHits) (h.start, h.end),
+    for (final h in strippedAssetHits) (h.start, h.end),
   ];
   final dayAll = [
     for (final m in _dayWordPattern.allMatches(text)) (m.start, m.end),
@@ -1895,6 +2031,8 @@ SmartBillParseResult? parseNaturalLanguageBill(
     remark: remark,
     confidence: confidence,
     rawText: input.trim(),
+    assetAmbiguous: assetAmbiguous,
+    toAssetAmbiguous: toAssetAmbiguous,
   );
 }
 
@@ -1952,9 +2090,224 @@ List<Map<String, String>> buildAiBillParserMessages(
   ];
 }
 
-final RegExp _jsonNumericMoneyField = RegExp(
-  r'("(?:amount|money|discount|total|price)"\s*:\s*)(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)',
+final RegExp _aiThinkingBlockPattern = RegExp(
+  r'<(?:think|thinking|thought)\b[^>]*>[\s\S]*?</(?:think|thinking|thought)>',
+  caseSensitive: false,
 );
+final RegExp _aiUnclosedLeadingThinkPattern = RegExp(
+  r'^\s*<(?:think|thinking|thought)\b[^>]*>',
+  caseSensitive: false,
+);
+final RegExp _aiCodeFencePattern = RegExp(r'```(?:json|JSON)?\s*([\s\S]*?)```');
+
+/// Strips `<think>...</think>` reasoning blocks and extracts the outermost
+/// balanced `{...}` or `[...]` JSON payload using a string-aware scanner (`P1-7`).
+String? _extractBalancedAiJsonSlice(String rawContent) {
+  var cleaned = rawContent.replaceAll(_aiThinkingBlockPattern, '').trim();
+  if (_aiUnclosedLeadingThinkPattern.hasMatch(cleaned)) {
+    final closeTag = RegExp(
+      r'</(?:think|thinking|thought)>',
+      caseSensitive: false,
+    ).firstMatch(cleaned);
+    if (closeTag != null) {
+      cleaned = cleaned.substring(closeTag.end).trim();
+    }
+  }
+  final fenceMatch = _aiCodeFencePattern.firstMatch(cleaned);
+  if (fenceMatch != null) {
+    final fenced = fenceMatch.group(1)?.trim() ?? '';
+    if (fenced.startsWith('{') || fenced.startsWith('[')) {
+      cleaned = fenced;
+    }
+  }
+
+  final n = cleaned.length;
+  for (var start = 0; start < n; start++) {
+    final open = cleaned[start];
+    if (open != '{' && open != '[') continue;
+    final stack = <String>[open == '{' ? '}' : ']'];
+    var inStr = false;
+    var i = start + 1;
+    while (i < n && stack.isNotEmpty) {
+      final ch = cleaned[i];
+      if (inStr) {
+        if (ch == r'\') {
+          i += 2;
+          continue;
+        }
+        if (ch == '"') {
+          inStr = false;
+        }
+        i++;
+        continue;
+      }
+      if (ch == '"') {
+        inStr = true;
+      } else if (ch == '{') {
+        stack.add('}');
+      } else if (ch == '[') {
+        stack.add(']');
+      } else if (ch == '}' || ch == ']') {
+        if (stack.last != ch) {
+          break;
+        }
+        stack.removeLast();
+        if (stack.isEmpty) {
+          return cleaned.substring(start, i + 1);
+        }
+      }
+      i++;
+    }
+  }
+  return null;
+}
+
+bool _isJsonNumberStart(String s, int i) {
+  final c = s.codeUnitAt(i);
+  if (c >= 0x30 && c <= 0x39) return true;
+  if (c == 0x2D /* - */ && i + 1 < s.length) {
+    final next = s.codeUnitAt(i + 1);
+    return next >= 0x30 && next <= 0x39;
+  }
+  return false;
+}
+
+bool _isJsonNumberChar(int codeUnit) =>
+    (codeUnit >= 0x30 && codeUnit <= 0x39) ||
+    codeUnit == 0x2E /* . */ ||
+    codeUnit == 0x65 /* e */ ||
+    codeUnit == 0x45 /* E */ ||
+    codeUnit == 0x2B /* + */ ||
+    codeUnit == 0x2D /* - */;
+
+/// Lexical JSON state machine that wraps every bare JSON numeric value literal
+/// outside string literals in double quotes **before** `jsonDecode` (`ADR-011`,
+/// `P2-4`).
+///
+/// - Never mutates characters inside `"..."` JSON string literals (even when a
+///   remark contains escaped `\"price\":19.99`);
+/// - Catches Unicode-escaped keys such as `{"\u0061mount": 19.99}` because all
+///   non-string numeric value tokens are quoted prior to `jsonDecode` (zero `double`).
+String quoteJsonNumericLiterals(String jsonText) {
+  final out = StringBuffer();
+  final n = jsonText.length;
+  var inString = false;
+  var i = 0;
+
+  while (i < n) {
+    final ch = jsonText[i];
+    if (inString) {
+      if (ch == r'\' && i + 1 < n) {
+        out.write(jsonText.substring(i, i + 2));
+        i += 2;
+        continue;
+      }
+      if (ch == '"') {
+        inString = false;
+      }
+      out.write(ch);
+      i++;
+      continue;
+    }
+
+    if (ch == '"') {
+      inString = true;
+      out.write(ch);
+      i++;
+      continue;
+    }
+
+    if (_isJsonNumberStart(jsonText, i)) {
+      var end = i + 1;
+      while (end < n && _isJsonNumberChar(jsonText.codeUnitAt(end))) {
+        end++;
+      }
+      final numToken = jsonText.substring(i, end);
+      if (RegExp(
+        r'^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$',
+      ).hasMatch(numToken)) {
+        out
+          ..write('"')
+          ..write(numToken)
+          ..write('"');
+        i = end;
+        continue;
+      }
+    }
+
+    out.write(ch);
+    i++;
+  }
+  return out.toString();
+}
+
+/// Expands scientific notation (e.g. `"1.5e2"` -> `"150"`, `"5E-2"` -> `"0.05"`)
+/// into an exact plain decimal string using pure integer string shifting (`zero double`).
+String? _expandExactDecimalOrScientific(String rawToken) {
+  var s = rawToken.trim().replaceAll(',', '');
+  if (s.startsWith('+')) s = s.substring(1).trim();
+  if (s.isEmpty) return null;
+  if (RegExp(r'^\d+(?:\.\d+)?$').hasMatch(s)) return s;
+
+  final sci = RegExp(r'^(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$').firstMatch(s);
+  if (sci == null) return null;
+  final intPart = sci.group(1)!;
+  final fracPart = sci.group(2) ?? '';
+  final exp = int.tryParse(sci.group(3)!);
+  if (exp == null || exp.abs() > 20) return null;
+
+  final digits = '$intPart$fracPart';
+  final pointIndex = intPart.length + exp;
+  String expanded;
+  if (pointIndex <= 0) {
+    expanded = '0.${'0' * (-pointIndex)}$digits';
+  } else if (pointIndex >= digits.length) {
+    expanded = '$digits${'0' * (pointIndex - digits.length)}';
+  } else {
+    expanded =
+        '${digits.substring(0, pointIndex)}.${digits.substring(pointIndex)}';
+  }
+  return expanded;
+}
+
+/// Cleans currency symbols/codes (`$18.50`, `¥20`, `HK$80`, `USD 12.50`) and
+/// scientific notation on an AI-returned amount field (`zero double`).
+(String?, bool, String?) _normalizeAiMoneyField(String raw) {
+  var text = raw.trim();
+  if (text.isEmpty) return (null, false, null);
+  final detectedCurr = detectExplicitPaymentCurrency(text);
+  var isNegative = false;
+  if (text.startsWith('-')) {
+    isNegative = true;
+    text = text.substring(1).trim();
+  } else if (text.startsWith('+')) {
+    text = text.substring(1).trim();
+  }
+  text = text
+      .replaceAll(
+        RegExp(
+          r'^(?:HK\$|US\$|JP¥|CN¥|[¥￥$€£]|人民币|美元|港币|港元|欧元|英镑|日元|CNY|RMB|USD|HKD|EUR|GBP|JPY|CAD|AUD|SGD)\s*',
+          caseSensitive: false,
+        ),
+        '',
+      )
+      .replaceAll(
+        RegExp(
+          r'\s*(?:元|圆|人民币|美元|港币|港元|欧元|英镑|日元|CNY|RMB|USD|HKD|EUR|GBP|JPY|CAD|AUD|SGD)$',
+          caseSensitive: false,
+        ),
+        '',
+      )
+      .trim();
+  if (text.startsWith('-')) {
+    isNegative = true;
+    text = text.substring(1).trim();
+  } else if (text.startsWith('+')) {
+    text = text.substring(1).trim();
+  }
+  final plainDecimal = _expandExactDecimalOrScientific(text);
+  return (plainDecimal, isNegative, detectedCurr);
+}
 
 int _aiRecordType(Object? raw) {
   final v = raw?.toString().trim().toLowerCase() ?? '';
@@ -1972,38 +2325,22 @@ int _aiRecordType(Object? raw) {
   }
 }
 
-/// Parses an OpenAI-compatible model reply into validated bills.
+/// Parses an OpenAI/Claude/Gemini/Ollama model reply into validated bills.
 ///
-/// Numeric JSON amounts are re-quoted **before** `jsonDecode` so they never pass
-/// through `double`; each amount is validated by `parseUrlMoney` (`> 0`,
+/// Numeric JSON amounts are lexically re-quoted **before** `jsonDecode` so they
+/// never pass through `double`; each amount is validated by `parseUrlMoney` (`> 0`,
 /// `<= 88888888888.00`). Invalid items are skipped; throws
 /// `Failure(FailureCode.validation)` when no valid bill remains.
 List<SmartBillParseResult> parseAiBillJsonResponse(
   String content, {
   required int nowMs,
+  String? sourceInputText,
 }) {
-  var body = content.trim();
-  final firstObj = body.indexOf('{');
-  final firstArr = body.indexOf('[');
-  int start;
-  if (firstObj < 0) {
-    start = firstArr;
-  } else if (firstArr < 0) {
-    start = firstObj;
-  } else {
-    start = firstObj < firstArr ? firstObj : firstArr;
-  }
-  if (start < 0) {
+  final slice = _extractBalancedAiJsonSlice(content);
+  if (slice == null) {
     throw const Failure(FailureCode.validation, 'AI 返回内容不是有效 JSON');
   }
-  final closer = body[start] == '{' ? '}' : ']';
-  final end = body.lastIndexOf(closer);
-  if (end <= start) {
-    throw const Failure(FailureCode.validation, 'AI 返回内容不是有效 JSON');
-  }
-  body = body
-      .substring(start, end + 1)
-      .replaceAllMapped(_jsonNumericMoneyField, (m) => '${m[1]}"${m[2]}"');
+  final body = quoteJsonNumericLiterals(slice);
 
   final Object? decoded;
   try {
@@ -2035,33 +2372,51 @@ List<SmartBillParseResult> parseAiBillJsonResponse(
   final out = <SmartBillParseResult>[];
   for (final item in items) {
     if (item is! Map) continue;
-    var amountText = str(item, const ['amount', 'money', 'total', 'price']);
-    if (amountText == null) continue;
+    final rawAmountText = str(item, const [
+      'amount',
+      'money',
+      'total',
+      'price',
+    ]);
+    if (rawAmountText == null) continue;
+    final (cleanAmount, hadNeg, amountCurr) = _normalizeAiMoneyField(
+      rawAmountText,
+    );
+    if (cleanAmount == null) continue;
     var type = _aiRecordType(item['type'] ?? item['recordType']);
-    if (amountText.startsWith('-')) {
-      amountText = amountText.substring(1);
-      if (item['type'] == null) type = RecordType.expense;
+    if (hadNeg && item['type'] == null && item['recordType'] == null) {
+      type = RecordType.expense;
     }
     final Money money;
     try {
-      money = parseUrlMoney(amountText, fieldLabel: '金额');
+      money = parseUrlMoney(cleanAmount, fieldLabel: '金额');
     } on Failure {
       continue;
     }
     Money? discount;
     final discountText = str(item, const ['discount']);
     if (discountText != null) {
-      try {
-        final d = parseUrlMoney(
-          discountText,
-          fieldLabel: '优惠',
-          allowZero: true,
-        );
-        if (!d.isZero && d.units <= money.units) discount = d;
-      } on Failure {
-        discount = null;
+      final (cleanDisc, discNeg, _) = _normalizeAiMoneyField(discountText);
+      if (cleanDisc != null && !discNeg) {
+        try {
+          final d = parseUrlMoney(cleanDisc, fieldLabel: '优惠', allowZero: true);
+          if (!d.isZero && d.units <= money.units) discount = d;
+        } on Failure {
+          discount = null;
+        }
       }
     }
+    String? explicitCurr;
+    final rawCurrField = str(item, const ['currency', 'currencyCode']);
+    if (rawCurrField != null) {
+      explicitCurr =
+          detectExplicitPaymentCurrency('$rawCurrField 1') ??
+          (RegExp(r'^[A-Za-z]{3}$').hasMatch(rawCurrField)
+              ? rawCurrField.toUpperCase()
+              : null);
+    }
+    explicitCurr ??= amountCurr;
+
     var timeMs = nowMs;
     var explicitTime = false;
     final timeText = str(item, const ['time', 'datetime', 'date']);
@@ -2076,6 +2431,27 @@ List<SmartBillParseResult> parseAiBillJsonResponse(
         timeMs = nowMs;
       }
     }
+    final assetHint = str(item, const [
+      'account',
+      'asset',
+      'from',
+      'fromAccount',
+    ]);
+    final toAssetHint = str(item, const ['toAccount', 'toAsset', 'to']);
+    final categoryHint = str(item, const ['category', 'cate']);
+    final remark = str(item, const ['remark', 'note', 'merchant']) ?? '';
+    final cleanSummaryText =
+        (sourceInputText != null && sourceInputText.trim().isNotEmpty)
+        ? sourceInputText.trim()
+        : [
+            if (remark.isNotEmpty) remark,
+            if (categoryHint != null) categoryHint,
+            if (assetHint != null) assetHint,
+            if (explicitCurr != null)
+              '$explicitCurr ${money.decimal}'
+            else
+              money.decimal,
+          ].join(' ');
     out.add(
       SmartBillParseResult(
         recordType: type,
@@ -2083,13 +2459,14 @@ List<SmartBillParseResult> parseAiBillJsonResponse(
         discount: discount,
         recordTimeMs: timeMs,
         hasExplicitTime: explicitTime,
-        assetHint: str(item, const ['account', 'asset', 'from', 'fromAccount']),
-        toAssetHint: str(item, const ['toAccount', 'toAsset', 'to']),
-        categoryHint: str(item, const ['category', 'cate']),
-        remark: str(item, const ['remark', 'note', 'merchant']) ?? '',
+        assetHint: assetHint,
+        toAssetHint: toAssetHint,
+        categoryHint: categoryHint,
+        remark: remark,
         confidence: SmartBillConfidence.high,
-        rawText: content.trim(),
+        rawText: cleanSummaryText,
         source: 'ai',
+        explicitCurrency: explicitCurr,
       ),
     );
   }

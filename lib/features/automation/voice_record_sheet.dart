@@ -11,6 +11,8 @@ import '../../core/failure.dart';
 import '../../core/money.dart';
 import '../../data/automation/url_scheme_service.dart'
     show filterVisibleCategories, matchCategoryByRef, matchFundingAssetByHint;
+import '../../data/automation/widget_snapshot_service.dart'
+    show WidgetSnapshotService;
 import '../../data/db/database.dart';
 import '../../data/ledger/ledger_service.dart';
 import '../../domain/ledger/record_extra.dart';
@@ -34,89 +36,143 @@ import 'automation_providers.dart';
 import 'ocr_ai_settings_page.dart';
 import 'smart_quick_sheet.dart' show SmartQuickPrefillResult;
 
+/// Snapshot of an auto-confirmed voice bill used to restore the editable
+/// confirm panel when the user taps the SnackBar Undo action (`P0-3`).
+final class VoiceRestoredDraft {
+  const VoiceRestoredDraft({
+    required this.type,
+    required this.grossMoney,
+    this.discount,
+    this.sourceCurrency,
+    this.categoryId,
+    this.assetId,
+    this.toAssetId,
+    required this.remark,
+    required this.recordTimeMs,
+    required this.transcript,
+    required this.merchantKeyword,
+    required this.sourceBadge,
+  });
+
+  final int type;
+  final Money grossMoney;
+  final Money? discount;
+  final String? sourceCurrency;
+  final int? categoryId;
+  final int? assetId;
+  final int? toAssetId;
+  final String remark;
+  final int recordTimeMs;
+  final String transcript;
+  final String merchantKeyword;
+  final String sourceBadge;
+}
+
+bool _isVoiceRecordSheetOpen = false;
+
 /// Opens the Hold-to-Talk / Tap-to-Speak voice bookkeeping surface (`20dp`
 /// centered borderless dialog on desktop/tablet, `20dp` drag-handle bottom
-/// sheet on mobile).
+/// sheet on mobile). Guards against re-entrant duplicate modals (`P2-1.5`).
 Future<bool?> showVoiceRecordSheet(
   BuildContext context, [
   WidgetRef? ref,
   ValueChanged<SmartQuickPrefillResult>? onPrefilled,
-]) {
+  VoiceRestoredDraft? initialDraft,
+]) async {
   // ignore: unused_local_variable
   final _ = ref;
+  if (_isVoiceRecordSheetOpen || !context.mounted) return null;
   final callerMessenger = ScaffoldMessenger.maybeOf(context);
+  void handleReopenDraft(VoiceRestoredDraft restored) {
+    final targetCtx = context.mounted
+        ? context
+        : (callerMessenger != null && callerMessenger.mounted
+              ? callerMessenger.context
+              : null);
+    if (targetCtx == null || !targetCtx.mounted) return;
+    unawaited(showVoiceRecordSheet(targetCtx, ref, onPrefilled, restored));
+  }
 
-  if (DesktopAdaptive.useCenteredModalDialog(context)) {
-    return showDialog<bool>(
-      context: context,
-      builder: (dialogCtx) {
-        final scheme = Theme.of(dialogCtx).colorScheme;
-        final isDesktop = DesktopAdaptive.isDesktop(dialogCtx);
-        final maxHeight = (MediaQuery.sizeOf(dialogCtx).height - 48.0).clamp(
-          280.0,
-          720.0,
-        );
-        Widget child = _VoiceRecordSheetBody(
-          callerMessenger: callerMessenger,
-          onPrefilled: onPrefilled,
-          onClose: ([saved]) => Navigator.of(dialogCtx).pop(saved),
-        );
-        if (isDesktop) {
-          child = DefaultTextStyle.merge(
-            style: const TextStyle(fontFamilyFallback: desktopCjkFontFallback),
-            child: child,
+  _isVoiceRecordSheetOpen = true;
+  try {
+    if (DesktopAdaptive.useCenteredModalDialog(context)) {
+      return await showDialog<bool>(
+        context: context,
+        builder: (dialogCtx) {
+          final scheme = Theme.of(dialogCtx).colorScheme;
+          final isDesktop = DesktopAdaptive.isDesktop(dialogCtx);
+          final maxHeight = (MediaQuery.sizeOf(dialogCtx).height - 48.0).clamp(
+            280.0,
+            720.0,
           );
-        }
-        return Dialog(
+          Widget child = _VoiceRecordSheetBody(
+            callerMessenger: callerMessenger,
+            onPrefilled: onPrefilled,
+            initialDraft: initialDraft,
+            onReopenDraft: handleReopenDraft,
+            onClose: ([saved]) => Navigator.of(dialogCtx).pop(saved),
+          );
+          if (isDesktop) {
+            child = DefaultTextStyle.merge(
+              style: const TextStyle(
+                fontFamilyFallback: desktopCjkFontFallback,
+              ),
+              child: child,
+            );
+          }
+          return Dialog(
+            key: const Key('voice_record_sheet'),
+            elevation: 0,
+            backgroundColor: scheme.surface,
+            surfaceTintColor: Colors.transparent,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: 520, maxHeight: maxHeight),
+              child: child,
+            ),
+          );
+        },
+      );
+    }
+
+    return await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      elevation: 0,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      sheetAnimationStyle: AnimationStyle.noAnimation,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetCtx) {
+        final viewInsets = MediaQuery.viewInsetsOf(sheetCtx);
+        final maxHeight =
+            (MediaQuery.sizeOf(sheetCtx).height - viewInsets.bottom - 56.0)
+                .clamp(280.0, 700.0);
+        return Padding(
           key: const Key('voice_record_sheet'),
-          elevation: 0,
-          backgroundColor: scheme.surface,
-          surfaceTintColor: Colors.transparent,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-          clipBehavior: Clip.antiAlias,
+          padding: EdgeInsets.only(bottom: viewInsets.bottom),
           child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: 520, maxHeight: maxHeight),
-            child: child,
+            constraints: BoxConstraints(maxHeight: maxHeight),
+            child: _VoiceRecordSheetBody(
+              callerMessenger: callerMessenger,
+              onPrefilled: onPrefilled,
+              initialDraft: initialDraft,
+              onReopenDraft: handleReopenDraft,
+              onClose: ([saved]) => Navigator.of(sheetCtx).pop(saved),
+            ),
           ),
         );
       },
     );
+  } finally {
+    _isVoiceRecordSheetOpen = false;
   }
-
-  return showModalBottomSheet<bool>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    showDragHandle: true,
-    elevation: 0,
-    backgroundColor: Theme.of(context).colorScheme.surface,
-    sheetAnimationStyle: AnimationStyle.noAnimation,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-    ),
-    builder: (sheetCtx) {
-      final viewInsets = MediaQuery.viewInsetsOf(sheetCtx);
-      final maxHeight =
-          (MediaQuery.sizeOf(sheetCtx).height - viewInsets.bottom - 56.0).clamp(
-            280.0,
-            700.0,
-          );
-      return Padding(
-        key: const Key('voice_record_sheet'),
-        padding: EdgeInsets.only(bottom: viewInsets.bottom),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: maxHeight),
-          child: _VoiceRecordSheetBody(
-            callerMessenger: callerMessenger,
-            onPrefilled: onPrefilled,
-            onClose: ([saved]) => Navigator.of(sheetCtx).pop(saved),
-          ),
-        ),
-      );
-    },
-  );
 }
 
 class _VoiceRecordSheetBody extends ConsumerStatefulWidget {
@@ -124,11 +180,15 @@ class _VoiceRecordSheetBody extends ConsumerStatefulWidget {
     required this.callerMessenger,
     required this.onClose,
     this.onPrefilled,
+    this.initialDraft,
+    this.onReopenDraft,
   });
 
   final ScaffoldMessengerState? callerMessenger;
   final void Function([bool? saved]) onClose;
   final ValueChanged<SmartQuickPrefillResult>? onPrefilled;
+  final VoiceRestoredDraft? initialDraft;
+  final ValueChanged<VoiceRestoredDraft>? onReopenDraft;
 
   @override
   ConsumerState<_VoiceRecordSheetBody> createState() =>
@@ -149,11 +209,15 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
   StreamSubscription<SpeechErrorEvent>? _errorSub;
   Completer<String>? _nativeFinalCompleter;
 
+  bool _startingCapture = false;
+  int _captureSessionGen = 0;
   bool _recording = false;
   bool _recordingViaWav = false;
   bool _slideCancelActive = false;
   bool _processing = false;
   bool _submitting = false;
+
+  bool get _captureActive => _startingCapture || _recording;
 
   String _liveTranscript = '';
   String? _error;
@@ -177,10 +241,91 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _draftTimeMs = DateTime.now().millisecondsSinceEpoch;
+    final restored = widget.initialDraft;
+    if (restored != null) {
+      _hasConfirmDraft = true;
+      _draftType = restored.type;
+      _draftCategoryId = restored.categoryId;
+      _draftAssetId = restored.assetId;
+      _draftToAssetId = restored.toAssetId;
+      _draftSourceCurrency = restored.sourceCurrency;
+      _draftTimeMs = restored.recordTimeMs;
+      _merchantKeyword = restored.merchantKeyword;
+      _sourceBadge = restored.sourceBadge;
+      _liveTranscript = restored.transcript;
+      _amountController.text = restored.grossMoney.decimal;
+      _discountController.text =
+          restored.discount != null && !restored.discount!.isZero
+          ? restored.discount!.decimal
+          : '';
+      _remarkController.text = restored.remark;
+      _infoMessage = '已撤销自动入账，可修改后重新确认';
+    }
     _speechBridge = ref.read(speechBridgeProvider);
     _partialSub = _speechBridge.onSpeechPartial.listen(_onNativePartial);
     _finalSub = _speechBridge.onSpeechFinal.listen(_onNativeFinal);
     _errorSub = _speechBridge.onSpeechError.listen(_onNativeError);
+    if (restored == null) {
+      unawaited(_preflightSpeechAvailability());
+    }
+  }
+
+  Future<void> _preflightSpeechAvailability({
+    bool clearStaleError = false,
+  }) async {
+    try {
+      final ocrSvc = await ref.read(ocrServiceProvider.future);
+      final speechCfg = await ocrSvc.getSpeechConfig();
+      if (!mounted || _captureActive || _hasConfirmDraft || _processing) {
+        return;
+      }
+      if (speechCfg.mode == SpeechEngineMode.customHttp) {
+        if (!speechCfg.isCustomHttpConfigured) {
+          setState(() {
+            _error = '尚未配置自定义语音接口地址与模型名称';
+            _showEngineSettingsShortcut = true;
+          });
+          return;
+        }
+        final wavCap = await _speechBridge.getWavCaptureCapability();
+        if (!mounted || _captureActive || _hasConfirmDraft || _processing) {
+          return;
+        }
+        if (!wavCap.supported) {
+          setState(() {
+            _error = wavCap.statusLabel.trim().isNotEmpty
+                ? wavCap.statusLabel.trim()
+                : '当前设备未检测到可用麦克风录音能力';
+            _showEngineSettingsShortcut = true;
+          });
+        } else if (clearStaleError && _showEngineSettingsShortcut) {
+          setState(() {
+            _error = null;
+            _showEngineSettingsShortcut = false;
+          });
+        }
+      } else {
+        final sttCap = await _speechBridge.getCapability();
+        if (!mounted || _captureActive || _hasConfirmDraft || _processing) {
+          return;
+        }
+        if (!sttCap.supported) {
+          setState(() {
+            _error = sttCap.statusLabel.trim().isNotEmpty
+                ? sttCap.statusLabel.trim()
+                : '当前设备不支持系统端侧语音识别，可切换自定义语音接口';
+            _showEngineSettingsShortcut = true;
+          });
+        } else if (clearStaleError && _showEngineSettingsShortcut) {
+          setState(() {
+            _error = null;
+            _showEngineSettingsShortcut = false;
+          });
+        }
+      }
+    } catch (_) {
+      // Ignore preflight capability probe failures; interactive capture handles errors.
+    }
   }
 
   @override
@@ -188,7 +333,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.inactive) {
-      if (_recording) {
+      if (_captureActive) {
         unawaited(_cancelCapture());
       }
     }
@@ -196,13 +341,18 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
 
   @override
   void dispose() {
+    _isVoiceRecordSheetOpen = false;
     WidgetsBinding.instance.removeObserver(this);
+    _captureSessionGen++;
     if (_recording) {
       if (_recordingViaWav) {
         unawaited(_speechBridge.cancelWavRecording());
       } else {
         unawaited(_speechBridge.cancelListening());
       }
+    } else if (_startingCapture) {
+      unawaited(_speechBridge.cancelWavRecording());
+      unawaited(_speechBridge.cancelListening());
     }
     _partialSub?.cancel();
     _finalSub?.cancel();
@@ -249,8 +399,12 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
       }
       return;
     }
-    if (!mounted) return;
+    // Ignore stale teardown errors after the capture session already finished
+    // (e.g. post-900ms timeout fallback while `_hasConfirmDraft` is visible).
+    if (!mounted || !_captureActive) return;
+    _captureSessionGen++;
     setState(() {
+      _startingCapture = false;
       _recording = false;
       _processing = false;
       _error = event.message;
@@ -276,12 +430,12 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
   }
 
   Future<void> _startCapture() async {
-    if (_recording || _processing || _submitting) return;
-    if (_isLifecycleInactiveForMic() || await _isAppLockedForMic()) {
-      return;
-    }
+    if (_captureActive || _processing || _submitting) return;
+    if (_isLifecycleInactiveForMic()) return;
     if (!mounted) return;
+    final myGen = ++_captureSessionGen;
     setState(() {
+      _startingCapture = true;
       _error = null;
       _infoMessage = null;
       _showEngineSettingsShortcut = false;
@@ -289,58 +443,111 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
       _liveTranscript = '';
     });
 
+    bool isSessionCancelled() =>
+        !mounted || myGen != _captureSessionGen || _isLifecycleInactiveForMic();
+
     try {
-      final ocrSvc = await ref.read(ocrServiceProvider.future);
-      final speechCfg = await ocrSvc.getSpeechConfig();
-      if (!mounted ||
-          _isLifecycleInactiveForMic() ||
-          await _isAppLockedForMic()) {
+      if (await _isAppLockedForMic() || isSessionCancelled()) {
+        if (mounted && myGen == _captureSessionGen) {
+          setState(() => _startingCapture = false);
+        }
         return;
       }
-      final bridge = ref.read(speechBridgeProvider);
+      final ocrSvc = await ref.read(ocrServiceProvider.future);
+      final speechCfg = await ocrSvc.getSpeechConfig();
+      if (isSessionCancelled() || await _isAppLockedForMic()) {
+        if (mounted && myGen == _captureSessionGen) {
+          setState(() => _startingCapture = false);
+        }
+        return;
+      }
+      final bridge = _speechBridge;
 
       if (speechCfg.mode == SpeechEngineMode.customHttp) {
         if (!speechCfg.isCustomHttpConfigured) {
-          if (!mounted) return;
-          setState(() {
-            _error = '尚未配置自定义语音接口地址与模型名称';
-            _showEngineSettingsShortcut = true;
-          });
+          if (mounted && myGen == _captureSessionGen) {
+            setState(() {
+              _startingCapture = false;
+              _error = '尚未配置自定义语音接口地址与模型名称';
+              _showEngineSettingsShortcut = true;
+            });
+          }
           return;
         }
+        final wavCap = await bridge.getWavCaptureCapability();
+        if (isSessionCancelled() || await _isAppLockedForMic()) {
+          if (mounted && myGen == _captureSessionGen) {
+            setState(() => _startingCapture = false);
+          }
+          return;
+        }
+        if (!wavCap.supported) {
+          throw Failure(
+            wavCap.permissionGranted
+                ? FailureCode.unsupportedCapability
+                : FailureCode.permissionDenied,
+            wavCap.statusLabel.trim().isNotEmpty
+                ? wavCap.statusLabel.trim()
+                : '当前设备未检测到可用麦克风录音能力',
+          );
+        }
+        _recordingViaWav = true;
         final ok = await bridge.startWavRecording();
+        if (isSessionCancelled() || await _isAppLockedForMic()) {
+          await bridge.cancelWavRecording();
+          if (mounted && myGen == _captureSessionGen) {
+            setState(() => _startingCapture = false);
+          }
+          return;
+        }
         if (!ok) {
           throw const Failure(FailureCode.validation, '无法启动麦克风录音，请检查权限');
         }
-        if (!mounted ||
-            _isLifecycleInactiveForMic() ||
-            await _isAppLockedForMic()) {
-          await bridge.cancelWavRecording();
-          return;
-        }
         setState(() {
+          _startingCapture = false;
           _recording = true;
           _recordingViaWav = true;
         });
       } else {
+        final sttCap = await bridge.getCapability();
+        if (isSessionCancelled() || await _isAppLockedForMic()) {
+          if (mounted && myGen == _captureSessionGen) {
+            setState(() => _startingCapture = false);
+          }
+          return;
+        }
+        if (!sttCap.supported) {
+          throw Failure(
+            sttCap.permissionGranted
+                ? FailureCode.unsupportedCapability
+                : FailureCode.permissionDenied,
+            sttCap.statusLabel.trim().isNotEmpty
+                ? sttCap.statusLabel.trim()
+                : '当前设备不支持系统端侧语音识别，可切换自定义语音接口',
+          );
+        }
+        _recordingViaWav = false;
         final ok = await bridge.startListening(locale: 'zh-CN');
+        if (isSessionCancelled() || await _isAppLockedForMic()) {
+          await bridge.cancelListening();
+          if (mounted && myGen == _captureSessionGen) {
+            setState(() => _startingCapture = false);
+          }
+          return;
+        }
         if (!ok) {
           throw const Failure(FailureCode.validation, '无法启动语音识别，请检查麦克风权限');
         }
-        if (!mounted ||
-            _isLifecycleInactiveForMic() ||
-            await _isAppLockedForMic()) {
-          await bridge.cancelListening();
-          return;
-        }
         setState(() {
+          _startingCapture = false;
           _recording = true;
           _recordingViaWav = false;
         });
       }
     } on Failure catch (f) {
-      if (!mounted) return;
+      if (!mounted || myGen != _captureSessionGen) return;
       setState(() {
+        _startingCapture = false;
         _recording = false;
         _error = f.message;
         _showEngineSettingsShortcut =
@@ -348,35 +555,53 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
             f.code == FailureCode.unsupportedCapability;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || myGen != _captureSessionGen) return;
       setState(() {
+        _startingCapture = false;
         _recording = false;
         _error = safeMessage(e);
       });
     }
   }
 
-  Future<void> _cancelCapture({bool bySlideUp = false}) async {
-    if (!_recording) return;
+  Future<void> _cancelCapture({
+    bool bySlideUp = false,
+    String? customInfoMessage,
+  }) async {
+    if (!_captureActive) return;
+    _captureSessionGen++;
+    final wasRecording = _recording;
     final viaWav = _recordingViaWav;
     setState(() {
+      _startingCapture = false;
       _recording = false;
       _slideCancelActive = false;
       _liveTranscript = '';
-      _infoMessage = bySlideUp ? '已上滑取消本次语音' : '已取消本次录音';
+      _infoMessage = customInfoMessage ?? (bySlideUp ? '已上滑取消本次语音' : '已取消本次录音');
     });
-    final bridge = ref.read(speechBridgeProvider);
-    if (viaWav) {
-      await bridge.cancelWavRecording();
+    final bridge = _speechBridge;
+    if (wasRecording) {
+      if (viaWav) {
+        await bridge.cancelWavRecording();
+      } else {
+        await bridge.cancelListening();
+      }
     } else {
+      await bridge.cancelWavRecording();
       await bridge.cancelListening();
     }
   }
 
   Future<void> _finishCaptureAndParse() async {
+    if (_startingCapture && !_recording) {
+      await _cancelCapture(customInfoMessage: '说话时间过短，请按住麦克风说话后松开');
+      return;
+    }
     if (!_recording || _processing) return;
+    _captureSessionGen++;
     final viaWav = _recordingViaWav;
     setState(() {
+      _startingCapture = false;
       _recording = false;
       _slideCancelActive = false;
       _processing = true;
@@ -505,6 +730,9 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
       String? hintAsset1;
       String? hintAsset2;
       String? hintCategory;
+      var asset1Ambiguous = false;
+      var asset2Ambiguous = false;
+      String? explicitCurrFromSmart;
       String badge;
 
       final payment = parsePaymentText(
@@ -523,6 +751,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
         hintAsset1 = payment.accountHint1;
         hintAsset2 = payment.accountHint2;
         hintCategory = payment.categoryHint;
+        explicitCurrFromSmart = payment.explicitCurrency;
         badge = '语音支付解析';
       } else {
         var nlp = parseNaturalLanguageBill(
@@ -568,6 +797,9 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
         hintAsset1 = nlp.assetHint;
         hintAsset2 = nlp.toAssetHint;
         hintCategory = nlp.categoryHint;
+        asset1Ambiguous = nlp.assetAmbiguous;
+        asset2Ambiguous = nlp.toAssetAmbiguous;
+        explicitCurrFromSmart = nlp.explicitCurrency;
         badge = nlp.source == 'ai' ? 'AI 语音解析' : '口语离线识账';
       }
 
@@ -584,6 +816,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
           : RecordType.expense;
       final dirCats = filterVisibleCategories(categories, type: wantCatType);
 
+      // P0-3: Never blind-guess `dirCats.firstOrNull` when speech lacks category cues!
       int? resolvedCatId;
       if (effectiveType != RecordType.transfer) {
         if (matched.categoryId != null) {
@@ -623,27 +856,51 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
             }
           }
         }
-        resolvedCatId ??= dirCats.firstOrNull?.id;
       }
 
-      int? resolvedAssetId;
-      if (matched.assetId != null) {
-        resolvedAssetId = fundingAssets
-            .where((a) => a.id == matched.assetId)
-            .firstOrNull
-            ?.id;
-      }
-      resolvedAssetId ??= _matchAssetOrTail(
-        assets: fundingAssets,
-        links: links,
-        bankCards: bankCards,
-        bookId: bookId,
+      final ruleAssetId = matched.assetId == null
+          ? null
+          : fundingAssets.where((a) => a.id == matched.assetId).firstOrNull?.id;
+      final spokenCardTail = payment?.cardTail ?? extractFourDigitCardTail(raw);
+      final spokenExplicitlyNamedAsset1 =
+          hintAsset1 != null &&
+          hintAsset1.trim().isNotEmpty &&
+          raw.toLowerCase().contains(hintAsset1.trim().toLowerCase());
+      final unambiguousSpokenAssetId = _matchUnambiguousDirectSpokenAsset(
+        fundingAssets: fundingAssets,
         rawHint: hintAsset1,
-        cardTail: payment?.cardTail,
-        rawText: raw,
-        sourceApp: payment?.sourceApp,
+        cardTail: spokenExplicitlyNamedAsset1
+            ? payment?.cardTail
+            : spokenCardTail,
+        isAmbiguous: asset1Ambiguous,
       )?.id;
+      // Auto-confirm strictly excludes 4-digit card tails, ambiguous hints,
+      // and global default accounts (`P0-3`, `P1-3`).
+      final autoConfirmAssetId =
+          ((matched.assetRule?.info.allowAutoConfirm ?? true)
+              ? ruleAssetId
+              : null) ??
+          unambiguousSpokenAssetId;
+      int? resolvedAssetId = ruleAssetId ?? unambiguousSpokenAssetId;
+      if (resolvedAssetId == null && !asset1Ambiguous) {
+        resolvedAssetId = _matchAssetOrTail(
+          assets: fundingAssets,
+          links: links,
+          bankCards: bankCards,
+          bookId: bookId,
+          rawHint: hintAsset1,
+          cardTail: payment?.cardTail,
+          rawText: raw,
+          sourceApp: payment?.sourceApp,
+        )?.id;
+      }
+      final hasUnresolvedCardCue =
+          asset1Ambiguous ||
+          hintAsset1 != null ||
+          payment?.cardTail != null ||
+          extractFourDigitCardTail(raw) != null;
       if (resolvedAssetId == null &&
+          !hasUnresolvedCardCue &&
           effectiveType != RecordType.transfer &&
           configuredDefaultAssetId != noRef) {
         resolvedAssetId = fundingAssets
@@ -652,21 +909,36 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
             ?.id;
       }
 
+      int? autoConfirmToAssetId;
       int? resolvedToAssetId;
       if (effectiveType == RecordType.transfer) {
-        if (matched.toAssetId != null) {
-          resolvedToAssetId = fundingAssets
-              .where((a) => a.id == matched.toAssetId)
-              .firstOrNull
-              ?.id;
-        }
-        resolvedToAssetId ??= _matchAssetOrTail(
-          assets: fundingAssets,
-          links: links,
-          bankCards: bankCards,
-          bookId: bookId,
+        final ruleToAssetId = matched.toAssetId == null
+            ? null
+            : fundingAssets
+                  .where((a) => a.id == matched.toAssetId)
+                  .firstOrNull
+                  ?.id;
+        final unambiguousSpokenToAssetId = _matchUnambiguousDirectSpokenAsset(
+          fundingAssets: fundingAssets,
           rawHint: hintAsset2,
+          cardTail: null,
+          isAmbiguous: asset2Ambiguous,
         )?.id;
+        autoConfirmToAssetId =
+            ((matched.toAssetRule?.info.allowAutoConfirm ?? true)
+                ? ruleToAssetId
+                : null) ??
+            unambiguousSpokenToAssetId;
+        resolvedToAssetId = ruleToAssetId ?? unambiguousSpokenToAssetId;
+        if (resolvedToAssetId == null && !asset2Ambiguous) {
+          resolvedToAssetId = _matchAssetOrTail(
+            assets: fundingAssets,
+            links: links,
+            bankCards: bankCards,
+            bookId: bookId,
+            rawHint: hintAsset2,
+          )?.id;
+        }
       }
 
       final cleanMerchant = parsedMerchant.trim();
@@ -679,17 +951,21 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
         finalRemark = cleanMerchant;
       }
       final sourceCurr =
-          payment?.explicitCurrency ?? detectExplicitPaymentCurrency(raw);
+          explicitCurrFromSmart ?? detectExplicitPaymentCurrency(raw);
+      final merchantKeyword = cleanMerchant.isNotEmpty
+          ? cleanMerchant
+          : finalRemark;
 
-      // Direct auto-confirm path when opted in and all required elements + FX rates are complete.
+      // Direct auto-confirm path ONLY when category was explicitly matched from
+      // speech/rules (never `dirCats.first`) and account is unambiguous (`P0-3`).
       if (settings.voiceAutoConfirmWhenComplete && widget.onPrefilled == null) {
         final canDirectSave = _areAllVoiceElementsComplete(
           type: effectiveType,
           money: parsedMoney,
           discount: parsedDiscount,
           categoryId: resolvedCatId,
-          assetId: resolvedAssetId,
-          toAssetId: resolvedToAssetId,
+          assetId: autoConfirmAssetId,
+          toAssetId: autoConfirmToAssetId,
         );
         if (canDirectSave) {
           final booked = await _tryDirectSaveAndShowUndo(
@@ -700,11 +976,14 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
             discount: parsedDiscount,
             sourceCurrency: sourceCurr,
             categoryId: resolvedCatId,
-            assetId: resolvedAssetId,
-            toAssetId: resolvedToAssetId,
+            assetId: autoConfirmAssetId,
+            toAssetId: autoConfirmToAssetId,
             remark: finalRemark,
             recordTimeMs: parsedTimeMs,
             fundingAssets: fundingAssets,
+            transcript: raw,
+            merchantKeyword: merchantKeyword,
+            sourceBadge: badge,
           );
           if (booked) return;
         }
@@ -720,9 +999,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
         _draftToAssetId = resolvedToAssetId;
         _draftSourceCurrency = sourceCurr;
         _draftTimeMs = parsedTimeMs;
-        _merchantKeyword = cleanMerchant.isNotEmpty
-            ? cleanMerchant
-            : finalRemark;
+        _merchantKeyword = merchantKeyword;
         _sourceBadge = badge;
         _learnRule = false;
         _amountController.text = parsedMoney.decimal;
@@ -732,7 +1009,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
             : '';
         _remarkController.text = finalRemark;
         _infoMessage = settings.voiceAutoConfirmWhenComplete
-            ? '请补充缺失的账户或汇率信息后确认入账'
+            ? '请核对或补充分类、账户信息后确认入账'
             : '已识别语音账单，请核对后确认入账';
       });
     } catch (e) {
@@ -778,12 +1055,12 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
     required String remark,
     required int recordTimeMs,
     required List<Asset> fundingAssets,
+    required String transcript,
+    required String merchantKeyword,
+    required String sourceBadge,
   }) async {
     try {
-      final lockCheck = ref
-          .read(appLockSessionProvider.notifier)
-          .evaluateEffectiveLockedOrAsync();
-      if (lockCheck is Future<bool> ? await lockCheck : lockCheck) {
+      if (_isLifecycleInactiveForMic() || await _isAppLockedForMic()) {
         return false;
       }
       final ledger = await ref.read(ledgerServiceProvider.future);
@@ -824,6 +1101,11 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
           .convert(utf8.encode(seed))
           .toString()
           .substring(0, 48);
+      if (!mounted ||
+          _isLifecycleInactiveForMic() ||
+          await _isAppLockedForMic()) {
+        return false;
+      }
       final recordId = await ledger.saveRecord(
         commandId: 'voice-a:$cmdHash',
         draft: RecordDraft(
@@ -845,13 +1127,32 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
           normalizeCurrency(primaryAsset?.currency) ?? baseCurrency;
       final symbol = await _resolveCurrencySymbol(db, bookedCode);
 
+      WidgetSnapshotService? widgetSvc;
+      try {
+        widgetSvc = await ref.read(widgetSnapshotServiceProvider.future);
+      } catch (_) {}
       await syncDesktopWidgetsBestEffort(ref);
       if (mounted) {
         ref.invalidate(widgetSnapshotProvider);
       }
 
       if (!mounted) return true;
+      final restoredDraft = VoiceRestoredDraft(
+        type: type,
+        grossMoney: grossMoney,
+        discount: discount,
+        sourceCurrency: sourceCurrency,
+        categoryId: categoryId,
+        assetId: assetId,
+        toAssetId: toAssetId,
+        remark: remark,
+        recordTimeMs: recordTimeMs,
+        transcript: transcript,
+        merchantKeyword: merchantKeyword,
+        sourceBadge: sourceBadge,
+      );
       final messenger = widget.callerMessenger;
+      final reopenCallback = widget.onReopenDraft;
       widget.onClose(true);
       messenger
         ?..clearSnackBars()
@@ -862,13 +1163,21 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
               label: '撤销',
               onPressed: () {
                 unawaited(() async {
+                  var deleted = false;
                   try {
                     await ledger.deleteRecord(
                       commandId: 'voice-undo:$recordId',
                       recordId: recordId,
                     );
+                    deleted = true;
                   } catch (_) {
                     // Ignore duplicate undo click.
+                  }
+                  if (deleted) {
+                    try {
+                      await widgetSvc?.syncToPlatform();
+                    } catch (_) {}
+                    reopenCallback?.call(restoredDraft);
                   }
                 }());
               },
@@ -882,6 +1191,34 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
     }
   }
 
+  Asset? _matchUnambiguousDirectSpokenAsset({
+    required List<Asset> fundingAssets,
+    required String? rawHint,
+    required String? cardTail,
+    required bool isAmbiguous,
+  }) {
+    if (isAmbiguous || rawHint == null || rawHint.trim().isEmpty) return null;
+    final trimmed = rawHint.trim();
+    if (cardTail != null || extractFourDigitCardTail(trimmed) != null) {
+      return null;
+    }
+    final lower = trimmed.toLowerCase();
+    final exact = fundingAssets
+        .where((a) => a.name.trim().toLowerCase() == lower)
+        .toList(growable: false);
+    if (exact.length == 1) return exact.first;
+    if (exact.length > 1) return null;
+    final fuzzy = fundingAssets
+        .where((a) {
+          final nameLower = a.name.trim().toLowerCase();
+          return nameLower.isNotEmpty &&
+              (lower.contains(nameLower) || nameLower.contains(lower));
+        })
+        .toList(growable: false);
+    if (fuzzy.length == 1) return fuzzy.first;
+    return null;
+  }
+
   Asset? _matchAssetOrTail({
     required List<Asset> assets,
     required List<AssetBook> links,
@@ -892,13 +1229,18 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
     String? rawText,
     String? sourceApp,
   }) {
-    final direct = matchFundingAssetByHint(
-      assets: assets,
-      links: links,
-      bookId: bookId,
-      rawHint: rawHint,
-    );
-    if (direct != null) return direct;
+    final hasTail =
+        cardTail != null ||
+        (rawHint != null && extractFourDigitCardTail(rawHint) != null);
+    if (!hasTail) {
+      final direct = matchFundingAssetByHint(
+        assets: assets,
+        links: links,
+        bookId: bookId,
+        rawHint: rawHint,
+      );
+      if (direct != null) return direct;
+    }
     final boundBooks = <int, Set<int>>{};
     for (final l in links) {
       boundBooks.putIfAbsent(l.assetId, () => <int>{}).add(l.bookId);
@@ -1211,7 +1553,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
           ? null
           : (dirCats.any((c) => c.id == _draftCategoryId)
                 ? _draftCategoryId
-                : dirCats.firstOrNull?.id);
+                : null);
       final validAssetId = assets.any((a) => a.id == _draftAssetId)
           ? _draftAssetId
           : null;
@@ -1357,8 +1699,16 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
   @override
   Widget build(BuildContext context) {
     ref.listen<AppLockSessionState>(appLockSessionProvider, (prev, next) {
-      if (next.isLocked && _recording) {
+      if (next.isLocked && _captureActive) {
         unawaited(_cancelCapture());
+      }
+    });
+    ref.listen<AsyncValue<SpeechEngineConfig>>(speechEngineConfigProvider, (
+      prev,
+      next,
+    ) {
+      if (next.hasValue && !_captureActive && !_hasConfirmDraft) {
+        unawaited(_preflightSpeechAvailability(clearStaleError: true));
       }
     });
     final theme = Theme.of(context);
@@ -1398,7 +1748,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
     final dirCats = filterVisibleCategories(categories, type: wantCatType);
     final validCatId = dirCats.any((c) => c.id == _draftCategoryId)
         ? _draftCategoryId
-        : dirCats.firstOrNull?.id;
+        : null;
     final validAssetId = assets.any((a) => a.id == _draftAssetId)
         ? _draftAssetId
         : null;
@@ -1616,13 +1966,13 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
                           key: const Key('voice_record_hold_button'),
                           onTap: _processing
                               ? null
-                              : (_recording
+                              : (_captureActive
                                     ? _finishCaptureAndParse
                                     : _startCapture),
                           onLongPressStart: _processing
                               ? null
                               : (_) => unawaited(_startCapture()),
-                          onLongPressMoveUpdate: !_recording
+                          onLongPressMoveUpdate: !_captureActive
                               ? null
                               : (details) {
                                   final cancel =
@@ -1631,7 +1981,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
                                     setState(() => _slideCancelActive = cancel);
                                   }
                                 },
-                          onLongPressEnd: !_recording
+                          onLongPressEnd: !_captureActive
                               ? null
                               : (_) {
                                   if (_slideCancelActive) {
@@ -1640,7 +1990,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
                                     unawaited(_finishCaptureAndParse());
                                   }
                                 },
-                          onLongPressCancel: !_recording
+                          onLongPressCancel: !_captureActive
                               ? null
                               : () => unawaited(_cancelCapture()),
                           child: AnimatedContainer(
@@ -1804,11 +2154,14 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
                         const SizedBox(height: 12),
                         LayoutBuilder(
                           builder: (context, constraints) {
-                            final catSelect = TallySelectField<int>(
+                            final catSelect = TallySelectField<int?>(
                               key: const Key('voice_confirm_category_field'),
                               label: '分类',
                               value: validCatId,
-                              options: buildCategorySelectOptions(dirCats),
+                              options: buildNullableCategorySelectOptions(
+                                dirCats,
+                                noneLabel: '待选分类',
+                              ),
                               onChanged: (v) =>
                                   setState(() => _draftCategoryId = v),
                             );

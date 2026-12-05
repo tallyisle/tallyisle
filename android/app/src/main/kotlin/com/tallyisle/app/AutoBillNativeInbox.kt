@@ -71,6 +71,7 @@ data class NativeCustomRegexRule(
     val toAccountGroup: Int? = null,
     val timeGroup: Int? = null,
     val currencyGroup: Int? = null,
+    val compiledPattern: Pattern? = null,
 )
 
 /** Android-side snapshot of `AutoBillSettings` pushed by `syncAndroidAutoBillConfig`. */
@@ -127,7 +128,7 @@ object AutoBillNativeInbox {
     private const val MAX_EXCLUDED_KEYWORD_LEN = 40
     private const val MAX_CUSTOM_REGEX_RULES = 50
     private const val MAX_CUSTOM_REGEX_PATTERN_LEN = 500
-    private const val MAX_CUSTOM_REGEX_INPUT_LEN = 4000
+    private const val MAX_CUSTOM_REGEX_INPUT_LEN = 2000
 
     val PAYMENT_CORE_PACKAGES: Set<String> = setOf(
         "com.tencent.mm",
@@ -244,10 +245,10 @@ object AutoBillNativeInbox {
         """待付款|等待付款|等待买家付款|未付款|请尽快支付|请在.{0,12}内(?:完成)?支付|支付失败|付款失败|扣款失败|交易失败|交易关闭|订单已?关闭|订单已?取消|取消支付""",
     )
     private val GENERALIZED_COUPON_FUND_REGEX = Regex(
-        """[^\s，,。；;：:“”"''（）()【】]{0,8}(?:优惠券|代金券|消费券|立减券|折扣券|返现券|支付券|还款券|免息券|抵扣券|出行券|打车券|外卖券|话费券|流量券|酒店券|机票券|闪购券|神券|好券|礼券|卡券|券包|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)""",
+        """[^\s，,。；;：:“”"''（）()【】]{0,8}(?:优惠券|代金券|消费券|立减券|折扣券|返现券|支付券|还款券|免息券|抵扣券|出行券|打车券|外卖券|话费券|流量券|酒店券|机票券|闪购券|神券|好券|礼券|卡券|券包|立减金(?!额)|体验金|消费金(?!额)|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)""",
     )
     private val INVENTORY_REMINDER_REGEX = Regex(
-        """(?:你|您)有(?!一笔\s*(?:人民币|CNY|RMB)?\s*[+-]?\s*[¥￥]?\s*[\d,.]+\s*元的?(?:转账)?(?:支出|消费|付款|扣款|转出|转账|收款|收入|入账|到账|退款|还款))[^\n。！!？?]{0,30}(?:红包(?!入账|到账|收款)|券|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|好礼|礼包|礼金|礼品卡|礼遇|新人礼|专属礼|礼券|福利|权益|免单|津贴|失效|到期|过期|待领|待用|可用(?!余额|额度))""",
+        """(?:你|您)有(?!一笔\s*(?:人民币|CNY|RMB)?\s*[+-]?\s*[¥￥]?\s*[\d,.]+\s*元的?(?:转账)?(?:支出|消费|付款|扣款|转出|转账|收款|收入|入账|到账|退款|还款))[^\n。！!？?]{0,30}(?:红包(?!入账|到账|收款)|券|立减金(?!额)|体验金|消费金(?!额)|奖励金|福利金|备用金|鼓励金|淘礼金|好礼|礼包|礼金|礼品卡|礼遇|新人礼|专属礼|礼券|福利|权益|免单|津贴|失效|到期|过期|待领|待用|可用(?!余额|额度))""",
     )
     private val MARKETING_PROMO_REGEX = Regex(
         """玩赚中心|活动邀请|任务达标|抽奖|立抽|抽最高|赢最高|最高可?(?:抽|赢|减|领|享|得|借)|瓜分|中奖|您的?奖品|奖品|今晚失效|即将失效|已失效|到期失效|过期失效|即将到期|快到期|即将过期|已过期|无门槛|满\s*\d+(?:\.\d+)?\s*元?\s*(?:可用|使用|可抵|抵扣|立减|起用|减|返|赠|抽|送)|请及时使用|尽快使用|如已使用|请忽略|点我|点击领取|立即领取|免费领|待领取|快去领取|去使用|立即使用|限时抢|秒杀|拼团|0元购|免单机会|定金膨胀|膨胀|签到领|达标可领|积分兑|领券|送您一张|获得.{0,12}(?:券|红包|机会|资格)|消费满\s*\d|仅差\s*\d|低至\s*\d|\d+(?:\.\d+)?\s*折起|到手价|补贴价|降价\s*\d|最高可借|可借额度|授信额度|年化收益|七日年化|昨日收益|万份收益|免费保额|赠险|生意兴隆|财源不断|财源广进|已发货|派送中|已签收|取件码|(?:已到达|到达|放至|送至|存入).{0,10}驿站|待取件|套餐余量|剩余流量|通用流量|(?:\d+(?:\.\d+)?\s*元起)\s*(?:优惠券|代金券|消费券|立减券|折扣券|住|订|飞|游|抢|享)|(?:送您|赠送您?|送你|免费送).{0,12}(?:优惠券|代金券|消费券|立减券|折扣券|出行券|酒店券|机票券|红包)|真划算|限时特惠|拒收请?回复|退订请?回|回\s*[A-Za-z0-9]{1,4}\s*退订|回复\s*[A-Za-z0-9]{1,4}\s*(?:退订|拒收)?$""",
@@ -275,7 +276,7 @@ object AutoBillNativeInbox {
         """支付成功|付款成功|成功付款|交易成功|扣款成功|消费成功|免密支付|自动扣款|月付[^\n]{0,16}(?:成功|扣款|已付|支付)|白条[^\n]{0,16}(?:成功|扣款|已付|支付)|极速付|先用后付[^\n]{0,16}(?:扣款|成功|支付)|退款成功|退款到账|已全额退款|已退款|已原路退回""",
     )
     private val STRICT_VOUCHER_CONTEXT_REGEX = Regex(
-        """付款金额|支付金额|实付金额|消费金额|扣款金额|支出金额|收款金额|入账金额|到账金额|退款金额|转账金额|交易金额|微信支付凭证|付款成功|支付成功|成功付款|交易成功|扣款成功|消费成功|自动扣款|免密支付|商家收款(?!码)|收款成功|成功收款|收款到账|二维码收款(?!码)|已收钱|已收款|已存入零钱|已支付|已付款|收到红包|红包入账|红包到账|转账成功|提现成功|提现到账|充值成功|退款成功|退款到账|已全额退款|已退款|已原路退回|原路退回|还款成功|已自动还款|入账成功|到账成功|交易提醒|动账通知|动账提醒|付款方式|支付方式|扣款账户|收款账户|入账账户|收款方|商户名称|商户全称|(?:支付时间|到账时间|交易单号)[：:\s]|(?:[(（](?:微信支付|支付宝|云闪付|银联|京东支付|美团支付|抖音支付)[)）])|(?:(?:HK\$|US\$|[€£])|(?<![A-Za-z])\$|(?:USD|EUR|GBP|HKD|JPY|CAD|AUD|SGD|CHF|KRW|THB|MYR|TWD|MOP)(?![A-Za-z]))[ \t]*[+-]?[ \t]*\d|(?:尾号|末四位|账户|卡号|一卡通|储蓄卡|借记卡|信用卡|贷记卡|活期)[^\n]{0,40}(?:消费(?!满|券|金|返)|扣款|支出|支取|付款|支付(?!宝|方式|券)|转出|转入|入账|存入|收款|到账|代发|工资|结息|退款|退回|还款(?!券|日|提醒))""",
+        """付款金额|支付金额|实付金额|消费金额|扣款金额|支出金额|收款金额|入账金额|到账金额|退款金额|转账金额|交易金额|微信支付凭证|付款成功|支付成功|成功付款|交易成功|扣款成功|消费成功|自动扣款|免密支付|商家收款(?!码)|收款成功|成功收款|收款到账|二维码收款(?!码)|已收钱|已收款|已存入零钱|已支付|已付款|收到红包|红包入账|红包到账|转账成功|提现成功|提现到账|充值成功|退款成功|退款到账|已全额退款|已退款|已原路退回|原路退回|还款成功|已自动还款|入账成功|到账成功|交易提醒|动账通知|动账提醒|付款方式|支付方式|扣款账户|收款账户|入账账户|收款方|商户名称|商户全称|(?:支付时间|到账时间|交易单号)[：:\s]|(?:[(（](?:微信支付|支付宝|云闪付|银联|京东支付|美团支付|抖音支付)[)）])|(?:(?:HK\$|US\$|[€£])|(?<![A-Za-z])\$|(?:USD|EUR|GBP|HKD|JPY|CAD|AUD|SGD|CHF|KRW|THB|MYR|TWD|MOP)(?![A-Za-z]))[ \t]*[+-]?[ \t]*\d|(?:尾号|末四位|账户|卡号|一卡通|储蓄卡|借记卡|信用卡|贷记卡|活期)[^\n]{0,40}(?:消费(?!满|券|金(?!额)|返)|扣款|支出|支取|付款|支付(?!宝|方式|券)|转出|转入|入账|存入|收款|到账|代发|工资|结息|退款|退回|还款(?!券|日|提醒))""",
         RegexOption.IGNORE_CASE,
     )
     private val BALANCED_PAYMENT_CONTEXT_REGEX = Regex(
@@ -283,16 +284,16 @@ object AutoBillNativeInbox {
     )
     private val WECHAT_CONCISE_ACTION_REGEX = Regex("""微信支付(?:收款|付款)""")
     private val SCRUB_INTERFERENCE_REGEX = Regex(
-        """(?:可用余额|账户余额|当前余额|余额|可用额度|信用额度|总额度|额度|保额|保障额度|最低还款额|最低还款金额|最低还款|[^\s，,。；;：:“”"''（）()【】\d]{0,6}(?:优惠券|代金券|消费券|立减券|折扣券|返现券|支付券|还款券|免息券|抵扣券|出行券|打车券|外卖券|话费券|流量券|酒店券|机票券|闪购券|神券|好券|礼券|卡券|券包|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)(?:抵扣|立减|优惠|减免|直减)?|随机立减|红包抵扣|立减|优惠|消费满|满减|立抽|抽最高|手续费)[：: \t]*(?:人民币|CNY|RMB)?[ \t]*[+-]?[¥￥]?[ \t]*\d[\d,]*(?:\.\d+)?[ \t]*元?""",
+        """(?:可用余额|账户余额|当前余额|余额|可用额度|信用额度|总额度|额度|保额|保障额度|最低还款额|最低还款金额|最低还款|[^\s，,。；;：:“”"''（）()【】\d]{0,6}(?:优惠券|代金券|消费券|立减券|折扣券|返现券|支付券|还款券|免息券|抵扣券|出行券|打车券|外卖券|话费券|流量券|酒店券|机票券|闪购券|神券|好券|礼券|卡券|券包|立减金(?!额)|体验金|消费金(?!额)|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)(?:抵扣|立减|优惠|减免|直减)?|随机立减|红包抵扣|立减|优惠|消费满|满减|立抽|抽最高|手续费)[：: \t]*(?:人民币|CNY|RMB)?[ \t]*[+-]?[¥￥]?[ \t]*\d[\d,]*(?:\.\d+)?[ \t]*元?""",
     )
     private val SCRUB_SUFFIX_COUPON_REGEX = Regex(
-        """[+-]?[ \t]*[¥￥]?[ \t]*\d[\d,]*(?:\.\d+)?[ \t]*(?:元|块)?[ \t]*(?:起|无门槛|专属|大额|闪购|通用)?[ \t]*(?:[^\s，,。；;：:“”"''（）()【】\d]{0,8}(?:券|卡券|券包|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)|红包(?!入账|到账|收款)|礼包|礼金|好礼|礼券|积分|能量|金币|京豆|淘金币|豆|折(?![算扣])|可用(?!余额|额度)|封顶|保额)""",
+        """[+-]?[ \t]*[¥￥]?[ \t]*\d[\d,]*(?:\.\d+)?[ \t]*(?:元|块)?[ \t]*(?:起|无门槛|专属|大额|闪购|通用)?[ \t]*(?:[^\s，,。；;：:“”"''（）()【】\d]{0,8}(?:券|卡券|券包|立减金(?!额)|体验金|消费金(?!额)|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)|红包(?!入账|到账|收款)|礼包|礼金|好礼|礼券|积分|能量|金币|京豆|淘金币|豆|折(?![算扣])|可用(?!余额|额度)|封顶|保额)""",
     )
     private val SCRUB_BALANCE_ONLY_REGEX = Regex(
         """(?:可用余额|账户余额|当前余额|余额)[：: \t]*(?:人民币|CNY|RMB)?[ \t]*[+-]?[¥￥]?[ \t]*\d[\d,]*(?:\.\d+)?[ \t]*元?""",
     )
     private val EXPLICIT_ACTION_AMOUNT_REGEX = Regex(
-        """(?<!累计|最高|预计|最低|满额|单笔|日均|待还|应还|可借|未还)(?:(?:付款|实付|消费(?!满|券|金|返)|支付(?!宝|方式|券)|扣款|支出|支取|转出|转入|转账|收款(?!方|人|码)|收到|收入|入账|到账|存入|代发(?:工资)?|工资|结息|充值|还款(?!券|日|提醒)|提现|退回|退款)(?:金额|成功|到账)?(?:[（(][^）)\n]{1,16}[)）])?|交易金额|入账金额|支付金额)[：:\s]*(?:人民币|CNY|RMB|美元|USD|港币|港元|HKD|欧元|EUR|英镑|GBP|日元|JPY)?[ \t]*([+-])?[ \t]*(?:HK\$|US\$|[¥￥$€£])?[ \t]*(?:USD|HKD|EUR|GBP|JPY|CNY|RMB)?[ \t]*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])(?:[ \t]*(?:元|美元|港币|港元|欧元|英镑|日元))?(?![ \t]*元|[ \t]*(?:起|无门槛|专属|大额|闪购|通用)?[ \t]*(?:[^\s，,。；;：:“”"''（）()【】\d]{0,8}(?:券|卡券|券包|立减金|体验金|消费金|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)|红包(?!入账|到账|收款)|礼包|礼金|好礼|礼券|积分|能量|金币|京豆|淘金币|豆|折(?![算扣])|可用(?!余额|额度)|封顶|保额)|起(?!点))""",
+        """(?<!累计|最高|预计|最低|满额|单笔|日均|待还|应还|可借|未还)(?:(?:付款|实付|消费(?!满|券|金(?!额)|返)|支付(?!宝|方式|券)|扣款|支出|支取|转出|转入|转账|收款(?!方|人|码)|收到|收入|入账|到账|存入|代发(?:工资)?|工资|结息|充值|还款(?!券|日|提醒)|提现|退回|退款)(?:金额|成功|到账)?(?:[（(][^）)\n]{1,16}[)）])?|交易金额|入账金额|支付金额)[：:\s]*(?:人民币|CNY|RMB|美元|USD|港币|港元|HKD|欧元|EUR|英镑|GBP|日元|JPY)?[ \t]*([+-])?[ \t]*(?:HK\$|US\$|[¥￥$€£])?[ \t]*(?:USD|HKD|EUR|GBP|JPY|CNY|RMB)?[ \t]*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])(?:[ \t]*(?:元|美元|港币|港元|欧元|英镑|日元))?(?![ \t]*元|[ \t]*(?:起|无门槛|专属|大额|闪购|通用)?[ \t]*(?:[^\s，,。；;：:“”"''（）()【】\d]{0,8}(?:券|卡券|券包|立减金(?!额)|体验金|消费金(?!额)|奖励金|福利金|备用金|鼓励金|淘礼金|津贴)|红包(?!入账|到账|收款)|礼包|礼金|好礼|礼券|积分|能量|金币|京豆|淘金币|豆|折(?![算扣])|可用(?!余额|额度)|封顶|保额)|起(?!点))""",
         RegexOption.IGNORE_CASE,
     )
     private val FOREIGN_CURRENCY_AMOUNT_REGEX = Regex(
@@ -361,7 +362,7 @@ object AutoBillNativeInbox {
         RegexOption.IGNORE_CASE,
     )
     private val METADATA_LINE_PREFIX_REGEX = Regex(
-        """^(?:支付方式|付款方式|扣款账户|交易方式|收款账户|入账账户|交易时间|支付时间|创建时间|到账时间|订单号|交易单号|商户单号|当前状态|交易状态|账单分类|可用余额|账户余额|当前余额|余额|优惠|立减|随机立减|红包抵扣)""",
+        """^(?:支付方式|付款方式|扣款账户|交易方式|收款账户|入账账户|收单机构|清算机构|服务商|商品(?!说明\s*[：:]\s*\S)|商品名称|商品详情|交易时间|支付时间|创建时间|到账时间|订单号|交易单号|商户单号|流水号|凭证号|当前状态|交易状态|账单分类|备注|转账备注|收款方备注|可用余额|账户余额|当前余额|余额|优惠|立减|随机立减|红包抵扣)""",
     )
     private val GENERIC_NARRATIVE_LINE_REGEX = Regex(
         """^(?:你|您)?(?:刚)?(?:有一笔|发生一笔|完成一笔|新增一笔).*的?(?:支出|消费|付款|扣款|转出|收款|收入|入账|到账|退款).*$""",
@@ -396,6 +397,7 @@ object AutoBillNativeInbox {
         "支付成功", "交易成功", "付款成功", "扣款成功", "消费成功", "收款成功", "转账成功", "退款成功",
         "还款成功", "充值成功", "提现成功", "入账成功", "到账成功", "已支付", "已付款", "已收款",
         "已收钱", "已存入零钱", "已全额退款", "商家收款", "二维码收款到账", "收款到账",
+        "收单机构", "清算机构", "服务商", "商品", "商户全称", "商户名称", "商品说明", "支付说明",
     )
 
     @Volatile
@@ -406,6 +408,21 @@ object AutoBillNativeInbox {
 
     @Volatile
     private var lastKnownCustomRegexRules: List<NativeCustomRegexRule> = emptyList()
+
+    private class CachedConfigSnapshot(
+        val enableNotification: Boolean,
+        val enableAccessibility: Boolean,
+        val promptMode: String,
+        val strictnessRaw: String?,
+        val excludedRaw: String?,
+        val monitoredRaw: String?,
+        val customRegexRaw: String?,
+        val categoriesRaw: String?,
+        val assetsRaw: String?,
+        val config: AutoBillNativeConfig,
+    )
+
+    private var cachedConfigSnapshot: CachedConfigSnapshot? = null
 
     /** Live delivery hooks, non-null only while a Flutter engine is attached. */
     @Volatile
@@ -422,10 +439,15 @@ object AutoBillNativeInbox {
     private class Fingerprint(
         val packageName: String,
         val appName: String,
-        val amounts: Set<String>,
+        val amounts: MutableSet<String>,
+        var netAmount: String?,
+        var grossAmount: String?,
+        var discountAmount: String?,
         val isIncome: Boolean,
-        val merchant: String,
-        val textKey: String,
+        var merchant: String,
+        var accountHint: String?,
+        var rawText: String,
+        val seenTextKeys: MutableSet<String>,
         var channel: String?,
         var captureId: String,
         var seenAtMs: Long,
@@ -525,18 +547,477 @@ object AutoBillNativeInbox {
         return if (v != null && v in 1..99) v else null
     }
 
-    private fun normalizeCustomRegexRules(raw: List<Map<*, *>>): List<NativeCustomRegexRule> {
+    private class RegexGroupFrame(
+        val isLookbehind: Boolean,
+        val isCapturing: Boolean,
+    ) {
+        var hasInnerQuantifier: Boolean = false
+        var branchCount: Int = 1
+        val branchFirstTokens: HashSet<String> = HashSet()
+        var currentBranchNeedsFirstToken: Boolean = true
+        var hasAmbiguousBranchOverlap: Boolean = false
+    }
+
+    private fun isAsciiHexChar(c: Char): Boolean =
+        (c in '0'..'9') || (c in 'A'..'F') || (c in 'a'..'f')
+
+    private fun isAsciiDigitChar(c: Char): Boolean = c in '0'..'9'
+
+    private fun isAsciiLetterChar(c: Char): Boolean = (c in 'A'..'Z') || (c in 'a'..'z')
+
+    private fun isRegexSpaceChar(c: Char): Boolean {
+        val cu = c.code
+        return cu == 0x20 ||
+            (cu in 0x09..0x0D) ||
+            cu == 0xA0 ||
+            cu == 0x1680 ||
+            (cu in 0x2000..0x200A) ||
+            cu == 0x2028 ||
+            cu == 0x2029 ||
+            cu == 0x202F ||
+            cu == 0x205F ||
+            cu == 0x3000 ||
+            cu == 0xFEFF
+    }
+
+    /**
+     * Mirrors Dart `inspectCustomRegexSafetyAndDialect` 1:1 so dangerous nested variable-length
+     * quantifiers (`(a+)+`, `(?:aa?)+`, `(?:\d\d?)+`), backreferences, >4 unbounded wildcards,
+     * variable-length lookbehinds, and JS/ICU-divergent escapes are rejected identically (`P0-1`, `P1-4`).
+     */
+    internal fun isSafeCustomRegexPattern(pattern: String): Boolean {
+        val n = pattern.length
+        if (n == 0 || n > MAX_CUSTOM_REGEX_PATTERN_LEN) return false
+        val stack = ArrayList<RegexGroupFrame>()
+        var capturingGroupCount = 0
+        var unboundedWildcardCount = 0
+        var lastAtomWasUnboundedWildcard = false
+        var lastAtomWasQuantifiable = false
+        var lastClosedGroupHadInnerQuantifier = false
+        var lastClosedGroupHadBranchOverlap = false
+        var lastClosedGroupJustEnded = false
+        var lastTokenWasWildcardDotOrAll = false
+        var prevUnboundedToken = ""
+        var currentAtomToken = ""
+        var consecutiveUnboundedCount = 0
+        var groupEndedWithUnquantifiedAtom = false
+
+        fun areDisjointSpacePair(a: String, b: String): Boolean =
+            (a == "\\s" && (b == "\\S" || b == "\\d" || b == "\\w" || b.startsWith("lit:"))) ||
+                (b == "\\s" && (a == "\\S" || a == "\\d" || a == "\\w" || a.startsWith("lit:")))
+
+        fun resetUnboundedChainIfPreviousAtomUnquantified() {
+            if (lastAtomWasQuantifiable &&
+                (!lastClosedGroupJustEnded || groupEndedWithUnquantifiedAtom)
+            ) {
+                prevUnboundedToken = ""
+                consecutiveUnboundedCount = 0
+            }
+            groupEndedWithUnquantifiedAtom = false
+        }
+
+        fun recordBranchStart(tokenKey: String) {
+            val top = stack.lastOrNull() ?: return
+            if (!top.currentBranchNeedsFirstToken) return
+            top.currentBranchNeedsFirstToken = false
+            if (top.branchFirstTokens.isNotEmpty() &&
+                (tokenKey == "*" || "*" in top.branchFirstTokens || tokenKey in top.branchFirstTokens)
+            ) {
+                top.hasAmbiguousBranchOverlap = true
+            }
+            top.branchFirstTokens.add(tokenKey)
+        }
+
+        var i = 0
+        while (i < n) {
+            val ch = pattern[i]
+            if (ch == '\\') {
+                if (i + 1 >= n) return false
+                val next = pattern[i + 1]
+                if (isAsciiDigitChar(next)) return false
+                if (next == 'k') return false
+                if (next == 'A' || next == 'Z' || next == 'z' || next == 'G') return false
+                if (next == 'x') {
+                    if (i + 3 >= n ||
+                        !isAsciiHexChar(pattern[i + 2]) ||
+                        !isAsciiHexChar(pattern[i + 3])
+                    ) {
+                        return false
+                    }
+                    resetUnboundedChainIfPreviousAtomUnquantified()
+                    val decodedChar = pattern.substring(i + 2, i + 4).toInt(16).toChar()
+                    recordBranchStart(decodedChar.toString())
+                    currentAtomToken = if (isRegexSpaceChar(decodedChar)) "\\s" else "lit:$decodedChar"
+                    lastAtomWasQuantifiable = true
+                    lastClosedGroupJustEnded = false
+                    lastTokenWasWildcardDotOrAll = false
+                    if (!isRegexSpaceChar(decodedChar)) {
+                        lastAtomWasUnboundedWildcard = false
+                    }
+                    i += 4
+                    continue
+                }
+                if (next == 'u') {
+                    if (i + 5 >= n ||
+                        !isAsciiHexChar(pattern[i + 2]) ||
+                        !isAsciiHexChar(pattern[i + 3]) ||
+                        !isAsciiHexChar(pattern[i + 4]) ||
+                        !isAsciiHexChar(pattern[i + 5])
+                    ) {
+                        return false
+                    }
+                    resetUnboundedChainIfPreviousAtomUnquantified()
+                    val decodedChar = pattern.substring(i + 2, i + 6).toInt(16).toChar()
+                    recordBranchStart(decodedChar.toString())
+                    currentAtomToken = if (isRegexSpaceChar(decodedChar)) "\\s" else "lit:$decodedChar"
+                    lastAtomWasQuantifiable = true
+                    lastClosedGroupJustEnded = false
+                    lastTokenWasWildcardDotOrAll = false
+                    if (!isRegexSpaceChar(decodedChar)) {
+                        lastAtomWasUnboundedWildcard = false
+                    }
+                    i += 6
+                    continue
+                }
+                if (next == 'b' || next == 'B') {
+                    resetUnboundedChainIfPreviousAtomUnquantified()
+                    lastAtomWasQuantifiable = false
+                    lastClosedGroupJustEnded = false
+                    lastTokenWasWildcardDotOrAll = false
+                    i += 2
+                    continue
+                }
+                if (isAsciiLetterChar(next) && next !in "dDwWsSnrtf") return false
+                resetUnboundedChainIfPreviousAtomUnquantified()
+                val isBroadClass = next in "dDwWsS"
+                val decodedEsc = when (next) {
+                    'n' -> '\n'
+                    'r' -> '\r'
+                    't' -> '\t'
+                    'f' -> '\u000C'
+                    else -> next
+                }
+                recordBranchStart(if (isBroadClass) "*" else decodedEsc.toString())
+                currentAtomToken = if (isBroadClass) {
+                    "\\$next"
+                } else if (isRegexSpaceChar(decodedEsc)) {
+                    "\\s"
+                } else {
+                    "lit:$decodedEsc"
+                }
+                lastAtomWasQuantifiable = true
+                lastClosedGroupJustEnded = false
+                lastTokenWasWildcardDotOrAll = next == 'D' || next == 'W' || next == 'S'
+                if (!lastTokenWasWildcardDotOrAll && next !in "snrtf") {
+                    lastAtomWasUnboundedWildcard = false
+                }
+                i += 2
+                continue
+            }
+            if (ch == '[') {
+                resetUnboundedChainIfPreviousAtomUnquantified()
+                var j = i + 1
+                var negated = false
+                if (j < n && pattern[j] == '^') {
+                    negated = true
+                    j++
+                }
+                if (j < n && pattern[j] == ']') return false
+                val startBody = j
+                var closed = false
+                var sawLowerS = false
+                var sawUpperS = false
+                var sawLowerD = false
+                var sawUpperD = false
+                var sawLowerW = false
+                var sawUpperW = false
+                while (j < n) {
+                    val c = pattern[j]
+                    if (c == '\\') {
+                        if (j + 1 >= n) return false
+                        val esc = pattern[j + 1]
+                        if (esc == 'x') {
+                            if (j + 3 >= n ||
+                                !isAsciiHexChar(pattern[j + 2]) ||
+                                !isAsciiHexChar(pattern[j + 3])
+                            ) {
+                                return false
+                            }
+                            j += 4
+                            continue
+                        }
+                        if (esc == 'u') {
+                            if (j + 5 >= n ||
+                                !isAsciiHexChar(pattern[j + 2]) ||
+                                !isAsciiHexChar(pattern[j + 3]) ||
+                                !isAsciiHexChar(pattern[j + 4]) ||
+                                !isAsciiHexChar(pattern[j + 5])
+                            ) {
+                                return false
+                            }
+                            j += 6
+                            continue
+                        }
+                        if (isAsciiDigitChar(esc) ||
+                            (isAsciiLetterChar(esc) && esc !in "dDwWsSnrtf")
+                        ) {
+                            return false
+                        }
+                        if (esc == 's') sawLowerS = true
+                        if (esc == 'S') sawUpperS = true
+                        if (esc == 'd') sawLowerD = true
+                        if (esc == 'D') sawUpperD = true
+                        if (esc == 'w') sawLowerW = true
+                        if (esc == 'W') sawUpperW = true
+                        j += 2
+                        continue
+                    }
+                    if (c == '[') return false
+                    if ((c == '&' && j + 1 < n && pattern[j + 1] == '&') ||
+                        (c == '-' && j + 1 < n && pattern[j + 1] == '-') ||
+                        (c == '~' && j + 1 < n && pattern[j + 1] == '~')
+                    ) {
+                        return false
+                    }
+                    if (c == ']') {
+                        closed = true
+                        break
+                    }
+                    j++
+                }
+                if (!closed || j == startBody) return false
+                val isAllChars = (sawLowerS && sawUpperS) ||
+                    (sawLowerD && sawUpperD) ||
+                    (sawLowerW && sawUpperW)
+                recordBranchStart("*")
+                currentAtomToken = "cls:${pattern.substring(i, j + 1)}"
+                lastAtomWasQuantifiable = true
+                lastClosedGroupJustEnded = false
+                lastTokenWasWildcardDotOrAll = isAllChars || negated
+                if (!lastTokenWasWildcardDotOrAll) {
+                    lastAtomWasUnboundedWildcard = false
+                }
+                i = j + 1
+                continue
+            }
+            if (ch == '(') {
+                resetUnboundedChainIfPreviousAtomUnquantified()
+                var isLookbehind = false
+                var isCapturing = true
+                var j = i + 1
+                if (j < n && pattern[j] == '?') {
+                    isCapturing = false
+                    j++
+                    if (j >= n) return false
+                    when (pattern[j]) {
+                        ':', '=', '!' -> {
+                            j++
+                        }
+                        '<' -> {
+                            j++
+                            if (j >= n) return false
+                            if (pattern[j] == '=' || pattern[j] == '!') {
+                                isLookbehind = true
+                                j++
+                            } else {
+                                val closeAngle = pattern.indexOf('>', j)
+                                if (closeAngle < 0) return false
+                                val gName = pattern.substring(j, closeAngle)
+                                if (!Regex("^[A-Za-z][A-Za-z0-9]*$").matches(gName)) return false
+                                isCapturing = true
+                                j = closeAngle + 1
+                            }
+                        }
+                        else -> return false
+                    }
+                }
+                if (isCapturing) capturingGroupCount++
+                val parentLookbehind = stack.lastOrNull()?.isLookbehind == true
+                recordBranchStart("*")
+                stack.add(RegexGroupFrame(isLookbehind || parentLookbehind, isCapturing))
+                lastAtomWasQuantifiable = false
+                lastClosedGroupJustEnded = false
+                lastTokenWasWildcardDotOrAll = false
+                i = j
+                continue
+            }
+            if (ch == ')') {
+                if (stack.isEmpty()) return false
+                val closed = stack.removeAt(stack.lastIndex)
+                if (closed.branchCount > 1 && closed.currentBranchNeedsFirstToken) {
+                    closed.hasInnerQuantifier = true
+                    closed.hasAmbiguousBranchOverlap = true
+                }
+                if (stack.isNotEmpty()) {
+                    if (closed.hasInnerQuantifier) {
+                        stack.last().hasInnerQuantifier = true
+                    }
+                    if (closed.hasAmbiguousBranchOverlap) {
+                        stack.last().hasAmbiguousBranchOverlap = true
+                    }
+                }
+                val innerEndedUnquantified = lastAtomWasQuantifiable &&
+                    (!lastClosedGroupJustEnded || groupEndedWithUnquantifiedAtom)
+                groupEndedWithUnquantifiedAtom = innerEndedUnquantified
+                lastAtomWasQuantifiable = true
+                currentAtomToken = "grp"
+                lastClosedGroupHadInnerQuantifier = closed.hasInnerQuantifier
+                lastClosedGroupHadBranchOverlap = closed.hasAmbiguousBranchOverlap
+                lastClosedGroupJustEnded = true
+                lastTokenWasWildcardDotOrAll = false
+                i++
+                continue
+            }
+            if (ch == '|') {
+                stack.lastOrNull()?.let {
+                    if (it.currentBranchNeedsFirstToken) {
+                        it.hasInnerQuantifier = true
+                        it.hasAmbiguousBranchOverlap = true
+                    }
+                    it.branchCount++
+                    it.currentBranchNeedsFirstToken = true
+                }
+                prevUnboundedToken = ""
+                consecutiveUnboundedCount = 0
+                groupEndedWithUnquantifiedAtom = false
+                lastAtomWasQuantifiable = false
+                lastClosedGroupJustEnded = false
+                lastTokenWasWildcardDotOrAll = false
+                lastAtomWasUnboundedWildcard = false
+                i++
+                continue
+            }
+            if (ch == '*' || ch == '+' || ch == '?' || ch == '{') {
+                val repeatsMultiple: Boolean
+                val isUnbounded: Boolean
+                val isVariableLength: Boolean
+                var nextIdx = i + 1
+                if (ch == '{') {
+                    val m = Regex("""^\{(\d+)(?:,(\d*))?\}""").find(pattern.substring(i)) ?: return false
+                    if (!lastAtomWasQuantifiable) return false
+                    val minVal = m.groupValues[1].toIntOrNull() ?: return false
+                    if (minVal > 200) return false
+                    val hasComma = m.value.contains(',')
+                    val maxStr = m.groupValues.getOrNull(2).orEmpty()
+                    if (!hasComma) {
+                        repeatsMultiple = minVal >= 2
+                        isUnbounded = false
+                        isVariableLength = false
+                    } else if (maxStr.isEmpty()) {
+                        repeatsMultiple = true
+                        isUnbounded = true
+                        isVariableLength = true
+                    } else {
+                        val maxVal = maxStr.toIntOrNull() ?: return false
+                        if (maxVal > 200 || maxVal < minVal) return false
+                        repeatsMultiple = maxVal >= 2
+                        isUnbounded = false
+                        isVariableLength = minVal != maxVal
+                    }
+                    nextIdx = i + m.value.length
+                } else {
+                    if (!lastAtomWasQuantifiable) return false
+                    repeatsMultiple = ch == '*' || ch == '+'
+                    isUnbounded = ch == '*' || ch == '+'
+                    isVariableLength = true
+                }
+                if (nextIdx < n) {
+                    if (pattern[nextIdx] == '?') {
+                        nextIdx++
+                    } else if (pattern[nextIdx] == '+' || pattern[nextIdx] == '*') {
+                        return false
+                    }
+                }
+                if (stack.lastOrNull()?.isLookbehind == true && isVariableLength) return false
+                if (lastClosedGroupJustEnded && repeatsMultiple) {
+                    if (lastClosedGroupHadInnerQuantifier || lastClosedGroupHadBranchOverlap) return false
+                }
+                if (isVariableLength) {
+                    stack.lastOrNull()?.hasInnerQuantifier = true
+                }
+                if (isUnbounded) {
+                    if (prevUnboundedToken.isNotEmpty() && prevUnboundedToken == currentAtomToken) {
+                        return false
+                    }
+                    if (prevUnboundedToken.isNotEmpty() &&
+                        !areDisjointSpacePair(prevUnboundedToken, currentAtomToken)
+                    ) {
+                        consecutiveUnboundedCount++
+                        if (consecutiveUnboundedCount > 3) return false
+                    } else {
+                        consecutiveUnboundedCount = 1
+                    }
+                    prevUnboundedToken = currentAtomToken
+                } else {
+                    prevUnboundedToken = ""
+                    consecutiveUnboundedCount = 0
+                }
+                if (lastTokenWasWildcardDotOrAll) {
+                    if (isUnbounded) {
+                        if (lastAtomWasUnboundedWildcard) return false
+                        unboundedWildcardCount++
+                        if (unboundedWildcardCount > 4) return false
+                        lastAtomWasUnboundedWildcard = true
+                    } else {
+                        lastAtomWasUnboundedWildcard = false
+                    }
+                }
+                groupEndedWithUnquantifiedAtom = false
+                lastAtomWasQuantifiable = false
+                lastClosedGroupJustEnded = false
+                lastTokenWasWildcardDotOrAll = false
+                i = nextIdx
+                continue
+            }
+            if (ch == '}') return false
+            if (ch == '^' || ch == '$') {
+                resetUnboundedChainIfPreviousAtomUnquantified()
+                lastAtomWasQuantifiable = false
+                lastClosedGroupJustEnded = false
+                lastTokenWasWildcardDotOrAll = false
+                i++
+                continue
+            }
+            if (ch == '.') {
+                resetUnboundedChainIfPreviousAtomUnquantified()
+                recordBranchStart("*")
+                currentAtomToken = "."
+                lastAtomWasQuantifiable = true
+                lastClosedGroupJustEnded = false
+                lastTokenWasWildcardDotOrAll = true
+                i++
+                continue
+            }
+            resetUnboundedChainIfPreviousAtomUnquantified()
+            recordBranchStart(ch.toString())
+            currentAtomToken = if (isRegexSpaceChar(ch)) "\\s" else "lit:$ch"
+            lastAtomWasQuantifiable = true
+            lastClosedGroupJustEnded = false
+            lastTokenWasWildcardDotOrAll = false
+            if (!isRegexSpaceChar(ch)) lastAtomWasUnboundedWildcard = false
+            i++
+        }
+        return stack.isEmpty() && capturingGroupCount > 0
+    }
+
+    internal fun normalizeCustomRegexRules(raw: List<Map<*, *>>): List<NativeCustomRegexRule> {
         val out = ArrayList<NativeCustomRegexRule>()
         val seen = HashSet<String>()
         var idx = 1
         for (item in raw) {
             val pattern = (item["pattern"] as? String)?.trim().orEmpty()
-            if (pattern.isEmpty() || pattern.length > MAX_CUSTOM_REGEX_PATTERN_LEN) continue
-            try {
-                Pattern.compile(pattern, Pattern.MULTILINE)
-            } catch (_: Exception) {
-                continue
-            }
+            if (!isSafeCustomRegexPattern(pattern)) continue
+            val compiled = try {
+                val p = Pattern.compile(pattern, Pattern.MULTILINE)
+                val emptyMatcher = p.matcher("")
+                if (emptyMatcher.find() && emptyMatcher.start() == emptyMatcher.end()) {
+                    null
+                } else {
+                    p
+                }
+            } catch (_: Throwable) {
+                null
+            } ?: continue
             val id = (item["id"] as? String)?.trim().takeUnless { it.isNullOrEmpty() }
                 ?: "regex_${idx++}"
             if (!seen.add(id)) continue
@@ -568,6 +1049,7 @@ object AutoBillNativeInbox {
                     toAccountGroup = optGroupIdx(item["toAccountGroup"]),
                     timeGroup = optGroupIdx(item["timeGroup"]),
                     currencyGroup = optGroupIdx(item["currencyGroup"]),
+                    compiledPattern = compiled,
                 ),
             )
             if (out.size >= MAX_CUSTOM_REGEX_RULES) break
@@ -636,48 +1118,139 @@ object AutoBillNativeInbox {
         lastKnownStrictness = normalizedStrictness
         lastKnownExcludedKeywords = normalizedExcluded
         lastKnownCustomRegexRules = normalizedCustomRegex
+        val excludedJsonStr = stringsToJson(normalizedExcluded).toString()
+        val customRegexJsonStr = customRegexRulesToJson(normalizedCustomRegex).toString()
+        val categoriesJsonStr = optionsToJson(categories).toString()
+        val assetsJsonStr = optionsToJson(assets).toString()
+        val monitoredJsonStr = normalizedMonitored?.let { stringsToJson(it).toString() }
         synchronized(lock) {
             val editor = prefs(context).edit()
                 .putBoolean(KEY_ENABLE_NOTIFICATION, enableNotificationCapture)
                 .putBoolean(KEY_ENABLE_ACCESSIBILITY, enableAccessibilityCapture)
                 .putString(KEY_PROMPT_MODE, mode)
                 .putString(KEY_CAPTURE_STRICTNESS, normalizedStrictness)
-                .putString(KEY_EXCLUDED_KEYWORDS, stringsToJson(normalizedExcluded).toString())
-                .putString(KEY_CUSTOM_REGEX_RULES, customRegexRulesToJson(normalizedCustomRegex).toString())
-                .putString(KEY_CATEGORIES, optionsToJson(categories).toString())
-                .putString(KEY_ASSETS, optionsToJson(assets).toString())
-            if (normalizedMonitored != null) {
-                editor.putString(KEY_MONITORED_PACKAGES, stringsToJson(normalizedMonitored).toString())
+                .putString(KEY_EXCLUDED_KEYWORDS, excludedJsonStr)
+                .putString(KEY_CUSTOM_REGEX_RULES, customRegexJsonStr)
+                .putString(KEY_CATEGORIES, categoriesJsonStr)
+                .putString(KEY_ASSETS, assetsJsonStr)
+            if (monitoredJsonStr != null) {
+                editor.putString(KEY_MONITORED_PACKAGES, monitoredJsonStr)
             } else {
                 editor.remove(KEY_MONITORED_PACKAGES)
             }
             editor.commit()
+            val builtConfig = AutoBillNativeConfig(
+                enableNotificationCapture = enableNotificationCapture,
+                enableAccessibilityCapture = enableAccessibilityCapture,
+                promptMode = mode,
+                categories = optionsFromJson(categoriesJsonStr),
+                assets = optionsFromJson(assetsJsonStr),
+                captureStrictness = normalizedStrictness,
+                excludedKeywords = normalizedExcluded,
+                monitoredPackages = normalizedMonitored ?: DEFAULT_MONITORED_PACKAGES,
+                customRegexRules = normalizedCustomRegex,
+            )
+            cachedConfigSnapshot = CachedConfigSnapshot(
+                enableNotification = enableNotificationCapture,
+                enableAccessibility = enableAccessibilityCapture,
+                promptMode = mode,
+                strictnessRaw = normalizedStrictness,
+                excludedRaw = excludedJsonStr,
+                monitoredRaw = monitoredJsonStr,
+                customRegexRaw = customRegexJsonStr,
+                categoriesRaw = categoriesJsonStr,
+                assetsRaw = assetsJsonStr,
+                config = builtConfig,
+            )
         }
     }
 
     fun loadConfig(context: Context): AutoBillNativeConfig {
-        val p = prefs(context)
-        val strictness = normalizeStrictness(
-            p.getString(KEY_CAPTURE_STRICTNESS, STRICTNESS_STRICT),
-        )
-        val excluded = keywordsFromJson(p.getString(KEY_EXCLUDED_KEYWORDS, null))
-        val monitored = monitoredPackagesFromJson(p.getString(KEY_MONITORED_PACKAGES, null))
-        val customRegex = customRegexRulesFromJson(p.getString(KEY_CUSTOM_REGEX_RULES, null))
-        lastKnownStrictness = strictness
-        lastKnownExcludedKeywords = excluded
-        lastKnownCustomRegexRules = customRegex
-        return AutoBillNativeConfig(
-            enableNotificationCapture = p.getBoolean(KEY_ENABLE_NOTIFICATION, true),
-            enableAccessibilityCapture = p.getBoolean(KEY_ENABLE_ACCESSIBILITY, true),
-            promptMode = p.getString(KEY_PROMPT_MODE, PROMPT_MODE_NOTIFICATION)
-                ?: PROMPT_MODE_NOTIFICATION,
-            categories = optionsFromJson(p.getString(KEY_CATEGORIES, null)),
-            assets = optionsFromJson(p.getString(KEY_ASSETS, null)),
-            captureStrictness = strictness,
-            excludedKeywords = excluded,
-            monitoredPackages = monitored,
-            customRegexRules = customRegex,
-        )
+        synchronized(lock) {
+            val p = prefs(context)
+            val enableNotif = p.getBoolean(KEY_ENABLE_NOTIFICATION, true)
+            val enableA11y = p.getBoolean(KEY_ENABLE_ACCESSIBILITY, true)
+            val promptMode = p.getString(KEY_PROMPT_MODE, PROMPT_MODE_NOTIFICATION)
+                ?: PROMPT_MODE_NOTIFICATION
+            val strictnessRaw = p.getString(KEY_CAPTURE_STRICTNESS, STRICTNESS_STRICT)
+            val excludedRaw = p.getString(KEY_EXCLUDED_KEYWORDS, null)
+            val monitoredRaw = p.getString(KEY_MONITORED_PACKAGES, null)
+            val customRegexRaw = p.getString(KEY_CUSTOM_REGEX_RULES, null)
+            val categoriesRaw = p.getString(KEY_CATEGORIES, null)
+            val assetsRaw = p.getString(KEY_ASSETS, null)
+
+            val prev = cachedConfigSnapshot
+            if (prev != null &&
+                prev.enableNotification == enableNotif &&
+                prev.enableAccessibility == enableA11y &&
+                prev.promptMode == promptMode &&
+                prev.strictnessRaw == strictnessRaw &&
+                prev.excludedRaw == excludedRaw &&
+                prev.monitoredRaw == monitoredRaw &&
+                prev.customRegexRaw == customRegexRaw &&
+                prev.categoriesRaw == categoriesRaw &&
+                prev.assetsRaw == assetsRaw
+            ) {
+                lastKnownStrictness = prev.config.captureStrictness
+                lastKnownExcludedKeywords = prev.config.excludedKeywords
+                lastKnownCustomRegexRules = prev.config.customRegexRules
+                return prev.config
+            }
+
+            val strictness = normalizeStrictness(strictnessRaw)
+            val excluded = if (prev != null && prev.excludedRaw == excludedRaw) {
+                prev.config.excludedKeywords
+            } else {
+                keywordsFromJson(excludedRaw)
+            }
+            val monitored = if (prev != null && prev.monitoredRaw == monitoredRaw) {
+                prev.config.monitoredPackages
+            } else {
+                monitoredPackagesFromJson(monitoredRaw)
+            }
+            val customRegex = if (prev != null && prev.customRegexRaw == customRegexRaw) {
+                prev.config.customRegexRules
+            } else {
+                customRegexRulesFromJson(customRegexRaw)
+            }
+            val categories = if (prev != null && prev.categoriesRaw == categoriesRaw) {
+                prev.config.categories
+            } else {
+                optionsFromJson(categoriesRaw)
+            }
+            val assets = if (prev != null && prev.assetsRaw == assetsRaw) {
+                prev.config.assets
+            } else {
+                optionsFromJson(assetsRaw)
+            }
+            lastKnownStrictness = strictness
+            lastKnownExcludedKeywords = excluded
+            lastKnownCustomRegexRules = customRegex
+            val built = AutoBillNativeConfig(
+                enableNotificationCapture = enableNotif,
+                enableAccessibilityCapture = enableA11y,
+                promptMode = promptMode,
+                categories = categories,
+                assets = assets,
+                captureStrictness = strictness,
+                excludedKeywords = excluded,
+                monitoredPackages = monitored,
+                customRegexRules = customRegex,
+            )
+            cachedConfigSnapshot = CachedConfigSnapshot(
+                enableNotification = enableNotif,
+                enableAccessibility = enableA11y,
+                promptMode = promptMode,
+                strictnessRaw = strictnessRaw,
+                excludedRaw = excludedRaw,
+                monitoredRaw = monitoredRaw,
+                customRegexRaw = customRegexRaw,
+                categoriesRaw = categoriesRaw,
+                assetsRaw = assetsRaw,
+                config = built,
+            )
+            return built
+        }
     }
 
     private fun optionsToJson(raw: List<Map<*, *>>): JSONArray {
@@ -912,30 +1485,135 @@ object AutoBillNativeInbox {
         return null
     }
 
-    private data class CustomRegexNativeHit(
+    internal data class CustomRegexNativeHit(
         val amountFormatted: String,
+        val grossFormatted: String,
+        val discountFormatted: String?,
+        val candidateAmounts: Set<String>,
         val isIncome: Boolean,
         val merchant: String,
+        val accountHint: String?,
         val currencySymbol: String,
     )
 
+    internal fun hasWildcardOrNonPackageCustomRegex(config: AutoBillNativeConfig): Boolean {
+        for (rule in config.customRegexRules) {
+            if (!rule.enabled) continue
+            val filter = rule.sourceFilter.trim()
+            if (filter.isEmpty()) return true
+            val tokens = filter.split(Regex("""[,，|；;\s]+"""))
+                .map { it.trim().lowercase(Locale.ROOT) }
+                .filter { it.isNotEmpty() }
+            for (token in tokens) {
+                if (!token.contains('.') && token != "微信" && token != "支付宝") {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    internal fun explicitCustomPackageFilters(config: AutoBillNativeConfig): Set<String> {
+        val out = LinkedHashSet<String>()
+        for (rule in config.customRegexRules) {
+            if (!rule.enabled) continue
+            val filter = rule.sourceFilter.trim()
+            if (filter.isEmpty()) continue
+            val tokens = filter.split(Regex("""[,，|；;\s]+"""))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it.contains('.') }
+            for (token in tokens) {
+                if (token !in ALL_SUPPORTED_PACKAGES) {
+                    out.add(token)
+                }
+            }
+        }
+        return out
+    }
+
+    internal fun canInspectUnlistedPackage(pkg: String, config: AutoBillNativeConfig): Boolean {
+        val trimmed = pkg.trim()
+        if (trimmed.isEmpty()) return false
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (lower == "com.tallyisle.app" ||
+            lower == "android" ||
+            lower == "com.android.systemui" ||
+            lower == "com.android.settings" ||
+            lower.contains("inputmethod") ||
+            lower.contains(".launcher")
+        ) {
+            return false
+        }
+        if (trimmed in ALL_SUPPORTED_PACKAGES) return false
+        for (rule in config.customRegexRules) {
+            if (!rule.enabled) continue
+            val filter = rule.sourceFilter.trim()
+            if (filter.isEmpty()) return true
+            val tokens = filter.split(Regex("""[,，|；;\s]+"""))
+                .map { it.trim().lowercase(Locale.ROOT) }
+                .filter { it.isNotEmpty() }
+            for (token in tokens) {
+                if (token.contains('.')) {
+                    if (lower == token || lower.contains(token)) return true
+                } else if (token != "微信" && token != "支付宝") {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     private fun truncateForCustomRegex(text: String): String {
-        if (text.length <= MAX_CUSTOM_REGEX_INPUT_LEN) return text
-        val cpCount = text.codePointCount(0, text.length)
-        if (cpCount <= MAX_CUSTOM_REGEX_INPUT_LEN) return text
-        val endOffset = text.offsetByCodePoints(0, MAX_CUSTOM_REGEX_INPUT_LEN)
-        return text.substring(0, endOffset)
+        val sliced = if (text.length <= MAX_CUSTOM_REGEX_INPUT_LEN) {
+            text
+        } else {
+            val cpCount = text.codePointCount(0, text.length)
+            if (cpCount <= MAX_CUSTOM_REGEX_INPUT_LEN) {
+                text
+            } else {
+                val endOffset = text.offsetByCodePoints(0, MAX_CUSTOM_REGEX_INPUT_LEN)
+                text.substring(0, endOffset)
+            }
+        }
+        var hasFullwidthDigit = false
+        for (i in sliced.indices) {
+            val cu = sliced[i].code
+            if (cu in 0xFF10..0xFF19) {
+                hasFullwidthDigit = true
+                break
+            }
+        }
+        if (!hasFullwidthDigit) return sliced
+        val sb = StringBuilder(sliced.length)
+        for (i in sliced.indices) {
+            val ch = sliced[i]
+            val cu = ch.code
+            if (cu in 0xFF10..0xFF19) {
+                sb.append((cu - 0xFF10 + 0x30).toChar())
+            } else {
+                sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 
     private fun matchesCustomSourceFilter(
         sourceFilter: String,
         packageName: String?,
         appName: String,
+        headerLine: String? = null,
     ): Boolean {
         val trimmed = sourceFilter.trim()
         if (trimmed.isEmpty()) return true
-        val pkg = packageName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val rawPkg = packageName?.trim().orEmpty()
+        val pkg = rawPkg.lowercase(Locale.ROOT)
         val friendly = appName.trim().lowercase(Locale.ROOT)
+        val allowHeaderMatch = rawPkg.isEmpty() || rawPkg !in ALL_SUPPORTED_PACKAGES
+        val cleanHeader = if (allowHeaderMatch && !headerLine.isNullOrBlank()) {
+            headerLine.trim().take(40).lowercase(Locale.ROOT)
+        } else {
+            ""
+        }
         val tokens = trimmed.split(Regex("""[,，|；;\s]+"""))
             .map { it.trim().lowercase(Locale.ROOT) }
             .filter { it.isNotEmpty() }
@@ -943,6 +1621,14 @@ object AutoBillNativeInbox {
             if (pkg.isNotEmpty() && (pkg == token || pkg.contains(token))) return true
             if (friendly.isNotEmpty() && friendly != "自动识别" &&
                 (friendly == token || friendly.contains(token))
+            ) {
+                return true
+            }
+            if (cleanHeader.isNotEmpty() &&
+                token != "短信" &&
+                token != "微信" &&
+                token != "支付宝" &&
+                cleanHeader.contains(token)
             ) {
                 return true
             }
@@ -992,66 +1678,210 @@ object AutoBillNativeInbox {
         }
     }
 
-    private fun matchCustomRegexRules(
+    private val CUSTOM_DIGIT_EXTRACTOR_REGEX = Regex(
+        """(?<![\d.,])((?:\d{1,3}(?:,\d{3})+|\d{1,4}(?:,\d{4})+|\d+)(?:\.\d{1,4})?)(?![\d.,])""",
+    )
+    private val CUSTOM_NEG_SIGN_REGEX = Regex("""(?:^|[¥￥$€£\s])-(?=\s*[¥￥$€£\d])""")
+    private val CUSTOM_POS_SIGN_REGEX = Regex("""(?:^|[¥￥$€£\s])\+(?=\s*[¥￥$€£\d])""")
+    private val CUSTOM_ORDER_GROSS_LABEL_REGEX = Regex(
+        """(?:订单金额|商品金额|商品总价|应付金额|原价|消费金额)[：:\s]*[+-]?[¥￥$€£]?\s*((?:\d{1,3}(?:,\d{3})+|\d{1,4}(?:,\d{4})+|\d+)(?:\.\d{1,4})?)(?![\d.,])""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val CUSTOM_NET_PAID_LABEL_REGEX = Regex(
+        """(?:实付|实际支付|实扣|实际扣款|支付金额|付款金额|扣款金额|折后(?:实付|金额|价)?|补贴后(?:实付|金额)?|券后(?:实付|金额|价)?|优惠后(?:实付|金额)?)(?:金额)?[：:\s]*[+-]?[¥￥$€£]?\s*((?:\d{1,3}(?:,\d{3})+|\d{1,4}(?:,\d{4})+|\d+)(?:\.\d{1,4})?)(?![\d.,])""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun passesPreCustomAntiNoiseGates(
+        sanitized: String,
+        lines: List<String>,
+        strictness: String,
+    ): Boolean {
+        val mode = normalizeStrictness(strictness)
+        if (mode == STRICTNESS_RELAXED) return true
+        if (lines.isEmpty()) return false
+        if (NON_LEDGER_TITLE_REGEX.containsMatchIn(lines.first())) return false
+        if (UNPAID_OR_FAILED_REGEX.containsMatchIn(sanitized) ||
+            INVENTORY_REMINDER_REGEX.containsMatchIn(sanitized) ||
+            MARKETING_PROMO_REGEX.containsMatchIn(sanitized)
+        ) {
+            return false
+        }
+        val scrubbedForCouponGate = sanitized
+            .replace(SCRUB_INTERFERENCE_REGEX, " ")
+            .replace(SCRUB_SUFFIX_COUPON_REGEX, " ")
+        if (GENERALIZED_COUPON_FUND_REGEX.containsMatchIn(scrubbedForCouponGate)) {
+            return false
+        }
+        if (!REPAYMENT_COMPLETED_REGEX.containsMatchIn(sanitized) &&
+            (PERIODIC_SUMMARY_DIGEST_REGEX.containsMatchIn(sanitized) ||
+                CREDIT_BILL_REMINDER_REGEX.containsMatchIn(sanitized))
+        ) {
+            return false
+        }
+        return true
+    }
+
+    internal fun matchCustomRegexRules(
         normalizedText: String,
         packageName: String?,
         rules: List<NativeCustomRegexRule>,
+        strictness: String = lastKnownStrictness,
+        sanitizedForWechatCheck: String? = null,
     ): CustomRegexNativeHit? {
         if (rules.isEmpty()) return null
         val truncated = truncateForCustomRegex(normalizedText)
-        val appName = friendlyAppName(packageName?.trim().orEmpty(), truncated)
+        val pkg = packageName?.trim().orEmpty()
+        val appName = friendlyAppName(pkg, truncated)
         val lines = truncated.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
         if (lines.isEmpty()) return null
-        val digitExtractor = Regex("""((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,4})?)""")
-        val negSignRegex = Regex("""(?:^|[¥￥$€£\s])-(?=\s*[¥￥$€£\d])""")
-        val posSignRegex = Regex("""(?:^|[¥￥$€£\s])\+(?=\s*[¥￥$€£\d])""")
+        val headerLine = lines.firstOrNull()
+        val mode = normalizeStrictness(strictness)
+        val sanitized = sanitizedForWechatCheck ?: stripTrailingLoyaltyTail(normalizedText)
+        val isWechatUnofficial = mode != STRICTNESS_RELAXED &&
+            (pkg == "com.tencent.mm" || pkg == "微信") &&
+            !WECHAT_OFFICIAL_CHANNEL_REGEX.containsMatchIn(sanitized)
 
         for (rule in rules) {
             if (!rule.enabled) continue
-            if (!matchesCustomSourceFilter(rule.sourceFilter, packageName, appName)) continue
-            val matcher = try {
-                Pattern.compile(rule.pattern, Pattern.MULTILINE).matcher(truncated)
-            } catch (_: Exception) {
+            if (isWechatUnofficial && rule.sourceFilter.trim().isEmpty()) continue
+            if (!matchesCustomSourceFilter(rule.sourceFilter, packageName, appName, headerLine)) continue
+            val compiled = rule.compiledPattern ?: try {
+                if (!isSafeCustomRegexPattern(rule.pattern)) null else Pattern.compile(rule.pattern, Pattern.MULTILINE)
+            } catch (_: Throwable) {
+                null
+            } ?: continue
+
+            try {
+                val matcher = compiled.matcher(truncated)
+                var attempts = 0
+                var matchedNonEmpty = false
+                while (attempts < 8 && matcher.find()) {
+                    attempts++
+                    if (matcher.end() > matcher.start()) {
+                        matchedNonEmpty = true
+                        break
+                    }
+                }
+                if (!matchedNonEmpty) continue
+
+                val rawAmount = readMatcherGroup(
+                    matcher,
+                    "amount",
+                    rule.amountGroup,
+                    defaultFirstGroup = true,
+                ) ?: continue
+                val numMatch = CUSTOM_DIGIT_EXTRACTOR_REGEX.find(rawAmount) ?: continue
+                val primaryFormatted = parsePositiveDecimalFormatted(numMatch.groupValues.getOrNull(1)) ?: continue
+                val primaryDec = BigDecimal(primaryFormatted)
+
+                val candidateAmounts = LinkedHashSet<String>()
+                candidateAmounts.add(primaryFormatted)
+                var displayFormatted = primaryFormatted
+                var grossFormatted = primaryFormatted
+                var effectiveDiscountFormatted: String? = null
+
+                val rawDiscount = readMatcherGroup(matcher, "discount", rule.discountGroup)
+                val discMatch = rawDiscount?.let { CUSTOM_DIGIT_EXTRACTOR_REGEX.find(it) }
+                val discFormatted = discMatch?.let { parsePositiveDecimalFormatted(it.groupValues.getOrNull(1)) }
+                    ?: extractDiscountFormatted(truncated)
+                if (discFormatted != null) {
+                    val discDec = BigDecimal(discFormatted)
+                    val netPaidMatch = CUSTOM_NET_PAID_LABEL_REGEX.find(truncated)
+                    val netPaidDec = netPaidMatch
+                        ?.let { parsePositiveDecimalFormatted(it.groupValues.getOrNull(1)) }
+                        ?.let { BigDecimal(it) }
+                    val orderGrossMatch = CUSTOM_ORDER_GROSS_LABEL_REGEX.find(truncated)
+                    val orderGrossDec = orderGrossMatch
+                        ?.let { parsePositiveDecimalFormatted(it.groupValues.getOrNull(1)) }
+                        ?.let { BigDecimal(it) }
+                    if (orderGrossDec != null &&
+                        netPaidDec != null &&
+                        orderGrossDec > netPaidDec &&
+                        (primaryDec.compareTo(netPaidDec) == 0 || primaryDec.compareTo(orderGrossDec) == 0) &&
+                        discDec <= orderGrossDec.subtract(netPaidDec)
+                    ) {
+                        val grossStr = orderGrossDec.setScale(2, RoundingMode.HALF_UP).toPlainString()
+                        val netStr = netPaidDec.setScale(2, RoundingMode.HALF_UP).toPlainString()
+                        val totalDiffStr = orderGrossDec.subtract(netPaidDec)
+                            .setScale(2, RoundingMode.HALF_UP)
+                            .toPlainString()
+                        candidateAmounts.add(grossStr)
+                        candidateAmounts.add(netStr)
+                        grossFormatted = grossStr
+                        displayFormatted = netStr
+                        effectiveDiscountFormatted = totalDiffStr
+                    } else if (netPaidDec != null && netPaidDec.compareTo(primaryDec) == 0) {
+                        val upgradedGross = primaryDec.add(discDec).setScale(2, RoundingMode.HALF_UP)
+                        if (upgradedGross <= MAX_AMOUNT_DECIMAL) {
+                            val grossStr = upgradedGross.toPlainString()
+                            candidateAmounts.add(grossStr)
+                            grossFormatted = grossStr
+                            effectiveDiscountFormatted = discFormatted
+                        }
+                        displayFormatted = primaryFormatted
+                    } else if (orderGrossDec != null &&
+                        orderGrossDec.compareTo(primaryDec.add(discDec)) == 0
+                    ) {
+                        val grossStr = orderGrossDec.toPlainString()
+                        candidateAmounts.add(grossStr)
+                        grossFormatted = grossStr
+                        effectiveDiscountFormatted = discFormatted
+                        displayFormatted = primaryFormatted
+                    } else if (discDec < primaryDec) {
+                        val netAfterDisc = primaryDec.subtract(discDec).setScale(2, RoundingMode.HALF_UP)
+                        if (netAfterDisc > BigDecimal.ZERO) {
+                            val netStr = netAfterDisc.toPlainString()
+                            candidateAmounts.add(netStr)
+                            displayFormatted = netStr
+                            grossFormatted = primaryFormatted
+                            effectiveDiscountFormatted = discFormatted
+                        }
+                    } else if (discDec.compareTo(primaryDec) == 0) {
+                        displayFormatted = "0.00"
+                        grossFormatted = primaryFormatted
+                        effectiveDiscountFormatted = discFormatted
+                    }
+                }
+
+                val hasNeg = CUSTOM_NEG_SIGN_REGEX.containsMatchIn(rawAmount)
+                val hasPos = CUSTOM_POS_SIGN_REGEX.containsMatchIn(rawAmount)
+                val rawAccount = readMatcherGroup(matcher, "account", rule.accountGroup)
+                val rawToAccount = readMatcherGroup(matcher, "toAccount", rule.toAccountGroup)
+                val isIncome = when (rule.fixedRecordType) {
+                    "income" -> true
+                    "expense", "transfer" -> false
+                    else -> if (!rawToAccount.isNullOrEmpty()) {
+                        false
+                    } else {
+                        detectIsIncome(truncated, hasNeg, hasPos)
+                    }
+                }
+                val rawMerchant = readMatcherGroup(matcher, "merchant", rule.merchantGroup).orEmpty()
+                val merchant = if (rawMerchant.isNotEmpty()) {
+                    rawMerchant.take(40)
+                } else {
+                    extractMerchantPreview(truncated, lines)
+                }
+                val accountHint = rawAccount?.takeIf { it.isNotEmpty() } ?: extractAccount1Preview(truncated)
+                val rawCurrency = readMatcherGroup(matcher, "currency", rule.currencyGroup)
+                val symbol = currencySymbolForCodeOrText(
+                    rawCurrency ?: rawAmount.takeIf { detectCurrencySymbol(it) != "¥" } ?: truncated,
+                    rule.defaultCurrency,
+                )
+                return CustomRegexNativeHit(
+                    amountFormatted = displayFormatted,
+                    grossFormatted = grossFormatted,
+                    discountFormatted = effectiveDiscountFormatted,
+                    candidateAmounts = candidateAmounts,
+                    isIncome = isIncome,
+                    merchant = merchant,
+                    accountHint = accountHint,
+                    currencySymbol = symbol,
+                )
+            } catch (_: Throwable) {
                 continue
             }
-            if (!matcher.find()) continue
-            val rawAmount = readMatcherGroup(
-                matcher,
-                "amount",
-                rule.amountGroup,
-                defaultFirstGroup = true,
-            ) ?: continue
-            val numMatch = digitExtractor.find(rawAmount) ?: continue
-            val formatted = parsePositiveDecimalFormatted(numMatch.groupValues.getOrNull(1)) ?: continue
-            val hasNeg = negSignRegex.containsMatchIn(rawAmount)
-            val hasPos = posSignRegex.containsMatchIn(rawAmount)
-            val rawToAccount = readMatcherGroup(matcher, "toAccount", rule.toAccountGroup)
-            val isIncome = when (rule.fixedRecordType) {
-                "income" -> true
-                "expense", "transfer" -> false
-                else -> if (!rawToAccount.isNullOrEmpty()) {
-                    false
-                } else {
-                    detectIsIncome(truncated, hasNeg, hasPos)
-                }
-            }
-            val rawMerchant = readMatcherGroup(matcher, "merchant", rule.merchantGroup).orEmpty()
-            val merchant = if (rawMerchant.isNotEmpty()) {
-                rawMerchant.take(40)
-            } else {
-                extractMerchantPreview(truncated, lines)
-            }
-            val rawCurrency = readMatcherGroup(matcher, "currency", rule.currencyGroup)
-            val symbol = currencySymbolForCodeOrText(
-                rawCurrency ?: rawAmount.takeIf { detectCurrencySymbol(it) != "¥" } ?: truncated,
-                rule.defaultCurrency,
-            )
-            return CustomRegexNativeHit(
-                amountFormatted = formatted,
-                isIncome = isIncome,
-                merchant = merchant,
-                currencySymbol = symbol,
-            )
         }
         return null
     }
@@ -1061,6 +1891,7 @@ object AutoBillNativeInbox {
         excludedKeywords: List<String> = lastKnownExcludedKeywords,
         packageName: String? = null,
         customRegexRules: List<NativeCustomRegexRule> = lastKnownCustomRegexRules,
+        strictness: String = lastKnownStrictness,
     ): Boolean {
         if (customRegexRules.isEmpty()) return false
         val normalized = text.replace("\r\n", "\n").trim()
@@ -1073,7 +1904,18 @@ object AutoBillNativeInbox {
             }
         }
         if (OTP_NOISE_REGEX.containsMatchIn(normalized)) return false
-        return matchCustomRegexRules(normalized, packageName, customRegexRules) != null
+        val sanitized = stripTrailingLoyaltyTail(normalized)
+        val lines = sanitized.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        if (!passesPreCustomAntiNoiseGates(sanitized, lines, strictness)) {
+            return false
+        }
+        return matchCustomRegexRules(
+            normalized,
+            packageName,
+            customRegexRules,
+            strictness,
+            sanitized,
+        ) != null
     }
 
     internal fun looksLikePaymentText(
@@ -1093,12 +1935,25 @@ object AutoBillNativeInbox {
             }
         }
         if (OTP_NOISE_REGEX.containsMatchIn(normalized)) return false
-        if (matchCustomRegexRules(normalized, packageName, customRegexRules) != null) return true
 
         val sanitized = stripTrailingLoyaltyTail(normalized)
+        val prelimLines = sanitized.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        if (prelimLines.isNotEmpty() &&
+            passesPreCustomAntiNoiseGates(sanitized, prelimLines, strictness) &&
+            matchCustomRegexRules(
+                normalized,
+                packageName,
+                customRegexRules,
+                strictness,
+                sanitized,
+            ) != null
+        ) {
+            return true
+        }
+
         if (sanitized.isEmpty() || sanitized.none { it in '0'..'9' }) return false
 
-        val lines = sanitized.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        val lines = prelimLines
         if (lines.isEmpty()) return false
 
         val mode = normalizeStrictness(strictness)
@@ -1237,10 +2092,15 @@ object AutoBillNativeInbox {
         return hasPositiveSign && !hasNegativeSign
     }
 
+    private val BARE_BANK_SENDER_TITLE_REGEX = Regex(
+        """^(?:(?:中国)?(?:招商|工商|建设|农业|中国|交通|邮储|邮政储蓄|中信|光大|浦发|民生|兴业|平安|华夏|广发|浙商|渤海|恒丰|北京|上海|江苏|宁波|南京|杭州|徽商|众安|微众|网商)银行(?:信用卡|掌上生活|买单吧|动卡空间|发现精彩|口袋银行|缤纷生活)?|掌上生活|买单吧|动卡空间|发现精彩|平安口袋银行|缤纷生活)$""",
+    )
+
     private fun isGenericTitleOrStatus(value: String): Boolean {
         val trimmed = value.trim()
         if (trimmed.isEmpty()) return true
         if (trimmed in GENERIC_MERCHANT_NOISE_TOKENS) return true
+        if (BARE_BANK_SENDER_TITLE_REGEX.matches(trimmed)) return true
         if (NON_LEDGER_TITLE_REGEX.containsMatchIn(trimmed)) return true
         if (COMPOUND_MODULE_STATUS_REGEX.containsMatchIn(trimmed)) return true
         val sep = Regex("""[：:\-—·|]""").find(trimmed)
@@ -1350,18 +2210,42 @@ object AutoBillNativeInbox {
         }
         if (!allowed) return false
         val pkg = event.packageName.trim()
-        if (pkg.isEmpty() || pkg !in config.monitoredPackages) return false
-        if (!looksLikePaymentText(
+        if (pkg.isEmpty()) return false
+        val monitoredBuiltIn = pkg in config.monitoredPackages
+        val unlistedCustomAllowed = !monitoredBuiltIn && canInspectUnlistedPackage(pkg, config)
+        if (!monitoredBuiltIn && !unlistedCustomAllowed) return false
+        val passedTextGate = if (unlistedCustomAllowed) {
+            matchesCustomRegexOnly(
+                event.rawText,
+                config.excludedKeywords,
+                pkg,
+                config.customRegexRules,
+                config.captureStrictness,
+            )
+        } else {
+            looksLikePaymentText(
                 event.rawText,
                 config.captureStrictness,
                 config.excludedKeywords,
                 pkg,
                 config.customRegexRules,
             )
-        ) {
+        }
+        if (!passedTextGate) {
             return false
         }
-        val decision = checkDuplicateOrSupersede(event, config.captureStrictness)
+        val customHit = if (config.customRegexRules.isNotEmpty()) {
+            val normalized = event.rawText.replace("\r\n", "\n").trim()
+            matchCustomRegexRules(
+                normalized,
+                pkg,
+                config.customRegexRules,
+                config.captureStrictness,
+            )
+        } else {
+            null
+        }
+        val decision = checkDuplicateOrSupersede(event, config.captureStrictness, customHit)
         if (decision.dropEvent) return false
         if (decision.cancelCaptureId != null) {
             if (decision.removeOldPersisted) {
@@ -1382,31 +2266,138 @@ object AutoBillNativeInbox {
         return true
     }
 
-    private data class DedupDecision(
+    internal data class DedupDecision(
         val dropEvent: Boolean = false,
         val cancelCaptureId: String? = null,
         val removeOldPersisted: Boolean = false,
         val suppressNotification: Boolean = false,
     )
 
-    private fun extractAmounts(
+    internal fun clearRecentFingerprintsForTesting() {
+        synchronized(lock) {
+            recentFingerprints.clear()
+        }
+    }
+
+    private val DISCOUNT_CLUE_AMOUNT_REGEX = Regex(
+        """(?:优惠|立减|随机立减|红包抵扣|[^\s，,。；;：:“”"''（）()【】\d]{0,6}(?:优惠券|代金券|消费券|立减券|折扣券|返现券|支付券|立减金(?!额)|消费金(?!额)|奖励金|福利金|鼓励金|津贴)(?:抵扣|立减|优惠|减免|直减)?)[：: \t]*[+-]?[¥￥]?[ \t]*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.])[ \t]*元?""",
+    )
+    private val DETAIL_PAGE_TITLE_CUE_REGEX = Regex("""账单详情|交易详情|收款详情|红包详情|退款详情""")
+    private val DETAIL_EXPLICIT_MERCHANT_CUE_REGEX = Regex(
+        """(?:收款方|收款方全称|商户名称|商户全称|商户|对方账户|交易对象)[：:\s]+\S""",
+    )
+    private val DETAIL_ITEM_ONLY_CUE_REGEX = Regex(
+        """(?:商品说明|商品名称|商品详情)[：:\s]+\S""",
+    )
+
+    private fun extractDiscountFormatted(sanitized: String): String? {
+        val m = DISCOUNT_CLUE_AMOUNT_REGEX.find(sanitized) ?: return null
+        return parsePositiveDecimalFormatted(m.groupValues.getOrNull(1))
+    }
+
+    internal data class StructuredEventAmounts(
+        val netFormatted: String?,
+        val grossFormatted: String?,
+        val discountFormatted: String?,
+        val candidateAmounts: Set<String>,
+    )
+
+    internal fun extractStructuredAmounts(
         text: String,
         strictness: String = lastKnownStrictness,
         packageName: String? = null,
-    ): Set<String> {
+        precomputedCustomHit: CustomRegexNativeHit? = null,
+    ): StructuredEventAmounts {
         val normalized = text.replace("\r\n", "\n").trim()
         val sanitized = stripTrailingLoyaltyTail(normalized)
         val lines = sanitized.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
         val out = LinkedHashSet<String>()
-        matchCustomRegexRules(normalized, packageName, lastKnownCustomRegexRules)?.let {
-            out.add(it.amountFormatted)
+        val customHit = precomputedCustomHit
+            ?: matchCustomRegexRules(normalized, packageName, lastKnownCustomRegexRules, strictness)
+        if (customHit != null) {
+            out.addAll(customHit.candidateAmounts)
+            return StructuredEventAmounts(
+                netFormatted = customHit.amountFormatted,
+                grossFormatted = customHit.grossFormatted,
+                discountFormatted = customHit.discountFormatted,
+                candidateAmounts = out,
+            )
         }
-        if (lines.isNotEmpty()) {
-            extractPrimaryAmount(sanitized, lines, strictness)?.let { out.add(it.formatted) }
+
+        val primary = if (lines.isNotEmpty()) {
+            extractPrimaryAmount(sanitized, lines, strictness)
+                ?: extractPrimaryAmount(sanitized, lines, STRICTNESS_RELAXED)
+        } else {
+            null
         }
+        val rawDisc = extractDiscountFormatted(sanitized)
+        var netFormatted: String? = primary?.formatted
+        var grossFormatted: String? = primary?.formatted
+        var discountFormatted: String? = null
+
+        if (primary != null) {
+            out.add(primary.formatted)
+            if (rawDisc != null) {
+                val primaryDec = BigDecimal(primary.formatted)
+                val discDec = BigDecimal(rawDisc)
+                val orderGrossDec = CUSTOM_ORDER_GROSS_LABEL_REGEX.find(sanitized)
+                    ?.let { parsePositiveDecimalFormatted(it.groupValues.getOrNull(1)) }
+                    ?.let { BigDecimal(it) }
+                val netPaidDec = CUSTOM_NET_PAID_LABEL_REGEX.find(sanitized)
+                    ?.let { parsePositiveDecimalFormatted(it.groupValues.getOrNull(1)) }
+                    ?.let { BigDecimal(it) }
+                if (orderGrossDec != null &&
+                    netPaidDec != null &&
+                    orderGrossDec > netPaidDec &&
+                    (primaryDec.compareTo(netPaidDec) == 0 || primaryDec.compareTo(orderGrossDec) == 0) &&
+                    discDec <= orderGrossDec.subtract(netPaidDec)
+                ) {
+                    val grossStr = orderGrossDec.setScale(2, RoundingMode.HALF_UP).toPlainString()
+                    val netStr = netPaidDec.setScale(2, RoundingMode.HALF_UP).toPlainString()
+                    val totalDiffStr = orderGrossDec.subtract(netPaidDec)
+                        .setScale(2, RoundingMode.HALF_UP)
+                        .toPlainString()
+                    grossFormatted = grossStr
+                    netFormatted = netStr
+                    discountFormatted = totalDiffStr
+                    out.add(grossStr)
+                    out.add(netStr)
+                } else if (orderGrossDec != null && orderGrossDec.compareTo(primaryDec.add(discDec)) == 0) {
+                    val grossStr = orderGrossDec.setScale(2, RoundingMode.HALF_UP).toPlainString()
+                    grossFormatted = grossStr
+                    netFormatted = primary.formatted
+                    discountFormatted = rawDisc
+                    out.add(grossStr)
+                } else if (netPaidDec != null && netPaidDec.compareTo(primaryDec) == 0) {
+                    val upgradedGross = primaryDec.add(discDec).setScale(2, RoundingMode.HALF_UP)
+                    if (upgradedGross <= MAX_AMOUNT_DECIMAL) {
+                        val grossStr = upgradedGross.toPlainString()
+                        grossFormatted = grossStr
+                        out.add(grossStr)
+                    }
+                    netFormatted = primary.formatted
+                    discountFormatted = rawDisc
+                } else if (discDec < primaryDec) {
+                    val netAfter = primaryDec.subtract(discDec).setScale(2, RoundingMode.HALF_UP)
+                    val netStr = netAfter.toPlainString()
+                    grossFormatted = primary.formatted
+                    netFormatted = netStr
+                    discountFormatted = rawDisc
+                    out.add(netStr)
+                } else if (discDec.compareTo(primaryDec) == 0) {
+                    grossFormatted = primary.formatted
+                    netFormatted = "0.00"
+                    discountFormatted = rawDisc
+                }
+            }
+        }
+
         val scrubbed = sanitized
             .replace(SCRUB_INTERFERENCE_REGEX, " ")
             .replace(SCRUB_SUFFIX_COUPON_REGEX, " ")
+        for (match in CUSTOM_ORDER_GROSS_LABEL_REGEX.findAll(sanitized)) {
+            parsePositiveDecimalFormatted(match.groupValues.getOrNull(1))?.let { out.add(it) }
+        }
         for (match in EXPLICIT_ACTION_AMOUNT_REGEX.findAll(scrubbed)) {
             parsePositiveDecimalFormatted(match.groupValues.getOrNull(2))?.let { out.add(it) }
         }
@@ -1425,12 +2416,33 @@ object AutoBillNativeInbox {
         for (match in AMOUNT_BEFORE_YUAN.findAll(scrubbed)) {
             parsePositiveDecimalFormatted(match.groupValues.getOrNull(1))?.let { out.add(it) }
         }
-        return out
+        return StructuredEventAmounts(
+            netFormatted = netFormatted,
+            grossFormatted = grossFormatted,
+            discountFormatted = discountFormatted,
+            candidateAmounts = out,
+        )
     }
 
+    private fun extractAmounts(
+        text: String,
+        strictness: String = lastKnownStrictness,
+        packageName: String? = null,
+        precomputedCustomHit: CustomRegexNativeHit? = null,
+    ): Set<String> = extractStructuredAmounts(
+        text,
+        strictness,
+        packageName,
+        precomputedCustomHit,
+    ).candidateAmounts
+
     private fun normalizeMerchantForDedup(raw: String): String {
-        val t = raw.trim().lowercase(Locale.ROOT)
-        if (t in setOf("", "商户", "消费", "支出", "收款", "收入", "转账")) return ""
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || BARE_BANK_SENDER_TITLE_REGEX.matches(trimmed)) return ""
+        val t = trimmed.lowercase(Locale.ROOT)
+        if (t in setOf("", "商户", "消费", "支出", "收款", "收入", "转账", "微信", "微信支付", "支付宝", "云闪付", "数字人民币")) {
+            return ""
+        }
         return t
     }
 
@@ -1441,43 +2453,243 @@ object AutoBillNativeInbox {
         return na == nb || na.contains(nb) || nb.contains(na)
     }
 
+    private fun isItemOnlyDetailText(rawText: String): Boolean =
+        DETAIL_PAGE_TITLE_CUE_REGEX.containsMatchIn(rawText) &&
+            DETAIL_ITEM_ONLY_CUE_REGEX.containsMatchIn(rawText) &&
+            !DETAIL_EXPLICIT_MERCHANT_CUE_REGEX.containsMatchIn(rawText)
+
+    private fun areMerchantsCompatibleForSamePackage(
+        merchantA: String,
+        rawTextA: String,
+        merchantB: String,
+        rawTextB: String,
+    ): Boolean {
+        if (areMerchantsCompatible(merchantA, merchantB)) return true
+        return isItemOnlyDetailText(rawTextA) || isItemOnlyDetailText(rawTextB)
+    }
+
+    private fun isGenericGatewayAccountHint(hint: String?): Boolean {
+        val clean = hint?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return clean.isEmpty() ||
+            clean in setOf("零钱", "微信", "微信零钱", "微信支付", "支付宝", "余额", "账户余额", "默认")
+    }
+
+    private fun areStructuredAmountsSamePayment(
+        fp: Fingerprint,
+        incoming: StructuredEventAmounts,
+    ): Boolean {
+        val fpNet = fp.netAmount
+        val inNet = incoming.netFormatted
+        if (fpNet != null && inNet != null) {
+            return fpNet == inNet
+        }
+        if (fp.discountAmount != null || incoming.discountFormatted != null) {
+            return false
+        }
+        return incoming.candidateAmounts.isNotEmpty() &&
+            fp.amounts.any { it in incoming.candidateAmounts }
+    }
+
+    private fun bringsSamePackageEnrichment(
+        fp: Fingerprint,
+        incomingAmounts: StructuredEventAmounts,
+        incomingMerchant: String,
+        incomingAccountHint: String?,
+        incomingRawText: String,
+    ): Boolean {
+        if (incomingAmounts.discountFormatted != null &&
+            (fp.discountAmount == null ||
+                (incomingAmounts.grossFormatted != null && incomingAmounts.grossFormatted != fp.grossAmount))
+        ) {
+            return true
+        }
+        val normFpMerchant = normalizeMerchantForDedup(fp.merchant)
+        val normInMerchant = normalizeMerchantForDedup(incomingMerchant)
+        if (normInMerchant.isNotEmpty()) {
+            if (normFpMerchant.isEmpty()) return true
+            if (normInMerchant != normFpMerchant && normInMerchant.contains(normFpMerchant)) return true
+            // Real notification store name arriving after item-only `商品说明` detail view:
+            if (normInMerchant != normFpMerchant &&
+                isItemOnlyDetailText(fp.rawText) &&
+                !isItemOnlyDetailText(incomingRawText)
+            ) {
+                return true
+            }
+        }
+        val cleanInAcc = incomingAccountHint?.trim().orEmpty()
+        if (cleanInAcc.isNotEmpty() && !isGenericGatewayAccountHint(cleanInAcc)) {
+            val cleanFpAcc = fp.accountHint?.trim().orEmpty()
+            if (cleanFpAcc.isEmpty() || isGenericGatewayAccountHint(cleanFpAcc)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun mergeFingerprintCluesInPlace(
+        fp: Fingerprint,
+        incomingAmounts: StructuredEventAmounts,
+        incomingMerchant: String,
+        incomingAccountHint: String?,
+        incomingRawText: String,
+        incomingTextKey: String,
+        now: Long,
+    ) {
+        fp.amounts.addAll(incomingAmounts.candidateAmounts)
+        if (incomingAmounts.netFormatted != null && fp.netAmount == null) {
+            fp.netAmount = incomingAmounts.netFormatted
+        }
+        if (incomingAmounts.discountFormatted != null) {
+            fp.discountAmount = incomingAmounts.discountFormatted
+            if (incomingAmounts.grossFormatted != null) {
+                fp.grossAmount = incomingAmounts.grossFormatted
+            }
+        }
+        val normFpMerchant = normalizeMerchantForDedup(fp.merchant)
+        val normInMerchant = normalizeMerchantForDedup(incomingMerchant)
+        if (normInMerchant.isNotEmpty()) {
+            if (normFpMerchant.isEmpty() ||
+                (normInMerchant != normFpMerchant && normInMerchant.contains(normFpMerchant)) ||
+                (isItemOnlyDetailText(fp.rawText) && !isItemOnlyDetailText(incomingRawText))
+            ) {
+                fp.merchant = incomingMerchant
+                fp.rawText = incomingRawText
+            }
+        }
+        val cleanInAcc = incomingAccountHint?.trim().orEmpty()
+        if (cleanInAcc.isNotEmpty() && !isGenericGatewayAccountHint(cleanInAcc)) {
+            val cleanFpAcc = fp.accountHint?.trim().orEmpty()
+            if (cleanFpAcc.isEmpty() || isGenericGatewayAccountHint(cleanFpAcc)) {
+                fp.accountHint = cleanInAcc
+            }
+        }
+        fp.seenTextKeys.add(incomingTextKey)
+        fp.seenAtMs = now
+    }
+
     private fun isGatewayApp(appName: String): Boolean =
         appName in setOf("微信", "支付宝", "云闪付", "抖音", "美团", "京东", "拼多多")
 
     private fun isBankOrSmsApp(pkg: String, appName: String): Boolean =
         pkg in BANK_APP_PACKAGES || pkg in SMS_APP_PACKAGES || appName == "短信" || appName.contains("银行")
 
-    private fun checkDuplicateOrSupersede(
+    internal fun checkDuplicateOrSupersede(
         event: CapturedPaymentEvent,
         strictness: String,
+        precomputedCustomHit: CustomRegexNativeHit? = null,
     ): DedupDecision {
         val now = event.capturedAtMs
-        val preview = extractNativePreview(event)
-        val amounts = extractAmounts(event.rawText, strictness)
+        val normalizedRaw = event.rawText.replace("\r\n", "\n").trim()
+        val preview = if (precomputedCustomHit != null) {
+            NativeCapturePreview(
+                appName = friendlyAppName(event.packageName.trim(), normalizedRaw),
+                amountFormatted = precomputedCustomHit.amountFormatted,
+                currencySymbol = precomputedCustomHit.currencySymbol,
+                isIncome = precomputedCustomHit.isIncome,
+                merchant = precomputedCustomHit.merchant,
+            )
+        } else {
+            extractNativePreview(event)
+        }
+        val structuredAmounts = extractStructuredAmounts(
+            event.rawText,
+            strictness,
+            event.packageName,
+            precomputedCustomHit,
+        )
+        val accountHint = precomputedCustomHit?.accountHint
+            ?: extractAccount1Preview(stripTrailingLoyaltyTail(normalizedRaw))
         val textKey = event.rawText.filterNot { it.isWhitespace() }
         synchronized(lock) {
             recentFingerprints.removeAll { kotlin.math.abs(now - it.seenAtMs) >= DEDUP_WINDOW_MS }
             for (fp in recentFingerprints) {
-                if (fp.textKey == textKey && fp.packageName == event.packageName) {
+                if (fp.packageName == event.packageName && textKey in fp.seenTextKeys) {
                     fp.seenAtMs = now
                     return DedupDecision(dropEvent = true)
                 }
                 if (fp.isIncome != preview.isIncome) continue
-                if (!areMerchantsCompatible(fp.merchant, preview.merchant)) continue
-                val sameAmount = amounts.isNotEmpty() && fp.amounts.any { it in amounts }
-                if (!sameAmount) continue
+                val samePkg = fp.packageName == event.packageName
+                val merchantCompatible = if (samePkg) {
+                    areMerchantsCompatibleForSamePackage(
+                        fp.merchant,
+                        fp.rawText,
+                        preview.merchant,
+                        normalizedRaw,
+                    )
+                } else {
+                    areMerchantsCompatible(fp.merchant, preview.merchant)
+                }
+                if (!merchantCompatible) continue
+                if (!areStructuredAmountsSamePayment(fp, structuredAmounts)) continue
 
-                if (fp.packageName == event.packageName) {
+                if (samePkg) {
+                    // 1. Accessibility detail/checkout arriving after notification (or scrolling detail view):
+                    //    forward silently once when carrying new discount/gross/merchant/card clues (`P1-2`),
+                    //    and drop repeated scroll frames that bring no new clues.
+                    if (event.channel == CHANNEL_ACCESSIBILITY) {
+                        val enriches = bringsSamePackageEnrichment(
+                            fp,
+                            structuredAmounts,
+                            preview.merchant,
+                            accountHint,
+                            normalizedRaw,
+                        )
+                        if (enriches) {
+                            mergeFingerprintCluesInPlace(
+                                fp,
+                                structuredAmounts,
+                                preview.merchant,
+                                accountHint,
+                                normalizedRaw,
+                                textKey,
+                                now,
+                            )
+                            return DedupDecision(suppressNotification = true)
+                        }
+                        fp.seenTextKeys.add(textKey)
+                        fp.seenAtMs = now
+                        return DedupDecision(dropEvent = true)
+                    }
+
+                    // 2. Notification arriving after accessibility checkout/detail (`fp.channel == accessibility`):
+                    //    never delete a persisted rich accessibility event (`removeOldPersisted = false`).
                     if (fp.channel != event.channel && event.channel == CHANNEL_NOTIFICATION) {
+                        val fpHasRicherClues =
+                            (fp.discountAmount != null && structuredAmounts.discountFormatted == null) ||
+                                (normalizeMerchantForDedup(fp.merchant).isNotEmpty() &&
+                                    normalizeMerchantForDedup(preview.merchant).isEmpty()) ||
+                                (!isGenericGatewayAccountHint(fp.accountHint) &&
+                                    isGenericGatewayAccountHint(accountHint))
+                        val notifBringsNewClues = bringsSamePackageEnrichment(
+                            fp,
+                            structuredAmounts,
+                            preview.merchant,
+                            accountHint,
+                            normalizedRaw,
+                        )
+                        mergeFingerprintCluesInPlace(
+                            fp,
+                            structuredAmounts,
+                            preview.merchant,
+                            accountHint,
+                            normalizedRaw,
+                            textKey,
+                            now,
+                        )
+                        if (fpHasRicherClues && !notifBringsNewClues) {
+                            // Keep the richer accessibility event & its notification intact.
+                            return DedupDecision(dropEvent = true)
+                        }
                         val oldCaptureId = fp.captureId
                         fp.channel = CHANNEL_NOTIFICATION
                         fp.captureId = event.captureId
-                        fp.seenAtMs = now
                         return DedupDecision(
                             cancelCaptureId = oldCaptureId,
-                            removeOldPersisted = true,
+                            removeOldPersisted = !fpHasRicherClues,
                         )
                     }
+
+                    fp.seenTextKeys.add(textKey)
                     fp.seenAtMs = now
                     return DedupDecision(dropEvent = true)
                 }
@@ -1489,8 +2701,16 @@ object AutoBillNativeInbox {
                     // Richer gateway notification arrives after bank SMS: cancel the bank alert
                     // notification while keeping both persisted events so Dart fuses card + merchant.
                     val oldCaptureId = fp.captureId
+                    mergeFingerprintCluesInPlace(
+                        fp,
+                        structuredAmounts,
+                        preview.merchant,
+                        accountHint,
+                        normalizedRaw,
+                        textKey,
+                        now,
+                    )
                     fp.captureId = event.captureId
-                    fp.seenAtMs = now
                     return DedupDecision(
                         cancelCaptureId = oldCaptureId,
                         removeOldPersisted = false,
@@ -1498,7 +2718,15 @@ object AutoBillNativeInbox {
                 } else if (crossAppPair) {
                     // Gateway arrived first, bank/SMS arrived second: persist silently without a 2nd
                     // notification so Dart fuses the bank card hint into the gateway draft.
-                    fp.seenAtMs = now
+                    mergeFingerprintCluesInPlace(
+                        fp,
+                        structuredAmounts,
+                        preview.merchant,
+                        accountHint,
+                        normalizedRaw,
+                        textKey,
+                        now,
+                    )
                     return DedupDecision(suppressNotification = true)
                 }
             }
@@ -1506,10 +2734,15 @@ object AutoBillNativeInbox {
                 Fingerprint(
                     packageName = event.packageName,
                     appName = preview.appName,
-                    amounts = amounts,
+                    amounts = LinkedHashSet(structuredAmounts.candidateAmounts),
+                    netAmount = structuredAmounts.netFormatted,
+                    grossAmount = structuredAmounts.grossFormatted,
+                    discountAmount = structuredAmounts.discountFormatted,
                     isIncome = preview.isIncome,
                     merchant = preview.merchant,
-                    textKey = textKey,
+                    accountHint = accountHint,
+                    rawText = normalizedRaw,
+                    seenTextKeys = LinkedHashSet<String>().apply { add(textKey) },
                     channel = event.channel,
                     captureId = event.captureId,
                     seenAtMs = now,
@@ -1533,22 +2766,29 @@ object AutoBillNativeInbox {
     fun removePersistedEvent(context: Context, captureId: String): Boolean {
         val target = captureId.trim()
         if (target.isEmpty()) return false
+        loadConfig(context)
         synchronized(lock) {
             val p = prefs(context)
             val raw = p.getString(KEY_CAPTURED_EVENTS, null) ?: return false
             val arr = parseArray(raw)
             var targetAtMs = 0L
-            var targetAmounts: Set<String> = emptySet()
+            var targetPkg = ""
+            var targetTxt = ""
+            var targetStructured: StructuredEventAmounts? = null
             var targetPreview: NativeCapturePreview? = null
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 if (obj.optString("captureId", "") == target) {
                     targetAtMs = obj.optLong("capturedAtMs", 0L)
-                    val txt = obj.optString("rawText", "")
-                    val pkg = obj.optString("packageName", "")
-                    targetAmounts = extractAmounts(txt)
+                    targetTxt = obj.optString("rawText", "")
+                    targetPkg = obj.optString("packageName", "")
+                    targetStructured = extractStructuredAmounts(
+                        targetTxt,
+                        lastKnownStrictness,
+                        targetPkg,
+                    )
                     targetPreview = extractNativePreview(
-                        CapturedPaymentEvent(pkg, txt, targetAtMs, captureId = target),
+                        CapturedPaymentEvent(targetPkg, targetTxt, targetAtMs, captureId = target),
                     )
                     break
                 }
@@ -1562,18 +2802,34 @@ object AutoBillNativeInbox {
                     removed = true
                     continue
                 }
-                if (targetPreview != null && targetAmounts.isNotEmpty()) {
+                if (targetPreview != null && targetStructured != null) {
                     val otherAt = obj.optLong("capturedAtMs", 0L)
                     if (kotlin.math.abs(otherAt - targetAtMs) < DEDUP_WINDOW_MS) {
                         val otherTxt = obj.optString("rawText", "")
                         val otherPkg = obj.optString("packageName", "")
-                        val otherAmounts = extractAmounts(otherTxt)
+                        val otherStructured = extractStructuredAmounts(
+                            otherTxt,
+                            lastKnownStrictness,
+                            otherPkg,
+                        )
                         val otherPreview = extractNativePreview(
                             CapturedPaymentEvent(otherPkg, otherTxt, otherAt, captureId = id),
                         )
+                        val merchOk = if (otherPkg == targetPkg) {
+                            areMerchantsCompatibleForSamePackage(
+                                otherPreview.merchant,
+                                otherTxt,
+                                targetPreview.merchant,
+                                targetTxt,
+                            )
+                        } else {
+                            areMerchantsCompatible(otherPreview.merchant, targetPreview.merchant)
+                        }
+                        val netMatches = targetStructured.netFormatted != null &&
+                            targetStructured.netFormatted == otherStructured.netFormatted
                         if (otherPreview.isIncome == targetPreview.isIncome &&
-                            areMerchantsCompatible(otherPreview.merchant, targetPreview.merchant) &&
-                            otherAmounts.any { it in targetAmounts }
+                            merchOk &&
+                            netMatches
                         ) {
                             removed = true
                             continue

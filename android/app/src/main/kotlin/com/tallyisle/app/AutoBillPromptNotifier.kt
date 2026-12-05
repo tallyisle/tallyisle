@@ -126,7 +126,7 @@ object AutoBillPromptNotifier {
             builder.setContentTitle("待确认记账 · $amountText")
                 .setContentText(parts.joinToString(" · ").ifEmpty { "点击核对入账" })
                 .setContentIntent(
-                    launchPendingIntent(appContext, notifId, draftRoute),
+                    launchPendingIntent(appContext, notifId, draftRoute, notifId),
                 )
                 .addAction(
                     action(
@@ -141,7 +141,7 @@ object AutoBillPromptNotifier {
                     action(
                         appContext,
                         "修改",
-                        launchPendingIntent(appContext, notifId + 1, draftRoute),
+                        launchPendingIntent(appContext, notifId + 1, draftRoute, notifId),
                     ),
                 )
                 .addAction(
@@ -170,12 +170,12 @@ object AutoBillPromptNotifier {
             val editRoute = "/record/${request.recordId.orEmpty()}/edit"
             builder.setContentTitle("已自动记账 · $amountText")
                 .setContentText(body)
-                .setContentIntent(launchPendingIntent(appContext, notifId, editRoute))
+                .setContentIntent(launchPendingIntent(appContext, notifId, editRoute, notifId))
                 .addAction(
                     action(
                         appContext,
                         "修改",
-                        launchPendingIntent(appContext, notifId + 1, editRoute),
+                        launchPendingIntent(appContext, notifId + 1, editRoute, notifId),
                     ),
                 )
                 .addAction(
@@ -224,13 +224,13 @@ object AutoBillPromptNotifier {
             .setContentTitle(title)
             .setContentText(body)
             .setContentIntent(
-                launchPendingIntent(appContext, notifId, captureRoute),
+                launchPendingIntent(appContext, notifId, captureRoute, notifId),
             )
             .addAction(
                 action(
                     appContext,
                     "核对入账",
-                    launchPendingIntent(appContext, notifId + 1, captureRoute),
+                    launchPendingIntent(appContext, notifId + 1, captureRoute, notifId),
                 ),
             )
             .addAction(
@@ -320,7 +320,12 @@ object AutoBillPromptNotifier {
                 .setContentTitle("已记录你的操作 · 点击完成")
                 .setContentText("打开帐屿后会立即完成刚才的确认 / 撤销。")
                 .setContentIntent(
-                    launchPendingIntent(context, FINISH_NOTIFICATION_ID, ROUTE_AUTO_BILL),
+                    launchPendingIntent(
+                        context,
+                        FINISH_NOTIFICATION_ID,
+                        ROUTE_AUTO_BILL,
+                        FINISH_NOTIFICATION_ID,
+                    ),
                 )
                 .build()
             notify(context, FINISH_NOTIFICATION_ID, notification)
@@ -354,12 +359,20 @@ object AutoBillPromptNotifier {
         }
     }
 
-    private fun launchPendingIntent(context: Context, requestCode: Int, route: String): PendingIntent {
+    private fun launchPendingIntent(
+        context: Context,
+        requestCode: Int,
+        route: String,
+        notificationIdToCancel: Int? = null,
+    ): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(ReminderNativeScheduler.EXTRA_LAUNCH_ROUTE, route)
+            if (notificationIdToCancel != null) {
+                putExtra(EXTRA_NOTIFICATION_ID, notificationIdToCancel)
+            }
         }
         return PendingIntent.getActivity(
             context,

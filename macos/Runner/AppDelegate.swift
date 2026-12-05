@@ -645,6 +645,11 @@ class AppDelegate: FlutterAppDelegate {
     return cleaned
   }
 
+  override func applicationWillTerminate(_ notification: Notification) {
+    SpeechBridge.shared.detach()
+    super.applicationWillTerminate(notification)
+  }
+
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
     return true
   }

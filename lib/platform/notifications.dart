@@ -149,6 +149,14 @@ abstract interface class ReminderDeliveryScheduler
   Future<void> openAutostartSettings();
 }
 
+/// Optional gate allowing [TallyIsleApp] to reject live `onLaunchRoute`
+/// delivery while App Lock is locked so native hosts retain `pendingLaunchRoute`
+/// in memory / SharedPreferences until unlock (`P1-6.4`).
+abstract interface class LiveGatedReminderScheduler
+    implements ReminderScheduler {
+  void setLiveDeliveryGate(Future<bool> Function()? gate);
+}
+
 /// Convenience extension so any [ReminderScheduler] reference (including minimal
 /// test wrappers implementing [ReminderScheduler]) exposes delivery diagnostics
 /// and settings shortcuts seamlessly.
@@ -213,7 +221,7 @@ ReminderScheduler createReminderScheduler({bool? isOhosOverride}) {
 /// attached (`MissingPluginException`), degrades cleanly to an internal
 /// [InMemoryReminderScheduler] while surfacing real `PlatformException`s.
 final class MethodChannelReminderScheduler
-    implements ReminderDeliveryScheduler {
+    implements ReminderDeliveryScheduler, LiveGatedReminderScheduler {
   MethodChannelReminderScheduler({MethodChannel? channel, bool? isOhosOverride})
     : _channel = channel ?? const MethodChannel(reminderChannelName),
       _isOhosOverride = isOhosOverride {
@@ -225,6 +233,12 @@ final class MethodChannelReminderScheduler
   final InMemoryReminderScheduler _fallback = InMemoryReminderScheduler();
   final StreamController<String> _launchRouteController =
       StreamController<String>.broadcast();
+  Future<bool> Function()? _liveDeliveryGate;
+
+  @override
+  void setLiveDeliveryGate(Future<bool> Function()? gate) {
+    _liveDeliveryGate = gate;
+  }
 
   bool get _isOhos =>
       !kIsWeb && (_isOhosOverride ?? (defaultTargetPlatform.name == 'ohos'));
@@ -255,6 +269,14 @@ final class MethodChannelReminderScheduler
           route.isNotEmpty &&
           !_launchRouteController.isClosed &&
           _launchRouteController.hasListener) {
+        final gate = _liveDeliveryGate;
+        if (gate != null && !await gate()) {
+          return false;
+        }
+        if (_launchRouteController.isClosed ||
+            !_launchRouteController.hasListener) {
+          return false;
+        }
         _launchRouteController.add(route);
         return true;
       }

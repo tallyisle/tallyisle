@@ -13,6 +13,7 @@ final class SpeechBridge: NSObject {
   private var channel: FlutterMethodChannel?
   private var wavRecorder: AVAudioRecorder?
   private var wavTempUrl: URL?
+  private var sessionGen: UInt64 = 0
 
   private override init() {
     super.init()
@@ -56,13 +57,22 @@ final class SpeechBridge: NSObject {
     case "stopListening", "cancelListening":
       result(nil)
     case "getWavCaptureCapability":
+      let hasDevice = AVCaptureDevice.default(for: .audio) != nil
       let status = AVCaptureDevice.authorizationStatus(for: .audio)
-      let granted = (status == .authorized)
-      let supported = (status != .restricted)
+      let granted = hasDevice && (status == .authorized)
+      let supported = hasDevice && (status != .restricted)
+      let label: String
+      if !hasDevice {
+        label = "未检测到麦克风输入设备"
+      } else if granted {
+        label = "麦克风录音就绪"
+      } else {
+        label = "需要授予麦克风权限"
+      }
       result([
         "supported": supported,
         "permissionGranted": granted,
-        "statusLabel": granted ? "麦克风录音就绪" : "需要授予麦克风权限",
+        "statusLabel": label,
       ])
     case "startWavRecording":
       startWavRecording(result: result)
@@ -77,9 +87,25 @@ final class SpeechBridge: NSObject {
   }
 
   private func startWavRecording(result: @escaping FlutterResult) {
+    guard AVCaptureDevice.default(for: .audio) != nil else {
+      result(
+        FlutterError(
+          code: "NO_DEVICE",
+          message: "未检测到麦克风输入设备，请连接麦克风后重试",
+          details: nil
+        )
+      )
+      return
+    }
+    sessionGen &+= 1
+    let myGen = sessionGen
     AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
       DispatchQueue.main.async {
         guard let self = self else { return }
+        if self.sessionGen != myGen {
+          result(false)
+          return
+        }
         guard granted else {
           result(
             FlutterError(
@@ -90,7 +116,7 @@ final class SpeechBridge: NSObject {
           )
           return
         }
-        self.cancelWavRecording()
+        self.cancelWavRecording(bumpGen: false)
 
         let fileUrl = FileManager.default.temporaryDirectory
           .appendingPathComponent("tallyisle_macos_speech_\(UUID().uuidString).wav")
@@ -147,14 +173,17 @@ final class SpeechBridge: NSObject {
     defer {
       try? FileManager.default.removeItem(at: url)
     }
-    guard let data = try? Data(contentsOf: url), data.count > 44 else {
+    guard let data = try? Data(contentsOf: url), Self.hasMeaningfulWavPcmData(data) else {
       result(FlutterError(code: "EMPTY_AUDIO", message: "未采集到有效语音，请按住说话稍长一些", details: nil))
       return
     }
     result(FlutterStandardTypedData(bytes: data))
   }
 
-  private func cancelWavRecording() {
+  private func cancelWavRecording(bumpGen: Bool = true) {
+    if bumpGen {
+      sessionGen &+= 1
+    }
     let recorder = wavRecorder
     let fileUrl = wavTempUrl
     wavRecorder = nil
@@ -162,6 +191,40 @@ final class SpeechBridge: NSObject {
     recorder?.stop()
     if let url = fileUrl {
       try? FileManager.default.removeItem(at: url)
+    }
+  }
+
+  private static func hasMeaningfulWavPcmData(_ data: Data) -> Bool {
+    guard data.count >= 44 else { return false }
+    return data.withUnsafeBytes { rawBuf -> Bool in
+      guard let base = rawBuf.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+        return false
+      }
+      let len = rawBuf.count
+      guard base[0] == 0x52, base[1] == 0x49, base[2] == 0x46, base[3] == 0x46,
+        base[8] == 0x57, base[9] == 0x41, base[10] == 0x56, base[11] == 0x45
+      else {
+        return false
+      }
+      var offset = 12
+      while offset + 8 <= len {
+        let isData = base[offset] == 0x64 && base[offset + 1] == 0x61 &&
+          base[offset + 2] == 0x74 && base[offset + 3] == 0x61
+        let chunkSize = Int(base[offset + 4]) |
+          (Int(base[offset + 5]) << 8) |
+          (Int(base[offset + 6]) << 16) |
+          (Int(base[offset + 7]) << 24)
+        if chunkSize < 0 { return false }
+        let payloadStart = offset + 8
+        if isData {
+          let available = min(chunkSize, len - payloadStart)
+          return available >= 3200
+        }
+        let padded = chunkSize + (chunkSize & 1)
+        if padded < 0 || payloadStart + padded > len { break }
+        offset = payloadStart + padded
+      }
+      return false
     }
   }
 }

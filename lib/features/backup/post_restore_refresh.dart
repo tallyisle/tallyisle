@@ -370,7 +370,7 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     }
   }
 
-  if (exists(databaseProvider) && exists(autoBillServiceProvider)) {
+  if (exists(databaseProvider)) {
     try {
       final autoBillService = await read(autoBillServiceProvider.future);
       await autoBillService.syncNativeConfig();

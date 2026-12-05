@@ -82,10 +82,26 @@ String detectImageMimeType(Uint8List bytes, {String? fileName}) {
       return 'image/avif';
     }
   }
+  if (bytes.length >= 2 && bytes[0] == 0x42 && bytes[1] == 0x4D) {
+    return 'image/bmp';
+  }
+  if (bytes.length >= 4 &&
+      ((bytes[0] == 0x49 &&
+              bytes[1] == 0x49 &&
+              bytes[2] == 0x2A &&
+              bytes[3] == 0x00) ||
+          (bytes[0] == 0x4D &&
+              bytes[1] == 0x4D &&
+              bytes[2] == 0x00 &&
+              bytes[3] == 0x2A))) {
+    return 'image/tiff';
+  }
   final lower = (fileName ?? '').trim().toLowerCase();
   if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
   if (lower.endsWith('.webp')) return 'image/webp';
   if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.bmp')) return 'image/bmp';
+  if (lower.endsWith('.tif') || lower.endsWith('.tiff')) return 'image/tiff';
   if (lower.endsWith('.heic')) return 'image/heic';
   if (lower.endsWith('.heif')) return 'image/heif';
   if (lower.endsWith('.avif')) return 'image/avif';
@@ -134,10 +150,14 @@ String detectImageMimeType(Uint8List bytes, {String? fileName}) {
   return null;
 }
 
-/// Downscales oversized screenshots (`> maxDimension` or `> byteThreshold`) and
-/// transcodes `HEIC` / `HEIF` / `AVIF` inputs to `image/png` when supported by
-/// the platform codec so OpenAI-compatible vision endpoints avoid `400` / `413`
-/// rejections (`F-15`).
+/// Maximum encoded upload size (`12 MB`) accepted after raster preparation so
+/// Base64/multipart serialization never triggers mobile OOM spikes (`>200 MB`).
+const int maxVisionUploadImageBytes = 12 * 1024 * 1024;
+
+/// Downscales oversized screenshots (`> maxDimension` or `> byteThreshold`) while
+/// preserving readable width on ultra-long scroll captures, and transcodes
+/// `HEIC` / `HEIF` / `AVIF` / `BMP` / `TIFF` inputs to `image/png` when supported
+/// by the platform codec (`F-15`).
 Future<({Uint8List bytes, String mime})> prepareAiVisionImagePayload(
   Uint8List imageBytes, {
   String? fileName,
@@ -146,10 +166,20 @@ Future<({Uint8List bytes, String mime})> prepareAiVisionImagePayload(
 }) async {
   final mime = detectImageMimeType(imageBytes, fileName: fileName);
   final needsFormatTranscode =
-      mime == 'image/heic' || mime == 'image/heif' || mime == 'image/avif';
+      mime == 'image/heic' ||
+      mime == 'image/heif' ||
+      mime == 'image/avif' ||
+      mime == 'image/bmp' ||
+      mime == 'image/tiff';
   final dims = _probeRasterDimensions(imageBytes, mime);
-  final exceedsDims =
-      dims != null && (dims.$1 > maxDimension || dims.$2 > maxDimension);
+  final targetDims = dims == null
+      ? (null, null)
+      : computeVisionTargetDimensions(
+          dims.$1,
+          dims.$2,
+          maxDimension: maxDimension,
+        );
+  final exceedsDims = targetDims.$1 != null || targetDims.$2 != null;
   if (!needsFormatTranscode &&
       !exceedsDims &&
       imageBytes.length <= byteThreshold) {
@@ -157,15 +187,11 @@ Future<({Uint8List bytes, String mime})> prepareAiVisionImagePayload(
   }
 
   try {
-    int? targetWidth;
-    int? targetHeight;
-    if (dims != null && (dims.$1 > maxDimension || dims.$2 > maxDimension)) {
-      if (dims.$1 >= dims.$2) {
-        targetWidth = maxDimension;
-      } else {
-        targetHeight = maxDimension;
-      }
-    } else if (imageBytes.length > byteThreshold) {
+    int? targetWidth = targetDims.$1;
+    int? targetHeight = targetDims.$2;
+    if (targetWidth == null &&
+        targetHeight == null &&
+        imageBytes.length > byteThreshold) {
       targetWidth = maxDimension;
     }
     final codec = await ui.instantiateImageCodec(
@@ -421,7 +447,11 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
       systemPrompt: systemPrompt,
       userText: userPrompt,
     );
-    return parseAiBillJsonResponse(content, nowMs: nowMs);
+    return parseAiBillJsonResponse(
+      content,
+      nowMs: nowMs,
+      sourceInputText: text,
+    );
   }
 
   @override
@@ -437,6 +467,9 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
       imageBytes,
       fileName: fileName,
     );
+    if (prepared.bytes.length > maxVisionUploadImageBytes) {
+      throw const Failure(FailureCode.validation, '图片体积过大，请裁剪后重试');
+    }
     final text = await _dispatchChat(
       config,
       userText: '请逐行原样输出这张账单图片中的全部文字，不要解释、不要总结。',
@@ -456,7 +489,7 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
     final reply = await _dispatchChat(
       probeConfig,
       userText: '请仅回复 OK',
-      maxTokens: 32,
+      maxTokens: 256,
     );
     sw.stop();
     if (reply.trim().isEmpty) {
@@ -526,7 +559,7 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
         imageMime: imageMime,
         maxTokens: maxTokens,
       );
-      request.add(utf8.encode(jsonEncode(requestPayload)));
+      request.add(JsonUtf8Encoder().convert(requestPayload));
 
       final response = await request.close().timeout(timeout);
       final chunks = BytesBuilder(copy: false);
@@ -555,6 +588,7 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
       } on FormatException {
         throw const Failure(FailureCode.validation, 'AI 接口返回的不是有效 JSON');
       }
+      throwIfHttpApiBusinessError(decoded, serviceLabel: 'AI 接口');
       return _extractProtocolReply(config.protocol, decoded);
     } on Failure {
       rethrow;
@@ -574,6 +608,19 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
     }
   }
 
+  static bool _isOpenAiReasoningModel(String model) {
+    final lower = model.trim().toLowerCase();
+    final base = lower.contains('/') ? lower.split('/').last : lower;
+    return base.startsWith('o1') ||
+        base.startsWith('o3') ||
+        base.startsWith('o4') ||
+        base.startsWith('gpt-5') ||
+        base.startsWith('codex-mini') ||
+        base.contains('qwq') ||
+        base.contains('deepseek-reasoner') ||
+        base.contains('deepseek-r1');
+  }
+
   Map<String, Object?> _buildProtocolPayload(
     AiBillParserConfig config, {
     required String systemPrompt,
@@ -586,6 +633,7 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
     final hasImage = imageBytes != null && imageMime != null;
     switch (config.protocol) {
       case AiApiProtocol.openaiCompatible:
+        final isReasoning = _isOpenAiReasoningModel(model);
         final messages = <Map<String, Object>>[
           if (systemPrompt.isNotEmpty)
             {'role': 'system', 'content': systemPrompt},
@@ -608,7 +656,11 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
         return {
           'model': model,
           'messages': messages,
-          'temperature': 0,
+          if (!isReasoning) 'temperature': 0,
+          if (isReasoning)
+            'max_completion_tokens': maxTokens < 1024 ? 1024 : maxTokens
+          else
+            'max_tokens': maxTokens,
           'stream': false,
         };
 
@@ -647,6 +699,7 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
               },
             },
         ];
+        final geminiMaxTokens = maxTokens < 512 ? 512 : maxTokens;
         return {
           if (systemPrompt.isNotEmpty)
             'systemInstruction': {
@@ -657,7 +710,10 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
           'contents': [
             {'role': 'user', 'parts': parts},
           ],
-          'generationConfig': {'temperature': 0, 'maxOutputTokens': maxTokens},
+          'generationConfig': {
+            'temperature': 0,
+            'maxOutputTokens': geminiMaxTokens,
+          },
         };
 
       case AiApiProtocol.ollamaChat:
@@ -674,9 +730,34 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
           'model': model,
           'messages': messages,
           'stream': false,
-          'options': {'temperature': 0},
+          'options': {'temperature': 0, 'num_predict': maxTokens},
         };
     }
+  }
+
+  static String? _extractChatMessageContent(Object? rawContent) {
+    if (rawContent is String) return rawContent;
+    if (rawContent is List) {
+      final texts = <String>[];
+      for (final block in rawContent) {
+        if (block is Map) {
+          if (block['thought'] == true ||
+              block['type'] == 'thinking' ||
+              block['type'] == 'reasoning') {
+            continue;
+          }
+          if (block['text'] is String) {
+            texts.add(block['text'] as String);
+          } else if (block['content'] is String) {
+            texts.add(block['content'] as String);
+          }
+        } else if (block is String) {
+          texts.add(block);
+        }
+      }
+      if (texts.isNotEmpty) return texts.join('\n');
+    }
+    return null;
   }
 
   String _extractProtocolReply(AiApiProtocol protocol, Object? decoded) {
@@ -689,8 +770,9 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
         if (choices is List && choices.isNotEmpty && choices.first is Map) {
           final first = choices.first as Map;
           final message = first['message'];
-          if (message is Map && message['content'] is String) {
-            return message['content'] as String;
+          if (message is Map) {
+            final extracted = _extractChatMessageContent(message['content']);
+            if (extracted != null) return extracted;
           }
           if (first['text'] is String) return first['text'] as String;
         }
@@ -704,8 +786,13 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
         if (content is List) {
           final texts = <String>[];
           for (final block in content) {
-            if (block is Map && block['text'] is String) {
-              texts.add(block['text'] as String);
+            if (block is Map) {
+              if (block['type'] == 'thinking' || block['thought'] == true) {
+                continue;
+              }
+              if (block['text'] is String) {
+                texts.add(block['text'] as String);
+              }
             }
           }
           if (texts.isNotEmpty) return texts.join('\n');
@@ -724,8 +811,11 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
           if (content is Map && content['parts'] is List) {
             final texts = <String>[];
             for (final part in content['parts'] as List) {
-              if (part is Map && part['text'] is String) {
-                texts.add(part['text'] as String);
+              if (part is Map) {
+                if (part['thought'] == true) continue;
+                if (part['text'] is String) {
+                  texts.add(part['text'] as String);
+                }
               }
             }
             if (texts.isNotEmpty) return texts.join('\n');
@@ -738,8 +828,9 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
 
       case AiApiProtocol.ollamaChat:
         final msg = decoded['message'];
-        if (msg is Map && msg['content'] is String) {
-          return msg['content'] as String;
+        if (msg is Map) {
+          final extracted = _extractChatMessageContent(msg['content']);
+          if (extracted != null) return extracted;
         }
         if (decoded['response'] is String) {
           return decoded['response'] as String;
@@ -748,8 +839,9 @@ final class OpenAiCompatibleBillParserClient implements AiBillParserClient {
         if (choices is List && choices.isNotEmpty && choices.first is Map) {
           final first = choices.first as Map;
           final message = first['message'];
-          if (message is Map && message['content'] is String) {
-            return message['content'] as String;
+          if (message is Map) {
+            final extracted = _extractChatMessageContent(message['content']);
+            if (extracted != null) return extracted;
           }
         }
         throw const Failure(
@@ -859,10 +951,18 @@ final class ConfigurableHttpOcrProvider implements OcrProvider {
     if (imageBytes.isEmpty) {
       throw const Failure(FailureCode.validation, '所选图片内容为空');
     }
-    final (bodyText, _) = await _sendOcrHttpRequest(
-      config,
+    final prepared = await prepareAiVisionImagePayload(
       imageBytes,
       fileName: fileName,
+    );
+    if (prepared.bytes.length > maxVisionUploadImageBytes) {
+      throw const Failure(FailureCode.validation, '图片体积过大，请裁剪后重试');
+    }
+    final (bodyText, _) = await _sendOcrHttpRequest(
+      config,
+      prepared.bytes,
+      fileName: fileName,
+      overrideMime: prepared.mime,
     );
     return extractTextFromOcrJsonResponse(
       bodyText,
@@ -885,11 +985,16 @@ final class ConfigurableHttpOcrProvider implements OcrProvider {
     if (bodyText.trim().isEmpty) {
       throw const Failure(FailureCode.validation, 'OCR 接口返回了空响应');
     }
+    final Object? decoded;
     try {
-      jsonDecode(bodyText);
+      decoded = jsonDecode(bodyText);
     } on FormatException {
       throw const Failure(FailureCode.validation, 'OCR 接口返回的不是有效 JSON');
     }
+    validateOcrProbeJsonResponse(
+      decoded,
+      responseTextPath: target.responseTextPath,
+    );
     return '接口连通正常（HTTP $statusCode · ${sw.elapsedMilliseconds}ms）';
   }
 
@@ -897,6 +1002,7 @@ final class ConfigurableHttpOcrProvider implements OcrProvider {
     OcrEndpointConfig cfg,
     Uint8List imageBytes, {
     String? fileName,
+    String? overrideMime,
   }) async {
     final uri = Uri.parse(cfg.endpointUrl.trim());
     final timeout = Duration(seconds: cfg.timeoutSeconds.clamp(5, 120));
@@ -918,7 +1024,9 @@ final class ConfigurableHttpOcrProvider implements OcrProvider {
         final resolvedName = (fileName != null && fileName.trim().isNotEmpty)
             ? fileName.trim()
             : 'bill.png';
-        final mime = detectImageMimeType(imageBytes, fileName: resolvedName);
+        final mime =
+            overrideMime ??
+            detectImageMimeType(imageBytes, fileName: resolvedName);
         final bodyBytes = _encodeMultipartFormData(
           boundary: boundary,
           fileFieldName: fieldName,
@@ -938,14 +1046,15 @@ final class ConfigurableHttpOcrProvider implements OcrProvider {
           'application/json; charset=utf-8',
         );
         final b64 = base64Encode(imageBytes);
+        final jsonImageKey = cfg.fileFieldName.trim().isEmpty
+            ? 'image_base64'
+            : fieldName;
         final payloadMap = <String, Object?>{
-          fieldName: b64,
-          if (cfg.fileFieldName.trim().isEmpty && fieldName != 'image_base64')
-            'image_base64': b64,
+          jsonImageKey: b64,
           if (fileName != null && fileName.trim().isNotEmpty)
             'file_name': fileName.trim(),
         };
-        request.add(utf8.encode(jsonEncode(payloadMap)));
+        request.add(JsonUtf8Encoder().convert(payloadMap));
       }
 
       final response = await request.close().timeout(timeout);
@@ -1116,17 +1225,7 @@ final class CustomHttpSpeechTranscriber {
       } on FormatException {
         throw const Failure(FailureCode.validation, '语音接口返回的不是有效 JSON');
       }
-      if (decoded is! Map) {
-        throw const Failure(FailureCode.validation, '语音接口响应格式不受支持');
-      }
-      final text =
-          (decoded['text'] ??
-                  decoded['result'] ??
-                  (decoded['data'] is Map
-                      ? (decoded['data'] as Map)['text']
-                      : null))
-              ?.toString() ??
-          '';
+      final text = validateSpeechJsonEnvelope(decoded);
       return (text, response.statusCode);
     } on Failure {
       rethrow;
@@ -1297,32 +1396,50 @@ final class OcrService {
     );
   }
 
+  Future<void> _scrubSecretWriteCommandResults() =>
+      (db.update(db.writeCommands)..where(
+            (t) =>
+                t.resultId.like('%"apiKey"%') |
+                t.resultId.like('%"customHeaders"%'),
+          ))
+          .write(const WriteCommandsCompanion(resultId: Value('redacted')));
+
   /// Validates and persists `OcrEndpointConfig` in `ti_preference` (`ADR-017`).
+  /// Never writes plaintext `apiKey` or `customHeaders` into `ti_write_command`.
   Future<OcrEndpointConfig> saveConfig({
     required String commandId,
     required OcrEndpointConfig config,
-  }) => _command(commandId, ['ocr-save-config-v1', config.encode()], () async {
+  }) async {
     final validated = config.validated();
-    if (validated.isDefault) {
-      await (db.delete(
-        db.preferences,
-      )..where((t) => t.key.equals(ocrProviderPreferenceKey))).go();
-    } else {
-      await db
-          .into(db.preferences)
-          .insertOnConflictUpdate(
-            PreferencesCompanion.insert(
-              key: ocrProviderPreferenceKey,
-              value: validated.encode(),
-            ),
-          );
-    }
-    return validated.encode();
-  }, OcrEndpointConfig.parse);
+    return _command(
+      commandId,
+      ['ocr-save-config-v1', validated.encode()],
+      () async {
+        await _scrubSecretWriteCommandResults();
+        if (validated.isDefault) {
+          await (db.delete(
+            db.preferences,
+          )..where((t) => t.key.equals(ocrProviderPreferenceKey))).go();
+        } else {
+          await db
+              .into(db.preferences)
+              .insertOnConflictUpdate(
+                PreferencesCompanion.insert(
+                  key: ocrProviderPreferenceKey,
+                  value: validated.encode(),
+                ),
+              );
+        }
+        return 'ok';
+      },
+      (_) => validated,
+    );
+  }
 
   /// Resets `OcrProvider` back to `'未配置'`.
   Future<void> clearConfig({required String commandId}) =>
       _command(commandId, const ['ocr-clear-config-v1'], () async {
+        await _scrubSecretWriteCommandResults();
         await (db.delete(
           db.preferences,
         )..where((t) => t.key.equals(ocrProviderPreferenceKey))).go();
@@ -1352,12 +1469,17 @@ final class OcrService {
   });
 
   /// Validates and persists `SpeechEngineConfig` in `ti_preference` (`ADR-013`).
+  /// Never writes plaintext `apiKey` or `customHeaders` into `ti_write_command`.
   Future<SpeechEngineConfig> saveSpeechConfig({
     required String commandId,
     required SpeechEngineConfig config,
-  }) =>
-      _command(commandId, ['speech-save-config-v1', config.encode()], () async {
-        final validated = config.validated();
+  }) async {
+    final validated = config.validated();
+    return _command(
+      commandId,
+      ['speech-save-config-v1', validated.encode()],
+      () async {
+        await _scrubSecretWriteCommandResults();
         if (validated.isDefault) {
           await (db.delete(
             db.preferences,
@@ -1372,12 +1494,16 @@ final class OcrService {
                 ),
               );
         }
-        return validated.encode();
-      }, SpeechEngineConfig.parse);
+        return 'ok';
+      },
+      (_) => validated,
+    );
+  }
 
   /// Resets `SpeechEngineConfig` back to `SpeechEngineMode.nativeOffline`.
   Future<void> clearSpeechConfig({required String commandId}) =>
       _command(commandId, const ['speech-clear-config-v1'], () async {
+        await _scrubSecretWriteCommandResults();
         await (db.delete(
           db.preferences,
         )..where((t) => t.key.equals(prefKeySpeechEngineConfig))).go();
@@ -1477,9 +1603,9 @@ final class OcrService {
                   type: aiBills[i].recordType,
                   money: aiBills[i].money,
                   discount: aiBills[i].discount,
-                  sourceCurrency: detectExplicitPaymentCurrency(
-                    aiBills[i].rawText,
-                  ),
+                  sourceCurrency:
+                      aiBills[i].explicitCurrency ??
+                      detectExplicitPaymentCurrency(aiBills[i].rawText),
                   recordTimeMs: aiBills[i].recordTimeMs,
                   merchant: aiBills[i].remark,
                   remark: aiBills[i].remark,

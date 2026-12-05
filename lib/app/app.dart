@@ -43,6 +43,7 @@ import '../features/security/app_lock_gate.dart';
 import '../features/security/app_lock_providers.dart';
 import '../platform/auto_bill_bridge.dart';
 import '../platform/files.dart' show Capability;
+import '../platform/notifications.dart' show LiveGatedReminderScheduler;
 import 'adaptive.dart';
 import 'desktop_shell.dart';
 import 'providers.dart';
@@ -261,6 +262,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   bool _syncRunning = false;
   bool _pendingResync = false;
   bool _initialCloudAndFxSyncPending = true;
+  bool _cloudAndFxStepInProgress = false;
   bool _didEvaluateStartupQuickRecord = false;
   bool _startupQuickRecordEvaluating = false;
   bool _autoOpenedStartupRecordEditor = false;
@@ -714,6 +716,9 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
 
   void _attachLaunchRouteListener() {
     final scheduler = ref.read(reminderSchedulerProvider);
+    if (scheduler is LiveGatedReminderScheduler) {
+      scheduler.setLiveDeliveryGate(() async => !(await _isAppLockedNow()));
+    }
     _launchRouteSub ??= scheduler.onLaunchRoute.listen(
       (route) => unawaited(_handleLiveLaunchRoute(route)),
     );
@@ -800,7 +805,9 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   ) async {
     if (_disposed || !mounted) return false;
     if (await _isAppLockedNow()) return false;
-    if (!_initialCloudAndFxSyncPending) return true;
+    if (!_initialCloudAndFxSyncPending && !_cloudAndFxStepInProgress) {
+      return true;
+    }
     switch (method) {
       case 'onSharedPayload':
         return true;
@@ -834,7 +841,9 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   Future<bool> _handlePromptAction(AutoBillPromptActionEvent event) async {
     if (_disposed || !mounted || !event.isValid) return false;
     final locked = await _isAppLockedNow();
-    if (locked || (_initialCloudAndFxSyncPending && event.mutatesDatabase)) {
+    if (locked ||
+        ((_initialCloudAndFxSyncPending || _cloudAndFxStepInProgress) &&
+            event.mutatesDatabase)) {
       if (_deferredPromptActions.length < _maxDeferredExternalItems) {
         _deferredPromptActions.add(event);
       }
@@ -1002,7 +1011,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       }
       return false;
     }
-    if (_initialCloudAndFxSyncPending) {
+    if (_initialCloudAndFxSyncPending || _cloudAndFxStepInProgress) {
       final pureUiRoute = tryResolvePureUiUrlSchemeRoute(rawUri);
       if (pureUiRoute != null) {
         _handleLaunchRoute(pureUiRoute);
@@ -1042,7 +1051,9 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
 
   Future<void> _handleCapturedEvent(CapturedPaymentEvent event) async {
     if (_disposed || !mounted) return;
-    if (await _isAppLockedNow() || _initialCloudAndFxSyncPending) {
+    if (await _isAppLockedNow() ||
+        _initialCloudAndFxSyncPending ||
+        _cloudAndFxStepInProgress) {
       if (_deferredCapturedEvents.length < _maxDeferredExternalItems) {
         _deferredCapturedEvents.add(event);
       }
@@ -1075,6 +1086,9 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
           index: _capturedEventSeq++,
           suppressPrompt: suppressPrompt,
         );
+      }
+      if (!_disposed && mounted) {
+        ref.read(pendingAutoBillDraftOpenProvider.notifier).bumpIfPending();
       }
     } catch (_) {
       // Non-blocking capture event ingestion.
@@ -1225,6 +1239,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
         );
       }
       if (_disposed || !mounted) return;
+      ref.read(pendingAutoBillDraftOpenProvider.notifier).bumpIfPending();
       final notif = await service.getNotificationListenerStatus();
       final a11y = await service.getAccessibilityStatus();
       if (_disposed || !mounted) return;
@@ -1416,9 +1431,11 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       } catch (_) {}
     }
 
-    if (_initialCloudAndFxSyncPending) {
+    if (_initialCloudAndFxSyncPending || _cloudAndFxStepInProgress) {
       await _consumePendingUiExternalLaunchTargets();
-      if (!_initialCloudAndFxSyncPending && !(await _isAppLockedNow())) {
+      if (!_initialCloudAndFxSyncPending &&
+          !_cloudAndFxStepInProgress &&
+          !(await _isAppLockedNow())) {
         await _consumeUnlockedExternalInputs(safeStep);
       }
     } else {
@@ -1465,6 +1482,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
         });
 
         try {
+          _cloudAndFxStepInProgress = true;
           // ① Startup / Resume Cloud Sync & 24h silent cloud backup (`S-05`, `P1-09`):
           // Runs FIRST (and awaits any in-flight sync settlement) so fresh installs
           // pull remote cleanly before external ingestion or local due catch-ups!
@@ -1520,6 +1538,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
           // ③ External Deep-Link / Share / Notification Capture (`P1-09` + App Lock Gate):
           // Blocked while App Lock is locked so external URIs cannot silently write
           // records or jump routes without PIN/biometric unlock!
+          _cloudAndFxStepInProgress = false;
           _initialCloudAndFxSyncPending = false;
           if (!await _isAppLockedNow()) {
             await _consumeUnlockedExternalInputs(
@@ -1550,6 +1569,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
             await service.settleDueDeposits();
           });
         } finally {
+          _cloudAndFxStepInProgress = false;
           if (passInitial) {
             _initialCloudAndFxSyncPending = false;
             if (!_disposed && mounted) {
