@@ -564,14 +564,17 @@ void main() {
         expect(linuxApp, contains('speech_bridge_new('));
         expect(linuxApp, contains('speech_bridge_free'));
 
-        // Guard -Werror=unused-result under -O3 on GLib / Flutter Linux calls.
+        // Guard -Werror=unused-result under -O3 on GLib / POSIX atomic file writes.
         final linuxReminderCc = _stripCppComments(
           _readRepoFile('linux/runner/reminder_bridge.cc'),
         );
+        expect(linuxReminderCc, contains('g_mkstemp_full(tmp_path,'));
         expect(
           linuxReminderCc,
-          contains('!g_key_file_save_to_file(key_file, path, &error)'),
+          contains('write_all_and_sync_fd(tmp_fd, raw_data, raw_len)'),
         );
+        expect(linuxReminderCc, contains('g_chmod(tmp_path, 0600) != 0'));
+        expect(linuxReminderCc, contains('g_rename(tmp_path, path) != 0'));
         expect(linuxReminderCc, contains('!g_file_set_contents(service_path,'));
         final linuxSpeechCc = _stripCppComments(
           _readRepoFile('linux/runner/speech_bridge.cc'),
@@ -644,6 +647,24 @@ void main() {
         final macDelegate = _readRepoFile('macos/Runner/AppDelegate.swift');
         expect(macDelegate, contains('ReminderBridge.shared.attach('));
         expect(macDelegate, contains('SpeechBridge.shared.attach('));
+        expect(
+          RegExp(r'_ = ReminderBridge\.shared').allMatches(macDelegate).length,
+          greaterThanOrEqualTo(2),
+          reason:
+              'macOS AppDelegate must register ReminderBridge.shared delegate in init() and applicationWillFinishLaunching',
+        );
+        for (final swiftPath in const <String>[
+          'macos/Runner/ReminderBridge.swift',
+          'ios/Runner/ReminderBridge.swift',
+        ]) {
+          final swiftSrc = _readRepoFile(swiftPath);
+          expect(
+            swiftSrc,
+            contains('com.tallyisle.reminder.pendingLaunchRoute'),
+          );
+          expect(swiftSrc, contains('sanitizeExternalLaunchRoute('));
+          expect(swiftSrc, contains('FlutterMethodNotImplemented'));
+        }
 
         for (final pbxPath in const <String>[
           'ios/Runner.xcodeproj/project.pbxproj',
@@ -728,12 +749,200 @@ void main() {
           );
         }
 
-        // 6. [P3-03]: Linux `reminder_bridge.cc` restricts `reminders_linux.ini` to `0600`.
+        // 6. [P2-1 / P2-2 / P2-6 / Linux Hardening]:
+        //    - Android ReminderScheduler uses VISIBILITY_PRIVATE and MainActivity whitelists launch routes;
+        //    - Linux `reminder_bridge.cc` checks APPIMAGE + SNAP, escapes `% -> %%` for systemd,
+        //      and atomically writes `reminders_linux.ini` with `0600` permissions.
+        final reminderSchedulerKt = _readRepoFile(
+          'android/app/src/main/kotlin/com/tallyisle/app/ReminderScheduler.kt',
+        );
+        expect(
+          reminderSchedulerKt,
+          contains('.setVisibility(Notification.VISIBILITY_PRIVATE)'),
+        );
+        expect(
+          reminderSchedulerKt.contains('Notification.VISIBILITY_PUBLIC'),
+          isFalse,
+        );
+        expect(
+          mainActivityKt,
+          contains('override fun getInitialRoute(): String = "/"'),
+        );
+        expect(mainActivityKt, contains('sanitizeExternalLaunchRoute('));
+
+        final macosReminderSwift = _readRepoFile(
+          'macos/Runner/ReminderBridge.swift',
+        );
+        expect(
+          macosReminderSwift,
+          contains('NSApp.windows.first(where: { \$0 is MainFlutterWindow })'),
+        );
+        expect(
+          macosReminderSwift,
+          contains('"/automation/auto-bill?tab=drafts"'),
+        );
+        expect(
+          _readRepoFile('ios/Runner/ReminderBridge.swift'),
+          contains('"/automation/auto-bill?tab=drafts"'),
+        );
+        expect(mainActivityKt, contains('"/automation/auto-bill?tab=drafts"'));
+
         final reminderCc = _stripCppComments(
           _readRepoFile('linux/runner/reminder_bridge.cc'),
         );
         expect(reminderCc, contains('#include <glib/gstdio.h>'));
+        expect(reminderCc, contains('#include <sys/stat.h>'));
+        expect(reminderCc, contains('fchmod(fd, 0600)'));
         expect(reminderCc, contains('g_chmod(path, 0600);'));
+        expect(reminderCc, contains('g_getenv("APPIMAGE")'));
+        expect(reminderCc, contains('is_proc_exe_in_appimage_mount('));
+        expect(reminderCc, contains('g_getenv("SNAP")'));
+        expect(reminderCc, contains('escaped.append("%%")'));
+
+        if (Platform.isLinux) {
+          final whichGpp = Process.runSync('which', const <String>['g++']);
+          if (whichGpp.exitCode == 0) {
+            final tempDir = Directory.systemTemp.createTempSync(
+              'tallyisle_linux_reminder_cpp_',
+            );
+            addTearDown(() => tempDir.deleteSync(recursive: true));
+
+            final mountStart = reminderCc.indexOf(
+              'bool is_proc_exe_in_appimage_mount(',
+            );
+            final mountEnd = reminderCc.indexOf(
+              'gchar* resolve_self_executable_path(',
+              mountStart,
+            );
+            final escapeStart = reminderCc.indexOf(
+              'std::string escape_systemd_exec_path(',
+            );
+            final escapeEnd = reminderCc.indexOf(
+              'void run_subprocess_argv(',
+              escapeStart,
+            );
+            final writeStart = reminderCc.indexOf(
+              'bool write_all_and_sync_fd(',
+            );
+            final writeEnd = reminderCc.indexOf(
+              'void save_persisted_entries(',
+              writeStart,
+            );
+            expect(mountStart, greaterThan(0));
+            expect(escapeStart, greaterThan(0));
+            expect(writeStart, greaterThan(0));
+
+            final harnessCpp = File('${tempDir.path}/harness.cc')
+              ..writeAsStringSync('''
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+using gchar = char;
+using gint = int;
+using gsize = size_t;
+
+${reminderCc.substring(writeStart, writeEnd)}
+${reminderCc.substring(mountStart, mountEnd)}
+${reminderCc.substring(escapeStart, escapeEnd)}
+
+int main(int argc, char** argv) {
+  if (argc < 3) return 2;
+  if (!is_proc_exe_in_appimage_mount(
+          "/tmp/.mount_TallyIabc/usr/opt/tallyisle/tallyisle",
+          "/tmp/.mount_TallyIabc")) {
+    return 10;
+  }
+  if (!is_proc_exe_in_appimage_mount(
+          "/private/tmp/appimage_extracted_42/usr/opt/tallyisle/tallyisle",
+          "/tmp/appimage_extracted_42")) {
+    return 11;
+  }
+  if (is_proc_exe_in_appimage_mount(
+          "/opt/tallyisle/tallyisle",
+          "/tmp/.mount_WezTerm999")) {
+    return 12;
+  }
+  if (is_proc_exe_in_appimage_mount(
+          "/usr/bin/tallyisle",
+          nullptr)) {
+    return 13;
+  }
+  const std::string escaped = escape_systemd_exec_path(argv[1]);
+  const std::string out_path = argv[2];
+  const int fd = open(out_path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+  if (fd < 0) return 3;
+  const bool ok = write_all_and_sync_fd(fd, escaped.c_str(), escaped.size());
+  if (close(fd) != 0 || !ok) return 4;
+  return 0;
+}
+''');
+            final binPath = '${tempDir.path}/harness';
+            final compileRes = Process.runSync('g++', <String>[
+              '-std=c++14',
+              '-O3',
+              '-D_FORTIFY_SOURCE=2',
+              '-Wall',
+              '-Wextra',
+              '-Werror',
+              harnessCpp.path,
+              '-o',
+              binPath,
+            ]);
+            expect(
+              compileRes.exitCode,
+              0,
+              reason: 'g++ -Wall -Werror -O3 failed:\n${compileRes.stderr}',
+            );
+
+            final weirdDir = Directory(
+              '${tempDir.path}/AppImage Dir 100%u \${HOME} (帐屿)',
+            )..createSync(recursive: true);
+            final fakeAppImage = File('${weirdDir.path}/TallyIsle.AppImage')
+              ..writeAsStringSync('#!/bin/sh\nexit 0\n');
+            Process.runSync('chmod', <String>['0755', fakeAppImage.path]);
+
+            final escapedOutPath = '${tempDir.path}/escaped.txt';
+            final runRes = Process.runSync(binPath, <String>[
+              fakeAppImage.path,
+              escapedOutPath,
+            ]);
+            expect(runRes.exitCode, 0);
+            final statMode = File(escapedOutPath).statSync().mode & 0x1ff;
+            expect(statMode, 0x180, reason: 'Expected 0600 file permissions');
+            final escapedExec = File(escapedOutPath).readAsStringSync();
+            expect(escapedExec, contains('100%%u'));
+            expect(escapedExec.contains(r'\$'), isFalse);
+
+            final whichSystemdAnalyze = Process.runSync('which', const <String>[
+              'systemd-analyze',
+            ]);
+            if (whichSystemdAnalyze.exitCode == 0) {
+              final svcFile = File('${tempDir.path}/tallyisle-test.service')
+                ..writeAsStringSync(
+                  '[Unit]\n'
+                  'Description=TallyIsle Test\n\n'
+                  '[Service]\n'
+                  'Type=oneshot\n'
+                  'ExecStart=$escapedExec --fire-due-reminders\n',
+                );
+              final verifyRes = Process.runSync('systemd-analyze', <String>[
+                'verify',
+                svcFile.path,
+              ]);
+              expect(
+                verifyRes.exitCode,
+                0,
+                reason:
+                    'systemd-analyze verify failed for $escapedExec:\n${verifyRes.stderr}',
+              );
+            }
+          }
+        }
       },
     );
   });

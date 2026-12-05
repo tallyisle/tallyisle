@@ -22,8 +22,15 @@ class MainActivity : FlutterActivity() {
     private fun ensureAutomationBridge(): AutomationBridge =
         automationBridge ?: AutomationBridge(this).also { automationBridge = it }
 
+    override fun getInitialRoute(): String = "/"
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        val incomingData = intent?.data
+        intent?.data = null
+        intent?.removeExtra("route")
+        intent?.removeExtra("open_route")
         super.onCreate(savedInstanceState)
+        intent?.data = incomingData
         ReminderNativeScheduler.ensureNotificationChannel(this)
         cancelNotificationFromIntentIfNeeded(intent)
         val bridge = ensureAutomationBridge()
@@ -40,6 +47,7 @@ class MainActivity : FlutterActivity() {
         } else {
             bridge.captureExternalIntent(intent, notifyFlutter = false)
         }
+        intent?.data = null
         if (handledDeepLink) {
             intent?.removeExtra(ReminderNativeScheduler.EXTRA_LAUNCH_ROUTE)
         } else {
@@ -50,6 +58,8 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         // Capture (and strip) `tallyisle://` data and share / shortcut payloads *before* the
         // Flutter embedding can route them to GoRouter.
+        intent.removeExtra("route")
+        intent.removeExtra("open_route")
         cancelNotificationFromIntentIfNeeded(intent)
         val bridge = ensureAutomationBridge()
         val handledDeepLink = bridge.captureIntent(
@@ -57,6 +67,7 @@ class MainActivity : FlutterActivity() {
             notifyFlutter = true,
         )
         bridge.captureExternalIntent(intent, notifyFlutter = true)
+        intent.data = null
         super.onNewIntent(intent)
         setIntent(intent)
         if (handledDeepLink) {
@@ -189,10 +200,15 @@ class MainActivity : FlutterActivity() {
             .apply()
     }
 
-    private fun readPersistedLaunchRoute(): String? =
-        getSharedPreferences(LAUNCH_PREFS_NAME, MODE_PRIVATE)
+    private fun readPersistedLaunchRoute(): String? {
+        val raw = getSharedPreferences(LAUNCH_PREFS_NAME, MODE_PRIVATE)
             .getString(KEY_PENDING_LAUNCH_ROUTE, null)
-            ?.takeIf { it.isNotBlank() }
+        val sanitized = sanitizeExternalLaunchRoute(raw)
+        if (sanitized == null && raw != null) {
+            clearPersistedLaunchRoute()
+        }
+        return sanitized
+    }
 
     private fun clearPersistedLaunchRoute() {
         getSharedPreferences(LAUNCH_PREFS_NAME, MODE_PRIVATE)
@@ -202,9 +218,9 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun captureLaunchRoute(incomingIntent: Intent?, notifyFlutter: Boolean) {
-        val route = incomingIntent?.getStringExtra(ReminderNativeScheduler.EXTRA_LAUNCH_ROUTE)
-        if (route.isNullOrBlank()) return
-        incomingIntent.removeExtra(ReminderNativeScheduler.EXTRA_LAUNCH_ROUTE)
+        val rawRoute = incomingIntent?.getStringExtra(ReminderNativeScheduler.EXTRA_LAUNCH_ROUTE)
+        incomingIntent?.removeExtra(ReminderNativeScheduler.EXTRA_LAUNCH_ROUTE)
+        val route = sanitizeExternalLaunchRoute(rawRoute) ?: return
         pendingLaunchRoute = route
         persistLaunchRoute(route)
 
@@ -237,5 +253,47 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_CODE_POST_NOTIFICATIONS = 4032
         private const val LAUNCH_PREFS_NAME = "tallyisle_launch_route_prefs"
         private const val KEY_PENDING_LAUNCH_ROUTE = "pending_launch_route"
+
+        private val EXACT_ALLOWED_ROUTES: Set<String> = setOf(
+            "/",
+            "/calendar",
+            "/record/new",
+            "/reminders",
+            "/periodic",
+            "/automation/auto-bill",
+            "/automation/auto-bill?tab=drafts",
+            "/automation/smart-bill",
+            "/automation/ocr",
+        )
+        private val ASSET_ROUTE_RE = Regex("^/assets/([1-9]\\d{0,17})$")
+        private val DEBT_ROUTE_RE = Regex("^/debts/([1-9]\\d{0,17})$")
+        private val DEPOSIT_ROUTE_RE = Regex("^/deposits\\?assetId=([1-9]\\d{0,17})$")
+        private val DRAFT_ROUTE_RE = Regex("^/automation/auto-bill\\?draftId=([1-9]\\d{0,17})$")
+        private val CAPTURE_ROUTE_RE =
+            Regex("^/automation/auto-bill\\?captureId=[A-Za-z0-9._:%-]{1,128}$")
+        private val RECORD_ROUTE_RE = Regex("^/record/([A-Za-z0-9_-]{1,128})(/edit)?$")
+
+        internal fun sanitizeExternalLaunchRoute(rawRoute: String?): String? {
+            val route = rawRoute?.trim() ?: return null
+            if (route.isEmpty() || route.length > 256) return null
+            if (!route.startsWith('/') || route.startsWith("//")) return null
+            for (ch in route) {
+                if (ch.code < 0x20 || ch.code == 0x7F || ch.isWhitespace()) return null
+            }
+            if (route in EXACT_ALLOWED_ROUTES) return route
+            for (pattern in listOf(ASSET_ROUTE_RE, DEBT_ROUTE_RE, DEPOSIT_ROUTE_RE, DRAFT_ROUTE_RE)) {
+                val match = pattern.matchEntire(route)
+                if (match != null) {
+                    val id = match.groupValues[1].toLongOrNull()
+                    if (id != null && id > 0L) return route
+                }
+            }
+            if (CAPTURE_ROUTE_RE.matches(route)) return route
+            val recMatch = RECORD_ROUTE_RE.matchEntire(route)
+            if (recMatch != null && recMatch.groupValues[1] != "new") {
+                return route
+            }
+            return null
+        }
     }
 }

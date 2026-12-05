@@ -474,11 +474,32 @@ String? _firstNonBlank(Map<String, String> q, List<String> keys) {
   return null;
 }
 
-final RegExp _reminderAssetRoutePattern = RegExp(r'^/assets/([1-9]\d*)$');
-final RegExp _reminderDebtRoutePattern = RegExp(r'^/debts/([1-9]\d*)$');
+final RegExp _reminderAssetRoutePattern = RegExp(r'^/assets/([1-9]\d{0,17})$');
+final RegExp _reminderDebtRoutePattern = RegExp(r'^/debts/([1-9]\d{0,17})$');
 final RegExp _reminderDepositRoutePattern = RegExp(
-  r'^/deposits\?assetId=([1-9]\d*)$',
+  r'^/deposits\?assetId=([1-9]\d{0,17})$',
 );
+final RegExp _externalAutoBillDraftRoutePattern = RegExp(
+  r'^/automation/auto-bill\?draftId=([1-9]\d{0,17})$',
+);
+final RegExp _externalAutoBillCaptureRoutePattern = RegExp(
+  r'^/automation/auto-bill\?captureId=([A-Za-z0-9._:%-]{1,128})$',
+);
+final RegExp _externalRecordRoutePattern = RegExp(
+  r'^/record/([A-Za-z0-9_-]{1,128})(/edit)?$',
+);
+
+const Set<String> _exactExternalLaunchRoutes = <String>{
+  '/',
+  '/calendar',
+  '/record/new',
+  '/reminders',
+  '/periodic',
+  autoBillHubRoute,
+  autoBillDraftsRoute,
+  smartBillConfirmRoute,
+  ocrBillRoute,
+};
 
 /// Validates an internal target route carried by `tallyisle://reminder-open?route=...`.
 ///
@@ -504,6 +525,51 @@ String validateReminderOpenRoute(String? rawRoute) {
     }
   }
   throw Failure(FailureCode.validation, '不支持的提醒跳转路由：$route');
+}
+
+/// Validates and returns a sanitized internal target route delivered via
+/// native `EXTRA_LAUNCH_ROUTE` / `launch_route` (`com.tallyisle/reminders`),
+/// or `null` when [rawRoute] is outside the controlled notification/widget
+/// route whitelist (`P2-6` defense-in-depth).
+String? sanitizeExternalLaunchRoute(String? rawRoute) {
+  final route = rawRoute?.trim();
+  if (route == null || route.isEmpty || route.length > 256) {
+    return null;
+  }
+  if (!route.startsWith('/') || route.startsWith('//')) {
+    return null;
+  }
+  for (var i = 0; i < route.length; i++) {
+    final code = route.codeUnitAt(i);
+    if (code <= 0x20 || code == 0x7F) {
+      return null;
+    }
+  }
+  if (_exactExternalLaunchRoutes.contains(route)) {
+    return route;
+  }
+  for (final pattern in <RegExp>[
+    _reminderAssetRoutePattern,
+    _reminderDebtRoutePattern,
+    _reminderDepositRoutePattern,
+    _externalAutoBillDraftRoutePattern,
+  ]) {
+    final match = pattern.firstMatch(route);
+    if (match != null) {
+      final id = int.tryParse(match.group(1)!);
+      if (id != null && id > 0) {
+        return route;
+      }
+    }
+  }
+  if (_externalAutoBillCaptureRoutePattern.hasMatch(route)) {
+    return route;
+  }
+  final recMatch = _externalRecordRoutePattern.firstMatch(route);
+  if (recMatch != null && recMatch.group(1) != 'new') {
+    return route;
+  }
+  return null;
 }
 
 /// Parses and validates a `tallyisle://` URI (`F-033`).

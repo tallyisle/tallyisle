@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../core/failure.dart';
 import '../domain/rules/reminder_rules.dart';
+import '../domain/rules/url_scheme_rules.dart' show sanitizeExternalLaunchRoute;
 import 'files.dart';
 
 export '../domain/rules/reminder_rules.dart'
@@ -264,9 +265,11 @@ final class MethodChannelReminderScheduler
 
   Future<Object?> _handleNativeCallback(MethodCall call) async {
     if (call.method == 'onLaunchRoute') {
-      final route = call.arguments as String?;
+      final rawArg = call.arguments;
+      final route = rawArg is String
+          ? sanitizeExternalLaunchRoute(rawArg)
+          : null;
       if (route != null &&
-          route.isNotEmpty &&
           !_launchRouteController.isClosed &&
           _launchRouteController.hasListener) {
         final gate = _liveDeliveryGate;
@@ -430,9 +433,14 @@ final class MethodChannelReminderScheduler
   @override
   Future<String?> consumePendingLaunchRoute() async {
     try {
-      return await _channel.invokeMethod<String>('consumePendingLaunchRoute');
+      final raw = await _channel.invokeMethod<String>(
+        'consumePendingLaunchRoute',
+      );
+      return sanitizeExternalLaunchRoute(raw);
     } on MissingPluginException {
-      return _fallback.consumePendingLaunchRoute();
+      return sanitizeExternalLaunchRoute(
+        await _fallback.consumePendingLaunchRoute(),
+      );
     } on PlatformException {
       return null;
     }

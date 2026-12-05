@@ -8,6 +8,18 @@ class AppDelegate: FlutterAppDelegate {
   private var automationChannel: FlutterMethodChannel?
   private var pendingDeepLinkUri: String?
 
+  override init() {
+    super.init()
+    // Ensure UNUserNotificationCenter.current().delegate is registered before AppKit
+    // dispatches cold-launch notification responses from usernoted.
+    _ = ReminderBridge.shared
+  }
+
+  override func applicationWillFinishLaunching(_ notification: Notification) {
+    _ = ReminderBridge.shared
+    super.applicationWillFinishLaunching(notification)
+  }
+
   func attachChannelsIfNeeded(to controller: FlutterViewController) {
     guard attachedController !== controller else {
       return

@@ -13,17 +13,132 @@ final class ReminderBridge: NSObject, UNUserNotificationCenterDelegate {
   static let channelName = "com.tallyisle/reminders"
   private static let requestIdentifierPrefix = "com.tallyisle.reminder."
   private static let launchRouteKey = "launch_route"
+  private static let pendingLaunchRouteDefaultsKey = "com.tallyisle.reminder.pendingLaunchRoute"
   private static let defaultReminderTip = "是时候来记账啦！"
   private static let defaultLaunchRoute = "/record/new"
+  private static let exactAllowedRoutes: Set<String> = [
+    "/",
+    "/calendar",
+    "/record/new",
+    "/reminders",
+    "/periodic",
+    "/automation/auto-bill",
+    "/automation/auto-bill?tab=drafts",
+    "/automation/smart-bill",
+    "/automation/ocr",
+  ]
 
   private let stateLock = NSLock()
   private var channel: FlutterMethodChannel?
   private var pendingLaunchRoute: String?
+  private var isDartChannelReady = false
+  private var flushGeneration: UInt64 = 0
   private weak var previousDelegate: UNUserNotificationCenterDelegate?
 
   private override init() {
     super.init()
+    let stored = UserDefaults.standard.string(forKey: Self.pendingLaunchRouteDefaultsKey)
+    if let valid = Self.sanitizeExternalLaunchRoute(stored) {
+      pendingLaunchRoute = valid
+    } else if stored != nil {
+      UserDefaults.standard.removeObject(forKey: Self.pendingLaunchRouteDefaultsKey)
+    }
     installNotificationCenterDelegate()
+  }
+
+  private func persistPendingRouteLocked(_ route: String?) {
+    pendingLaunchRoute = route
+    if let route = route, !route.isEmpty {
+      UserDefaults.standard.set(route, forKey: Self.pendingLaunchRouteDefaultsKey)
+    } else {
+      UserDefaults.standard.removeObject(forKey: Self.pendingLaunchRouteDefaultsKey)
+    }
+  }
+
+  static func sanitizeExternalLaunchRoute(_ rawRoute: String?) -> String? {
+    guard let trimmed = rawRoute?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !trimmed.isEmpty,
+      trimmed.utf8.count <= 256,
+      trimmed.hasPrefix("/"),
+      !trimmed.hasPrefix("//")
+    else {
+      return nil
+    }
+    for scalar in trimmed.unicodeScalars {
+      if scalar.value <= 0x20 || scalar.value == 0x7F {
+        return nil
+      }
+    }
+    if exactAllowedRoutes.contains(trimmed) {
+      return trimmed
+    }
+    for prefix in ["/assets/", "/debts/", "/deposits?assetId=", "/automation/auto-bill?draftId="] {
+      if trimmed.hasPrefix(prefix) {
+        let digits = String(trimmed.dropFirst(prefix.count))
+        return isPositiveIntegerDigits(digits) ? trimmed : nil
+      }
+    }
+    let capturePrefix = "/automation/auto-bill?captureId="
+    if trimmed.hasPrefix(capturePrefix) {
+      let token = String(trimmed.dropFirst(capturePrefix.count))
+      return isSafeCaptureToken(token) ? trimmed : nil
+    }
+    let recordPrefix = "/record/"
+    if trimmed.hasPrefix(recordPrefix) {
+      let tail = String(trimmed.dropFirst(recordPrefix.count))
+      let idPart = tail.hasSuffix("/edit") ? String(tail.dropLast("/edit".count)) : tail
+      return isSafeRecordIdToken(idPart) ? trimmed : nil
+    }
+    return nil
+  }
+
+  private static func isPositiveIntegerDigits(_ text: String) -> Bool {
+    guard !text.isEmpty, text.utf8.count <= 18, let first = text.unicodeScalars.first else {
+      return false
+    }
+    guard first.value >= 49 && first.value <= 57 else {
+      return false
+    }
+    for scalar in text.unicodeScalars.dropFirst() {
+      if scalar.value < 48 || scalar.value > 57 {
+        return false
+      }
+    }
+    return true
+  }
+
+  private static func isSafeCaptureToken(_ text: String) -> Bool {
+    guard !text.isEmpty, text.utf8.count <= 128 else {
+      return false
+    }
+    for scalar in text.unicodeScalars {
+      let v = scalar.value
+      let ok = (v >= 48 && v <= 57)
+        || (v >= 65 && v <= 90)
+        || (v >= 97 && v <= 122)
+        || v == 45 || v == 46 || v == 95 || v == 58 || v == 37
+      if !ok {
+        return false
+      }
+    }
+    return true
+  }
+
+  private static func isSafeRecordIdToken(_ text: String) -> Bool {
+    guard !text.isEmpty, text.utf8.count <= 128, text != "new" else {
+      return false
+    }
+    for scalar in text.unicodeScalars {
+      let v = scalar.value
+      let ok = (v >= 48 && v <= 57)
+        || (v >= 65 && v <= 90)
+        || (v >= 97 && v <= 122)
+        || v == 45 || v == 95
+      if !ok {
+        return false
+      }
+    }
+    return true
   }
 
   private func installNotificationCenterDelegate() {
@@ -37,7 +152,6 @@ final class ReminderBridge: NSObject, UNUserNotificationCenterDelegate {
   func attach(messenger: FlutterBinaryMessenger) {
     let bind = {
       self.installNotificationCenterDelegate()
-      self.channel?.setMethodCallHandler(nil)
       let mc = FlutterMethodChannel(
         name: Self.channelName,
         binaryMessenger: messenger
@@ -45,8 +159,19 @@ final class ReminderBridge: NSObject, UNUserNotificationCenterDelegate {
       mc.setMethodCallHandler { [weak self] call, result in
         self?.handleMethodCall(call, result: result)
       }
+      self.stateLock.lock()
+      let oldChannel = self.channel
       self.channel = mc
-      self.flushPendingLaunchRouteIfReady()
+      self.isDartChannelReady = false
+      self.flushGeneration &+= 1
+      let gen = self.flushGeneration
+      let hasPending = (self.pendingLaunchRoute != nil)
+      self.stateLock.unlock()
+
+      oldChannel?.setMethodCallHandler(nil)
+      if hasPending {
+        self.scheduleDeferredFlush(generation: gen, delaySeconds: 0.35, remainingAttempts: 8)
+      }
     }
     if Thread.isMainThread {
       bind()
@@ -58,7 +183,10 @@ final class ReminderBridge: NSObject, UNUserNotificationCenterDelegate {
   func attachIfNeeded(messenger: FlutterBinaryMessenger) {
     let bindIfNeeded = {
       self.installNotificationCenterDelegate()
-      if self.channel == nil {
+      self.stateLock.lock()
+      let alreadyBound = (self.channel != nil)
+      self.stateLock.unlock()
+      if !alreadyBound {
         self.attach(messenger: messenger)
       }
     }
@@ -71,8 +199,13 @@ final class ReminderBridge: NSObject, UNUserNotificationCenterDelegate {
 
   func detach() {
     let unbind = {
-      self.channel?.setMethodCallHandler(nil)
+      self.stateLock.lock()
+      let oldChannel = self.channel
       self.channel = nil
+      self.isDartChannelReady = false
+      self.flushGeneration &+= 1
+      self.stateLock.unlock()
+      oldChannel?.setMethodCallHandler(nil)
     }
     if Thread.isMainThread {
       unbind()
@@ -122,12 +255,11 @@ final class ReminderBridge: NSObject, UNUserNotificationCenterDelegate {
   ) {
     let userInfo = response.notification.request.content.userInfo
     if let rawRoute = userInfo[Self.launchRouteKey] as? String {
-      let route = rawRoute.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !route.isEmpty {
+      if let route = Self.sanitizeExternalLaunchRoute(rawRoute) {
         recordAndDispatchLaunchRoute(route)
-        completionHandler()
-        return
       }
+      completionHandler()
+      return
     }
 
     if let forward = previousDelegate,
@@ -149,38 +281,80 @@ final class ReminderBridge: NSObject, UNUserNotificationCenterDelegate {
 
   private func recordAndDispatchLaunchRoute(_ route: String) {
     stateLock.lock()
-    pendingLaunchRoute = route
+    persistPendingRouteLocked(route)
+    flushGeneration &+= 1
+    let gen = flushGeneration
+    let readyNow = isDartChannelReady && (channel != nil)
+    let hasChannel = (channel != nil)
     stateLock.unlock()
 
     DispatchQueue.main.async { [weak self] in
       NSApp.activate(ignoringOtherApps: true)
-      if let window = NSApp.windows.first {
+      if let window = NSApp.windows.first(where: { $0 is MainFlutterWindow })
+        ?? (NSApp.delegate as? FlutterAppDelegate)?.mainFlutterWindow
+        ?? NSApp.windows.first
+      {
         if window.isMiniaturized {
           window.deminiaturize(nil)
         }
         window.makeKeyAndOrderFront(nil)
       }
-      self?.flushPendingLaunchRouteIfReady()
+      guard let self = self else { return }
+      if readyNow {
+        self.flushPendingLaunchRouteIfReady(generation: gen, remainingAttempts: 8)
+      } else if hasChannel {
+        self.scheduleDeferredFlush(generation: gen, delaySeconds: 0.35, remainingAttempts: 8)
+      }
     }
   }
 
-  private func flushPendingLaunchRouteIfReady() {
-    stateLock.lock()
-    let route = pendingLaunchRoute
-    let activeChannel = channel
-    stateLock.unlock()
+  private func scheduleDeferredFlush(
+    generation: UInt64,
+    delaySeconds: TimeInterval,
+    remainingAttempts: Int
+  ) {
+    guard remainingAttempts > 0 else { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + delaySeconds) { [weak self] in
+      self?.flushPendingLaunchRouteIfReady(
+        generation: generation,
+        remainingAttempts: remainingAttempts
+      )
+    }
+  }
 
-    guard let targetRoute = route, !targetRoute.isEmpty, let mc = activeChannel else {
+  private func flushPendingLaunchRouteIfReady(
+    generation: UInt64,
+    remainingAttempts: Int
+  ) {
+    stateLock.lock()
+    guard flushGeneration == generation,
+      let targetRoute = pendingLaunchRoute,
+      !targetRoute.isEmpty,
+      let mc = channel
+    else {
+      stateLock.unlock()
       return
     }
+    stateLock.unlock()
+
     mc.invokeMethod("onLaunchRoute", arguments: targetRoute) { [weak self] reply in
       guard let self = self else { return }
-      if let accepted = reply as? Bool, accepted {
+      if let accepted = reply as? Bool {
         self.stateLock.lock()
-        if self.pendingLaunchRoute == targetRoute {
-          self.pendingLaunchRoute = nil
+        self.isDartChannelReady = true
+        if accepted, self.pendingLaunchRoute == targetRoute {
+          self.persistPendingRouteLocked(nil)
+          self.flushGeneration &+= 1
         }
         self.stateLock.unlock()
+        return
+      }
+      if let obj = reply as? NSObject, obj === FlutterMethodNotImplemented, remainingAttempts > 1 {
+        self.scheduleDeferredFlush(
+          generation: generation,
+          delaySeconds: 0.25,
+          remainingAttempts: remainingAttempts - 1
+        )
       }
     }
   }
@@ -188,6 +362,10 @@ final class ReminderBridge: NSObject, UNUserNotificationCenterDelegate {
   // MARK: - MethodChannel Dispatch
 
   private func handleMethodCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    stateLock.lock()
+    isDartChannelReady = true
+    stateLock.unlock()
+
     switch call.method {
     case "syncReminders":
       handleSyncReminders(call: call, result: result)
@@ -221,8 +399,9 @@ final class ReminderBridge: NSObject, UNUserNotificationCenterDelegate {
       }
     case "consumePendingLaunchRoute":
       stateLock.lock()
-      let route = pendingLaunchRoute
-      pendingLaunchRoute = nil
+      let route = Self.sanitizeExternalLaunchRoute(pendingLaunchRoute)
+      persistPendingRouteLocked(nil)
+      flushGeneration &+= 1
       stateLock.unlock()
       result(route)
     default:

@@ -19,7 +19,11 @@ import '../domain/rules/app_lock_rules.dart';
 import '../domain/rules/app_settings_rules.dart';
 import '../domain/rules/cloud_sync_rules.dart';
 import '../domain/rules/url_scheme_rules.dart'
-    show autoBillDraftsRoute, autoBillHubRoute, tryResolvePureUiUrlSchemeRoute;
+    show
+        autoBillDraftsRoute,
+        autoBillHubRoute,
+        sanitizeExternalLaunchRoute,
+        tryResolvePureUiUrlSchemeRoute;
 import '../features/automation/automation_providers.dart';
 import '../features/backup/backup_providers.dart';
 import '../features/backup/post_restore_refresh.dart';
@@ -759,14 +763,16 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   }
 
   Future<void> _handleLiveLaunchRoute(String? route) async {
-    if (_disposed || !mounted || route == null || route.isEmpty) return;
+    if (_disposed || !mounted) return;
+    final sanitized = sanitizeExternalLaunchRoute(route);
+    if (sanitized == null) return;
     if (await _isAppLockedNow()) {
       if (_deferredLaunchRoutes.length < _maxDeferredExternalItems) {
-        _deferredLaunchRoutes.add(route);
+        _deferredLaunchRoutes.add(sanitized);
       }
       return;
     }
-    _handleLaunchRoute(route);
+    _handleLaunchRoute(sanitized);
   }
 
   Future<void> _handleSharedPayload(AutoBillSharedPayload payload) async {
@@ -1102,16 +1108,23 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     await safeStep(() async {
       if (await _isAppLockedNow()) return;
       if (_deferredLaunchRoutes.isNotEmpty) {
-        _didHandleStartupExternalLaunch = true;
-        final queued = List<String>.of(_deferredLaunchRoutes);
+        final queued = List<String>.of(_deferredLaunchRoutes)
+            .map(sanitizeExternalLaunchRoute)
+            .whereType<String>()
+            .toList(growable: false);
         _deferredLaunchRoutes.clear();
-        for (final route in queued) {
-          _handleLaunchRoute(route);
+        if (queued.isNotEmpty) {
+          _didHandleStartupExternalLaunch = true;
+          for (final route in queued) {
+            _handleLaunchRoute(route);
+          }
         }
       }
       final scheduler = ref.read(reminderSchedulerProvider);
-      final pending = await scheduler.consumePendingLaunchRoute();
-      if (pending != null && pending.isNotEmpty) {
+      final pending = sanitizeExternalLaunchRoute(
+        await scheduler.consumePendingLaunchRoute(),
+      );
+      if (pending != null) {
         _didHandleStartupExternalLaunch = true;
         _handleLaunchRoute(pending);
       }
@@ -1278,17 +1291,24 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     await safeStep(() async {
       if (await _isAppLockedNow()) return;
       if (_deferredLaunchRoutes.isNotEmpty) {
-        handledExternal = true;
-        _didHandleStartupExternalLaunch = true;
-        final queued = List<String>.of(_deferredLaunchRoutes);
+        final queued = List<String>.of(_deferredLaunchRoutes)
+            .map(sanitizeExternalLaunchRoute)
+            .whereType<String>()
+            .toList(growable: false);
         _deferredLaunchRoutes.clear();
-        for (final route in queued) {
-          _handleLaunchRoute(route);
+        if (queued.isNotEmpty) {
+          handledExternal = true;
+          _didHandleStartupExternalLaunch = true;
+          for (final route in queued) {
+            _handleLaunchRoute(route);
+          }
         }
       }
       final scheduler = ref.read(reminderSchedulerProvider);
-      final pending = await scheduler.consumePendingLaunchRoute();
-      if (_disposed || !mounted || pending == null || pending.isEmpty) return;
+      final pending = sanitizeExternalLaunchRoute(
+        await scheduler.consumePendingLaunchRoute(),
+      );
+      if (_disposed || !mounted || pending == null) return;
       if (await _isAppLockedNow()) {
         if (_deferredLaunchRoutes.length < _maxDeferredExternalItems) {
           _deferredLaunchRoutes.add(pending);

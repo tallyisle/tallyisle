@@ -598,5 +598,40 @@ void main() {
         ]);
       },
     );
+
+    test(
+      'periodic due reminder uses unified remindTime when exi.rte is absent or false even if legacy time is 00:00 (P3-4)',
+      () {
+        final now = DateTime(2026, 12, 12, 10, 0);
+        final legacyRuleNullExi = DueReminderPeriodicInput(
+          id: 91,
+          recordType: RecordType.expense,
+          moneyMinor: BigInt.from(3000),
+          remark: '历史导入周期单',
+          state: PeriodState.active,
+          periodType: PeriodType.monthly,
+          periodTypeDate: '["15"]',
+          periodStartDate: DateTime(2026, 1, 15).millisecondsSinceEpoch,
+          periodEndDate: periodEndNever,
+          lastAddDate: DateTime(2026, 11, 15).millisecondsSinceEpoch,
+          time: '00:00',
+        );
+        final settings = DueReminderSettings.defaults.copyWith(
+          periodicEnabled: true,
+          remindMinuteOfDay: 9 * 60 + 15,
+          advanceDaysMode: 0,
+        );
+        final items = computeDueScheduledReminders(
+          settings: settings,
+          assets: const [],
+          records: const [],
+          periodicRules: [legacyRuleNullExi],
+          now: now,
+        );
+        expect(items, hasLength(1));
+        expect(items.single.hour, 9);
+        expect(items.single.minute, 15);
+      },
+    );
   });
 }

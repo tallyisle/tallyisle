@@ -1335,7 +1335,7 @@ ReminderTime _resolvePeriodicRemindTime(
 ) {
   try {
     final extra = PeriodExtra.parse(rule.exi);
-    if (extra.raw['rte'] == false) {
+    if (!extra.recordTimeEnabled) {
       return fallbackTime;
     }
     final hm = parseHourMinute(extra.recordTime ?? rule.time);

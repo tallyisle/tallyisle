@@ -188,8 +188,10 @@ void main() {
           '--share=ipc',
           '--socket=fallback-x11',
           '--socket=wayland',
+          '--socket=pulseaudio',
           '--device=dri',
           '--share=network',
+          '--talk-name=org.freedesktop.Notifications',
           '--filesystem=xdg-download',
           '--filesystem=xdg-documents',
           '--env=LD_LIBRARY_PATH=/app/tallyisle/lib',
@@ -519,6 +521,173 @@ void main() {
             r'gh release upload "${GITHUB_REF_NAME}" SHA256SUMS.txt --clobber',
           ),
         );
+      },
+    );
+
+    test(
+      'build.yml and build-ohos.yml Notify tallyisle-site Python validators accept 25 unsigned and 27 signed binaries while rejecting partial/rogue states (P2-5)',
+      () {
+        final whichPy = Process.runSync('python3', const <String>['--version']);
+        if (whichPy.exitCode != 0) return;
+
+        final tempDir = Directory.systemTemp.createTempSync(
+          'tallyisle_ci_notify_test_',
+        );
+        addTearDown(() => tempDir.deleteSync(recursive: true));
+
+        const base25Binaries = <String>[
+          'TallyIsle-Android-arm64.apk',
+          'TallyIsle-Android-x64.apk',
+          'TallyIsle-Windows-x64-setup.exe',
+          'TallyIsle-Windows-x64.msi',
+          'TallyIsle-Windows-x64-portable.zip',
+          'TallyIsle-Windows-arm64-setup.exe',
+          'TallyIsle-Windows-arm64.msi',
+          'TallyIsle-Windows-arm64-portable.zip',
+          'TallyIsle-Linux-x64.deb',
+          'TallyIsle-Linux-x64.rpm',
+          'TallyIsle-Linux-x64.AppImage',
+          'TallyIsle-Linux-x64.flatpak',
+          'TallyIsle-Linux-x64-portable.tar.gz',
+          'TallyIsle-Linux-arm64.deb',
+          'TallyIsle-Linux-arm64.rpm',
+          'TallyIsle-Linux-arm64.AppImage',
+          'TallyIsle-Linux-arm64.flatpak',
+          'TallyIsle-Linux-arm64-portable.tar.gz',
+          'TallyIsle-macOS.dmg',
+          'TallyIsle-macOS.pkg',
+          'TallyIsle-macOS-portable.zip',
+          'TallyIsle-iOS-unsigned.ipa',
+          'TallyIsle-HarmonyOS-arm64-unsigned.hap',
+          'TallyIsle-HarmonyOS-x64-unsigned.hap',
+          'TallyIsle-HarmonyOS-installer-kit.zip',
+        ];
+        const signedHaps = <String>[
+          'TallyIsle-HarmonyOS-arm64-signed-debug.hap',
+          'TallyIsle-HarmonyOS-x64-signed-debug.hap',
+        ];
+
+        String deindentBlock(String rawBlock) {
+          final lines = rawBlock.split('\n');
+          var minIndent = 999;
+          for (final l in lines) {
+            if (l.trim().isEmpty) continue;
+            final indent = l.length - l.trimLeft().length;
+            if (indent < minIndent) minIndent = indent;
+          }
+          return lines
+              .map(
+                (l) => l.trim().isEmpty
+                    ? ''
+                    : l.substring(minIndent.clamp(0, l.length)),
+              )
+              .join('\n');
+        }
+
+        for (final wfPath in const <String>[
+          '.github/workflows/build.yml',
+          '.github/workflows/build-ohos.yml',
+        ]) {
+          final wf = File(wfPath).readAsStringSync();
+          final readyMatch = RegExp(
+            r'READY_COUNT="\$\(python3 - "\$RELEASE_JSON_FILE" <<\x27PY\x27\n([\s\S]*?)\n\s*PY\n',
+          ).firstMatch(wf);
+          final sumsMatch = RegExp(
+            r'SUMS_OK="\$\(python3 - "\$LIVE_SUMS_FILE" "\$READY_COUNT" <<\x27PY\x27\n([\s\S]*?)\n\s*PY\n',
+          ).firstMatch(wf);
+          expect(
+            readyMatch,
+            isNotNull,
+            reason: 'Missing READY_COUNT in $wfPath',
+          );
+          expect(sumsMatch, isNotNull, reason: 'Missing SUMS_OK in $wfPath');
+
+          final readyPy = File('${tempDir.path}/ready.py')
+            ..writeAsStringSync(deindentBlock(readyMatch!.group(1)!));
+          final sumsPy = File('${tempDir.path}/sums.py')
+            ..writeAsStringSync(deindentBlock(sumsMatch!.group(1)!));
+
+          String runReady(List<String> assetNames) {
+            final jsonFile = File('${tempDir.path}/release.json')
+              ..writeAsStringSync(
+                jsonEncode(<String, Object?>{
+                  'assets': <Map<String, Object?>>[
+                    for (final name in assetNames)
+                      <String, Object?>{
+                        'name': name,
+                        'size': 1024,
+                        'state': 'uploaded',
+                      },
+                  ],
+                }),
+              );
+            final res = Process.runSync('python3', <String>[
+              readyPy.path,
+              jsonFile.path,
+            ]);
+            expect(res.exitCode, 0, reason: '$wfPath ready.py: ${res.stderr}');
+            return (res.stdout as String).trim();
+          }
+
+          String runSums(List<String> binaryNames, String expectedCount) {
+            final sumsFile = File('${tempDir.path}/SHA256SUMS.txt')
+              ..writeAsStringSync(
+                [
+                  for (var i = 0; i < binaryNames.length; i++)
+                    '${(i + 1).toRadixString(16).padLeft(64, '0')}  ${binaryNames[i]}',
+                ].join('\n'),
+              );
+            final res = Process.runSync('python3', <String>[
+              sumsPy.path,
+              sumsFile.path,
+              expectedCount,
+            ]);
+            expect(res.exitCode, 0, reason: '$wfPath sums.py: ${res.stderr}');
+            return (res.stdout as String).trim();
+          }
+
+          // 1. Standard 25 unsigned binaries + SHA256SUMS.txt
+          expect(
+            runReady(<String>[...base25Binaries, 'SHA256SUMS.txt']),
+            '25',
+            reason: wfPath,
+          );
+          expect(runSums(base25Binaries, '25'), 'true', reason: wfPath);
+
+          // 2. Signed HarmonyOS 27 binaries + SHA256SUMS.txt
+          final all27 = <String>[...base25Binaries, ...signedHaps];
+          expect(
+            runReady(<String>[...all27, 'SHA256SUMS.txt']),
+            '27',
+            reason: wfPath,
+          );
+          expect(runSums(all27, '27'), 'true', reason: wfPath);
+
+          // 3. Half-uploaded signed HAPs (1 of 2 present) -> waits ('false')
+          expect(
+            runReady(<String>[
+              ...base25Binaries,
+              signedHaps.first,
+              'SHA256SUMS.txt',
+            ]),
+            'false',
+            reason: wfPath,
+          );
+
+          // 4. Signed release (expected 27) with stale 25-entry SHA256SUMS.txt -> 'false'
+          expect(runSums(base25Binaries, '27'), 'false', reason: wfPath);
+
+          // 5. Unexpected rogue file on release -> 'invalid'
+          expect(
+            runReady(<String>[
+              ...base25Binaries,
+              'SHA256SUMS.txt',
+              'TallyIsle-Rogue.exe',
+            ]),
+            'invalid',
+            reason: wfPath,
+          );
+        }
       },
     );
 

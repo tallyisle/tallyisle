@@ -1,9 +1,13 @@
 #include "reminder_bridge.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <gio/gio.h>
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <string>
@@ -51,6 +55,14 @@ gboolean is_sandboxed_linux() {
   }
   const gchar* flatpak_id = g_getenv("FLATPAK_ID");
   if (flatpak_id != nullptr && flatpak_id[0] != '\0') {
+    return TRUE;
+  }
+  const gchar* snap_dir = g_getenv("SNAP");
+  if (snap_dir != nullptr && snap_dir[0] != '\0') {
+    return TRUE;
+  }
+  const gchar* snap_name = g_getenv("SNAP_NAME");
+  if (snap_name != nullptr && snap_name[0] != '\0') {
     return TRUE;
   }
   return FALSE;
@@ -217,12 +229,37 @@ std::vector<LinuxReminderEntry> load_persisted_entries() {
   return out;
 }
 
+bool write_all_and_sync_fd(gint fd, const gchar* data, gsize length) {
+  gsize written = 0;
+  while (written < length) {
+    const ssize_t n = write(fd, data + written, length - written);
+    if (n < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      return false;
+    }
+    if (n == 0) {
+      return false;
+    }
+    written += static_cast<gsize>(n);
+  }
+  if (fchmod(fd, 0600) != 0) {
+    return false;
+  }
+  if (fsync(fd) != 0) {
+    return false;
+  }
+  return true;
+}
+
 void save_persisted_entries(const std::vector<LinuxReminderEntry>& entries) {
   g_autofree gchar* data_dir =
       g_build_filename(g_get_user_data_dir(), kAppId, nullptr);
   if (g_mkdir_with_parents(data_dir, 0700) != 0) {
     return;
   }
+  (void)g_chmod(data_dir, 0700);
 
   g_autoptr(GKeyFile) key_file = g_key_file_new();
   std::vector<gint> ids;
@@ -259,13 +296,27 @@ void save_persisted_entries(const std::vector<LinuxReminderEntry>& entries) {
     g_key_file_set_string(key_file, kMetaGroup, "empty", "true");
   }
 
-  g_autofree gchar* path = build_store_file_path();
-  g_autoptr(GError) error = nullptr;
-  if (!g_key_file_save_to_file(key_file, path, &error)) {
-    g_clear_error(&error);
+  gsize raw_len = 0;
+  g_autofree gchar* raw_data = g_key_file_to_data(key_file, &raw_len, nullptr);
+  if (raw_data == nullptr) {
     return;
   }
-  g_chmod(path, 0600);
+
+  g_autofree gchar* path = build_store_file_path();
+  g_autofree gchar* tmp_path = g_strdup_printf("%s.tmp.XXXXXX", path);
+  const gint tmp_fd =
+      g_mkstemp_full(tmp_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+  if (tmp_fd < 0) {
+    return;
+  }
+  const bool wrote_ok = write_all_and_sync_fd(tmp_fd, raw_data, raw_len);
+  const int close_rc = close(tmp_fd);
+  if (!wrote_ok || close_rc != 0 || g_chmod(tmp_path, 0600) != 0 ||
+      g_rename(tmp_path, path) != 0) {
+    (void)g_unlink(tmp_path);
+    return;
+  }
+  (void)g_chmod(path, 0600);
 }
 
 gint64 compute_earliest_pending_ms(
@@ -295,10 +346,85 @@ gint64 compute_earliest_pending_ms(
   return earliest;
 }
 
+bool has_unsafe_unit_chars(const gchar* s) {
+  if (s == nullptr) {
+    return true;
+  }
+  for (const gchar* p = s; *p != '\0'; ++p) {
+    const unsigned char c = static_cast<unsigned char>(*p);
+    if (c < 0x20U || c == 0x7fU) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool is_usable_executable_file(const gchar* candidate) {
+  if (candidate == nullptr || candidate[0] == '\0' ||
+      !g_path_is_absolute(candidate) || has_unsafe_unit_chars(candidate)) {
+    return false;
+  }
+  return g_file_test(candidate, G_FILE_TEST_IS_REGULAR) &&
+         g_file_test(candidate, G_FILE_TEST_IS_EXECUTABLE);
+}
+
+bool is_proc_exe_in_appimage_mount(const gchar* proc_exe,
+                                   const gchar* appdir_env) {
+  if (proc_exe == nullptr || proc_exe[0] == '\0') {
+    return true;
+  }
+  if (appdir_env != nullptr && appdir_env[0] == '/') {
+    gsize dir_len = strlen(appdir_env);
+    while (dir_len > 1 && appdir_env[dir_len - 1] == '/') {
+      --dir_len;
+    }
+    if (dir_len > 1 && strncmp(proc_exe, appdir_env, dir_len) == 0 &&
+        proc_exe[dir_len] == '/') {
+      return true;
+    }
+  }
+  return strstr(proc_exe, "/.mount_") != nullptr ||
+         strstr(proc_exe, "/appimage_extracted_") != nullptr ||
+         strstr(proc_exe, "/squashfs-root/") != nullptr;
+}
+
+gchar* resolve_self_executable_path() {
+  g_autofree gchar* proc_exe = g_file_read_link("/proc/self/exe", nullptr);
+  const gchar* appimage_env = g_getenv("APPIMAGE");
+  const gchar* appdir_env = g_getenv("APPDIR");
+  if (is_proc_exe_in_appimage_mount(proc_exe, appdir_env) &&
+      is_usable_executable_file(appimage_env)) {
+    return g_strdup(appimage_env);
+  }
+
+  if (proc_exe == nullptr || proc_exe[0] == '\0') {
+    return nullptr;
+  }
+  constexpr const gchar* kDeletedSuffix = " (deleted)";
+  const gsize proc_len = strlen(proc_exe);
+  const gsize suffix_len = strlen(kDeletedSuffix);
+  if (proc_len > suffix_len &&
+      g_strcmp0(proc_exe + proc_len - suffix_len, kDeletedSuffix) == 0) {
+    g_autofree gchar* stripped = g_strndup(proc_exe, proc_len - suffix_len);
+    if (is_usable_executable_file(stripped)) {
+      return g_steal_pointer(&stripped);
+    }
+    return nullptr;
+  }
+  if (!is_usable_executable_file(proc_exe)) {
+    return nullptr;
+  }
+  return g_steal_pointer(&proc_exe);
+}
+
 std::string escape_systemd_exec_path(const gchar* raw_path) {
   std::string escaped = "\"";
   for (const gchar* p = raw_path; p != nullptr && *p != '\0'; ++p) {
-    if (*p == '\\' || *p == '"' || *p == '$') {
+    if (*p == '%') {
+      escaped.append("%%");
+      continue;
+    }
+    if (*p == '\\' || *p == '"') {
       escaped.push_back('\\');
     }
     escaped.push_back(*p);
@@ -366,7 +492,7 @@ void sync_systemd_user_timer(const std::vector<LinuxReminderEntry>& entries,
   if (is_sandboxed_linux()) {
     return;
   }
-  g_autofree gchar* exe_path = g_file_read_link("/proc/self/exe", nullptr);
+  g_autofree gchar* exe_path = resolve_self_executable_path();
   if (exe_path == nullptr || exe_path[0] == '\0') {
     return;
   }

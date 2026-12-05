@@ -117,15 +117,127 @@ function computeSafeNotificationId(id: number): number {
   return 40000 + positiveId;
 }
 
+function isPositiveIntegerDigits(text: string): boolean {
+  if (text.length === 0 || text.length > 18) {
+    return false;
+  }
+  const firstCode: number = text.charCodeAt(0);
+  if (firstCode < 49 || firstCode > 57) {
+    return false;
+  }
+  for (let i: number = 1; i < text.length; i++) {
+    const code: number = text.charCodeAt(i);
+    if (code < 48 || code > 57) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isSafeCaptureToken(text: string): boolean {
+  if (text.length === 0 || text.length > 128) {
+    return false;
+  }
+  for (let i: number = 0; i < text.length; i++) {
+    const code: number = text.charCodeAt(i);
+    const isDigit: boolean = code >= 48 && code <= 57;
+    const isUpper: boolean = code >= 65 && code <= 90;
+    const isLower: boolean = code >= 97 && code <= 122;
+    const isPunct: boolean =
+      code === 45 || // '-'
+      code === 46 || // '.'
+      code === 95 || // '_'
+      code === 58 || // ':'
+      code === 37; // '%'
+    if (!isDigit && !isUpper && !isLower && !isPunct) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isSafeRecordIdToken(text: string): boolean {
+  if (text.length === 0 || text.length > 128 || text === 'new') {
+    return false;
+  }
+  for (let i: number = 0; i < text.length; i++) {
+    const code: number = text.charCodeAt(i);
+    const isDigit: boolean = code >= 48 && code <= 57;
+    const isUpper: boolean = code >= 65 && code <= 90;
+    const isLower: boolean = code >= 97 && code <= 122;
+    const isHyphenOrUnderscore: boolean = code === 45 || code === 95;
+    if (!isDigit && !isUpper && !isLower && !isHyphenOrUnderscore) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sanitizeExternalLaunchRoute(rawRoute: string): string | null {
+  const route: string = rawRoute.trim();
+  if (route.length === 0 || route.length > 256) {
+    return null;
+  }
+  if (!route.startsWith('/') || route.startsWith('//')) {
+    return null;
+  }
+  for (let i: number = 0; i < route.length; i++) {
+    const code: number = route.charCodeAt(i);
+    if (code <= 32 || code === 127) {
+      return null;
+    }
+  }
+  if (
+    route === '/' ||
+    route === '/calendar' ||
+    route === '/record/new' ||
+    route === '/reminders' ||
+    route === '/periodic' ||
+    route === '/automation/auto-bill' ||
+    route === '/automation/auto-bill?tab=drafts' ||
+    route === '/automation/smart-bill' ||
+    route === '/automation/ocr'
+  ) {
+    return route;
+  }
+  if (route.startsWith('/assets/')) {
+    return isPositiveIntegerDigits(route.substring('/assets/'.length)) ? route : null;
+  }
+  if (route.startsWith('/debts/')) {
+    return isPositiveIntegerDigits(route.substring('/debts/'.length)) ? route : null;
+  }
+  if (route.startsWith('/deposits?assetId=')) {
+    return isPositiveIntegerDigits(route.substring('/deposits?assetId='.length)) ? route : null;
+  }
+  if (route.startsWith('/automation/auto-bill?draftId=')) {
+    return isPositiveIntegerDigits(route.substring('/automation/auto-bill?draftId='.length))
+      ? route
+      : null;
+  }
+  if (route.startsWith('/automation/auto-bill?captureId=')) {
+    return isSafeCaptureToken(route.substring('/automation/auto-bill?captureId='.length))
+      ? route
+      : null;
+  }
+  if (route.startsWith('/record/')) {
+    const tail: string = route.substring('/record/'.length);
+    const idPart: string = tail.endsWith('/edit')
+      ? tail.substring(0, tail.length - '/edit'.length)
+      : tail;
+    return isSafeRecordIdToken(idPart) ? route : null;
+  }
+  return null;
+}
+
 function isAgentPermissionDeniedError(err: BusinessError | null | undefined): boolean {
   if (err == null) {
     return false;
   }
-  if (typeof err.code === 'number' && Math.trunc(err.code) === 201) {
-    return true;
+  if (typeof err.code === 'number') {
+    return Math.trunc(err.code) === 201;
   }
   const text: string = JSON.stringify(err);
-  return text.indexOf('"code":201') >= 0 || text.indexOf('201') >= 0;
+  return text.indexOf('"code":201') >= 0 || text.indexOf('"code":"201"') >= 0;
 }
 
 function parseIncomingReminders(rawArg: Any): Array<PersistedReminderRecord> {
@@ -234,14 +346,16 @@ export class ReminderBridge implements MethodCallHandler {
     }
     const params: Record<string, Object> = want.parameters as Record<string, Object>;
     const rawRoute: Object | undefined = params[EXTRA_LAUNCH_ROUTE];
+    if (rawRoute !== undefined) {
+      params[EXTRA_LAUNCH_ROUTE] = '';
+    }
     if (typeof rawRoute !== 'string') {
       return;
     }
-    const route: string = rawRoute.trim();
-    if (route.length === 0) {
+    const route: string | null = sanitizeExternalLaunchRoute(rawRoute);
+    if (route == null) {
       return;
     }
-    params[EXTRA_LAUNCH_ROUTE] = '';
     this.pendingLaunchRoute = route;
 
     const activeChannel: MethodChannel | null = this.channel;
@@ -278,9 +392,11 @@ export class ReminderBridge implements MethodCallHandler {
         this.handleGetDeliveryDiagnostics(result);
         break;
       case 'consumePendingLaunchRoute': {
-        const route: string | null = this.pendingLaunchRoute;
+        const rawPending: string | null = this.pendingLaunchRoute;
         this.pendingLaunchRoute = null;
-        result.success(route);
+        const safePending: string | null =
+          rawPending == null ? null : sanitizeExternalLaunchRoute(rawPending);
+        result.success(safePending);
         break;
       }
       default:
@@ -395,6 +511,12 @@ export class ReminderBridge implements MethodCallHandler {
   private async syncAsync(incoming: Array<PersistedReminderRecord>): Promise<void> {
     const existingPayload: PersistedStorePayload = this.readStore();
     const existing: Array<PersistedReminderRecord> = existingPayload.items;
+    try {
+      await reminderAgentManager.cancelAllReminders();
+    } catch (_ignoreCancelAll) {
+      // Ignore if reminder agent permission is unavailable or unsupported;
+      // sweeps any orphaned OS reminders left behind by a prior mid-sync process kill.
+    }
     for (let i: number = 0; i < existing.length; i++) {
       if (existing[i].osReminderId >= 0) {
         try {

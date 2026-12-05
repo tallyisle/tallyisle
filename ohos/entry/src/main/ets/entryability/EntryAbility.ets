@@ -29,12 +29,52 @@ export default class EntryAbility extends FlutterAbility {
     return this.reminderBridge;
   }
 
+  private sanitizeWantForFlutter(want: Want): Want {
+    const safeParams: Record<string, Object> = {};
+    if (want.parameters != null) {
+      const origParams: Record<string, Object> = want.parameters as Record<string, Object>;
+      const keys: Array<string> = Object.keys(origParams);
+      for (let i: number = 0; i < keys.length; i++) {
+        const key: string = keys[i];
+        if (key === 'launch_route' || key === 'route' || key === 'open_route') {
+          continue;
+        }
+        safeParams[key] = origParams[key];
+      }
+      if (origParams['launch_route'] !== undefined) {
+        origParams['launch_route'] = '';
+      }
+      if (origParams['route'] !== undefined) {
+        origParams['route'] = '/';
+      }
+      if (origParams['open_route'] !== undefined) {
+        origParams['open_route'] = '';
+      }
+    }
+    if (want.action !== 'ohos.want.action.sendData' && typeof want.uri === 'string' && want.uri.length > 0) {
+      want.uri = '';
+    }
+    const safeWant: Want = {
+      bundleName: want.bundleName,
+      abilityName: want.abilityName,
+      deviceId: want.deviceId,
+      uri: '',
+      type: want.type,
+      flags: want.flags,
+      action: want.action,
+      parameters: safeParams,
+      entities: want.entities,
+    };
+    return safeWant;
+  }
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     const handledDeepLink: boolean = this.ensureAutomationBridge().captureWant(want, false);
     if (!handledDeepLink) {
       this.ensureReminderBridge().captureWant(want, false);
     }
-    super.onCreate(want, launchParam);
+    const safeWant: Want = this.sanitizeWantForFlutter(want);
+    super.onCreate(safeWant, launchParam);
   }
 
   onNewWant(want: Want, launchParams: AbilityConstant.LaunchParam): void {
@@ -42,7 +82,8 @@ export default class EntryAbility extends FlutterAbility {
     if (!handledDeepLink) {
       this.ensureReminderBridge().captureWant(want, true);
     }
-    super.onNewWant(want, launchParams);
+    const safeWant: Want = this.sanitizeWantForFlutter(want);
+    super.onNewWant(safeWant, launchParams);
   }
 
   configureFlutterEngine(flutterEngine: FlutterEngine): void {

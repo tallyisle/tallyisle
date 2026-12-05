@@ -604,7 +604,7 @@ jobs:
           LIVE_SUMS_FILE="$RUNNER_TEMP/live-SHA256SUMS.txt"
           gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" > "$RELEASE_JSON_FILE"
 
-          READY="$(python3 - "$RELEASE_JSON_FILE" <<'PY'
+          READY_COUNT="$(python3 - "$RELEASE_JSON_FILE" <<'PY'
           import json
           import pathlib
           import sys
@@ -637,6 +637,10 @@ jobs:
               "TallyIsle-HarmonyOS-installer-kit.zip",
               "SHA256SUMS.txt",
           ]
+          signed_haps = [
+              "TallyIsle-HarmonyOS-arm64-signed-debug.hap",
+              "TallyIsle-HarmonyOS-x64-signed-debug.hap",
+          ]
 
           data = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
           ready_assets = {
@@ -644,27 +648,47 @@ jobs:
               for asset in data.get("assets", [])
               if asset.get("size", 0) > 0 and asset.get("state", "uploaded") == "uploaded"
           }
-          present = [name for name in required if name in ready_assets]
-          missing = [name for name in required if name not in ready_assets]
+          effective_required = (
+              required + signed_haps
+              if any(h in ready_assets for h in signed_haps)
+              else required
+          )
+          unexpected = sorted(
+              name for name in ready_assets if name not in effective_required
+          )
+          present = [name for name in effective_required if name in ready_assets]
+          missing = [name for name in effective_required if name not in ready_assets]
 
-          if missing:
+          if unexpected:
               print(
-                  f"Waiting for companion workflow; {len(present)}/{len(required)} assets present so far. Missing: {', '.join(missing)}",
+                  f"Unexpected release assets detected: {', '.join(unexpected)}",
+                  file=sys.stderr,
+              )
+              print("invalid")
+          elif missing:
+              print(
+                  f"Waiting for companion workflow; {len(present)}/{len(effective_required)} assets present so far. Missing: {', '.join(missing)}",
                   file=sys.stderr,
               )
               print("false")
           else:
+              expected_binaries_count = len(effective_required) - 1
               print(
-                  f"All {len(required)}/{len(required)} required release assets are present and non-empty.",
+                  f"All {len(effective_required)}/{len(effective_required)} required release assets ({expected_binaries_count} binaries + SHA256SUMS.txt) are present and non-empty.",
                   file=sys.stderr,
               )
-              print("true")
+              print(str(expected_binaries_count))
           PY
           )"
 
-          if [ "$READY" != "true" ]; then
+          if [ "$READY_COUNT" = "invalid" ]; then
+            echo "::error::Unexpected release assets present on ${GITHUB_REF_NAME}."
+            exit 1
+          fi
+          if [ "$READY_COUNT" != "25" ] && [ "$READY_COUNT" != "27" ]; then
             exit 0
           fi
+          TOTAL_ASSETS=$((READY_COUNT + 1))
 
           sums_complete=0
           for check_idx in 1 2 3 4 5 6; do
@@ -673,11 +697,12 @@ jobs:
                 --pattern 'SHA256SUMS.txt' \
                 --output "$LIVE_SUMS_FILE" \
                 --clobber 2>/dev/null; then
-              SUMS_OK="$(python3 - "$LIVE_SUMS_FILE" <<'PY'
+              SUMS_OK="$(python3 - "$LIVE_SUMS_FILE" "$READY_COUNT" <<'PY'
           import pathlib
           import re
           import sys
 
+          expected_count = int(sys.argv[2])
           expected_binaries = [
               "TallyIsle-Android-arm64.apk",
               "TallyIsle-Android-x64.apk",
@@ -705,6 +730,10 @@ jobs:
               "TallyIsle-HarmonyOS-x64-unsigned.hap",
               "TallyIsle-HarmonyOS-installer-kit.zip",
           ]
+          signed_haps = [
+              "TallyIsle-HarmonyOS-arm64-signed-debug.hap",
+              "TallyIsle-HarmonyOS-x64-signed-debug.hap",
+          ]
           line_re = re.compile(r"^([0-9a-f]{64})  ([A-Za-z0-9._-]+)$")
           lines = [
               raw.strip()
@@ -721,12 +750,28 @@ jobs:
               parsed[m.group(2)] = m.group(1)
 
           missing = [b for b in expected_binaries if b not in parsed]
-          if valid_syntax and not missing and len(lines) == 25 and len(parsed) == 25:
+          extra = [b for b in parsed if b not in expected_binaries]
+          if expected_count == 25 and valid_syntax and not missing and len(lines) == 25 and len(parsed) == 25:
               print("All 25 binary SHA-256 entries verified in SHA256SUMS.txt.", file=sys.stderr)
               print("true")
-          else:
+          elif (
+              expected_count == 27
+              and valid_syntax
+              and not missing
+              and len(lines) == 27
+              and len(parsed) == 27
+              and set(extra) == set(signed_haps)
+          ):
               print(
-                  f"SHA256SUMS.txt has {len(parsed)} valid entries; missing: {', '.join(missing)}",
+                  "All 27 binary SHA-256 entries (including signed HarmonyOS HAPs) verified in SHA256SUMS.txt.",
+                  file=sys.stderr,
+              )
+              print("true")
+          else:
+              required_all = expected_binaries + (signed_haps if expected_count == 27 else [])
+              missing_all = [b for b in required_all if b not in parsed]
+              print(
+                  f"SHA256SUMS.txt has {len(parsed)}/{expected_count} valid entries; missing: {', '.join(missing_all)}",
                   file=sys.stderr,
               )
               print("false")
@@ -744,12 +789,12 @@ jobs:
           done
 
           if [ "$sums_complete" -ne 1 ]; then
-            echo "::error::All 26 release assets exist on ${GITHUB_REF_NAME}, but SHA256SUMS.txt does not contain all 25 valid binary checksums."
+            echo "::error::All ${TOTAL_ASSETS} release assets exist on ${GITHUB_REF_NAME}, but SHA256SUMS.txt does not contain all ${READY_COUNT} valid binary checksums."
             exit 1
           fi
 
           if [ -z "$SITE_DISPATCH_TOKEN" ]; then
-            echo "::notice::All 26 release assets ready, but SITE_DISPATCH_TOKEN secret is not configured; skipping tallyisle-site dispatch."
+            echo "::notice::All ${TOTAL_ASSETS} release assets ready, but SITE_DISPATCH_TOKEN secret is not configured; skipping tallyisle-site dispatch."
             exit 0
           fi
 

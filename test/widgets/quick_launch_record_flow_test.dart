@@ -953,5 +953,48 @@ void main() {
         await closeB();
       },
     );
+
+    testWidgets(
+      'blocks non-whitelisted external launch routes on cold start and live stream while allowing whitelisted reminder routes (P2-6)',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(390, 844));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final (db, closeDb) = _openTestDb(tester);
+        final scheduler = InMemoryReminderScheduler(
+          initialPendingLaunchRoute: '/settings',
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [
+              databaseProvider.overrideWith((ref) async => db),
+              reminderSchedulerProvider.overrideWithValue(scheduler),
+              desktopModeOverrideProvider.overrideWithValue(false),
+            ],
+            child: const TallyIsleApp(),
+          ),
+        );
+        await _settle(tester);
+
+        // Cold-start disallowed '/settings' was dropped; app remains on Home.
+        expect(find.text('日常账本'), findsOneWidget);
+        expect(find.text('显示与格式'), findsNothing);
+
+        // Live disallowed '/automation/mcp' is also dropped.
+        scheduler.simulateNotificationTap(route: '/automation/mcp');
+        await _settle(tester);
+        expect(find.text('日常账本'), findsOneWidget);
+        expect(find.textContaining('MCP'), findsNothing);
+
+        // Whitelisted '/reminders' navigates cleanly.
+        scheduler.simulateNotificationTap(route: '/reminders');
+        await _settle(tester);
+        expect(find.text('记账提醒'), findsWidgets);
+
+        await closeDb();
+      },
+    );
   });
 }

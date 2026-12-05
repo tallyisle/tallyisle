@@ -400,6 +400,38 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(liveRoutes, const <String>['/record/new']);
 
+        // Defense-in-depth whitelist rejects unprivileged deep settings/MCP routes
+        for (final rejected in const <String>[
+          '/settings',
+          '/backup',
+          '/automation/mcp',
+          '/record/new/edit',
+        ]) {
+          final badReply = await _sendNativeToFlutterCall(
+            reminderChannelName,
+            MethodCall('onLaunchRoute', rejected),
+          );
+          expect(
+            const StandardMethodCodec().decodeEnvelope(badReply!),
+            isFalse,
+            reason: 'onLaunchRoute("$rejected") must be rejected',
+          );
+          pendingRoute = rejected;
+          expect(
+            await scheduler.consumePendingLaunchRoute(),
+            isNull,
+            reason: 'consumePendingLaunchRoute("$rejected") must return null',
+          );
+        }
+        expect(liveRoutes, const <String>['/record/new']);
+
+        // Whitelisted notification routes pass cleanly
+        pendingRoute = '  /automation/auto-bill?draftId=9  ';
+        expect(
+          await scheduler.consumePendingLaunchRoute(),
+          '/automation/auto-bill?draftId=9',
+        );
+
         // Settings jump & error mapping
         await scheduler.openNotificationSettings();
         failOpenSettings = true;
@@ -885,6 +917,61 @@ void main() {
         expect(
           barBody,
           contains('Text(this.formatMoney(this.todayExpenseFormatted))'),
+        );
+      },
+    );
+
+    test(
+      'HarmonyOS EntryAbility & ReminderBridge enforce launch_route whitelist, cancelAllReminders self-healing, and strict ArkTS typing',
+      () {
+        final entrySrc = File(
+          'ohos/entry/src/main/ets/entryability/EntryAbility.ets',
+        ).readAsStringSync();
+        final reminderSrc = File(
+          'ohos/entry/src/main/ets/plugins/ReminderBridge.ets',
+        ).readAsStringSync();
+
+        for (final entry in <String, String>{
+          'EntryAbility.ets': entrySrc,
+          'ReminderBridge.ets': reminderSrc,
+        }.entries) {
+          expect(
+            RegExp(r':\s*(?:any|unknown)\b').hasMatch(entry.value),
+            isFalse,
+            reason: '${entry.key} must not use ArkTS-forbidden any/unknown',
+          );
+          expect(
+            RegExp(r'\bas\s+(?:any|unknown)\b').hasMatch(entry.value),
+            isFalse,
+            reason: '${entry.key} must not cast to any/unknown',
+          );
+          expect(
+            RegExp(r'\bimport\s*\(').hasMatch(entry.value),
+            isFalse,
+            reason: '${entry.key} must not use dynamic import()',
+          );
+        }
+
+        expect(entrySrc, contains('sanitizeWantForFlutter(want)'));
+        expect(entrySrc, contains('super.onCreate(safeWant, launchParam)'));
+        expect(entrySrc, contains('super.onNewWant(safeWant, launchParams)'));
+        expect(entrySrc, contains("uri: ''"));
+        expect(reminderSrc, contains('sanitizeExternalLaunchRoute('));
+        expect(
+          reminderSrc,
+          contains("route === '/automation/auto-bill?tab=drafts'"),
+        );
+        final syncIdx = reminderSrc.indexOf('private async syncAsync(');
+        expect(syncIdx, greaterThan(0));
+        final syncBody = reminderSrc.substring(
+          syncIdx,
+          reminderSrc.indexOf('private async cancelOneAsync('),
+        );
+        expect(
+          syncBody,
+          contains('await reminderAgentManager.cancelAllReminders()'),
+          reason:
+              'syncAsync must call cancelAllReminders() to sweep orphaned OS reminders after mid-sync force-kill',
         );
       },
     );
