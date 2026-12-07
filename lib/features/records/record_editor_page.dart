@@ -7316,7 +7316,7 @@ class _DiscountEditDialogState extends State<_DiscountEditDialog> {
         widget.initialText.trim().isNotEmpty || _ctrl.text.trim().isNotEmpty;
 
     return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(20, isDialog ? 20 : 12, 20, 20),
+      padding: EdgeInsets.fromLTRB(20, isDialog ? 16 : 12, 20, 20),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -7331,7 +7331,10 @@ class _DiscountEditDialogState extends State<_DiscountEditDialog> {
                   ),
                 ),
               ),
-              if (!isDialog && showClear)
+              if (isDialog) ...[
+                const SizedBox(width: 8),
+                CloseButton(onPressed: () => Navigator.of(context).pop()),
+              ] else if (showClear)
                 TextButton(
                   key: const Key('discount-clear-btn'),
                   onPressed: () => Navigator.of(context).pop(''),
@@ -7492,7 +7495,7 @@ class _LocationEditSheetOrDialogState
     final fieldGap = isDialog ? 12.0 : 10.0;
 
     return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(20, isDialog ? 20 : 12, 20, 20),
+      padding: EdgeInsets.fromLTRB(20, isDialog ? 16 : 12, 20, 20),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -7507,7 +7510,10 @@ class _LocationEditSheetOrDialogState
                   ),
                 ),
               ),
-              if (!isDialog)
+              if (isDialog) ...[
+                const SizedBox(width: 8),
+                CloseButton(onPressed: () => Navigator.pop(context)),
+              ] else
                 TextButton(
                   key: const Key('loc-clear-btn'),
                   onPressed: () => Navigator.pop(context, BillLocationInfo()),
@@ -7706,17 +7712,33 @@ class _ConversionEditDialogState extends State<_ConversionEditDialog> {
         : '折合入账（${widget.targetCurrency}）';
 
     return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(20, isDialog ? 20 : 12, 20, 20),
+      padding: EdgeInsets.fromLTRB(20, isDialog ? 16 : 12, 20, 20),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            fieldLabel,
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w600,
+          if (isDialog)
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    fieldLabel,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                CloseButton(onPressed: () => Navigator.of(context).pop()),
+              ],
+            )
+          else
+            Text(
+              fieldLabel,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
             ),
-          ),
           const SizedBox(height: 6),
           Text(
             '原币金额：${widget.sourceCurrency} ${widget.sourceSymbol} $srcDisplay',

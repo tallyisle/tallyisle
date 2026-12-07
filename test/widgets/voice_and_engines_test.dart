@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/app/adaptive.dart';
 import 'package:tallyisle/app/app.dart';
 import 'package:tallyisle/app/providers.dart';
+import 'package:tallyisle/core/failure.dart';
 import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/automation/auto_bill_service.dart';
 import 'package:tallyisle/data/automation/ocr_service.dart';
@@ -750,6 +751,206 @@ void main() {
       expect(speechBridge.cancelListeningCount, greaterThan(cancelsBefore));
       expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
       expect(find.byKey(const Key('editor-quick-save-btn')), findsNothing);
+
+      await _tearDownWidgetDb(
+        tester,
+        db,
+        extraDisposers: [
+          speechBridge.dispose,
+          reminderScheduler.dispose,
+          autoBridge.dispose,
+          widgetBridge.dispose,
+        ],
+      );
+    },
+  );
+
+  testWidgets(
+    'Hold-to-Talk red-team edge cases: silent empty transcript feedback, re-entrancy lock after promotion, Custom HTTP microtask failure, and mid-hold breakpoint resize (1180 -> 800 -> 390)',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final ledger = LedgerService(db);
+      final autoBridge = InMemoryAutoBillBridge();
+      final widgetBridge = InMemoryAppWidgetBridge();
+      final reminderScheduler = InMemoryReminderScheduler();
+      final speechBridge = InMemorySpeechBridge(
+        wavCapability: const WavCaptureCapability(
+          supported: true,
+          permissionGranted: true,
+          statusLabel: '麦克风录音就绪',
+        ),
+      );
+
+      await tester.runAsync(() async {
+        await ledger.createAsset(
+          commandId: 'seed-edge-wechat',
+          name: '微信零钱',
+          initial: Money.parse('200.00'),
+        );
+        final autoSvc = AutoBillService(
+          db,
+          ledgerService: ledger,
+          bridge: autoBridge,
+        );
+        await autoSvc.saveSettings(
+          commandId: 'enable-edge-hold-voice',
+          settings: const AutoBillSettings(voiceLongPressQuickRecord: true),
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            autoBillBridgeProvider.overrideWithValue(autoBridge),
+            appWidgetBridgeProvider.overrideWithValue(widgetBridge),
+            reminderSchedulerProvider.overrideWithValue(reminderScheduler),
+            speechBridgeProvider.overrideWithValue(speechBridge),
+            ocrHttpClientFactoryProvider.overrideWithValue(
+              () => throw const Failure(
+                FailureCode.remoteUnavailable,
+                '自定义语音服务连接失败 (502)',
+              ),
+            ),
+          ],
+          child: const TallyIsleApp(),
+        ),
+      );
+      await _settle(tester, 16);
+
+      // 1. Silent Hold-to-Talk release (empty final transcript) surfaces empty-speech guidance
+      //    AND preserves _isVoiceRecordSheetOpen re-entrancy lock across route promotion!
+      speechBridge.autoFinalTranscriptOnStop = '';
+      final silentHold = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('add-record'))),
+      );
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 80));
+      await _settle(tester);
+      expect(speechBridge.isListening, isTrue);
+
+      await silentHold.up();
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
+      expect(find.text('未识别到有效语音内容，请靠近麦克风再试一次'), findsOneWidget);
+
+      // Re-entrant call while promoted modal route is open must return null instead of stacking a 2nd sheet
+      final openElement = tester.element(
+        find.byKey(const Key('voice_record_sheet')),
+      );
+      final duplicateResult = await showVoiceRecordSheet(openElement);
+      expect(duplicateResult, isNull);
+      expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
+
+      Navigator.of(openElement).pop();
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
+
+      // 2. Permission denied mid-hold preserves error banner & engine shortcut upon finger release
+      speechBridge.permissionDeniedMessage = '麦克风权限未授予';
+      final deniedHold = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('add-record'))),
+      );
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 80));
+      await _settle(tester);
+      await deniedHold.up();
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_permission_banner')), findsOneWidget);
+      expect(find.text('麦克风权限未授予'), findsOneWidget);
+      expect(
+        find.byKey(const Key('voice_open_engine_settings_button')),
+        findsOneWidget,
+      );
+      Navigator.of(
+        tester.element(find.byKey(const Key('voice_record_sheet'))),
+      ).pop();
+      await _settle(tester);
+      speechBridge.permissionDeniedMessage = null;
+
+      // 3. Custom HTTP STT failing immediately in a microtask on Hold-to-Talk release:
+      //    zero unhandled Zone error, error banner rendered cleanly in promoted sheet!
+      final ocrSvc = OcrService(db, bridge: autoBridge);
+      // ignore: unawaited_futures
+      ocrSvc.saveSpeechConfig(
+        commandId: 'edge-custom-http-speech',
+        config: const SpeechEngineConfig(
+          mode: SpeechEngineMode.customHttp,
+          endpointUrl: 'http://127.0.0.1:9/v1',
+          model: 'whisper-1',
+        ),
+      );
+      await _settle(tester);
+
+      final httpFailHold = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('add-record'))),
+      );
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 80));
+      await _settle(tester);
+      expect(speechBridge.isRecordingWav, isTrue);
+
+      await httpFailHold.up();
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(speechBridge.isRecordingWav, isFalse);
+      expect(find.byKey(const Key('voice_permission_banner')), findsOneWidget);
+      expect(find.text('自定义语音服务连接失败 (502)'), findsOneWidget);
+      Navigator.of(
+        tester.element(find.byKey(const Key('voice_record_sheet'))),
+      ).pop();
+      await _settle(tester);
+
+      // Switch back to system native STT and test mid-hold breakpoint resizes (1180 -> 800 -> 390)
+      // ignore: unawaited_futures
+      ocrSvc.saveSpeechConfig(
+        commandId: 'edge-native-speech',
+        config: const SpeechEngineConfig(mode: SpeechEngineMode.nativeOffline),
+      );
+      tester.view.physicalSize = const Size(1180, 820);
+      await _settle(tester);
+      expect(find.byKey(const Key('desktop-sidebar')), findsOneWidget);
+
+      final resizeHold = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('add-record'))),
+      );
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 80));
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
+      expect(speechBridge.isListening, isTrue);
+
+      // Resize across 1080px (Expanded sidebar -> Compact rail) while finger is still held!
+      tester.view.physicalSize = const Size(800, 1180);
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(speechBridge.isListening, isFalse);
+      expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
+      await resizeHold.up();
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+
+      // Hold again on Compact rail (800x1180) and resize across 720px (Compact rail -> Mobile bottom bar)!
+      final resizeHold720 = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('add-record'))),
+      );
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 80));
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
+      expect(speechBridge.isListening, isTrue);
+
+      tester.view.physicalSize = const Size(390, 844);
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(speechBridge.isListening, isFalse);
+      expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
+      await resizeHold720.up();
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
 
       await _tearDownWidgetDb(
         tester,

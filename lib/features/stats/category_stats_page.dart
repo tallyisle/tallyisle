@@ -2629,7 +2629,7 @@ class _CategoryDrilldownPageState extends State<CategoryDrilldownPage> {
     }
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isDesktop && isActivePopupModalRoute(context);
+    final isPopupModal = isCenteredModalPopupRoute(context);
     final stackedDrilldownList = ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -2651,68 +2651,71 @@ class _CategoryDrilldownPageState extends State<CategoryDrilldownPage> {
       ],
     );
 
-    return Scaffold(
-      appBar: AppBar(
-        automaticallyImplyLeading: !isPopupModal,
-        title: Text(widget.categoryName),
-        actions: buildModalAppBarActions(context, isModal: isPopupModal),
-      ),
-      body: isExpandedDesktop
-          ? Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 1360),
-                child: Row(
-                  key: const Key('category-drilldown-desktop-split'),
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Expanded(
-                      flex: 42,
-                      child: ListView(
-                        padding: const EdgeInsets.fromLTRB(16, 16, 8, 24),
-                        children: [
-                          summaryCard,
-                          if (subcategoryCard != null) ...[
-                            const SizedBox(height: 16),
-                            subcategoryCard,
-                          ],
-                        ],
-                      ),
-                    ),
-                    const VerticalDivider(width: 1),
-                    Expanded(
-                      flex: 58,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(8, 16, 16, 16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
+    return DesktopModalEscapeScope(
+      enabled: isPopupModal,
+      child: Scaffold(
+        appBar: AppBar(
+          automaticallyImplyLeading: !isPopupModal,
+          title: Text(widget.categoryName),
+          actions: buildModalAppBarActions(context, isModal: isPopupModal),
+        ),
+        body: isExpandedDesktop
+            ? Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1360),
+                  child: Row(
+                    key: const Key('category-drilldown-desktop-split'),
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        flex: 42,
+                        child: ListView(
+                          padding: const EdgeInsets.fromLTRB(16, 16, 8, 24),
                           children: [
-                            billListHeader,
-                            const SizedBox(height: 8),
-                            Expanded(
-                              child: bills.isEmpty
-                                  ? const Center(child: Text('无明细账单'))
-                                  : ListView.builder(
-                                      itemCount: bills.length,
-                                      itemBuilder: (context, index) =>
-                                          buildBillCard(bills[index]),
-                                    ),
-                            ),
+                            summaryCard,
+                            if (subcategoryCard != null) ...[
+                              const SizedBox(height: 16),
+                              subcategoryCard,
+                            ],
                           ],
                         ),
                       ),
-                    ),
-                  ],
+                      const VerticalDivider(width: 1),
+                      Expanded(
+                        flex: 58,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 16, 16, 16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              billListHeader,
+                              const SizedBox(height: 8),
+                              Expanded(
+                                child: bills.isEmpty
+                                    ? const Center(child: Text('无明细账单'))
+                                    : ListView.builder(
+                                        itemCount: bills.length,
+                                        itemBuilder: (context, index) =>
+                                            buildBillCard(bills[index]),
+                                      ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            )
-          : (isDesktop
-                ? Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 760),
-                      child: stackedDrilldownList,
-                    ),
-                  )
-                : stackedDrilldownList),
+              )
+            : (isDesktop
+                  ? Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 760),
+                        child: stackedDrilldownList,
+                      ),
+                    )
+                  : stackedDrilldownList),
+      ),
     );
   }
 }

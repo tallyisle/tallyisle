@@ -1718,18 +1718,36 @@ class _AdjustBalancePanelState extends State<_AdjustBalancePanel> {
       child: const Text('保存'),
     );
 
+    final titleText = '调整“${widget.assetName}”${widget.isCredit ? '欠款' : '余额'}';
+
     return Padding(
-      padding: EdgeInsets.fromLTRB(20, isDialog ? 22 : 12, 20, 20),
+      padding: EdgeInsets.fromLTRB(20, isDialog ? 16 : 12, 20, 20),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            '调整“${widget.assetName}”${widget.isCredit ? '欠款' : '余额'}',
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w600,
+          if (isDialog)
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    titleText,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                CloseButton(onPressed: () => Navigator.pop(context)),
+              ],
+            )
+          else
+            Text(
+              titleText,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
             ),
-          ),
           const SizedBox(height: 14),
           TextField(
             key: const Key('adjust-amount'),

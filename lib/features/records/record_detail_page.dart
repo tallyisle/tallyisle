@@ -1746,17 +1746,35 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
               }),
             )
           : SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(20, isDialog ? 20 : 12, 20, 20),
+              padding: EdgeInsets.fromLTRB(20, isDialog ? 16 : 12, 20, 20),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
-                    widget.title,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
+                  if (isDialog)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            widget.title,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        CloseButton(
+                          onPressed: () => Navigator.of(context).pop(),
+                        ),
+                      ],
+                    )
+                  else
+                    Text(
+                      widget.title,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                  ),
                   const SizedBox(height: 16),
                   TextField(
                     key: const Key('link-amount'),
@@ -1966,17 +1984,35 @@ class _SettleAdvanceDialogState extends ConsumerState<_SettleAdvanceDialog> {
               }),
             )
           : SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(20, isDialog ? 20 : 12, 20, 20),
+              padding: EdgeInsets.fromLTRB(20, isDialog ? 16 : 12, 20, 20),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
-                    widget.isIncome ? '结算预收款' : '结算预支款',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
+                  if (isDialog)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            widget.isIncome ? '结算预收款' : '结算预支款',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        CloseButton(
+                          onPressed: () => Navigator.of(context).pop(),
+                        ),
+                      ],
+                    )
+                  else
+                    Text(
+                      widget.isIncome ? '结算预收款' : '结算预支款',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                  ),
                   const SizedBox(height: 16),
                   TextField(
                     key: const Key('settle-amount'),

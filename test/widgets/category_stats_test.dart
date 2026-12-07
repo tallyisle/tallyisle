@@ -214,8 +214,9 @@ void main() {
       await tester.tap(sortSwitch);
       await tester.pumpAndSettle();
 
-      // Pop drilldown page
-      await tester.pageBack();
+      // Pop centered drilldown modal via top-right CloseButton (default 800x600 canvas >= 720px)
+      expect(find.byType(CloseButton), findsOneWidget);
+      await tester.tap(find.byType(CloseButton));
       await tester.pumpAndSettle();
 
       // Switch dimension: 收入

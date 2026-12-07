@@ -17,9 +17,11 @@ import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/features/backup/backup_providers.dart';
 import 'package:tallyisle/features/books/books_page.dart';
 import 'package:tallyisle/features/categories/categories_page.dart';
+import 'package:tallyisle/features/common/desktop_modal_page.dart';
 import 'package:tallyisle/features/reminder/reminder_providers.dart';
 import 'package:tallyisle/features/settings/about_help_page.dart';
 import 'package:tallyisle/features/settings/settings_page.dart';
+import 'package:tallyisle/features/stats/stats_page.dart';
 import 'package:tallyisle/platform/notifications.dart';
 
 Future<void> _settle(WidgetTester tester) async {
@@ -748,6 +750,136 @@ void main() {
       expect(find.byType(Dialog), findsNothing);
       expect(find.byType(CloseButton), findsNothing);
       expect(find.byKey(const Key('asset-name')), findsOneWidget);
+
+      await cleanUp();
+    },
+  );
+
+  testWidgets(
+    'Tablet landscape (1180x820 Android) centered modal CategoryDrilldownPage and RecordEditor sub-dialogs render right-aligned CloseButton without top-left BackButton',
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+    (tester) async {
+      tester.view.physicalSize = const Size(1180, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final reminderScheduler = InMemoryReminderScheduler();
+      final tempRoot = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('desk_p4_tab_'),
+      ))!;
+
+      var closed = false;
+      Future<void> cleanUp() async {
+        if (closed) return;
+        closed = true;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(reminderScheduler.dispose);
+        await tester.runAsync(db.close);
+        await tester.runAsync(() async {
+          if (await tempRoot.exists()) {
+            await tempRoot.delete(recursive: true);
+          }
+        });
+      }
+
+      addTearDown(cleanUp);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            reminderSchedulerProvider.overrideWithValue(reminderScheduler),
+            backupLocalDirectoryOverrideProvider.overrideWithValue(
+              () async => Directory(p.join(tempRoot.path, 'local')),
+            ),
+            backupAttachmentsDirectoryOverrideProvider.overrideWithValue(
+              () async => Directory(p.join(tempRoot.path, 'att')),
+            ),
+          ],
+          child: const TallyIsleApp(),
+        ),
+      );
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+
+      // 1. Push CategoryDrilldownPage via imperative centered modal on Android Tablet
+      final hostCtx = tester.element(find.byKey(const Key('desktop-sidebar')));
+      unawaited(
+        pushDesktopModalOrMaterialRoute<void>(
+          hostCtx,
+          maxWidth: 860,
+          maxHeight: 720,
+          barrierDismissible: true,
+          child: const CategoryRouteDrilldownPage(categoryId: -1),
+        ),
+      );
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+
+      final drilldownDialog = find.byType(Dialog);
+      expect(drilldownDialog, findsOneWidget);
+      expect(
+        find.descendant(of: drilldownDialog, matching: find.byType(BackButton)),
+        findsNothing,
+      );
+      final drilldownClose = find.descendant(
+        of: drilldownDialog,
+        matching: find.byType(CloseButton),
+      );
+      expect(drilldownClose, findsOneWidget);
+      expect(
+        tester.getCenter(drilldownClose).dx,
+        greaterThan(tester.getCenter(drilldownDialog).dx),
+      );
+      await tester.tap(drilldownClose);
+      await _settle(tester);
+      expect(find.byType(Dialog), findsNothing);
+
+      // 2. Open RecordEditorPage centered modal -> open Discount & Location sub-dialogs -> verify right-aligned CloseButton
+      await tester.tap(find.byKey(const Key('add-record')));
+      await _settle(tester);
+      expect(find.byType(Dialog), findsOneWidget);
+
+      final discountPill = find.byKey(const Key('editor-discount-pill'));
+      await tester.ensureVisible(discountPill);
+      await _settle(tester);
+      await tester.tap(discountPill);
+      await _settle(tester);
+      final discountClose = find.descendant(
+        of: find.byType(Dialog).last,
+        matching: find.byType(CloseButton),
+      );
+      expect(discountClose, findsOneWidget);
+      expect(
+        tester.getCenter(discountClose).dx,
+        greaterThan(tester.getCenter(find.byType(Dialog).last).dx),
+      );
+      await tester.tap(discountClose);
+      await _settle(tester);
+
+      final locPill = find.byKey(const Key('record-location-tile'));
+      await tester.ensureVisible(locPill);
+      await _settle(tester);
+      await tester.tap(locPill);
+      await _settle(tester);
+      final locClose = find.descendant(
+        of: find.byType(Dialog).last,
+        matching: find.byType(CloseButton),
+      );
+      expect(locClose, findsOneWidget);
+      expect(
+        tester.getCenter(locClose).dx,
+        greaterThan(tester.getCenter(find.byType(Dialog).last).dx),
+      );
+      await tester.tap(locClose);
+      await _settle(tester);
 
       await cleanUp();
     },

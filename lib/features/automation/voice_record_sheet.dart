@@ -3,7 +3,8 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show HapticFeedback;
+import 'package:flutter/services.dart'
+    show HapticFeedback, KeyDownEvent, LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/adaptive.dart';
@@ -88,6 +89,7 @@ final class VoiceHoldSessionController extends ChangeNotifier {
   bool get slideCancelActive => _slideCancelActive;
   bool get ended => _ended;
   bool get cancelled => _cancelled;
+  bool get isDisposed => _disposed;
 
   void updateVerticalOffset(double dyFromOrigin) {
     if (_disposed || !_isHeld) return;
@@ -117,15 +119,61 @@ final class VoiceHoldSessionController extends ChangeNotifier {
   }
 
   @override
+  void addListener(VoidCallback listener) {
+    if (_disposed) return;
+    super.addListener(listener);
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    if (_disposed) return;
+    super.removeListener(listener);
+  }
+
+  @override
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
     super.dispose();
   }
 }
 
-/// Wraps a navigation `+` button (`Key('add-record')`) so normal taps open
-/// `RecordEditorPage`, while pressing and holding when [enabled] starts a
-/// continuous WeChat-style Hold-to-Talk session tracked directly on
+enum _VoicePromotedKind { idleOpen, tooShort, failed, recorded }
+
+final class _VoicePromotedOutcome {
+  const _VoicePromotedOutcome._({
+    required this.kind,
+    this.transcript = '',
+    this.errorMessage,
+    this.showEngineSettingsShortcut = false,
+    this.infoMessage,
+  });
+
+  const _VoicePromotedOutcome.idleOpen()
+    : this._(kind: _VoicePromotedKind.idleOpen);
+
+  const _VoicePromotedOutcome.tooShort(String message)
+    : this._(kind: _VoicePromotedKind.tooShort, infoMessage: message);
+
+  const _VoicePromotedOutcome.failed(
+    String message, {
+    bool showEngineSettingsShortcut = false,
+  }) : this._(
+         kind: _VoicePromotedKind.failed,
+         errorMessage: message,
+         showEngineSettingsShortcut: showEngineSettingsShortcut,
+       );
+
+  const _VoicePromotedOutcome.recorded(String transcript)
+    : this._(kind: _VoicePromotedKind.recorded, transcript: transcript);
+
+  final _VoicePromotedKind kind;
+  final String transcript;
+  final String? errorMessage;
+  final bool showEngineSettingsShortcut;
+  final String? infoMessage;
+}
+
 /// Wraps a navigation `+` button (`Key('add-record')`) so normal taps open
 /// `RecordEditorPage`, while pressing and holding when [enabled] starts a
 /// continuous WeChat-style Hold-to-Talk session presented in a root
@@ -156,8 +204,7 @@ class _VoiceHoldAddRecordRegionState
     final active = _activeSession;
     _activeSession = null;
     if (active != null) {
-      active.cancelHold();
-      active.dispose();
+      scheduleMicrotask(active.cancelHold);
     }
     super.dispose();
   }
@@ -168,11 +215,7 @@ class _VoiceHoldAddRecordRegionState
       return;
     }
     unawaited(HapticFeedback.lightImpact());
-    final prev = _activeSession;
-    if (prev != null) {
-      prev.cancelHold();
-      prev.dispose();
-    }
+    _activeSession?.cancelHold();
     final session = VoiceHoldSessionController();
     _activeSession = session;
     unawaited(
@@ -211,7 +254,8 @@ class _VoiceHoldAddRecordRegionState
   }
 }
 
-bool _isVoiceRecordSheetOpen = false;
+int? _activeVoiceSheetToken;
+int _nextVoiceSheetToken = 0;
 
 /// Opens the Hold-to-Talk / Tap-to-Speak voice bookkeeping surface (`20dp`
 /// centered borderless dialog on desktop/tablet, `20dp` drag-handle bottom
@@ -222,11 +266,10 @@ Future<bool?> showVoiceRecordSheet(
   ValueChanged<SmartQuickPrefillResult>? onPrefilled,
   VoiceRestoredDraft? initialDraft,
   VoiceHoldSessionController? holdSession,
-  Future<String>? pendingTranscriptFuture,
 ]) async {
   // ignore: unused_local_variable
   final _ = ref;
-  if (_isVoiceRecordSheetOpen || !context.mounted) return null;
+  if (_activeVoiceSheetToken != null || !context.mounted) return null;
   final callerMessenger = ScaffoldMessenger.maybeOf(context);
   BuildContext? resolveLiveCallerContext() {
     if (context.mounted) return context;
@@ -242,169 +285,185 @@ Future<bool?> showVoiceRecordSheet(
     unawaited(showVoiceRecordSheet(targetCtx, ref, onPrefilled, restored));
   }
 
-  if (holdSession != null && holdSession.isHeld && initialDraft == null) {
-    final overlay = Overlay.maybeOf(context, rootOverlay: true);
-    if (overlay != null) {
-      _isVoiceRecordSheetOpen = true;
-      final completer = Completer<bool?>();
-      Future<String>? promotedTranscriptFuture;
-      late final OverlayEntry overlayEntry;
-      var removed = false;
-
-      void closeOverlay([bool? saved]) {
-        if (removed) return;
-        removed = true;
-        overlayEntry.remove();
-        _isVoiceRecordSheetOpen = false;
-        if (!completer.isCompleted) {
-          completer.complete(saved);
-        }
-      }
-
-      void promoteToRoute(Future<String> transcriptFuture) {
-        if (removed) return;
-        removed = true;
-        promotedTranscriptFuture = transcriptFuture;
-        overlayEntry.remove();
-        _isVoiceRecordSheetOpen = false;
-        if (!completer.isCompleted) {
-          completer.complete(null);
-        }
-      }
-
-      overlayEntry = OverlayEntry(
-        builder: (overlayCtx) {
-          final useDialog = DesktopAdaptive.useCenteredModalDialog(overlayCtx);
-          final scheme = Theme.of(overlayCtx).colorScheme;
-          final isDesktop = DesktopAdaptive.isDesktop(overlayCtx);
-          final mediaSize = MediaQuery.sizeOf(overlayCtx);
-          final viewInsets = MediaQuery.viewInsetsOf(overlayCtx);
-          Widget body = _VoiceRecordSheetBody(
-            callerMessenger: callerMessenger,
-            onPrefilled: onPrefilled,
-            holdSession: holdSession,
-            onReopenDraft: handleReopenDraft,
-            onPromoteTranscriptToRoute: promoteToRoute,
-            onClose: closeOverlay,
-          );
-          if (isDesktop) {
-            body = DefaultTextStyle.merge(
-              style: const TextStyle(
-                fontFamilyFallback: desktopCjkFontFallback,
-              ),
-              child: body,
-            );
-          }
-
-          final Widget modalCard;
-          if (useDialog) {
-            final maxHeight = (mediaSize.height - 48.0).clamp(280.0, 720.0);
-            modalCard = Center(
-              child: Dialog(
-                key: const Key('voice_record_sheet'),
-                elevation: 0,
-                backgroundColor: scheme.surface,
-                surfaceTintColor: Colors.transparent,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: 520,
-                    maxHeight: maxHeight,
-                  ),
-                  child: body,
-                ),
-              ),
-            );
-          } else {
-            final maxHeight = (mediaSize.height - viewInsets.bottom - 56.0)
-                .clamp(280.0, 700.0);
-            modalCard = Align(
-              alignment: Alignment.bottomCenter,
-              child: Material(
-                color: scheme.surface,
-                surfaceTintColor: Colors.transparent,
-                elevation: 0,
-                shape: const RoundedRectangleBorder(
-                  borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: SafeArea(
-                  top: false,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.only(top: 12, bottom: 4),
-                        child: Container(
-                          width: 32,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: scheme.onSurfaceVariant.withValues(
-                              alpha: 0.4,
-                            ),
-                            borderRadius: BorderRadius.circular(2),
-                          ),
-                        ),
-                      ),
-                      Flexible(
-                        child: Padding(
-                          key: const Key('voice_record_sheet'),
-                          padding: EdgeInsets.only(bottom: viewInsets.bottom),
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(maxHeight: maxHeight),
-                            child: body,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          }
-
-          return Stack(
-            children: [
-              Positioned.fill(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => closeOverlay(false),
-                  child: const ColoredBox(color: Colors.black54),
-                ),
-              ),
-              modalCard,
-            ],
-          );
-        },
-      );
-
-      overlay.insert(overlayEntry);
-      final overlayResult = await completer.future;
-      if (promotedTranscriptFuture != null) {
-        final targetCtx = resolveLiveCallerContext();
-        if (targetCtx != null && targetCtx.mounted) {
-          return showVoiceRecordSheet(
-            targetCtx,
-            ref,
-            onPrefilled,
-            null,
-            null,
-            promotedTranscriptFuture,
-          );
-        }
-      }
-      return overlayResult;
-    }
-  }
-
-  _isVoiceRecordSheetOpen = true;
+  final sessionToken = ++_nextVoiceSheetToken;
+  _activeVoiceSheetToken = sessionToken;
   try {
-    if (DesktopAdaptive.useCenteredModalDialog(context)) {
+    Future<_VoicePromotedOutcome>? pendingOutcomeFuture;
+    var activeHoldSession = holdSession;
+
+    if (activeHoldSession != null &&
+        activeHoldSession.isHeld &&
+        initialDraft == null) {
+      final overlay = Overlay.maybeOf(context, rootOverlay: true);
+      if (overlay != null) {
+        final completer = Completer<bool?>();
+        Future<_VoicePromotedOutcome>? promotedOutcomeFuture;
+        late final OverlayEntry overlayEntry;
+        var removed = false;
+
+        void closeOverlay([bool? saved]) {
+          if (removed) return;
+          removed = true;
+          activeHoldSession?.cancelHold();
+          overlayEntry.remove();
+          if (!completer.isCompleted) {
+            completer.complete(saved);
+          }
+        }
+
+        void promoteToRoute(Future<_VoicePromotedOutcome> outcomeFuture) {
+          if (removed) return;
+          removed = true;
+          promotedOutcomeFuture = outcomeFuture;
+          overlayEntry.remove();
+          if (!completer.isCompleted) {
+            completer.complete(null);
+          }
+        }
+
+        overlayEntry = OverlayEntry(
+          builder: (overlayCtx) {
+            final useDialog = DesktopAdaptive.useCenteredModalDialog(
+              overlayCtx,
+            );
+            final scheme = Theme.of(overlayCtx).colorScheme;
+            final isDesktop = DesktopAdaptive.isDesktop(overlayCtx);
+            final mediaSize = MediaQuery.sizeOf(overlayCtx);
+            final viewInsets = MediaQuery.viewInsetsOf(overlayCtx);
+            Widget body = _VoiceRecordSheetBody(
+              sessionToken: sessionToken,
+              callerMessenger: callerMessenger,
+              onPrefilled: onPrefilled,
+              holdSession: activeHoldSession,
+              onReopenDraft: handleReopenDraft,
+              onPromoteOutcomeToRoute: promoteToRoute,
+              onClose: closeOverlay,
+            );
+            if (isDesktop) {
+              body = DefaultTextStyle.merge(
+                style: const TextStyle(
+                  fontFamilyFallback: desktopCjkFontFallback,
+                ),
+                child: body,
+              );
+            }
+
+            final Widget modalCard;
+            if (useDialog) {
+              final maxHeight = (mediaSize.height - 48.0).clamp(280.0, 720.0);
+              modalCard = Focus(
+                autofocus: true,
+                onKeyEvent: (_, event) {
+                  if (event is KeyDownEvent &&
+                      event.logicalKey == LogicalKeyboardKey.escape) {
+                    closeOverlay(false);
+                    return KeyEventResult.handled;
+                  }
+                  return KeyEventResult.ignored;
+                },
+                child: Center(
+                  child: Dialog(
+                    key: const Key('voice_record_sheet'),
+                    elevation: 0,
+                    backgroundColor: scheme.surface,
+                    surfaceTintColor: Colors.transparent,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: 520,
+                        maxHeight: maxHeight,
+                      ),
+                      child: body,
+                    ),
+                  ),
+                ),
+              );
+            } else {
+              final maxHeight = (mediaSize.height - viewInsets.bottom - 56.0)
+                  .clamp(280.0, 700.0);
+              modalCard = Align(
+                alignment: Alignment.bottomCenter,
+                child: Material(
+                  color: scheme.surface,
+                  surfaceTintColor: Colors.transparent,
+                  elevation: 0,
+                  shape: const RoundedRectangleBorder(
+                    borderRadius: BorderRadius.vertical(
+                      top: Radius.circular(20),
+                    ),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: SafeArea(
+                    top: false,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 12, bottom: 4),
+                          child: Container(
+                            width: 32,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: scheme.onSurfaceVariant.withValues(
+                                alpha: 0.4,
+                              ),
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                        ),
+                        Flexible(
+                          child: Padding(
+                            key: const Key('voice_record_sheet'),
+                            padding: EdgeInsets.only(bottom: viewInsets.bottom),
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(maxHeight: maxHeight),
+                              child: body,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }
+
+            return Stack(
+              children: [
+                Positioned.fill(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => closeOverlay(false),
+                    child: const ColoredBox(color: Colors.black54),
+                  ),
+                ),
+                modalCard,
+              ],
+            );
+          },
+        );
+
+        overlay.insert(overlayEntry);
+        final overlayResult = await completer.future;
+        if (promotedOutcomeFuture == null) {
+          return overlayResult;
+        }
+        pendingOutcomeFuture = promotedOutcomeFuture;
+        activeHoldSession = null;
+      }
+    }
+
+    final routeContext = resolveLiveCallerContext();
+    if (routeContext == null || !routeContext.mounted) {
+      return null;
+    }
+
+    if (DesktopAdaptive.useCenteredModalDialog(routeContext)) {
       return await showDialog<bool>(
-        context: context,
+        context: routeContext,
         useRootNavigator: true,
         builder: (dialogCtx) {
           final scheme = Theme.of(dialogCtx).colorScheme;
@@ -414,11 +473,12 @@ Future<bool?> showVoiceRecordSheet(
             720.0,
           );
           Widget child = _VoiceRecordSheetBody(
+            sessionToken: sessionToken,
             callerMessenger: callerMessenger,
             onPrefilled: onPrefilled,
             initialDraft: initialDraft,
-            pendingTranscriptFuture: pendingTranscriptFuture,
-            holdSession: holdSession,
+            pendingOutcomeFuture: pendingOutcomeFuture,
+            holdSession: activeHoldSession,
             onReopenDraft: handleReopenDraft,
             onClose: ([saved]) => Navigator.of(dialogCtx).pop(saved),
           );
@@ -449,13 +509,13 @@ Future<bool?> showVoiceRecordSheet(
     }
 
     return await showModalBottomSheet<bool>(
-      context: context,
+      context: routeContext,
       useRootNavigator: true,
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
       elevation: 0,
-      backgroundColor: Theme.of(context).colorScheme.surface,
+      backgroundColor: Theme.of(routeContext).colorScheme.surface,
       sheetAnimationStyle: AnimationStyle.noAnimation,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
@@ -471,11 +531,12 @@ Future<bool?> showVoiceRecordSheet(
           child: ConstrainedBox(
             constraints: BoxConstraints(maxHeight: maxHeight),
             child: _VoiceRecordSheetBody(
+              sessionToken: sessionToken,
               callerMessenger: callerMessenger,
               onPrefilled: onPrefilled,
               initialDraft: initialDraft,
-              pendingTranscriptFuture: pendingTranscriptFuture,
-              holdSession: holdSession,
+              pendingOutcomeFuture: pendingOutcomeFuture,
+              holdSession: activeHoldSession,
               onReopenDraft: handleReopenDraft,
               onClose: ([saved]) => Navigator.of(sheetCtx).pop(saved),
             ),
@@ -484,30 +545,34 @@ Future<bool?> showVoiceRecordSheet(
       },
     );
   } finally {
-    _isVoiceRecordSheetOpen = false;
+    if (_activeVoiceSheetToken == sessionToken) {
+      _activeVoiceSheetToken = null;
+    }
   }
 }
 
 class _VoiceRecordSheetBody extends ConsumerStatefulWidget {
   const _VoiceRecordSheetBody({
+    required this.sessionToken,
     required this.callerMessenger,
     required this.onClose,
     this.onPrefilled,
     this.initialDraft,
-    this.pendingTranscriptFuture,
+    this.pendingOutcomeFuture,
     this.holdSession,
     this.onReopenDraft,
-    this.onPromoteTranscriptToRoute,
+    this.onPromoteOutcomeToRoute,
   });
 
+  final int sessionToken;
   final ScaffoldMessengerState? callerMessenger;
   final void Function([bool? saved]) onClose;
   final ValueChanged<SmartQuickPrefillResult>? onPrefilled;
   final VoiceRestoredDraft? initialDraft;
-  final Future<String>? pendingTranscriptFuture;
+  final Future<_VoicePromotedOutcome>? pendingOutcomeFuture;
   final VoiceHoldSessionController? holdSession;
   final ValueChanged<VoiceRestoredDraft>? onReopenDraft;
-  final ValueChanged<Future<String>>? onPromoteTranscriptToRoute;
+  final ValueChanged<Future<_VoicePromotedOutcome>>? onPromoteOutcomeToRoute;
 
   @override
   ConsumerState<_VoiceRecordSheetBody> createState() =>
@@ -534,6 +599,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
   bool _recordingViaWav = false;
   bool _slideCancelActive = false;
   bool _pendingExternalFinish = false;
+  bool _promotedToRoute = false;
   bool _processing = false;
   bool _submitting = false;
 
@@ -586,21 +652,25 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
     _partialSub = _speechBridge.onSpeechPartial.listen(_onNativePartial);
     _finalSub = _speechBridge.onSpeechFinal.listen(_onNativeFinal);
     _errorSub = _speechBridge.onSpeechError.listen(_onNativeError);
-    final pendingFuture = widget.pendingTranscriptFuture;
+    final pendingFuture = widget.pendingOutcomeFuture;
     final hold = widget.holdSession;
     if (pendingFuture != null && restored == null) {
       _processing = true;
-      unawaited(_consumePromotedTranscriptFuture(pendingFuture));
+      unawaited(_consumePromotedOutcomeFuture(pendingFuture));
     } else if (hold != null && restored == null) {
       hold.addListener(_onExternalHoldChanged);
       if (hold.cancelled) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) widget.onClose(false);
         });
-      } else if (hold.ended && widget.onPromoteTranscriptToRoute != null) {
+      } else if (hold.ended && widget.onPromoteOutcomeToRoute != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) {
-            widget.onPromoteTranscriptToRoute!(Future<String>.value(''));
+            _emitPromoteOutcome(
+              Future<_VoicePromotedOutcome>.value(
+                const _VoicePromotedOutcome.idleOpen(),
+              ),
+            );
           }
         });
       } else if (hold.isHeld) {
@@ -614,20 +684,42 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
     }
   }
 
-  Future<void> _consumePromotedTranscriptFuture(
-    Future<String> transcriptFuture,
+  Future<void> _consumePromotedOutcomeFuture(
+    Future<_VoicePromotedOutcome> outcomeFuture,
   ) async {
     try {
-      final transcript = await transcriptFuture;
+      final outcome = await outcomeFuture;
       if (!mounted) return;
-      final clean = transcript.trim();
-      if (clean.isEmpty) {
-        setState(() => _processing = false);
-        unawaited(_preflightSpeechAvailability());
-        return;
+      switch (outcome.kind) {
+        case _VoicePromotedKind.idleOpen:
+          setState(() => _processing = false);
+          unawaited(_preflightSpeechAvailability());
+          return;
+        case _VoicePromotedKind.tooShort:
+          setState(() {
+            _processing = false;
+            _infoMessage = outcome.infoMessage;
+          });
+          return;
+        case _VoicePromotedKind.failed:
+          setState(() {
+            _processing = false;
+            _error = outcome.errorMessage;
+            _showEngineSettingsShortcut = outcome.showEngineSettingsShortcut;
+          });
+          return;
+        case _VoicePromotedKind.recorded:
+          final clean = outcome.transcript.trim();
+          if (clean.isEmpty) {
+            setState(() {
+              _processing = false;
+              _error = '未识别到有效语音内容，请靠近麦克风再试一次';
+            });
+            return;
+          }
+          setState(() => _liveTranscript = clean);
+          await _parseAndApplyTranscript(clean);
       }
-      setState(() => _liveTranscript = clean);
-      await _parseAndApplyTranscript(clean);
     } on Failure catch (f) {
       if (!mounted) return;
       setState(() {
@@ -641,6 +733,42 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
         _error = safeMessage(e);
       });
     }
+  }
+
+  void _emitPromoteOutcome(Future<_VoicePromotedOutcome> outcomeFuture) {
+    final promote = widget.onPromoteOutcomeToRoute;
+    if (!mounted || promote == null || _promotedToRoute) return;
+    _promotedToRoute = true;
+    promote(outcomeFuture);
+  }
+
+  void _promoteIdleOrCurrentStateOnRelease() {
+    if (!mounted || widget.onPromoteOutcomeToRoute == null) return;
+    if (_error != null) {
+      _emitPromoteOutcome(
+        Future<_VoicePromotedOutcome>.value(
+          _VoicePromotedOutcome.failed(
+            _error!,
+            showEngineSettingsShortcut: _showEngineSettingsShortcut,
+          ),
+        ),
+      );
+      return;
+    }
+    final cleanLive = _liveTranscript.trim();
+    if (cleanLive.isNotEmpty) {
+      _emitPromoteOutcome(
+        Future<_VoicePromotedOutcome>.value(
+          _VoicePromotedOutcome.recorded(cleanLive),
+        ),
+      );
+      return;
+    }
+    _emitPromoteOutcome(
+      Future<_VoicePromotedOutcome>.value(
+        const _VoicePromotedOutcome.idleOpen(),
+      ),
+    );
   }
 
   void _onExternalHoldChanged() {
@@ -660,10 +788,8 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
         _pendingExternalFinish = true;
       } else if (_recording) {
         unawaited(_finishCaptureAndParse());
-      } else if (widget.onPromoteTranscriptToRoute != null) {
-        widget.onPromoteTranscriptToRoute!(
-          Future<String>.value(_liveTranscript.trim()),
-        );
+      } else if (widget.onPromoteOutcomeToRoute != null) {
+        _promoteIdleOrCurrentStateOnRelease();
       }
       return;
     }
@@ -735,6 +861,11 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.inactive) {
+      if (widget.onPromoteOutcomeToRoute != null &&
+          widget.holdSession != null) {
+        widget.holdSession!.cancelHold();
+        return;
+      }
       if (_captureActive) {
         unawaited(_cancelCapture());
       }
@@ -743,7 +874,9 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
 
   @override
   void dispose() {
-    _isVoiceRecordSheetOpen = false;
+    if (!_promotedToRoute && _activeVoiceSheetToken == widget.sessionToken) {
+      _activeVoiceSheetToken = null;
+    }
     widget.holdSession?.removeListener(_onExternalHoldChanged);
     WidgetsBinding.instance.removeObserver(this);
     _captureSessionGen++;
@@ -784,7 +917,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
       return;
     }
     if (!mounted || !_recording || _recordingViaWav) return;
-    if (widget.onPromoteTranscriptToRoute != null &&
+    if (widget.onPromoteOutcomeToRoute != null &&
         widget.holdSession?.isHeld == true) {
       setState(() {
         _recording = false;
@@ -856,11 +989,20 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
     bool isSessionCancelled() =>
         !mounted || myGen != _captureSessionGen || _isLifecycleInactiveForMic();
 
+    void handleEarlyAbortIfReleased() {
+      if (!_pendingExternalFinish || !mounted) return;
+      _pendingExternalFinish = false;
+      if (widget.onPromoteOutcomeToRoute != null) {
+        widget.onClose(false);
+      }
+    }
+
     try {
       if (await _isAppLockedForMic() || isSessionCancelled()) {
         if (mounted && myGen == _captureSessionGen) {
           setState(() => _startingCapture = false);
         }
+        handleEarlyAbortIfReleased();
         return;
       }
       final ocrSvc = await ref.read(ocrServiceProvider.future);
@@ -869,6 +1011,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
         if (mounted && myGen == _captureSessionGen) {
           setState(() => _startingCapture = false);
         }
+        handleEarlyAbortIfReleased();
         return;
       }
       final bridge = _speechBridge;
@@ -881,6 +1024,11 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
               _error = '尚未配置自定义语音接口地址与模型名称';
               _showEngineSettingsShortcut = true;
             });
+            if (_pendingExternalFinish ||
+                (widget.holdSession?.ended ?? false)) {
+              _pendingExternalFinish = false;
+              _promoteIdleOrCurrentStateOnRelease();
+            }
           }
           return;
         }
@@ -889,6 +1037,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
           if (mounted && myGen == _captureSessionGen) {
             setState(() => _startingCapture = false);
           }
+          handleEarlyAbortIfReleased();
           return;
         }
         if (!wavCap.supported) {
@@ -908,6 +1057,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
           if (mounted && myGen == _captureSessionGen) {
             setState(() => _startingCapture = false);
           }
+          handleEarlyAbortIfReleased();
           return;
         }
         if (!ok) {
@@ -931,6 +1081,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
           if (mounted && myGen == _captureSessionGen) {
             setState(() => _startingCapture = false);
           }
+          handleEarlyAbortIfReleased();
           return;
         }
         if (!sttCap.supported) {
@@ -950,6 +1101,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
           if (mounted && myGen == _captureSessionGen) {
             setState(() => _startingCapture = false);
           }
+          handleEarlyAbortIfReleased();
           return;
         }
         if (!ok) {
@@ -978,6 +1130,10 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
             f.code == FailureCode.permissionDenied ||
             f.code == FailureCode.unsupportedCapability;
       });
+      if (_pendingExternalFinish || (widget.holdSession?.ended ?? false)) {
+        _pendingExternalFinish = false;
+        _promoteIdleOrCurrentStateOnRelease();
+      }
     } catch (e) {
       if (!mounted || myGen != _captureSessionGen) return;
       setState(() {
@@ -985,6 +1141,10 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
         _recording = false;
         _error = safeMessage(e);
       });
+      if (_pendingExternalFinish || (widget.holdSession?.ended ?? false)) {
+        _pendingExternalFinish = false;
+        _promoteIdleOrCurrentStateOnRelease();
+      }
     }
   }
 
@@ -1016,57 +1176,87 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
     }
   }
 
-  Future<String> _collectFinalTranscriptFromBridge({
+  Future<_VoicePromotedOutcome> _collectPromotedOutcomeFromBridge({
     required ProviderContainer container,
     required bool viaWav,
     required String fallbackLiveTranscript,
   }) async {
-    final bridge = _speechBridge;
-    if (viaWav) {
-      final wavBytes = await bridge.stopWavRecording();
-      final ocrSvc = await container.read(ocrServiceProvider.future);
-      final speechCfg = await ocrSvc.getSpeechConfig();
-      final transcriber = container.read(speechTranscriberProvider);
-      return transcriber.transcribeWav(wavBytes, config: speechCfg);
-    }
-    final completer = Completer<String>();
-    String latestText = fallbackLiveTranscript;
-    final subPartial = bridge.onSpeechPartial.listen((t) {
-      if (t.trim().isNotEmpty) latestText = t.trim();
-    });
-    late final StreamSubscription<String> subFinal;
-    late final StreamSubscription<SpeechErrorEvent> subErr;
-    subFinal = bridge.onSpeechFinal.listen((t) {
-      if (t.trim().isNotEmpty) latestText = t.trim();
-      if (!completer.isCompleted) completer.complete(latestText);
-    });
-    subErr = bridge.onSpeechError.listen((e) {
-      if (!completer.isCompleted) {
-        if (latestText.trim().isNotEmpty) {
-          completer.complete(latestText);
-        } else {
-          completer.completeError(Failure(FailureCode.validation, e.message));
-        }
-      }
-    });
     try {
-      await bridge.stopListening();
-      return await completer.future.timeout(
-        const Duration(milliseconds: 900),
-        onTimeout: () => latestText,
+      final bridge = _speechBridge;
+      if (viaWav) {
+        final wavBytes = await bridge.stopWavRecording();
+        final ocrSvc = await container.read(ocrServiceProvider.future);
+        final speechCfg = await ocrSvc.getSpeechConfig();
+        final transcriber = container.read(speechTranscriberProvider);
+        final text = await transcriber.transcribeWav(
+          wavBytes,
+          config: speechCfg,
+        );
+        return _VoicePromotedOutcome.recorded(text);
+      }
+      final completer = Completer<String>();
+      String latestText = fallbackLiveTranscript;
+      final subPartial = bridge.onSpeechPartial.listen((t) {
+        if (t.trim().isNotEmpty) latestText = t.trim();
+      });
+      late final StreamSubscription<String> subFinal;
+      late final StreamSubscription<SpeechErrorEvent> subErr;
+      subFinal = bridge.onSpeechFinal.listen((t) {
+        if (t.trim().isNotEmpty) latestText = t.trim();
+        if (!completer.isCompleted) completer.complete(latestText);
+      });
+      subErr = bridge.onSpeechError.listen((e) {
+        if (!completer.isCompleted) {
+          if (latestText.trim().isNotEmpty) {
+            completer.complete(latestText);
+          } else {
+            completer.completeError(
+              Failure(
+                e.code.contains('PERMISSION')
+                    ? FailureCode.permissionDenied
+                    : (e.code.contains('UNSUPPORTED')
+                          ? FailureCode.unsupportedCapability
+                          : FailureCode.validation),
+                e.message,
+              ),
+            );
+          }
+        }
+      });
+      try {
+        await bridge.stopListening();
+        final text = await completer.future.timeout(
+          const Duration(milliseconds: 900),
+          onTimeout: () => latestText,
+        );
+        return _VoicePromotedOutcome.recorded(text);
+      } finally {
+        await subPartial.cancel();
+        await subFinal.cancel();
+        await subErr.cancel();
+      }
+    } on Failure catch (f) {
+      return _VoicePromotedOutcome.failed(
+        f.message,
+        showEngineSettingsShortcut:
+            f.code == FailureCode.permissionDenied ||
+            f.code == FailureCode.unsupportedCapability,
       );
-    } finally {
-      await subPartial.cancel();
-      await subFinal.cancel();
-      await subErr.cancel();
+    } catch (e) {
+      return _VoicePromotedOutcome.failed(safeMessage(e));
     }
   }
 
   Future<void> _finishCaptureAndParse() async {
     if (_startingCapture && !_recording) {
-      await _cancelCapture(customInfoMessage: '说话时间过短，请按住麦克风说话后松开');
-      if (mounted && widget.onPromoteTranscriptToRoute != null) {
-        widget.onPromoteTranscriptToRoute!(Future<String>.value(''));
+      const shortMsg = '说话时间过短，请按住麦克风说话后松开';
+      await _cancelCapture(customInfoMessage: shortMsg);
+      if (mounted && widget.onPromoteOutcomeToRoute != null) {
+        _emitPromoteOutcome(
+          Future<_VoicePromotedOutcome>.value(
+            const _VoicePromotedOutcome.tooShort(shortMsg),
+          ),
+        );
       }
       return;
     }
@@ -1082,14 +1272,14 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
       _error = null;
     });
 
-    if (widget.onPromoteTranscriptToRoute != null) {
+    if (widget.onPromoteOutcomeToRoute != null) {
       final container = ProviderScope.containerOf(context, listen: false);
-      final future = _collectFinalTranscriptFromBridge(
+      final future = _collectPromotedOutcomeFromBridge(
         container: container,
         viaWav: viaWav,
         fallbackLiveTranscript: fallbackLive,
       );
-      widget.onPromoteTranscriptToRoute!(future);
+      _emitPromoteOutcome(future);
       return;
     }
 
@@ -2184,8 +2374,15 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
   @override
   Widget build(BuildContext context) {
     ref.listen<AppLockSessionState>(appLockSessionProvider, (prev, next) {
-      if (next.isLocked && _captureActive) {
-        unawaited(_cancelCapture());
+      if (next.isLocked) {
+        if (widget.onPromoteOutcomeToRoute != null &&
+            widget.holdSession != null) {
+          widget.holdSession!.cancelHold();
+          return;
+        }
+        if (_captureActive) {
+          unawaited(_cancelCapture());
+        }
       }
     });
     ref.listen<AsyncValue<SpeechEngineConfig>>(speechEngineConfigProvider, (
