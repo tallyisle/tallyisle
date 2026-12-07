@@ -65,6 +65,32 @@ enum AutoBillPromptMode {
   }
 }
 
+/// Trigger mode when pressing and holding the navigation `+` button (`F-020`).
+enum VoiceLongPressMode {
+  /// Press and hold `+` to start recording immediately; slide up to cancel,
+  /// release to stop recording and parse.
+  holdToTalk('holdToTalk', '按住直接录音'),
+
+  /// Long-press `+` triggers haptic feedback and opens the standby voice sheet
+  /// without auto-opening the microphone.
+  openSheetFirst('openSheetFirst', '弹出面板再录');
+
+  const VoiceLongPressMode(this.wireKey, this.label);
+
+  final String wireKey;
+  final String label;
+
+  static VoiceLongPressMode fromWireKey(Object? raw) {
+    final key = raw?.toString().trim().toLowerCase();
+    return switch (key) {
+      'opensheetfirst' ||
+      'open_sheet_first' => VoiceLongPressMode.openSheetFirst,
+      'holdtotalk' || 'hold_to_talk' => VoiceLongPressMode.holdToTalk,
+      _ => VoiceLongPressMode.holdToTalk,
+    };
+  }
+}
+
 const Set<String> _managedAutoBillSettingKeys = <String>{
   'v',
   'enableNotificationCapture',
@@ -77,6 +103,7 @@ const Set<String> _managedAutoBillSettingKeys = <String>{
   'excludedKeywords',
   'monitoredPackages',
   'voiceLongPressQuickRecord',
+  'voiceLongPressMode',
   'voiceAutoConfirmWhenComplete',
   'voiceKeepRawTranscriptRemark',
 };
@@ -93,6 +120,7 @@ final class AutoBillSettings {
     this.excludedKeywords = const [],
     this.monitoredPackages,
     this.voiceLongPressQuickRecord = false,
+    this.voiceLongPressMode = VoiceLongPressMode.holdToTalk,
     this.voiceAutoConfirmWhenComplete = false,
     this.voiceKeepRawTranscriptRemark = false,
     this.extraJson = const <String, Object?>{},
@@ -127,9 +155,13 @@ final class AutoBillSettings {
   /// e-commerce disabled; non-null => normalized list where `[]` is allowed).
   final List<String>? monitoredPackages;
 
-  /// Navigation `+` button press-and-hold opens WeChat-style Hold-to-Talk voice
-  /// bookkeeping (`false` by default; opt-in via Strategy & Permission Settings).
+  /// Navigation `+` button long-press voice bookkeeping master switch
+  /// (`false` by default; opt-in via Strategy & Permission Settings).
   final bool voiceLongPressQuickRecord;
+
+  /// Trigger strategy when [voiceLongPressQuickRecord] is enabled
+  /// ([VoiceLongPressMode.holdToTalk] by default).
+  final VoiceLongPressMode voiceLongPressMode;
 
   /// When `true` and all required elements + FX rates are complete, books voice
   /// bill immediately with an undo SnackBar (`false` by default).
@@ -155,18 +187,7 @@ final class AutoBillSettings {
     return effectiveMonitoredPackages.contains(trimmed);
   }
 
-  factory AutoBillSettings.parse(String? jsonText) {
-    if (jsonText == null || jsonText.trim().isEmpty) {
-      return const AutoBillSettings();
-    }
-    final Object? decoded;
-    try {
-      decoded = jsonDecode(jsonText);
-    } on FormatException {
-      return const AutoBillSettings();
-    }
-    if (decoded is! Map) return const AutoBillSettings();
-    final Map<Object?, Object?> map = decoded;
+  factory AutoBillSettings.fromJson(Map<Object?, Object?> map) {
     bool flag(String key, bool fallback) {
       final v = map[key];
       if (v is bool) return v;
@@ -207,6 +228,9 @@ final class AutoBillSettings {
           ? normalizeAutoBillMonitoredPackages(rawMonitored)
           : null,
       voiceLongPressQuickRecord: flag('voiceLongPressQuickRecord', false),
+      voiceLongPressMode: VoiceLongPressMode.fromWireKey(
+        map['voiceLongPressMode'],
+      ),
       voiceAutoConfirmWhenComplete: flag('voiceAutoConfirmWhenComplete', false),
       voiceKeepRawTranscriptRemark: flag('voiceKeepRawTranscriptRemark', false),
       extraJson: extra.isEmpty
@@ -215,11 +239,25 @@ final class AutoBillSettings {
     );
   }
 
-  String encode() {
+  factory AutoBillSettings.parse(String? jsonText) {
+    if (jsonText == null || jsonText.trim().isEmpty) {
+      return const AutoBillSettings();
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(jsonText);
+    } on FormatException {
+      return const AutoBillSettings();
+    }
+    if (decoded is! Map) return const AutoBillSettings();
+    return AutoBillSettings.fromJson(decoded);
+  }
+
+  Map<String, Object?> toJson() {
     final normalizedMonitored = normalizeAutoBillMonitoredPackages(
       monitoredPackages,
     );
-    return jsonEncode({
+    return <String, Object?>{
       for (final entry in extraJson.entries)
         if (!_managedAutoBillSettingKeys.contains(entry.key))
           entry.key: entry.value,
@@ -233,10 +271,13 @@ final class AutoBillSettings {
       'excludedKeywords': normalizeAutoBillExcludedKeywords(excludedKeywords),
       if (normalizedMonitored != null) 'monitoredPackages': normalizedMonitored,
       'voiceLongPressQuickRecord': voiceLongPressQuickRecord,
+      'voiceLongPressMode': voiceLongPressMode.wireKey,
       'voiceAutoConfirmWhenComplete': voiceAutoConfirmWhenComplete,
       'voiceKeepRawTranscriptRemark': voiceKeepRawTranscriptRemark,
-    });
+    };
   }
+
+  String encode() => jsonEncode(toJson());
 
   AutoBillSettings copyWith({
     bool? enableNotificationCapture,
@@ -249,6 +290,7 @@ final class AutoBillSettings {
     List<String>? monitoredPackages,
     bool resetMonitoredPackages = false,
     bool? voiceLongPressQuickRecord,
+    VoiceLongPressMode? voiceLongPressMode,
     bool? voiceAutoConfirmWhenComplete,
     bool? voiceKeepRawTranscriptRemark,
     Map<String, Object?>? extraJson,
@@ -272,6 +314,7 @@ final class AutoBillSettings {
               : this.monitoredPackages),
     voiceLongPressQuickRecord:
         voiceLongPressQuickRecord ?? this.voiceLongPressQuickRecord,
+    voiceLongPressMode: voiceLongPressMode ?? this.voiceLongPressMode,
     voiceAutoConfirmWhenComplete:
         voiceAutoConfirmWhenComplete ?? this.voiceAutoConfirmWhenComplete,
     voiceKeepRawTranscriptRemark:
@@ -326,6 +369,7 @@ final class AutoBillSettings {
           _keywordsEqual(excludedKeywords, other.excludedKeywords) &&
           _monitoredEqual(monitoredPackages, other.monitoredPackages) &&
           voiceLongPressQuickRecord == other.voiceLongPressQuickRecord &&
+          voiceLongPressMode == other.voiceLongPressMode &&
           voiceAutoConfirmWhenComplete == other.voiceAutoConfirmWhenComplete &&
           voiceKeepRawTranscriptRemark == other.voiceKeepRawTranscriptRemark &&
           _canonicalExtraJson(extraJson) ==
@@ -346,6 +390,7 @@ final class AutoBillSettings {
             normalizeAutoBillMonitoredPackages(monitoredPackages)!,
           ),
     voiceLongPressQuickRecord,
+    voiceLongPressMode,
     voiceAutoConfirmWhenComplete,
     voiceKeepRawTranscriptRemark,
     _canonicalExtraJson(extraJson),

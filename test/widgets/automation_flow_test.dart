@@ -497,7 +497,32 @@ void main() {
       );
       expect(autoBridge.lastSyncedConfig?.excludedKeywords, ['收款分析']);
 
-      // Monitored apps section: 4 categories (ecommerce 0/5 off by default), expand bank to toggle `cmb.pb`, then reset
+      // Monitored apps section: 4 categories (ecommerce 0/5 off by default), flat transparent rows (zero nested boxes or 展开/收起 pills), expand bank to toggle `cmb.pb`, then reset
+      final strategySheet = find.byKey(const Key('auto_bill_strategy_sheet'));
+      expect(
+        find.descendant(
+          of: strategySheet,
+          matching: find.byType(TallyFormTile),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: strategySheet, matching: find.text('展开')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: strategySheet, matching: find.text('收起')),
+        findsNothing,
+      );
+      final sheetScheme = Theme.of(tester.element(strategySheet)).colorScheme;
+      final nestedColor = tallyNestedSurfaceColor(sheetScheme);
+      final nestedMaterials = tester
+          .widgetList<Material>(
+            find.descendant(of: strategySheet, matching: find.byType(Material)),
+          )
+          .where((m) => m.color == nestedColor);
+      expect(nestedMaterials, isEmpty);
+
       expect(
         find.byKey(const Key('auto_bill_monitored_apps_section')),
         findsOneWidget,
@@ -2959,13 +2984,32 @@ void main() {
       await settle(tester);
       expect(find.byKey(const Key('custom_regex_rules_sheet')), findsNothing);
 
-      // Verify strategy settings sheet renders voice settings switches on mobile
+      // Verify strategy settings sheet renders voice settings switches & dual long-press mode selector flat inside card
       await tester.tap(find.byKey(const Key('auto_bill_tab_drafts')));
       await settle(tester);
       await tester.tap(
         find.byKey(const Key('auto_bill_open_strategy_sheet_button')),
       );
       await settle(tester);
+      // Custom regex flat row displays rule count + chevron without TallyFormTile
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('auto_bill_strategy_custom_regex_button')),
+          matching: find.text('1 条'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('auto_bill_strategy_custom_regex_button')),
+          matching: find.byIcon(Icons.chevron_right_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('voice-long-press-mode-segmented')),
+        findsNothing,
+      );
       final lpSwitch = find.byKey(
         const Key('auto_bill_voice_long_press_switch'),
       );
@@ -2975,10 +3019,49 @@ void main() {
       expect(tester.widget<SwitchListTile>(lpSwitch).value, isFalse);
       await tester.tap(lpSwitch);
       await settle(tester);
-      final updatedSettings = scopeContainer
+      var updatedSettings = scopeContainer
           .read(autoBillSettingsProvider)
           .value!;
       expect(updatedSettings.voiceLongPressQuickRecord, isTrue);
+      expect(updatedSettings.voiceLongPressMode, VoiceLongPressMode.holdToTalk);
+
+      final modeSegmented = find.byKey(
+        const Key('voice-long-press-mode-segmented'),
+      );
+      await tester.ensureVisible(modeSegmented);
+      await settle(tester);
+      expect(modeSegmented, findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('voice-long-press-mode-description')),
+            )
+            .data,
+        contains('立即开麦录音'),
+      );
+
+      // Switch to 弹出面板再录 -> persists VoiceLongPressMode.openSheetFirst and updates description
+      await tester.tap(find.text('弹出面板再录'));
+      await settle(tester);
+      updatedSettings = scopeContainer.read(autoBillSettingsProvider).value!;
+      expect(
+        updatedSettings.voiceLongPressMode,
+        VoiceLongPressMode.openSheetFirst,
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('voice-long-press-mode-description')),
+            )
+            .data,
+        contains('不自动开麦'),
+      );
+
+      // Switch back to 按住直接录音
+      await tester.tap(find.text('按住直接录音'));
+      await settle(tester);
+      updatedSettings = scopeContainer.read(autoBillSettingsProvider).value!;
+      expect(updatedSettings.voiceLongPressMode, VoiceLongPressMode.holdToTalk);
 
       await closeCleanly();
     },

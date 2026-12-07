@@ -5,6 +5,7 @@ import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -751,6 +752,79 @@ void main() {
       expect(speechBridge.cancelListeningCount, greaterThan(cancelsBefore));
       expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
       expect(find.byKey(const Key('editor-quick-save-btn')), findsNothing);
+
+      // 4. Switch to VoiceLongPressMode.openSheetFirst:
+      //    Long-press triggers mediumImpact haptic feedback and opens standby VoiceRecordSheet
+      //    WITHOUT starting mic; short tap still opens RecordEditorPage!
+      final haptics = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (
+            MethodCall call,
+          ) async {
+            if (call.method == 'HapticFeedback.vibrate') {
+              haptics.add('${call.arguments}');
+            }
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      // ignore: unawaited_futures
+      autoSvc.saveSettings(
+        commandId: 'switch-mobile-open-sheet-first',
+        settings: const AutoBillSettings(
+          voiceLongPressQuickRecord: true,
+          voiceLongPressMode: VoiceLongPressMode.openSheetFirst,
+        ),
+      );
+      await _settle(tester);
+
+      // Short tap still opens regular /record/new
+      await tester.tap(find.byKey(const Key('add-record')));
+      await _settle(tester);
+      expect(find.byKey(const Key('editor-quick-save-btn')), findsOneWidget);
+      expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
+      await tester.tap(find.byType(BackButton));
+      await _settle(tester);
+
+      // Long-press opens standby sheet without opening mic, stays open on release, then tap panel mic button records
+      haptics.clear();
+      final standbyHold = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('add-record'))),
+      );
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 80));
+      await _settle(tester);
+      expect(haptics, contains('HapticFeedbackType.mediumImpact'));
+      expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
+      expect(speechBridge.isListening, isFalse);
+      expect(speechBridge.isRecordingWav, isFalse);
+      expect(find.text('按住说话，或轻点开始录音'), findsOneWidget);
+
+      await standbyHold.up();
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
+      expect(find.byKey(const Key('editor-quick-save-btn')), findsNothing);
+      expect(speechBridge.isListening, isFalse);
+      expect(find.text('说话时间过短，请按住麦克风说话后松开'), findsNothing);
+      expect(find.text('未识别到有效语音内容，请靠近麦克风再试一次'), findsNothing);
+
+      // Tap mic button inside the standby sheet to start recording
+      speechBridge.autoFinalTranscriptOnStop = '晚饭吃面微信花了16块';
+      await tester.tap(find.byKey(const Key('voice_record_hold_button')));
+      await _settle(tester);
+      expect(speechBridge.isListening, isTrue);
+      await tester.tap(find.byKey(const Key('voice_record_finish_button')));
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_confirm_card')), findsOneWidget);
+      final standbyAmt = tester.widget<TextField>(
+        find.byKey(const Key('voice_confirm_amount_input')),
+      );
+      expect(standbyAmt.controller?.text, '16.00');
+      await tester.tapAt(const Offset(20, 10));
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
 
       await _tearDownWidgetDb(
         tester,

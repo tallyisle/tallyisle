@@ -158,9 +158,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         dense: true,
                         visualDensity: VisualDensity.compact,
                         contentPadding: const EdgeInsets.fromLTRB(14, 2, 12, 0),
-                        secondary: const _SettingsIconBadge(
-                          icon: Icons.account_balance_wallet_outlined,
-                        ),
                         title: const Text('首页展示净资产概览卡片'),
                         subtitle: const Text('明细顶部展示净资产与负债汇总'),
                         value: settings.showHomeAssetSummaryBanner,
@@ -177,9 +174,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         dense: true,
                         visualDensity: VisualDensity.compact,
                         contentPadding: const EdgeInsets.fromLTRB(14, 0, 12, 0),
-                        secondary: const _SettingsIconBadge(
-                          icon: Icons.donut_large_outlined,
-                        ),
                         title: const Text('首页展示本期预算进度'),
                         subtitle: const Text('明细顶部展示当期总预算进度'),
                         value: settings.showHomeBudgetCard,
@@ -194,9 +188,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         dense: true,
                         visualDensity: VisualDensity.compact,
                         contentPadding: const EdgeInsets.fromLTRB(14, 0, 12, 0),
-                        secondary: const _SettingsIconBadge(
-                          icon: Icons.tune_rounded,
-                        ),
                         title: const Text('首页显示余额调整记录'),
                         subtitle: const Text('流水中展示余额调整，不计入收支'),
                         value: settings.showBalanceChangeRecordOnHome,
@@ -213,9 +204,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         dense: true,
                         visualDensity: VisualDensity.compact,
                         contentPadding: const EdgeInsets.fromLTRB(14, 0, 12, 4),
-                        secondary: const _SettingsIconBadge(
-                          icon: Icons.notifications_none_rounded,
-                        ),
                         title: const Text('显示角标红点'),
                         subtitle: const Text('导航栏与待处理项展示提示角标'),
                         value: settings.showBadgeDots,
@@ -245,21 +233,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Row(
-                              children: [
-                                const _SettingsIconBadge(
-                                  icon: Icons.edit_note_rounded,
-                                ),
-                                const SizedBox(width: 14),
-                                Expanded(
-                                  child: Text(
-                                    '“记一笔”默认类型',
-                                    style: theme.textTheme.bodyLarge?.copyWith(
-                                      fontSize: 15,
-                                    ),
-                                  ),
-                                ),
-                              ],
+                            Text(
+                              '“记一笔”默认类型',
+                              style: theme.textTheme.bodyLarge?.copyWith(
+                                fontSize: 15,
+                              ),
                             ),
                             const SizedBox(height: 8),
                             SizedBox(
@@ -330,10 +308,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         key: const Key('setting_launch_quick_record_switch'),
                         dense: true,
                         visualDensity: VisualDensity.compact,
-                        contentPadding: const EdgeInsets.fromLTRB(14, 0, 12, 4),
-                        secondary: const _SettingsIconBadge(
-                          icon: Icons.bolt_outlined,
-                        ),
+                        contentPadding: const EdgeInsets.fromLTRB(14, 0, 12, 0),
                         title: const Text('启动时直接打开记账页'),
                         subtitle: const Text('冷启动直达记一笔，返回后回首页'),
                         value: settings.launchToQuickRecord,
@@ -343,31 +318,32 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                 settings.copyWith(launchToQuickRecord: val),
                               ),
                       ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                        child: TallyFormTile(
-                          key: const Key('nav_diy_toolbar_tile'),
-                          leading: const _SettingsIconBadge(
-                            icon: Icons.dashboard_customize_outlined,
-                          ),
-                          title: '记账工具栏自定义',
-                          subtitle: '调整工具栏顺序，管理模板、常用备注与预算提示',
-                          onTap: () {
-                            if (DesktopAdaptive.useCenteredModalDialog(
-                                  context,
-                                ) ||
-                                GoRouter.maybeOf(context) == null) {
-                              pushDesktopModalOrMaterialRoute<void>(
-                                context,
-                                maxWidth: 760,
-                                maxHeight: 700,
-                                child: const DiyToolbarSettingsPage(),
-                              );
-                            } else {
-                              context.push('/settings/diy-toolbar');
-                            }
-                          },
+                      ListTile(
+                        key: const Key('nav_diy_toolbar_tile'),
+                        dense: true,
+                        visualDensity: VisualDensity.compact,
+                        tileColor: Colors.transparent,
+                        contentPadding: const EdgeInsets.fromLTRB(14, 0, 14, 4),
+                        title: const Text('记账工具栏自定义'),
+                        subtitle: const Text('调整工具栏顺序，管理模板、常用备注与预算提示'),
+                        trailing: Icon(
+                          Icons.chevron_right_rounded,
+                          size: 20,
+                          color: theme.colorScheme.onSurfaceVariant,
                         ),
+                        onTap: () {
+                          if (DesktopAdaptive.useCenteredModalDialog(context) ||
+                              GoRouter.maybeOf(context) == null) {
+                            pushDesktopModalOrMaterialRoute<void>(
+                              context,
+                              maxWidth: 760,
+                              maxHeight: 700,
+                              child: const DiyToolbarSettingsPage(),
+                            );
+                          } else {
+                            context.push('/settings/diy-toolbar');
+                          }
+                        },
                       ),
                     ],
                   ),
@@ -386,21 +362,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Row(
-                          children: [
-                            const _SettingsIconBadge(
-                              icon: Icons.contrast_rounded,
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                '深浅色模式',
-                                style: theme.textTheme.titleSmall?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
+                        Text(
+                          '深浅色模式',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                         const SizedBox(height: 10),
                         SizedBox(
@@ -435,21 +401,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                           ),
                         ),
                         const SizedBox(height: 16),
-                        Row(
-                          children: [
-                            const _SettingsIconBadge(
-                              icon: Icons.palette_outlined,
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                '品牌与主题色板',
-                                style: theme.textTheme.titleSmall?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
+                        Text(
+                          '品牌与主题色板',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                         const SizedBox(height: 10),
                         LayoutBuilder(
@@ -540,28 +496,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           },
         ),
       ),
-    );
-  }
-}
-
-class _SettingsIconBadge extends StatelessWidget {
-  const _SettingsIconBadge({required this.icon});
-
-  final IconData icon;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final isDark = scheme.brightness == Brightness.dark;
-    return Container(
-      width: 32,
-      height: 32,
-      decoration: BoxDecoration(
-        color: scheme.primary.withValues(alpha: isDark ? 0.18 : 0.12),
-        borderRadius: BorderRadius.circular(9),
-      ),
-      alignment: Alignment.center,
-      child: Icon(icon, size: 18, color: scheme.primary),
     );
   }
 }
@@ -657,7 +591,7 @@ class _DesktopShortcutsCard extends StatelessWidget {
   }
 }
 
-/// Borderless 12dp swatch cell used by the 4x2 theme color grid.
+/// Flat transparent swatch item used by the 4x2 theme color grid.
 class _ThemeSwatchTile extends StatelessWidget {
   const _ThemeSwatchTile({
     super.key,
@@ -680,22 +614,14 @@ class _ThemeSwatchTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final nested = tallyNestedSurfaceColor(scheme);
-    final accent = color ?? scheme.primary;
-    final background = selected
-        ? Color.alphaBlend(
-            accent.withValues(
-              alpha: theme.brightness == Brightness.dark ? 0.28 : 0.16,
-            ),
-            nested,
-          )
-        : nested;
+    final ringColor = color ?? scheme.primary;
     final onDot = color == null
         ? scheme.onSurface
         : (ThemeData.estimateBrightnessForColor(color!) == Brightness.dark
               ? Colors.white
               : Colors.black87);
     const dotSize = 32.0;
+    const ringSize = 40.0;
     final dot = Container(
       width: dotSize,
       height: dotSize,
@@ -715,48 +641,74 @@ class _ThemeSwatchTile extends StatelessWidget {
                 ],
               )
             : null,
+        border: Border.all(
+          color: scheme.outline.withValues(alpha: 0.16),
+          width: 0.75,
+        ),
       ),
       child: selected
-          ? Icon(Icons.check_rounded, size: 20, color: onDot)
+          ? Icon(Icons.check_rounded, size: 18, color: onDot)
           : null,
     );
+    final customBadgeFill = theme.brightness == Brightness.dark
+        ? scheme.surfaceContainerHigh
+        : scheme.surface;
+
     return Semantics(
       button: true,
       selected: selected,
       label: label,
       child: Material(
-        color: background,
+        color: Colors.transparent,
         borderRadius: BorderRadius.circular(12),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
+          borderRadius: BorderRadius.circular(12),
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 SizedBox(
-                  width: dotSize + 4,
-                  height: dotSize + 4,
+                  width: ringSize,
+                  height: ringSize,
                   child: Stack(
                     clipBehavior: Clip.none,
                     alignment: Alignment.center,
                     children: [
-                      dot,
+                      Container(
+                        width: ringSize,
+                        height: ringSize,
+                        alignment: Alignment.center,
+                        decoration: selected
+                            ? BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(color: ringColor, width: 2),
+                              )
+                            : null,
+                        child: dot,
+                      ),
                       if (custom)
                         Positioned(
-                          right: -2,
-                          bottom: -2,
+                          right: 0,
+                          bottom: 0,
                           child: Container(
                             width: 16,
                             height: 16,
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
-                              color: scheme.surface,
+                              color: customBadgeFill,
+                              border: Border.all(
+                                color: scheme.outlineVariant.withValues(
+                                  alpha: 0.55,
+                                ),
+                                width: 0.75,
+                              ),
                             ),
                             child: Icon(
                               Icons.palette_outlined,
-                              size: 11,
+                              size: 10,
                               color: scheme.onSurfaceVariant,
                             ),
                           ),

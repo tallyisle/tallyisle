@@ -343,31 +343,26 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
     );
 
     String showHeaderVal(BigInt v) => headerHidden ? '***' : formatMinor(v);
-    Widget subMetricCell(String label, BigInt? v, Key key) => Expanded(
+    Widget cell(String label, BigInt? v, Key key) => Expanded(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
           children: [
             Text(
               label,
-              style: theme.textTheme.labelSmall?.copyWith(
+              style: theme.textTheme.labelMedium?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
-                fontWeight: FontWeight.w500,
               ),
             ),
-            const SizedBox(height: 3),
+            const SizedBox(height: 4),
             FittedBox(
               fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
               child: Text(
                 v == null ? '' : showHeaderVal(v),
                 key: key,
                 maxLines: 1,
                 softWrap: false,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontSize: 15,
+                style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.w600,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
@@ -582,7 +577,6 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
             required bool collapsed,
           }) {
             final scheme = theme.colorScheme;
-            final isDark = scheme.brightness == Brightness.dark;
             final subtotalText = formatAssetGroupSubtotal(
               groupAccounts: items.map(_overviewAccountOf),
               rates: rateTable,
@@ -601,23 +595,6 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                     Expanded(
                       child: Row(
                         children: [
-                          Container(
-                            width: 24,
-                            height: 24,
-                            decoration: BoxDecoration(
-                              color: scheme.primary.withValues(
-                                alpha: isDark ? 0.18 : 0.11,
-                              ),
-                              borderRadius: BorderRadius.circular(7),
-                            ),
-                            alignment: Alignment.center,
-                            child: Icon(
-                              _assetGroupIcon(groupKey),
-                              size: 14,
-                              color: scheme.primary,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
                           Flexible(
                             child: Text(
                               title,
@@ -653,28 +630,6 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                               ),
                             ),
                           ),
-                          if (collapsed) ...[
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 1.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: tallyNestedSurfaceColor(scheme),
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Text(
-                                '已收起',
-                                maxLines: 1,
-                                softWrap: false,
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  fontSize: 10.5,
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ],
                         ],
                       ),
                     ),
@@ -982,78 +937,27 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                       clipBehavior: Clip.antiAlias,
                       shape: cardShape,
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+                        padding: const EdgeInsets.symmetric(vertical: 16),
                         child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Text(
-                              '净资产',
-                              style: theme.textTheme.labelMedium?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Align(
-                              alignment: Alignment.centerLeft,
-                              child: FittedBox(
-                                fit: BoxFit.scaleDown,
-                                alignment: Alignment.centerLeft,
-                                child: Text(
-                                  overview == null
-                                      ? ''
-                                      : showHeaderVal(overview.netAsset),
-                                  key: const Key('net-asset'),
-                                  maxLines: 1,
-                                  softWrap: false,
-                                  style: theme.textTheme.headlineSmall
-                                      ?.copyWith(
-                                        fontSize: 24,
-                                        fontWeight: FontWeight.w700,
-                                        fontFeatures: const [
-                                          FontFeature.tabularFigures(),
-                                        ],
-                                      ),
+                            Row(
+                              children: [
+                                cell(
+                                  '净资产',
+                                  overview?.netAsset,
+                                  const Key('net-asset'),
                                 ),
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 10,
-                              ),
-                              decoration: BoxDecoration(
-                                color: tallyNestedSurfaceColor(
-                                  theme.colorScheme,
+                                cell(
+                                  '总资产',
+                                  overview?.totalAsset,
+                                  const Key('total-asset'),
                                 ),
-                                borderRadius: BorderRadius.circular(
-                                  kTallyNestedRadius,
+                                cell(
+                                  '总负债',
+                                  overview?.totalLiabilities,
+                                  const Key('total-liabilities'),
                                 ),
-                              ),
-                              child: Row(
-                                children: [
-                                  subMetricCell(
-                                    '总资产',
-                                    overview?.totalAsset,
-                                    const Key('total-asset'),
-                                  ),
-                                  Container(
-                                    width: 1,
-                                    height: 24,
-                                    margin: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                    ),
-                                    color: theme.colorScheme.outlineVariant
-                                        .withValues(alpha: 0.4),
-                                  ),
-                                  subMetricCell(
-                                    '总负债',
-                                    overview?.totalLiabilities,
-                                    const Key('total-liabilities'),
-                                  ),
-                                ],
-                              ),
+                              ],
                             ),
                             if (overview != null &&
                                 overview.missingRates.isNotEmpty)
@@ -1070,40 +974,45 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                         ),
                       ),
                     ),
-                    Padding(
+                    Card(
                       key: const Key('assets-quick-bar'),
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-                      child: Material(
-                        color: Colors.transparent,
+                      margin: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                      elevation: 0,
+                      surfaceTintColor: Colors.transparent,
+                      color: cardColor,
+                      clipBehavior: Clip.antiAlias,
+                      shape: cardShape,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 8,
+                        ),
                         child: Row(
                           children: [
                             _AssetQuickEntryItem(
                               itemKey: const Key('assets-quick-debts'),
                               icon: Icons.swap_horiz_rounded,
                               label: '借贷管理',
-                              pillColor: cardColor,
                               onTap: () => _pushFullPageOrModal(
                                 '/debts',
                                 () => const DebtPage(),
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 6),
                             _AssetQuickEntryItem(
                               itemKey: const Key('assets-quick-installments'),
                               icon: Icons.calendar_view_month_rounded,
                               label: '分期管理',
-                              pillColor: cardColor,
                               onTap: () => _pushFullPageOrModal(
                                 '/installments',
                                 () => const InstallmentPage(),
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 6),
                             _AssetQuickEntryItem(
                               itemKey: const Key('assets-quick-deposits'),
                               icon: Icons.lock_clock_rounded,
                               label: '定期存款',
-                              pillColor: cardColor,
                               onTap: () => _pushFullPageOrModal(
                                 '/deposits',
                                 () =>
@@ -1225,17 +1134,15 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
               if (archivedAssets.isNotEmpty)
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: const EdgeInsets.only(top: 14),
+                    padding: const EdgeInsets.only(top: 12),
                     child: Center(
-                      child: TallySoftButton.icon(
+                      child: TextButton(
                         key: const Key('toggle-hidden-assets'),
-                        compact: true,
                         onPressed: () => showArchivedAssetsSheet(
                           context,
                           hiddenAmounts: hidden,
                         ),
-                        icon: const Icon(Icons.inventory_2_outlined, size: 16),
-                        label: Text('已归档账户（${archivedAssets.length}） ›'),
+                        child: Text('已归档账户（${archivedAssets.length}） ›'),
                       ),
                     ),
                   ),
@@ -1338,7 +1245,6 @@ class _AssetDisplaySettingsPanelState
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final isDark = scheme.brightness == Brightness.dark;
     final isDialog = DesktopAdaptive.useCenteredModalDialog(context);
     final streamPrefs = ref.watch(assetListDisplayPrefsProvider).value;
     final prefs = _localPrefs ?? streamPrefs ?? AssetListDisplayPrefs.defaults;
@@ -1349,7 +1255,6 @@ class _AssetDisplaySettingsPanelState
         .where((a) => a.status == AssetStatus.active)
         .toList(growable: false);
     final cardBg = _tonalCardColor(theme);
-    final nestedBg = tallyNestedSurfaceColor(scheme);
 
     final trimmedQuery = _searchQuery.trim().toLowerCase();
     final filteredAssets = trimmedQuery.isEmpty
@@ -1456,6 +1361,7 @@ class _AssetDisplaySettingsPanelState
                     ),
                   ),
                   Material(
+                    key: const Key('asset-display-group-card'),
                     color: cardBg,
                     borderRadius: BorderRadius.circular(kTallyCardRadius),
                     clipBehavior: Clip.antiAlias,
@@ -1468,7 +1374,7 @@ class _AssetDisplaySettingsPanelState
                           shrinkWrap: true,
                           physics: const NeverScrollableScrollPhysics(),
                           buildDefaultDragHandles: false,
-                          padding: const EdgeInsets.only(top: 4),
+                          padding: const EdgeInsets.only(top: 6, bottom: 2),
                           itemCount: prefs.groupOrder.length,
                           onReorderItem: (oldIndex, newIndex) {
                             if (oldIndex == newIndex) return;
@@ -1486,30 +1392,17 @@ class _AssetDisplaySettingsPanelState
                                 index: index,
                                 child: Padding(
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 8,
+                                    horizontal: 16,
+                                    vertical: 9,
                                   ),
                                   child: Row(
                                     children: [
-                                      Container(
-                                        width: 28,
-                                        height: 28,
-                                        decoration: BoxDecoration(
-                                          color: scheme.primary.withValues(
-                                            alpha: isDark ? 0.18 : 0.12,
-                                          ),
-                                          borderRadius: BorderRadius.circular(
-                                            8,
-                                          ),
-                                        ),
-                                        alignment: Alignment.center,
-                                        child: Icon(
-                                          _assetGroupIcon(groupKey),
-                                          size: 16,
-                                          color: scheme.primary,
-                                        ),
+                                      Icon(
+                                        _assetGroupIcon(groupKey),
+                                        size: 18,
+                                        color: scheme.primary,
                                       ),
-                                      const SizedBox(width: 10),
+                                      const SizedBox(width: 12),
                                       Expanded(
                                         child: Text(
                                           _assetGroupTitle(groupKey),
@@ -1545,28 +1438,22 @@ class _AssetDisplaySettingsPanelState
                             );
                           },
                         ),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
-                          child: Material(
-                            color: nestedBg,
-                            borderRadius: BorderRadius.circular(
-                              kTallyNestedRadius,
-                            ),
-                            clipBehavior: Clip.antiAlias,
-                            child: SwitchListTile(
-                              key: const Key('toggle-collapse-zero-assets'),
-                              dense: true,
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 2,
-                              ),
-                              title: const Text('折叠余额为 0 的闲置账户'),
-                              subtitle: const Text('收起余额与待还均为 0 的账户，不影响分组小计'),
-                              value: prefs.collapseZeroBalanceAssets,
-                              onChanged: (v) => _apply(
-                                prefs.copyWith(collapseZeroBalanceAssets: v),
-                              ),
-                            ),
+                        const SizedBox(height: 4),
+                        SwitchListTile(
+                          key: const Key('toggle-collapse-zero-assets'),
+                          tileColor: Colors.transparent,
+                          dense: true,
+                          contentPadding: const EdgeInsets.fromLTRB(
+                            16,
+                            2,
+                            12,
+                            6,
+                          ),
+                          title: const Text('折叠余额为 0 的闲置账户'),
+                          subtitle: const Text('收起余额与待还均为 0 的账户，不影响分组小计'),
+                          value: prefs.collapseZeroBalanceAssets,
+                          onChanged: (v) => _apply(
+                            prefs.copyWith(collapseZeroBalanceAssets: v),
                           ),
                         ),
                       ],
@@ -1606,40 +1493,37 @@ class _AssetDisplaySettingsPanelState
                     ),
                   ),
                   Material(
+                    key: const Key('asset-display-privacy-card'),
                     color: cardBg,
                     borderRadius: BorderRadius.circular(kTallyCardRadius),
                     clipBehavior: Clip.antiAlias,
                     child: Padding(
-                      padding: const EdgeInsets.all(10),
+                      padding: const EdgeInsets.symmetric(vertical: 6),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Material(
-                            color: nestedBg,
-                            borderRadius: BorderRadius.circular(
-                              kTallyNestedRadius,
+                          SwitchListTile(
+                            key: const Key('toggle-hide-asset-header'),
+                            tileColor: Colors.transparent,
+                            dense: true,
+                            contentPadding: const EdgeInsets.fromLTRB(
+                              16,
+                              2,
+                              12,
+                              2,
                             ),
-                            clipBehavior: Clip.antiAlias,
-                            child: SwitchListTile(
-                              key: const Key('toggle-hide-asset-header'),
-                              dense: true,
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 2,
-                              ),
-                              title: const Text('隐藏顶部净资产概览金额'),
-                              subtitle: const Text('将净资产、总资产与总负债显示为 ***'),
-                              value: prefs.hideOverviewHeader,
-                              onChanged: (v) =>
-                                  _apply(prefs.copyWith(hideOverviewHeader: v)),
-                            ),
+                            title: const Text('隐藏顶部净资产概览金额'),
+                            subtitle: const Text('将净资产、总资产与总负债显示为 ***'),
+                            value: prefs.hideOverviewHeader,
+                            onChanged: (v) =>
+                                _apply(prefs.copyWith(hideOverviewHeader: v)),
                           ),
                           if (activeAssets.isNotEmpty) ...[
-                            const SizedBox(height: 10),
+                            const SizedBox(height: 6),
                             Padding(
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 4,
+                                horizontal: 16,
                               ),
                               child: Text(
                                 '点按账户可单独隐藏金额，所属分组小计同步隐藏',
@@ -1649,46 +1533,54 @@ class _AssetDisplaySettingsPanelState
                               ),
                             ),
                             if (activeAssets.length > 8) ...[
-                              const SizedBox(height: 8),
-                              SizedBox(
-                                height: 40,
-                                child: TextField(
-                                  key: const Key('asset-hide-search-input'),
-                                  controller: _searchCtrl,
-                                  maxLines: 1,
-                                  onChanged: (v) =>
-                                      setState(() => _searchQuery = v),
-                                  decoration: InputDecoration(
-                                    hintText: '搜索账户名称…',
-                                    prefixIcon: const Icon(
-                                      Icons.search_rounded,
-                                      size: 18,
-                                    ),
-                                    suffixIcon: _searchQuery.isEmpty
-                                        ? null
-                                        : IconButton(
-                                            visualDensity:
-                                                VisualDensity.compact,
-                                            tooltip: '清空搜索',
-                                            onPressed: () {
-                                              _searchCtrl.clear();
-                                              setState(() => _searchQuery = '');
-                                            },
-                                            icon: const Icon(
-                                              Icons.cancel_rounded,
-                                              size: 16,
+                              const SizedBox(height: 10),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                ),
+                                child: SizedBox(
+                                  height: 40,
+                                  child: TextField(
+                                    key: const Key('asset-hide-search-input'),
+                                    controller: _searchCtrl,
+                                    maxLines: 1,
+                                    onChanged: (v) =>
+                                        setState(() => _searchQuery = v),
+                                    decoration: InputDecoration(
+                                      hintText: '搜索账户名称…',
+                                      prefixIcon: const Icon(
+                                        Icons.search_rounded,
+                                        size: 18,
+                                      ),
+                                      suffixIcon: _searchQuery.isEmpty
+                                          ? null
+                                          : IconButton(
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              tooltip: '清空搜索',
+                                              onPressed: () {
+                                                _searchCtrl.clear();
+                                                setState(
+                                                  () => _searchQuery = '',
+                                                );
+                                              },
+                                              icon: const Icon(
+                                                Icons.cancel_rounded,
+                                                size: 16,
+                                              ),
                                             ),
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 8,
                                           ),
-                                    contentPadding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 8,
+                                      isDense: true,
                                     ),
-                                    isDense: true,
                                   ),
                                 ),
                               ),
                             ],
-                            const SizedBox(height: 8),
+                            const SizedBox(height: 6),
                             if (filteredAssets.isEmpty)
                               Padding(
                                 padding: const EdgeInsets.symmetric(
@@ -1708,9 +1600,9 @@ class _AssetDisplaySettingsPanelState
                                     .isNotEmpty) ...[
                                   Padding(
                                     padding: const EdgeInsets.fromLTRB(
-                                      6,
-                                      6,
-                                      6,
+                                      16,
+                                      10,
+                                      16,
                                       4,
                                     ),
                                     child: Text(
@@ -1722,31 +1614,15 @@ class _AssetDisplaySettingsPanelState
                                           ),
                                     ),
                                   ),
-                                  Material(
-                                    color: nestedBg,
-                                    borderRadius: BorderRadius.circular(
-                                      kTallyNestedRadius,
+                                  for (final a in groupedAccounts[gKey]!)
+                                    _SingleAssetHideRow(
+                                      rowKey: Key('toggle-hide-asset-${a.id}'),
+                                      asset: a,
+                                      isHidden: prefs.hiddenAmountAssetIds
+                                          .contains(a.id),
+                                      onTap: () =>
+                                          _apply(prefs.toggleAssetHidden(a.id)),
                                     ),
-                                    clipBehavior: Clip.antiAlias,
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        for (final a in groupedAccounts[gKey]!)
-                                          _SingleAssetHideRow(
-                                            rowKey: Key(
-                                              'toggle-hide-asset-${a.id}',
-                                            ),
-                                            asset: a,
-                                            isHidden: prefs.hiddenAmountAssetIds
-                                                .contains(a.id),
-                                            onTap: () => _apply(
-                                              prefs.toggleAssetHidden(a.id),
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(height: 4),
                                 ],
                           ],
                         ],
@@ -1780,6 +1656,7 @@ class _SingleAssetHideRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final isDark = scheme.brightness == Brightness.dark;
     return Semantics(
       button: true,
       toggled: isHidden,
@@ -1788,7 +1665,7 @@ class _SingleAssetHideRow extends StatelessWidget {
         key: rowKey,
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
           child: Row(
             children: [
               AssetIconAvatar(
@@ -1812,44 +1689,41 @@ class _SingleAssetHideRow extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 140),
-                padding: EdgeInsets.symmetric(
-                  horizontal: isHidden ? 9 : 7,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: isHidden
-                      ? scheme.primaryContainer
-                      : scheme.surface.withValues(alpha: 0.65),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      isHidden
-                          ? Icons.visibility_off_rounded
-                          : Icons.visibility_outlined,
-                      size: 15,
-                      color: isHidden
-                          ? scheme.onPrimaryContainer
-                          : scheme.onSurfaceVariant.withValues(alpha: 0.72),
+              if (isHidden)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: scheme.primaryContainer.withValues(
+                      alpha: isDark ? 0.55 : 0.72,
                     ),
-                    if (isHidden) ...[
-                      const SizedBox(width: 4),
-                      Text(
-                        '已隐藏',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: scheme.onPrimaryContainer,
-                        ),
-                      ),
-                    ],
-                  ],
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '已隐藏',
+                    maxLines: 1,
+                    softWrap: false,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                      color: scheme.onPrimaryContainer,
+                    ),
+                  ),
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 2,
+                  ),
+                  child: Icon(
+                    Icons.visibility_outlined,
+                    size: 16,
+                    color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
+                  ),
                 ),
-              ),
             ],
           ),
         ),
@@ -2394,22 +2268,16 @@ class _DesktopAssetTileState extends State<_DesktopAssetTile> {
                         index: widget.index,
                         child: MouseRegion(
                           cursor: SystemMouseCursors.grab,
-                          child: AnimatedOpacity(
-                            duration: const Duration(milliseconds: 140),
-                            opacity: (_hovered || widget.standaloneManagement)
-                                ? 1.0
-                                : 0.0,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 2,
-                                vertical: 6,
-                              ),
-                              child: Icon(
-                                Icons.drag_handle_rounded,
-                                key: Key('asset-drag-handle-${asset.id}'),
-                                size: 18,
-                                color: scheme.outline,
-                              ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 2,
+                              vertical: 6,
+                            ),
+                            child: Icon(
+                              Icons.drag_handle_rounded,
+                              key: Key('asset-drag-handle-${asset.id}'),
+                              size: 18,
+                              color: scheme.outline,
                             ),
                           ),
                         ),
@@ -2672,53 +2540,45 @@ class _AssetQuickEntryItem extends StatelessWidget {
     required this.itemKey,
     required this.icon,
     required this.label,
-    required this.pillColor,
     required this.onTap,
   });
 
   final Key itemKey;
   final IconData icon;
   final String label;
-  final Color pillColor;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Expanded(
-      child: Ink(
-        decoration: BoxDecoration(
-          color: pillColor,
-          borderRadius: BorderRadius.circular(kTallyNestedRadius),
-        ),
-        child: InkWell(
-          key: itemKey,
-          borderRadius: BorderRadius.circular(kTallyNestedRadius),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 11),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(icon, size: 16, color: scheme.primary),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      softWrap: false,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w500,
-                        color: scheme.onSurface,
-                      ),
+      child: InkWell(
+        key: itemKey,
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 16, color: scheme.primary),
+              const SizedBox(width: 6),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      color: scheme.onSurface,
                     ),
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),

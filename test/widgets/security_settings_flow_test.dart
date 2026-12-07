@@ -14,6 +14,7 @@ import 'package:tallyisle/data/settings/app_settings_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/app_lock_rules.dart';
 import 'package:tallyisle/domain/rules/app_settings_rules.dart';
+import 'package:tallyisle/features/common/common.dart';
 import 'package:tallyisle/features/receipt/diy_toolbar_settings_page.dart';
 import 'package:tallyisle/features/security/app_lock_gate.dart';
 import 'package:tallyisle/features/security/app_lock_providers.dart';
@@ -756,6 +757,150 @@ void main() {
       expect(cashRow.balanceMinor, BigInt.from(6000));
       expect(creditRow.balanceMinor, BigInt.from(-25000));
       expect(creditRow.initMoneyMinor, BigInt.from(2000000));
+
+      await closeCleanly();
+    },
+  );
+
+  testWidgets(
+    'SettingsPage removes icon badges, flattens DIY toolbar row, and renders transparent swatches with selected outer ring in Light & Dark',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final (db, closeCleanly) = openTestDb(tester);
+      final settingsService = AppSettingsService(db);
+
+      bool hasSelectionRing(Finder swatchFinder, Color expectedColor) {
+        final containers = tester.widgetList<Container>(
+          find.descendant(of: swatchFinder, matching: find.byType(Container)),
+        );
+        return containers.any((c) {
+          final dec = c.decoration;
+          if (dec is! BoxDecoration || dec.shape != BoxShape.circle) {
+            return false;
+          }
+          final border = dec.border;
+          if (border is! Border) return false;
+          return border.top.width == 2 && border.top.color == expectedColor;
+        });
+      }
+
+      for (final brightness in const <Brightness>[
+        Brightness.light,
+        Brightness.dark,
+      ]) {
+        await tester.pumpWidget(
+          ProviderScope(
+            key: ValueKey<Brightness>(brightness),
+            retry: (_, _) => null,
+            overrides: [databaseProvider.overrideWith((ref) async => db)],
+            child: MaterialApp(
+              theme: ThemeData(
+                colorScheme: ColorScheme.fromSeed(
+                  seedColor: const Color(0xFF138EAA),
+                  brightness: brightness,
+                ),
+                useMaterial3: true,
+              ),
+              home: const SettingsPage(),
+            ),
+          ),
+        );
+        await settle(tester);
+
+        // 1. All repeated 32x32 icon badges and old badge icons are gone.
+        for (final removedIcon in const <IconData>[
+          Icons.account_balance_wallet_outlined,
+          Icons.donut_large_outlined,
+          Icons.tune_rounded,
+          Icons.notifications_none_rounded,
+          Icons.edit_note_rounded,
+          Icons.bolt_outlined,
+          Icons.dashboard_customize_outlined,
+          Icons.contrast_rounded,
+        ]) {
+          expect(find.byIcon(removedIcon), findsNothing);
+        }
+        // Only the custom swatch corner badge uses Icons.palette_outlined.
+        expect(find.byIcon(Icons.palette_outlined), findsOneWidget);
+
+        for (final switchKey in const <Key>[
+          Key('setting_show_asset_banner_switch'),
+          Key('setting_show_budget_card_switch'),
+          Key('setting_show_balance_change_switch'),
+          Key('setting_show_badge_dots_switch'),
+          Key('setting_launch_quick_record_switch'),
+        ]) {
+          final tile = tester.widget<SwitchListTile>(find.byKey(switchKey));
+          expect(tile.secondary, isNull);
+        }
+
+        // 2. DIY toolbar entry is a transparent flat ListTile with right chevron.
+        expect(find.byType(TallyFormTile), findsNothing);
+        final diyTileFinder = find.byKey(const Key('nav_diy_toolbar_tile'));
+        expect(diyTileFinder, findsOneWidget);
+        final diyListTile = tester.widget<ListTile>(diyTileFinder);
+        expect(diyListTile.tileColor, Colors.transparent);
+        expect(
+          find.descendant(
+            of: diyTileFinder,
+            matching: find.byIcon(Icons.chevron_right_rounded),
+          ),
+          findsOneWidget,
+        );
+
+        // 3. All 8 theme swatches are transparent (no nested gray box fill).
+        for (final preset in themeSeedPresets) {
+          final swatch = find.byKey(Key('theme_preset_${preset.hex}'));
+          final material = tester.widget<Material>(
+            find.descendant(of: swatch, matching: find.byType(Material)).first,
+          );
+          expect(material.color, Colors.transparent);
+        }
+        final customSwatch = find.byKey(const Key('theme_custom_hex_chip'));
+        final customMaterial = tester.widget<Material>(
+          find
+              .descendant(of: customSwatch, matching: find.byType(Material))
+              .first,
+        );
+        expect(customMaterial.color, Colors.transparent);
+        expect(tester.takeException(), isNull);
+      }
+
+      // 4. Verify exclusive same-color outer ring moves across preset & custom selection.
+      final defaultSwatch = find.byKey(const Key('theme_preset_138EAA'));
+      final forestSwatch = find.byKey(const Key('theme_preset_2E7D32'));
+      final customSwatch = find.byKey(const Key('theme_custom_hex_chip'));
+
+      expect(hasSelectionRing(defaultSwatch, const Color(0xFF138EAA)), isTrue);
+      expect(hasSelectionRing(forestSwatch, const Color(0xFF2E7D32)), isFalse);
+
+      await tester.tap(forestSwatch);
+      await settle(tester);
+
+      expect(hasSelectionRing(defaultSwatch, const Color(0xFF138EAA)), isFalse);
+      expect(hasSelectionRing(forestSwatch, const Color(0xFF2E7D32)), isTrue);
+      final afterPreset = await tester.runAsync(settingsService.getSettings);
+      expect(afterPreset!.themeSeedHex, '2E7D32');
+
+      // Apply custom color #8E24AA -> custom swatch displays #8E24AA outer ring.
+      await tester.tap(customSwatch);
+      await settle(tester);
+      await tester.enterText(
+        find.byKey(const Key('theme_custom_hex_input')),
+        '#8E24AA',
+      );
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const Key('theme_custom_hex_confirm_button')),
+      );
+      await settle(tester);
+
+      expect(hasSelectionRing(forestSwatch, const Color(0xFF2E7D32)), isFalse);
+      expect(hasSelectionRing(customSwatch, const Color(0xFF8E24AA)), isTrue);
+      final afterCustom = await tester.runAsync(settingsService.getSettings);
+      expect(afterCustom!.themeSeedHex, '8E24AA');
 
       await closeCleanly();
     },

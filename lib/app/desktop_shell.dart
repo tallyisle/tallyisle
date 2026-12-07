@@ -9,6 +9,7 @@ import 'package:go_router/go_router.dart';
 import '../domain/model/codes.dart';
 import '../domain/rules/app_settings_rules.dart';
 import '../domain/rules/cloud_sync_rules.dart';
+import '../domain/rules/smart_bill_nlp_rules.dart' show VoiceLongPressMode;
 import '../features/automation/automation_providers.dart'
     show
         autoBillDraftCountProvider,
@@ -702,6 +703,11 @@ class _DesktopNavigationScaffoldState
         (a) => a.value?.voiceLongPressQuickRecord ?? false,
       ),
     );
+    final voiceLongPressMode = ref.watch(
+      autoBillSettingsProvider.select(
+        (a) => a.value?.voiceLongPressMode ?? VoiceLongPressMode.holdToTalk,
+      ),
+    );
     final appLocked = ref.watch(
       appLockSessionProvider.select((s) => s.isLocked),
     );
@@ -746,6 +752,7 @@ class _DesktopNavigationScaffoldState
                         onSwitchBook: _handleSwitchBook,
                         onAddRecord: () => openNewRecordEntry(context, ref),
                         holdVoiceAddEnabled: holdVoiceAddEnabled,
+                        voiceLongPressMode: voiceLongPressMode,
                         onSelectBranch: _goBranch,
                         onSelectPinned: _openPinnedWorkspace,
                         onCustomizePinned: () =>
@@ -768,6 +775,7 @@ class _DesktopNavigationScaffoldState
                         onSwitchBook: _handleSwitchBook,
                         onAddRecord: () => openNewRecordEntry(context, ref),
                         holdVoiceAddEnabled: holdVoiceAddEnabled,
+                        voiceLongPressMode: voiceLongPressMode,
                         onSelectBranch: _goBranch,
                         onSelectPinned: _openPinnedWorkspace,
                         onCustomizePinned: () =>
@@ -1325,6 +1333,7 @@ class _ExpandedDesktopSidebar extends StatelessWidget {
     required this.onSwitchBook,
     required this.onAddRecord,
     this.holdVoiceAddEnabled = false,
+    this.voiceLongPressMode = VoiceLongPressMode.holdToTalk,
     required this.onSelectBranch,
     required this.onSelectPinned,
     required this.onCustomizePinned,
@@ -1346,6 +1355,7 @@ class _ExpandedDesktopSidebar extends StatelessWidget {
   final VoidCallback onSwitchBook;
   final VoidCallback onAddRecord;
   final bool holdVoiceAddEnabled;
+  final VoiceLongPressMode voiceLongPressMode;
   final ValueChanged<int> onSelectBranch;
   final ValueChanged<String> onSelectPinned;
   final VoidCallback onCustomizePinned;
@@ -1437,6 +1447,7 @@ class _ExpandedDesktopSidebar extends StatelessWidget {
                     : null,
                 child: VoiceHoldAddRecordRegion(
                   enabled: holdVoiceAddEnabled,
+                  mode: voiceLongPressMode,
                   child: FilledButton(
                     key: const Key('add-record'),
                     onPressed: onAddRecord,
@@ -1701,6 +1712,7 @@ class _CompactDesktopRail extends StatelessWidget {
     required this.onSwitchBook,
     required this.onAddRecord,
     this.holdVoiceAddEnabled = false,
+    this.voiceLongPressMode = VoiceLongPressMode.holdToTalk,
     required this.onSelectBranch,
     required this.onSelectPinned,
     required this.onCustomizePinned,
@@ -1722,6 +1734,7 @@ class _CompactDesktopRail extends StatelessWidget {
   final VoidCallback onSwitchBook;
   final VoidCallback onAddRecord;
   final bool holdVoiceAddEnabled;
+  final VoiceLongPressMode voiceLongPressMode;
   final ValueChanged<int> onSelectBranch;
   final ValueChanged<String> onSelectPinned;
   final VoidCallback onCustomizePinned;
@@ -1751,6 +1764,7 @@ class _CompactDesktopRail extends StatelessWidget {
           triggerMode: holdVoiceAddEnabled ? TooltipTriggerMode.manual : null,
           child: VoiceHoldAddRecordRegion(
             enabled: holdVoiceAddEnabled,
+            mode: voiceLongPressMode,
             child: Material(
               color: scheme.primary,
               borderRadius: BorderRadius.circular(14),

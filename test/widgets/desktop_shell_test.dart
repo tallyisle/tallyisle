@@ -4,6 +4,7 @@ import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/gestures.dart' show kLongPressTimeout;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -313,6 +314,77 @@ void main() {
         tester.element(find.byKey(const Key('voice_record_sheet'))),
       ).pop();
       await _settle(tester);
+
+      // 2b) VoiceLongPressMode.openSheetFirst on both compact rail (800x1180) and expanded sidebar (1180x820):
+      //     triggers mediumImpact haptic feedback and opens standby VoiceRecordSheet without auto-opening mic
+      final haptics = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (
+            MethodCall call,
+          ) async {
+            if (call.method == 'HapticFeedback.vibrate') {
+              haptics.add('${call.arguments}');
+            }
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      // ignore: unawaited_futures
+      autoSvc.saveSettings(
+        commandId: 'tablet-lp-open-sheet-first',
+        settings: const AutoBillSettings(
+          voiceLongPressQuickRecord: true,
+          voiceLongPressMode: VoiceLongPressMode.openSheetFirst,
+        ),
+      );
+      await _settle(tester);
+
+      for (final size in const [Size(800, 1180), Size(1180, 820)]) {
+        tester.view.physicalSize = size;
+        await _settle(tester);
+        haptics.clear();
+
+        // Short tap opens regular record editor modal
+        await tester.tap(find.byKey(const Key('add-record')));
+        await _settle(tester);
+        expect(find.byKey(const Key('editor-quick-save-btn')), findsOneWidget);
+        expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
+        Navigator.of(
+          tester.element(find.byKey(const Key('editor-quick-save-btn'))),
+        ).pop();
+        await _settle(tester);
+
+        // Long-press opens standby VoiceRecordSheet without starting mic
+        final standbyGesture = await tester.startGesture(
+          tester.getCenter(find.byKey(const Key('add-record'))),
+        );
+        await tester.pump(kLongPressTimeout + const Duration(milliseconds: 80));
+        await _settle(tester);
+        expect(haptics, contains('HapticFeedbackType.mediumImpact'));
+        expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
+        expect(speechBridge.isListening, isFalse);
+        await standbyGesture.up();
+        await _settle(tester);
+        expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
+        expect(speechBridge.isListening, isFalse);
+        expect(find.text('按住说话，或轻点开始录音'), findsOneWidget);
+
+        // Tap mic button inside panel starts listening
+        await tester.tap(find.byKey(const Key('voice_record_hold_button')));
+        await _settle(tester);
+        expect(speechBridge.isListening, isTrue);
+        await tester.tap(find.byKey(const Key('voice_record_cancel_button')));
+        await _settle(tester);
+        expect(speechBridge.isListening, isFalse);
+
+        Navigator.of(
+          tester.element(find.byKey(const Key('voice_record_sheet'))),
+        ).pop();
+        await _settle(tester);
+      }
 
       // 3) Disabling voiceLongPressQuickRecord suppresses long-press voice while keeping normal tap
       // ignore: unawaited_futures

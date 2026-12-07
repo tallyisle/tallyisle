@@ -1992,10 +1992,6 @@ class _AutoBillStrategySettingsSheetState
                   children: [
                     Row(
                       children: [
-                        const _StrategyIconBadge(
-                          icon: Icons.notifications_active_outlined,
-                        ),
-                        const SizedBox(width: 12),
                         Expanded(
                           child: Wrap(
                             spacing: 8,
@@ -2051,10 +2047,6 @@ class _AutoBillStrategySettingsSheetState
                     const SizedBox(height: 12),
                     Row(
                       children: [
-                        const _StrategyIconBadge(
-                          icon: Icons.accessibility_new_rounded,
-                        ),
-                        const SizedBox(width: 12),
                         Expanded(
                           child: Wrap(
                             spacing: 8,
@@ -2113,19 +2105,11 @@ class _AutoBillStrategySettingsSheetState
                       ),
                     ),
                     const SizedBox(height: 14),
-                    Row(
-                      children: [
-                        const _StrategyIconBadge(icon: Icons.campaign_outlined),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            '捕获后即时提醒方式',
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
+                    Text(
+                      '捕获后即时提醒方式',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                     const SizedBox(height: 8),
                     SizedBox(
@@ -2193,19 +2177,11 @@ class _AutoBillStrategySettingsSheetState
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Row(
-                    children: [
-                      const _StrategyIconBadge(icon: Icons.tune_rounded),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          '识别过滤强度',
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
+                  Text(
+                    '识别过滤强度',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                   const SizedBox(height: 8),
                   SizedBox(
@@ -2253,21 +2229,11 @@ class _AutoBillStrategySettingsSheetState
                     onResetDefault: () => _resetMonitoredApps(settings),
                   ),
                   const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      const _StrategyIconBadge(
-                        icon: Icons.filter_alt_off_outlined,
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          '自定义排除关键词',
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
+                  Text(
+                    '自定义排除关键词',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                   const SizedBox(height: 8),
                   Row(
@@ -2361,7 +2327,6 @@ class _AutoBillStrategySettingsSheetState
                 SwitchListTile(
                   key: const Key('auto_bill_auto_confirm_switch'),
                   contentPadding: const EdgeInsets.fromLTRB(14, 4, 10, 2),
-                  secondary: const _StrategyIconBadge(icon: Icons.bolt_rounded),
                   title: const Text('熟店规则自动直接入账'),
                   subtitle: const Text('分类与账户齐全且规则允许时免确认入账，支持一键撤销'),
                   value: settings.autoConfirmMatchedRules,
@@ -2371,10 +2336,7 @@ class _AutoBillStrategySettingsSheetState
                 ),
                 SwitchListTile(
                   key: const Key('auto_bill_home_banner_switch'),
-                  contentPadding: const EdgeInsets.fromLTRB(14, 2, 10, 4),
-                  secondary: const _StrategyIconBadge(
-                    icon: Icons.view_agenda_outlined,
-                  ),
+                  contentPadding: const EdgeInsets.fromLTRB(14, 2, 10, 2),
                   title: const Text('首页显示待确认提醒横条'),
                   subtitle: const Text('有待确认账单时在明细页顶部展示快捷入口'),
                   value: settings.showHomeDraftBanner,
@@ -2382,46 +2344,58 @@ class _AutoBillStrategySettingsSheetState
                     settings.copyWith(showHomeDraftBanner: v),
                   ),
                 ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-                  child: TallyFormTile(
+                Material(
+                  color: Colors.transparent,
+                  child: InkWell(
                     key: const Key('auto_bill_strategy_custom_regex_button'),
-                    leading: const _StrategyIconBadge(icon: Icons.code_rounded),
-                    title: '自定义正则提取规则',
-                    subtitle: customRegexCount > 0
-                        ? '已配置 $customRegexCount 条专属规则，优先于内置规则运行'
-                        : '针对小众银行或专属通知自定义金额与商户提取',
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (customRegexCount > 0) ...[
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 2,
+                    onTap: widget.onOpenCustomRegexSheet,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 8, 10, 12),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  '自定义正则提取规则',
+                                  style: theme.textTheme.bodyLarge,
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '针对小众银行或专属通知自定义金额与商户提取',
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
                             ),
-                            decoration: BoxDecoration(
-                              color: scheme.primaryContainer,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              '$customRegexCount 条',
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: scheme.onPrimaryContainer,
-                                fontWeight: FontWeight.w600,
-                              ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '$customRegexCount 条',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: customRegexCount > 0
+                                  ? scheme.primary
+                                  : scheme.onSurfaceVariant,
+                              fontWeight: customRegexCount > 0
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
                             ),
                           ),
                           const SizedBox(width: 4),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 20,
+                            color: scheme.onSurfaceVariant,
+                          ),
                         ],
-                        Icon(
-                          Icons.chevron_right_rounded,
-                          size: 18,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ],
+                      ),
                     ),
-                    onTap: widget.onOpenCustomRegexSheet,
                   ),
                 ),
               ],
@@ -2439,22 +2413,62 @@ class _AutoBillStrategySettingsSheetState
                   SwitchListTile(
                     key: const Key('auto_bill_voice_long_press_switch'),
                     contentPadding: const EdgeInsets.fromLTRB(14, 4, 10, 2),
-                    secondary: const _StrategyIconBadge(
-                      icon: Icons.mic_none_rounded,
-                    ),
-                    title: const Text('长按「+」按住说话记账'),
-                    subtitle: const Text('按住底部或侧栏加号直接说话，松手识别、上滑取消'),
+                    title: const Text('长按「+」语音记账'),
+                    subtitle: const Text('长按底栏或侧栏「+」触发语音记账，点按仍打开常规记一笔'),
                     value: settings.voiceLongPressQuickRecord,
                     onChanged: (v) => widget.onSaveSettings(
                       settings.copyWith(voiceLongPressQuickRecord: v),
                     ),
                   ),
+                  if (settings.voiceLongPressQuickRecord)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            width: double.infinity,
+                            child: SegmentedButton<VoiceLongPressMode>(
+                              key: const Key('voice-long-press-mode-segmented'),
+                              showSelectedIcon: false,
+                              segments: [
+                                for (final mode in VoiceLongPressMode.values)
+                                  ButtonSegment<VoiceLongPressMode>(
+                                    value: mode,
+                                    label: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        mode.label,
+                                        maxLines: 1,
+                                        softWrap: false,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                              selected: {settings.voiceLongPressMode},
+                              onSelectionChanged: (s) => widget.onSaveSettings(
+                                settings.copyWith(voiceLongPressMode: s.first),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            settings.voiceLongPressMode ==
+                                    VoiceLongPressMode.openSheetFirst
+                                ? '长按底栏或侧栏「+」震动反馈后弹出待机语音面板，不自动开麦，点面板内麦克风再开始录音。'
+                                : '按住底栏或侧栏「+」立即开麦录音，上滑取消，松手立即停止并解析。',
+                            key: const Key('voice-long-press-mode-description'),
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   SwitchListTile(
                     key: const Key('auto_bill_voice_auto_confirm_switch'),
                     contentPadding: const EdgeInsets.fromLTRB(14, 2, 10, 2),
-                    secondary: const _StrategyIconBadge(
-                      icon: Icons.check_circle_outline_rounded,
-                    ),
                     title: const Text('语音要素齐全时直接入账'),
                     subtitle: const Text('金额、分类与账户齐全时免确认入账，支持一键撤销'),
                     value: settings.voiceAutoConfirmWhenComplete,
@@ -2465,9 +2479,6 @@ class _AutoBillStrategySettingsSheetState
                   SwitchListTile(
                     key: const Key('auto_bill_voice_raw_remark_switch'),
                     contentPadding: const EdgeInsets.fromLTRB(14, 2, 10, 6),
-                    secondary: const _StrategyIconBadge(
-                      icon: Icons.notes_rounded,
-                    ),
                     title: const Text('备注保留完整语音原话'),
                     subtitle: const Text('关闭时仅提取精简商户或摘要作为账单备注'),
                     value: settings.voiceKeepRawTranscriptRemark,
@@ -2508,28 +2519,6 @@ class _StrategySectionHeader extends StatelessWidget {
   }
 }
 
-class _StrategyIconBadge extends StatelessWidget {
-  const _StrategyIconBadge({required this.icon});
-
-  final IconData icon;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final isDark = scheme.brightness == Brightness.dark;
-    return Container(
-      width: 32,
-      height: 32,
-      decoration: BoxDecoration(
-        color: scheme.primary.withValues(alpha: isDark ? 0.18 : 0.12),
-        borderRadius: BorderRadius.circular(9),
-      ),
-      alignment: Alignment.center,
-      child: Icon(icon, size: 18, color: scheme.primary),
-    );
-  }
-}
-
 class _AutoBillMonitoredAppsSection extends StatelessWidget {
   const _AutoBillMonitoredAppsSection({
     required this.settings,
@@ -2561,8 +2550,6 @@ class _AutoBillMonitoredAppsSection extends StatelessWidget {
       children: [
         Row(
           children: [
-            const _StrategyIconBadge(icon: Icons.apps_rounded),
-            const SizedBox(width: 12),
             Expanded(
               child: Text(
                 '监控应用范围',
@@ -2580,9 +2567,8 @@ class _AutoBillMonitoredAppsSection extends StatelessWidget {
               ),
           ],
         ),
-        const SizedBox(height: 8),
-        for (var i = 0; i < autoBillAppCategories.length; i++) ...[
-          if (i > 0) const SizedBox(height: 8),
+        const SizedBox(height: 4),
+        for (var i = 0; i < autoBillAppCategories.length; i++)
           Builder(
             builder: (context) {
               final category = autoBillAppCategories[i];
@@ -2594,17 +2580,9 @@ class _AutoBillMonitoredAppsSection extends StatelessWidget {
                 (opt) => opt.packages.any(monitoredSet.contains),
               );
               final isExpanded = expandedCategoryIds.contains(category.id);
-              final badgeBg = anyEnabled
-                  ? scheme.primaryContainer
-                  : scheme.surfaceContainerHighest;
-              final badgeFg = anyEnabled
-                  ? scheme.onPrimaryContainer
-                  : scheme.onSurfaceVariant;
 
               return Material(
-                color: tallyNestedSurfaceColor(scheme),
-                borderRadius: BorderRadius.circular(kTallyNestedRadius),
-                clipBehavior: Clip.antiAlias,
+                color: Colors.transparent,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   mainAxisSize: MainAxisSize.min,
@@ -2614,7 +2592,7 @@ class _AutoBillMonitoredAppsSection extends StatelessWidget {
                       borderRadius: BorderRadius.circular(kTallyNestedRadius),
                       onTap: () => onToggleExpand(category.id),
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+                        padding: const EdgeInsets.symmetric(vertical: 8),
                         child: Row(
                           children: [
                             Expanded(
@@ -2624,58 +2602,32 @@ class _AutoBillMonitoredAppsSection extends StatelessWidget {
                                 children: [
                                   Wrap(
                                     spacing: 6,
-                                    runSpacing: 4,
+                                    runSpacing: 2,
                                     crossAxisAlignment:
                                         WrapCrossAlignment.center,
                                     children: [
                                       Text(
                                         category.title,
-                                        style: theme.textTheme.titleSmall
+                                        style: theme.textTheme.bodyMedium
                                             ?.copyWith(
-                                              fontWeight: FontWeight.w600,
+                                              fontWeight: FontWeight.w500,
                                             ),
                                       ),
-                                      Container(
+                                      KeyedSubtree(
                                         key: Key(
                                           'auto_bill_app_category_badge_${category.id}',
                                         ),
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 7,
-                                          vertical: 2,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: badgeBg,
-                                          borderRadius: BorderRadius.circular(
-                                            10,
-                                          ),
-                                        ),
                                         child: Text(
                                           '$enabledCount/$totalCount',
-                                          style: theme.textTheme.labelSmall
+                                          style: theme.textTheme.labelMedium
                                               ?.copyWith(
-                                                color: badgeFg,
+                                                color: anyEnabled
+                                                    ? scheme.primary
+                                                    : scheme.onSurfaceVariant,
                                                 fontWeight: FontWeight.w600,
-                                              ),
-                                        ),
-                                      ),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 7,
-                                          vertical: 2,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: scheme.surface.withValues(
-                                            alpha: 0.72,
-                                          ),
-                                          borderRadius: BorderRadius.circular(
-                                            10,
-                                          ),
-                                        ),
-                                        child: Text(
-                                          isExpanded ? '收起' : '展开',
-                                          style: theme.textTheme.labelSmall
-                                              ?.copyWith(
-                                                color: scheme.onSurfaceVariant,
+                                                fontFeatures: const [
+                                                  FontFeature.tabularFigures(),
+                                                ],
                                               ),
                                         ),
                                       ),
@@ -2693,7 +2645,7 @@ class _AutoBillMonitoredAppsSection extends StatelessWidget {
                                 ],
                               ),
                             ),
-                            const SizedBox(width: 6),
+                            const SizedBox(width: 8),
                             SizedBox(
                               height: 32,
                               child: FittedBox(
@@ -2716,7 +2668,7 @@ class _AutoBillMonitoredAppsSection extends StatelessWidget {
                     ),
                     if (isExpanded)
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                        padding: const EdgeInsets.only(top: 2, bottom: 8),
                         child: Wrap(
                           spacing: 8,
                           runSpacing: 8,
@@ -2744,7 +2696,6 @@ class _AutoBillMonitoredAppsSection extends StatelessWidget {
               );
             },
           ),
-        ],
       ],
     );
   }

@@ -521,35 +521,76 @@ void main() {
     );
 
     test(
-      'AutoBillSettings voice fields and forward-compatible customRegexRules round-trip',
+      'AutoBillSettings voice fields, VoiceLongPressMode dual modes, and forward-compatible customRegexRules round-trip',
       () {
         const defaults = AutoBillSettings();
         expect(defaults.voiceLongPressQuickRecord, isFalse);
+        expect(defaults.voiceLongPressMode, VoiceLongPressMode.holdToTalk);
         expect(defaults.voiceAutoConfirmWhenComplete, isFalse);
         expect(defaults.voiceKeepRawTranscriptRemark, isFalse);
+        expect(VoiceLongPressMode.holdToTalk.label, '按住直接录音');
+        expect(VoiceLongPressMode.openSheetFirst.label, '弹出面板再录');
+        expect(
+          VoiceLongPressMode.fromWireKey('openSheetFirst'),
+          VoiceLongPressMode.openSheetFirst,
+        );
+        expect(
+          VoiceLongPressMode.fromWireKey('open_sheet_first'),
+          VoiceLongPressMode.openSheetFirst,
+        );
+        expect(
+          VoiceLongPressMode.fromWireKey('unknown_mode'),
+          VoiceLongPressMode.holdToTalk,
+        );
+        expect(
+          VoiceLongPressMode.fromWireKey(null),
+          VoiceLongPressMode.holdToTalk,
+        );
 
+        // Legacy saved JSON lacking voiceLongPressMode falls back to holdToTalk
         const rawWithCustomRegex =
-            '{"v":1,"enableNotificationCapture":true,"customRegexRules":[{"id":"cmb1","name":"招行专属","pattern":"消费(?<amount>\\\\d+\\\\.\\\\d{2})"}]}';
+            '{"v":1,"enableNotificationCapture":true,"voiceLongPressQuickRecord":true,"customRegexRules":[{"id":"cmb1","name":"招行专属","pattern":"消费(?<amount>\\\\d+\\\\.\\\\d{2})"}]}';
         final parsed = AutoBillSettings.parse(rawWithCustomRegex);
-        expect(parsed.voiceLongPressQuickRecord, isFalse);
+        expect(parsed.voiceLongPressQuickRecord, isTrue);
+        expect(parsed.voiceLongPressMode, VoiceLongPressMode.holdToTalk);
+        expect(parsed.extraJson.containsKey('voiceLongPressMode'), isFalse);
+
         final updated = parsed.copyWith(
           voiceLongPressQuickRecord: true,
+          voiceLongPressMode: VoiceLongPressMode.openSheetFirst,
           voiceAutoConfirmWhenComplete: true,
           voiceKeepRawTranscriptRemark: true,
         );
+        expect(updated, isNot(equals(parsed)));
+        expect(updated.hashCode, isNot(equals(parsed.hashCode)));
+
         final reEncoded = updated.encode();
+        expect(reEncoded, contains('"voiceLongPressMode":"openSheetFirst"'));
         expect(reEncoded, contains('"customRegexRules"'));
         expect(reEncoded, contains('"id":"cmb1"'));
         final roundTripped = AutoBillSettings.parse(reEncoded);
         expect(roundTripped, equals(updated));
+        expect(roundTripped.hashCode, equals(updated.hashCode));
         expect(roundTripped.voiceLongPressQuickRecord, isTrue);
+        expect(
+          roundTripped.voiceLongPressMode,
+          VoiceLongPressMode.openSheetFirst,
+        );
         expect(roundTripped.voiceAutoConfirmWhenComplete, isTrue);
         expect(roundTripped.voiceKeepRawTranscriptRemark, isTrue);
+        expect(
+          AutoBillSettings.fromJson(updated.toJson()),
+          equals(roundTripped),
+        );
 
         final disabledRoundTrip = AutoBillSettings.parse(
           roundTripped.copyWith(voiceLongPressQuickRecord: false).encode(),
         );
         expect(disabledRoundTrip.voiceLongPressQuickRecord, isFalse);
+        expect(
+          disabledRoundTrip.voiceLongPressMode,
+          VoiceLongPressMode.openSheetFirst,
+        );
       },
     );
 

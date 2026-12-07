@@ -175,19 +175,25 @@ final class _VoicePromotedOutcome {
 }
 
 /// Wraps a navigation `+` button (`Key('add-record')`) so normal taps open
-/// `RecordEditorPage`, while pressing and holding when [enabled] starts a
-/// continuous WeChat-style Hold-to-Talk session presented in a root
-/// [OverlayEntry] while the finger is down (avoiding `NavigatorState`'s
-/// route-push `cancelPointer` interruption) and promoted seamlessly to a root
-/// modal route upon release.
+/// `RecordEditorPage`, while pressing and holding when [enabled] dispatches
+/// according to [mode]:
+/// - [VoiceLongPressMode.holdToTalk]: starts a continuous WeChat-style
+///   Hold-to-Talk session presented in a root [OverlayEntry] while the finger
+///   is down (avoiding `NavigatorState`'s route-push `cancelPointer`
+///   interruption) and promoted seamlessly to a root modal route upon release.
+/// - [VoiceLongPressMode.openSheetFirst]: triggers medium haptic feedback and
+///   opens [showVoiceRecordSheet] in standby state without auto-opening the
+///   microphone.
 class VoiceHoldAddRecordRegion extends ConsumerStatefulWidget {
   const VoiceHoldAddRecordRegion({
     super.key,
     required this.enabled,
+    this.mode = VoiceLongPressMode.holdToTalk,
     required this.child,
   });
 
   final bool enabled;
+  final VoiceLongPressMode mode;
   final Widget child;
 
   @override
@@ -198,6 +204,20 @@ class VoiceHoldAddRecordRegion extends ConsumerStatefulWidget {
 class _VoiceHoldAddRecordRegionState
     extends ConsumerState<VoiceHoldAddRecordRegion> {
   VoiceHoldSessionController? _activeSession;
+
+  @override
+  void didUpdateWidget(covariant VoiceHoldAddRecordRegion oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if ((!widget.enabled && oldWidget.enabled) ||
+        (widget.mode != VoiceLongPressMode.holdToTalk &&
+            _activeSession != null)) {
+      final active = _activeSession;
+      _activeSession = null;
+      if (active != null) {
+        scheduleMicrotask(active.cancelHold);
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -212,6 +232,13 @@ class _VoiceHoldAddRecordRegionState
   void _handleLongPressStart(LongPressStartDetails details) {
     if (!widget.enabled) return;
     if (ref.read(appLockSessionProvider.notifier).evaluateEffectiveLocked()) {
+      return;
+    }
+    if (widget.mode == VoiceLongPressMode.openSheetFirst) {
+      _activeSession?.cancelHold();
+      _activeSession = null;
+      unawaited(HapticFeedback.mediumImpact());
+      unawaited(showVoiceRecordSheet(context, ref));
       return;
     }
     unawaited(HapticFeedback.lightImpact());

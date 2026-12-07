@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../domain/rules/smart_bill_nlp_rules.dart' show VoiceLongPressMode;
 import '../features/assets/asset_detail_page.dart';
 import '../features/assets/asset_editor_page.dart';
 import '../features/assets/assets_page.dart';
@@ -731,6 +732,11 @@ class _Shell extends ConsumerWidget {
         (a) => a.value?.voiceLongPressQuickRecord ?? false,
       ),
     );
+    final voiceLongPressMode = ref.watch(
+      autoBillSettingsProvider.select(
+        (a) => a.value?.voiceLongPressMode ?? VoiceLongPressMode.holdToTalk,
+      ),
+    );
     final appLocked = ref.watch(
       appLockSessionProvider.select((s) => s.isLocked),
     );
@@ -780,6 +786,7 @@ class _Shell extends ConsumerWidget {
                     child: _ShellAddRecordButton(
                       onTap: () => openNewRecordEntry(context, ref),
                       holdVoiceEnabled: holdVoiceEnabled,
+                      voiceLongPressMode: voiceLongPressMode,
                     ),
                   ),
                 ),
@@ -813,10 +820,12 @@ class _ShellAddRecordButton extends StatefulWidget {
   const _ShellAddRecordButton({
     required this.onTap,
     this.holdVoiceEnabled = false,
+    this.voiceLongPressMode = VoiceLongPressMode.holdToTalk,
   });
 
   final VoidCallback onTap;
   final bool holdVoiceEnabled;
+  final VoiceLongPressMode voiceLongPressMode;
 
   @override
   State<_ShellAddRecordButton> createState() => _ShellAddRecordButtonState();
@@ -842,6 +851,7 @@ class _ShellAddRecordButtonState extends State<_ShellAddRecordButton> {
         label: '记一笔',
         child: VoiceHoldAddRecordRegion(
           enabled: widget.holdVoiceEnabled,
+          mode: widget.voiceLongPressMode,
           child: AnimatedScale(
             scale: _pressed ? 0.92 : 1.0,
             duration: const Duration(milliseconds: 110),

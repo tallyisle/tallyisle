@@ -1751,4 +1751,358 @@ void main() {
       await closeCleanly();
     },
   );
+
+  testWidgets(
+    '9) Restored v1.1.1 AssetsPage flat layout (3-column net worth, unified quick-bar Card, clean group headers, TextButton archive entry, visible desktop drag handles, modal right CloseButton) & thoroughly de-nested _AssetDisplaySettingsPanel',
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    (tester) async {
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final (db, closeCleanly) = await _openTestDb(tester);
+      final ledger = LedgerService(db);
+
+      late int normalId;
+      late int creditId;
+      late int archivedId;
+      await tester.runAsync(() async {
+        normalId = await ledger.createAsset(
+          commandId: 'flat-normal-1',
+          name: '主力储蓄卡',
+          initial: Money.parse('5000.00'),
+        );
+        creditId = await ledger.createAsset(
+          commandId: 'flat-credit-1',
+          name: '常用信用卡',
+          type: AssetType.credit,
+          initial: Money.parse('-800.00'),
+          limit: Money.parse('20000.00'),
+        );
+        archivedId = await ledger.createAsset(
+          commandId: 'flat-archived-1',
+          name: '旧停用卡',
+          initial: Money.zero(),
+        );
+        await ledger.setAssetStatus(
+          commandId: 'flat-hide-archived',
+          assetId: archivedId,
+          status: AssetStatus.hidden,
+        );
+      });
+      expect(creditId, greaterThan(0));
+
+      // Part A: Mobile 390x844 @ 1.25x text scale in Light & Dark themes
+      for (final brightness in <Brightness>[
+        Brightness.light,
+        Brightness.dark,
+      ]) {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            key: ValueKey('flat-assets-mobile-$brightness'),
+            retry: (_, _) => null,
+            overrides: [databaseProvider.overrideWith((ref) async => db)],
+            child: DesktopAdaptiveScope(
+              isDesktop: false,
+              child: MaterialApp(
+                theme: ThemeData(
+                  colorScheme: ColorScheme.fromSeed(
+                    seedColor: const Color(0xFF006972),
+                    brightness: brightness,
+                  ),
+                  useMaterial3: true,
+                ),
+                builder: (ctx, child) => MediaQuery(
+                  data: MediaQuery.of(
+                    ctx,
+                  ).copyWith(textScaler: const TextScaler.linear(1.25)),
+                  child: child!,
+                ),
+                home: const AssetsPage(),
+              ),
+            ),
+          ),
+        );
+        await _settle(tester, 10);
+        expect(tester.takeException(), isNull);
+        expect(find.byType(Divider), findsNothing);
+
+        // 1. Top net-worth 3-column flat overview: 净资产 / 总资产 / 总负债 share same row dy (single-layer 3-col).
+        final netRect = tester.getRect(find.byKey(const Key('net-asset')));
+        final totalRect = tester.getRect(find.byKey(const Key('total-asset')));
+        final liabRect = tester.getRect(
+          find.byKey(const Key('total-liabilities')),
+        );
+        expect((netRect.center.dy - totalRect.center.dy).abs(), lessThan(1.0));
+        expect((netRect.center.dy - liabRect.center.dy).abs(), lessThan(1.0));
+        expect(netRect.center.dx, lessThan(totalRect.center.dx));
+        expect(totalRect.center.dx, lessThan(liabRect.center.dx));
+
+        // 2. Quick-entry bar is a unified single-layer Card (NOT 3 separate inner Ink capsules).
+        final quickBar = find.byKey(const Key('assets-quick-bar'));
+        expect(tester.widget(quickBar), isA<Card>());
+        expect(
+          find.descendant(of: quickBar, matching: find.byType(Ink)),
+          findsNothing,
+        );
+
+        // 3. Group header has NO left 24x24 icon badge and collapsing shows NO redundant '已收起' pill.
+        final normalHeader = find.byKey(const Key('asset-group-header-normal'));
+        expect(
+          find.descendant(of: normalHeader, matching: find.byType(Icon)),
+          findsNothing,
+        );
+        await tester.tap(normalHeader);
+        await _settle(tester, 6);
+        expect(find.text('已收起'), findsNothing);
+        // Expand back
+        await tester.tap(normalHeader);
+        await _settle(tester, 6);
+
+        // 4. Bottom '已归档账户' entry restored to TextButton without inventory icon.
+        final archiveBtn = find.byKey(const Key('toggle-hidden-assets'));
+        await tester.scrollUntilVisible(
+          archiveBtn,
+          120,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await _settle(tester, 4);
+        expect(tester.widget(archiveBtn), isA<TextButton>());
+        expect(find.byIcon(Icons.inventory_2_outlined), findsNothing);
+
+        // 5. Open _AssetDisplaySettingsPanel: thoroughly de-nested inside single-layer 16dp cards!
+        await tester.tap(find.byKey(const Key('assets-display-settings-btn')));
+        await _settle(tester, 8);
+        expect(tester.takeException(), isNull);
+        expect(find.text('资产显示与分组设置'), findsOneWidget);
+        expect(find.byType(CloseButton), findsNothing);
+        expect(find.byType(Divider), findsNothing);
+        // Active accounts (2 <= 8) -> search box hidden; no custom hides -> '全部显示' hidden.
+        expect(find.byKey(const Key('asset-hide-search-input')), findsNothing);
+        expect(
+          find.byKey(const Key('reset-show-all-assets-btn')),
+          findsNothing,
+        );
+
+        // Group card: all inner Material widgets must be transparent (no dark-gray nestedBg boxes).
+        final groupCard = find.byKey(const Key('asset-display-group-card'));
+        expect(groupCard, findsOneWidget);
+        for (final el
+            in find
+                .descendant(of: groupCard, matching: find.byType(Material))
+                .evaluate()) {
+          final mat = el.widget as Material;
+          expect(
+            mat.color,
+            anyOf(isNull, equals(Colors.transparent)),
+            reason:
+                'group card must not contain nested opaque Material ($brightness)',
+          );
+        }
+        // Group sort rows have NO 28x28 colored square container around their leading icon.
+        final normalOrderRow = find.byKey(
+          const ValueKey('group-order-item-normal'),
+        );
+        expect(
+          find.descendant(of: normalOrderRow, matching: find.byType(Container)),
+          findsNothing,
+        );
+        expect(
+          tester
+              .widget<SwitchListTile>(
+                find.byKey(const Key('toggle-collapse-zero-assets')),
+              )
+              .tileColor,
+          Colors.transparent,
+        );
+
+        // Privacy card: zero nested opaque Material boxes; SwitchListTile is transparent.
+        final privacyCard = find.byKey(const Key('asset-display-privacy-card'));
+        expect(privacyCard, findsOneWidget);
+        expect(
+          find.descendant(of: privacyCard, matching: find.byType(Material)),
+          findsNothing,
+        );
+        expect(
+          tester
+              .widget<SwitchListTile>(
+                find.byKey(const Key('toggle-hide-asset-header')),
+              )
+              .tileColor,
+          Colors.transparent,
+        );
+
+        // Per-account hide row: unhidden shows ONLY borderless/backgroundless outline eye icon;
+        // hidden shows ONLY soft borderless '已隐藏' capsule!
+        final normalHideRow = find.byKey(Key('toggle-hide-asset-$normalId'));
+        await tester.ensureVisible(normalHideRow);
+        await _settle(tester, 4);
+        expect(
+          find.descendant(
+            of: normalHideRow,
+            matching: find.byIcon(Icons.visibility_outlined),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: normalHideRow, matching: find.text('已隐藏')),
+          findsNothing,
+        );
+        // No Container / DecoratedBox pill wrapping the unhidden eye icon!
+        expect(
+          find.descendant(
+            of: normalHideRow,
+            matching: find.byWidgetPredicate(
+              (w) =>
+                  w is Container &&
+                  w.decoration is BoxDecoration &&
+                  (w.decoration! as BoxDecoration).borderRadius ==
+                      BorderRadius.circular(999),
+            ),
+          ),
+          findsNothing,
+        );
+
+        // Tap to hide normalId -> trailing swaps to soft borderless '已隐藏' capsule with NO eye icons!
+        await tester.tap(normalHideRow);
+        await _settle(tester, 6);
+        expect(
+          find.descendant(of: normalHideRow, matching: find.text('已隐藏')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: normalHideRow,
+            matching: find.byIcon(Icons.visibility_outlined),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: normalHideRow,
+            matching: find.byIcon(Icons.visibility_off_rounded),
+          ),
+          findsNothing,
+        );
+        final hiddenCapsule = tester.widget<Container>(
+          find
+              .ancestor(
+                of: find.descendant(
+                  of: normalHideRow,
+                  matching: find.text('已隐藏'),
+                ),
+                matching: find.byType(Container),
+              )
+              .first,
+        );
+        final capsuleDeco = hiddenCapsule.decoration! as BoxDecoration;
+        expect(capsuleDeco.border, isNull);
+        expect(capsuleDeco.borderRadius, BorderRadius.circular(999));
+
+        // On-demand '全部显示' button appears and restores everything cleanly.
+        final resetBtn = find.byKey(const Key('reset-show-all-assets-btn'));
+        await tester.ensureVisible(resetBtn);
+        await _settle(tester, 4);
+        await tester.tap(resetBtn);
+        await _settle(tester, 6);
+        expect(resetBtn, findsNothing);
+
+        Navigator.of(tester.element(find.text('资产显示与分组设置'))).pop();
+        await _settle(tester, 6);
+      }
+
+      // Part B: Desktop 1280x800 — drag handle always visible (no AnimatedOpacity hiding it),
+      // display settings dialog shows right-side CloseButton, and centered '账户管理' modal keeps right-side CloseButton!
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey('flat-assets-desktop'),
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: DesktopAdaptiveScope(
+            isDesktop: true,
+            child: MaterialApp(
+              home: Builder(
+                builder: (ctx) => Stack(
+                  children: [
+                    const AssetsPage(),
+                    Positioned(
+                      right: 8,
+                      bottom: 8,
+                      child: ElevatedButton(
+                        key: const Key('open-assets-manage-modal'),
+                        onPressed: () => pushDesktopModalOrMaterialRoute<void>(
+                          ctx,
+                          child: const AssetsPage(standaloneManagement: true),
+                        ),
+                        child: const Text('管理弹窗'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await _settle(tester, 10);
+      expect(tester.takeException(), isNull);
+
+      // Drag handle on desktop AssetsPage is directly visible (no AnimatedOpacity ancestor).
+      final dragHandle = find.byKey(Key('asset-drag-handle-$normalId'));
+      expect(dragHandle, findsOneWidget);
+      expect(
+        find.ancestor(of: dragHandle, matching: find.byType(AnimatedOpacity)),
+        findsNothing,
+      );
+
+      // Desktop _AssetDisplaySettingsPanel dialog shows right-side CloseButton.
+      await tester.tap(find.byKey(const Key('assets-display-settings-btn')));
+      await _settle(tester, 8);
+      final dialogFinder = find.byType(Dialog);
+      expect(dialogFinder, findsOneWidget);
+      final dialogClose = find.descendant(
+        of: dialogFinder,
+        matching: find.byType(CloseButton),
+      );
+      expect(dialogClose, findsOneWidget);
+      expect(
+        tester.getCenter(dialogClose).dx,
+        greaterThan(tester.getCenter(dialogFinder).dx),
+      );
+      await tester.tap(dialogClose);
+      await _settle(tester, 6);
+
+      // Centered modal '账户管理' keeps right-side CloseButton via buildModalAppBarActions.
+      await tester.tap(find.byKey(const Key('open-assets-manage-modal')));
+      await _settle(tester, 8);
+      final modalSurface = find.byKey(
+        const Key('desktop-modal-dialog-surface'),
+      );
+      expect(modalSurface, findsOneWidget);
+      expect(
+        find.descendant(of: modalSurface, matching: find.text('账户管理')),
+        findsOneWidget,
+      );
+      final modalClose = find.descendant(
+        of: modalSurface,
+        matching: find.byType(CloseButton),
+      );
+      expect(modalClose, findsOneWidget);
+      expect(
+        tester.getCenter(modalClose).dx,
+        greaterThan(tester.getCenter(modalSurface).dx),
+      );
+      await tester.tap(modalClose);
+      await _settle(tester, 6);
+
+      await closeCleanly();
+    },
+  );
 }
