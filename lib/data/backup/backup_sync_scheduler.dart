@@ -87,6 +87,8 @@ final class BackupSyncScheduler {
   int? _activeLocalScheduleMinutes;
   int? _activeCloudScheduleMinutes;
   CloudBackendType? _activeCloudScheduleBackend;
+  bool _localScheduleTickInFlight = false;
+  bool _cloudScheduleTickInFlight = false;
 
   int? _pendingLocalChangeAtMs;
   int? _pendingCloudChangeAtMs;
@@ -369,8 +371,13 @@ final class BackupSyncScheduler {
     _localScheduleTimer = Timer.periodic(
       _scheduleDurationForMinutes(_localPolicy.scheduleIntervalMinutes),
       (_) {
-        if (_disposed) return;
-        unawaited(_triggerLocalBackup(AutoTriggerSource.schedule));
+        if (_disposed || _localScheduleTickInFlight) return;
+        _localScheduleTickInFlight = true;
+        unawaited(
+          _triggerLocalBackup(AutoTriggerSource.schedule).whenComplete(() {
+            _localScheduleTickInFlight = false;
+          }),
+        );
       },
     );
   }
@@ -396,8 +403,13 @@ final class BackupSyncScheduler {
     _cloudScheduleTimer = Timer.periodic(
       _scheduleDurationForMinutes(_cloudSettings.scheduleIntervalMinutes),
       (_) {
-        if (_disposed) return;
-        unawaited(_triggerCloudSync(AutoTriggerSource.schedule));
+        if (_disposed || _cloudScheduleTickInFlight) return;
+        _cloudScheduleTickInFlight = true;
+        unawaited(
+          _triggerCloudSync(AutoTriggerSource.schedule).whenComplete(() {
+            _cloudScheduleTickInFlight = false;
+          }),
+        );
       },
     );
   }
@@ -676,8 +688,10 @@ final class BackupSyncScheduler {
     _coalescedCloudSyncSource = null;
     _localScheduleTimer?.cancel();
     _localScheduleTimer = null;
+    _localScheduleTickInFlight = false;
     _cloudScheduleTimer?.cancel();
     _cloudScheduleTimer = null;
+    _cloudScheduleTickInFlight = false;
 
     final f1 = _tableUpdatesSub?.cancel();
     final f2 = _localPolicySub?.cancel();

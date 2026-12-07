@@ -40,6 +40,7 @@ final class _SchedulerSigV4S3Server {
   int? forcedErrorStatus;
   String? forcedErrorBody;
   String? forcedRetryAfterHeader;
+  Future<void> Function(String method, String key)? onBeforeResponse;
 
   static const String bucket = 'auto-sync-bucket';
   static const String region = 'auto';
@@ -116,6 +117,9 @@ final class _SchedulerSigV4S3Server {
       return;
     }
     final key = segs.skip(1).join('/');
+    if (onBeforeResponse != null) {
+      await onBeforeResponse!(req.method, key);
+    }
 
     if (req.method == 'GET' &&
         key.isEmpty &&
@@ -224,6 +228,28 @@ final class _SchedulerSigV4S3Server {
   }
 }
 
+Future<void> _waitUntil(
+  FutureOr<bool> Function() predicate, {
+  Duration timeout = const Duration(seconds: 5),
+  Duration step = const Duration(milliseconds: 15),
+  String? reason,
+}) async {
+  final sw = Stopwatch()..start();
+  while (true) {
+    if (await predicate()) {
+      return;
+    }
+    if (sw.elapsed >= timeout) {
+      fail(
+        reason ??
+            '_waitUntil timed out after ${timeout.inMilliseconds}ms '
+                '(elapsed ${sw.elapsedMilliseconds}ms)',
+      );
+    }
+    await Future<void>.delayed(step);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
@@ -282,9 +308,9 @@ void main() {
           nowMs: () => now,
           onCloudSyncOutcome: cloudOutcomes.add,
           onLocalBackupCreated: localCreated.add,
-          // Map 3 min -> 180ms and 5 min -> 300ms for fast real-I/O verification
+          // Map 3 min -> 300ms and 5 min -> 500ms for CI-resilient real-I/O verification
           idleTimerDurationBuilder: (minutes) =>
-              Duration(milliseconds: minutes * 60),
+              Duration(milliseconds: minutes * 100),
         );
         addTearDown(scheduler.dispose);
         await scheduler.start();
@@ -313,7 +339,7 @@ void main() {
         expect(scheduler.pendingCloudChangeAtMs, isNull);
         expect(s3.requestCount, 0);
 
-        // 2. Perform 3 rapid bookkeeping writes spaced 45ms apart (< 180ms idle window)
+        // 2. Perform 3 rapid bookkeeping writes spaced 35ms apart (< 300ms idle window)
         final ledger = LedgerService(db);
         for (var i = 1; i <= 3; i++) {
           now += 1000;
@@ -329,26 +355,27 @@ void main() {
             ),
           );
           if (i < 3) {
-            await Future<void>.delayed(const Duration(milliseconds: 45));
+            await Future<void>.delayed(const Duration(milliseconds: 35));
           }
         }
 
-        // Still inside quiet window (70ms < 180ms): 0 syncs and 0 local backups!
-        await Future<void>.delayed(const Duration(milliseconds: 70));
+        // Still inside quiet window (60ms << 300ms): 0 syncs and 0 local backups!
+        await Future<void>.delayed(const Duration(milliseconds: 60));
         expect(s3.putCountsByKey['TallyIsle/sync/head.json'] ?? 0, 0);
         expect(await service.listLocalBackups(), isEmpty);
         expect(cloudOutcomes, isEmpty);
         expect(localCreated, isEmpty);
 
-        // Wait until both 180ms (cloud) and 300ms (local) quiet windows finish
-        await Future<void>.delayed(const Duration(milliseconds: 360));
-        for (
-          var attempt = 0;
-          attempt < 24 && (cloudOutcomes.isEmpty || localCreated.isEmpty);
-          attempt++
-        ) {
-          await Future<void>.delayed(const Duration(milliseconds: 50));
-        }
+        // Wait until both 300ms (cloud) and 500ms (local) quiet windows finish
+        await _waitUntil(
+          () =>
+              cloudOutcomes.isNotEmpty &&
+              localCreated.isNotEmpty &&
+              !service.isSyncInProgress &&
+              !db.isBackupOrExternalWriteInFlight,
+          reason:
+              'Expected coalesced idle cloud push and local backup to complete',
+        );
 
         // Exactly ONE cloud push (revision 1) and ONE local backup containing all 3 records!
         expect(s3.putCountsByKey['TallyIsle/sync/head.json'], 1);
@@ -722,7 +749,12 @@ void main() {
             remark: '切后台休眠前记账',
           ),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 30));
+        await _waitUntil(
+          () =>
+              scheduler.pendingLocalChangeAtMs != null &&
+              scheduler.pendingCloudChangeAtMs != null,
+          reason: 'Expected db.tableUpdates() to arm local & cloud idle state',
+        );
         expect(scheduler.pendingLocalChangeAtMs, isNotNull);
         expect(scheduler.pendingCloudChangeAtMs, isNotNull);
 
@@ -767,6 +799,7 @@ void main() {
         expect(headAfterPause.revision, 4);
 
         // 4. Periodic schedule trigger & interval throttling
+        final baselineScheduleAtMs = now;
         await service.saveLocalAutoBackupPolicy(
           const LocalAutoBackupPolicy(
             backupOnSchedule: true,
@@ -779,11 +812,23 @@ void main() {
           syncOnSchedule: true,
           scheduleIntervalMinutes: 15,
         );
-        // Give stream listeners a moment to arm the 70ms periodic timers
-        await Future<void>.delayed(const Duration(milliseconds: 30));
 
-        // Advance logical clock past both 15m and 30m and add a new record
-        now += 31 * 60 * 1000;
+        // Wait for the initial periodic probe at `baselineScheduleAtMs` to arm
+        // and settle cleanly before advancing the logical clock, eliminating any
+        // wall-clock race between initial schedule probe and `saveRecord`.
+        await _waitUntil(
+          () async =>
+              await service.getLastCloudScheduleCheckAtMs() ==
+                  baselineScheduleAtMs &&
+              !service.isSyncInProgress &&
+              !db.isBackupOrExternalWriteInFlight,
+          reason:
+              'Expected initial periodic cloud schedule probe to settle at baseline timestamp',
+        );
+
+        // Commit a new record while still inside the 15m/30m throttle window (+5s < 15m):
+        // periodic ticks firing during or right after `saveRecord` are strictly throttled.
+        now += 5000;
         await ledger.saveRecord(
           commandId: 'scheduled-rec-1',
           draft: RecordDraft(
@@ -796,7 +841,24 @@ void main() {
           ),
         );
 
-        await Future<void>.delayed(const Duration(milliseconds: 180));
+        // Now advance logical clock past both 15m and 30m after `scheduled-rec-1` is committed.
+        now += 31 * 60 * 1000;
+        await _waitUntil(
+          () async {
+            final headBytes = s3.objects['TallyIsle/sync/head.json'];
+            if (headBytes == null) return false;
+            final head = CloudSyncHead.fromJson(
+              jsonDecode(utf8.decode(headBytes)) as Map<String, Object?>,
+            );
+            return head.revision == 5 &&
+                !(await service.hasLocalDataChangedForLocalBackup()) &&
+                !service.isSyncInProgress &&
+                !db.isBackupOrExternalWriteInFlight;
+          },
+          reason:
+              'Expected periodic schedule tick to push revision 5 and create local backup',
+        );
+
         final headAfterSchedule = CloudSyncHead.fromJson(
           jsonDecode(utf8.decode(s3.objects['TallyIsle/sync/head.json']!))
               as Map<String, Object?>,
@@ -913,7 +975,12 @@ void main() {
         // 5. Server recovers & user clicks manual `syncNow()` -> resets circuit breaker immediately!
         s3.forcedErrorStatus = null;
         await service.syncNow();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await _waitUntil(
+          () =>
+              !scheduler.currentBackoffState.isAuthCircuitOpen &&
+              scheduler.currentBackoffState.nextRetryAtMs == null,
+          reason: 'Expected manual syncNow() signal to reset circuit breaker',
+        );
         expect(scheduler.currentBackoffState.isAuthCircuitOpen, isFalse);
         expect(scheduler.currentBackoffState.nextRetryAtMs, isNull);
       },
@@ -1013,7 +1080,7 @@ void main() {
           service: phoneSvc,
           nowMs: () => now,
           onCloudSyncOutcome: phoneOutcomes.add,
-          idleTimerDurationBuilder: (_) => const Duration(milliseconds: 60),
+          idleTimerDurationBuilder: (_) => const Duration(milliseconds: 120),
         );
         addTearDown(phoneScheduler.dispose);
         await phoneScheduler.start();
@@ -1039,8 +1106,8 @@ void main() {
         expect(phoneSvc.isInBackgroundCaptureScope, isFalse);
         expect(await dbPhone.select(dbPhone.records).get(), isEmpty);
 
-        // Wait well past the 60ms idle window: phone MUST NOT race-push in background!
-        await Future<void>.delayed(const Duration(milliseconds: 180));
+        // Wait well past the 120ms idle window: phone MUST NOT race-push in background!
+        await Future<void>.delayed(const Duration(milliseconds: 260));
         expect(phoneScheduler.pendingCloudChangeAtMs, isNull);
         expect(phoneScheduler.hasDeferredBackgroundCaptureChange, isTrue);
         expect(
@@ -1076,7 +1143,8 @@ void main() {
         expect(phoneCardAfter.balanceMinor, BigInt.from(95000));
         expect(await phoneAutoBill.listDrafts(), hasLength(1));
 
-        // 4. Foreground auto_map write (outside `runInBackgroundCaptureScope`) still arms `_cloudIdleTimer`.
+        // 4. Foreground auto_map write (outside `runInBackgroundCaptureScope`) still arms `_cloudIdleTimer`
+        //    and pushes revision 5 cleanly without leaving an unawaited timer in tearDown.
         now += 5000;
         await phoneAutoBill.saveDraft(
           commandId: 'fg-draft-arms-idle',
@@ -1089,8 +1157,119 @@ void main() {
             bookId: 1,
           ),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        expect(phoneScheduler.pendingCloudChangeAtMs, isNotNull);
+        await _waitUntil(
+          () =>
+              phoneScheduler.pendingCloudChangeAtMs != null ||
+              phoneOutcomes.length == 2,
+          step: const Duration(milliseconds: 5),
+          reason: 'Expected foreground saveDraft to arm _cloudIdleTimer',
+        );
+        await _waitUntil(
+          () =>
+              phoneOutcomes.length == 2 &&
+              !phoneSvc.isSyncInProgress &&
+              !dbPhone.isBackupOrExternalWriteInFlight,
+          reason: 'Expected foreground idle push to finish cleanly at r5',
+        );
+        expect(phoneOutcomes.last.status, CloudSyncStatus.pushed);
+        expect(phoneOutcomes.last.revision, 5);
+      },
+    );
+
+    test(
+      'anchors schedule check timestamp to sync start inside mutex so writes committed during slow network I/O are never starved by post-I/O clock advance',
+      () async {
+        final s3 = await _SchedulerSigV4S3Server.start();
+        addTearDown(s3.close);
+
+        final tempRoot = await Directory.systemTemp.createTemp(
+          'scheduler_midflight_schedule_',
+        );
+        addTearDown(() async {
+          if (await tempRoot.exists()) await tempRoot.delete(recursive: true);
+        });
+
+        var now = 1795100000000;
+        final db = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
+        addTearDown(db.close);
+
+        final service = TallyBackupService(
+          db,
+          reminderService: ReminderService(
+            db,
+            scheduler: InMemoryReminderScheduler(),
+          ),
+          localBackupsDirectoryProvider: () async =>
+              Directory(p.join(tempRoot.path, 'bk')),
+          attachmentsDirectoryProvider: () async =>
+              Directory(p.join(tempRoot.path, 'att')),
+        );
+        await db.select(db.accountBooks).get();
+        await service.saveS3Config(s3.buildConfig());
+        await service.setAutoArchiveBackupEnabled(false);
+        expect((await service.syncNow()).revision, 1);
+
+        await service.updateCloudSyncTriggers(
+          syncOnSchedule: true,
+          scheduleIntervalMinutes: 15,
+        );
+
+        final probeStartAtMs = now;
+        final ledger = LedgerService(db);
+        var injectedMidFlightWrite = false;
+        int? recordedStampWhenSyncIdleEmitted;
+
+        final idleCheckSub = service.watchSyncInProgress().listen((busy) async {
+          if (!busy && injectedMidFlightWrite) {
+            recordedStampWhenSyncIdleEmitted ??= await service
+                .getLastCloudScheduleCheckAtMs();
+          }
+        });
+        addTearDown(idleCheckSub.cancel);
+
+        s3.onBeforeResponse = (method, key) async {
+          if (!injectedMidFlightWrite &&
+              method == 'GET' &&
+              key == 'TallyIsle/sync/head.json') {
+            injectedMidFlightWrite = true;
+            // Simulate slow S3 network during which 20 minutes pass and user commits a bill
+            // AFTER `_syncNowUnlocked` has already begun checking pre-bill state at `probeStartAtMs`.
+            now += 20 * 60 * 1000;
+            await ledger.saveRecord(
+              commandId: 'mid-flight-schedule-bill',
+              draft: RecordDraft(
+                bookId: 1,
+                type: RecordType.expense,
+                money: Money.parse('88.00'),
+                recordTime: now,
+                categoryId: 1,
+                remark: '慢网络同步途中新增账单',
+              ),
+            );
+          }
+        };
+
+        final firstProbe = await service.runCloudAutoSyncForTrigger(
+          AutoTriggerSource.schedule,
+        );
+        expect(firstProbe, isNotNull);
+        expect(injectedMidFlightWrite, isTrue);
+
+        // Must record `probeStartAtMs` (the snapshot check start), NOT `probeStartAtMs + 20m`,
+        // AND must have persisted it before `watchSyncInProgress` emitted `false`!
+        expect(await service.getLastCloudScheduleCheckAtMs(), probeStartAtMs);
+        await _waitUntil(() => recordedStampWhenSyncIdleEmitted != null);
+        expect(recordedStampWhenSyncIdleEmitted, probeStartAtMs);
+
+        // Next periodic schedule trigger at `now` (`probeStartAtMs + 20m >= 15m`) is NOT starved
+        // and immediately pushes `'mid-flight-schedule-bill'` as revision 2!
+        s3.onBeforeResponse = null;
+        final secondProbe = await service.runCloudAutoSyncForTrigger(
+          AutoTriggerSource.schedule,
+        );
+        expect(secondProbe?.status, CloudSyncStatus.pushed);
+        expect(secondProbe?.revision, 2);
+        expect(await service.getLastCloudScheduleCheckAtMs(), now);
       },
     );
   });

@@ -223,7 +223,21 @@ Future<void> _settle(WidgetTester tester) async {
         .byKey(const Key('s3_config_busy'))
         .evaluate()
         .isNotEmpty;
-    if (!busyBackup && !busyS3 && i >= 6) {
+    var busyService = false;
+    final scaffoldElements = find.byType(Scaffold).evaluate();
+    if (scaffoldElements.isNotEmpty) {
+      final container = ProviderScope.containerOf(
+        scaffoldElements.first,
+        listen: false,
+      );
+      final svcAsync = container.read(tallyBackupServiceProvider);
+      if (svcAsync.hasValue) {
+        final svc = svcAsync.requireValue;
+        busyService =
+            svc.isSyncInProgress || svc.db.isBackupOrExternalWriteInFlight;
+      }
+    }
+    if (!busyBackup && !busyS3 && !busyService && i >= 6) {
       break;
     }
   }
@@ -823,6 +837,32 @@ void main() {
       // Advance past full 5-minute idle window: both cloud sync (3 min) and local backup (5 min) fire!
       clockMs += const Duration(minutes: 4).inMilliseconds;
       await tester.pump(const Duration(minutes: 4));
+      for (var attempt = 0; attempt < 120; attempt++) {
+        final done = (await tester.runAsync(() async {
+          if (s3Server.objects['TallyIsle/sync/head.json'] == null) {
+            return false;
+          }
+          if (backupService.isSyncInProgress ||
+              db.isBackupOrExternalWriteInFlight) {
+            return false;
+          }
+          if (!await localBkDir.exists()) {
+            return false;
+          }
+          final files = await localBkDir
+              .list()
+              .where((e) => e.path.endsWith('.tally'))
+              .toList();
+          return files.isNotEmpty;
+        }))!;
+        if (done) {
+          break;
+        }
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+      }
       await _settle(tester);
 
       final headBytes = s3Server.objects['TallyIsle/sync/head.json'];

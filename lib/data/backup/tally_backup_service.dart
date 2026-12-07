@@ -2920,15 +2920,63 @@ final class TallyBackupService {
       return null;
     }
 
-    final outcome = await _syncInternal(
-      isBackgroundAutoTrigger: true,
-      triggerSource: source,
-      onProgress: onProgress,
-    );
-    if (source == AutoTriggerSource.schedule) {
-      await _recordCloudScheduleCheckAtMs(_nowMs());
+    return _runAutoTriggerSyncInternal(source: source, onProgress: onProgress);
+  }
+
+  Future<CloudSyncOutcome?> _runAutoTriggerSyncInternal({
+    required AutoTriggerSource source,
+    BackupProgressCallback? onProgress,
+  }) {
+    _activeSyncCount++;
+    if (_activeSyncCount == 1 && !_syncInProgressController.isClosed) {
+      _syncInProgressController.add(true);
     }
-    return outcome;
+    return _runExclusive(() async {
+      try {
+        if (source == AutoTriggerSource.schedule) {
+          final settings = await getCloudSyncSettings();
+          final bool isConfigured;
+          switch (settings.backend) {
+            case CloudBackendType.none:
+              return null;
+            case CloudBackendType.webdav:
+              isConfigured = (await getWebDavConfig()).isConfigured;
+            case CloudBackendType.s3:
+              isConfigured = (await getS3Config()).isConfigured;
+          }
+          final lastScheduleCheckAtMs = await getLastCloudScheduleCheckAtMs();
+          final checkStartedAtMs = _nowMs();
+          if (!shouldRunCloudAutoSyncForTrigger(
+            settings: settings,
+            isBackendConfigured: isConfigured,
+            source: source,
+            lastScheduleCheckAtMs: lastScheduleCheckAtMs,
+            nowMs: checkStartedAtMs,
+          )) {
+            return null;
+          }
+          final outcome = await _syncNowUnlocked(
+            isBackgroundAutoTrigger: true,
+            triggerSource: source,
+            onProgress: onProgress,
+          );
+          await _recordCloudScheduleCheckAtMs(checkStartedAtMs);
+          return outcome;
+        }
+        return await _syncNowUnlocked(
+          isBackgroundAutoTrigger: true,
+          triggerSource: source,
+          onProgress: onProgress,
+        );
+      } finally {
+        if (_activeSyncCount > 0) {
+          _activeSyncCount--;
+        }
+        if (_activeSyncCount == 0 && !_syncInProgressController.isClosed) {
+          _syncInProgressController.add(false);
+        }
+      }
+    });
   }
 
   /// Runs silent multi-device snapshot sync when `autoSyncEnabled` is `true`
