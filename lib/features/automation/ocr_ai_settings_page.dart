@@ -12,23 +12,32 @@ import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import 'automation_providers.dart';
 
-/// Opens a centered borderless `20dp` [Dialog] (`maxWidth: 520`) on desktop or
-/// a `20dp` modal bottom sheet with drag handle and keyboard-inset padding on
+/// Opens a centered borderless `20dp` [Dialog] (`maxWidth: 520`) on desktop/tablet
+/// or a `20dp` modal bottom sheet with drag handle and keyboard-inset padding on
 /// mobile.
 Future<T?> showAutomationAdaptiveSheetOrDialog<T>(
   BuildContext context, {
   Key? panelKey,
   required Widget Function(BuildContext panelContext) builder,
 }) {
-  if (DesktopAdaptive.isDesktop(context)) {
+  if (DesktopAdaptive.useCenteredModalDialog(context)) {
     return showDialog<T>(
       context: context,
+      useRootNavigator: true,
       builder: (dialogCtx) {
         final scheme = Theme.of(dialogCtx).colorScheme;
+        final isDesktop = DesktopAdaptive.isDesktop(dialogCtx);
         final maxHeight = (MediaQuery.sizeOf(dialogCtx).height - 48.0).clamp(
           240.0,
           720.0,
         );
+        Widget content = builder(dialogCtx);
+        if (isDesktop) {
+          content = DefaultTextStyle.merge(
+            style: const TextStyle(fontFamilyFallback: desktopCjkFontFallback),
+            child: content,
+          );
+        }
         return Dialog(
           key: panelKey,
           elevation: 0,
@@ -44,7 +53,7 @@ Future<T?> showAutomationAdaptiveSheetOrDialog<T>(
           clipBehavior: Clip.antiAlias,
           child: ConstrainedBox(
             constraints: BoxConstraints(maxWidth: 520, maxHeight: maxHeight),
-            child: builder(dialogCtx),
+            child: content,
           ),
         );
       },
@@ -53,11 +62,13 @@ Future<T?> showAutomationAdaptiveSheetOrDialog<T>(
 
   return showModalBottomSheet<T>(
     context: context,
+    useRootNavigator: true,
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
     elevation: 0,
     backgroundColor: Theme.of(context).colorScheme.surface,
+    clipBehavior: Clip.antiAlias,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
     ),
@@ -73,8 +84,9 @@ Future<T?> showAutomationAdaptiveSheetOrDialog<T>(
 }
 
 /// Shared layout shell for panels presented via
-/// [showAutomationAdaptiveSheetOrDialog]: header row with title + close button,
-/// scrollable body, and optional bottom action row.
+/// [showAutomationAdaptiveSheetOrDialog]: pinned header row (with right-aligned
+/// [CloseButton] on centered dialogs and drag-handle-only on mobile sheets),
+/// cleanly clipped scrollable body, and optional bottom action row.
 class AutomationAdaptivePanel extends StatelessWidget {
   const AutomationAdaptivePanel({
     super.key,
@@ -92,8 +104,8 @@ class AutomationAdaptivePanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDesktop = DesktopAdaptive.isDesktop(context);
-    final horizontalPad = isDesktop ? 20.0 : 16.0;
+    final isDialog = DesktopAdaptive.useCenteredModalDialog(context);
+    final horizontalPad = isDialog ? 20.0 : 16.0;
     final closeCallback = onClose ?? () => Navigator.of(context).maybePop();
 
     return Column(
@@ -103,9 +115,9 @@ class AutomationAdaptivePanel extends StatelessWidget {
         Padding(
           padding: EdgeInsets.fromLTRB(
             horizontalPad,
-            isDesktop ? 14 : 0,
-            isDesktop ? 10 : 8,
-            8,
+            isDialog ? 14 : 2,
+            isDialog ? 10 : horizontalPad,
+            10,
           ),
           child: Row(
             children: [
@@ -117,22 +129,24 @@ class AutomationAdaptivePanel extends StatelessWidget {
                   ),
                 ),
               ),
-              if (isDesktop)
-                CloseButton(onPressed: closeCallback)
-              else
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  tooltip: '关闭',
-                  onPressed: closeCallback,
-                  icon: const Icon(Icons.close),
-                ),
+              if (isDialog) ...[
+                const SizedBox(width: 8),
+                CloseButton(onPressed: closeCallback),
+              ],
             ],
           ),
         ),
         Flexible(
-          child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(horizontalPad, 4, horizontalPad, 12),
-            child: body,
+          child: ClipRect(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                horizontalPad,
+                6,
+                horizontalPad,
+                actions.isEmpty ? (isDialog ? 20 : 20) : 12,
+              ),
+              child: body,
+            ),
           ),
         ),
         if (actions.isNotEmpty)
@@ -143,7 +157,7 @@ class AutomationAdaptivePanel extends StatelessWidget {
                 horizontalPad,
                 4,
                 horizontalPad,
-                isDesktop ? 16 : 14,
+                isDialog ? 16 : 14,
               ),
               child: Wrap(
                 alignment: WrapAlignment.end,
@@ -1661,13 +1675,14 @@ class _OcrAiSettingsPageState extends ConsumerState<OcrAiSettingsPage> {
         child: Scaffold(
           key: const Key('ocr_config_dialog'),
           appBar: AppBar(
-            leading: isPopupModal ? const CloseButton() : null,
+            automaticallyImplyLeading: !isPopupModal,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: const FittedBox(
               fit: BoxFit.scaleDown,
               alignment: Alignment.centerLeft,
               child: Text('智能识别引擎设置'),
             ),
+            actions: buildModalAppBarActions(context, isModal: isPopupModal),
           ),
           bottomNavigationBar: isDesktop
               ? SafeArea(

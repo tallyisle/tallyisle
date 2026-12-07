@@ -402,22 +402,26 @@ class _TagRankingsPageState extends ConsumerState<TagRankingsPage> {
     return Scaffold(
       key: const Key('tag-rankings-page'),
       appBar: AppBar(
-        leading: isPopupModal ? const CloseButton() : null,
+        automaticallyImplyLeading: !isPopupModal,
         title: const Text('标签统计'),
-        actions: [
-          IconButton(
-            key: const Key('tag-rankings-open-tags-btn'),
-            tooltip: '标签管理',
-            icon: const Icon(Icons.label_outline),
-            onPressed: () {
-              if (isPopupModal) {
-                Navigator.of(context).maybePop();
-              } else {
-                context.push('/tags');
-              }
-            },
-          ),
-        ],
+        actions: buildModalAppBarActions(
+          context,
+          isModal: isPopupModal,
+          actions: [
+            IconButton(
+              key: const Key('tag-rankings-open-tags-btn'),
+              tooltip: '标签管理',
+              icon: const Icon(Icons.label_outline),
+              onPressed: () {
+                if (isPopupModal) {
+                  Navigator.of(context).maybePop();
+                } else {
+                  context.push('/tags');
+                }
+              },
+            ),
+          ],
+        ),
       ),
       body: LayoutBuilder(
         builder: (context, bodyConstraints) {
@@ -793,7 +797,7 @@ class _TagDetailStatsPageState extends ConsumerState<TagDetailStatsPage> {
     return Scaffold(
       key: const Key('tag-detail-stats-page'),
       appBar: AppBar(
-        leading: isPopupModal ? const CloseButton() : null,
+        automaticallyImplyLeading: !isPopupModal,
         title: viewAsync.maybeWhen(
           data: (d) => Row(
             mainAxisSize: MainAxisSize.min,
@@ -810,6 +814,7 @@ class _TagDetailStatsPageState extends ConsumerState<TagDetailStatsPage> {
           ),
           orElse: () => const Text('标签统计详情'),
         ),
+        actions: buildModalAppBarActions(context, isModal: isPopupModal),
       ),
       body: viewAsync.when(
         loading: () => const Loading(),

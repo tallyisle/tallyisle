@@ -362,9 +362,9 @@ void main() {
       await settle(tester);
       await tester.tap(autoSwitch);
       await settle(tester);
-      await tester.tap(
-        find.byKey(const Key('backup_strategy_sheet_done_button')),
-      );
+      Navigator.of(
+        tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+      ).pop();
       await settle(tester);
 
       final syncNowBtn = find.byKey(const Key('cloud_sync_now_button'));
@@ -788,9 +788,9 @@ void main() {
       ))!;
       expect(localStillOn.hasAnyTrigger, isTrue);
 
-      await tester.tap(
-        find.byKey(const Key('backup_strategy_sheet_done_button')),
-      );
+      Navigator.of(
+        tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+      ).pop();
       await settle(tester);
       expect(find.byKey(const Key('backup_strategy_sheet')), findsNothing);
 
@@ -1170,9 +1170,9 @@ void main() {
       ))!;
       expect(updatedSettings.deviceName, '书房主力台式机');
 
-      await tester.tap(
-        find.byKey(const Key('backup_strategy_sheet_done_button')),
-      );
+      Navigator.of(
+        tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+      ).pop();
       await settle(tester);
 
       // Trigger auth circuit-breaker state -> banner appears, then clears on reset

@@ -235,9 +235,10 @@ class _BankCardEditorPageState extends ConsumerState<BankCardEditorPage> {
         child: Scaffold(
           key: const Key('bank_card_editor_page'),
           appBar: AppBar(
-            leading: isPopupModal ? const CloseButton() : null,
+            automaticallyImplyLeading: !isPopupModal,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: Text(_editing ? '编辑银行卡' : '添加银行卡'),
+            actions: buildModalAppBarActions(context, isModal: isPopupModal),
           ),
           bottomNavigationBar: SafeArea(
             child: Padding(

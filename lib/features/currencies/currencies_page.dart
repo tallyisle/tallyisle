@@ -187,20 +187,24 @@ class _CurrenciesPageState extends ConsumerState<CurrenciesPage> {
 
     return Scaffold(
       appBar: AppBar(
-        leading: isPopupModal ? const CloseButton() : null,
+        automaticallyImplyLeading: !isPopupModal,
         title: const Text('币种与汇率'),
-        actions: isDesktop
-            ? [
-                TallySoftButton.icon(
-                  key: const Key('add-currency'),
-                  compact: true,
-                  onPressed: openAddCurrency,
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('添加币种'),
-                ),
-                const SizedBox(width: 12),
-              ]
-            : null,
+        actions: buildModalAppBarActions(
+          context,
+          isModal: isPopupModal,
+          actions: isDesktop
+              ? [
+                  TallySoftButton.icon(
+                    key: const Key('add-currency'),
+                    compact: true,
+                    onPressed: openAddCurrency,
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('添加币种'),
+                  ),
+                  if (!isPopupModal) const SizedBox(width: 12),
+                ]
+              : const <Widget>[],
+        ),
       ),
       floatingActionButton: isDesktop
           ? null

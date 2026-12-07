@@ -266,32 +266,36 @@ class _InstallmentDetailPageState extends ConsumerState<InstallmentDetailPage> {
         child: Scaffold(
           key: const Key('installment_detail_page'),
           appBar: AppBar(
-            leading: isPopupModal ? const CloseButton() : null,
+            automaticallyImplyLeading: !isPopupModal,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: Text(loaded?.summary.installment.name ?? '分期详情'),
-            actions: [
-              if (loaded != null) ...[
-                IconButton(
-                  key: const Key('edit_installment_button'),
-                  tooltip: '编辑分期',
-                  onPressed: _busy
-                      ? null
-                      : () => pushDesktopModalOrMaterialRoute<Object?>(
-                          context,
-                          child: InstallmentEditorPage(
-                            installmentId: loaded.summary.installment.id,
+            actions: buildModalAppBarActions(
+              context,
+              isModal: isPopupModal,
+              actions: [
+                if (loaded != null) ...[
+                  IconButton(
+                    key: const Key('edit_installment_button'),
+                    tooltip: '编辑分期',
+                    onPressed: _busy
+                        ? null
+                        : () => pushDesktopModalOrMaterialRoute<Object?>(
+                            context,
+                            child: InstallmentEditorPage(
+                              installmentId: loaded.summary.installment.id,
+                            ),
                           ),
-                        ),
-                  icon: const Icon(Icons.edit_outlined),
-                ),
-                IconButton(
-                  key: const Key('delete_installment_button'),
-                  tooltip: '删除分期',
-                  onPressed: _busy ? null : () => _deleteInstallment(loaded),
-                  icon: const Icon(Icons.delete_outline),
-                ),
+                    icon: const Icon(Icons.edit_outlined),
+                  ),
+                  IconButton(
+                    key: const Key('delete_installment_button'),
+                    tooltip: '删除分期',
+                    onPressed: _busy ? null : () => _deleteInstallment(loaded),
+                    icon: const Icon(Icons.delete_outline),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
           body: asyncBody(detailAsync, (detail) {
             if (detail == null) {

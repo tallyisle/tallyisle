@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/adaptive.dart';
@@ -68,6 +69,148 @@ final class VoiceRestoredDraft {
   final String sourceBadge;
 }
 
+/// Tracks a continuous press-and-hold gesture originating from the navigation
+/// `+` button (`Key('add-record')`) for WeChat-style Hold-to-Talk voice input:
+/// holding immediately starts recording, sliding upward (`dy < -36dp`) enters
+/// cancel state, and releasing stops & parses (or cancels & dismisses).
+final class VoiceHoldSessionController extends ChangeNotifier {
+  VoiceHoldSessionController() : _isHeld = true;
+
+  static const double slideCancelThresholdDy = -36.0;
+
+  bool _isHeld;
+  bool _slideCancelActive = false;
+  bool _ended = false;
+  bool _cancelled = false;
+  bool _disposed = false;
+
+  bool get isHeld => _isHeld;
+  bool get slideCancelActive => _slideCancelActive;
+  bool get ended => _ended;
+  bool get cancelled => _cancelled;
+
+  void updateVerticalOffset(double dyFromOrigin) {
+    if (_disposed || !_isHeld) return;
+    final nextCancel = dyFromOrigin < slideCancelThresholdDy;
+    if (nextCancel != _slideCancelActive) {
+      _slideCancelActive = nextCancel;
+      notifyListeners();
+    }
+  }
+
+  void endHold() {
+    if (_disposed || !_isHeld) return;
+    if (_slideCancelActive) {
+      cancelHold();
+      return;
+    }
+    _isHeld = false;
+    _ended = true;
+    notifyListeners();
+  }
+
+  void cancelHold() {
+    if (_disposed || (!_isHeld && _cancelled)) return;
+    _isHeld = false;
+    _cancelled = true;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}
+
+/// Wraps a navigation `+` button (`Key('add-record')`) so normal taps open
+/// `RecordEditorPage`, while pressing and holding when [enabled] starts a
+/// continuous WeChat-style Hold-to-Talk session tracked directly on
+/// Wraps a navigation `+` button (`Key('add-record')`) so normal taps open
+/// `RecordEditorPage`, while pressing and holding when [enabled] starts a
+/// continuous WeChat-style Hold-to-Talk session presented in a root
+/// [OverlayEntry] while the finger is down (avoiding `NavigatorState`'s
+/// route-push `cancelPointer` interruption) and promoted seamlessly to a root
+/// modal route upon release.
+class VoiceHoldAddRecordRegion extends ConsumerStatefulWidget {
+  const VoiceHoldAddRecordRegion({
+    super.key,
+    required this.enabled,
+    required this.child,
+  });
+
+  final bool enabled;
+  final Widget child;
+
+  @override
+  ConsumerState<VoiceHoldAddRecordRegion> createState() =>
+      _VoiceHoldAddRecordRegionState();
+}
+
+class _VoiceHoldAddRecordRegionState
+    extends ConsumerState<VoiceHoldAddRecordRegion> {
+  VoiceHoldSessionController? _activeSession;
+
+  @override
+  void dispose() {
+    final active = _activeSession;
+    _activeSession = null;
+    if (active != null) {
+      active.cancelHold();
+      active.dispose();
+    }
+    super.dispose();
+  }
+
+  void _handleLongPressStart(LongPressStartDetails details) {
+    if (!widget.enabled) return;
+    if (ref.read(appLockSessionProvider.notifier).evaluateEffectiveLocked()) {
+      return;
+    }
+    unawaited(HapticFeedback.lightImpact());
+    final prev = _activeSession;
+    if (prev != null) {
+      prev.cancelHold();
+      prev.dispose();
+    }
+    final session = VoiceHoldSessionController();
+    _activeSession = session;
+    unawaited(
+      showVoiceRecordSheet(context, ref, null, null, session).whenComplete(() {
+        if (identical(_activeSession, session)) {
+          _activeSession = null;
+        }
+        session.dispose();
+      }),
+    );
+  }
+
+  void _handleLongPressMoveUpdate(LongPressMoveUpdateDetails details) {
+    _activeSession?.updateVerticalOffset(details.offsetFromOrigin.dy);
+  }
+
+  void _handleLongPressEnd(LongPressEndDetails details) {
+    _activeSession?.endHold();
+  }
+
+  void _handleLongPressCancel() {
+    _activeSession?.cancelHold();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onLongPressStart: _handleLongPressStart,
+      onLongPressMoveUpdate: _handleLongPressMoveUpdate,
+      onLongPressEnd: _handleLongPressEnd,
+      onLongPressCancel: _handleLongPressCancel,
+      child: widget.child,
+    );
+  }
+}
+
 bool _isVoiceRecordSheetOpen = false;
 
 /// Opens the Hold-to-Talk / Tap-to-Speak voice bookkeeping surface (`20dp`
@@ -78,19 +221,183 @@ Future<bool?> showVoiceRecordSheet(
   WidgetRef? ref,
   ValueChanged<SmartQuickPrefillResult>? onPrefilled,
   VoiceRestoredDraft? initialDraft,
+  VoiceHoldSessionController? holdSession,
+  Future<String>? pendingTranscriptFuture,
 ]) async {
   // ignore: unused_local_variable
   final _ = ref;
   if (_isVoiceRecordSheetOpen || !context.mounted) return null;
   final callerMessenger = ScaffoldMessenger.maybeOf(context);
+  BuildContext? resolveLiveCallerContext() {
+    if (context.mounted) return context;
+    if (callerMessenger != null && callerMessenger.mounted) {
+      return callerMessenger.context;
+    }
+    return null;
+  }
+
   void handleReopenDraft(VoiceRestoredDraft restored) {
-    final targetCtx = context.mounted
-        ? context
-        : (callerMessenger != null && callerMessenger.mounted
-              ? callerMessenger.context
-              : null);
+    final targetCtx = resolveLiveCallerContext();
     if (targetCtx == null || !targetCtx.mounted) return;
     unawaited(showVoiceRecordSheet(targetCtx, ref, onPrefilled, restored));
+  }
+
+  if (holdSession != null && holdSession.isHeld && initialDraft == null) {
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay != null) {
+      _isVoiceRecordSheetOpen = true;
+      final completer = Completer<bool?>();
+      Future<String>? promotedTranscriptFuture;
+      late final OverlayEntry overlayEntry;
+      var removed = false;
+
+      void closeOverlay([bool? saved]) {
+        if (removed) return;
+        removed = true;
+        overlayEntry.remove();
+        _isVoiceRecordSheetOpen = false;
+        if (!completer.isCompleted) {
+          completer.complete(saved);
+        }
+      }
+
+      void promoteToRoute(Future<String> transcriptFuture) {
+        if (removed) return;
+        removed = true;
+        promotedTranscriptFuture = transcriptFuture;
+        overlayEntry.remove();
+        _isVoiceRecordSheetOpen = false;
+        if (!completer.isCompleted) {
+          completer.complete(null);
+        }
+      }
+
+      overlayEntry = OverlayEntry(
+        builder: (overlayCtx) {
+          final useDialog = DesktopAdaptive.useCenteredModalDialog(overlayCtx);
+          final scheme = Theme.of(overlayCtx).colorScheme;
+          final isDesktop = DesktopAdaptive.isDesktop(overlayCtx);
+          final mediaSize = MediaQuery.sizeOf(overlayCtx);
+          final viewInsets = MediaQuery.viewInsetsOf(overlayCtx);
+          Widget body = _VoiceRecordSheetBody(
+            callerMessenger: callerMessenger,
+            onPrefilled: onPrefilled,
+            holdSession: holdSession,
+            onReopenDraft: handleReopenDraft,
+            onPromoteTranscriptToRoute: promoteToRoute,
+            onClose: closeOverlay,
+          );
+          if (isDesktop) {
+            body = DefaultTextStyle.merge(
+              style: const TextStyle(
+                fontFamilyFallback: desktopCjkFontFallback,
+              ),
+              child: body,
+            );
+          }
+
+          final Widget modalCard;
+          if (useDialog) {
+            final maxHeight = (mediaSize.height - 48.0).clamp(280.0, 720.0);
+            modalCard = Center(
+              child: Dialog(
+                key: const Key('voice_record_sheet'),
+                elevation: 0,
+                backgroundColor: scheme.surface,
+                surfaceTintColor: Colors.transparent,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: 520,
+                    maxHeight: maxHeight,
+                  ),
+                  child: body,
+                ),
+              ),
+            );
+          } else {
+            final maxHeight = (mediaSize.height - viewInsets.bottom - 56.0)
+                .clamp(280.0, 700.0);
+            modalCard = Align(
+              alignment: Alignment.bottomCenter,
+              child: Material(
+                color: scheme.surface,
+                surfaceTintColor: Colors.transparent,
+                elevation: 0,
+                shape: const RoundedRectangleBorder(
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: SafeArea(
+                  top: false,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 12, bottom: 4),
+                        child: Container(
+                          width: 32,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: scheme.onSurfaceVariant.withValues(
+                              alpha: 0.4,
+                            ),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
+                      Flexible(
+                        child: Padding(
+                          key: const Key('voice_record_sheet'),
+                          padding: EdgeInsets.only(bottom: viewInsets.bottom),
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(maxHeight: maxHeight),
+                            child: body,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }
+
+          return Stack(
+            children: [
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => closeOverlay(false),
+                  child: const ColoredBox(color: Colors.black54),
+                ),
+              ),
+              modalCard,
+            ],
+          );
+        },
+      );
+
+      overlay.insert(overlayEntry);
+      final overlayResult = await completer.future;
+      if (promotedTranscriptFuture != null) {
+        final targetCtx = resolveLiveCallerContext();
+        if (targetCtx != null && targetCtx.mounted) {
+          return showVoiceRecordSheet(
+            targetCtx,
+            ref,
+            onPrefilled,
+            null,
+            null,
+            promotedTranscriptFuture,
+          );
+        }
+      }
+      return overlayResult;
+    }
   }
 
   _isVoiceRecordSheetOpen = true;
@@ -98,6 +405,7 @@ Future<bool?> showVoiceRecordSheet(
     if (DesktopAdaptive.useCenteredModalDialog(context)) {
       return await showDialog<bool>(
         context: context,
+        useRootNavigator: true,
         builder: (dialogCtx) {
           final scheme = Theme.of(dialogCtx).colorScheme;
           final isDesktop = DesktopAdaptive.isDesktop(dialogCtx);
@@ -109,6 +417,8 @@ Future<bool?> showVoiceRecordSheet(
             callerMessenger: callerMessenger,
             onPrefilled: onPrefilled,
             initialDraft: initialDraft,
+            pendingTranscriptFuture: pendingTranscriptFuture,
+            holdSession: holdSession,
             onReopenDraft: handleReopenDraft,
             onClose: ([saved]) => Navigator.of(dialogCtx).pop(saved),
           );
@@ -140,6 +450,7 @@ Future<bool?> showVoiceRecordSheet(
 
     return await showModalBottomSheet<bool>(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -163,6 +474,8 @@ Future<bool?> showVoiceRecordSheet(
               callerMessenger: callerMessenger,
               onPrefilled: onPrefilled,
               initialDraft: initialDraft,
+              pendingTranscriptFuture: pendingTranscriptFuture,
+              holdSession: holdSession,
               onReopenDraft: handleReopenDraft,
               onClose: ([saved]) => Navigator.of(sheetCtx).pop(saved),
             ),
@@ -181,14 +494,20 @@ class _VoiceRecordSheetBody extends ConsumerStatefulWidget {
     required this.onClose,
     this.onPrefilled,
     this.initialDraft,
+    this.pendingTranscriptFuture,
+    this.holdSession,
     this.onReopenDraft,
+    this.onPromoteTranscriptToRoute,
   });
 
   final ScaffoldMessengerState? callerMessenger;
   final void Function([bool? saved]) onClose;
   final ValueChanged<SmartQuickPrefillResult>? onPrefilled;
   final VoiceRestoredDraft? initialDraft;
+  final Future<String>? pendingTranscriptFuture;
+  final VoiceHoldSessionController? holdSession;
   final ValueChanged<VoiceRestoredDraft>? onReopenDraft;
+  final ValueChanged<Future<String>>? onPromoteTranscriptToRoute;
 
   @override
   ConsumerState<_VoiceRecordSheetBody> createState() =>
@@ -214,10 +533,12 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
   bool _recording = false;
   bool _recordingViaWav = false;
   bool _slideCancelActive = false;
+  bool _pendingExternalFinish = false;
   bool _processing = false;
   bool _submitting = false;
 
   bool get _captureActive => _startingCapture || _recording;
+  bool get _isExternalHoldActive => widget.holdSession?.isHeld ?? false;
 
   String _liveTranscript = '';
   String? _error;
@@ -265,8 +586,89 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
     _partialSub = _speechBridge.onSpeechPartial.listen(_onNativePartial);
     _finalSub = _speechBridge.onSpeechFinal.listen(_onNativeFinal);
     _errorSub = _speechBridge.onSpeechError.listen(_onNativeError);
-    if (restored == null) {
+    final pendingFuture = widget.pendingTranscriptFuture;
+    final hold = widget.holdSession;
+    if (pendingFuture != null && restored == null) {
+      _processing = true;
+      unawaited(_consumePromotedTranscriptFuture(pendingFuture));
+    } else if (hold != null && restored == null) {
+      hold.addListener(_onExternalHoldChanged);
+      if (hold.cancelled) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) widget.onClose(false);
+        });
+      } else if (hold.ended && widget.onPromoteTranscriptToRoute != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            widget.onPromoteTranscriptToRoute!(Future<String>.value(''));
+          }
+        });
+      } else if (hold.isHeld) {
+        _slideCancelActive = hold.slideCancelActive;
+        unawaited(_startCapture());
+      } else {
+        unawaited(_preflightSpeechAvailability());
+      }
+    } else if (restored == null) {
       unawaited(_preflightSpeechAvailability());
+    }
+  }
+
+  Future<void> _consumePromotedTranscriptFuture(
+    Future<String> transcriptFuture,
+  ) async {
+    try {
+      final transcript = await transcriptFuture;
+      if (!mounted) return;
+      final clean = transcript.trim();
+      if (clean.isEmpty) {
+        setState(() => _processing = false);
+        unawaited(_preflightSpeechAvailability());
+        return;
+      }
+      setState(() => _liveTranscript = clean);
+      await _parseAndApplyTranscript(clean);
+    } on Failure catch (f) {
+      if (!mounted) return;
+      setState(() {
+        _processing = false;
+        _error = f.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _processing = false;
+        _error = safeMessage(e);
+      });
+    }
+  }
+
+  void _onExternalHoldChanged() {
+    final hold = widget.holdSession;
+    if (!mounted || hold == null) return;
+    if (hold.cancelled) {
+      _pendingExternalFinish = false;
+      unawaited(
+        _cancelCapture(bySlideUp: true).whenComplete(() {
+          if (mounted) widget.onClose(false);
+        }),
+      );
+      return;
+    }
+    if (hold.ended) {
+      if (_startingCapture && !_recording) {
+        _pendingExternalFinish = true;
+      } else if (_recording) {
+        unawaited(_finishCaptureAndParse());
+      } else if (widget.onPromoteTranscriptToRoute != null) {
+        widget.onPromoteTranscriptToRoute!(
+          Future<String>.value(_liveTranscript.trim()),
+        );
+      }
+      return;
+    }
+    if (hold.slideCancelActive != _slideCancelActive) {
+      setState(() => _slideCancelActive = hold.slideCancelActive);
     }
   }
 
@@ -342,6 +744,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
   @override
   void dispose() {
     _isVoiceRecordSheetOpen = false;
+    widget.holdSession?.removeListener(_onExternalHoldChanged);
     WidgetsBinding.instance.removeObserver(this);
     _captureSessionGen++;
     if (_recording) {
@@ -381,6 +784,13 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
       return;
     }
     if (!mounted || !_recording || _recordingViaWav) return;
+    if (widget.onPromoteTranscriptToRoute != null &&
+        widget.holdSession?.isHeld == true) {
+      setState(() {
+        _recording = false;
+      });
+      return;
+    }
     setState(() {
       _recording = false;
     });
@@ -507,7 +917,14 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
           _startingCapture = false;
           _recording = true;
           _recordingViaWav = true;
+          if (widget.holdSession?.isHeld == true) {
+            _slideCancelActive = widget.holdSession!.slideCancelActive;
+          }
         });
+        if (_pendingExternalFinish && mounted) {
+          _pendingExternalFinish = false;
+          unawaited(_finishCaptureAndParse());
+        }
       } else {
         final sttCap = await bridge.getCapability();
         if (isSessionCancelled() || await _isAppLockedForMic()) {
@@ -542,7 +959,14 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
           _startingCapture = false;
           _recording = true;
           _recordingViaWav = false;
+          if (widget.holdSession?.isHeld == true) {
+            _slideCancelActive = widget.holdSession!.slideCancelActive;
+          }
         });
+        if (_pendingExternalFinish && mounted) {
+          _pendingExternalFinish = false;
+          unawaited(_finishCaptureAndParse());
+        }
       }
     } on Failure catch (f) {
       if (!mounted || myGen != _captureSessionGen) return;
@@ -592,14 +1016,64 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
     }
   }
 
+  Future<String> _collectFinalTranscriptFromBridge({
+    required ProviderContainer container,
+    required bool viaWav,
+    required String fallbackLiveTranscript,
+  }) async {
+    final bridge = _speechBridge;
+    if (viaWav) {
+      final wavBytes = await bridge.stopWavRecording();
+      final ocrSvc = await container.read(ocrServiceProvider.future);
+      final speechCfg = await ocrSvc.getSpeechConfig();
+      final transcriber = container.read(speechTranscriberProvider);
+      return transcriber.transcribeWav(wavBytes, config: speechCfg);
+    }
+    final completer = Completer<String>();
+    String latestText = fallbackLiveTranscript;
+    final subPartial = bridge.onSpeechPartial.listen((t) {
+      if (t.trim().isNotEmpty) latestText = t.trim();
+    });
+    late final StreamSubscription<String> subFinal;
+    late final StreamSubscription<SpeechErrorEvent> subErr;
+    subFinal = bridge.onSpeechFinal.listen((t) {
+      if (t.trim().isNotEmpty) latestText = t.trim();
+      if (!completer.isCompleted) completer.complete(latestText);
+    });
+    subErr = bridge.onSpeechError.listen((e) {
+      if (!completer.isCompleted) {
+        if (latestText.trim().isNotEmpty) {
+          completer.complete(latestText);
+        } else {
+          completer.completeError(Failure(FailureCode.validation, e.message));
+        }
+      }
+    });
+    try {
+      await bridge.stopListening();
+      return await completer.future.timeout(
+        const Duration(milliseconds: 900),
+        onTimeout: () => latestText,
+      );
+    } finally {
+      await subPartial.cancel();
+      await subFinal.cancel();
+      await subErr.cancel();
+    }
+  }
+
   Future<void> _finishCaptureAndParse() async {
     if (_startingCapture && !_recording) {
       await _cancelCapture(customInfoMessage: '说话时间过短，请按住麦克风说话后松开');
+      if (mounted && widget.onPromoteTranscriptToRoute != null) {
+        widget.onPromoteTranscriptToRoute!(Future<String>.value(''));
+      }
       return;
     }
     if (!_recording || _processing) return;
     _captureSessionGen++;
     final viaWav = _recordingViaWav;
+    final fallbackLive = _liveTranscript;
     setState(() {
       _startingCapture = false;
       _recording = false;
@@ -607,6 +1081,17 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
       _processing = true;
       _error = null;
     });
+
+    if (widget.onPromoteTranscriptToRoute != null) {
+      final container = ProviderScope.containerOf(context, listen: false);
+      final future = _collectFinalTranscriptFromBridge(
+        container: container,
+        viaWav: viaWav,
+        fallbackLiveTranscript: fallbackLive,
+      );
+      widget.onPromoteTranscriptToRoute!(future);
+      return;
+    }
 
     final bridge = ref.read(speechBridgeProvider);
     try {
@@ -1713,8 +2198,8 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
     });
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final isDesktop = DesktopAdaptive.isDesktop(context);
-    final horizontalPad = isDesktop ? 20.0 : 16.0;
+    final isDialog = DesktopAdaptive.useCenteredModalDialog(context);
+    final horizontalPad = isDialog ? 20.0 : 16.0;
 
     final bookId = ref.watch(currentBookIdProvider).value ?? 1;
     final categories =
@@ -1790,8 +2275,8 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
         Padding(
           padding: EdgeInsets.fromLTRB(
             horizontalPad,
-            isDesktop ? 14 : 0,
-            isDesktop ? 10 : 8,
+            isDialog ? 14 : 2,
+            isDialog ? 10 : horizontalPad,
             8,
           ),
           child: Row(
@@ -1822,16 +2307,10 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
                   ),
                 ),
               ),
-              const SizedBox(width: 4),
-              if (isDesktop)
-                CloseButton(onPressed: () => widget.onClose())
-              else
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  tooltip: '关闭',
-                  onPressed: () => widget.onClose(),
-                  icon: const Icon(Icons.close),
-                ),
+              if (isDialog) ...[
+                const SizedBox(width: 8),
+                CloseButton(onPressed: () => widget.onClose()),
+              ],
             ],
           ),
         ),
@@ -2001,20 +2480,20 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
                               shape: BoxShape.circle,
                               color: _slideCancelActive
                                   ? scheme.errorContainer
-                                  : (_recording
+                                  : (_captureActive
                                         ? scheme.primary
                                         : tallySoftButtonFillColor(scheme)),
                             ),
                             child: Icon(
                               _slideCancelActive
                                   ? Icons.close_rounded
-                                  : (_recording
+                                  : (_captureActive
                                         ? Icons.mic_rounded
                                         : Icons.mic_none_rounded),
                               size: 36,
                               color: _slideCancelActive
                                   ? scheme.onErrorContainer
-                                  : (_recording
+                                  : (_captureActive
                                         ? scheme.onPrimary
                                         : scheme.primary),
                             ),
@@ -2026,8 +2505,8 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
                               ? '正在解析语音内容…'
                               : (_slideCancelActive
                                     ? '松开手指取消本次语音'
-                                    : (_recording
-                                          ? '正在聆听… 松开解析，上滑取消'
+                                    : (_captureActive
+                                          ? '正在聆听… 松开识别，上滑取消'
                                           : '按住说话，或轻点开始录音')),
                           style: theme.textTheme.bodyMedium?.copyWith(
                             fontWeight: FontWeight.w600,
@@ -2036,7 +2515,7 @@ class _VoiceRecordSheetBodyState extends ConsumerState<_VoiceRecordSheetBody>
                                 : scheme.onSurface,
                           ),
                         ),
-                        if (_recording) ...[
+                        if (_recording && !_isExternalHoldActive) ...[
                           const SizedBox(height: 12),
                           Row(
                             mainAxisAlignment: MainAxisAlignment.center,

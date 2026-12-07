@@ -26,7 +26,7 @@ Future<void> showArchivedAssetsSheet(
   BuildContext context, {
   required bool hiddenAmounts,
 }) {
-  if (DesktopAdaptive.isDesktop(context)) {
+  if (DesktopAdaptive.useCenteredModalDialog(context)) {
     return showDialog<void>(
       context: context,
       useRootNavigator: true,
@@ -56,6 +56,7 @@ Future<void> showArchivedAssetsSheet(
 
   return showModalBottomSheet<void>(
     context: context,
+    useRootNavigator: true,
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,

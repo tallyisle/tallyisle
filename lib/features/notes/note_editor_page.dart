@@ -194,18 +194,22 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage> {
         child: Scaffold(
           key: const Key('note_editor_page'),
           appBar: AppBar(
-            leading: isPopupModal ? const CloseButton() : null,
+            automaticallyImplyLeading: !isPopupModal,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: Text(_editing ? '编辑便签' : '新建便签'),
-            actions: [
-              if (_editing)
-                IconButton(
-                  key: const Key('editor_trash_note'),
-                  tooltip: '移入回收站',
-                  onPressed: _busy ? null : _moveToTrash,
-                  icon: const Icon(Icons.delete_outline),
-                ),
-            ],
+            actions: buildModalAppBarActions(
+              context,
+              isModal: isPopupModal,
+              actions: [
+                if (_editing)
+                  IconButton(
+                    key: const Key('editor_trash_note'),
+                    tooltip: '移入回收站',
+                    onPressed: _busy ? null : _moveToTrash,
+                    icon: const Icon(Icons.delete_outline),
+                  ),
+              ],
+            ),
           ),
           body: _loading
               ? const Loading()

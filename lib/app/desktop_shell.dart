@@ -695,34 +695,18 @@ class _DesktopNavigationScaffoldState
         : rawSyncCursor?.scopedToTarget(targetFingerprint);
     final modLabel = DesktopAdaptive.primaryModifierLabel(context);
     final showShortcutHints = DesktopAdaptive.isDesktop(context);
-    final speechAvailable = !showShortcutHints
-        ? (ref.watch(speechInputAvailableProvider).value ?? false)
-        : false;
-    final voiceLongPressEnabled = !showShortcutHints
-        ? ref.watch(
-            autoBillSettingsProvider.select(
-              (a) => a.value?.voiceLongPressQuickRecord ?? true,
-            ),
-          )
-        : false;
-    final appLocked = !showShortcutHints
-        ? ref.watch(appLockSessionProvider.select((s) => s.isLocked))
-        : false;
-    final VoidCallback? onLongPressAddRecord =
-        (!showShortcutHints &&
-            speechAvailable &&
-            voiceLongPressEnabled &&
-            !appLocked)
-        ? () {
-            if (ref
-                .read(appLockSessionProvider.notifier)
-                .evaluateEffectiveLocked()) {
-              return;
-            }
-            unawaited(HapticFeedback.lightImpact());
-            unawaited(showVoiceRecordSheet(context, ref));
-          }
-        : null;
+    final speechAvailable =
+        ref.watch(speechInputAvailableProvider).value ?? false;
+    final voiceLongPressEnabled = ref.watch(
+      autoBillSettingsProvider.select(
+        (a) => a.value?.voiceLongPressQuickRecord ?? false,
+      ),
+    );
+    final appLocked = ref.watch(
+      appLockSessionProvider.select((s) => s.isLocked),
+    );
+    final holdVoiceAddEnabled =
+        speechAvailable && voiceLongPressEnabled && !appLocked;
 
     void handleOpenBackup() {
       if (effectivePinnedRoutes.contains('/backup')) {
@@ -761,7 +745,7 @@ class _DesktopNavigationScaffoldState
                         syncCursor: syncCursor,
                         onSwitchBook: _handleSwitchBook,
                         onAddRecord: () => openNewRecordEntry(context, ref),
-                        onLongPressAddRecord: onLongPressAddRecord,
+                        holdVoiceAddEnabled: holdVoiceAddEnabled,
                         onSelectBranch: _goBranch,
                         onSelectPinned: _openPinnedWorkspace,
                         onCustomizePinned: () =>
@@ -783,7 +767,7 @@ class _DesktopNavigationScaffoldState
                         syncCursor: syncCursor,
                         onSwitchBook: _handleSwitchBook,
                         onAddRecord: () => openNewRecordEntry(context, ref),
-                        onLongPressAddRecord: onLongPressAddRecord,
+                        holdVoiceAddEnabled: holdVoiceAddEnabled,
                         onSelectBranch: _goBranch,
                         onSelectPinned: _openPinnedWorkspace,
                         onCustomizePinned: () =>
@@ -1100,7 +1084,7 @@ class _CustomizeSidebarPinsSheetState
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isDialog = DesktopAdaptive.useCenteredModalDialog(context);
     final pinnedSet = _pinned.toSet();
 
     final groupedCatalog = <String, List<SidebarPinnableItem>>{};
@@ -1114,7 +1098,12 @@ class _CustomizeSidebarPinsSheetState
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: EdgeInsets.fromLTRB(20, isDesktop ? 16 : 8, 12, 8),
+          padding: EdgeInsets.fromLTRB(
+            20,
+            isDialog ? 16 : 8,
+            isDialog ? 12 : 20,
+            8,
+          ),
           child: Row(
             children: [
               Expanded(
@@ -1145,18 +1134,16 @@ class _CustomizeSidebarPinsSheetState
                 onPressed: _resetToDefault,
                 child: const Text('恢复默认'),
               ),
-              const SizedBox(width: 4),
-              IconButton(
-                tooltip: '关闭',
-                onPressed: () => Navigator.of(context).pop(),
-                icon: const Icon(Icons.close_rounded, size: 20),
-              ),
+              if (isDialog) ...[
+                const SizedBox(width: 10),
+                CloseButton(onPressed: () => Navigator.of(context).pop()),
+              ],
             ],
           ),
         ),
         Flexible(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -1318,19 +1305,6 @@ class _CustomizeSidebarPinsSheetState
             ),
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              FilledButton(
-                key: const Key('close_sidebar_pins_button'),
-                onPressed: () => Navigator.of(context).pop(),
-                child: const Text('完成'),
-              ),
-            ],
-          ),
-        ),
       ],
     );
   }
@@ -1350,7 +1324,7 @@ class _ExpandedDesktopSidebar extends StatelessWidget {
     required this.syncCursor,
     required this.onSwitchBook,
     required this.onAddRecord,
-    this.onLongPressAddRecord,
+    this.holdVoiceAddEnabled = false,
     required this.onSelectBranch,
     required this.onSelectPinned,
     required this.onCustomizePinned,
@@ -1371,7 +1345,7 @@ class _ExpandedDesktopSidebar extends StatelessWidget {
   final LocalSyncCursor? syncCursor;
   final VoidCallback onSwitchBook;
   final VoidCallback onAddRecord;
-  final VoidCallback? onLongPressAddRecord;
+  final bool holdVoiceAddEnabled;
   final ValueChanged<int> onSelectBranch;
   final ValueChanged<String> onSelectPinned;
   final VoidCallback onCustomizePinned;
@@ -1458,52 +1432,57 @@ class _ExpandedDesktopSidebar extends StatelessWidget {
               const SizedBox(height: 10),
               Tooltip(
                 message: showShortcutHints ? '记一笔 ($modLabel+N)' : '记一笔',
-                child: FilledButton(
-                  key: const Key('add-record'),
-                  onPressed: onAddRecord,
-                  onLongPress: onLongPressAddRecord,
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size.fromHeight(42),
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.add_rounded, size: 20),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          '记一笔',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelLarge?.copyWith(
-                            fontWeight: FontWeight.w600,
-                            color: scheme.onPrimary,
-                          ),
-                        ),
+                triggerMode: holdVoiceAddEnabled
+                    ? TooltipTriggerMode.manual
+                    : null,
+                child: VoiceHoldAddRecordRegion(
+                  enabled: holdVoiceAddEnabled,
+                  child: FilledButton(
+                    key: const Key('add-record'),
+                    onPressed: onAddRecord,
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(42),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
                       ),
-                      if (showShortcutHints)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: scheme.onPrimary.withValues(alpha: 0.16),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.add_rounded, size: 20),
+                        const SizedBox(width: 6),
+                        Expanded(
                           child: Text(
-                            '$modLabel+N',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              fontSize: 10.5,
-                              color: scheme.onPrimary,
+                            '记一笔',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelLarge?.copyWith(
                               fontWeight: FontWeight.w600,
+                              color: scheme.onPrimary,
                             ),
                           ),
                         ),
-                    ],
+                        if (showShortcutHints)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.onPrimary.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '$modLabel+N',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                fontSize: 10.5,
+                                color: scheme.onPrimary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -1721,7 +1700,7 @@ class _CompactDesktopRail extends StatelessWidget {
     required this.syncCursor,
     required this.onSwitchBook,
     required this.onAddRecord,
-    this.onLongPressAddRecord,
+    this.holdVoiceAddEnabled = false,
     required this.onSelectBranch,
     required this.onSelectPinned,
     required this.onCustomizePinned,
@@ -1742,7 +1721,7 @@ class _CompactDesktopRail extends StatelessWidget {
   final LocalSyncCursor? syncCursor;
   final VoidCallback onSwitchBook;
   final VoidCallback onAddRecord;
-  final VoidCallback? onLongPressAddRecord;
+  final bool holdVoiceAddEnabled;
   final ValueChanged<int> onSelectBranch;
   final ValueChanged<String> onSelectPinned;
   final VoidCallback onCustomizePinned;
@@ -1769,22 +1748,25 @@ class _CompactDesktopRail extends StatelessWidget {
         const SizedBox(height: 8),
         Tooltip(
           message: showShortcutHints ? '记一笔 ($modLabel+N)' : '记一笔',
-          child: Material(
-            color: scheme.primary,
-            borderRadius: BorderRadius.circular(14),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              key: const Key('add-record'),
-              splashFactory: NoSplash.splashFactory,
-              onTap: onAddRecord,
-              onLongPress: onLongPressAddRecord,
-              child: SizedBox(
-                width: 46,
-                height: 42,
-                child: Icon(
-                  Icons.add_rounded,
-                  color: scheme.onPrimary,
-                  size: 26,
+          triggerMode: holdVoiceAddEnabled ? TooltipTriggerMode.manual : null,
+          child: VoiceHoldAddRecordRegion(
+            enabled: holdVoiceAddEnabled,
+            child: Material(
+              color: scheme.primary,
+              borderRadius: BorderRadius.circular(14),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                key: const Key('add-record'),
+                splashFactory: NoSplash.splashFactory,
+                onTap: onAddRecord,
+                child: SizedBox(
+                  width: 46,
+                  height: 42,
+                  child: Icon(
+                    Icons.add_rounded,
+                    color: scheme.onPrimary,
+                    size: 26,
+                  ),
                 ),
               ),
             ),

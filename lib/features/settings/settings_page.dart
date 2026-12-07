@@ -120,346 +120,448 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final settingsAsync = ref.watch(appSettingsProvider);
     final theme = Theme.of(context);
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
-    return Scaffold(
-      appBar: AppBar(
-        scrolledUnderElevation: isDesktop ? 0 : null,
-        title: const Text('系统与首页设置'),
-      ),
-      body: settingsAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (err, _) => Center(child: Text('读取设置失败：$err')),
-        data: (settings) {
-          final isPreset = themeSeedPresets.any(
-            (p) => p.hex == settings.themeSeedHex,
-          );
+    return DesktopModalEscapeScope(
+      enabled: isPopupModal,
+      child: Scaffold(
+        appBar: AppBar(
+          automaticallyImplyLeading: !isPopupModal,
+          scrolledUnderElevation: isDesktop ? 0 : null,
+          title: const Text('系统与首页设置'),
+          actions: buildModalAppBarActions(context, isModal: isPopupModal),
+        ),
+        body: settingsAsync.when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (err, _) => Center(child: Text('读取设置失败：$err')),
+          data: (settings) {
+            final isPreset = themeSeedPresets.any(
+              (p) => p.hex == settings.themeSeedHex,
+            );
 
-          final listView = ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-            children: [
-              const _SectionHeader(title: '首页与记账偏好'),
-              Card(
-                margin: EdgeInsets.zero,
-                elevation: 0,
-                surfaceTintColor: Colors.transparent,
-                clipBehavior: Clip.antiAlias,
-                color: _softCardColor(theme),
-                shape: _softCardShape,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    SwitchListTile(
-                      key: const Key('setting_show_balance_change_switch'),
-                      title: const Text('首页显示余额调整记录'),
-                      subtitle: const Text('在首页收支流水中显示「账户余额变更」调整记录；不计入收支统计'),
-                      value: settings.showBalanceChangeRecordOnHome,
-                      onChanged: _busy
-                          ? null
-                          : (val) => _updateSettings(
-                              settings.copyWith(
-                                showBalanceChangeRecordOnHome: val,
-                              ),
-                            ),
-                    ),
-                    SwitchListTile(
-                      key: const Key('setting_show_asset_banner_switch'),
-                      title: const Text('首页展示净资产概览卡片'),
-                      subtitle: const Text('在首页顶部展示可见账户净资产与资产负债概览'),
-                      value: settings.showHomeAssetSummaryBanner,
-                      onChanged: _busy
-                          ? null
-                          : (val) => _updateSettings(
-                              settings.copyWith(
-                                showHomeAssetSummaryBanner: val,
-                              ),
-                            ),
-                    ),
-                    SwitchListTile(
-                      key: const Key('setting_show_budget_card_switch'),
-                      title: const Text('首页展示本期预算进度'),
-                      subtitle: const Text('在首页展示当前账期的总预算剩余与进度'),
-                      value: settings.showHomeBudgetCard,
-                      onChanged: _busy
-                          ? null
-                          : (val) => _updateSettings(
-                              settings.copyWith(showHomeBudgetCard: val),
-                            ),
-                    ),
-                    SwitchListTile(
-                      key: const Key('setting_show_badge_dots_switch'),
-                      title: const Text('显示角标红点'),
-                      subtitle: const Text('在导航栏「更多」、功能入口及信用账单页签展示待处理角标红点'),
-                      value: settings.showBadgeDots,
-                      onChanged: _busy
-                          ? null
-                          : (val) => _updateSettings(
-                              settings.copyWith(showBadgeDots: val),
-                            ),
-                    ),
-                    SwitchListTile(
-                      key: const Key('setting_launch_quick_record_switch'),
-                      title: const Text('启动时直接打开记账页'),
-                      subtitle: const Text('每次重新打开应用时自动进入「记一笔」，保存或返回后回到明细首页'),
-                      value: settings.launchToQuickRecord,
-                      onChanged: _busy
-                          ? null
-                          : (val) => _updateSettings(
-                              settings.copyWith(launchToQuickRecord: val),
-                            ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Text('“记一笔”默认类型', style: theme.textTheme.titleSmall),
-                          const SizedBox(height: 8),
-                          SizedBox(
-                            width: double.infinity,
-                            child: SegmentedButton<int>(
-                              key: const Key(
-                                'setting_default_record_type_segmented',
-                              ),
-                              showSelectedIcon: false,
-                              segments: const [
-                                ButtonSegment<int>(
-                                  value: RecordType.expense,
-                                  label: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    child: Text(
-                                      '支出',
-                                      maxLines: 1,
-                                      softWrap: false,
-                                    ),
-                                  ),
-                                  icon: Icon(
-                                    Icons.remove_circle_outline,
-                                    size: 18,
-                                  ),
-                                ),
-                                ButtonSegment<int>(
-                                  value: RecordType.income,
-                                  label: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    child: Text(
-                                      '收入',
-                                      maxLines: 1,
-                                      softWrap: false,
-                                    ),
-                                  ),
-                                  icon: Icon(
-                                    Icons.add_circle_outline,
-                                    size: 18,
-                                  ),
-                                ),
-                                ButtonSegment<int>(
-                                  value: RecordType.transfer,
-                                  label: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    child: Text(
-                                      '转账',
-                                      maxLines: 1,
-                                      softWrap: false,
-                                    ),
-                                  ),
-                                  icon: Icon(Icons.swap_horiz, size: 18),
-                                ),
-                              ],
-                              selected: <int>{settings.defaultRecordType},
-                              onSelectionChanged: _busy
-                                  ? null
-                                  : (selected) => _updateSettings(
-                                      settings.copyWith(
-                                        defaultRecordType: selected.first,
-                                      ),
-                                    ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                      child: TallyFormTile(
-                        key: const Key('nav_diy_toolbar_tile'),
-                        leading: const Icon(Icons.dashboard_customize_outlined),
-                        title: '记账工具栏自定义',
-                        subtitle: '调整工具栏顺序，管理模板、常用备注、乘除运算与预算提示',
-                        onTap: () {
-                          if (DesktopAdaptive.useCenteredModalDialog(context) ||
-                              GoRouter.maybeOf(context) == null) {
-                            pushDesktopModalOrMaterialRoute<void>(
-                              context,
-                              maxWidth: 760,
-                              maxHeight: 700,
-                              child: const DiyToolbarSettingsPage(),
-                            );
-                          } else {
-                            context.push('/settings/diy-toolbar');
-                          }
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-              const _SectionHeader(title: '外观与主题'),
-              Card(
-                margin: EdgeInsets.zero,
-                elevation: 0,
-                surfaceTintColor: Colors.transparent,
-                clipBehavior: Clip.antiAlias,
-                color: _softCardColor(theme),
-                shape: _softCardShape,
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
+            final listView = ListView(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 32),
+              children: [
+                const _SectionHeader(title: '首页展示'),
+                Card(
+                  margin: EdgeInsets.zero,
+                  elevation: 0,
+                  surfaceTintColor: Colors.transparent,
+                  clipBehavior: Clip.antiAlias,
+                  color: _softCardColor(theme),
+                  shape: _softCardShape,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text('深浅色模式', style: theme.textTheme.titleSmall),
-                      const SizedBox(height: 8),
-                      SizedBox(
-                        width: double.infinity,
-                        child: SegmentedButton<AppThemeModePreference>(
-                          key: const Key('setting_theme_mode_segmented'),
-                          showSelectedIcon: false,
-                          segments: [
-                            for (final mode in AppThemeModePreference.values)
-                              ButtonSegment<AppThemeModePreference>(
-                                value: mode,
-                                label: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: Text(
-                                    mode.label,
-                                    maxLines: 1,
-                                    softWrap: false,
-                                  ),
+                      SwitchListTile(
+                        key: const Key('setting_show_asset_banner_switch'),
+                        dense: true,
+                        visualDensity: VisualDensity.compact,
+                        contentPadding: const EdgeInsets.fromLTRB(14, 2, 12, 0),
+                        secondary: const _SettingsIconBadge(
+                          icon: Icons.account_balance_wallet_outlined,
+                        ),
+                        title: const Text('首页展示净资产概览卡片'),
+                        subtitle: const Text('明细顶部展示净资产与负债汇总'),
+                        value: settings.showHomeAssetSummaryBanner,
+                        onChanged: _busy
+                            ? null
+                            : (val) => _updateSettings(
+                                settings.copyWith(
+                                  showHomeAssetSummaryBanner: val,
                                 ),
                               ),
-                          ],
-                          selected: <AppThemeModePreference>{
-                            settings.themeMode,
-                          },
-                          onSelectionChanged: _busy
-                              ? null
-                              : (selected) => _updateSettings(
-                                  settings.copyWith(themeMode: selected.first),
+                      ),
+                      SwitchListTile(
+                        key: const Key('setting_show_budget_card_switch'),
+                        dense: true,
+                        visualDensity: VisualDensity.compact,
+                        contentPadding: const EdgeInsets.fromLTRB(14, 0, 12, 0),
+                        secondary: const _SettingsIconBadge(
+                          icon: Icons.donut_large_outlined,
+                        ),
+                        title: const Text('首页展示本期预算进度'),
+                        subtitle: const Text('明细顶部展示当期总预算进度'),
+                        value: settings.showHomeBudgetCard,
+                        onChanged: _busy
+                            ? null
+                            : (val) => _updateSettings(
+                                settings.copyWith(showHomeBudgetCard: val),
+                              ),
+                      ),
+                      SwitchListTile(
+                        key: const Key('setting_show_balance_change_switch'),
+                        dense: true,
+                        visualDensity: VisualDensity.compact,
+                        contentPadding: const EdgeInsets.fromLTRB(14, 0, 12, 0),
+                        secondary: const _SettingsIconBadge(
+                          icon: Icons.tune_rounded,
+                        ),
+                        title: const Text('首页显示余额调整记录'),
+                        subtitle: const Text('流水中展示余额调整，不计入收支'),
+                        value: settings.showBalanceChangeRecordOnHome,
+                        onChanged: _busy
+                            ? null
+                            : (val) => _updateSettings(
+                                settings.copyWith(
+                                  showBalanceChangeRecordOnHome: val,
                                 ),
+                              ),
+                      ),
+                      SwitchListTile(
+                        key: const Key('setting_show_badge_dots_switch'),
+                        dense: true,
+                        visualDensity: VisualDensity.compact,
+                        contentPadding: const EdgeInsets.fromLTRB(14, 0, 12, 4),
+                        secondary: const _SettingsIconBadge(
+                          icon: Icons.notifications_none_rounded,
+                        ),
+                        title: const Text('显示角标红点'),
+                        subtitle: const Text('导航栏与待处理项展示提示角标'),
+                        value: settings.showBadgeDots,
+                        onChanged: _busy
+                            ? null
+                            : (val) => _updateSettings(
+                                settings.copyWith(showBadgeDots: val),
+                              ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const _SectionHeader(title: '记账偏好'),
+                Card(
+                  margin: EdgeInsets.zero,
+                  elevation: 0,
+                  surfaceTintColor: Colors.transparent,
+                  clipBehavior: Clip.antiAlias,
+                  color: _softCardColor(theme),
+                  shape: _softCardShape,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                const _SettingsIconBadge(
+                                  icon: Icons.edit_note_rounded,
+                                ),
+                                const SizedBox(width: 14),
+                                Expanded(
+                                  child: Text(
+                                    '“记一笔”默认类型',
+                                    style: theme.textTheme.bodyLarge?.copyWith(
+                                      fontSize: 15,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            SizedBox(
+                              width: double.infinity,
+                              child: SegmentedButton<int>(
+                                key: const Key(
+                                  'setting_default_record_type_segmented',
+                                ),
+                                showSelectedIcon: false,
+                                segments: const [
+                                  ButtonSegment<int>(
+                                    value: RecordType.expense,
+                                    label: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        '支出',
+                                        maxLines: 1,
+                                        softWrap: false,
+                                      ),
+                                    ),
+                                    icon: Icon(
+                                      Icons.remove_circle_outline,
+                                      size: 18,
+                                    ),
+                                  ),
+                                  ButtonSegment<int>(
+                                    value: RecordType.income,
+                                    label: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        '收入',
+                                        maxLines: 1,
+                                        softWrap: false,
+                                      ),
+                                    ),
+                                    icon: Icon(
+                                      Icons.add_circle_outline,
+                                      size: 18,
+                                    ),
+                                  ),
+                                  ButtonSegment<int>(
+                                    value: RecordType.transfer,
+                                    label: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        '转账',
+                                        maxLines: 1,
+                                        softWrap: false,
+                                      ),
+                                    ),
+                                    icon: Icon(Icons.swap_horiz, size: 18),
+                                  ),
+                                ],
+                                selected: <int>{settings.defaultRecordType},
+                                onSelectionChanged: _busy
+                                    ? null
+                                    : (selected) => _updateSettings(
+                                        settings.copyWith(
+                                          defaultRecordType: selected.first,
+                                        ),
+                                      ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      const SizedBox(height: 16),
-                      Text('品牌与主题色板', style: theme.textTheme.titleSmall),
-                      const SizedBox(height: 8),
-                      LayoutBuilder(
-                        builder: (context, constraints) {
-                          const columns = 4;
-                          const gap = 8.0;
-                          final tileWidth =
-                              ((constraints.maxWidth - gap * (columns - 1)) /
-                                          columns -
-                                      0.01)
-                                  .clamp(0.0, double.infinity);
-                          return Wrap(
-                            key: const Key('theme_swatch_grid'),
-                            spacing: gap,
-                            runSpacing: gap,
-                            children: [
-                              for (final preset in themeSeedPresets)
+                      SwitchListTile(
+                        key: const Key('setting_launch_quick_record_switch'),
+                        dense: true,
+                        visualDensity: VisualDensity.compact,
+                        contentPadding: const EdgeInsets.fromLTRB(14, 0, 12, 4),
+                        secondary: const _SettingsIconBadge(
+                          icon: Icons.bolt_outlined,
+                        ),
+                        title: const Text('启动时直接打开记账页'),
+                        subtitle: const Text('冷启动直达记一笔，返回后回首页'),
+                        value: settings.launchToQuickRecord,
+                        onChanged: _busy
+                            ? null
+                            : (val) => _updateSettings(
+                                settings.copyWith(launchToQuickRecord: val),
+                              ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                        child: TallyFormTile(
+                          key: const Key('nav_diy_toolbar_tile'),
+                          leading: const _SettingsIconBadge(
+                            icon: Icons.dashboard_customize_outlined,
+                          ),
+                          title: '记账工具栏自定义',
+                          subtitle: '调整工具栏顺序，管理模板、常用备注与预算提示',
+                          onTap: () {
+                            if (DesktopAdaptive.useCenteredModalDialog(
+                                  context,
+                                ) ||
+                                GoRouter.maybeOf(context) == null) {
+                              pushDesktopModalOrMaterialRoute<void>(
+                                context,
+                                maxWidth: 760,
+                                maxHeight: 700,
+                                child: const DiyToolbarSettingsPage(),
+                              );
+                            } else {
+                              context.push('/settings/diy-toolbar');
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+                const _SectionHeader(title: '外观与主题'),
+                Card(
+                  margin: EdgeInsets.zero,
+                  elevation: 0,
+                  surfaceTintColor: Colors.transparent,
+                  clipBehavior: Clip.antiAlias,
+                  color: _softCardColor(theme),
+                  shape: _softCardShape,
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            const _SettingsIconBadge(
+                              icon: Icons.contrast_rounded,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                '深浅色模式',
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          child: SegmentedButton<AppThemeModePreference>(
+                            key: const Key('setting_theme_mode_segmented'),
+                            showSelectedIcon: false,
+                            segments: [
+                              for (final mode in AppThemeModePreference.values)
+                                ButtonSegment<AppThemeModePreference>(
+                                  value: mode,
+                                  label: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      mode.label,
+                                      maxLines: 1,
+                                      softWrap: false,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                            selected: <AppThemeModePreference>{
+                              settings.themeMode,
+                            },
+                            onSelectionChanged: _busy
+                                ? null
+                                : (selected) => _updateSettings(
+                                    settings.copyWith(
+                                      themeMode: selected.first,
+                                    ),
+                                  ),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        Row(
+                          children: [
+                            const _SettingsIconBadge(
+                              icon: Icons.palette_outlined,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                '品牌与主题色板',
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            const columns = 4;
+                            const gap = 8.0;
+                            final tileWidth =
+                                ((constraints.maxWidth - gap * (columns - 1)) /
+                                            columns -
+                                        0.01)
+                                    .clamp(0.0, double.infinity);
+                            return Wrap(
+                              key: const Key('theme_swatch_grid'),
+                              spacing: gap,
+                              runSpacing: gap,
+                              children: [
+                                for (final preset in themeSeedPresets)
+                                  SizedBox(
+                                    width: tileWidth,
+                                    child: _ThemeSwatchTile(
+                                      key: Key('theme_preset_${preset.hex}'),
+                                      label: preset.name,
+                                      color: Color(preset.argb32),
+                                      selected:
+                                          settings.themeSeedHex == preset.hex,
+                                      onTap: _busy
+                                          ? null
+                                          : () => _updateSettings(
+                                              settings.copyWith(
+                                                themeSeedHex: preset.hex,
+                                              ),
+                                            ),
+                                    ),
+                                  ),
                                 SizedBox(
                                   width: tileWidth,
                                   child: _ThemeSwatchTile(
-                                    key: Key('theme_preset_${preset.hex}'),
-                                    label: preset.name,
-                                    color: Color(preset.argb32),
-                                    selected:
-                                        settings.themeSeedHex == preset.hex,
+                                    key: const Key('theme_custom_hex_chip'),
+                                    label: '自定义',
+                                    color: isPreset
+                                        ? null
+                                        : Color(settings.themeSeedArgb32),
+                                    selected: !isPreset,
+                                    custom: true,
                                     onTap: _busy
                                         ? null
-                                        : () => _updateSettings(
-                                            settings.copyWith(
-                                              themeSeedHex: preset.hex,
-                                            ),
-                                          ),
+                                        : () => _openCustomHexDialog(settings),
                                   ),
                                 ),
-                              SizedBox(
-                                width: tileWidth,
-                                child: _ThemeSwatchTile(
-                                  key: const Key('theme_custom_hex_chip'),
-                                  label: '自定义',
-                                  color: isPreset
-                                      ? null
-                                      : Color(settings.themeSeedArgb32),
-                                  selected: !isPreset,
-                                  custom: true,
-                                  onTap: _busy
-                                      ? null
-                                      : () => _openCustomHexDialog(settings),
-                                ),
-                              ),
-                            ],
-                          );
-                        },
-                      ),
-                    ],
+                              ],
+                            );
+                          },
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-              if (isDesktop) ...[
-                const SizedBox(height: 16),
-                const _SectionHeader(title: '桌面键盘快捷键'),
-                _DesktopShortcutsCard(
-                  primaryMod: DesktopAdaptive.primaryModifierLabel(context),
-                  altMod: DesktopAdaptive.altModifierLabel(context),
+                if (isDesktop) ...[
+                  const SizedBox(height: 16),
+                  const _SectionHeader(title: '桌面键盘快捷键'),
+                  _DesktopShortcutsCard(
+                    primaryMod: DesktopAdaptive.primaryModifierLabel(context),
+                    altMod: DesktopAdaptive.altModifierLabel(context),
+                  ),
+                ],
+                const SizedBox(height: 20),
+                Center(
+                  child: TallySoftButton.icon(
+                    key: const Key('setting_reset_defaults_button'),
+                    compact: true,
+                    onPressed: _busy ? null : _confirmResetDefaults,
+                    icon: const Icon(Icons.restart_alt_rounded, size: 17),
+                    label: const Text('恢复默认设置'),
+                  ),
                 ),
               ],
-              const SizedBox(height: 16),
-              Card(
-                margin: EdgeInsets.zero,
-                elevation: 0,
-                surfaceTintColor: Colors.transparent,
-                clipBehavior: Clip.antiAlias,
-                color: _softCardColor(theme),
-                shape: _softCardShape,
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text('重置偏好设置', style: theme.textTheme.titleSmall),
-                      const SizedBox(height: 4),
-                      Text(
-                        '将首页展示开关、默认记账类型与外观主题恢复为初始状态（不影响账本数据或安全锁）',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      TallySoftButton.icon(
-                        key: const Key('setting_reset_defaults_button'),
-                        onPressed: _busy ? null : _confirmResetDefaults,
-                        icon: const Icon(Icons.restart_alt, size: 18),
-                        label: const Text('恢复默认设置'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          );
-
-          if (isDesktop) {
-            return Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 800),
-                child: listView,
-              ),
             );
-          }
-          return listView;
-        },
+
+            if (isDesktop) {
+              return Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 800),
+                  child: listView,
+                ),
+              );
+            }
+            return listView;
+          },
+        ),
       ),
+    );
+  }
+}
+
+class _SettingsIconBadge extends StatelessWidget {
+  const _SettingsIconBadge({required this.icon});
+
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = scheme.brightness == Brightness.dark;
+    return Container(
+      width: 32,
+      height: 32,
+      decoration: BoxDecoration(
+        color: scheme.primary.withValues(alpha: isDark ? 0.18 : 0.12),
+        borderRadius: BorderRadius.circular(9),
+      ),
+      alignment: Alignment.center,
+      child: Icon(icon, size: 18, color: scheme.primary),
     );
   }
 }
@@ -527,17 +629,11 @@ class _DesktopShortcutsCard extends StatelessWidget {
                     const SizedBox(width: 12),
                     Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
+                        horizontal: 10,
+                        vertical: 4,
                       ),
                       decoration: BoxDecoration(
-                        color: theme.brightness == Brightness.dark
-                            ? scheme.surfaceContainerHigh.withValues(
-                                alpha: 0.65,
-                              )
-                            : scheme.surfaceContainerHighest.withValues(
-                                alpha: 0.45,
-                              ),
+                        color: tallyNestedSurfaceColor(scheme),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
@@ -545,7 +641,7 @@ class _DesktopShortcutsCard extends StatelessWidget {
                         style: theme.textTheme.labelMedium?.copyWith(
                           fontFamily: monoFamily,
                           fontFamilyFallback: _shortcutMonoFallback,
-                          color: scheme.onSurfaceVariant,
+                          color: scheme.onSurface,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -815,17 +911,33 @@ class _CustomThemeHexDialogState extends State<_CustomThemeHexDialog> {
     );
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(20, isDialog ? 22 : 12, 20, 20),
+      padding: EdgeInsets.fromLTRB(20, isDialog ? 16 : 12, 20, 20),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            '自定义主题色',
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w600,
+          if (isDialog)
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '自定义主题色',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                CloseButton(onPressed: () => Navigator.of(context).pop()),
+              ],
+            )
+          else
+            Text(
+              '自定义主题色',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
             ),
-          ),
           const SizedBox(height: 16),
           Flexible(child: SingleChildScrollView(child: fieldRow)),
           const SizedBox(height: 16),

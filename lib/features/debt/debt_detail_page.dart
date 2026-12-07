@@ -270,49 +270,53 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
       child: Scaffold(
         key: const Key('debt_detail_page'),
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: Text(viewAsync.value?.debt.name ?? '借贷详情'),
-          actions: [
-            if (viewAsync.value != null)
-              PopupMenuButton<_DetailMenuAction>(
-                key: const Key('debt_detail_menu'),
-                onSelected: (a) => _onMenuAction(a, viewAsync.value!.debt),
-                itemBuilder: (_) {
-                  final settled =
-                      viewAsync.value!.debt.status == AssetStatus.settled;
-                  return [
-                    const PopupMenuItem(
-                      key: Key('debt_menu_edit'),
-                      value: _DetailMenuAction.edit,
-                      child: Text('编辑信息'),
-                    ),
-                    const PopupMenuItem(
-                      key: Key('debt_menu_recalibrate'),
-                      value: _DetailMenuAction.recalibrate,
-                      child: Text('自动校准余额'),
-                    ),
-                    if (!settled)
+          actions: buildModalAppBarActions(
+            context,
+            isModal: isPopupModal,
+            actions: [
+              if (viewAsync.value != null)
+                PopupMenuButton<_DetailMenuAction>(
+                  key: const Key('debt_detail_menu'),
+                  onSelected: (a) => _onMenuAction(a, viewAsync.value!.debt),
+                  itemBuilder: (_) {
+                    final settled =
+                        viewAsync.value!.debt.status == AssetStatus.settled;
+                    return [
                       const PopupMenuItem(
-                        key: Key('debt_menu_settle'),
-                        value: _DetailMenuAction.settle,
-                        child: Text('手动结清'),
-                      )
-                    else
-                      const PopupMenuItem(
-                        key: Key('debt_menu_reopen'),
-                        value: _DetailMenuAction.reopen,
-                        child: Text('重新开启'),
+                        key: Key('debt_menu_edit'),
+                        value: _DetailMenuAction.edit,
+                        child: Text('编辑信息'),
                       ),
-                    const PopupMenuItem(
-                      key: Key('debt_menu_delete'),
-                      value: _DetailMenuAction.delete,
-                      child: Text('删除借贷'),
-                    ),
-                  ];
-                },
-              ),
-          ],
+                      const PopupMenuItem(
+                        key: Key('debt_menu_recalibrate'),
+                        value: _DetailMenuAction.recalibrate,
+                        child: Text('自动校准余额'),
+                      ),
+                      if (!settled)
+                        const PopupMenuItem(
+                          key: Key('debt_menu_settle'),
+                          value: _DetailMenuAction.settle,
+                          child: Text('手动结清'),
+                        )
+                      else
+                        const PopupMenuItem(
+                          key: Key('debt_menu_reopen'),
+                          value: _DetailMenuAction.reopen,
+                          child: Text('重新开启'),
+                        ),
+                      const PopupMenuItem(
+                        key: Key('debt_menu_delete'),
+                        value: _DetailMenuAction.delete,
+                        child: Text('删除借贷'),
+                      ),
+                    ];
+                  },
+                ),
+            ],
+          ),
         ),
         body: asyncBody(viewAsync, (view) {
           if (view == null) {

@@ -133,20 +133,24 @@ class _ExternalIntegrationHubPageState
       child: Scaffold(
         key: const Key('external_integration_hub_page'),
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: const Text('外部联动与组件'),
-          actions: [
-            if (showWidgets && _activeTabIndex == 2)
-              IconButton(
-                key: const Key('widget_sync_button'),
-                tooltip: '刷新组件数据',
-                onPressed: _widgetsSyncing
-                    ? null
-                    : () => _widgetsBodyKey.currentState?.syncSnapshot(),
-                icon: const Icon(Icons.refresh),
-              ),
-          ],
+          actions: buildModalAppBarActions(
+            context,
+            isModal: isPopupModal,
+            actions: [
+              if (showWidgets && _activeTabIndex == 2)
+                IconButton(
+                  key: const Key('widget_sync_button'),
+                  tooltip: '刷新组件数据',
+                  onPressed: _widgetsSyncing
+                      ? null
+                      : () => _widgetsBodyKey.currentState?.syncSnapshot(),
+                  icon: const Icon(Icons.refresh),
+                ),
+            ],
+          ),
           bottom: isDesktop
               ? PreferredSize(
                   preferredSize: tabBar.preferredSize,

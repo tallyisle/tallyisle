@@ -2870,13 +2870,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
           ),
         ],
       ),
-      actions: [
-        FilledButton(
-          key: const Key('backup_strategy_sheet_done_button'),
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('完成'),
-        ),
-      ],
     );
   }
 }

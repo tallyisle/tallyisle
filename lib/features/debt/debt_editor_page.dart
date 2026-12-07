@@ -293,9 +293,10 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
         child: Scaffold(
           key: const Key('debt_editor_page'),
           appBar: AppBar(
-            leading: isPopupModal ? const CloseButton() : null,
+            automaticallyImplyLeading: !isPopupModal,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: Text(_editing ? '编辑借贷' : '新建借贷'),
+            actions: buildModalAppBarActions(context, isModal: isPopupModal),
           ),
           bottomNavigationBar: SafeArea(
             child: Padding(

@@ -101,38 +101,44 @@ class _DebtPageState extends ConsumerState<DebtPage> {
       child: Scaffold(
         key: const Key('debt_page'),
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           title: const Text('借贷管理'),
-          actions: [
-            Center(
-              child: Padding(
-                padding: EdgeInsets.only(right: isDesktop ? 8 : 12),
-                child: TallyTopBarPill(
-                  key: const Key('debt_scope_toggle'),
-                  label: allBooks ? '全部账本' : currentBookName,
-                  highlighted: allBooks,
-                  onTap: () =>
-                      ref.read(debtAllBooksScopeProvider.notifier).toggle(),
+          actions: buildModalAppBarActions(
+            context,
+            isModal: isPopupModal,
+            actions: [
+              Center(
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    right: isDesktop ? 8 : (isPopupModal ? 0 : 12),
+                  ),
+                  child: TallyTopBarPill(
+                    key: const Key('debt_scope_toggle'),
+                    label: allBooks ? '全部账本' : currentBookName,
+                    highlighted: allBooks,
+                    onTap: () =>
+                        ref.read(debtAllBooksScopeProvider.notifier).toggle(),
+                  ),
                 ),
               ),
-            ),
-            if (isDesktop)
-              Padding(
-                padding: const EdgeInsets.only(right: 12),
-                child: TallySoftButton.icon(
-                  key: const Key('add_debt_button'),
-                  compact: true,
-                  onPressed: () async {
-                    await pushDesktopModalOrMaterialRoute<bool>(
-                      context,
-                      child: const DebtEditorPage(),
-                    );
-                  },
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('新建借贷'),
+              if (isDesktop)
+                Padding(
+                  padding: EdgeInsets.only(right: isPopupModal ? 0 : 12),
+                  child: TallySoftButton.icon(
+                    key: const Key('add_debt_button'),
+                    compact: true,
+                    onPressed: () async {
+                      await pushDesktopModalOrMaterialRoute<bool>(
+                        context,
+                        child: const DebtEditorPage(),
+                      );
+                    },
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('新建借贷'),
+                  ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
         body: asyncBody(viewAsync, (view) {
           final activeTab = selectedStatus == AssetStatus.settled

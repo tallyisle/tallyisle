@@ -424,18 +424,22 @@ class _DiyToolbarSettingsPageState
 
     return Scaffold(
       appBar: AppBar(
-        leading: isDesktopModal ? const CloseButton() : null,
+        automaticallyImplyLeading: !isDesktopModal,
         title: const Text('记账工具栏自定义'),
         scrolledUnderElevation: 0,
-        actions: [
-          TextButton(
-            key: const Key('diy-toolbar-reset-btn'),
-            onPressed: _busy || !configAsync.hasValue
-                ? null
-                : () => _resetAll(configAsync.requireValue),
-            child: const Text('恢复默认'),
-          ),
-        ],
+        actions: buildModalAppBarActions(
+          context,
+          isModal: isDesktopModal,
+          actions: [
+            TextButton(
+              key: const Key('diy-toolbar-reset-btn'),
+              onPressed: _busy || !configAsync.hasValue
+                  ? null
+                  : () => _resetAll(configAsync.requireValue),
+              child: const Text('恢复默认'),
+            ),
+          ],
+        ),
       ),
       body: asyncBody(configAsync, (rawConfig) {
         final config = _optimisticConfig ?? rawConfig;

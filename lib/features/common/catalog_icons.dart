@@ -1366,7 +1366,7 @@ Future<({String icon, String colorHex})?> showCategoryVisualPicker(
     type: categoryType,
   );
 
-  final isDesktop = DesktopAdaptive.isDesktop(context);
+  final isDesktop = DesktopAdaptive.useCenteredModalDialog(context);
   final resolvedPreviewName = previewName.trim().isEmpty
       ? '分类预览'
       : previewName.trim();
@@ -1393,6 +1393,7 @@ Future<({String icon, String colorHex})?> showCategoryVisualPicker(
 
   return showModalBottomSheet<({String icon, String colorHex})>(
     context: context,
+    useRootNavigator: true,
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
@@ -1501,7 +1502,7 @@ class _CategoryVisualPickerSheetState
                   child: const Text('确定'),
                 ),
                 if (widget.isDialog) ...[
-                  const SizedBox(width: 4),
+                  const SizedBox(width: 10),
                   const CloseButton(),
                 ],
               ],
@@ -2842,7 +2843,7 @@ Future<({String icon, String colorHex})?> showBankCardVisualPicker(
     cardName: previewName,
     cardType: cardType,
   );
-  final isDesktop = DesktopAdaptive.isDesktop(context);
+  final isDesktop = DesktopAdaptive.useCenteredModalDialog(context);
   final resolvedPreviewName = previewName.trim().isEmpty
       ? (cardType == BankCardType.credit ? '信用卡预览' : '储蓄卡预览')
       : previewName.trim();
@@ -2871,6 +2872,7 @@ Future<({String icon, String colorHex})?> showBankCardVisualPicker(
 
   return showModalBottomSheet<({String icon, String colorHex})>(
     context: context,
+    useRootNavigator: true,
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
@@ -2926,7 +2928,7 @@ Future<({String icon, String colorHex})?> showAssetVisualPicker(
     subType: subType,
   );
 
-  final isDesktop = DesktopAdaptive.isDesktop(context);
+  final isDesktop = DesktopAdaptive.useCenteredModalDialog(context);
   final resolvedPreviewName = previewName.trim().isEmpty
       ? (assetType == AssetType.credit ? '信用账户预览' : '账户预览')
       : previewName.trim();
@@ -2955,6 +2957,7 @@ Future<({String icon, String colorHex})?> showAssetVisualPicker(
 
   return showModalBottomSheet<({String icon, String colorHex})>(
     context: context,
+    useRootNavigator: true,
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
@@ -3846,7 +3849,7 @@ class _AssetVisualPickerSheetState extends State<_AssetVisualPickerSheet> {
                         child: const Text('确定'),
                       ),
                       if (widget.isDialog) ...[
-                        const SizedBox(width: 4),
+                        const SizedBox(width: 10),
                         const CloseButton(),
                       ],
                     ],

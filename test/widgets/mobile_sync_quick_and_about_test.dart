@@ -293,9 +293,14 @@ void main() {
           findsOneWidget,
         );
 
-        await tester.tap(
+        expect(
           find.byKey(const Key('backup_strategy_sheet_done_button')),
+          findsNothing,
         );
+        expect(find.byType(CloseButton), findsNothing);
+        Navigator.of(
+          tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+        ).pop();
         await _settle(tester);
       }
 
@@ -347,8 +352,15 @@ void main() {
         find.byKey(const Key('backup_show_me_quick_entry_switch')),
         findsNothing,
       );
-      await tester.tap(
+      expect(
         find.byKey(const Key('backup_strategy_sheet_done_button')),
+        findsNothing,
+      );
+      await tester.tap(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.byType(CloseButton),
+        ),
       );
       await _settle(tester);
 
@@ -442,9 +454,13 @@ void main() {
       await tester.tap(meQuickSwitch);
       await _settle(tester);
 
-      await tester.tap(
+      expect(
         find.byKey(const Key('backup_strategy_sheet_done_button')),
+        findsNothing,
       );
+      Navigator.of(
+        tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+      ).pop();
       await _settle(tester);
 
       // Verify persisted in ti_preference even with CloudBackendType.none

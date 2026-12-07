@@ -17,11 +17,13 @@ Future<T?> showTallyAdaptiveSheetOrDialog<T>({
   bool barrierDismissible = true,
   bool enableDrag = true,
   bool showDragHandle = true,
+  bool useRootNavigator = true,
   EdgeInsetsGeometry? padding,
 }) {
   if (DesktopAdaptive.useCenteredModalDialog(context)) {
     return showDialog<T>(
       context: context,
+      useRootNavigator: useRootNavigator,
       barrierDismissible: barrierDismissible,
       builder: (dialogCtx) {
         final theme = Theme.of(dialogCtx);
@@ -66,6 +68,7 @@ Future<T?> showTallyAdaptiveSheetOrDialog<T>({
 
   return showModalBottomSheet<T>(
     context: context,
+    useRootNavigator: useRootNavigator,
     isScrollControlled: true,
     isDismissible: barrierDismissible,
     enableDrag: enableDrag,
@@ -152,17 +155,33 @@ Future<bool> showTallyConfirmSheetOrDialog(
       );
 
       return Padding(
-        padding: EdgeInsets.fromLTRB(20, isDialog ? 22 : 12, 20, 20),
+        padding: EdgeInsets.fromLTRB(20, isDialog ? 16 : 12, 20, 20),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              title,
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w600,
+            if (isDialog)
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  CloseButton(onPressed: () => Navigator.pop(ctx, false)),
+                ],
+              )
+            else
+              Text(
+                title,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-            ),
             if (message.isNotEmpty) ...[
               const SizedBox(height: 10),
               Flexible(
@@ -208,12 +227,14 @@ class TallyModalScaffold extends StatelessWidget {
     required this.body,
     this.actions = const <Widget>[],
     this.scrollable = true,
+    this.showDialogCloseButton = true,
   });
 
   final String title;
   final Widget body;
   final List<Widget> actions;
   final bool scrollable;
+  final bool showDialogCloseButton;
 
   @override
   Widget build(BuildContext context) {
@@ -266,7 +287,7 @@ class TallyModalScaffold extends StatelessWidget {
     return Padding(
       padding: EdgeInsets.fromLTRB(
         20,
-        isDialog ? 20 : 8,
+        isDialog ? 16 : 8,
         20,
         isDialog ? 20 : 14,
       ),
@@ -274,13 +295,29 @@ class TallyModalScaffold extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            title,
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w600,
+          if (isDialog && showDialogCloseButton)
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    title,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                CloseButton(onPressed: () => Navigator.of(context).maybePop()),
+              ],
+            )
+          else
+            Text(
+              title,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
             ),
-          ),
-          SizedBox(height: isDialog ? 14 : 10),
+          SizedBox(height: isDialog ? 12 : 10),
           Flexible(
             child: scrollable ? SingleChildScrollView(child: body) : body,
           ),

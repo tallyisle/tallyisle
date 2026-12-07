@@ -194,9 +194,10 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
       child: Scaffold(
         key: const Key('app_lock_settings_page'),
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: const Text('应用安全锁'),
+          actions: buildModalAppBarActions(context, isModal: isPopupModal),
         ),
         body: asyncBody(configAsync, (config) {
           final bio =

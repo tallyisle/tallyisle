@@ -461,9 +461,10 @@ class _CsvImportPageState extends ConsumerState<CsvImportPage>
       child: Scaffold(
         key: const Key('csv_import_page'),
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: const Text('账单导入与导出'),
+          actions: buildModalAppBarActions(context, isModal: isPopupModal),
           bottom: isDesktop
               ? PreferredSize(
                   preferredSize: tabBar.preferredSize,

@@ -524,15 +524,16 @@ void main() {
       'AutoBillSettings voice fields and forward-compatible customRegexRules round-trip',
       () {
         const defaults = AutoBillSettings();
-        expect(defaults.voiceLongPressQuickRecord, isTrue);
+        expect(defaults.voiceLongPressQuickRecord, isFalse);
         expect(defaults.voiceAutoConfirmWhenComplete, isFalse);
         expect(defaults.voiceKeepRawTranscriptRemark, isFalse);
 
         const rawWithCustomRegex =
             '{"v":1,"enableNotificationCapture":true,"customRegexRules":[{"id":"cmb1","name":"招行专属","pattern":"消费(?<amount>\\\\d+\\\\.\\\\d{2})"}]}';
         final parsed = AutoBillSettings.parse(rawWithCustomRegex);
+        expect(parsed.voiceLongPressQuickRecord, isFalse);
         final updated = parsed.copyWith(
-          voiceLongPressQuickRecord: false,
+          voiceLongPressQuickRecord: true,
           voiceAutoConfirmWhenComplete: true,
           voiceKeepRawTranscriptRemark: true,
         );
@@ -541,9 +542,14 @@ void main() {
         expect(reEncoded, contains('"id":"cmb1"'));
         final roundTripped = AutoBillSettings.parse(reEncoded);
         expect(roundTripped, equals(updated));
-        expect(roundTripped.voiceLongPressQuickRecord, isFalse);
+        expect(roundTripped.voiceLongPressQuickRecord, isTrue);
         expect(roundTripped.voiceAutoConfirmWhenComplete, isTrue);
         expect(roundTripped.voiceKeepRawTranscriptRemark, isTrue);
+
+        final disabledRoundTrip = AutoBillSettings.parse(
+          roundTripped.copyWith(voiceLongPressQuickRecord: false).encode(),
+        );
+        expect(disabledRoundTrip.voiceLongPressQuickRecord, isFalse);
       },
     );
 

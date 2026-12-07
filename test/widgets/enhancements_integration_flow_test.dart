@@ -515,9 +515,13 @@ void main() {
       await _settle(tester);
       await tester.tap(autoSyncSwitchB);
       await _settle(tester);
-      await tester.tap(
+      expect(
         find.byKey(const Key('backup_strategy_sheet_done_button')),
+        findsNothing,
       );
+      Navigator.of(
+        tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+      ).pop();
       await _settle(tester);
 
       await _goBack(tester);

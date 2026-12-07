@@ -3450,7 +3450,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
 
   Future<void> _openTagPickerSheet(List<Tag> tags) async {
     _unfocusOsKeyboardFields();
-    if (_isDesktopActive) {
+    if (DesktopAdaptive.useCenteredModalDialog(context)) {
       await showDialog<void>(
         context: context,
         builder: (dialogCtx) {
@@ -3487,6 +3487,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                               icon: const Icon(Icons.sell_outlined, size: 16),
                               label: const Text('管理标签'),
                             ),
+                            const SizedBox(width: 8),
                             CloseButton(
                               onPressed: () => Navigator.of(dialogCtx).pop(),
                             ),
@@ -3563,6 +3564,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
 
     await showModalBottomSheet<void>(
       context: context,
+      useRootNavigator: true,
       showDragHandle: true,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
@@ -3657,7 +3659,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     _unfocusOsKeyboardFields();
     final ac = _currencyOf(assetId);
     final String? chosen;
-    if (_isDesktopActive) {
+    if (DesktopAdaptive.useCenteredModalDialog(context)) {
       chosen = await showDialog<String>(
         context: context,
         builder: (dialogCtx) {
@@ -3762,6 +3764,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     } else {
       chosen = await showModalBottomSheet<String>(
         context: context,
+        useRootNavigator: true,
         showDragHandle: true,
         isScrollControlled: true,
         shape: const RoundedRectangleBorder(
@@ -4427,13 +4430,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       resizeToAvoidBottomInset: false,
       appBar: AppBar(
         toolbarHeight: 48,
-        leading: canPopRoute
-            ? (showModalClose
-                  ? CloseButton(
-                      key: const Key('desktop-editor-close-btn'),
-                      onPressed: busy ? null : _closeEditor,
-                    )
-                  : BackButton(onPressed: busy ? null : _closeEditor))
+        automaticallyImplyLeading: false,
+        leading: (canPopRoute && !showModalClose)
+            ? BackButton(onPressed: busy ? null : _closeEditor)
             : null,
         title: Text(editing ? '编辑账单' : '记一笔'),
         actions: [
@@ -4490,6 +4489,24 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                 ? () => unawaited(_save(stayAndReset: false))
                 : null,
           ),
+          if (canPopRoute && showModalClose) ...[
+            const SizedBox(width: 6),
+            Container(
+              width: 1,
+              height: 18,
+              color: Theme.of(
+                context,
+              ).colorScheme.outlineVariant.withValues(alpha: 0.45),
+            ),
+            const SizedBox(width: 6),
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: CloseButton(
+                key: const Key('desktop-editor-close-btn'),
+                onPressed: busy ? null : _closeEditor,
+              ),
+            ),
+          ],
         ],
       ),
       body: loading ? const Loading() : buildEditorContent(),

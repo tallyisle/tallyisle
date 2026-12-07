@@ -47,30 +47,34 @@ class _FixedDepositPageState extends ConsumerState<FixedDepositPage> {
       enabled: isPopupModal,
       child: Scaffold(
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: const Text('定期存款'),
-          actions: [
-            IconButton(
-              key: const Key('deposit_refresh_button'),
-              tooltip: '结算并刷新',
-              onPressed: _settling
-                  ? null
-                  : () => _bodyKey.currentState?.triggerSettle(),
-              icon: const Icon(Icons.refresh),
-            ),
-            if (isDesktop)
-              Padding(
-                padding: const EdgeInsets.only(right: 12),
-                child: TallySoftButton.icon(
-                  key: const Key('add_deposit_fab'),
-                  compact: true,
-                  onPressed: () => _bodyKey.currentState?.openCreate(),
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('新建定存'),
-                ),
+          actions: buildModalAppBarActions(
+            context,
+            isModal: isPopupModal,
+            actions: [
+              IconButton(
+                key: const Key('deposit_refresh_button'),
+                tooltip: '结算并刷新',
+                onPressed: _settling
+                    ? null
+                    : () => _bodyKey.currentState?.triggerSettle(),
+                icon: const Icon(Icons.refresh),
               ),
-          ],
+              if (isDesktop)
+                Padding(
+                  padding: EdgeInsets.only(right: isPopupModal ? 0 : 12),
+                  child: TallySoftButton.icon(
+                    key: const Key('add_deposit_fab'),
+                    compact: true,
+                    onPressed: () => _bodyKey.currentState?.openCreate(),
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('新建定存'),
+                  ),
+                ),
+            ],
+          ),
         ),
         floatingActionButton: isDesktop
             ? null

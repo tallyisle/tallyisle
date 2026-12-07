@@ -49,7 +49,7 @@ showTallyAccountPickerSheetOrDialog(
   Future<void> Function(List<int> orderedIds)? onReorderPersist,
   Future<void> Function()? onOpenManager,
 }) async {
-  final isDesktop = DesktopAdaptive.isDesktop(context);
+  final useCenteredDialog = DesktopAdaptive.useCenteredModalDialog(context);
   var openedManager = false;
   var didReorder = false;
 
@@ -62,7 +62,7 @@ showTallyAccountPickerSheetOrDialog(
   }
 
   final int? chosen;
-  if (isDesktop) {
+  if (useCenteredDialog) {
     chosen = await showDialog<int>(
       context: context,
       builder: (dialogCtx) {
@@ -97,6 +97,7 @@ showTallyAccountPickerSheetOrDialog(
   } else {
     chosen = await showModalBottomSheet<int>(
       context: context,
+      useRootNavigator: true,
       showDragHandle: true,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
@@ -495,8 +496,10 @@ class _AccountPickerBodyState extends State<_AccountPickerBody> {
                 icon: const Icon(Icons.settings_outlined, size: 16),
                 label: const Text('管理账户'),
               ),
-              if (widget.isDesktop && widget.onClose != null)
+              if (widget.isDesktop && widget.onClose != null) ...[
+                const SizedBox(width: 8),
                 CloseButton(onPressed: widget.onClose),
+              ],
             ],
           ),
         ),

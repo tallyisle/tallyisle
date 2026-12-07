@@ -230,7 +230,7 @@ class _ReimbursePageState extends ConsumerState<ReimbursePage>
       <int>{row.item.bookId},
     );
     final defaultAssetId = pickDefaultReceivingAssetId(matchingAssets);
-    final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isDesktop = DesktopAdaptive.useCenteredModalDialog(context);
     final saved = isDesktop
         ? await showDialog<bool>(
             context: context,
@@ -247,6 +247,7 @@ class _ReimbursePageState extends ConsumerState<ReimbursePage>
           )
         : await showModalBottomSheet<bool>(
             context: context,
+            useRootNavigator: true,
             isScrollControlled: true,
             useSafeArea: true,
             showDragHandle: true,
@@ -292,7 +293,7 @@ class _ReimbursePageState extends ConsumerState<ReimbursePage>
       (sum, r) => sum + r.item.remainingMinor,
     );
     final count = selectedRows.length;
-    final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isDesktop = DesktopAdaptive.useCenteredModalDialog(context);
     final saved = isDesktop
         ? await showDialog<bool>(
             context: context,
@@ -310,6 +311,7 @@ class _ReimbursePageState extends ConsumerState<ReimbursePage>
           )
         : await showModalBottomSheet<bool>(
             context: context,
+            useRootNavigator: true,
             isScrollControlled: true,
             useSafeArea: true,
             showDragHandle: true,

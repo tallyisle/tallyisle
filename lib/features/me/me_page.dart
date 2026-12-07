@@ -242,7 +242,7 @@ List<_MeSectionData> _buildMeSections({
         _MeMenuEntry(
           key: const Key('me-auto-bill'),
           icon: Icons.bolt_outlined,
-          title: '智能识账与自动记账',
+          title: '智能记账',
           route: '/automation/auto-bill',
           badgeCount: draftCount,
         ),
@@ -669,9 +669,9 @@ class _MePageState extends ConsumerState<MePage> {
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final baseTone = isDark ? section.accent.dark : section.accent.light;
-    final fgTone = Color.lerp(baseTone, scheme.primary, 0.18)!;
-    final badgeBg = fgTone.withValues(alpha: isDark ? 0.15 : 0.12);
-    final badgeIconColor = isDark ? fgTone.withValues(alpha: 0.92) : fgTone;
+    final fgTone = Color.lerp(baseTone, scheme.primary, 0.22)!;
+    final badgeBg = fgTone.withValues(alpha: isDark ? 0.18 : 0.13);
+    final badgeIconColor = isDark ? fgTone.withValues(alpha: 0.96) : fgTone;
     final headerHorizontal = horizontalPadding + 4;
 
     return Column(
@@ -680,18 +680,18 @@ class _MePageState extends ConsumerState<MePage> {
         Padding(
           padding: EdgeInsets.fromLTRB(
             headerHorizontal,
-            isFirst ? 4 : 14,
+            isFirst ? 6 : 16,
             headerHorizontal,
-            6,
+            7,
           ),
           child: Text(
             section.title,
             style: theme.textTheme.labelMedium?.copyWith(
               color: scheme.onSurfaceVariant.withValues(
-                alpha: isDark ? 0.78 : 0.85,
+                alpha: isDark ? 0.82 : 0.88,
               ),
               fontWeight: FontWeight.w600,
-              letterSpacing: 0.3,
+              letterSpacing: 0.35,
             ),
           ),
         ),
@@ -1207,15 +1207,25 @@ class _DesktopDirectoryTile extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
+    final isDark = scheme.brightness == Brightness.dark;
+    final selectedBg = scheme.secondaryContainer;
+    final activeFg = scheme.onSecondaryContainer;
+
     Widget iconBadge = Container(
       width: 28,
       height: 28,
       decoration: BoxDecoration(
-        color: badgeBg,
+        color: selected
+            ? activeFg.withValues(alpha: isDark ? 0.20 : 0.14)
+            : badgeBg,
         borderRadius: BorderRadius.circular(8),
       ),
       alignment: Alignment.center,
-      child: Icon(entry.icon, size: 17, color: badgeIconColor),
+      child: Icon(
+        entry.icon,
+        size: 17,
+        color: selected ? activeFg : badgeIconColor,
+      ),
     );
 
     if (entry.badgeCount > 0) {
@@ -1226,12 +1236,13 @@ class _DesktopDirectoryTile extends StatelessWidget {
       selected: selected,
       button: true,
       child: Material(
-        color: selected ? scheme.secondaryContainer : Colors.transparent,
-        borderRadius: BorderRadius.circular(10),
+        color: selected ? selectedBg : Colors.transparent,
+        borderRadius: BorderRadius.circular(11),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           key: entry.key,
-          borderRadius: BorderRadius.circular(10),
+          splashFactory: NoSplash.splashFactory,
+          borderRadius: BorderRadius.circular(11),
           onTap: onTap,
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 40),
@@ -1251,10 +1262,8 @@ class _DesktopDirectoryTile extends StatelessWidget {
                         fontSize: 13.5,
                         fontWeight: selected
                             ? FontWeight.w600
-                            : FontWeight.w400,
-                        color: selected
-                            ? scheme.onSecondaryContainer
-                            : scheme.onSurface,
+                            : FontWeight.w500,
+                        color: selected ? activeFg : scheme.onSurface,
                       ),
                     ),
                   ),
@@ -1285,11 +1294,11 @@ class _MeMenuRow extends StatelessWidget {
     final scheme = theme.colorScheme;
 
     Widget iconBadge = Container(
-      width: 30,
-      height: 30,
+      width: 32,
+      height: 32,
       decoration: BoxDecoration(
         color: badgeBg,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(9),
       ),
       alignment: Alignment.center,
       child: Icon(entry.icon, size: 18, color: badgeIconColor),
@@ -1303,7 +1312,7 @@ class _MeMenuRow extends StatelessWidget {
       key: entry.key,
       onTap: () => context.push(entry.route),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 48),
+        constraints: const BoxConstraints(minHeight: 50),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 9, 12, 9),
           child: Row(
@@ -1318,7 +1327,7 @@ class _MeMenuRow extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.bodyLarge?.copyWith(
                     fontSize: 15,
-                    fontWeight: FontWeight.w400,
+                    fontWeight: FontWeight.w500,
                     color: scheme.onSurface,
                   ),
                 ),
@@ -1327,7 +1336,7 @@ class _MeMenuRow extends StatelessWidget {
               Icon(
                 Icons.chevron_right_rounded,
                 size: 18,
-                color: scheme.onSurfaceVariant.withValues(alpha: 0.65),
+                color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
               ),
             ],
           ),

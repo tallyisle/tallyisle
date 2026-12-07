@@ -485,65 +485,71 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
     return Scaffold(
       key: const Key('budget_page'),
       appBar: AppBar(
-        leading: isPopupModal ? const CloseButton() : null,
+        automaticallyImplyLeading: !isPopupModal,
         title: const Text('预算管理', maxLines: 1, overflow: TextOverflow.ellipsis),
-        actions: [
-          modeAsync.when(
-            data: (mode) => Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: SegmentedButton<BudgetMode>(
-                key: const Key('budget_mode_toggle'),
-                showSelectedIcon: false,
-                style: const ButtonStyle(
-                  visualDensity: VisualDensity.compact,
-                  padding: WidgetStatePropertyAll(
-                    EdgeInsets.symmetric(horizontal: 10),
+        actions: buildModalAppBarActions(
+          context,
+          isModal: isPopupModal,
+          actions: [
+            modeAsync.when(
+              data: (mode) => Padding(
+                padding: EdgeInsets.only(right: isPopupModal ? 0 : 8),
+                child: SegmentedButton<BudgetMode>(
+                  key: const Key('budget_mode_toggle'),
+                  showSelectedIcon: false,
+                  style: const ButtonStyle(
+                    visualDensity: VisualDensity.compact,
+                    padding: WidgetStatePropertyAll(
+                      EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  segments: const [
+                    ButtonSegment(
+                      value: BudgetMode.monthly,
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('月预算', maxLines: 1, softWrap: false),
+                      ),
+                    ),
+                    ButtonSegment(
+                      value: BudgetMode.yearly,
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('年预算', maxLines: 1, softWrap: false),
+                      ),
+                    ),
+                  ],
+                  selected: {mode},
+                  onSelectionChanged: (newSelection) async {
+                    final newMode = newSelection.first;
+                    final ledgerQ = await ref.read(queriesProvider.future);
+                    final bookId =
+                        bookIdAsync.value ?? await ledgerQ.getCurrentBookId();
+                    if (!mounted) return;
+                    final service = await ref.read(
+                      budgetServiceProvider.future,
+                    );
+                    await service.setBudgetMode(
+                      commandId: _commandIds.forPayload([
+                        'set_mode',
+                        bookId,
+                        newMode.value,
+                        _uuid.v4(),
+                      ]),
+                      bookId: bookId,
+                      mode: newMode,
+                    );
+                    if (!mounted) return;
+                    ref.read(budgetOffsetProvider.notifier).reset();
+                  },
                 ),
-                segments: const [
-                  ButtonSegment(
-                    value: BudgetMode.monthly,
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text('月预算', maxLines: 1, softWrap: false),
-                    ),
-                  ),
-                  ButtonSegment(
-                    value: BudgetMode.yearly,
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text('年预算', maxLines: 1, softWrap: false),
-                    ),
-                  ),
-                ],
-                selected: {mode},
-                onSelectionChanged: (newSelection) async {
-                  final newMode = newSelection.first;
-                  final ledgerQ = await ref.read(queriesProvider.future);
-                  final bookId =
-                      bookIdAsync.value ?? await ledgerQ.getCurrentBookId();
-                  if (!mounted) return;
-                  final service = await ref.read(budgetServiceProvider.future);
-                  await service.setBudgetMode(
-                    commandId: _commandIds.forPayload([
-                      'set_mode',
-                      bookId,
-                      newMode.value,
-                      _uuid.v4(),
-                    ]),
-                    bookId: bookId,
-                    mode: newMode,
-                  );
-                  if (!mounted) return;
-                  ref.read(budgetOffsetProvider.notifier).reset();
-                },
               ),
+              loading: () => const SizedBox.shrink(),
+              error: (_, __) => const SizedBox.shrink(),
             ),
-            loading: () => const SizedBox.shrink(),
-            error: (_, __) => const SizedBox.shrink(),
-          ),
-        ],
+          ],
+        ),
       ),
       body: Column(
         children: [
@@ -1220,8 +1226,9 @@ class BudgetDrilldownPage extends ConsumerWidget {
     return Scaffold(
       key: const Key('budget_drilldown_page'),
       appBar: AppBar(
-        leading: isPopupModal ? const CloseButton() : null,
+        automaticallyImplyLeading: !isPopupModal,
         title: Text(title),
+        actions: buildModalAppBarActions(context, isModal: isPopupModal),
       ),
       body: Column(
         children: [

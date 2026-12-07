@@ -132,21 +132,25 @@ class NoteTrashPage extends ConsumerWidget {
       child: Scaffold(
         key: const Key('note_trash_page'),
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: const Text('便签回收站'),
-          actions: [
-            TallySoftButton.icon(
-              key: const Key('empty_note_trash_button'),
-              compact: true,
-              onPressed: trashedList.isEmpty
-                  ? null
-                  : () => _emptyTrash(context, ref, trashedList.length),
-              icon: const Icon(Icons.delete_forever_outlined, size: 18),
-              label: const Text('清空回收站'),
-            ),
-            const SizedBox(width: 12),
-          ],
+          actions: buildModalAppBarActions(
+            context,
+            isModal: isPopupModal,
+            actions: [
+              TallySoftButton.icon(
+                key: const Key('empty_note_trash_button'),
+                compact: true,
+                onPressed: trashedList.isEmpty
+                    ? null
+                    : () => _emptyTrash(context, ref, trashedList.length),
+                icon: const Icon(Icons.delete_forever_outlined, size: 18),
+                label: const Text('清空回收站'),
+              ),
+              if (!isPopupModal) const SizedBox(width: 12),
+            ],
+          ),
         ),
         body: isDesktop
             ? Center(

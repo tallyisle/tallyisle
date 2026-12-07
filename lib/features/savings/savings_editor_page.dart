@@ -341,9 +341,10 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
           enabled: isPopupModal,
           child: Scaffold(
             appBar: AppBar(
-              leading: isPopupModal ? const CloseButton() : null,
+              automaticallyImplyLeading: !isPopupModal,
               scrolledUnderElevation: 0,
               title: Text(_editing ? '编辑存钱计划' : '新建存钱计划'),
+              actions: buildModalAppBarActions(context, isModal: isPopupModal),
             ),
             body: const Loading(),
           ),
@@ -752,9 +753,10 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
         child: Scaffold(
           key: const Key('savings_editor_page'),
           appBar: AppBar(
-            leading: isPopupModal ? const CloseButton() : null,
+            automaticallyImplyLeading: !isPopupModal,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: Text(_editing ? '编辑存钱计划' : '新建存钱计划'),
+            actions: buildModalAppBarActions(context, isModal: isPopupModal),
           ),
           bottomNavigationBar: SafeArea(
             child: Padding(

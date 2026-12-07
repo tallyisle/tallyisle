@@ -69,9 +69,10 @@ final class SmartQuickPrefillResult {
 Future<SmartQuickPrefillResult?> showSmartQuickPrefillDialogOrSheet(
   BuildContext context,
 ) {
-  if (DesktopAdaptive.isDesktop(context)) {
+  if (DesktopAdaptive.useCenteredModalDialog(context)) {
     return showDialog<SmartQuickPrefillResult>(
       context: context,
+      useRootNavigator: true,
       builder: (dialogCtx) {
         final scheme = Theme.of(dialogCtx).colorScheme;
         return Dialog(
@@ -130,6 +131,7 @@ Future<SmartQuickPrefillResult?> showSmartQuickPrefillDialogOrSheet(
 
   return showModalBottomSheet<SmartQuickPrefillResult>(
     context: context,
+    useRootNavigator: true,
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
@@ -156,7 +158,7 @@ Future<SmartQuickPrefillResult?> showSmartQuickPrefillDialogOrSheet(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
+                padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
                 child: Row(
                   children: [
                     Icon(
@@ -169,14 +171,8 @@ Future<SmartQuickPrefillResult?> showSmartQuickPrefillDialogOrSheet(
                       child: Text(
                         '智能识账速填',
                         style: Theme.of(sheetCtx).textTheme.titleMedium
-                            ?.copyWith(fontWeight: FontWeight.bold),
+                            ?.copyWith(fontWeight: FontWeight.w600),
                       ),
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: '关闭',
-                      onPressed: () => Navigator.of(sheetCtx).pop(),
-                      icon: const Icon(Icons.close),
                     ),
                   ],
                 ),
@@ -230,6 +226,7 @@ class SmartQuickBillPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isPopupModal = isCenteredModalPopupRoute(context);
     final body = SmartQuickContent(
       prefillMode: false,
       initialText: initialText,
@@ -238,37 +235,45 @@ class SmartQuickBillPage extends ConsumerWidget {
       consumeSharedQueue: true,
       onStandaloneDone: () => _closeOrGoHome(context),
     );
-    return Scaffold(
-      key: const Key('smart_quick_bill_page'),
-      appBar: AppBar(
-        scrolledUnderElevation: isDesktop ? 0 : null,
-        title: const Text('智能识账'),
-        actions: [
-          IconButton(
-            key: const Key('smart_quick_ocr_settings_button'),
-            tooltip: '智能识别引擎设置',
-            icon: const Icon(Icons.tune_rounded),
-            onPressed: () {
-              unawaited(
-                pushDesktopModalOrMaterialRoute<bool>(
-                  context,
-                  maxWidth: 560,
-                  maxHeight: 720,
-                  child: const OcrAiSettingsPage(),
-                ),
-              );
-            },
-          ),
-        ],
-      ),
-      body: isDesktop
-          ? Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 640),
-                child: body,
+    return DesktopModalEscapeScope(
+      enabled: isPopupModal,
+      child: Scaffold(
+        key: const Key('smart_quick_bill_page'),
+        appBar: AppBar(
+          automaticallyImplyLeading: !isPopupModal,
+          scrolledUnderElevation: isDesktop ? 0 : null,
+          title: const Text('智能识账'),
+          actions: buildModalAppBarActions(
+            context,
+            isModal: isPopupModal,
+            actions: [
+              IconButton(
+                key: const Key('smart_quick_ocr_settings_button'),
+                tooltip: '智能识别引擎设置',
+                icon: const Icon(Icons.tune_rounded),
+                onPressed: () {
+                  unawaited(
+                    pushDesktopModalOrMaterialRoute<bool>(
+                      context,
+                      maxWidth: 560,
+                      maxHeight: 720,
+                      child: const OcrAiSettingsPage(),
+                    ),
+                  );
+                },
               ),
-            )
-          : body,
+            ],
+          ),
+        ),
+        body: isDesktop
+            ? Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 640),
+                  child: body,
+                ),
+              )
+            : body,
+      ),
     );
   }
 }

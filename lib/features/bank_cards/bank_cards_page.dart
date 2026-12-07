@@ -275,33 +275,37 @@ class _BankCardsPageState extends ConsumerState<BankCardsPage> {
       child: Scaffold(
         key: const Key('bank_cards_page'),
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: const Text('银行卡备忘'),
-          actions: [
-            IconButton(
-              key: const Key('toggle_global_card_mask'),
-              tooltip: maskState.maskByDefault ? '显示全部卡号' : '隐藏全部卡号',
-              icon: Icon(
-                maskState.maskByDefault
-                    ? Icons.visibility_off_outlined
-                    : Icons.visibility_outlined,
+          actions: buildModalAppBarActions(
+            context,
+            isModal: isPopupModal,
+            actions: [
+              IconButton(
+                key: const Key('toggle_global_card_mask'),
+                tooltip: maskState.maskByDefault ? '显示全部卡号' : '隐藏全部卡号',
+                icon: Icon(
+                  maskState.maskByDefault
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                ),
+                onPressed: () =>
+                    ref.read(bankCardMaskProvider.notifier).toggleGlobal(),
               ),
-              onPressed: () =>
-                  ref.read(bankCardMaskProvider.notifier).toggleGlobal(),
-            ),
-            if (isDesktop) ...[
-              const SizedBox(width: 8),
-              TallySoftButton.icon(
-                key: const Key('add_bank_card_fab'),
-                compact: true,
-                onPressed: _openCreate,
-                icon: const Icon(Icons.add_card, size: 18),
-                label: const Text('添加银行卡'),
-              ),
-              const SizedBox(width: 12),
+              if (isDesktop) ...[
+                const SizedBox(width: 8),
+                TallySoftButton.icon(
+                  key: const Key('add_bank_card_fab'),
+                  compact: true,
+                  onPressed: _openCreate,
+                  icon: const Icon(Icons.add_card, size: 18),
+                  label: const Text('添加银行卡'),
+                ),
+                if (!isPopupModal) const SizedBox(width: 12),
+              ],
             ],
-          ],
+          ),
         ),
         floatingActionButton: isDesktop
             ? null

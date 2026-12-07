@@ -237,7 +237,7 @@ class _BatchEditPageState extends ConsumerState<BatchEditPage> {
       return;
     }
 
-    final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isDesktop = DesktopAdaptive.useCenteredModalDialog(context);
     final patch = isDesktop
         ? await showDialog<BatchEditPatch>(
             context: context,
@@ -257,8 +257,10 @@ class _BatchEditPageState extends ConsumerState<BatchEditPage> {
           )
         : await showModalBottomSheet<BatchEditPatch>(
             context: context,
+            useRootNavigator: true,
             isScrollControlled: true,
             useSafeArea: true,
+            showDragHandle: true,
             builder: (_) => _BatchEditConfigSheet(
               currentBookId: currentBookId,
               books: books,

@@ -19,7 +19,10 @@ import '../budget/budget_widgets.dart' show tonalCardColor;
 import '../common/common.dart'
     show formatCurrencyMinor, watchAssetListDisplayPrefs, watchHideAssetMoney;
 import '../common/desktop_modal_page.dart'
-    show DesktopModalEscapeScope, isCenteredModalPopupRoute;
+    show
+        DesktopModalEscapeScope,
+        buildModalAppBarActions,
+        isCenteredModalPopupRoute;
 import '../common/tally_sheet_or_dialog.dart';
 import 'asset_trend_providers.dart';
 
@@ -198,17 +201,21 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
       enabled: isPopupModal,
       child: Scaffold(
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           title: Text(pageTitle),
-          actions: [
-            IconButton(
-              key: const Key('trend-filter-button'),
-              tooltip: '筛选账户范围',
-              icon: const Icon(Icons.tune),
-              onPressed: () =>
-                  _showScopePickerDialog(context, accounts, filter),
-            ),
-          ],
+          actions: buildModalAppBarActions(
+            context,
+            isModal: isPopupModal,
+            actions: [
+              IconButton(
+                key: const Key('trend-filter-button'),
+                tooltip: '筛选账户范围',
+                icon: const Icon(Icons.tune),
+                onPressed: () =>
+                    _showScopePickerDialog(context, accounts, filter),
+              ),
+            ],
+          ),
         ),
         body: isExpandedDesktop
             ? Column(
@@ -1026,12 +1033,7 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
                 ),
               ),
               if (!showHandle)
-                IconButton(
-                  tooltip: '关闭',
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.close),
-                  onPressed: () => Navigator.pop(pickerContext),
-                ),
+                CloseButton(onPressed: () => Navigator.pop(pickerContext)),
             ],
           ),
           const SizedBox(height: 12),

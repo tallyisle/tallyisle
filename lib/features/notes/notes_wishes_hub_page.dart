@@ -103,52 +103,56 @@ class _NotesWishesHubPageState extends ConsumerState<NotesWishesHubPage>
       child: Scaffold(
         key: const Key('notes_wishes_hub_page'),
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: const Text('便签与心愿'),
-          actions: [
-            if (_activeTabIndex == 0) ...[
-              if (compactActions)
-                IconButton(
-                  key: const Key('open_note_trash_button'),
-                  tooltip: trashCount > 0 ? '回收站 ($trashCount)' : '回收站',
-                  onPressed: () => _notesBodyKey.currentState?.openTrash(),
-                  icon: Badge(
-                    isLabelVisible: trashCount > 0,
-                    label: Text('$trashCount'),
-                    child: const Icon(Icons.delete_sweep_outlined, size: 20),
+          actions: buildModalAppBarActions(
+            context,
+            isModal: isPopupModal,
+            actions: [
+              if (_activeTabIndex == 0) ...[
+                if (compactActions)
+                  IconButton(
+                    key: const Key('open_note_trash_button'),
+                    tooltip: trashCount > 0 ? '回收站 ($trashCount)' : '回收站',
+                    onPressed: () => _notesBodyKey.currentState?.openTrash(),
+                    icon: Badge(
+                      isLabelVisible: trashCount > 0,
+                      label: Text('$trashCount'),
+                      child: const Icon(Icons.delete_sweep_outlined, size: 20),
+                    ),
+                  )
+                else
+                  TallySoftButton.icon(
+                    key: const Key('open_note_trash_button'),
+                    compact: true,
+                    onPressed: () => _notesBodyKey.currentState?.openTrash(),
+                    icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+                    label: Text(trashCount > 0 ? '回收站 ($trashCount)' : '回收站'),
                   ),
-                )
-              else
+                if (isDesktop) ...[
+                  const SizedBox(width: 8),
+                  TallySoftButton.icon(
+                    key: const Key('add_note_fab'),
+                    compact: true,
+                    onPressed: () => _notesBodyKey.currentState?.openEditor(),
+                    icon: const Icon(Icons.edit_note, size: 18),
+                    label: const Text('新建便签'),
+                  ),
+                ],
+                if (!isPopupModal) const SizedBox(width: 12),
+              ] else if (isDesktop) ...[
                 TallySoftButton.icon(
-                  key: const Key('open_note_trash_button'),
+                  key: const Key('add_wish_fab'),
                   compact: true,
-                  onPressed: () => _notesBodyKey.currentState?.openTrash(),
-                  icon: const Icon(Icons.delete_sweep_outlined, size: 18),
-                  label: Text(trashCount > 0 ? '回收站 ($trashCount)' : '回收站'),
+                  onPressed: () => _wishesBodyKey.currentState?.openEditor(),
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('新建心愿'),
                 ),
-              if (isDesktop) ...[
-                const SizedBox(width: 8),
-                TallySoftButton.icon(
-                  key: const Key('add_note_fab'),
-                  compact: true,
-                  onPressed: () => _notesBodyKey.currentState?.openEditor(),
-                  icon: const Icon(Icons.edit_note, size: 18),
-                  label: const Text('新建便签'),
-                ),
+                if (!isPopupModal) const SizedBox(width: 12),
               ],
-              const SizedBox(width: 12),
-            ] else if (isDesktop) ...[
-              TallySoftButton.icon(
-                key: const Key('add_wish_fab'),
-                compact: true,
-                onPressed: () => _wishesBodyKey.currentState?.openEditor(),
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('新建心愿'),
-              ),
-              const SizedBox(width: 12),
             ],
-          ],
+          ),
           bottom: isDesktop
               ? PreferredSize(
                   preferredSize: tabBar.preferredSize,

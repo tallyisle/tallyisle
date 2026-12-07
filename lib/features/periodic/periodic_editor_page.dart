@@ -479,9 +479,10 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
         child: Scaffold(
           key: const Key('periodic_editor_page'),
           appBar: AppBar(
-            leading: isPopupModal ? const CloseButton() : null,
+            automaticallyImplyLeading: !isPopupModal,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: Text(_editing ? '编辑周期记账' : '新建周期记账'),
+            actions: buildModalAppBarActions(context, isModal: isPopupModal),
           ),
           bottomNavigationBar: SafeArea(
             child: Padding(

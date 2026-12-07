@@ -324,9 +324,10 @@ class _CategoryTransferPageState extends ConsumerState<CategoryTransferPage>
       enabled: isPopupModal,
       child: Scaffold(
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: const Text('分类导入导出与迁移'),
+          actions: buildModalAppBarActions(context, isModal: isPopupModal),
           bottom: isDesktop
               ? PreferredSize(
                   preferredSize: tabBar.preferredSize,

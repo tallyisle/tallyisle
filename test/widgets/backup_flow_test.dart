@@ -327,9 +327,13 @@ void main() {
       await settle(tester);
       expect(find.textContaining('纯数据轻量备份'), findsOneWidget);
 
-      await tester.tap(
+      expect(
         find.byKey(const Key('backup_strategy_sheet_done_button')),
+        findsNothing,
       );
+      Navigator.of(
+        tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+      ).pop();
       await settle(tester);
       expect(find.text('纯数据'), findsOneWidget);
 
@@ -339,9 +343,9 @@ void main() {
       await settle(tester);
       await tester.tap(find.byKey(const Key('include_attachments_switch')));
       await settle(tester);
-      await tester.tap(
-        find.byKey(const Key('backup_strategy_sheet_done_button')),
-      );
+      Navigator.of(
+        tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+      ).pop();
       await settle(tester);
       expect(find.text('含图片'), findsOneWidget);
 
@@ -826,8 +830,16 @@ void main() {
       ))!;
       expect(cursorAfterLocalClean.lastConflictFileName, isNull);
 
-      // Close mobile sheet
-      await tester.tap(find.byKey(const Key('backup_history_close_button')));
+      // Close mobile sheet (mobile bottom sheet has no × button)
+      expect(
+        find.byKey(const Key('backup_history_close_button')),
+        findsNothing,
+      );
+      Navigator.of(
+        tester.element(
+          find.byKey(const Key('backup_history_management_dialog')),
+        ),
+      ).pop();
       await settle(tester);
 
       // 3. Switch to 1280x800 Desktop mode and batch-delete Cloud Backups via modal dialog
@@ -1057,9 +1069,9 @@ void main() {
       await settle(tester);
       await tester.tap(startupSwitch);
       await settle(tester);
-      await tester.tap(
-        find.byKey(const Key('backup_strategy_sheet_done_button')),
-      );
+      Navigator.of(
+        tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+      ).pop();
       await settle(tester);
 
       await tester.runAsync(() async {

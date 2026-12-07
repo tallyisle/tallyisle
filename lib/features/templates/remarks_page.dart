@@ -114,21 +114,26 @@ class _RemarksPageState extends State<RemarksPage> {
       child: Scaffold(
         key: const Key('remarks_page'),
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: const Text('常用备注管理'),
-          actions: isDesktop
-              ? [
-                  TallySoftButton.icon(
-                    key: const Key('add_remark_fab'),
-                    compact: true,
-                    onPressed: () => _bodyKey.currentState?.openCreateDialog(),
-                    icon: const Icon(Icons.add, size: 18),
-                    label: const Text('新增备注'),
-                  ),
-                  const SizedBox(width: 12),
-                ]
-              : null,
+          actions: buildModalAppBarActions(
+            context,
+            isModal: isPopupModal,
+            actions: isDesktop
+                ? [
+                    TallySoftButton.icon(
+                      key: const Key('add_remark_fab'),
+                      compact: true,
+                      onPressed: () =>
+                          _bodyKey.currentState?.openCreateDialog(),
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('新增备注'),
+                    ),
+                    if (!isPopupModal) const SizedBox(width: 12),
+                  ]
+                : const <Widget>[],
+          ),
         ),
         floatingActionButton: isDesktop
             ? null

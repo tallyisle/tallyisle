@@ -43,6 +43,7 @@ import 'package:tallyisle/features/receipt/receipt_diy_providers.dart';
 import 'package:tallyisle/features/reimburse/reimburse_page.dart';
 import 'package:tallyisle/features/savings/savings_detail_page.dart';
 import 'package:tallyisle/features/savings/savings_page.dart';
+import 'package:tallyisle/features/settings/settings_page.dart';
 import 'package:tallyisle/features/wishes/wishes_page.dart';
 
 Future<void> _settle(WidgetTester tester, [int ticks = 12]) async {
@@ -1269,6 +1270,8 @@ void main() {
       await tester.tap(find.byKey(const Key('assets-display-settings-btn')));
       await _settle(tester, 8);
       expect(find.text('资产显示与分组设置'), findsOneWidget);
+      // When nothing is custom-hidden, '全部显示' button is hidden to avoid greyed-out visual clutter
+      expect(find.byKey(const Key('reset-show-all-assets-btn')), findsNothing);
 
       // Drag 'credit' above 'normal' in the settings sheet
       final dragCredit = find.byKey(const Key('group-order-drag-credit'));
@@ -1372,8 +1375,12 @@ void main() {
       // F) Open settings sheet -> tap '全部显示' -> clears both header and single-account masks!
       await tester.tap(find.byKey(const Key('assets-display-settings-btn')));
       await _settle(tester, 6);
-      await tester.tap(find.byKey(const Key('reset-show-all-assets-btn')));
+      final resetAllBtn = find.byKey(const Key('reset-show-all-assets-btn'));
+      await tester.ensureVisible(resetAllBtn);
+      await _settle(tester, 4);
+      await tester.tap(resetAllBtn);
       await _settle(tester, 6);
+      expect(find.byKey(const Key('reset-show-all-assets-btn')), findsNothing);
       Navigator.of(tester.element(find.text('资产显示与分组设置'))).pop();
       await _settle(tester, 6);
 
@@ -1639,6 +1646,107 @@ void main() {
       expect(find.byKey(const Key('toggle-group-zero-credit')), findsOneWidget);
       expect(find.text('闲置零钱包'), findsOneWidget);
       expect(find.byKey(const Key('toggle-group-zero-normal')), findsNothing);
+
+      await closeCleanly();
+    },
+  );
+
+  testWidgets(
+    '8) AssetDisplaySettingsPanel >8 accounts search filter, pinned header without mobile ×, and SettingsPage split into 首页展示 + 记账偏好 cards',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final (db, closeCleanly) = await _openTestDb(tester);
+      final ledger = LedgerService(db);
+
+      late int targetAssetId;
+      await tester.runAsync(() async {
+        for (var i = 1; i <= 9; i++) {
+          final id = await ledger.createAsset(
+            commandId: 'many-assets-$i',
+            name: i == 9 ? '宁波银行专属卡' : '常用储蓄卡$i',
+            initial: Money.parse('${i * 100}.00'),
+          );
+          if (i == 9) targetAssetId = id;
+        }
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: const MaterialApp(home: AssetsPage()),
+        ),
+      );
+      await _settle(tester, 10);
+
+      await tester.tap(find.byKey(const Key('assets-display-settings-btn')));
+      await _settle(tester, 8);
+      expect(find.text('资产显示与分组设置'), findsOneWidget);
+      expect(find.byType(CloseButton), findsNothing);
+      final headerTopBeforeScroll = tester
+          .getTopLeft(find.text('资产显示与分组设置'))
+          .dy;
+
+      final searchInput = find.byKey(const Key('asset-hide-search-input'));
+      await tester.ensureVisible(searchInput);
+      await _settle(tester, 4);
+      // Header stays pinned at exact same Y even when body scrolls!
+      expect(
+        tester.getTopLeft(find.text('资产显示与分组设置')).dy,
+        closeTo(headerTopBeforeScroll, 0.5),
+      );
+
+      await tester.enterText(searchInput, '宁波');
+      await _settle(tester, 4);
+      expect(
+        find.byKey(Key('toggle-hide-asset-$targetAssetId')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('常用储蓄卡1'),
+        ),
+        findsNothing,
+      );
+
+      await tester.tap(find.byKey(Key('toggle-hide-asset-$targetAssetId')));
+      await _settle(tester, 4);
+      expect(
+        find.byKey(const Key('reset-show-all-assets-btn')),
+        findsOneWidget,
+      );
+
+      Navigator.of(tester.element(find.text('资产显示与分组设置'))).pop();
+      await _settle(tester, 6);
+
+      // Verify SettingsPage split into '首页展示' + '记账偏好' + '外观与主题' + lightweight 'setting_reset_defaults_button'
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey('settings-split-scope'),
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: const MaterialApp(home: SettingsPage()),
+        ),
+      );
+      await _settle(tester, 8);
+      expect(find.text('首页展示'), findsOneWidget);
+      expect(find.text('记账偏好'), findsOneWidget);
+      expect(find.text('外观与主题'), findsOneWidget);
+      final resetBtn = find.byKey(const Key('setting_reset_defaults_button'));
+      await tester.scrollUntilVisible(
+        resetBtn,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await _settle(tester, 4);
+      expect(resetBtn, findsOneWidget);
 
       await closeCleanly();
     },

@@ -46,7 +46,8 @@ bool isActivePopupModalRoute(BuildContext context) {
 
 /// Returns `true` when the enclosing route is currently presented as a poppable
 /// centered modal dialog (`>= 720px` on desktop or tablet landscape), so
-/// `AppBar.leading` should render [CloseButton] (`×`) instead of [BackButton].
+/// `AppBar.actions` should render a trailing [CloseButton] (`×`) while
+/// `AppBar.leading` stays empty (`automaticallyImplyLeading: false`).
 bool isCenteredModalPopupRoute(BuildContext context) {
   final route = ModalRoute.of(context);
   if (route == null) return false;
@@ -61,6 +62,33 @@ bool isCenteredModalPopupRoute(BuildContext context) {
   }
   return DesktopAdaptive.useCenteredModalDialog(context) &&
       route is PopupRoute<dynamic>;
+}
+
+/// Appends a right-aligned [CloseButton] to [AppBar.actions] when presented
+/// inside a centered modal popup dialog (`>= 720px`), keeping `AppBar.leading`
+/// empty so modal close buttons always live on the top-right.
+///
+/// Inserts a safety gap before `×` when [actions] is non-empty so adjacent
+/// buttons (such as Save, Reset, or Add) cannot be mis-tapped.
+List<Widget>? buildModalAppBarActions(
+  BuildContext context, {
+  List<Widget> actions = const <Widget>[],
+  Key? closeButtonKey,
+  VoidCallback? onClose,
+  bool? isModal,
+}) {
+  final showClose = isModal ?? isCenteredModalPopupRoute(context);
+  if (!showClose) {
+    return actions.isEmpty ? null : actions;
+  }
+  return <Widget>[
+    ...actions,
+    if (actions.isNotEmpty) const SizedBox(width: 12),
+    Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: CloseButton(key: closeButtonKey, onPressed: onClose),
+    ),
+  ];
 }
 
 /// A single [PopupRoute] that dynamically switches between a centered modal

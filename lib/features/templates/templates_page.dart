@@ -683,43 +683,49 @@ class _TemplatesPageState extends ConsumerState<TemplatesPage>
       child: Scaffold(
         key: const Key('templates_page'),
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: const Text('账单模板'),
-          actions: [
-            if (_activeTabIndex == 0)
-              Center(
-                child: Padding(
-                  padding: EdgeInsets.only(right: isDesktop ? 8 : 12),
-                  child: TallyTopBarPill(
-                    key: const Key('templates_book_filter'),
-                    label: selectedBookLabel,
-                    highlighted: controlledBookFilter != _allBooksSentinel,
-                    onTap: () => _pickBookFilter(books, controlledBookFilter),
+          actions: buildModalAppBarActions(
+            context,
+            isModal: isPopupModal,
+            actions: [
+              if (_activeTabIndex == 0)
+                Center(
+                  child: Padding(
+                    padding: EdgeInsets.only(
+                      right: isDesktop ? 8 : (isPopupModal ? 0 : 12),
+                    ),
+                    child: TallyTopBarPill(
+                      key: const Key('templates_book_filter'),
+                      label: selectedBookLabel,
+                      highlighted: controlledBookFilter != _allBooksSentinel,
+                      onTap: () => _pickBookFilter(books, controlledBookFilter),
+                    ),
                   ),
                 ),
-              ),
-            if (isDesktop) ...[
-              if (_activeTabIndex == 0)
-                TallySoftButton.icon(
-                  key: const Key('add_template_fab'),
-                  compact: true,
-                  onPressed: _openCreate,
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('新建模板'),
-                )
-              else
-                TallySoftButton.icon(
-                  key: const Key('add_remark_fab'),
-                  compact: true,
-                  onPressed: () =>
-                      _remarksBodyKey.currentState?.openCreateDialog(),
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('新增备注'),
-                ),
-              const SizedBox(width: 12),
+              if (isDesktop) ...[
+                if (_activeTabIndex == 0)
+                  TallySoftButton.icon(
+                    key: const Key('add_template_fab'),
+                    compact: true,
+                    onPressed: _openCreate,
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('新建模板'),
+                  )
+                else
+                  TallySoftButton.icon(
+                    key: const Key('add_remark_fab'),
+                    compact: true,
+                    onPressed: () =>
+                        _remarksBodyKey.currentState?.openCreateDialog(),
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('新增备注'),
+                  ),
+                if (!isPopupModal) const SizedBox(width: 12),
+              ],
             ],
-          ],
+          ),
           bottom: isDesktop
               ? PreferredSize(
                   preferredSize: tabBar.preferredSize,

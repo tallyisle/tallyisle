@@ -228,9 +228,13 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
               enabled: isPopupModal,
               child: Scaffold(
                 appBar: AppBar(
-                  leading: isPopupModal ? const CloseButton() : null,
+                  automaticallyImplyLeading: !isPopupModal,
                   scrolledUnderElevation: 0,
                   title: const Text('存钱详情'),
+                  actions: buildModalAppBarActions(
+                    context,
+                    isModal: isPopupModal,
+                  ),
                 ),
                 body: const Loading(),
               ),
@@ -240,9 +244,10 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
         enabled: isPopupModal,
         child: Scaffold(
           appBar: AppBar(
-            leading: isPopupModal ? const CloseButton() : null,
+            automaticallyImplyLeading: !isPopupModal,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: const Text('存钱详情'),
+            actions: buildModalAppBarActions(context, isModal: isPopupModal),
           ),
           body: ErrorView(e),
         ),
@@ -253,9 +258,13 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
             enabled: isPopupModal,
             child: Scaffold(
               appBar: AppBar(
-                leading: isPopupModal ? const CloseButton() : null,
+                automaticallyImplyLeading: !isPopupModal,
                 scrolledUnderElevation: isDesktop ? 0 : null,
                 title: const Text('存钱详情'),
+                actions: buildModalAppBarActions(
+                  context,
+                  isModal: isPopupModal,
+                ),
               ),
               body: const Center(child: Text('存钱计划已删除')),
             ),
@@ -420,33 +429,37 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
           child: Scaffold(
             key: const Key('savings_detail_page'),
             appBar: AppBar(
-              leading: isPopupModal ? const CloseButton() : null,
+              automaticallyImplyLeading: !isPopupModal,
               scrolledUnderElevation: isDesktop ? 0 : null,
               title: Text(plan.name),
-              actions: [
-                IconButton(
-                  key: const Key('edit_savings_plan_button'),
-                  tooltip: '编辑计划',
-                  onPressed: () => _openEdit(plan.id),
-                  icon: const Icon(Icons.edit_outlined),
-                ),
-                IconButton(
-                  key: const Key('toggle_archive_plan_button'),
-                  tooltip: isArchived ? '恢复进行中' : '归档计划',
-                  onPressed: () => _toggleArchive(plan),
-                  icon: Icon(
-                    isArchived
-                        ? Icons.unarchive_outlined
-                        : Icons.archive_outlined,
+              actions: buildModalAppBarActions(
+                context,
+                isModal: isPopupModal,
+                actions: [
+                  IconButton(
+                    key: const Key('edit_savings_plan_button'),
+                    tooltip: '编辑计划',
+                    onPressed: () => _openEdit(plan.id),
+                    icon: const Icon(Icons.edit_outlined),
                   ),
-                ),
-                IconButton(
-                  key: const Key('delete_savings_plan_button'),
-                  tooltip: '删除计划',
-                  onPressed: () => _confirmDeletePlan(detail),
-                  icon: const Icon(Icons.delete_outline),
-                ),
-              ],
+                  IconButton(
+                    key: const Key('toggle_archive_plan_button'),
+                    tooltip: isArchived ? '恢复进行中' : '归档计划',
+                    onPressed: () => _toggleArchive(plan),
+                    icon: Icon(
+                      isArchived
+                          ? Icons.unarchive_outlined
+                          : Icons.archive_outlined,
+                    ),
+                  ),
+                  IconButton(
+                    key: const Key('delete_savings_plan_button'),
+                    tooltip: '删除计划',
+                    onPressed: () => _confirmDeletePlan(detail),
+                    icon: const Icon(Icons.delete_outline),
+                  ),
+                ],
+              ),
             ),
             body: isDesktop
                 ? Center(

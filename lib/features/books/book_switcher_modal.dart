@@ -43,12 +43,17 @@ Future<void> showBookSwitcher(
   } else {
     picked = await showModalBottomSheet<int>(
       context: context,
+      useRootNavigator: true,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
       builder: (sheetCtx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+              padding: const EdgeInsets.fromLTRB(16, 0, 8, 4),
               child: Row(
                 children: [
                   Text('切换账本', style: Theme.of(sheetCtx).textTheme.titleMedium),
@@ -143,6 +148,8 @@ class _DesktopBookSwitcherDialog extends StatelessWidget {
                     icon: const Icon(Icons.settings_outlined, size: 17),
                     label: const Text('账本管理'),
                   ),
+                  const SizedBox(width: 8),
+                  CloseButton(onPressed: () => Navigator.of(context).pop()),
                 ],
               ),
             ),

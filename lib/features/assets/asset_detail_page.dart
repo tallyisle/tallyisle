@@ -558,29 +558,33 @@ class _AssetDetailPageState extends ConsumerState<AssetDetailPage> {
           backgroundColor: theme.colorScheme.surface,
           surfaceTintColor: Colors.transparent,
           scrolledUnderElevation: 0,
-          leading: isDesktopModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isDesktopModal,
           titleSpacing: isDesktop && showCollapsedNewRecord ? 8 : null,
           title: _buildTitleRow(context, standaloneAsset, isPaneBar: false),
-          actions: [
-            if (isDesktop && showCollapsedNewRecord)
-              Padding(
-                padding: const EdgeInsets.only(right: 4),
-                child: TallySoftButton.icon(
-                  key: const Key('asset-collapsed-new-record'),
-                  compact: true,
-                  onPressed: () =>
-                      _openAssetNewRecord(context, standaloneAsset.id),
-                  icon: const Icon(Icons.edit_note, size: 17),
-                  label: const Text('记一笔'),
+          actions: buildModalAppBarActions(
+            context,
+            isModal: isDesktopModal,
+            actions: [
+              if (isDesktop && showCollapsedNewRecord)
+                Padding(
+                  padding: const EdgeInsets.only(right: 4),
+                  child: TallySoftButton.icon(
+                    key: const Key('asset-collapsed-new-record'),
+                    compact: true,
+                    onPressed: () =>
+                        _openAssetNewRecord(context, standaloneAsset.id),
+                    icon: const Icon(Icons.edit_note, size: 17),
+                    label: const Text('记一笔'),
+                  ),
                 ),
-              ),
-            if (standaloneAsset != null)
-              _AssetMenu(
-                asset: standaloneAsset,
-                key: const Key('asset-menu'),
-                pickCustomImageBytes: widget.pickCustomImageBytes,
-              ),
-          ],
+              if (standaloneAsset != null)
+                _AssetMenu(
+                  asset: standaloneAsset,
+                  key: const Key('asset-menu'),
+                  pickCustomImageBytes: widget.pickCustomImageBytes,
+                ),
+            ],
+          ),
         ),
         floatingActionButton: !isDesktop && showCollapsedNewRecord
             ? FloatingActionButton.extended(
@@ -1105,13 +1109,30 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
             // Row 4: Unified Primary + Secondary Action Buttons
             if (actionButtons.isNotEmpty) ...[
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  for (var i = 0; i < actionButtons.length; i++) ...[
-                    if (i > 0) const SizedBox(width: 8),
-                    Expanded(child: actionButtons[i]),
-                  ],
-                ],
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  if (constraints.maxWidth >= 460) {
+                    return Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        for (final btn in actionButtons)
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(minWidth: 112),
+                            child: btn,
+                          ),
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      for (var i = 0; i < actionButtons.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 8),
+                        Expanded(child: actionButtons[i]),
+                      ],
+                    ],
+                  );
+                },
               ),
             ],
           ],

@@ -263,9 +263,10 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
         child: Scaffold(
           key: const Key('template_editor_page'),
           appBar: AppBar(
-            leading: isPopupModal ? const CloseButton() : null,
+            automaticallyImplyLeading: !isPopupModal,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: Text(_editing ? '编辑模板' : '新建模板'),
+            actions: buildModalAppBarActions(context, isModal: isPopupModal),
           ),
           bottomNavigationBar: SafeArea(
             child: Padding(

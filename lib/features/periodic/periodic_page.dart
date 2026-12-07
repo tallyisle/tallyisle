@@ -669,9 +669,10 @@ class PeriodicHistoryPage extends ConsumerWidget {
       child: Scaffold(
         key: const Key('periodic_history_page'),
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: const Text('周期历史账单'),
+          actions: buildModalAppBarActions(context, isModal: isPopupModal),
         ),
         body: historyAsync.when(
           loading: () => const Loading(),

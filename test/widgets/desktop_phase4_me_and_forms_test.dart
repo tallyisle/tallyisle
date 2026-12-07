@@ -167,9 +167,20 @@ void main() {
       // Pinning /books removes me-books from directory and falls back to /categories (first visible non-pinned entry)
       await tester.tap(find.byKey(const Key('me-customize-sidebar-pins')));
       await _settle(tester);
+      expect(find.byKey(const Key('close_sidebar_pins_button')), findsNothing);
+      final pinsSheet = find.byKey(const Key('customize_sidebar_pins_sheet'));
+      final pinsCloseBtn = find.descendant(
+        of: pinsSheet,
+        matching: find.byType(CloseButton),
+      );
+      final resetPinsBtn = find.byKey(const Key('reset_sidebar_pins_button'));
+      expect(
+        tester.getRect(pinsCloseBtn).left - tester.getRect(resetPinsBtn).right,
+        greaterThanOrEqualTo(8.0),
+      );
       await tester.tap(find.byKey(const Key('pin-toggle-/books')));
       await _settle(tester);
-      await tester.tap(find.byKey(const Key('close_sidebar_pins_button')));
+      await tester.tap(pinsCloseBtn);
       await _settle(tester);
       expect(find.byKey(const Key('me-books')), findsNothing);
       expect(
@@ -181,7 +192,12 @@ void main() {
       await _settle(tester);
       await tester.tap(find.byKey(const Key('reset_sidebar_pins_button')));
       await _settle(tester);
-      await tester.tap(find.byKey(const Key('close_sidebar_pins_button')));
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('customize_sidebar_pins_sheet')),
+          matching: find.byType(CloseButton),
+        ),
+      );
       await _settle(tester);
       expect(find.byKey(const Key('me-books')), findsOneWidget);
 
@@ -488,10 +504,17 @@ void main() {
         expect(size.height, lessThanOrEqualTo(700));
         expect(center.dx, closeTo(640, 1.0));
         expect(center.dy, closeTo(400, 1.0));
-        expect(
-          find.descendant(of: dialogFinder, matching: find.byType(CloseButton)),
-          findsOneWidget,
+        final closeFinder = find.descendant(
+          of: dialogFinder,
+          matching: find.byType(CloseButton),
         );
+        expect(closeFinder, findsOneWidget);
+        expect(
+          find.descendant(of: dialogFinder, matching: find.byType(BackButton)),
+          findsNothing,
+        );
+        final closeCenter = tester.getCenter(closeFinder);
+        expect(closeCenter.dx, greaterThan(center.dx + 180));
       }
 
       // 1. /assets/new -> 560px centered Dialog, barrier tap does NOT dismiss, saves to DB

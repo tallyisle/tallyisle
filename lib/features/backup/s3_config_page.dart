@@ -477,17 +477,21 @@ class _S3ConfigPageState extends ConsumerState<S3ConfigPage> {
         child: Scaffold(
           key: const Key('s3_config_page'),
           appBar: AppBar(
-            leading: isPopupModal ? const CloseButton() : null,
+            automaticallyImplyLeading: !isPopupModal,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: const Text('S3 对象存储配置'),
-            actions: [
-              if (_baseConfig.isConfigured)
-                TextButton(
-                  key: const Key('s3_clear_config_button'),
-                  onPressed: _busy ? null : _handleClear,
-                  child: const Text('清除配置'),
-                ),
-            ],
+            actions: buildModalAppBarActions(
+              context,
+              isModal: isPopupModal,
+              actions: [
+                if (_baseConfig.isConfigured)
+                  TextButton(
+                    key: const Key('s3_clear_config_button'),
+                    onPressed: _busy ? null : _handleClear,
+                    child: const Text('清除配置'),
+                  ),
+              ],
+            ),
           ),
           bottomNavigationBar: isDesktop
               ? SafeArea(

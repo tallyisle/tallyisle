@@ -493,6 +493,14 @@ void main() {
       await tester.tap(find.text('open'));
       await settle(tester);
       expect(find.byType(CloseButton), findsOneWidget);
+      expect(
+        tester.getCenter(find.byType(CloseButton)).dx,
+        greaterThan(
+          tester
+              .getCenter(find.byKey(const Key('desktop-modal-dialog-surface')))
+              .dx,
+        ),
+      );
 
       // 5. noteSearchQueryProvider auto-disposes when NotesWishesHubPage unmounts!
       final hubContainer = ProviderContainer(
@@ -739,6 +747,17 @@ void main() {
         findsOneWidget,
       );
       expect(find.byType(CloseButton), findsOneWidget);
+      final dialogRect = tester.getRect(
+        find.byKey(const Key('desktop-record-editor-dialog')),
+      );
+      final saveRect = tester.getRect(
+        find.byKey(const Key('editor-quick-save-btn')),
+      );
+      final closeRect = tester.getRect(
+        find.byKey(const Key('desktop-editor-close-btn')),
+      );
+      expect(closeRect.center.dx, greaterThan(dialogRect.center.dx));
+      expect(closeRect.left - saveRect.right, greaterThanOrEqualTo(10.0));
 
       tester.view.physicalSize = const Size(500, 700);
       await settle(tester);

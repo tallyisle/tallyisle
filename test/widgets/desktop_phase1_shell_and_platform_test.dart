@@ -293,7 +293,13 @@ void main() {
       await tester.tap(find.byKey(const Key('pin-toggle-/backup')));
       await _settle(tester);
 
-      await tester.tap(find.byKey(const Key('close_sidebar_pins_button')));
+      expect(find.byKey(const Key('close_sidebar_pins_button')), findsNothing);
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('customize_sidebar_pins_sheet')),
+          matching: find.byType(CloseButton),
+        ),
+      );
       await _settle(tester);
       expect(
         find.byKey(const Key('customize_sidebar_pins_sheet')),
@@ -327,7 +333,12 @@ void main() {
       await _settle(tester);
       await tester.tap(find.byKey(const Key('reset_sidebar_pins_button')));
       await _settle(tester);
-      await tester.tap(find.byKey(const Key('close_sidebar_pins_button')));
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('customize_sidebar_pins_sheet')),
+          matching: find.byType(CloseButton),
+        ),
+      );
       await _settle(tester);
       expect(
         find.byKey(const Key('nav-pinned-/automation/auto-bill')),

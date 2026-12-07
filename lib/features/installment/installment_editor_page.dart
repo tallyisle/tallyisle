@@ -358,9 +358,10 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
         child: Scaffold(
           key: const Key('installment_editor_page'),
           appBar: AppBar(
-            leading: isPopupModal ? const CloseButton() : null,
+            automaticallyImplyLeading: !isPopupModal,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: Text(_isEditing ? '编辑分期信息' : '新建分期'),
+            actions: buildModalAppBarActions(context, isModal: isPopupModal),
           ),
           bottomNavigationBar: SafeArea(
             child: Padding(

@@ -433,11 +433,12 @@ class _FixedDepositEditorPageState
         child: Scaffold(
           key: const Key('fixed_deposit_editor_page'),
           appBar: AppBar(
-            leading: isPopupModal ? const CloseButton() : null,
+            automaticallyImplyLeading: !isPopupModal,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: Text(
               _editing ? (_isSettled ? '编辑定存备注' : '编辑定期存款') : '新建定期存款',
             ),
+            actions: buildModalAppBarActions(context, isModal: isPopupModal),
           ),
           bottomNavigationBar: SafeArea(
             child: Padding(

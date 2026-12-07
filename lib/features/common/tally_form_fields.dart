@@ -447,7 +447,7 @@ Future<({T value})?> showTallySelectSheetOrDialog<T>(
   bool searchable = false,
   String searchHint = '搜索选项…',
 }) {
-  final isDesktop = DesktopAdaptive.isDesktop(context);
+  final isDesktop = DesktopAdaptive.useCenteredModalDialog(context);
   if (isDesktop) {
     return showDialog<({T value})>(
       context: context,
@@ -484,6 +484,7 @@ Future<({T value})?> showTallySelectSheetOrDialog<T>(
   final screenHeight = MediaQuery.sizeOf(context).height;
   return showModalBottomSheet<({T value})>(
     context: context,
+    useRootNavigator: true,
     showDragHandle: true,
     isScrollControlled: true,
     sheetAnimationStyle: AnimationStyle.noAnimation,
@@ -779,7 +780,7 @@ Future<int?> showCreditDayPickerSheetOrDialog(
   required String title,
   required int currentDay,
 }) {
-  final isDesktop = DesktopAdaptive.isDesktop(context);
+  final isDesktop = DesktopAdaptive.useCenteredModalDialog(context);
   if (isDesktop) {
     return showDialog<int>(
       context: context,
@@ -813,6 +814,7 @@ Future<int?> showCreditDayPickerSheetOrDialog(
   final screenHeight = MediaQuery.sizeOf(context).height;
   return showModalBottomSheet<int>(
     context: context,
+    useRootNavigator: true,
     showDragHandle: true,
     isScrollControlled: true,
     sheetAnimationStyle: AnimationStyle.noAnimation,

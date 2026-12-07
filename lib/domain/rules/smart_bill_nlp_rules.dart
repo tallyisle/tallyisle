@@ -92,7 +92,7 @@ final class AutoBillSettings {
     this.showHomeDraftBanner = true,
     this.excludedKeywords = const [],
     this.monitoredPackages,
-    this.voiceLongPressQuickRecord = true,
+    this.voiceLongPressQuickRecord = false,
     this.voiceAutoConfirmWhenComplete = false,
     this.voiceKeepRawTranscriptRemark = false,
     this.extraJson = const <String, Object?>{},
@@ -127,7 +127,8 @@ final class AutoBillSettings {
   /// e-commerce disabled; non-null => normalized list where `[]` is allowed).
   final List<String>? monitoredPackages;
 
-  /// Mobile bottom `+` button long-press opens Hold-to-Talk voice sheet (`true` by default).
+  /// Navigation `+` button press-and-hold opens WeChat-style Hold-to-Talk voice
+  /// bookkeeping (`false` by default; opt-in via Strategy & Permission Settings).
   final bool voiceLongPressQuickRecord;
 
   /// When `true` and all required elements + FX rates are complete, books voice
@@ -205,7 +206,7 @@ final class AutoBillSettings {
       monitoredPackages: rawMonitored is Iterable
           ? normalizeAutoBillMonitoredPackages(rawMonitored)
           : null,
-      voiceLongPressQuickRecord: flag('voiceLongPressQuickRecord', true),
+      voiceLongPressQuickRecord: flag('voiceLongPressQuickRecord', false),
       voiceAutoConfirmWhenComplete: flag('voiceAutoConfirmWhenComplete', false),
       voiceKeepRawTranscriptRemark: flag('voiceKeepRawTranscriptRemark', false),
       extraJson: extra.isEmpty

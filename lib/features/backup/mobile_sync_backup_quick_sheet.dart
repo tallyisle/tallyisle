@@ -156,6 +156,7 @@ void _openFullBackupPage(BuildContext context) {
 Future<void> showMobileSyncBackupQuickSheet(BuildContext context) {
   return showModalBottomSheet<void>(
     context: context,
+    useRootNavigator: true,
     useSafeArea: true,
     isScrollControlled: true,
     enableDrag: false,

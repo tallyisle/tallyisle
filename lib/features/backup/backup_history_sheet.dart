@@ -70,9 +70,11 @@ Future<BackupHistoryDialogOutcome?> showBackupHistoryManagementDialog(
   BuildContext context, {
   required BackupHistorySource source,
   CloudBackendType? cloudBackend,
-}) {
-  if (DesktopAdaptive.isDesktop(context)) {
-    return showDialog<BackupHistoryDialogOutcome>(
+}) async {
+  final trackedDeletedLocal = <String>{};
+  BackupHistoryDialogOutcome? outcome;
+  if (DesktopAdaptive.useCenteredModalDialog(context)) {
+    outcome = await showDialog<BackupHistoryDialogOutcome>(
       context: context,
       useRootNavigator: true,
       builder: (_) => DesktopModalEscapeScope(
@@ -92,27 +94,41 @@ Future<BackupHistoryDialogOutcome?> showBackupHistoryManagementDialog(
               source: source,
               cloudBackend: cloudBackend,
               isDesktopDialog: true,
+              onLocalBackupsDeleted: trackedDeletedLocal.addAll,
             ),
           ),
         ),
       ),
     );
-  }
-
-  return showModalBottomSheet<BackupHistoryDialogOutcome>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    showDragHandle: false,
-    builder: (_) => FractionallySizedBox(
-      heightFactor: 0.90,
-      child: BackupHistoryManagementDialog(
-        source: source,
-        cloudBackend: cloudBackend,
-        isDesktopDialog: false,
+  } else {
+    outcome = await showModalBottomSheet<BackupHistoryDialogOutcome>(
+      context: context,
+      useRootNavigator: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: false,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-    ),
-  );
+      clipBehavior: Clip.antiAlias,
+      builder: (_) => FractionallySizedBox(
+        heightFactor: 0.90,
+        child: BackupHistoryManagementDialog(
+          source: source,
+          cloudBackend: cloudBackend,
+          isDesktopDialog: false,
+          onLocalBackupsDeleted: trackedDeletedLocal.addAll,
+        ),
+      ),
+    );
+  }
+  if (outcome != null) return outcome;
+  if (trackedDeletedLocal.isNotEmpty) {
+    return BackupHistoryDialogOutcome(
+      deletedLocalFileNames: Set<String>.unmodifiable(trackedDeletedLocal),
+    );
+  }
+  return null;
 }
 
 /// Full-list viewer and multi-select batch cleaner for local and cloud `.tally`
@@ -125,11 +141,13 @@ class BackupHistoryManagementDialog extends ConsumerStatefulWidget {
     required this.source,
     this.cloudBackend,
     this.isDesktopDialog = false,
+    this.onLocalBackupsDeleted,
   });
 
   final BackupHistorySource source;
   final CloudBackendType? cloudBackend;
   final bool isDesktopDialog;
+  final ValueChanged<Iterable<String>>? onLocalBackupsDeleted;
 
   @override
   ConsumerState<BackupHistoryManagementDialog> createState() =>
@@ -350,6 +368,7 @@ class _BackupHistoryManagementDialogState
       } else {
         await service.deleteLocalBackup(item.fileName);
         _deletedLocalNames.add(item.fileName);
+        widget.onLocalBackupsDeleted?.call(<String>[item.fileName]);
       }
       if (!mounted) return;
       setState(() => _selectedNames.remove(item.fileName));
@@ -416,6 +435,7 @@ class _BackupHistoryManagementDialogState
       } else {
         deletedCount = await service.deleteLocalBackups(targets);
         _deletedLocalNames.addAll(targets);
+        widget.onLocalBackupsDeleted?.call(targets);
       }
       if (!mounted) return;
       setState(() => _selectedNames.removeAll(targets));
@@ -461,11 +481,11 @@ class _BackupHistoryManagementDialogState
             if (!widget.isDesktopDialog)
               Center(
                 child: Container(
-                  width: 32,
+                  width: 36,
                   height: 4,
-                  margin: const EdgeInsets.only(top: 8, bottom: 4),
+                  margin: const EdgeInsets.only(top: 10, bottom: 4),
                   decoration: BoxDecoration(
-                    color: scheme.onSurfaceVariant.withValues(alpha: 0.38),
+                    color: scheme.onSurfaceVariant.withValues(alpha: 0.28),
                     borderRadius: BorderRadius.circular(2),
                   ),
                 ),
@@ -473,8 +493,8 @@ class _BackupHistoryManagementDialogState
             Padding(
               padding: EdgeInsets.fromLTRB(
                 16,
-                widget.isDesktopDialog ? 12 : 4,
-                8,
+                widget.isDesktopDialog ? 12 : 6,
+                widget.isDesktopDialog ? 8 : 16,
                 6,
               ),
               child: Row(
@@ -497,13 +517,11 @@ class _BackupHistoryManagementDialogState
                       ),
                     ),
                   ),
-                  IconButton(
-                    key: const Key('backup_history_close_button'),
-                    tooltip: '关闭',
-                    visualDensity: VisualDensity.compact,
-                    onPressed: effectiveBusy ? null : _closeWithOutcome,
-                    icon: const Icon(Icons.close_rounded),
-                  ),
+                  if (widget.isDesktopDialog)
+                    CloseButton(
+                      key: const Key('backup_history_close_button'),
+                      onPressed: effectiveBusy ? null : _closeWithOutcome,
+                    ),
                 ],
               ),
             ),

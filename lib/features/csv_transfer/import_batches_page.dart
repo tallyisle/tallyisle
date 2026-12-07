@@ -27,9 +27,10 @@ class ImportBatchesPage extends StatelessWidget {
       child: Scaffold(
         key: const Key('import_batches_page'),
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: const Text('导入记录管理'),
+          actions: buildModalAppBarActions(context, isModal: isPopupModal),
         ),
         body: const ImportBatchesBodyView(),
       ),
@@ -369,21 +370,23 @@ class _ImportBatchDetailPageState extends ConsumerState<ImportBatchDetailPage> {
         child: Scaffold(
           key: const Key('import_batch_detail_page'),
           appBar: AppBar(
-            leading: isCenteredModalPopupRoute(context)
-                ? const CloseButton()
-                : null,
+            automaticallyImplyLeading: !isCenteredModalPopupRoute(context),
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: Text(batch == null ? '批次账单明细' : '${batch.platform} 明细'),
-            actions: [
-              if (batch != null)
-                TextButton(
-                  key: const Key('detail_undo_batch_button'),
-                  onPressed: _busy
-                      ? null
-                      : () => _undoFromDetail(batch.platform, livePrimaryCount),
-                  child: const Text('撤销批次'),
-                ),
-            ],
+            actions: buildModalAppBarActions(
+              context,
+              actions: [
+                if (batch != null)
+                  TextButton(
+                    key: const Key('detail_undo_batch_button'),
+                    onPressed: _busy
+                        ? null
+                        : () =>
+                              _undoFromDetail(batch.platform, livePrimaryCount),
+                    child: const Text('撤销批次'),
+                  ),
+              ],
+            ),
           ),
           body: asyncBody(recordsAsync, (records) {
             if (records.isEmpty) {

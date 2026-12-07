@@ -1523,11 +1523,14 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
     final isDesktopModal = isCenteredModalPopupRoute(context) && canPopModal;
     return Scaffold(
       appBar: AppBar(
-        leading: isDesktopModal
-            ? CloseButton(onPressed: () => unawaited(_popDetailRoute()))
-            : null,
+        automaticallyImplyLeading: !isDesktopModal,
         title: const Text('账单详情'),
-        actions: [?receiptAction],
+        actions: buildModalAppBarActions(
+          context,
+          isModal: isDesktopModal,
+          onClose: () => unawaited(_popDetailRoute()),
+          actions: <Widget>[?receiptAction],
+        ),
       ),
       body: isDesktop
           ? Align(

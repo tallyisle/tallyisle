@@ -394,17 +394,21 @@ class _WebDavConfigPageState extends ConsumerState<WebDavConfigPage> {
         child: Scaffold(
           key: const Key('webdav_config_page'),
           appBar: AppBar(
-            leading: isPopupModal ? const CloseButton() : null,
+            automaticallyImplyLeading: !isPopupModal,
             scrolledUnderElevation: isDesktop ? 0 : null,
             title: const Text('WebDAV 配置'),
-            actions: [
-              if (_baseConfig.isConfigured)
-                TextButton(
-                  key: const Key('webdav_clear_config_button'),
-                  onPressed: _busy ? null : _handleClear,
-                  child: const Text('清除配置'),
-                ),
-            ],
+            actions: buildModalAppBarActions(
+              context,
+              isModal: isPopupModal,
+              actions: [
+                if (_baseConfig.isConfigured)
+                  TextButton(
+                    key: const Key('webdav_clear_config_button'),
+                    onPressed: _busy ? null : _handleClear,
+                    child: const Text('清除配置'),
+                  ),
+              ],
+            ),
           ),
           bottomNavigationBar: isDesktop
               ? SafeArea(

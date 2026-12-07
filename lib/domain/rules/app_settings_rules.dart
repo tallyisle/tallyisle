@@ -233,8 +233,8 @@ const List<SidebarPinnableItem> sidebarPinnableCatalog = <SidebarPinnableItem>[
   // 智能与外部联动
   SidebarPinnableItem(
     route: '/automation/auto-bill',
-    title: '智能识账与自动记账',
-    shortLabel: '识账',
+    title: '智能记账',
+    shortLabel: '智能',
     groupTitle: '智能与外部联动',
   ),
   SidebarPinnableItem(

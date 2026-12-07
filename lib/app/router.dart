@@ -1,7 +1,4 @@
-import 'dart:async' show unawaited;
-
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -727,32 +724,18 @@ class _Shell extends ConsumerWidget {
       ),
     );
     final draftCount = ref.watch(autoBillDraftCountProvider);
-    final isDesktop = DesktopAdaptive.isDesktop(context);
-    final speechAvailable = !isDesktop
-        ? (ref.watch(speechInputAvailableProvider).value ?? false)
-        : false;
-    final voiceLongPressEnabled = !isDesktop
-        ? ref.watch(
-            autoBillSettingsProvider.select(
-              (a) => a.value?.voiceLongPressQuickRecord ?? true,
-            ),
-          )
-        : false;
-    final appLocked = !isDesktop
-        ? ref.watch(appLockSessionProvider.select((s) => s.isLocked))
-        : false;
-    final VoidCallback? onLongPressAdd =
-        (!isDesktop && speechAvailable && voiceLongPressEnabled && !appLocked)
-        ? () {
-            if (ref
-                .read(appLockSessionProvider.notifier)
-                .evaluateEffectiveLocked()) {
-              return;
-            }
-            unawaited(HapticFeedback.lightImpact());
-            unawaited(showVoiceRecordSheet(context, ref));
-          }
-        : null;
+    final speechAvailable =
+        ref.watch(speechInputAvailableProvider).value ?? false;
+    final voiceLongPressEnabled = ref.watch(
+      autoBillSettingsProvider.select(
+        (a) => a.value?.voiceLongPressQuickRecord ?? false,
+      ),
+    );
+    final appLocked = ref.watch(
+      appLockSessionProvider.select((s) => s.isLocked),
+    );
+    final holdVoiceEnabled =
+        speechAvailable && voiceLongPressEnabled && !appLocked;
     final scheme = Theme.of(context).colorScheme;
     final selectedIndex = shell.currentIndex;
 
@@ -796,7 +779,7 @@ class _Shell extends ConsumerWidget {
                   child: Center(
                     child: _ShellAddRecordButton(
                       onTap: () => openNewRecordEntry(context, ref),
-                      onLongPress: onLongPressAdd,
+                      holdVoiceEnabled: holdVoiceEnabled,
                     ),
                   ),
                 ),
@@ -827,10 +810,13 @@ class _Shell extends ConsumerWidget {
 }
 
 class _ShellAddRecordButton extends StatefulWidget {
-  const _ShellAddRecordButton({required this.onTap, this.onLongPress});
+  const _ShellAddRecordButton({
+    required this.onTap,
+    this.holdVoiceEnabled = false,
+  });
 
   final VoidCallback onTap;
-  final VoidCallback? onLongPress;
+  final bool holdVoiceEnabled;
 
   @override
   State<_ShellAddRecordButton> createState() => _ShellAddRecordButtonState();
@@ -850,44 +836,47 @@ class _ShellAddRecordButtonState extends State<_ShellAddRecordButton> {
     )!;
     return Tooltip(
       message: '记一笔',
+      triggerMode: widget.holdVoiceEnabled ? TooltipTriggerMode.manual : null,
       child: Semantics(
         button: true,
         label: '记一笔',
-        child: AnimatedScale(
-          scale: _pressed ? 0.92 : 1.0,
-          duration: const Duration(milliseconds: 110),
-          curve: Curves.easeOutCubic,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: fillColor,
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: InkWell(
-              key: const Key('add-record'),
-              borderRadius: BorderRadius.circular(14),
-              splashFactory: NoSplash.splashFactory,
-              overlayColor: const WidgetStatePropertyAll<Color>(
-                Colors.transparent,
+        child: VoiceHoldAddRecordRegion(
+          enabled: widget.holdVoiceEnabled,
+          child: AnimatedScale(
+            scale: _pressed ? 0.92 : 1.0,
+            duration: const Duration(milliseconds: 110),
+            curve: Curves.easeOutCubic,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: fillColor,
+                borderRadius: BorderRadius.circular(14),
               ),
-              splashColor: Colors.transparent,
-              highlightColor: Colors.transparent,
-              hoverColor: Colors.transparent,
-              focusColor: Colors.transparent,
-              onHighlightChanged: (value) {
-                if (_pressed != value) setState(() => _pressed = value);
-              },
-              onHover: (value) {
-                if (_hovered != value) setState(() => _hovered = value);
-              },
-              onTap: widget.onTap,
-              onLongPress: widget.onLongPress,
-              child: SizedBox(
-                width: 46,
-                height: 40,
-                child: Icon(
-                  Icons.add_rounded,
-                  color: scheme.onPrimary,
-                  size: 28,
+              child: InkWell(
+                key: const Key('add-record'),
+                borderRadius: BorderRadius.circular(14),
+                splashFactory: NoSplash.splashFactory,
+                overlayColor: const WidgetStatePropertyAll<Color>(
+                  Colors.transparent,
+                ),
+                splashColor: Colors.transparent,
+                highlightColor: Colors.transparent,
+                hoverColor: Colors.transparent,
+                focusColor: Colors.transparent,
+                onHighlightChanged: (value) {
+                  if (_pressed != value) setState(() => _pressed = value);
+                },
+                onHover: (value) {
+                  if (_hovered != value) setState(() => _hovered = value);
+                },
+                onTap: widget.onTap,
+                child: SizedBox(
+                  width: 46,
+                  height: 40,
+                  child: Icon(
+                    Icons.add_rounded,
+                    color: scheme.onPrimary,
+                    size: 28,
+                  ),
                 ),
               ),
             ),

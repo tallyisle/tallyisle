@@ -503,34 +503,38 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
       enabled: isPopupModal,
       child: Scaffold(
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           title: const Text('分类管理'),
-          actions: [
-            TallySoftButton.icon(
-              key: const Key('categories-transfer-action'),
-              compact: true,
-              onPressed: () => _openCategoryTransfer(bookId),
-              icon: const Icon(Icons.import_export_outlined, size: 18),
-              label: const Text('导入/迁移'),
-            ),
-            if (isDesktop) ...[
-              const SizedBox(width: 8),
+          actions: buildModalAppBarActions(
+            context,
+            isModal: isPopupModal,
+            actions: [
               TallySoftButton.icon(
-                key: const Key('add-category'),
+                key: const Key('categories-transfer-action'),
                 compact: true,
-                onPressed: () => _addCategory(
-                  bookId,
-                  _tabController.index == 0
-                      ? RecordType.expense
-                      : RecordType.income,
-                ),
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('新建一级分类'),
+                onPressed: () => _openCategoryTransfer(bookId),
+                icon: const Icon(Icons.import_export_outlined, size: 18),
+                label: const Text('导入/迁移'),
               ),
-              const SizedBox(width: 12),
-            ] else
-              const SizedBox(width: 8),
-          ],
+              if (isDesktop) ...[
+                const SizedBox(width: 8),
+                TallySoftButton.icon(
+                  key: const Key('add-category'),
+                  compact: true,
+                  onPressed: () => _addCategory(
+                    bookId,
+                    _tabController.index == 0
+                        ? RecordType.expense
+                        : RecordType.income,
+                  ),
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('新建一级分类'),
+                ),
+                if (!isPopupModal) const SizedBox(width: 12),
+              ] else if (!isPopupModal)
+                const SizedBox(width: 8),
+            ],
+          ),
           bottom: isDesktop
               ? PreferredSize(
                   preferredSize: const Size.fromHeight(kTextTabBarHeight),

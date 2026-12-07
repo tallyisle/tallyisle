@@ -132,7 +132,7 @@ void main() {
           (Key('me-bank-cards'), '银行卡备忘'),
           (Key('me-batch-records'), '账单批量管理'),
           (Key('me-attachments'), '账单图片库'),
-          (Key('me-auto-bill'), '智能识账与自动记账'),
+          (Key('me-auto-bill'), '智能记账'),
           (Key('me-url-scheme'), '外部联动与组件'),
         ];
 

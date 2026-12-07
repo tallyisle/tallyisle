@@ -214,8 +214,9 @@ void main() {
       await tester.pump();
       expect(speech.startListeningCalls, 1);
 
-      // Dismiss sheet BEFORE startGate completes!
-      await tester.tap(find.byTooltip('关闭'));
+      // Mobile bottom sheet has no × button; dismiss sheet BEFORE startGate completes!
+      expect(find.byTooltip('关闭'), findsNothing);
+      await tester.tapAt(const Offset(20, 10));
       await _settle(tester);
       expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
       expect(speech.cancelListeningCalls, greaterThanOrEqualTo(1));
@@ -347,8 +348,8 @@ void main() {
       expect(find.text('待选分类'), findsOneWidget);
       expect(await tester.runAsync(() => db.select(db.records).get()), isEmpty);
 
-      // Close sheet
-      await tester.tap(find.byTooltip('关闭'));
+      // Close mobile sheet via barrier tap
+      await tester.tapAt(const Offset(20, 10));
       await _settle(tester);
 
       // 2. "早饭买豆浆尾号8821花了6块" has category cue, but 4-digit card tail must NOT auto-confirm!
@@ -362,7 +363,7 @@ void main() {
 
       expect(find.byKey(const Key('voice_confirm_card')), findsOneWidget);
       expect(await tester.runAsync(() => db.select(db.records).get()), isEmpty);
-      await tester.tap(find.byTooltip('关闭'));
+      await tester.tapAt(const Offset(20, 10));
       await _settle(tester);
 
       // 3. Explicit category + unambiguous account auto-confirms, and Undo reopens draft!

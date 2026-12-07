@@ -96,44 +96,49 @@ class _InstallmentPageState extends ConsumerState<InstallmentPage> {
         child: Scaffold(
           key: const Key('installment_page'),
           appBar: AppBar(
-            leading: isPopupModal ? const CloseButton() : null,
+            automaticallyImplyLeading: !isPopupModal,
             title: const Text('分期管理'),
-            actions: [
-              Center(
-                child: Padding(
-                  padding: const EdgeInsets.only(right: 4),
-                  child: TallyTopBarPill(
-                    key: const Key('installment_book_scope_button'),
-                    label: showAllBooks ? '全部账本' : currentBookName,
-                    highlighted: showAllBooks,
-                    onTap: () =>
-                        ref.read(installmentAllBooksProvider.notifier).toggle(),
-                  ),
-                ),
-              ),
-              IconButton(
-                key: const Key('installment_catchup_button'),
-                tooltip: '检查到期入账',
-                onPressed: _catchingUp
-                    ? null
-                    : () => _runCatchUp(silent: false),
-                icon: const Icon(Icons.sync),
-              ),
-              if (isDesktop)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: TallySoftButton.icon(
-                    key: const Key('add_installment_fab'),
-                    compact: true,
-                    onPressed: () => pushDesktopModalOrMaterialRoute<Object?>(
-                      context,
-                      child: const InstallmentEditorPage(),
+            actions: buildModalAppBarActions(
+              context,
+              isModal: isPopupModal,
+              actions: [
+                Center(
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: TallyTopBarPill(
+                      key: const Key('installment_book_scope_button'),
+                      label: showAllBooks ? '全部账本' : currentBookName,
+                      highlighted: showAllBooks,
+                      onTap: () => ref
+                          .read(installmentAllBooksProvider.notifier)
+                          .toggle(),
                     ),
-                    icon: const Icon(Icons.add, size: 18),
-                    label: const Text('新建分期'),
                   ),
                 ),
-            ],
+                IconButton(
+                  key: const Key('installment_catchup_button'),
+                  tooltip: '检查到期入账',
+                  onPressed: _catchingUp
+                      ? null
+                      : () => _runCatchUp(silent: false),
+                  icon: const Icon(Icons.sync),
+                ),
+                if (isDesktop)
+                  Padding(
+                    padding: EdgeInsets.only(right: isPopupModal ? 0 : 8),
+                    child: TallySoftButton.icon(
+                      key: const Key('add_installment_fab'),
+                      compact: true,
+                      onPressed: () => pushDesktopModalOrMaterialRoute<Object?>(
+                        context,
+                        child: const InstallmentEditorPage(),
+                      ),
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('新建分期'),
+                    ),
+                  ),
+              ],
+            ),
             bottom: isDesktop
                 ? PreferredSize(
                     preferredSize: const Size.fromHeight(46),

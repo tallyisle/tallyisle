@@ -111,39 +111,43 @@ class _SavingsDepositHubPageState extends ConsumerState<SavingsDepositHubPage>
       child: Scaffold(
         key: const Key('savings_deposit_hub_page'),
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: const Text('储蓄与定存'),
-          actions: [
-            if (_activeTabIndex == 1)
-              IconButton(
-                key: const Key('deposit_refresh_button'),
-                tooltip: '结算并刷新',
-                onPressed: _depositSettling
-                    ? null
-                    : () => _depositBodyKey.currentState?.triggerSettle(),
-                icon: const Icon(Icons.refresh),
-              ),
-            if (isDesktop) ...[
-              if (_activeTabIndex == 0)
-                TallySoftButton.icon(
-                  key: const Key('add_savings_plan_fab'),
-                  compact: true,
-                  onPressed: () => _savingsBodyKey.currentState?.openEditor(),
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('新建计划'),
-                )
-              else
-                TallySoftButton.icon(
-                  key: const Key('add_deposit_fab'),
-                  compact: true,
-                  onPressed: () => _depositBodyKey.currentState?.openCreate(),
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('新建定存'),
+          actions: buildModalAppBarActions(
+            context,
+            isModal: isPopupModal,
+            actions: [
+              if (_activeTabIndex == 1)
+                IconButton(
+                  key: const Key('deposit_refresh_button'),
+                  tooltip: '结算并刷新',
+                  onPressed: _depositSettling
+                      ? null
+                      : () => _depositBodyKey.currentState?.triggerSettle(),
+                  icon: const Icon(Icons.refresh),
                 ),
-              const SizedBox(width: 12),
+              if (isDesktop) ...[
+                if (_activeTabIndex == 0)
+                  TallySoftButton.icon(
+                    key: const Key('add_savings_plan_fab'),
+                    compact: true,
+                    onPressed: () => _savingsBodyKey.currentState?.openEditor(),
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('新建计划'),
+                  )
+                else
+                  TallySoftButton.icon(
+                    key: const Key('add_deposit_fab'),
+                    compact: true,
+                    onPressed: () => _depositBodyKey.currentState?.openCreate(),
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('新建定存'),
+                  ),
+                if (!isPopupModal) const SizedBox(width: 12),
+              ],
             ],
-          ],
+          ),
           bottom: isDesktop
               ? PreferredSize(
                   preferredSize: tabBar.preferredSize,

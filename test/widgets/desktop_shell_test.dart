@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
+import 'package:flutter/gestures.dart' show kLongPressTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -245,30 +246,75 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('desktop-sidebar')), findsOneWidget);
 
-      // 1) Landscape tablet expanded sidebar: long-press add-record opens VoiceRecordSheet
-      await tester.longPress(find.byKey(const Key('add-record')));
+      // 0) Default voiceLongPressQuickRecord is false (opt-in): holding add-record does NOT open VoiceRecordSheet
+      final defaultHold = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('add-record'))),
+      );
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 100));
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
+      expect(speechBridge.isListening, isFalse);
+      await defaultHold.cancel();
+      await _settle(tester);
+
+      final autoSvc = AutoBillService(db, bridge: autoBridge);
+      // ignore: unawaited_futures
+      autoSvc.saveSettings(
+        commandId: 'enable-tablet-lp-1',
+        settings: const AutoBillSettings(voiceLongPressQuickRecord: true),
+      );
+      await _settle(tester);
+
+      // 1) Landscape tablet expanded sidebar (1180x820): continuous WeChat-style press-and-hold starts recording immediately without onLongPressCancel interruption across Dialog barrier!
+      final holdSidebar = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('add-record'))),
+      );
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 80));
       await _settle(tester);
       expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
-      Navigator.of(
-        tester.element(find.byKey(const Key('voice_record_sheet'))),
-      ).pop();
+      expect(speechBridge.isListening, isTrue);
+      // Centered dialog renders CloseButton on the top-right
+      final sheetCenter = tester.getCenter(
+        find.byKey(const Key('voice_record_sheet')),
+      );
+      final closeCenter = tester.getCenter(
+        find.descendant(
+          of: find.byKey(const Key('voice_record_sheet')),
+          matching: find.byType(CloseButton),
+        ),
+      );
+      expect(closeCenter.dx, greaterThan(sheetCenter.dx));
+
+      // Slide upward > 36dp while held -> switches to cancel state, and releasing cancels & closes dialog
+      await holdSidebar.moveBy(const Offset(0, -60));
+      await tester.pump();
+      expect(find.text('松开手指取消本次语音'), findsOneWidget);
+      await holdSidebar.up();
       await _settle(tester);
       expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
 
-      // 2) Portrait tablet compact rail (800x1180): long-press add-record opens VoiceRecordSheet
+      // 2) Portrait tablet compact rail (800x1180): continuous hold -> speak -> release stops & parses automatically
       tester.view.physicalSize = const Size(800, 1180);
       await _settle(tester);
       expect(find.byKey(const Key('desktop-nav-rail')), findsOneWidget);
-      await tester.longPress(find.byKey(const Key('add-record')));
+      speechBridge.autoFinalTranscriptOnStop = '午饭吃面花了15块';
+      final holdRail = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('add-record'))),
+      );
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 80));
       await _settle(tester);
       expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
+      expect(speechBridge.isListening, isTrue);
+      await holdRail.up();
+      await _settle(tester);
+      expect(speechBridge.isListening, isFalse);
+      expect(find.byKey(const Key('voice_confirm_card')), findsOneWidget);
       Navigator.of(
         tester.element(find.byKey(const Key('voice_record_sheet'))),
       ).pop();
       await _settle(tester);
 
       // 3) Disabling voiceLongPressQuickRecord suppresses long-press voice while keeping normal tap
-      final autoSvc = AutoBillService(db, bridge: autoBridge);
       // ignore: unawaited_futures
       autoSvc.saveSettings(
         commandId: 'disable-tablet-lp-1',

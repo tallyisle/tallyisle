@@ -2653,8 +2653,9 @@ class _CategoryDrilldownPageState extends State<CategoryDrilldownPage> {
 
     return Scaffold(
       appBar: AppBar(
-        leading: isPopupModal ? const CloseButton() : null,
+        automaticallyImplyLeading: !isPopupModal,
         title: Text(widget.categoryName),
+        actions: buildModalAppBarActions(context, isModal: isPopupModal),
       ),
       body: isExpandedDesktop
           ? Center(

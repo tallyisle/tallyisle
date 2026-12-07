@@ -185,17 +185,21 @@ class _DataHealthPageState extends ConsumerState<DataHealthPage> {
       enabled: isPopupModal,
       child: Scaffold(
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: const Text('数据体检'),
-          actions: [
-            IconButton(
-              key: const Key('data_health_recheck_button'),
-              tooltip: '重新体检',
-              onPressed: _repairing ? null : _recheck,
-              icon: const Icon(Icons.refresh),
-            ),
-          ],
+          actions: buildModalAppBarActions(
+            context,
+            isModal: isPopupModal,
+            actions: [
+              IconButton(
+                key: const Key('data_health_recheck_button'),
+                tooltip: '重新体检',
+                onPressed: _repairing ? null : _recheck,
+                icon: const Icon(Icons.refresh),
+              ),
+            ],
+          ),
         ),
         body: reportAsync.when(
           loading: () => const Center(child: CircularProgressIndicator()),

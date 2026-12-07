@@ -9,6 +9,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/app/adaptive.dart';
+import 'package:tallyisle/app/app.dart';
 import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/automation/auto_bill_service.dart';
@@ -25,8 +26,10 @@ import 'package:tallyisle/features/automation/voice_record_sheet.dart';
 import 'package:tallyisle/features/common/tally_button.dart';
 import 'package:tallyisle/features/common/tally_card.dart';
 import 'package:tallyisle/features/common/tally_form_fields.dart';
+import 'package:tallyisle/features/reminder/reminder_providers.dart';
 import 'package:tallyisle/platform/app_widgets.dart';
 import 'package:tallyisle/platform/auto_bill_bridge.dart';
+import 'package:tallyisle/platform/notifications.dart';
 import 'package:tallyisle/platform/speech_bridge.dart';
 
 Future<void> _settle(WidgetTester tester, [int ticks = 10]) async {
@@ -607,6 +610,153 @@ void main() {
         db,
         extraDisposers: [
           () => server.close(force: true),
+          autoBridge.dispose,
+          widgetBridge.dispose,
+        ],
+      );
+    },
+  );
+
+  testWidgets(
+    'Mobile bottom bar Key("add-record") WeChat-style continuous Hold-to-Talk: default off, continuous hold opens sheet & starts mic without modal barrier onLongPressCancel, release parses, and slide-up cancels',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final ledger = LedgerService(db);
+      final autoBridge = InMemoryAutoBillBridge();
+      final widgetBridge = InMemoryAppWidgetBridge();
+      final reminderScheduler = InMemoryReminderScheduler();
+      final speechBridge = InMemorySpeechBridge(
+        sttCapability: const SpeechSttCapability(
+          supported: true,
+          permissionGranted: true,
+          offlineAvailable: true,
+          statusLabel: '系统语音识别就绪',
+        ),
+      );
+
+      await tester.runAsync(() async {
+        await db.select(db.accountBooks).get();
+        await ledger.createAsset(
+          commandId: 'seed-hold-wx',
+          name: '微信零钱',
+          type: AssetType.normal,
+          initial: Money.parse('200.00'),
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            autoBillBridgeProvider.overrideWithValue(autoBridge),
+            appWidgetBridgeProvider.overrideWithValue(widgetBridge),
+            reminderSchedulerProvider.overrideWithValue(reminderScheduler),
+            speechBridgeProvider.overrideWithValue(speechBridge),
+          ],
+          child: const TallyIsleApp(),
+        ),
+      );
+      await _settle(tester, 16);
+
+      // 1. Default voiceLongPressQuickRecord == false: holding '+' does NOT trigger voice recording
+      final defaultHold = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('add-record'))),
+      );
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 100));
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
+      expect(speechBridge.isListening, isFalse);
+      await defaultHold.cancel();
+      await _settle(tester);
+
+      // Normal tap still opens RecordEditorPage
+      await tester.tap(find.byKey(const Key('add-record')));
+      await _settle(tester);
+      expect(find.byKey(const Key('editor-quick-save-btn')), findsOneWidget);
+      await tester.tap(find.byType(BackButton));
+      await _settle(tester);
+
+      // 2. Enable voiceLongPressQuickRecord -> continuous hold starts recording immediately across modal barrier!
+      final autoSvc = AutoBillService(
+        db,
+        ledgerService: ledger,
+        bridge: autoBridge,
+      );
+      // ignore: unawaited_futures
+      autoSvc.saveSettings(
+        commandId: 'enable-mobile-hold-voice',
+        settings: const AutoBillSettings(voiceLongPressQuickRecord: true),
+      );
+      await _settle(tester);
+
+      final holdGesture = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('add-record'))),
+      );
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 80));
+      await _settle(tester);
+
+      // Sheet is mounted WITH modal barrier while finger is STILL DOWN, and recording MUST stay active (not cancelled by onLongPressCancel)!
+      expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
+      expect(find.byType(CloseButton), findsNothing);
+      expect(speechBridge.isListening, isTrue);
+      expect(find.text('正在聆听… 松开识别，上滑取消'), findsOneWidget);
+      expect(find.byKey(const Key('voice_record_finish_button')), findsNothing);
+
+      speechBridge.autoFinalTranscriptOnStop = '早饭买包子微信花了8块';
+      speechBridge.emitPartial('早饭买包子微信花了8块');
+      await tester.pump();
+      expect(find.text('早饭买包子微信花了8块'), findsOneWidget);
+
+      // Release finger -> automatically stops mic and parses into confirm card (and does NOT open RecordEditorPage!)
+      await holdGesture.up();
+      await _settle(tester);
+      expect(speechBridge.isListening, isFalse);
+      expect(find.byKey(const Key('voice_confirm_card')), findsOneWidget);
+      expect(find.byKey(const Key('editor-quick-save-btn')), findsNothing);
+      final amtField = tester.widget<TextField>(
+        find.byKey(const Key('voice_confirm_amount_input')),
+      );
+      expect(amtField.controller?.text, '8.00');
+
+      // Dismiss mobile sheet via barrier tap
+      await tester.tapAt(const Offset(20, 10));
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
+
+      // 3. Continuous hold + slide upward > 36dp -> shows cancel state, and release cancels & auto-closes sheet!
+      final cancelsBefore = speechBridge.cancelListeningCount;
+      final cancelGesture = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('add-record'))),
+      );
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 80));
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
+      expect(speechBridge.isListening, isTrue);
+
+      await cancelGesture.moveBy(const Offset(0, -64));
+      await tester.pump();
+      expect(find.text('松开手指取消本次语音'), findsOneWidget);
+
+      await cancelGesture.up();
+      await _settle(tester);
+      expect(speechBridge.cancelListeningCount, greaterThan(cancelsBefore));
+      expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
+      expect(find.byKey(const Key('editor-quick-save-btn')), findsNothing);
+
+      await _tearDownWidgetDb(
+        tester,
+        db,
+        extraDisposers: [
+          speechBridge.dispose,
+          reminderScheduler.dispose,
           autoBridge.dispose,
           widgetBridge.dispose,
         ],

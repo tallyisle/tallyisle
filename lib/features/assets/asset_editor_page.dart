@@ -561,9 +561,10 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
       enabled: isPopupModal,
       child: Scaffold(
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: Text(titleText),
+          actions: buildModalAppBarActions(context, isModal: isPopupModal),
         ),
         bottomNavigationBar: SafeArea(
           child: Padding(

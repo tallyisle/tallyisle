@@ -409,27 +409,31 @@ class _TagsPageState extends ConsumerState<TagsPage> {
       enabled: isPopupModal,
       child: Scaffold(
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           title: const Text('标签管理'),
-          actions: [
-            IconButton(
-              key: const Key('tags-stats-btn'),
-              icon: const Icon(Icons.bar_chart_outlined),
-              tooltip: '标签统计排行',
-              onPressed: _openTagRankings,
-            ),
-            if (isDesktop) ...[
-              const SizedBox(width: 4),
-              TallySoftButton.icon(
-                key: const Key('add-tag'),
-                compact: true,
-                onPressed: () => _addTag(),
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('新建标签'),
+          actions: buildModalAppBarActions(
+            context,
+            isModal: isPopupModal,
+            actions: [
+              IconButton(
+                key: const Key('tags-stats-btn'),
+                icon: const Icon(Icons.bar_chart_outlined),
+                tooltip: '标签统计排行',
+                onPressed: _openTagRankings,
               ),
-              const SizedBox(width: 12),
+              if (isDesktop) ...[
+                const SizedBox(width: 4),
+                TallySoftButton.icon(
+                  key: const Key('add-tag'),
+                  compact: true,
+                  onPressed: () => _addTag(),
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('新建标签'),
+                ),
+                if (!isPopupModal) const SizedBox(width: 12),
+              ],
             ],
-          ],
+          ),
         ),
         body: asyncBody(tagsAsync, (rawTags) {
           final allTags = _applyOptimisticTags(rawTags);

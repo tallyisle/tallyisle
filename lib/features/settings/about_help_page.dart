@@ -323,9 +323,10 @@ class AboutHelpPage extends StatelessWidget {
       enabled: isPopupModal,
       child: Scaffold(
         appBar: AppBar(
-          leading: isPopupModal ? const CloseButton() : null,
+          automaticallyImplyLeading: !isPopupModal,
           scrolledUnderElevation: isDesktop ? 0 : null,
           title: const Text('帮助与关于'),
+          actions: buildModalAppBarActions(context, isModal: isPopupModal),
         ),
         body: isDesktop
             ? Center(

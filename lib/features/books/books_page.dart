@@ -164,20 +164,24 @@ class _BooksPageState extends ConsumerState<BooksPage> {
 
     return Scaffold(
       appBar: AppBar(
-        leading: isPopupModal ? const CloseButton() : null,
+        automaticallyImplyLeading: !isPopupModal,
         title: const Text('账本管理'),
-        actions: isDesktop
-            ? [
-                TallySoftButton.icon(
-                  key: const Key('add-book'),
-                  compact: true,
-                  onPressed: _addBook,
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('新建账本'),
-                ),
-                const SizedBox(width: 12),
-              ]
-            : null,
+        actions: buildModalAppBarActions(
+          context,
+          isModal: isPopupModal,
+          actions: isDesktop
+              ? [
+                  TallySoftButton.icon(
+                    key: const Key('add-book'),
+                    compact: true,
+                    onPressed: _addBook,
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('新建账本'),
+                  ),
+                  if (!isPopupModal) const SizedBox(width: 12),
+                ]
+              : const <Widget>[],
+        ),
       ),
       body: asyncBody(booksAsync, (books) {
         final currentBookId = currentBookIdAsync.value ?? 1;

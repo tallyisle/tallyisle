@@ -328,8 +328,9 @@ void main() {
       );
       await settle(tester);
 
-      // With 0 drafts, AutoBillPage opens on Tab 0 (智能识账) cleanly
-      expect(find.text('智能识账与自动记账'), findsOneWidget);
+      // With 0 drafts, AutoBillPage opens on Tab 0 (智能识账) cleanly with unified '智能记账' title
+      expect(find.text('智能记账'), findsOneWidget);
+      expect(find.text('智能识账与自动记账'), findsNothing);
       expect(find.byKey(const Key('ocr_provider_status_card')), findsOneWidget);
       expect(find.byKey(const Key('smart_quick_text_input')), findsOneWidget);
       expect(
@@ -440,6 +441,16 @@ void main() {
       );
       await tester.ensureVisible(excludeInput);
       await settle(tester);
+      final excludeInputRect = tester.getRect(excludeInput);
+      final addExcludeBtnRect = tester.getRect(addExcludeBtn);
+      expect(
+        (excludeInputRect.height - addExcludeBtnRect.height).abs(),
+        lessThanOrEqualTo(1.5),
+      );
+      expect(
+        (excludeInputRect.center.dy - addExcludeBtnRect.center.dy).abs(),
+        lessThanOrEqualTo(1.5),
+      );
       await tester.enterText(excludeInput, ' 收款分析 ');
       await tester.tap(addExcludeBtn);
       await settle(tester);
@@ -575,10 +586,15 @@ void main() {
       await settle(tester);
       expect(tester.widget<SwitchListTile>(autoConfirmSwitch).value, isFalse);
 
-      // Close strategy sheet -> overlay warning is visible & actionable on compact top status card
-      await tester.tap(
+      // Close strategy sheet (no bottom '完成' button; default 800x600 renders centered Dialog with top-right CloseButton) -> overlay warning is visible on status card
+      expect(
         find.byKey(const Key('auto_bill_strategy_sheet_done_button')),
+        findsNothing,
       );
+      expect(find.byType(CloseButton), findsOneWidget);
+      Navigator.of(
+        tester.element(find.byKey(const Key('auto_bill_strategy_sheet'))),
+      ).pop();
       await settle(tester);
       expect(find.byKey(const Key('auto_bill_strategy_sheet')), findsNothing);
       expect(
@@ -1087,9 +1103,9 @@ void main() {
         find.byKey(const Key('auto_bill_strictness_segment')),
         findsOneWidget,
       );
-      await tester.tap(
-        find.byKey(const Key('auto_bill_strategy_sheet_done_button')),
-      );
+      Navigator.of(
+        tester.element(find.byKey(const Key('auto_bill_strategy_sheet'))),
+      ).pop();
       await settle(tester);
 
       await tearDownWidgetDb(
@@ -1399,9 +1415,9 @@ void main() {
       await settle(tester);
       await tester.tap(find.text('底部悬浮窗'));
       await settle(tester);
-      await tester.tap(
-        find.byKey(const Key('auto_bill_strategy_sheet_done_button')),
-      );
+      Navigator.of(
+        tester.element(find.byKey(const Key('auto_bill_strategy_sheet'))),
+      ).pop();
       await settle(tester);
 
       expect(
@@ -1759,13 +1775,22 @@ void main() {
         if (isDesktop) {
           expect(find.byType(Dialog), findsOneWidget);
           expect(find.byType(BottomSheet), findsNothing);
+          final dialogCenter = tester.getCenter(find.byType(Dialog));
+          final closeCenter = tester.getCenter(
+            find.descendant(
+              of: find.byType(Dialog),
+              matching: find.byType(CloseButton),
+            ),
+          );
+          expect(closeCenter.dx, greaterThan(dialogCenter.dx));
         } else {
           expect(find.byType(BottomSheet), findsOneWidget);
+          expect(find.byType(CloseButton), findsNothing);
         }
         expectZeroOverflowAndZeroTruncation('$vpName StrategySettingsSheet');
-        await tester.tap(
-          find.byKey(const Key('auto_bill_strategy_sheet_done_button')),
-        );
+        Navigator.of(
+          tester.element(find.byKey(const Key('auto_bill_strategy_sheet'))),
+        ).pop();
         await settle(tester);
 
         final editDraftBtn = find.byKey(Key('auto_bill_edit_confirm_$draftId'));
@@ -2811,6 +2836,24 @@ void main() {
       );
       await settle(tester, 18);
 
+      // Part A: By default voiceLongPressQuickRecord is false (opt-in), so holding does NOT open VoiceRecordSheet until enabled
+      final initialHold = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('add-record'))),
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      await settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
+      await initialHold.cancel();
+      await settle(tester);
+
+      final initAutoSvc = AutoBillService(db, bridge: autoBridge);
+      // ignore: unawaited_futures
+      initAutoSvc.saveSettings(
+        commandId: 'enable-lp-part-a',
+        settings: const AutoBillSettings(voiceLongPressQuickRecord: true),
+      );
+      await settle(tester);
+
       await tester.longPress(find.byKey(const Key('add-record')));
       await settle(tester);
       expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
@@ -2819,6 +2862,14 @@ void main() {
       ).pop();
       await settle(tester);
       expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
+
+      // Reset back to default (false) before Part B tests the strategy sheet switch
+      // ignore: unawaited_futures
+      initAutoSvc.saveSettings(
+        commandId: 'reset-lp-part-a',
+        settings: const AutoBillSettings(voiceLongPressQuickRecord: false),
+      );
+      await settle(tester);
 
       // Part B: Navigate to AutoBillPage, toggle voice settings & test CustomRegexRulesPanel
       await tester.pumpWidget(
@@ -2921,12 +2972,13 @@ void main() {
       await tester.ensureVisible(lpSwitch);
       await settle(tester);
       expect(lpSwitch, findsOneWidget);
+      expect(tester.widget<SwitchListTile>(lpSwitch).value, isFalse);
       await tester.tap(lpSwitch);
       await settle(tester);
       final updatedSettings = scopeContainer
           .read(autoBillSettingsProvider)
           .value!;
-      expect(updatedSettings.voiceLongPressQuickRecord, isFalse);
+      expect(updatedSettings.voiceLongPressQuickRecord, isTrue);
 
       await closeCleanly();
     },
