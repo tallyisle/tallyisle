@@ -276,7 +276,7 @@ void main() {
         await _settle(tester);
         final bioSwitch = find.byKey(const Key('app_lock_biometric_switch'));
         expect(bioSwitch, findsOneWidget);
-        expect(tester.widget<SwitchListTile>(bioSwitch).onChanged, isNotNull);
+        expect(tester.widget<Switch>(bioSwitch).onChanged, isNotNull);
 
         // 2. ReminderPage: unified daily card header button & permission banner visible (zero floating FAB)
         await tester.pumpWidget(buildApp(const ReminderPage()));

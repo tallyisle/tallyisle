@@ -504,7 +504,6 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
         onOpenNotificationSettings: _openSystemNotificationSettings,
         onOpenAccessibilitySettings: _openSystemAccessibilitySettings,
         onOpenOverlaySettings: _openSystemOverlaySettings,
-        onOpenCustomRegexSheet: _openCustomRegexSheet,
         onSaveSettings: _saveSettings,
       ),
     );
@@ -1831,7 +1830,6 @@ class _AutoBillStrategySettingsSheet extends ConsumerStatefulWidget {
     required this.onOpenNotificationSettings,
     required this.onOpenAccessibilitySettings,
     required this.onOpenOverlaySettings,
-    required this.onOpenCustomRegexSheet,
     required this.onSaveSettings,
   });
 
@@ -1839,7 +1837,6 @@ class _AutoBillStrategySettingsSheet extends ConsumerStatefulWidget {
   final VoidCallback onOpenNotificationSettings;
   final VoidCallback onOpenAccessibilitySettings;
   final VoidCallback onOpenOverlaySettings;
-  final VoidCallback onOpenCustomRegexSheet;
   final ValueChanged<AutoBillSettings> onSaveSettings;
 
   @override
@@ -1849,15 +1846,364 @@ class _AutoBillStrategySettingsSheet extends ConsumerStatefulWidget {
 
 class _AutoBillStrategySettingsSheetState
     extends ConsumerState<_AutoBillStrategySettingsSheet> {
-  final TextEditingController _excludeKeywordController =
-      TextEditingController();
-  final Set<String> _expandedAppCategoryIds = <String>{};
+  final TallyInlineStackController _stackController =
+      TallyInlineStackController();
 
   @override
   void dispose() {
-    _excludeKeywordController.dispose();
+    _stackController.dispose();
     super.dispose();
   }
+
+  static String _promptModeLabel(AutoBillPromptMode mode) => switch (mode) {
+    AutoBillPromptMode.notification => '顶部通知',
+    AutoBillPromptMode.overlay => '底部悬浮窗',
+    AutoBillPromptMode.silent => '静默收集',
+  };
+
+  static String _promptModeSubtitle(AutoBillPromptMode mode) => switch (mode) {
+    AutoBillPromptMode.notification => '捕获支付后在系统顶部弹出快捷入账通知',
+    AutoBillPromptMode.overlay => '在当前应用底部弹出确认卡片，需授予悬浮窗权限',
+    AutoBillPromptMode.silent => '不打扰操作，静默归入待确认账单供稍后统一核对',
+  };
+
+  static int _countEnabledApps(AutoBillSettings settings) {
+    final monitoredSet = settings.effectiveMonitoredPackages.toSet();
+    return autoBillAppCategories.fold<int>(
+      0,
+      (sum, cat) =>
+          sum +
+          cat.options
+              .where((opt) => opt.packages.every(monitoredSet.contains))
+              .length,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final settings =
+        ref.watch(autoBillSettingsProvider).value ?? const AutoBillSettings();
+    final excludedKeywords = normalizeAutoBillExcludedKeywords(
+      settings.excludedKeywords,
+    );
+    final notifStatus =
+        ref.watch(notificationListenerStatusProvider).value ??
+        const AutoBillPermissionStatus.unsupported();
+    final accStatus =
+        ref.watch(accessibilityStatusProvider).value ??
+        const AccessibilityBridgeStatus.unsupported();
+    final overlayStatus =
+        ref.watch(overlayPermissionStatusProvider).value ??
+        const AutoBillPermissionStatus.unsupported();
+    final isDesktop = DesktopAdaptive.isDesktop(context);
+    final speechAvailable =
+        ref.watch(speechInputAvailableProvider).value ?? false;
+    final showVoiceSettings = !isDesktop || speechAvailable;
+    final customRegexCount =
+        ref.watch(customRegexRulesProvider).value?.length ?? 0;
+    final enabledAppCount = _countEnabledApps(settings);
+    final showOverlayWarning =
+        widget.showAndroidPromptSettings &&
+        settings.promptMode == AutoBillPromptMode.overlay &&
+        !overlayStatus.enabled;
+
+    return TallyInlineStackModal(
+      controller: _stackController,
+      rootTitle: widget.showAndroidPromptSettings ? '策略与权限设置' : '自动记账策略设置',
+      bodyBuilder: (stackCtx) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (widget.showAndroidPromptSettings) ...[
+            TallySettingsSection(
+              title: '采集权限',
+              caption: '双通道本机离线提取支付通知与结果页，15 秒内跨通道自动合并防重，零数据上传。',
+              children: [
+                TallyValueNavRow(
+                  rowKey: const Key('auto_bill_open_notif_settings_button'),
+                  title: '通知栏监听（推荐）',
+                  value: notifStatus.supported
+                      ? (notifStatus.enabled ? '已开启' : '去开启')
+                      : notifStatus.statusLabel,
+                  valueTone: notifStatus.enabled
+                      ? TallyValueTone.primary
+                      : TallyValueTone.warning,
+                  enabled: notifStatus.supported,
+                  onTap: widget.onOpenNotificationSettings,
+                ),
+                TallyValueNavRow(
+                  rowKey: const Key('auto_bill_open_settings_button'),
+                  title: '无障碍支付识别',
+                  value: accStatus.supported
+                      ? (accStatus.enabled ? '已开启' : '去开启')
+                      : accStatus.statusLabel,
+                  valueTone: accStatus.enabled
+                      ? TallyValueTone.primary
+                      : TallyValueTone.warning,
+                  enabled: accStatus.supported,
+                  onTap: widget.onOpenAccessibilitySettings,
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+          ],
+          TallySettingsSection(
+            title: '识别与规则',
+            footer: showOverlayWarning
+                ? _OverlayPermissionWarningStrip(
+                    containerKey: const Key('auto_bill_sheet_overlay_warning'),
+                    buttonKey: const Key(
+                      'auto_bill_sheet_open_overlay_settings_button',
+                    ),
+                    onOpenOverlaySettings: widget.onOpenOverlaySettings,
+                  )
+                : null,
+            children: [
+              if (widget.showAndroidPromptSettings)
+                TallyValueNavRow(
+                  rowKey: const Key('auto_bill_prompt_mode_segment'),
+                  title: '捕获后即时提醒方式',
+                  value: _promptModeLabel(settings.promptMode),
+                  subPageBuilder: (_) => TallyInlineSubPage(
+                    id: 'prompt-mode',
+                    title: '捕获后即时提醒方式',
+                    builder: (_) => Consumer(
+                      builder: (context, ref, _) {
+                        final live =
+                            ref.watch(autoBillSettingsProvider).value ??
+                            const AutoBillSettings();
+                        return TallyOptionListPage<AutoBillPromptMode>(
+                          options: [
+                            for (final mode in AutoBillPromptMode.values)
+                              TallyOptionItem<AutoBillPromptMode>(
+                                value: mode,
+                                label: _promptModeLabel(mode),
+                                subtitle: _promptModeSubtitle(mode),
+                              ),
+                          ],
+                          selectedValue: live.promptMode,
+                          onSelected: (v) => widget.onSaveSettings(
+                            live.copyWith(promptMode: v),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              TallyValueNavRow(
+                rowKey: const Key('auto_bill_strictness_segment'),
+                title: '识别过滤强度',
+                value: settings.captureStrictness.label,
+                subPageBuilder: (_) => TallyInlineSubPage(
+                  id: 'capture-strictness',
+                  title: '识别过滤强度',
+                  builder: (_) => Consumer(
+                    builder: (context, ref, _) {
+                      final live =
+                          ref.watch(autoBillSettingsProvider).value ??
+                          const AutoBillSettings();
+                      return TallyOptionListPage<AutoBillCaptureStrictness>(
+                        options: [
+                          for (final mode in AutoBillCaptureStrictness.values)
+                            TallyOptionItem<AutoBillCaptureStrictness>(
+                              value: mode,
+                              label: mode.label,
+                              subtitle: mode.impactDescription,
+                            ),
+                        ],
+                        selectedValue: live.captureStrictness,
+                        onSelected: (v) => widget.onSaveSettings(
+                          live.copyWith(captureStrictness: v),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+              TallyValueNavRow(
+                rowKey: const Key('auto_bill_monitored_apps_section'),
+                title: '监控应用范围',
+                value: '已启用 $enabledAppCount 款',
+                subPageBuilder: (_) => TallyInlineSubPage(
+                  id: 'monitored-apps',
+                  title: '监控应用范围',
+                  actions: [
+                    Consumer(
+                      builder: (context, ref, _) {
+                        final live =
+                            ref.watch(autoBillSettingsProvider).value ??
+                            const AutoBillSettings();
+                        if (live.monitoredPackages == null) {
+                          return const SizedBox.shrink();
+                        }
+                        return TallySoftButton(
+                          key: const Key(
+                            'auto_bill_monitored_apps_reset_button',
+                          ),
+                          compact: true,
+                          onPressed: () => widget.onSaveSettings(
+                            live.copyWith(resetMonitoredPackages: true),
+                          ),
+                          child: const Text('恢复默认'),
+                        );
+                      },
+                    ),
+                  ],
+                  builder: (_) => _AutoBillMonitoredAppsSubPage(
+                    onSaveSettings: widget.onSaveSettings,
+                  ),
+                ),
+              ),
+              TallyValueNavRow(
+                rowKey: const Key('auto_bill_excluded_keywords_row'),
+                title: '自定义排除关键词',
+                value: excludedKeywords.isEmpty
+                    ? '未设置'
+                    : '${excludedKeywords.length} 个',
+                subPageBuilder: (_) => TallyInlineSubPage(
+                  id: 'excluded-keywords',
+                  title: '自定义排除关键词',
+                  builder: (_) => _AutoBillExcludedKeywordsSubPage(
+                    onSaveSettings: widget.onSaveSettings,
+                  ),
+                ),
+              ),
+              TallyValueNavRow(
+                rowKey: const Key('auto_bill_strategy_custom_regex_button'),
+                title: '自定义正则提取规则',
+                subtitle: '针对小众银行或专属通知自定义金额与商户提取',
+                value: '$customRegexCount 条',
+                valueTone: customRegexCount > 0
+                    ? TallyValueTone.primary
+                    : TallyValueTone.neutral,
+                subPageBuilder: (_) => TallyInlineSubPage(
+                  id: 'custom-regex',
+                  title: '自定义正则提取规则',
+                  builder: (_) => const _CustomRegexRulesListBody(),
+                ),
+              ),
+              if (showVoiceSettings)
+                TallyValueNavRow(
+                  rowKey: const Key('auto_bill_voice_long_press_switch'),
+                  title: '长按「+」语音记账',
+                  subtitle: '点按仍打开常规记一笔',
+                  value: !settings.voiceLongPressQuickRecord
+                      ? '已关闭'
+                      : settings.voiceLongPressMode.label,
+                  subPageBuilder: (_) => TallyInlineSubPage(
+                    id: 'voice-long-press',
+                    title: '长按「+」语音记账',
+                    builder: (_) => Consumer(
+                      builder: (context, ref, _) {
+                        final live =
+                            ref.watch(autoBillSettingsProvider).value ??
+                            const AutoBillSettings();
+                        return TallyOptionListPage<VoiceLongPressMode?>(
+                          selectedValue: live.voiceLongPressQuickRecord
+                              ? live.voiceLongPressMode
+                              : null,
+                          options: [
+                            const TallyOptionItem<VoiceLongPressMode?>(
+                              value: null,
+                              label: '已关闭',
+                              subtitle: '长按底栏或侧栏「+」不触发语音记账',
+                            ),
+                            TallyOptionItem<VoiceLongPressMode?>(
+                              value: VoiceLongPressMode.holdToTalk,
+                              label: VoiceLongPressMode.holdToTalk.label,
+                              subtitle: '按住底栏或侧栏「+」立即开麦录音，上滑取消，松手立即停止并解析。',
+                            ),
+                            TallyOptionItem<VoiceLongPressMode?>(
+                              value: VoiceLongPressMode.openSheetFirst,
+                              label: VoiceLongPressMode.openSheetFirst.label,
+                              subtitle:
+                                  '长按底栏或侧栏「+」震动反馈后弹出待机语音面板，不自动开麦，点面板内麦克风再开始录音。',
+                            ),
+                          ],
+                          onSelected: (selected) {
+                            if (selected == null) {
+                              widget.onSaveSettings(
+                                live.copyWith(voiceLongPressQuickRecord: false),
+                              );
+                            } else {
+                              widget.onSaveSettings(
+                                live.copyWith(
+                                  voiceLongPressQuickRecord: true,
+                                  voiceLongPressMode: selected,
+                                ),
+                              );
+                            }
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          TallySettingsSection(
+            title: '入账开关',
+            children: [
+              TallySwitchRow(
+                switchKey: const Key('auto_bill_auto_confirm_switch'),
+                title: '熟店规则自动直接入账',
+                subtitle: '分类与账户齐全且规则允许时免确认入账，支持一键撤销',
+                value: settings.autoConfirmMatchedRules,
+                onChanged: (v) => widget.onSaveSettings(
+                  settings.copyWith(autoConfirmMatchedRules: v),
+                ),
+              ),
+              TallySwitchRow(
+                switchKey: const Key('auto_bill_home_banner_switch'),
+                title: '首页显示待确认提醒横条',
+                subtitle: '有待确认账单时在明细页顶部展示快捷入口',
+                value: settings.showHomeDraftBanner,
+                onChanged: (v) => widget.onSaveSettings(
+                  settings.copyWith(showHomeDraftBanner: v),
+                ),
+              ),
+              if (showVoiceSettings) ...[
+                TallySwitchRow(
+                  switchKey: const Key('auto_bill_voice_auto_confirm_switch'),
+                  title: '语音要素齐全时直接入账',
+                  subtitle: '金额、分类与账户齐全时免确认入账，支持一键撤销',
+                  value: settings.voiceAutoConfirmWhenComplete,
+                  onChanged: (v) => widget.onSaveSettings(
+                    settings.copyWith(voiceAutoConfirmWhenComplete: v),
+                  ),
+                ),
+                TallySwitchRow(
+                  switchKey: const Key('auto_bill_voice_raw_remark_switch'),
+                  title: '备注保留完整语音原话',
+                  subtitle: '关闭时仅提取精简商户或摘要作为账单备注',
+                  value: settings.voiceKeepRawTranscriptRemark,
+                  onChanged: (v) => widget.onSaveSettings(
+                    settings.copyWith(voiceKeepRawTranscriptRemark: v),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AutoBillMonitoredAppsSubPage extends ConsumerStatefulWidget {
+  const _AutoBillMonitoredAppsSubPage({required this.onSaveSettings});
+
+  final ValueChanged<AutoBillSettings> onSaveSettings;
+
+  @override
+  ConsumerState<_AutoBillMonitoredAppsSubPage> createState() =>
+      _AutoBillMonitoredAppsSubPageState();
+}
+
+class _AutoBillMonitoredAppsSubPageState
+    extends ConsumerState<_AutoBillMonitoredAppsSubPage> {
+  final Set<String> _expandedCategoryIds = <String>{};
 
   List<String> _orderedMonitoredPackages(Set<String> enabledSet) => [
     for (final cat in autoBillAppCategories)
@@ -1897,46 +2243,12 @@ class _AutoBillStrategySettingsSheetState
     );
   }
 
-  void _resetMonitoredApps(AutoBillSettings settings) {
-    widget.onSaveSettings(settings.copyWith(resetMonitoredPackages: true));
-  }
-
   void _toggleCategoryExpanded(String categoryId) {
     setState(() {
-      if (!_expandedAppCategoryIds.remove(categoryId)) {
-        _expandedAppCategoryIds.add(categoryId);
+      if (!_expandedCategoryIds.remove(categoryId)) {
+        _expandedCategoryIds.add(categoryId);
       }
     });
-  }
-
-  void _addExcludedKeyword(AutoBillSettings settings) {
-    final trimmed = _excludeKeywordController.text.trim();
-    if (trimmed.isEmpty) return;
-    final current = normalizeAutoBillExcludedKeywords(
-      settings.excludedKeywords,
-    );
-    final alreadyExists = current.any(
-      (k) => k.toLowerCase() == trimmed.toLowerCase(),
-    );
-    if (!alreadyExists && current.length >= maxAutoBillExcludedKeywordCount) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('排除关键词最多可添加 $maxAutoBillExcludedKeywordCount 个'),
-        ),
-      );
-      return;
-    }
-    final next = normalizeAutoBillExcludedKeywords([...current, trimmed]);
-    setState(_excludeKeywordController.clear);
-    widget.onSaveSettings(settings.copyWith(excludedKeywords: next));
-  }
-
-  void _removeExcludedKeyword(AutoBillSettings settings, String target) {
-    final next = [
-      for (final kw in settings.excludedKeywords)
-        if (kw.trim().toLowerCase() != target.trim().toLowerCase()) kw,
-    ];
-    widget.onSaveSettings(settings.copyWith(excludedKeywords: next));
   }
 
   @override
@@ -1945,633 +2257,13 @@ class _AutoBillStrategySettingsSheetState
     final scheme = theme.colorScheme;
     final settings =
         ref.watch(autoBillSettingsProvider).value ?? const AutoBillSettings();
-    final excludedKeywords = normalizeAutoBillExcludedKeywords(
-      settings.excludedKeywords,
-    );
-    final notifStatus =
-        ref.watch(notificationListenerStatusProvider).value ??
-        const AutoBillPermissionStatus.unsupported();
-    final accStatus =
-        ref.watch(accessibilityStatusProvider).value ??
-        const AccessibilityBridgeStatus.unsupported();
-    final overlayStatus =
-        ref.watch(overlayPermissionStatusProvider).value ??
-        const AutoBillPermissionStatus.unsupported();
-    final isDesktop = DesktopAdaptive.isDesktop(context);
-    final speechAvailable =
-        ref.watch(speechInputAvailableProvider).value ?? false;
-    final showVoiceSettings = !isDesktop || speechAvailable;
-    final customRegexCount =
-        ref.watch(customRegexRulesProvider).value?.length ?? 0;
-
-    final (notifBg, notifFg) = _badgeColorsForLabel(
-      theme,
-      notifStatus.statusLabel,
-    );
-    final (accBg, accFg) = _badgeColorsForLabel(theme, accStatus.statusLabel);
-    final showOverlayWarning =
-        widget.showAndroidPromptSettings &&
-        settings.promptMode == AutoBillPromptMode.overlay &&
-        !overlayStatus.enabled;
-
-    return AutomationAdaptivePanel(
-      title: widget.showAndroidPromptSettings ? '策略与权限设置' : '自动记账策略设置',
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (widget.showAndroidPromptSettings) ...[
-            const _StrategySectionHeader(title: '采集权限与提醒'),
-            _TonalCard(
-              margin: EdgeInsets.zero,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Wrap(
-                            spacing: 8,
-                            runSpacing: 4,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text(
-                                '通知栏监听（推荐）',
-                                style: theme.textTheme.titleSmall?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: notifBg,
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Text(
-                                  notifStatus.statusLabel,
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: notifFg,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (notifStatus.supported) ...[
-                          const SizedBox(width: 8),
-                          TallySoftButton(
-                            key: const Key(
-                              'auto_bill_open_notif_settings_button',
-                            ),
-                            compact: true,
-                            onPressed: widget.onOpenNotificationSettings,
-                            child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(
-                                notifStatus.enabled ? '设置' : '去开启',
-                                maxLines: 1,
-                                softWrap: false,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Wrap(
-                            spacing: 8,
-                            runSpacing: 4,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text(
-                                '无障碍支付识别',
-                                style: theme.textTheme.titleSmall?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: accBg,
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Text(
-                                  accStatus.statusLabel,
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: accFg,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (accStatus.supported) ...[
-                          const SizedBox(width: 8),
-                          TallySoftButton(
-                            key: const Key('auto_bill_open_settings_button'),
-                            compact: true,
-                            onPressed: widget.onOpenAccessibilitySettings,
-                            child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(
-                                accStatus.enabled ? '设置' : '去开启',
-                                maxLines: 1,
-                                softWrap: false,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      '双通道本机离线提取支付通知与结果页，15 秒内跨通道自动合并防重，零数据上传。',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Text(
-                      '捕获后即时提醒方式',
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      width: double.infinity,
-                      child: SegmentedButton<AutoBillPromptMode>(
-                        key: const Key('auto_bill_prompt_mode_segment'),
-                        showSelectedIcon: false,
-                        segments: const [
-                          ButtonSegment(
-                            value: AutoBillPromptMode.notification,
-                            label: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text('顶部通知', maxLines: 1, softWrap: false),
-                            ),
-                          ),
-                          ButtonSegment(
-                            value: AutoBillPromptMode.overlay,
-                            label: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(
-                                '底部悬浮窗',
-                                maxLines: 1,
-                                softWrap: false,
-                              ),
-                            ),
-                          ),
-                          ButtonSegment(
-                            value: AutoBillPromptMode.silent,
-                            label: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text('静默收集', maxLines: 1, softWrap: false),
-                            ),
-                          ),
-                        ],
-                        selected: {settings.promptMode},
-                        onSelectionChanged: (s) => widget.onSaveSettings(
-                          settings.copyWith(promptMode: s.first),
-                        ),
-                      ),
-                    ),
-                    if (showOverlayWarning) ...[
-                      const SizedBox(height: 8),
-                      _OverlayPermissionWarningStrip(
-                        containerKey: const Key(
-                          'auto_bill_sheet_overlay_warning',
-                        ),
-                        buttonKey: const Key(
-                          'auto_bill_sheet_open_overlay_settings_button',
-                        ),
-                        onOpenOverlaySettings: widget.onOpenOverlaySettings,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 14),
-          ],
-          const _StrategySectionHeader(title: '过滤强度与监控范围'),
-          _TonalCard(
-            margin: EdgeInsets.zero,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '识别过滤强度',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    width: double.infinity,
-                    child: SegmentedButton<AutoBillCaptureStrictness>(
-                      key: const Key('auto_bill_strictness_segment'),
-                      showSelectedIcon: false,
-                      segments: [
-                        for (final mode in AutoBillCaptureStrictness.values)
-                          ButtonSegment<AutoBillCaptureStrictness>(
-                            value: mode,
-                            label: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(
-                                mode.label,
-                                maxLines: 1,
-                                softWrap: false,
-                              ),
-                            ),
-                          ),
-                      ],
-                      selected: {settings.captureStrictness},
-                      onSelectionChanged: (s) => widget.onSaveSettings(
-                        settings.copyWith(captureStrictness: s.first),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    settings.captureStrictness.impactDescription,
-                    key: const Key('auto_bill_strictness_description'),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  _AutoBillMonitoredAppsSection(
-                    settings: settings,
-                    expandedCategoryIds: _expandedAppCategoryIds,
-                    onToggleExpand: _toggleCategoryExpanded,
-                    onToggleCategory: (category, enable) =>
-                        _toggleAppCategory(settings, category, enable),
-                    onToggleOption: (option, enable) =>
-                        _toggleAppOption(settings, option, enable),
-                    onResetDefault: () => _resetMonitoredApps(settings),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    '自定义排除关键词',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Expanded(
-                        child: SizedBox(
-                          height: 44,
-                          child: TextField(
-                            key: const Key('auto_bill_exclude_keyword_input'),
-                            controller: _excludeKeywordController,
-                            maxLines: 1,
-                            maxLength: maxAutoBillExcludedKeywordLength,
-                            textInputAction: TextInputAction.done,
-                            onSubmitted: (_) => _addExcludedKeyword(settings),
-                            buildCounter:
-                                (
-                                  _, {
-                                  required currentLength,
-                                  required isFocused,
-                                  required maxLength,
-                                }) => null,
-                            decoration: const InputDecoration(
-                              hintText: '输入排除词，如：收款分析、生意兴隆',
-                              contentPadding: EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 11,
-                              ),
-                              isDense: true,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      SizedBox(
-                        height: 44,
-                        child: TallySoftButton(
-                          key: const Key(
-                            'auto_bill_add_exclude_keyword_button',
-                          ),
-                          minimumSize: const Size(64, 44),
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          onPressed: () => _addExcludedKeyword(settings),
-                          child: const FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text('添加', maxLines: 1, softWrap: false),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  if (excludedKeywords.isEmpty)
-                    Text(
-                      '包含任一排除词的通知会自动跳过，不进入待确认账单',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    )
-                  else
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (final kw in excludedKeywords)
-                          InputChip(
-                            key: Key('auto_bill_exclude_chip_$kw'),
-                            label: Text(kw),
-                            side: BorderSide.none,
-                            visualDensity: VisualDensity.compact,
-                            materialTapTargetSize:
-                                MaterialTapTargetSize.shrinkWrap,
-                            deleteButtonTooltipMessage: '移除',
-                            onDeleted: () =>
-                                _removeExcludedKeyword(settings, kw),
-                          ),
-                      ],
-                    ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-          const _StrategySectionHeader(title: '入账与专属提取规则'),
-          _TonalCard(
-            margin: EdgeInsets.zero,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SwitchListTile(
-                  key: const Key('auto_bill_auto_confirm_switch'),
-                  contentPadding: const EdgeInsets.fromLTRB(14, 4, 10, 2),
-                  title: const Text('熟店规则自动直接入账'),
-                  subtitle: const Text('分类与账户齐全且规则允许时免确认入账，支持一键撤销'),
-                  value: settings.autoConfirmMatchedRules,
-                  onChanged: (v) => widget.onSaveSettings(
-                    settings.copyWith(autoConfirmMatchedRules: v),
-                  ),
-                ),
-                SwitchListTile(
-                  key: const Key('auto_bill_home_banner_switch'),
-                  contentPadding: const EdgeInsets.fromLTRB(14, 2, 10, 2),
-                  title: const Text('首页显示待确认提醒横条'),
-                  subtitle: const Text('有待确认账单时在明细页顶部展示快捷入口'),
-                  value: settings.showHomeDraftBanner,
-                  onChanged: (v) => widget.onSaveSettings(
-                    settings.copyWith(showHomeDraftBanner: v),
-                  ),
-                ),
-                Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    key: const Key('auto_bill_strategy_custom_regex_button'),
-                    onTap: widget.onOpenCustomRegexSheet,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 8, 10, 12),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  '自定义正则提取规则',
-                                  style: theme.textTheme.bodyLarge,
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  '针对小众银行或专属通知自定义金额与商户提取',
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    color: scheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            '$customRegexCount 条',
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              color: customRegexCount > 0
-                                  ? scheme.primary
-                                  : scheme.onSurfaceVariant,
-                              fontWeight: customRegexCount > 0
-                                  ? FontWeight.w600
-                                  : FontWeight.w500,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Icon(
-                            Icons.chevron_right_rounded,
-                            size: 20,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (showVoiceSettings) ...[
-            const SizedBox(height: 14),
-            const _StrategySectionHeader(title: '语音记账'),
-            _TonalCard(
-              margin: EdgeInsets.zero,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SwitchListTile(
-                    key: const Key('auto_bill_voice_long_press_switch'),
-                    contentPadding: const EdgeInsets.fromLTRB(14, 4, 10, 2),
-                    title: const Text('长按「+」语音记账'),
-                    subtitle: const Text('长按底栏或侧栏「+」触发语音记账，点按仍打开常规记一笔'),
-                    value: settings.voiceLongPressQuickRecord,
-                    onChanged: (v) => widget.onSaveSettings(
-                      settings.copyWith(voiceLongPressQuickRecord: v),
-                    ),
-                  ),
-                  if (settings.voiceLongPressQuickRecord)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          SizedBox(
-                            width: double.infinity,
-                            child: SegmentedButton<VoiceLongPressMode>(
-                              key: const Key('voice-long-press-mode-segmented'),
-                              showSelectedIcon: false,
-                              segments: [
-                                for (final mode in VoiceLongPressMode.values)
-                                  ButtonSegment<VoiceLongPressMode>(
-                                    value: mode,
-                                    label: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        mode.label,
-                                        maxLines: 1,
-                                        softWrap: false,
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                              selected: {settings.voiceLongPressMode},
-                              onSelectionChanged: (s) => widget.onSaveSettings(
-                                settings.copyWith(voiceLongPressMode: s.first),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            settings.voiceLongPressMode ==
-                                    VoiceLongPressMode.openSheetFirst
-                                ? '长按底栏或侧栏「+」震动反馈后弹出待机语音面板，不自动开麦，点面板内麦克风再开始录音。'
-                                : '按住底栏或侧栏「+」立即开麦录音，上滑取消，松手立即停止并解析。',
-                            key: const Key('voice-long-press-mode-description'),
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  SwitchListTile(
-                    key: const Key('auto_bill_voice_auto_confirm_switch'),
-                    contentPadding: const EdgeInsets.fromLTRB(14, 2, 10, 2),
-                    title: const Text('语音要素齐全时直接入账'),
-                    subtitle: const Text('金额、分类与账户齐全时免确认入账，支持一键撤销'),
-                    value: settings.voiceAutoConfirmWhenComplete,
-                    onChanged: (v) => widget.onSaveSettings(
-                      settings.copyWith(voiceAutoConfirmWhenComplete: v),
-                    ),
-                  ),
-                  SwitchListTile(
-                    key: const Key('auto_bill_voice_raw_remark_switch'),
-                    contentPadding: const EdgeInsets.fromLTRB(14, 2, 10, 6),
-                    title: const Text('备注保留完整语音原话'),
-                    subtitle: const Text('关闭时仅提取精简商户或摘要作为账单备注'),
-                    value: settings.voiceKeepRawTranscriptRemark,
-                    onChanged: (v) => widget.onSaveSettings(
-                      settings.copyWith(voiceKeepRawTranscriptRemark: v),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _StrategySectionHeader extends StatelessWidget {
-  const _StrategySectionHeader({required this.title});
-
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
-      child: Text(
-        title,
-        style: theme.textTheme.labelMedium?.copyWith(
-          color: scheme.onSurfaceVariant,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 0.3,
-        ),
-      ),
-    );
-  }
-}
-
-class _AutoBillMonitoredAppsSection extends StatelessWidget {
-  const _AutoBillMonitoredAppsSection({
-    required this.settings,
-    required this.expandedCategoryIds,
-    required this.onToggleExpand,
-    required this.onToggleCategory,
-    required this.onToggleOption,
-    required this.onResetDefault,
-  });
-
-  final AutoBillSettings settings;
-  final Set<String> expandedCategoryIds;
-  final ValueChanged<String> onToggleExpand;
-  final void Function(AutoBillAppCategory category, bool enable)
-  onToggleCategory;
-  final void Function(AutoBillAppOption option, bool enable) onToggleOption;
-  final VoidCallback onResetDefault;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     final monitoredSet = settings.effectiveMonitoredPackages.toSet();
 
-    return Column(
-      key: const Key('auto_bill_monitored_apps_section'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
+    return TallySettingsCard(
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                '监控应用范围',
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-            if (settings.monitoredPackages != null)
-              TallySoftButton(
-                key: const Key('auto_bill_monitored_apps_reset_button'),
-                compact: true,
-                onPressed: onResetDefault,
-                child: const Text('恢复默认'),
-              ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        for (var i = 0; i < autoBillAppCategories.length; i++)
+        for (final category in autoBillAppCategories)
           Builder(
             builder: (context) {
-              final category = autoBillAppCategories[i];
               final enabledCount = category.options
                   .where((opt) => opt.packages.every(monitoredSet.contains))
                   .length;
@@ -2579,7 +2271,7 @@ class _AutoBillMonitoredAppsSection extends StatelessWidget {
               final anyEnabled = category.options.any(
                 (opt) => opt.packages.any(monitoredSet.contains),
               );
-              final isExpanded = expandedCategoryIds.contains(category.id);
+              final isExpanded = _expandedCategoryIds.contains(category.id);
 
               return Material(
                 color: Colors.transparent,
@@ -2589,10 +2281,12 @@ class _AutoBillMonitoredAppsSection extends StatelessWidget {
                   children: [
                     InkWell(
                       key: Key('auto_bill_app_category_${category.id}'),
-                      borderRadius: BorderRadius.circular(kTallyNestedRadius),
-                      onTap: () => onToggleExpand(category.id),
+                      onTap: () => _toggleCategoryExpanded(category.id),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
                         child: Row(
                           children: [
                             Expanded(
@@ -2608,8 +2302,9 @@ class _AutoBillMonitoredAppsSection extends StatelessWidget {
                                     children: [
                                       Text(
                                         category.title,
-                                        style: theme.textTheme.bodyMedium
+                                        style: theme.textTheme.bodyLarge
                                             ?.copyWith(
+                                              fontSize: 15,
                                               fontWeight: FontWeight.w500,
                                             ),
                                       ),
@@ -2658,7 +2353,7 @@ class _AutoBillMonitoredAppsSection extends StatelessWidget {
                                       MaterialTapTargetSize.shrinkWrap,
                                   value: anyEnabled,
                                   onChanged: (v) =>
-                                      onToggleCategory(category, v),
+                                      _toggleAppCategory(settings, category, v),
                                 ),
                               ),
                             ),
@@ -2668,7 +2363,7 @@ class _AutoBillMonitoredAppsSection extends StatelessWidget {
                     ),
                     if (isExpanded)
                       Padding(
-                        padding: const EdgeInsets.only(top: 2, bottom: 8),
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                         child: Wrap(
                           spacing: 8,
                           runSpacing: 8,
@@ -2685,8 +2380,11 @@ class _AutoBillMonitoredAppsSection extends StatelessWidget {
                                 visualDensity: VisualDensity.compact,
                                 materialTapTargetSize:
                                     MaterialTapTargetSize.shrinkWrap,
-                                onSelected: (selected) =>
-                                    onToggleOption(option, selected),
+                                onSelected: (selected) => _toggleAppOption(
+                                  settings,
+                                  option,
+                                  selected,
+                                ),
                               ),
                           ],
                         ),
@@ -2697,6 +2395,149 @@ class _AutoBillMonitoredAppsSection extends StatelessWidget {
             },
           ),
       ],
+    );
+  }
+}
+
+class _AutoBillExcludedKeywordsSubPage extends ConsumerStatefulWidget {
+  const _AutoBillExcludedKeywordsSubPage({required this.onSaveSettings});
+
+  final ValueChanged<AutoBillSettings> onSaveSettings;
+
+  @override
+  ConsumerState<_AutoBillExcludedKeywordsSubPage> createState() =>
+      _AutoBillExcludedKeywordsSubPageState();
+}
+
+class _AutoBillExcludedKeywordsSubPageState
+    extends ConsumerState<_AutoBillExcludedKeywordsSubPage> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _addKeyword(AutoBillSettings settings) {
+    final trimmed = _controller.text.trim();
+    if (trimmed.isEmpty) return;
+    final current = normalizeAutoBillExcludedKeywords(
+      settings.excludedKeywords,
+    );
+    final alreadyExists = current.any(
+      (k) => k.toLowerCase() == trimmed.toLowerCase(),
+    );
+    if (!alreadyExists && current.length >= maxAutoBillExcludedKeywordCount) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('排除关键词最多可添加 $maxAutoBillExcludedKeywordCount 个'),
+        ),
+      );
+      return;
+    }
+    final next = normalizeAutoBillExcludedKeywords([...current, trimmed]);
+    setState(_controller.clear);
+    widget.onSaveSettings(settings.copyWith(excludedKeywords: next));
+  }
+
+  void _removeKeyword(AutoBillSettings settings, String target) {
+    final next = [
+      for (final kw in settings.excludedKeywords)
+        if (kw.trim().toLowerCase() != target.trim().toLowerCase()) kw,
+    ];
+    widget.onSaveSettings(settings.copyWith(excludedKeywords: next));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final settings =
+        ref.watch(autoBillSettingsProvider).value ?? const AutoBillSettings();
+    final excludedKeywords = normalizeAutoBillExcludedKeywords(
+      settings.excludedKeywords,
+    );
+
+    return TallySettingsCard.child(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: SizedBox(
+                  height: 44,
+                  child: TextField(
+                    key: const Key('auto_bill_exclude_keyword_input'),
+                    controller: _controller,
+                    maxLines: 1,
+                    maxLength: maxAutoBillExcludedKeywordLength,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) => _addKeyword(settings),
+                    buildCounter:
+                        (
+                          _, {
+                          required currentLength,
+                          required isFocused,
+                          required maxLength,
+                        }) => null,
+                    decoration: const InputDecoration(
+                      hintText: '输入排除词，如：收款分析、生意兴隆',
+                      contentPadding: EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 11,
+                      ),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                height: 44,
+                child: TallySoftButton(
+                  key: const Key('auto_bill_add_exclude_keyword_button'),
+                  minimumSize: const Size(64, 44),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  onPressed: () => _addKeyword(settings),
+                  child: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('添加', maxLines: 1, softWrap: false),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (excludedKeywords.isEmpty)
+            Text(
+              '包含任一排除词的通知会自动跳过，不进入待确认账单',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            )
+          else
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final kw in excludedKeywords)
+                  InputChip(
+                    key: Key('auto_bill_exclude_chip_$kw'),
+                    label: Text(kw),
+                    side: BorderSide.none,
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    deleteButtonTooltipMessage: '移除',
+                    onDeleted: () => _removeKeyword(settings, kw),
+                  ),
+              ],
+            ),
+        ],
+      ),
     );
   }
 }
@@ -4201,166 +4042,37 @@ const List<_CustomRegexStarterTemplate> _customRegexStarterTemplates = [
   ),
 ];
 
-class _CustomRegexRulesPanel extends ConsumerStatefulWidget {
+class _CustomRegexRulesPanel extends StatelessWidget {
   const _CustomRegexRulesPanel();
 
   @override
-  ConsumerState<_CustomRegexRulesPanel> createState() =>
-      _CustomRegexRulesPanelState();
-}
-
-class _CustomRegexRulesPanelState
-    extends ConsumerState<_CustomRegexRulesPanel> {
-  final CommandIds _commandIds = CommandIds();
-  int _nonce = 0;
-
-  bool _editing = false;
-  String? _editingRuleId;
-  bool _editingEnabled = true;
-  String _fixedRecordType = 'auto';
-  bool _showGroupIndexFields = false;
-  bool _saving = false;
-  String? _error;
-
-  final TextEditingController _nameController = TextEditingController();
-  final TextEditingController _sourceController = TextEditingController();
-  final TextEditingController _patternController = TextEditingController();
-  final TextEditingController _currencyController = TextEditingController(
-    text: 'CNY',
-  );
-  final TextEditingController _amountGroupController = TextEditingController();
-  final TextEditingController _discountGroupController =
-      TextEditingController();
-  final TextEditingController _merchantGroupController =
-      TextEditingController();
-  final TextEditingController _accountGroupController = TextEditingController();
-  final TextEditingController _toAccountGroupController =
-      TextEditingController();
-  final TextEditingController _timeGroupController = TextEditingController();
-  final TextEditingController _currencyGroupController =
-      TextEditingController();
-  final TextEditingController _sampleSourceController = TextEditingController();
-  final TextEditingController _sampleController = TextEditingController();
-  String? _cachedSandboxKey;
-  CustomRegexTestResult? _cachedSandboxResult;
-
-  @override
-  void dispose() {
-    _nameController.dispose();
-    _sourceController.dispose();
-    _patternController.dispose();
-    _currencyController.dispose();
-    _amountGroupController.dispose();
-    _discountGroupController.dispose();
-    _merchantGroupController.dispose();
-    _accountGroupController.dispose();
-    _toAccountGroupController.dispose();
-    _timeGroupController.dispose();
-    _currencyGroupController.dispose();
-    _sampleSourceController.dispose();
-    _sampleController.dispose();
-    super.dispose();
-  }
-
-  void _startAdd({_CustomRegexStarterTemplate? template}) {
-    setState(() {
-      _editing = true;
-      _editingRuleId = null;
-      _editingEnabled = true;
-      _error = null;
-      _showGroupIndexFields = false;
-      _nameController.text = template?.name ?? '';
-      _sourceController.text = template?.sourceFilter ?? '';
-      _fixedRecordType = template?.fixedRecordType ?? 'auto';
-      _patternController.text = template?.pattern ?? '';
-      _currencyController.text = 'CNY';
-      _amountGroupController.clear();
-      _discountGroupController.clear();
-      _merchantGroupController.clear();
-      _accountGroupController.clear();
-      _toAccountGroupController.clear();
-      _timeGroupController.clear();
-      _currencyGroupController.clear();
-      _sampleSourceController.clear();
-      _sampleController.text = template?.sampleText ?? '';
-      _cachedSandboxKey = null;
-      _cachedSandboxResult = null;
-    });
-  }
-
-  void _applyTemplateInEditor(_CustomRegexStarterTemplate template) {
-    setState(() {
-      _error = null;
-      _nameController.text = template.name;
-      _sourceController.text = template.sourceFilter;
-      _fixedRecordType = template.fixedRecordType;
-      _patternController.text = template.pattern;
-      _sampleSourceController.clear();
-      _sampleController.text = template.sampleText;
-      _cachedSandboxKey = null;
-      _cachedSandboxResult = null;
-    });
-  }
-
-  void _startEdit(CustomRegexExtractRule rule) {
-    setState(() {
-      _editing = true;
-      _editingRuleId = rule.id;
-      _editingEnabled = rule.enabled;
-      _error = null;
-      _nameController.text = rule.name;
-      _sourceController.text = rule.sourceFilter;
-      _fixedRecordType = rule.fixedRecordType;
-      _patternController.text = rule.pattern;
-      _currencyController.text = rule.defaultCurrency;
-      _amountGroupController.text = rule.amountGroup?.toString() ?? '';
-      _discountGroupController.text = rule.discountGroup?.toString() ?? '';
-      _merchantGroupController.text = rule.merchantGroup?.toString() ?? '';
-      _accountGroupController.text = rule.accountGroup?.toString() ?? '';
-      _toAccountGroupController.text = rule.toAccountGroup?.toString() ?? '';
-      _timeGroupController.text = rule.timeGroup?.toString() ?? '';
-      _currencyGroupController.text = rule.currencyGroup?.toString() ?? '';
-      _sampleSourceController.clear();
-      _cachedSandboxKey = null;
-      _cachedSandboxResult = null;
-      _showGroupIndexFields =
-          rule.amountGroup != null ||
-          rule.discountGroup != null ||
-          rule.merchantGroup != null ||
-          rule.accountGroup != null ||
-          rule.toAccountGroup != null ||
-          rule.timeGroup != null ||
-          rule.currencyGroup != null;
-    });
-  }
-
-  int? _parseOptionalGroup(TextEditingController c) {
-    final v = int.tryParse(c.text.trim());
-    return (v != null && v > 0 && v <= 99) ? v : null;
-  }
-
-  CustomRegexExtractRule _buildDraftRule() {
-    final id =
-        _editingRuleId ??
-        'regex_${DateTime.now().microsecondsSinceEpoch}_${_nonce++}';
-    final curr = _currencyController.text.trim().toUpperCase();
-    return CustomRegexExtractRule(
-      id: id,
-      name: _nameController.text.trim(),
-      enabled: _editingEnabled,
-      sourceFilter: _sourceController.text.trim(),
-      pattern: _patternController.text.trim(),
-      fixedRecordType: _fixedRecordType,
-      defaultCurrency: curr.isEmpty ? 'CNY' : curr,
-      amountGroup: _parseOptionalGroup(_amountGroupController),
-      discountGroup: _parseOptionalGroup(_discountGroupController),
-      merchantGroup: _parseOptionalGroup(_merchantGroupController),
-      accountGroup: _parseOptionalGroup(_accountGroupController),
-      toAccountGroup: _parseOptionalGroup(_toAccountGroupController),
-      timeGroup: _parseOptionalGroup(_timeGroupController),
-      currencyGroup: _parseOptionalGroup(_currencyGroupController),
+  Widget build(BuildContext context) {
+    return TallyInlineStackModal(
+      rootTitle: '自定义正则提取规则',
+      rootFooterActions: [
+        FilledButton(
+          key: const Key('custom_regex_sheet_done_button'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('完成'),
+        ),
+      ],
+      bodyBuilder: (_) => const _CustomRegexRulesListBody(),
     );
   }
+}
+
+class _CustomRegexRulesListBody extends ConsumerStatefulWidget {
+  const _CustomRegexRulesListBody();
+
+  @override
+  ConsumerState<_CustomRegexRulesListBody> createState() =>
+      _CustomRegexRulesListBodyState();
+}
+
+class _CustomRegexRulesListBodyState
+    extends ConsumerState<_CustomRegexRulesListBody> {
+  final CommandIds _commandIds = CommandIds();
+  int _nonce = 0;
 
   Future<void> _persistRules(List<CustomRegexExtractRule> nextRules) async {
     final service = await ref.read(autoBillServiceProvider.future);
@@ -4372,45 +4084,6 @@ class _CustomRegexRulesPanelState
       ]),
       rules: nextRules,
     );
-  }
-
-  Future<void> _saveCurrentRule(List<CustomRegexExtractRule> existing) async {
-    setState(() {
-      _saving = true;
-      _error = null;
-    });
-    try {
-      final candidate = validateCustomRegexExtractRule(_buildDraftRule());
-      final next = <CustomRegexExtractRule>[];
-      var replaced = false;
-      for (final r in existing) {
-        if (r.id == _editingRuleId) {
-          next.add(candidate);
-          replaced = true;
-        } else {
-          next.add(r);
-        }
-      }
-      if (!replaced) {
-        if (next.length >= maxCustomRegexRuleCount) {
-          throw const Failure(
-            FailureCode.validation,
-            '自定义正则提取规则最多可添加 $maxCustomRegexRuleCount 条',
-          );
-        }
-        next.add(candidate);
-      }
-      await _persistRules(next);
-      if (!mounted) return;
-      setState(() {
-        _editing = false;
-        _editingRuleId = null;
-      });
-    } catch (e) {
-      if (mounted) setState(() => _error = safeMessage(e));
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
   }
 
   Future<void> _toggleRule(
@@ -4457,6 +4130,22 @@ class _CustomRegexRulesPanelState
     }
   }
 
+  void _pushEditor({
+    CustomRegexExtractRule? rule,
+    _CustomRegexStarterTemplate? template,
+  }) {
+    TallyInlineStackScope.of(context).push(
+      TallyInlineSubPage(
+        id: 'custom-regex-editor',
+        title: rule == null ? '新增自定义正则规则' : '编辑自定义正则规则',
+        builder: (_) => _CustomRegexRuleEditorBody(
+          initialRule: rule,
+          starterTemplate: template,
+        ),
+      ),
+    );
+  }
+
   static String _fixedTypeLabel(String raw) => switch (raw) {
     'expense' => '支出',
     'income' => '收入',
@@ -4468,572 +4157,747 @@ class _CustomRegexRulesPanelState
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final rulesAsync = ref.watch(customRegexRulesProvider);
-    final rules = rulesAsync.value ?? const <CustomRegexExtractRule>[];
-    final settings =
-        ref.watch(autoBillSettingsProvider).value ?? const AutoBillSettings();
+    final rules =
+        ref.watch(customRegexRulesProvider).value ??
+        const <CustomRegexExtractRule>[];
 
-    if (_editing) {
-      final draftRule = _buildDraftRule();
-      final sampleText = _sampleController.text;
-      final sampleSource = _sampleSourceController.text.trim();
-      final hasSample = sampleText.trim().isNotEmpty;
-      CustomRegexTestResult? testResult;
-      if (hasSample) {
-        final sandboxKey =
-            '${draftRule.sourceFilter}\u0000${draftRule.pattern}\u0000'
-            '${draftRule.fixedRecordType}\u0000${draftRule.defaultCurrency}\u0000'
-            '${draftRule.amountGroup}\u0000${draftRule.discountGroup}\u0000'
-            '${draftRule.merchantGroup}\u0000${draftRule.accountGroup}\u0000'
-            '${draftRule.toAccountGroup}\u0000${draftRule.timeGroup}\u0000'
-            '${draftRule.currencyGroup}\u0000${settings.captureStrictness.wireKey}\u0000'
-            '${settings.excludedKeywords.join('\u0001')}\u0000'
-            '$sampleSource\u0000$sampleText';
-        if (_cachedSandboxKey == sandboxKey && _cachedSandboxResult != null) {
-          testResult = _cachedSandboxResult;
-        } else {
-          testResult = testCustomRegexRule(
-            draftRule,
-            sampleText,
-            sourceApp: sampleSource.isEmpty ? null : sampleSource,
-            strictness: settings.captureStrictness,
-            excludedKeywords: settings.excludedKeywords,
-          );
-          _cachedSandboxKey = sandboxKey;
-          _cachedSandboxResult = testResult;
-        }
-      } else {
-        _cachedSandboxKey = null;
-        _cachedSandboxResult = null;
-      }
-
-      return AutomationAdaptivePanel(
-        title: _editingRuleId == null ? '新增自定义正则规则' : '编辑自定义正则规则',
-        onClose: _saving
-            ? () {}
-            : () => setState(() {
-                _editing = false;
-                _error = null;
-              }),
-        body: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          '针对小众银行短信或内部餐卡通知自定义正则提取规则，置于内置通用规则之前优先匹配，并同步下发本机后台采集。',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          width: double.infinity,
+          child: TallySoftButton.icon(
+            key: const Key('custom_regex_add_button'),
+            onPressed: _pushEditor,
+            icon: const Icon(Icons.add, size: 18),
+            label: const FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text('新增正则规则', maxLines: 1, softWrap: false),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          '一键基于模板创建',
+          style: theme.textTheme.labelMedium?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
           children: [
-            Text(
-              '快捷填入常用模板',
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: scheme.onSurfaceVariant,
+            for (var i = 0; i < _customRegexStarterTemplates.length; i++)
+              ActionChip(
+                key: Key('custom_regex_template_$i'),
+                side: BorderSide.none,
+                visualDensity: VisualDensity.compact,
+                avatar: const Icon(Icons.bolt_rounded, size: 16),
+                label: Text(_customRegexStarterTemplates[i].label),
+                onPressed: () =>
+                    _pushEditor(template: _customRegexStarterTemplates[i]),
               ),
-            ),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (var i = 0; i < _customRegexStarterTemplates.length; i++)
-                  ActionChip(
-                    key: Key('custom_regex_editor_template_$i'),
-                    side: BorderSide.none,
-                    visualDensity: VisualDensity.compact,
-                    label: Text(_customRegexStarterTemplates[i].label),
-                    onPressed: _saving
-                        ? null
-                        : () => _applyTemplateInEditor(
-                            _customRegexStarterTemplates[i],
-                          ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const Key('custom_regex_name_input'),
-              controller: _nameController,
-              enabled: !_saving,
-              decoration: const InputDecoration(
-                labelText: '规则名称',
-                hintText: '如：村镇银行短信消费',
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              key: const Key('custom_regex_source_input'),
-              controller: _sourceController,
-              enabled: !_saving,
-              onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(
-                labelText: '来源过滤',
-                hintText: '可选，如 短信 或应用包名，留空不限来源',
-              ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              '收支方向',
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 6),
-            SizedBox(
-              width: double.infinity,
-              child: SegmentedButton<String>(
-                key: const Key('custom_regex_type_segment'),
-                showSelectedIcon: false,
-                segments: const [
-                  ButtonSegment(
-                    value: 'auto',
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text('自动', maxLines: 1, softWrap: false),
-                    ),
-                  ),
-                  ButtonSegment(
-                    value: 'expense',
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text('支出', maxLines: 1, softWrap: false),
-                    ),
-                  ),
-                  ButtonSegment(
-                    value: 'income',
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text('收入', maxLines: 1, softWrap: false),
-                    ),
-                  ),
-                  ButtonSegment(
-                    value: 'transfer',
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text('转账', maxLines: 1, softWrap: false),
-                    ),
-                  ),
-                ],
-                selected: {_fixedRecordType},
-                onSelectionChanged: _saving
-                    ? null
-                    : (s) => setState(() => _fixedRecordType = s.first),
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              key: const Key('custom_regex_pattern_input'),
-              controller: _patternController,
-              enabled: !_saving,
-              minLines: 2,
-              maxLines: 4,
-              onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(
-                labelText: '正则表达式',
-                hintText: r'支持命名组 (?<amount>\d+\.\d{2})、merchant、account 等',
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '支持命名捕获组 amount、discount、merchant、account、toAccount、time、currency，也可展开下方序号映射。',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                key: const Key('custom_regex_toggle_groups_button'),
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                ),
-                onPressed: () => setState(
-                  () => _showGroupIndexFields = !_showGroupIndexFields,
-                ),
-                icon: Icon(
-                  _showGroupIndexFields
-                      ? Icons.unfold_less_rounded
-                      : Icons.unfold_more_rounded,
-                  size: 18,
-                ),
-                label: Text(
-                  _showGroupIndexFields ? '收起捕获组序号与默认币种' : '捕获组序号与默认币种',
-                ),
-              ),
-            ),
-            if (_showGroupIndexFields) ...[
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      key: const Key('custom_regex_currency_input'),
-                      controller: _currencyController,
-                      enabled: !_saving,
-                      onChanged: (_) => setState(() {}),
-                      decoration: const InputDecoration(
-                        labelText: '默认币种',
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      key: const Key('custom_regex_amount_group_input'),
-                      controller: _amountGroupController,
-                      enabled: !_saving,
-                      keyboardType: TextInputType.number,
-                      onChanged: (_) => setState(() {}),
-                      decoration: const InputDecoration(
-                        labelText: '金额组号',
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      key: const Key('custom_regex_discount_group_input'),
-                      controller: _discountGroupController,
-                      enabled: !_saving,
-                      keyboardType: TextInputType.number,
-                      onChanged: (_) => setState(() {}),
-                      decoration: const InputDecoration(
-                        labelText: '优惠组号',
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      key: const Key('custom_regex_merchant_group_input'),
-                      controller: _merchantGroupController,
-                      enabled: !_saving,
-                      keyboardType: TextInputType.number,
-                      onChanged: (_) => setState(() {}),
-                      decoration: const InputDecoration(
-                        labelText: '商户组号',
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      key: const Key('custom_regex_account_group_input'),
-                      controller: _accountGroupController,
-                      enabled: !_saving,
-                      keyboardType: TextInputType.number,
-                      onChanged: (_) => setState(() {}),
-                      decoration: const InputDecoration(
-                        labelText: '账户组号',
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      key: const Key('custom_regex_to_account_group_input'),
-                      controller: _toAccountGroupController,
-                      enabled: !_saving,
-                      keyboardType: TextInputType.number,
-                      onChanged: (_) => setState(() {}),
-                      decoration: const InputDecoration(
-                        labelText: '转入组号',
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      key: const Key('custom_regex_time_group_input'),
-                      controller: _timeGroupController,
-                      enabled: !_saving,
-                      keyboardType: TextInputType.number,
-                      onChanged: (_) => setState(() {}),
-                      decoration: const InputDecoration(
-                        labelText: '时间组号',
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      key: const Key('custom_regex_currency_group_input'),
-                      controller: _currencyGroupController,
-                      enabled: !_saving,
-                      keyboardType: TextInputType.number,
-                      onChanged: (_) => setState(() {}),
-                      decoration: const InputDecoration(
-                        labelText: '币种组号',
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-            const SizedBox(height: 12),
-            Container(
-              key: const Key('custom_regex_sandbox_section'),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: tallyNestedSurfaceColor(scheme),
-                borderRadius: BorderRadius.circular(kTallyNestedRadius),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '实时样本文本试跑',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  if (draftRule.sourceFilter.isNotEmpty) ...[
-                    TextField(
-                      key: const Key('custom_regex_sample_source_input'),
-                      controller: _sampleSourceController,
-                      minLines: 1,
-                      maxLines: 1,
-                      onChanged: (_) => setState(() {}),
-                      decoration: const InputDecoration(
-                        labelText: '模拟来源应用或包名',
-                        hintText: '可选，如 com.company.canteen 或 短信',
-                        isDense: true,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                  TextField(
-                    key: const Key('custom_regex_sample_input'),
-                    controller: _sampleController,
-                    minLines: 2,
-                    maxLines: 3,
-                    onChanged: (_) => setState(() {}),
-                    decoration: const InputDecoration(
-                      labelText: '测试样本文本',
-                      hintText: '粘贴一条真实通知或短信，实时预览提取字段',
-                    ),
-                  ),
-                  if (testResult != null) ...[
-                    const SizedBox(height: 10),
-                    _CustomRegexSandboxResultBox(result: testResult),
-                  ],
-                ],
-              ),
-            ),
-            if (_error != null) ...[
-              const SizedBox(height: 8),
-              Text(_error!, style: TextStyle(color: scheme.error)),
-            ],
           ],
         ),
-        actions: [
-          TextButton(
-            key: const Key('custom_regex_cancel_edit_button'),
-            onPressed: _saving
-                ? null
-                : () => setState(() {
-                    _editing = false;
-                    _error = null;
-                  }),
-            child: const Text('返回列表'),
-          ),
-          FilledButton(
-            key: const Key('custom_regex_save_button'),
-            onPressed: _saving ? null : () => _saveCurrentRule(rules),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                _saving ? '保存中…' : '保存规则',
-                maxLines: 1,
-                softWrap: false,
-              ),
-            ),
-          ),
-        ],
-      );
-    }
-
-    return AutomationAdaptivePanel(
-      title: '自定义正则提取规则',
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            '针对小众银行短信或内部餐卡通知自定义正则提取规则，置于内置通用规则之前优先匹配，并同步下发本机后台采集。',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 10),
-          SizedBox(
-            width: double.infinity,
-            child: TallySoftButton.icon(
-              key: const Key('custom_regex_add_button'),
-              onPressed: _startAdd,
-              icon: const Icon(Icons.add, size: 18),
-              label: const FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text('新增正则规则', maxLines: 1, softWrap: false),
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Text(
-            '一键基于模板创建',
-            style: theme.textTheme.labelMedium?.copyWith(
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (var i = 0; i < _customRegexStarterTemplates.length; i++)
-                ActionChip(
-                  key: Key('custom_regex_template_$i'),
-                  side: BorderSide.none,
-                  visualDensity: VisualDensity.compact,
-                  avatar: const Icon(Icons.bolt_rounded, size: 16),
-                  label: Text(_customRegexStarterTemplates[i].label),
-                  onPressed: () =>
-                      _startAdd(template: _customRegexStarterTemplates[i]),
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          if (rules.isEmpty)
-            const TallyEmptyState(
-              key: Key('custom_regex_empty_state'),
-              icon: Icons.code_rounded,
-              title: '暂无自定义正则规则',
-              subtitle: '内置引擎已覆盖主流支付与银行通知，遇到特殊格式可在此按需添加',
-              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-            )
-          else
-            for (final rule in rules) ...[
-              _TonalCard(
-                key: Key('custom_regex_rule_${rule.id}'),
-                margin: EdgeInsets.zero,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(kTallyCardRadius),
-                  onTap: () => _startEdit(rule),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 4,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  Text(
-                                    rule.name,
-                                    style: theme.textTheme.titleSmall?.copyWith(
+        const SizedBox(height: 12),
+        if (rules.isEmpty)
+          const TallyEmptyState(
+            key: Key('custom_regex_empty_state'),
+            icon: Icons.code_rounded,
+            title: '暂无自定义正则规则',
+            subtitle: '内置引擎已覆盖主流支付与银行通知，遇到特殊格式可在此按需添加',
+            padding: EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+          )
+        else
+          for (final rule in rules) ...[
+            _TonalCard(
+              key: Key('custom_regex_rule_${rule.id}'),
+              margin: EdgeInsets.zero,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(kTallyCardRadius),
+                onTap: () => _pushEditor(rule: rule),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  rule.name,
+                                  style: theme.textTheme.titleSmall?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: scheme.surfaceContainerHighest,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Text(
+                                    _fixedTypeLabel(rule.fixedRecordType),
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 7,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: scheme.surfaceContainerHighest,
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                    child: Text(
-                                      _fixedTypeLabel(rule.fixedRecordType),
-                                      style: theme.textTheme.labelSmall
-                                          ?.copyWith(
-                                            color: scheme.onSurfaceVariant,
-                                            fontWeight: FontWeight.w600,
-                                          ),
+                                ),
+                                if (rule.sourceFilter.trim().isNotEmpty)
+                                  Text(
+                                    '来源：${rule.sourceFilter.trim()}',
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: scheme.primary,
                                     ),
                                   ),
-                                  if (rule.sourceFilter.trim().isNotEmpty)
-                                    Text(
-                                      '来源：${rule.sourceFilter.trim()}',
-                                      style: theme.textTheme.labelSmall
-                                          ?.copyWith(color: scheme.primary),
-                                    ),
-                                ],
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                rule.pattern,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        SizedBox(
-                          height: 32,
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Switch(
-                              key: Key('custom_regex_toggle_${rule.id}'),
-                              value: rule.enabled,
-                              onChanged: (v) => _toggleRule(rules, rule, v),
+                              ],
                             ),
+                            const SizedBox(height: 4),
+                            Text(
+                              rule.pattern,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      SizedBox(
+                        height: 32,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Switch(
+                            key: Key('custom_regex_toggle_${rule.id}'),
+                            value: rule.enabled,
+                            onChanged: (v) => _toggleRule(rules, rule, v),
                           ),
                         ),
-                        IconButton(
-                          key: Key('custom_regex_edit_${rule.id}'),
-                          visualDensity: VisualDensity.compact,
-                          tooltip: '编辑',
-                          onPressed: () => _startEdit(rule),
-                          icon: const Icon(Icons.edit_outlined, size: 20),
-                        ),
-                        IconButton(
-                          key: Key('custom_regex_delete_${rule.id}'),
-                          visualDensity: VisualDensity.compact,
-                          tooltip: '删除',
-                          onPressed: () => _deleteRule(rules, rule),
-                          icon: const Icon(Icons.delete_outline, size: 20),
-                        ),
-                      ],
-                    ),
+                      ),
+                      IconButton(
+                        key: Key('custom_regex_edit_${rule.id}'),
+                        visualDensity: VisualDensity.compact,
+                        tooltip: '编辑',
+                        onPressed: () => _pushEditor(rule: rule),
+                        icon: const Icon(Icons.edit_outlined, size: 20),
+                      ),
+                      IconButton(
+                        key: Key('custom_regex_delete_${rule.id}'),
+                        visualDensity: VisualDensity.compact,
+                        tooltip: '删除',
+                        onPressed: () => _deleteRule(rules, rule),
+                        icon: const Icon(Icons.delete_outline, size: 20),
+                      ),
+                    ],
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
+            ),
+            const SizedBox(height: 8),
+          ],
+      ],
+    );
+  }
+}
+
+class _CustomRegexRuleEditorBody extends ConsumerStatefulWidget {
+  const _CustomRegexRuleEditorBody({this.initialRule, this.starterTemplate});
+
+  final CustomRegexExtractRule? initialRule;
+  final _CustomRegexStarterTemplate? starterTemplate;
+
+  @override
+  ConsumerState<_CustomRegexRuleEditorBody> createState() =>
+      _CustomRegexRuleEditorBodyState();
+}
+
+class _CustomRegexRuleEditorBodyState
+    extends ConsumerState<_CustomRegexRuleEditorBody> {
+  final CommandIds _commandIds = CommandIds();
+  int _nonce = 0;
+
+  String? _editingRuleId;
+  bool _editingEnabled = true;
+  String _fixedRecordType = 'auto';
+  bool _showGroupIndexFields = false;
+  bool _saving = false;
+  String? _error;
+
+  final TextEditingController _nameController = TextEditingController();
+  final TextEditingController _sourceController = TextEditingController();
+  final TextEditingController _patternController = TextEditingController();
+  final TextEditingController _currencyController = TextEditingController(
+    text: 'CNY',
+  );
+  final TextEditingController _amountGroupController = TextEditingController();
+  final TextEditingController _discountGroupController =
+      TextEditingController();
+  final TextEditingController _merchantGroupController =
+      TextEditingController();
+  final TextEditingController _accountGroupController = TextEditingController();
+  final TextEditingController _toAccountGroupController =
+      TextEditingController();
+  final TextEditingController _timeGroupController = TextEditingController();
+  final TextEditingController _currencyGroupController =
+      TextEditingController();
+  final TextEditingController _sampleSourceController = TextEditingController();
+  final TextEditingController _sampleController = TextEditingController();
+  String? _cachedSandboxKey;
+  CustomRegexTestResult? _cachedSandboxResult;
+
+  @override
+  void initState() {
+    super.initState();
+    final rule = widget.initialRule;
+    final template = widget.starterTemplate;
+    if (rule != null) {
+      _editingRuleId = rule.id;
+      _editingEnabled = rule.enabled;
+      _nameController.text = rule.name;
+      _sourceController.text = rule.sourceFilter;
+      _fixedRecordType = rule.fixedRecordType;
+      _patternController.text = rule.pattern;
+      _currencyController.text = rule.defaultCurrency;
+      _amountGroupController.text = rule.amountGroup?.toString() ?? '';
+      _discountGroupController.text = rule.discountGroup?.toString() ?? '';
+      _merchantGroupController.text = rule.merchantGroup?.toString() ?? '';
+      _accountGroupController.text = rule.accountGroup?.toString() ?? '';
+      _toAccountGroupController.text = rule.toAccountGroup?.toString() ?? '';
+      _timeGroupController.text = rule.timeGroup?.toString() ?? '';
+      _currencyGroupController.text = rule.currencyGroup?.toString() ?? '';
+      _showGroupIndexFields =
+          rule.amountGroup != null ||
+          rule.discountGroup != null ||
+          rule.merchantGroup != null ||
+          rule.accountGroup != null ||
+          rule.toAccountGroup != null ||
+          rule.timeGroup != null ||
+          rule.currencyGroup != null;
+    } else if (template != null) {
+      _nameController.text = template.name;
+      _sourceController.text = template.sourceFilter;
+      _fixedRecordType = template.fixedRecordType;
+      _patternController.text = template.pattern;
+      _sampleController.text = template.sampleText;
+    }
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _sourceController.dispose();
+    _patternController.dispose();
+    _currencyController.dispose();
+    _amountGroupController.dispose();
+    _discountGroupController.dispose();
+    _merchantGroupController.dispose();
+    _accountGroupController.dispose();
+    _toAccountGroupController.dispose();
+    _timeGroupController.dispose();
+    _currencyGroupController.dispose();
+    _sampleSourceController.dispose();
+    _sampleController.dispose();
+    super.dispose();
+  }
+
+  void _applyTemplateInEditor(_CustomRegexStarterTemplate template) {
+    setState(() {
+      _error = null;
+      _nameController.text = template.name;
+      _sourceController.text = template.sourceFilter;
+      _fixedRecordType = template.fixedRecordType;
+      _patternController.text = template.pattern;
+      _sampleSourceController.clear();
+      _sampleController.text = template.sampleText;
+      _cachedSandboxKey = null;
+      _cachedSandboxResult = null;
+    });
+  }
+
+  int? _parseOptionalGroup(TextEditingController c) {
+    final v = int.tryParse(c.text.trim());
+    return (v != null && v > 0 && v <= 99) ? v : null;
+  }
+
+  CustomRegexExtractRule _buildDraftRule() {
+    final id =
+        _editingRuleId ??
+        'regex_${DateTime.now().microsecondsSinceEpoch}_${_nonce++}';
+    final curr = _currencyController.text.trim().toUpperCase();
+    return CustomRegexExtractRule(
+      id: id,
+      name: _nameController.text.trim(),
+      enabled: _editingEnabled,
+      sourceFilter: _sourceController.text.trim(),
+      pattern: _patternController.text.trim(),
+      fixedRecordType: _fixedRecordType,
+      defaultCurrency: curr.isEmpty ? 'CNY' : curr,
+      amountGroup: _parseOptionalGroup(_amountGroupController),
+      discountGroup: _parseOptionalGroup(_discountGroupController),
+      merchantGroup: _parseOptionalGroup(_merchantGroupController),
+      accountGroup: _parseOptionalGroup(_accountGroupController),
+      toAccountGroup: _parseOptionalGroup(_toAccountGroupController),
+      timeGroup: _parseOptionalGroup(_timeGroupController),
+      currencyGroup: _parseOptionalGroup(_currencyGroupController),
+    );
+  }
+
+  Future<void> _saveCurrentRule(List<CustomRegexExtractRule> existing) async {
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final candidate = validateCustomRegexExtractRule(_buildDraftRule());
+      final next = <CustomRegexExtractRule>[];
+      var replaced = false;
+      for (final r in existing) {
+        if (r.id == _editingRuleId) {
+          next.add(candidate);
+          replaced = true;
+        } else {
+          next.add(r);
+        }
+      }
+      if (!replaced) {
+        if (next.length >= maxCustomRegexRuleCount) {
+          throw const Failure(
+            FailureCode.validation,
+            '自定义正则提取规则最多可添加 $maxCustomRegexRuleCount 条',
+          );
+        }
+        next.add(candidate);
+      }
+      final service = await ref.read(autoBillServiceProvider.future);
+      await service.saveCustomRegexRules(
+        commandId: _commandIds.forPayload([
+          'save-custom-regex',
+          _nonce++,
+          [for (final r in next) r.toJson()],
+        ]),
+        rules: next,
+      );
+      if (!mounted) return;
+      TallyInlineStackScope.of(context).pop();
+    } catch (e) {
+      if (mounted) setState(() => _error = safeMessage(e));
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final rules =
+        ref.watch(customRegexRulesProvider).value ??
+        const <CustomRegexExtractRule>[];
+    final settings =
+        ref.watch(autoBillSettingsProvider).value ?? const AutoBillSettings();
+
+    final draftRule = _buildDraftRule();
+    final sampleText = _sampleController.text;
+    final sampleSource = _sampleSourceController.text.trim();
+    final hasSample = sampleText.trim().isNotEmpty;
+    CustomRegexTestResult? testResult;
+    if (hasSample) {
+      final sandboxKey =
+          '${draftRule.sourceFilter}\u0000${draftRule.pattern}\u0000'
+          '${draftRule.fixedRecordType}\u0000${draftRule.defaultCurrency}\u0000'
+          '${draftRule.amountGroup}\u0000${draftRule.discountGroup}\u0000'
+          '${draftRule.merchantGroup}\u0000${draftRule.accountGroup}\u0000'
+          '${draftRule.toAccountGroup}\u0000${draftRule.timeGroup}\u0000'
+          '${draftRule.currencyGroup}\u0000${settings.captureStrictness.wireKey}\u0000'
+          '${settings.excludedKeywords.join('\u0001')}\u0000'
+          '$sampleSource\u0000$sampleText';
+      if (_cachedSandboxKey == sandboxKey && _cachedSandboxResult != null) {
+        testResult = _cachedSandboxResult;
+      } else {
+        testResult = testCustomRegexRule(
+          draftRule,
+          sampleText,
+          sourceApp: sampleSource.isEmpty ? null : sampleSource,
+          strictness: settings.captureStrictness,
+          excludedKeywords: settings.excludedKeywords,
+        );
+        _cachedSandboxKey = sandboxKey;
+        _cachedSandboxResult = testResult;
+      }
+    } else {
+      _cachedSandboxKey = null;
+      _cachedSandboxResult = null;
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          '快捷填入常用模板',
+          style: theme.textTheme.labelMedium?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (var i = 0; i < _customRegexStarterTemplates.length; i++)
+              ActionChip(
+                key: Key('custom_regex_editor_template_$i'),
+                side: BorderSide.none,
+                visualDensity: VisualDensity.compact,
+                label: Text(_customRegexStarterTemplates[i].label),
+                onPressed: _saving
+                    ? null
+                    : () => _applyTemplateInEditor(
+                        _customRegexStarterTemplates[i],
+                      ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          key: const Key('custom_regex_name_input'),
+          controller: _nameController,
+          enabled: !_saving,
+          decoration: const InputDecoration(
+            labelText: '规则名称',
+            hintText: '如：村镇银行短信消费',
+          ),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          key: const Key('custom_regex_source_input'),
+          controller: _sourceController,
+          enabled: !_saving,
+          onChanged: (_) => setState(() {}),
+          decoration: const InputDecoration(
+            labelText: '来源过滤',
+            hintText: '可选，如 短信 或应用包名，留空不限来源',
+          ),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          '收支方向',
+          style: theme.textTheme.labelMedium?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 6),
+        SizedBox(
+          width: double.infinity,
+          child: SegmentedButton<String>(
+            key: const Key('custom_regex_type_segment'),
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment(
+                value: 'auto',
+                label: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text('自动', maxLines: 1, softWrap: false),
+                ),
+              ),
+              ButtonSegment(
+                value: 'expense',
+                label: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text('支出', maxLines: 1, softWrap: false),
+                ),
+              ),
+              ButtonSegment(
+                value: 'income',
+                label: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text('收入', maxLines: 1, softWrap: false),
+                ),
+              ),
+              ButtonSegment(
+                value: 'transfer',
+                label: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text('转账', maxLines: 1, softWrap: false),
+                ),
+              ),
             ],
+            selected: {_fixedRecordType},
+            onSelectionChanged: _saving
+                ? null
+                : (s) => setState(() => _fixedRecordType = s.first),
+          ),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          key: const Key('custom_regex_pattern_input'),
+          controller: _patternController,
+          enabled: !_saving,
+          minLines: 2,
+          maxLines: 4,
+          onChanged: (_) => setState(() {}),
+          decoration: const InputDecoration(
+            labelText: '正则表达式',
+            hintText: r'支持命名组 (?<amount>\d+\.\d{2})、merchant、account 等',
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '支持命名捕获组 amount、discount、merchant、account、toAccount、time、currency，也可展开下方序号映射。',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            key: const Key('custom_regex_toggle_groups_button'),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            onPressed: () =>
+                setState(() => _showGroupIndexFields = !_showGroupIndexFields),
+            icon: Icon(
+              _showGroupIndexFields
+                  ? Icons.unfold_less_rounded
+                  : Icons.unfold_more_rounded,
+              size: 18,
+            ),
+            label: Text(_showGroupIndexFields ? '收起捕获组序号与默认币种' : '捕获组序号与默认币种'),
+          ),
+        ),
+        if (_showGroupIndexFields) ...[
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('custom_regex_currency_input'),
+                  controller: _currencyController,
+                  enabled: !_saving,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: '默认币种',
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  key: const Key('custom_regex_amount_group_input'),
+                  controller: _amountGroupController,
+                  enabled: !_saving,
+                  keyboardType: TextInputType.number,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: '金额组号',
+                    isDense: true,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('custom_regex_discount_group_input'),
+                  controller: _discountGroupController,
+                  enabled: !_saving,
+                  keyboardType: TextInputType.number,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: '优惠组号',
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  key: const Key('custom_regex_merchant_group_input'),
+                  controller: _merchantGroupController,
+                  enabled: !_saving,
+                  keyboardType: TextInputType.number,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: '商户组号',
+                    isDense: true,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('custom_regex_account_group_input'),
+                  controller: _accountGroupController,
+                  enabled: !_saving,
+                  keyboardType: TextInputType.number,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: '账户组号',
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  key: const Key('custom_regex_to_account_group_input'),
+                  controller: _toAccountGroupController,
+                  enabled: !_saving,
+                  keyboardType: TextInputType.number,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: '转入组号',
+                    isDense: true,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('custom_regex_time_group_input'),
+                  controller: _timeGroupController,
+                  enabled: !_saving,
+                  keyboardType: TextInputType.number,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: '时间组号',
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  key: const Key('custom_regex_currency_group_input'),
+                  controller: _currencyGroupController,
+                  enabled: !_saving,
+                  keyboardType: TextInputType.number,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: '币种组号',
+                    isDense: true,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ],
-      ),
-      actions: [
-        FilledButton(
-          key: const Key('custom_regex_sheet_done_button'),
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('完成'),
+        const SizedBox(height: 12),
+        Container(
+          key: const Key('custom_regex_sandbox_section'),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: tallyNestedSurfaceColor(scheme),
+            borderRadius: BorderRadius.circular(kTallyNestedRadius),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '实时样本文本试跑',
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 8),
+              if (draftRule.sourceFilter.isNotEmpty) ...[
+                TextField(
+                  key: const Key('custom_regex_sample_source_input'),
+                  controller: _sampleSourceController,
+                  minLines: 1,
+                  maxLines: 1,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: '模拟来源应用或包名',
+                    hintText: '可选，如 com.company.canteen 或 短信',
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+              TextField(
+                key: const Key('custom_regex_sample_input'),
+                controller: _sampleController,
+                minLines: 2,
+                maxLines: 3,
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(
+                  labelText: '测试样本文本',
+                  hintText: '粘贴一条真实通知或短信，实时预览提取字段',
+                ),
+              ),
+              if (testResult != null) ...[
+                const SizedBox(height: 10),
+                _CustomRegexSandboxResultBox(result: testResult),
+              ],
+            ],
+          ),
+        ),
+        if (_error != null) ...[
+          const SizedBox(height: 8),
+          Text(_error!, style: TextStyle(color: scheme.error)),
+        ],
+        const SizedBox(height: 14),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              key: const Key('custom_regex_cancel_edit_button'),
+              onPressed: _saving
+                  ? null
+                  : () => TallyInlineStackScope.of(context).pop(),
+              child: const Text('返回列表'),
+            ),
+            const SizedBox(width: 8),
+            FilledButton(
+              key: const Key('custom_regex_save_button'),
+              onPressed: _saving ? null : () => _saveCurrentRule(rules),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  _saving ? '保存中…' : '保存规则',
+                  maxLines: 1,
+                  softWrap: false,
+                ),
+              ),
+            ),
+          ],
         ),
       ],
     );

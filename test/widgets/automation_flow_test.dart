@@ -380,9 +380,12 @@ void main() {
       await settle(tester);
       expect(autoBridge.openSettingsCount, 1);
 
-      // Switch Android prompt mode to overlay -> shows live overlay permission warning inside sheet
+      // Switch Android prompt mode to overlay via inline sub-page -> auto-pops and shows live overlay permission warning inside sheet
+      await tester.tap(find.byKey(const Key('auto_bill_prompt_mode_segment')));
+      await settle(tester);
       await tester.tap(find.text('底部悬浮窗'));
       await settle(tester);
+      expect(find.byKey(const Key('auto_bill_strategy_sheet')), findsOneWidget);
       expect(
         find.byKey(const Key('auto_bill_sheet_overlay_warning')),
         findsOneWidget,
@@ -393,46 +396,55 @@ void main() {
       await settle(tester);
       expect(autoBridge.openOverlaySettingsCount, 1);
 
-      // Capture strictness segmented button defaults to strict and updates description + native config live
+      // Capture strictness inline sub-page lists all 3 impact descriptions and updates native config live
       expect(
         find.byKey(const Key('auto_bill_strictness_segment')),
         findsOneWidget,
       );
+      await tester.tap(find.byKey(const Key('auto_bill_strictness_segment')));
+      await settle(tester);
       expect(
-        tester
-            .widget<Text>(
-              find.byKey(const Key('auto_bill_strictness_description')),
-            )
-            .data,
-        AutoBillCaptureStrictness.strict.impactDescription,
+        find.text(AutoBillCaptureStrictness.strict.impactDescription),
+        findsOneWidget,
+      );
+      expect(
+        find.text(AutoBillCaptureStrictness.balanced.impactDescription),
+        findsOneWidget,
+      );
+      expect(
+        find.text(AutoBillCaptureStrictness.relaxed.impactDescription),
+        findsOneWidget,
       );
       await tester.tap(find.text('标准均衡'));
       await settle(tester);
-      expect(
-        tester
-            .widget<Text>(
-              find.byKey(const Key('auto_bill_strictness_description')),
-            )
-            .data,
-        AutoBillCaptureStrictness.balanced.impactDescription,
-      );
       expect(autoBridge.lastSyncedConfig?.captureStrictness, 'balanced');
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('auto_bill_strictness_segment')),
+          matching: find.text('标准均衡'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('auto_bill_strictness_segment')));
+      await settle(tester);
       await tester.tap(find.text('宽松防漏'));
       await settle(tester);
-      expect(
-        tester
-            .widget<Text>(
-              find.byKey(const Key('auto_bill_strictness_description')),
-            )
-            .data,
-        AutoBillCaptureStrictness.relaxed.impactDescription,
-      );
       expect(autoBridge.lastSyncedConfig?.captureStrictness, 'relaxed');
+      await tester.tap(find.byKey(const Key('auto_bill_strictness_segment')));
+      await settle(tester);
       await tester.tap(find.text('严格防扰'));
       await settle(tester);
       expect(autoBridge.lastSyncedConfig?.captureStrictness, 'strict');
 
-      // Custom excluded keywords: add chip, sync to native, block matching capture, then delete chip
+      // Custom excluded keywords inline sub-page: add chip, sync to native, block matching capture, delete chip, then back button returns to root
+      final excludedRow = find.byKey(
+        const Key('auto_bill_excluded_keywords_row'),
+      );
+      await tester.ensureVisible(excludedRow);
+      await settle(tester);
+      await tester.tap(excludedRow);
+      await settle(tester);
+
       final excludeInput = find.byKey(
         const Key('auto_bill_exclude_keyword_input'),
       );
@@ -497,7 +509,19 @@ void main() {
       );
       expect(autoBridge.lastSyncedConfig?.excludedKeywords, ['收款分析']);
 
-      // Monitored apps section: 4 categories (ecommerce 0/5 off by default), flat transparent rows (zero nested boxes or 展开/收起 pills), expand bank to toggle `cmb.pb`, then reset
+      // Inline back button pops sub-page back to root without closing the strategy sheet
+      await tester.tap(find.byKey(kTallyInlineBackButtonKey));
+      await settle(tester);
+      expect(find.byKey(const Key('auto_bill_strategy_sheet')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('auto_bill_excluded_keywords_row')),
+          matching: find.text('1 个'),
+        ),
+        findsOneWidget,
+      );
+
+      // Monitored apps inline sub-page: 4 categories (ecommerce 0/5 off by default), flat transparent rows (zero nested boxes or 展开/收起 pills), expand bank to toggle `cmb.pb`, then reset
       final strategySheet = find.byKey(const Key('auto_bill_strategy_sheet'));
       expect(
         find.descendant(
@@ -523,10 +547,15 @@ void main() {
           .where((m) => m.color == nestedColor);
       expect(nestedMaterials, isEmpty);
 
-      expect(
-        find.byKey(const Key('auto_bill_monitored_apps_section')),
-        findsOneWidget,
+      final monitoredAppsRow = find.byKey(
+        const Key('auto_bill_monitored_apps_section'),
       );
+      expect(monitoredAppsRow, findsOneWidget);
+      await tester.ensureVisible(monitoredAppsRow);
+      await settle(tester);
+      await tester.tap(monitoredAppsRow);
+      await settle(tester);
+
       expect(
         tester
             .widget<Text>(
@@ -584,18 +613,27 @@ void main() {
         isNot(contains('cmb.pb')),
       );
 
-      // Reset monitored apps back to default so subsequent `cmb.pb` test capture proceeds
+      // Reset monitored apps back to default via live header button so subsequent `cmb.pb` test capture proceeds
       final resetAppsBtn = find.byKey(
         const Key('auto_bill_monitored_apps_reset_button'),
       );
-      await tester.ensureVisible(resetAppsBtn);
-      await settle(tester);
+      expect(resetAppsBtn, findsOneWidget);
       await tester.tap(resetAppsBtn);
       await settle(tester);
       expect(
         autoBridge.lastSyncedConfig?.monitoredPackages,
         contains('cmb.pb'),
       );
+      expect(
+        find.byKey(const Key('auto_bill_monitored_apps_reset_button')),
+        findsNothing,
+      );
+
+      // Esc pops monitored-apps sub-page back to root without closing strategy sheet
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settle(tester);
+      expect(find.byKey(const Key('auto_bill_strategy_sheet')), findsOneWidget);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsNothing);
 
       // Switches update live in-place without closing the sheet
       final autoConfirmSwitch = find.byKey(
@@ -603,13 +641,13 @@ void main() {
       );
       await tester.ensureVisible(autoConfirmSwitch);
       await settle(tester);
-      expect(tester.widget<SwitchListTile>(autoConfirmSwitch).value, isFalse);
+      expect(tester.widget<Switch>(autoConfirmSwitch).value, isFalse);
       await tester.tap(autoConfirmSwitch);
       await settle(tester);
-      expect(tester.widget<SwitchListTile>(autoConfirmSwitch).value, isTrue);
+      expect(tester.widget<Switch>(autoConfirmSwitch).value, isTrue);
       await tester.tap(autoConfirmSwitch);
       await settle(tester);
-      expect(tester.widget<SwitchListTile>(autoConfirmSwitch).value, isFalse);
+      expect(tester.widget<Switch>(autoConfirmSwitch).value, isFalse);
 
       // Close strategy sheet (no bottom '完成' button; default 800x600 renders centered Dialog with top-right CloseButton) -> overlay warning is visible on status card
       expect(
@@ -1433,10 +1471,12 @@ void main() {
       );
       await settle(tester);
 
-      // Enable overlay prompt mode via strategy sheet, then close sheet to verify status card warning
+      // Enable overlay prompt mode via inline sub-page in strategy sheet, then close sheet to verify status card warning
       await tester.tap(
         find.byKey(const Key('auto_bill_open_strategy_sheet_button')),
       );
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('auto_bill_prompt_mode_segment')));
       await settle(tester);
       await tester.tap(find.text('底部悬浮窗'));
       await settle(tester);
@@ -1813,6 +1853,18 @@ void main() {
           expect(find.byType(CloseButton), findsNothing);
         }
         expectZeroOverflowAndZeroTruncation('$vpName StrategySettingsSheet');
+        // Verify inline sub-page renders with zero overflow and pops back via back button without closing modal
+        await tester.tap(find.byKey(const Key('auto_bill_strictness_segment')));
+        await settle(tester);
+        expectZeroOverflowAndZeroTruncation(
+          '$vpName StrategySettingsSheet(strictness)',
+        );
+        await tester.tap(find.byKey(kTallyInlineBackButtonKey));
+        await settle(tester);
+        expect(
+          find.byKey(const Key('auto_bill_strategy_sheet')),
+          findsOneWidget,
+        );
         Navigator.of(
           tester.element(find.byKey(const Key('auto_bill_strategy_sheet'))),
         ).pop();
@@ -1882,9 +1934,12 @@ void main() {
         );
         await settle(tester);
         expectZeroOverflowAndZeroTruncation('$vpName CustomRegexRulesSheet');
-        await tester.tap(
-          find.byKey(const Key('custom_regex_cancel_edit_button')),
+        final cancelRegexEditBtn = find.byKey(
+          const Key('custom_regex_cancel_edit_button'),
         );
+        await tester.ensureVisible(cancelRegexEditBtn);
+        await settle(tester);
+        await tester.tap(cancelRegexEditBtn);
         await settle(tester);
         await tester.tap(
           find.byKey(const Key('custom_regex_sheet_done_button')),
@@ -2984,7 +3039,7 @@ void main() {
       await settle(tester);
       expect(find.byKey(const Key('custom_regex_rules_sheet')), findsNothing);
 
-      // Verify strategy settings sheet renders voice settings switches & dual long-press mode selector flat inside card
+      // Verify strategy settings sheet renders merged voice long-press single choice row & inline custom regex navigation
       await tester.tap(find.byKey(const Key('auto_bill_tab_drafts')));
       await settle(tester);
       await tester.tap(
@@ -3006,62 +3061,89 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(
-        find.byKey(const Key('voice-long-press-mode-segmented')),
-        findsNothing,
+
+      // Push Custom Regex inline (level 1) + editor (level 2) with zero stacked Dialog/BottomSheet, then Esc pops back step by step
+      await tester.tap(
+        find.byKey(const Key('auto_bill_strategy_custom_regex_button')),
       );
-      final lpSwitch = find.byKey(
-        const Key('auto_bill_voice_long_press_switch'),
-      );
-      await tester.ensureVisible(lpSwitch);
       await settle(tester);
-      expect(lpSwitch, findsOneWidget);
-      expect(tester.widget<SwitchListTile>(lpSwitch).value, isFalse);
-      await tester.tap(lpSwitch);
+      expect(
+        find.byType(Dialog).evaluate().length +
+            find.byType(BottomSheet).evaluate().length,
+        1,
+      );
+      expect(find.byKey(const Key('custom_regex_add_button')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('custom_regex_add_button')));
+      await settle(tester);
+      expect(
+        find.byType(Dialog).evaluate().length +
+            find.byType(BottomSheet).evaluate().length,
+        1,
+      );
+      expect(find.byKey(const Key('custom_regex_name_input')), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settle(tester);
+      expect(find.byKey(const Key('custom_regex_add_button')), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settle(tester);
+      expect(find.byKey(const Key('auto_bill_strategy_sheet')), findsOneWidget);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsNothing);
+
+      // Merged voice long-press single choice row
+      final lpRow = find.byKey(const Key('auto_bill_voice_long_press_switch'));
+      await tester.ensureVisible(lpRow);
+      await settle(tester);
+      expect(lpRow, findsOneWidget);
+      expect(
+        find.descendant(of: lpRow, matching: find.text('已关闭')),
+        findsOneWidget,
+      );
+
+      await tester.tap(lpRow);
+      await settle(tester);
+      expect(find.textContaining('立即开麦录音'), findsOneWidget);
+      expect(find.textContaining('不自动开麦'), findsOneWidget);
+
+      // Select 按住直接录音 -> enables voiceLongPressQuickRecord + holdToTalk & auto-pops
+      await tester.tap(find.text('按住直接录音'));
       await settle(tester);
       var updatedSettings = scopeContainer
           .read(autoBillSettingsProvider)
           .value!;
       expect(updatedSettings.voiceLongPressQuickRecord, isTrue);
       expect(updatedSettings.voiceLongPressMode, VoiceLongPressMode.holdToTalk);
-
-      final modeSegmented = find.byKey(
-        const Key('voice-long-press-mode-segmented'),
-      );
-      await tester.ensureVisible(modeSegmented);
-      await settle(tester);
-      expect(modeSegmented, findsOneWidget);
       expect(
-        tester
-            .widget<Text>(
-              find.byKey(const Key('voice-long-press-mode-description')),
-            )
-            .data,
-        contains('立即开麦录音'),
+        find.descendant(of: lpRow, matching: find.text('按住直接录音')),
+        findsOneWidget,
       );
 
-      // Switch to 弹出面板再录 -> persists VoiceLongPressMode.openSheetFirst and updates description
+      // Switch to 弹出面板再录 -> persists VoiceLongPressMode.openSheetFirst
+      await tester.tap(lpRow);
+      await settle(tester);
       await tester.tap(find.text('弹出面板再录'));
       await settle(tester);
       updatedSettings = scopeContainer.read(autoBillSettingsProvider).value!;
+      expect(updatedSettings.voiceLongPressQuickRecord, isTrue);
       expect(
         updatedSettings.voiceLongPressMode,
         VoiceLongPressMode.openSheetFirst,
       );
       expect(
-        tester
-            .widget<Text>(
-              find.byKey(const Key('voice-long-press-mode-description')),
-            )
-            .data,
-        contains('不自动开麦'),
+        find.descendant(of: lpRow, matching: find.text('弹出面板再录')),
+        findsOneWidget,
       );
 
-      // Switch back to 按住直接录音
-      await tester.tap(find.text('按住直接录音'));
+      // Switch back to 已关闭 -> disables voiceLongPressQuickRecord
+      await tester.tap(lpRow);
+      await settle(tester);
+      await tester.tap(find.text('已关闭'));
       await settle(tester);
       updatedSettings = scopeContainer.read(autoBillSettingsProvider).value!;
-      expect(updatedSettings.voiceLongPressMode, VoiceLongPressMode.holdToTalk);
+      expect(updatedSettings.voiceLongPressQuickRecord, isFalse);
+      expect(
+        find.descendant(of: lpRow, matching: find.text('已关闭')),
+        findsOneWidget,
+      );
 
       await closeCleanly();
     },

@@ -704,7 +704,8 @@ void main() {
       await tester.pumpWidget(wrap(const AppLockSettingsPage()));
       await _settle(tester);
       expect(find.byKey(const Key('app_lock_biometric_switch')), findsNothing);
-      expect(find.text('自动锁定策略'), findsOneWidget);
+      expect(find.text('锁定设置'), findsOneWidget);
+      expect(find.byKey(const Key('app_lock_timeout_row')), findsOneWidget);
 
       // 4. SettingsPage renders desktop shortcuts card with macOS ⌘ / ⌥ modifiers
       await tester.pumpWidget(wrap(const SettingsPage()));
@@ -712,6 +713,7 @@ void main() {
       await tester.scrollUntilVisible(
         find.byKey(const Key('desktop_shortcuts_card')),
         220,
+        scrollable: find.byType(Scrollable).first,
       );
       await _settle(tester);
       expect(find.byKey(const Key('desktop_shortcuts_card')), findsOneWidget);

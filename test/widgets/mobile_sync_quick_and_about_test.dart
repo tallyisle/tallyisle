@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/app/adaptive.dart';
@@ -12,6 +13,7 @@ import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/domain/rules/cloud_sync_rules.dart';
 import 'package:tallyisle/features/backup/backup_page.dart';
 import 'package:tallyisle/features/backup/backup_providers.dart';
+import 'package:tallyisle/features/common/common.dart';
 import 'package:tallyisle/features/settings/about_help_page.dart';
 
 Future<void> _settle(WidgetTester tester) async {
@@ -280,9 +282,10 @@ void main() {
         await _settle(tester);
         expect(tester.takeException(), isNull);
         expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
+        // Eliminates old nested dark quick_entry_visibility_card; switches live flat in Section 1
         expect(
           find.byKey(const Key('quick_entry_visibility_card')),
-          findsOneWidget,
+          findsNothing,
         );
         expect(
           find.byKey(const Key('backup_show_home_quick_entry_switch')),
@@ -291,6 +294,42 @@ void main() {
         expect(
           find.byKey(const Key('backup_show_me_quick_entry_switch')),
           findsOneWidget,
+        );
+        // Unconfigured cloud state disables cloud switches and shows caption, while device rename stays active
+        expect(find.text('配置并启用 WebDAV 或 S3 后可开启自动云同步'), findsOneWidget);
+        final autoSyncSwitch = tester.widget<Switch>(
+          find.byKey(const Key('auto_cloud_sync_switch')),
+        );
+        expect(autoSyncSwitch.value, isFalse);
+        expect(autoSyncSwitch.onChanged, isNull);
+        final autoBackupSwitch = tester.widget<Switch>(
+          find.byKey(const Key('auto_backup_switch')),
+        );
+        expect(autoBackupSwitch.value, isFalse);
+        expect(autoBackupSwitch.onChanged, isNull);
+        expect(
+          find.byKey(const Key('cloud_sync_trigger_startup')),
+          findsNothing,
+        );
+
+        // Device rename row remains active and pushes inline without stacking sheets
+        final renameRow = find.byKey(const Key('edit_sync_device_name_button'));
+        await tester.ensureVisible(renameRow);
+        await _settle(tester);
+        await tester.tap(renameRow);
+        await _settle(tester);
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const Key('rename_sync_device_dialog')),
+          findsOneWidget,
+        );
+        expect(find.byType(BottomSheet), findsOneWidget);
+        await tester.tap(find.byKey(kTallyInlineBackButtonKey));
+        await _settle(tester);
+        expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
+        expect(
+          find.byKey(const Key('rename_sync_device_dialog')),
+          findsNothing,
         );
 
         expect(
@@ -304,7 +343,7 @@ void main() {
         await _settle(tester);
       }
 
-      // Desktop mode hides quick_entry_visibility_card both on main view and inside adaptive strategy dialog
+      // Desktop mode hides quick entry switches both on main view and inside adaptive strategy dialog
       tester.view.physicalSize = const Size(1280, 800);
       await tester.pumpWidget(
         ProviderScope(
@@ -356,6 +395,23 @@ void main() {
         find.byKey(const Key('backup_strategy_sheet_done_button')),
         findsNothing,
       );
+
+      // Push inline sub-page on Desktop 1280x800 and verify Esc pops sub-page without closing Dialog
+      final keepCountRow = find.byKey(
+        const Key('local_backup_keep_count_selector'),
+      );
+      await tester.ensureVisible(keepCountRow);
+      await _settle(tester);
+      await tester.tap(keepCountRow);
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byType(Dialog), findsOneWidget);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _settle(tester);
+      expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsNothing);
+
       await tester.tap(
         find.descendant(
           of: find.byType(Dialog),

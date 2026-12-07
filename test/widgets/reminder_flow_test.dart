@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/app/adaptive.dart';
@@ -10,6 +11,8 @@ import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/fixed_deposit.dart';
 import 'package:tallyisle/domain/rules/reminder_rules.dart';
+import 'package:tallyisle/features/common/tally_form_fields.dart';
+import 'package:tallyisle/features/common/tally_settings_ui.dart';
 import 'package:tallyisle/features/reminder/reminder_page.dart';
 import 'package:tallyisle/features/reminder/reminder_providers.dart';
 import 'package:tallyisle/platform/notifications.dart';
@@ -237,7 +240,7 @@ void main() {
   );
 
   testWidgets(
-    'Due reminder section: flat TallyFormCard, dynamic counts, switch toggles, and schedule editor sheet',
+    'Due reminder section: split switch & choice TallySettingsCards, dynamic counts, inline schedule sub-page with back/Esc pop, and switch toggles',
     (tester) async {
       final db = AppDatabase(NativeDatabase.memory());
       final scheduler = InMemoryReminderScheduler();
@@ -270,11 +273,50 @@ void main() {
       await tester.pumpWidget(buildApp(db: db, scheduler: scheduler));
       await settle(tester);
 
-      expect(find.byKey(const Key('due_reminder_card')), findsOneWidget);
+      final dueSection = find.byKey(const Key('due_reminder_card'));
+      expect(dueSection, findsOneWidget);
+      expect(
+        find.descendant(
+          of: dueSection,
+          matching: find.byType(TallySettingsCard),
+        ),
+        findsNWidgets(2),
+      );
+      expect(
+        find.descendant(of: dueSection, matching: find.byType(TallyFormTile)),
+        findsNothing,
+      );
       expect(find.text('提前 3 天与当天 · 09:00'), findsOneWidget);
       expect(find.text('当前 1 笔定期存款进行中'), findsOneWidget);
 
-      // Open due schedule dialog, switch to 提前 1 天 and 08:30
+      // Open due schedule inline sub-page, verify back button pops without saving
+      await tester.ensureVisible(
+        find.byKey(const Key('due_reminder_schedule_tile')),
+      );
+      await tester.tap(find.byKey(const Key('due_reminder_schedule_tile')));
+      await settle(tester);
+      expect(find.byKey(const Key('due_schedule_subpage')), findsOneWidget);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsOneWidget);
+
+      await tester.tap(find.byKey(kTallyInlineBackButtonKey));
+      await settle(tester);
+      expect(find.byKey(const Key('due_schedule_subpage')), findsNothing);
+      expect(find.byKey(const Key('reminder_page')), findsOneWidget);
+
+      // Re-open inline sub-page and verify Esc pops sub-page before dismissing page
+      await tester.ensureVisible(
+        find.byKey(const Key('due_reminder_schedule_tile')),
+      );
+      await tester.tap(find.byKey(const Key('due_reminder_schedule_tile')));
+      await settle(tester);
+      expect(find.byKey(const Key('due_schedule_subpage')), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settle(tester);
+      expect(find.byKey(const Key('due_schedule_subpage')), findsNothing);
+      expect(find.byKey(const Key('reminder_page')), findsOneWidget);
+
+      // Open due schedule inline sub-page, switch to 提前 1 天 and 08:30, then save
       await tester.ensureVisible(
         find.byKey(const Key('due_reminder_schedule_tile')),
       );
@@ -288,6 +330,7 @@ void main() {
       await tester.tap(find.byKey(const Key('save_due_schedule_button')));
       await settle(tester);
 
+      expect(find.byKey(const Key('due_schedule_subpage')), findsNothing);
       expect(find.text('提前 1 天与当天 · 08:30'), findsOneWidget);
       expect(scheduler.scheduledList.where((r) => r.isOnce), hasLength(2));
 
@@ -416,6 +459,24 @@ void main() {
       await settle(tester);
       expect(tester.takeException(), isNull);
       expect(find.text('每天 21:30'), findsOneWidget);
+
+      // Scroll to due schedule row and push inline sub-page under 320px @ 1.8x
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('due_reminder_schedule_tile')),
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byKey(const Key('due_reminder_schedule_tile')));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('due_schedule_subpage')), findsOneWidget);
+
+      await tester.tap(find.byKey(kTallyInlineBackButtonKey));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);

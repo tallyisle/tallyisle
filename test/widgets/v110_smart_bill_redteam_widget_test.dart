@@ -485,7 +485,7 @@ void main() {
       );
       await _settle(tester);
 
-      // Open Strategy Settings -> Custom Regex sheet -> edit rule and verify currencyGroup preserved (P2-4.4)
+      // Open Strategy Settings -> inline Custom Regex sub-page -> edit rule and verify currencyGroup preserved (P2-4.4)
       await tester.tap(
         find.byKey(const Key('auto_bill_open_strategy_sheet_button')),
       );
@@ -498,9 +498,19 @@ void main() {
         find.byKey(const Key('auto_bill_strategy_custom_regex_button')),
       );
       await _settle(tester);
+      expect(
+        find.byType(Dialog).evaluate().length +
+            find.byType(BottomSheet).evaluate().length,
+        1,
+      );
       expect(find.text('外币短信'), findsOneWidget);
       await tester.tap(find.byKey(const Key('custom_regex_edit_fx_rule')));
       await _settle(tester);
+      expect(
+        find.byType(Dialog).evaluate().length +
+            find.byType(BottomSheet).evaluate().length,
+        1,
+      );
       if (find
           .byKey(const Key('custom_regex_currency_group_input'))
           .evaluate()

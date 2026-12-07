@@ -111,13 +111,6 @@ class _ReminderPageState extends ConsumerState<ReminderPage>
     );
   }
 
-  Future<void> _openDueScheduleEditor(DueReminderSettings current) async {
-    await showTallyAdaptiveSheetOrDialog<bool>(
-      context: context,
-      builder: (_) => _DueScheduleSettingsDialog(current: current),
-    );
-  }
-
   Future<void> _updateDueSettings(DueReminderSettings next) async {
     if (_savingDueSettings) return;
     setState(() => _savingDueSettings = true);
@@ -219,22 +212,21 @@ class _ReminderPageState extends ConsumerState<ReminderPage>
             onEdit: (item) => unawaited(_openEditor(existing: item)),
             onDelete: (item) => unawaited(_confirmAndDelete(item)),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 16),
           _DueReminderSectionCard(
             settings: dueSettings,
             counts: dueCounts,
             busy: _savingDueSettings,
-            onOpenSchedule: () =>
-                unawaited(_openDueScheduleEditor(dueSettings)),
             onChanged: (next) => unawaited(_updateDueSettings(next)),
           ),
         ],
       );
     });
 
-    return Scaffold(
-      key: const Key('reminder_page'),
-      appBar: AppBar(title: const Text('记账提醒')),
+    return TallyInlineStackScaffold(
+      scaffoldKey: const Key('reminder_page'),
+      rootTitle: '记账提醒',
+      subPageMaxContentWidth: 780,
       body: isDesktop
           ? Center(
               child: ConstrainedBox(
@@ -402,14 +394,12 @@ class _DueReminderSectionCard extends StatelessWidget {
     required this.settings,
     required this.counts,
     required this.busy,
-    required this.onOpenSchedule,
     required this.onChanged,
   });
 
   final DueReminderSettings settings;
   final DueReminderCounts counts;
   final bool busy;
-  final VoidCallback onOpenSchedule;
   final ValueChanged<DueReminderSettings> onChanged;
 
   String _creditSubtitle() {
@@ -446,64 +436,66 @@ class _DueReminderSectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return TallyFormCard(
+    return TallySettingsSection.cards(
       key: const Key('due_reminder_card'),
       title: '账务到期提醒',
-      subtitle: '退回后台或关闭窗口后仍由系统准点提醒；开启隐私隐藏时通知正文不显示具体金额',
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-      children: [
-        TallyFormTile(
-          tileKey: const Key('due_reminder_schedule_tile'),
-          leading: Icon(
-            Icons.schedule_outlined,
-            size: 20,
-            color: scheme.primary,
-          ),
-          title: '提醒时间与提前天数',
-          subtitle: settings.scheduleSummaryLabel,
-          onTap: busy ? null : onOpenSchedule,
+      caption: '退回后台或关闭窗口后仍由系统准点提醒；开启隐私隐藏时通知正文不显示具体金额',
+      cards: [
+        TallySettingsCard(
+          children: [
+            TallySwitchRow(
+              switchKey: const Key('due_credit_repay_switch'),
+              title: '信用账户还款提醒',
+              subtitle: _creditSubtitle(),
+              value: settings.creditRepayEnabled,
+              enabled: !busy,
+              onChanged: (val) =>
+                  onChanged(settings.copyWith(creditRepayEnabled: val)),
+            ),
+            TallySwitchRow(
+              switchKey: const Key('due_fixed_deposit_switch'),
+              title: '定期存款到期提醒',
+              subtitle: _depositSubtitle(),
+              value: settings.fixedDepositEnabled,
+              enabled: !busy,
+              onChanged: (val) =>
+                  onChanged(settings.copyWith(fixedDepositEnabled: val)),
+            ),
+            TallySwitchRow(
+              switchKey: const Key('due_debt_switch'),
+              title: '借贷到期提醒',
+              subtitle: _debtSubtitle(),
+              value: settings.debtDueEnabled,
+              enabled: !busy,
+              onChanged: (val) =>
+                  onChanged(settings.copyWith(debtDueEnabled: val)),
+            ),
+            TallySwitchRow(
+              switchKey: const Key('due_periodic_switch'),
+              title: '周期记账执行提醒',
+              subtitle: _periodicSubtitle(),
+              value: settings.periodicEnabled,
+              enabled: !busy,
+              onChanged: (val) =>
+                  onChanged(settings.copyWith(periodicEnabled: val)),
+            ),
+          ],
         ),
-        const SizedBox(height: 6),
-        SwitchListTile(
-          key: const Key('due_credit_repay_switch'),
-          contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-          title: const Text('信用账户还款提醒'),
-          subtitle: Text(_creditSubtitle()),
-          value: settings.creditRepayEnabled,
-          onChanged: busy
-              ? null
-              : (val) => onChanged(settings.copyWith(creditRepayEnabled: val)),
-        ),
-        SwitchListTile(
-          key: const Key('due_fixed_deposit_switch'),
-          contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-          title: const Text('定期存款到期提醒'),
-          subtitle: Text(_depositSubtitle()),
-          value: settings.fixedDepositEnabled,
-          onChanged: busy
-              ? null
-              : (val) => onChanged(settings.copyWith(fixedDepositEnabled: val)),
-        ),
-        SwitchListTile(
-          key: const Key('due_debt_switch'),
-          contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-          title: const Text('借贷到期提醒'),
-          subtitle: Text(_debtSubtitle()),
-          value: settings.debtDueEnabled,
-          onChanged: busy
-              ? null
-              : (val) => onChanged(settings.copyWith(debtDueEnabled: val)),
-        ),
-        SwitchListTile(
-          key: const Key('due_periodic_switch'),
-          contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-          title: const Text('周期记账执行提醒'),
-          subtitle: Text(_periodicSubtitle()),
-          value: settings.periodicEnabled,
-          onChanged: busy
-              ? null
-              : (val) => onChanged(settings.copyWith(periodicEnabled: val)),
+        TallySettingsCard(
+          children: [
+            TallyValueNavRow(
+              rowKey: const Key('due_reminder_schedule_tile'),
+              title: '提醒时间与提前天数',
+              value: settings.scheduleSummaryLabel,
+              enabled: !busy,
+              subPageBuilder: (_) => TallyInlineSubPage(
+                id: 'due-schedule',
+                title: '提醒时间与提前天数',
+                builder: (_) =>
+                    _DueScheduleInlineSubPage(initialSettings: settings),
+              ),
+            ),
+          ],
         ),
       ],
     );
@@ -680,18 +672,18 @@ class _LimitedEnvironmentBanner extends StatelessWidget {
   }
 }
 
-class _DueScheduleSettingsDialog extends ConsumerStatefulWidget {
-  const _DueScheduleSettingsDialog({required this.current});
+class _DueScheduleInlineSubPage extends ConsumerStatefulWidget {
+  const _DueScheduleInlineSubPage({required this.initialSettings});
 
-  final DueReminderSettings current;
+  final DueReminderSettings initialSettings;
 
   @override
-  ConsumerState<_DueScheduleSettingsDialog> createState() =>
-      _DueScheduleSettingsDialogState();
+  ConsumerState<_DueScheduleInlineSubPage> createState() =>
+      _DueScheduleInlineSubPageState();
 }
 
-class _DueScheduleSettingsDialogState
-    extends ConsumerState<_DueScheduleSettingsDialog> {
+class _DueScheduleInlineSubPageState
+    extends ConsumerState<_DueScheduleInlineSubPage> {
   final _ids = CommandIds();
   late int _advanceDaysMode;
   late final TextEditingController _hourController;
@@ -702,8 +694,10 @@ class _DueScheduleSettingsDialogState
   @override
   void initState() {
     super.initState();
-    _advanceDaysMode = widget.current.advanceDaysMode;
-    final t = widget.current.remindTime;
+    final current =
+        ref.read(dueReminderSettingsProvider).value ?? widget.initialSettings;
+    _advanceDaysMode = current.advanceDaysMode;
+    final t = current.remindTime;
     _hourController = TextEditingController(text: two(t.hour));
     _minuteController = TextEditingController(text: two(t.minute));
   }
@@ -752,7 +746,9 @@ class _DueScheduleSettingsDialogState
         throw const Failure(FailureCode.validation, '到期提醒时间无效');
       }
       final validTime = ReminderTime(parsedHour, parsedMinute);
-      final updated = widget.current
+      final latest =
+          ref.read(dueReminderSettingsProvider).value ?? widget.initialSettings;
+      final updated = latest
           .copyWith(
             remindMinuteOfDay: validTime.minuteOfDay,
             advanceDaysMode: _advanceDaysMode,
@@ -770,7 +766,7 @@ class _DueScheduleSettingsDialogState
       );
 
       if (!mounted) return;
-      Navigator.pop(context, true);
+      TallyInlineStackScope.maybeOf(context)?.pop();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -784,158 +780,174 @@ class _DueScheduleSettingsDialogState
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final scheme = Theme.of(context).colorScheme;
-    return TallyModalScaffold(
-      title: '到期提醒时间设置',
-      body: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '提前提醒时机',
-            style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            width: double.infinity,
-            child: SegmentedButton<int>(
-              key: const Key('due_advance_days_segmented'),
-              showSelectedIcon: false,
-              segments: const [
-                ButtonSegment<int>(
-                  value: 0,
-                  label: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text('到期当天', maxLines: 1, softWrap: false),
-                  ),
-                ),
-                ButtonSegment<int>(
-                  value: 1,
-                  label: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text('提前 1 天', maxLines: 1, softWrap: false),
-                  ),
-                ),
-                ButtonSegment<int>(
-                  value: 3,
-                  label: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text('提前 3 天', maxLines: 1, softWrap: false),
-                  ),
-                ),
-              ],
-              selected: <int>{_advanceDaysMode},
-              onSelectionChanged: _submitting
-                  ? null
-                  : (selection) {
-                      if (selection.isEmpty) return;
-                      setState(() {
-                        _advanceDaysMode = selection.first;
-                        _errorMessage = null;
-                      });
-                    },
+
+    return ListView(
+      key: const Key('due_schedule_subpage'),
+      primary: false,
+      padding: const EdgeInsets.fromLTRB(
+        kTallyPageHorizontalPadding,
+        10,
+        kTallyPageHorizontalPadding,
+        32,
+      ),
+      children: [
+        TallyOptionListPage<int>(
+          sectionTitle: '提前提醒时机',
+          scrollable: false,
+          popOnSelect: false,
+          padding: EdgeInsets.zero,
+          selectedValue: _advanceDaysMode,
+          options: [
+            TallyOptionItem<int>(
+              key: const Key('due_advance_days_option_0'),
+              value: 0,
+              label: '到期当天',
+              subtitle: '仅在还款日或到期日当天发送一次提醒',
+              enabled: !_submitting,
             ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            _advanceDaysMode == 0
-                ? '仅在还款日或到期日当天发送一次提醒'
-                : '将在提前 $_advanceDaysMode 天与到期日当天各提醒一次',
-            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            '统一提醒时间（24 小时制）',
-            style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              SizedBox(
-                width: isDesktop ? 84 : 68,
-                child: TextField(
-                  key: const Key('due_hour_input'),
-                  controller: _hourController,
-                  enabled: !_submitting,
-                  keyboardType: TextInputType.number,
-                  textAlign: TextAlign.center,
-                  inputFormatters: [
-                    FilteringTextInputFormatter.digitsOnly,
-                    LengthLimitingTextInputFormatter(2),
-                  ],
-                  decoration: isDesktop
-                      ? const InputDecoration(labelText: '时')
-                      : const InputDecoration(labelText: '时', isDense: true),
-                  onChanged: (_) {
-                    if (_errorMessage != null) {
-                      setState(() => _errorMessage = null);
-                    }
-                  },
-                ),
-              ),
-              Padding(
-                padding: EdgeInsets.symmetric(horizontal: isDesktop ? 10 : 8),
-                child: Text(
-                  ':',
-                  style: TextStyle(
-                    fontSize: isDesktop ? 20 : 18,
-                    fontWeight: FontWeight.bold,
+            TallyOptionItem<int>(
+              key: const Key('due_advance_days_option_1'),
+              value: 1,
+              label: '提前 1 天',
+              subtitle: '将在提前 1 天与到期日当天各提醒一次',
+              enabled: !_submitting,
+            ),
+            TallyOptionItem<int>(
+              key: const Key('due_advance_days_option_3'),
+              value: 3,
+              label: '提前 3 天',
+              subtitle: '将在提前 3 天与到期日当天各提醒一次',
+              enabled: !_submitting,
+            ),
+          ],
+          onSelected: (mode) {
+            setState(() {
+              _advanceDaysMode = mode;
+              _errorMessage = null;
+            });
+          },
+        ),
+        const SizedBox(height: 16),
+        TallySettingsSection.cards(
+          title: '统一提醒时间（24 小时制）',
+          cards: [
+            TallySettingsCard.child(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Flexible(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minWidth: 52,
+                              maxWidth: isDesktop ? 84 : 72,
+                            ),
+                            child: TextField(
+                              key: const Key('due_hour_input'),
+                              controller: _hourController,
+                              enabled: !_submitting,
+                              keyboardType: TextInputType.number,
+                              textAlign: TextAlign.center,
+                              inputFormatters: [
+                                FilteringTextInputFormatter.digitsOnly,
+                                LengthLimitingTextInputFormatter(2),
+                              ],
+                              decoration: isDesktop
+                                  ? const InputDecoration(labelText: '时')
+                                  : const InputDecoration(
+                                      labelText: '时',
+                                      isDense: true,
+                                    ),
+                              onChanged: (_) {
+                                if (_errorMessage != null) {
+                                  setState(() => _errorMessage = null);
+                                }
+                              },
+                            ),
+                          ),
+                        ),
+                        Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: isDesktop ? 10 : 8,
+                          ),
+                          child: Text(
+                            ':',
+                            style: TextStyle(
+                              fontSize: isDesktop ? 20 : 18,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        Flexible(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minWidth: 52,
+                              maxWidth: isDesktop ? 84 : 72,
+                            ),
+                            child: TextField(
+                              key: const Key('due_minute_input'),
+                              controller: _minuteController,
+                              enabled: !_submitting,
+                              keyboardType: TextInputType.number,
+                              textAlign: TextAlign.center,
+                              inputFormatters: [
+                                FilteringTextInputFormatter.digitsOnly,
+                                LengthLimitingTextInputFormatter(2),
+                              ],
+                              decoration: isDesktop
+                                  ? const InputDecoration(labelText: '分')
+                                  : const InputDecoration(
+                                      labelText: '分',
+                                      isDense: true,
+                                    ),
+                              onChanged: (_) {
+                                if (_errorMessage != null) {
+                                  setState(() => _errorMessage = null);
+                                }
+                              },
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 8),
+                  IconButton(
+                    key: const Key('due_clock_picker_button'),
+                    icon: const Icon(Icons.access_time),
+                    tooltip: '拨盘选择时间',
+                    onPressed: _submitting
+                        ? null
+                        : () => unawaited(_pickViaSystemClock()),
+                  ),
+                ],
               ),
-              SizedBox(
-                width: isDesktop ? 84 : 68,
-                child: TextField(
-                  key: const Key('due_minute_input'),
-                  controller: _minuteController,
-                  enabled: !_submitting,
-                  keyboardType: TextInputType.number,
-                  textAlign: TextAlign.center,
-                  inputFormatters: [
-                    FilteringTextInputFormatter.digitsOnly,
-                    LengthLimitingTextInputFormatter(2),
-                  ],
-                  decoration: isDesktop
-                      ? const InputDecoration(labelText: '分')
-                      : const InputDecoration(labelText: '分', isDense: true),
-                  onChanged: (_) {
-                    if (_errorMessage != null) {
-                      setState(() => _errorMessage = null);
-                    }
-                  },
-                ),
-              ),
-              const Spacer(),
-              IconButton(
-                key: const Key('due_clock_picker_button'),
-                icon: const Icon(Icons.access_time),
-                tooltip: '拨盘选择时间',
-                onPressed: _submitting
-                    ? null
-                    : () => unawaited(_pickViaSystemClock()),
-              ),
-            ],
-          ),
-          if (_errorMessage != null) ...[
-            const SizedBox(height: 10),
-            Text(
+            ),
+          ],
+        ),
+        if (_errorMessage != null) ...[
+          const SizedBox(height: 10),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text(
               _errorMessage!,
               key: const Key('due_schedule_dialog_error'),
               style: TextStyle(color: scheme.error, fontSize: 13),
             ),
-          ],
+          ),
         ],
-      ),
-      actions: [
-        TallySoftButton(
-          key: const Key('cancel_due_schedule_button'),
-          onPressed: _submitting ? null : () => Navigator.pop(context, false),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          key: const Key('save_due_schedule_button'),
-          onPressed: _submitting ? null : () => unawaited(_save()),
-          child: Text(_submitting ? '保存中…' : '保存'),
+        const SizedBox(height: 20),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton(
+            key: const Key('save_due_schedule_button'),
+            onPressed: _submitting ? null : () => unawaited(_save()),
+            child: Text(_submitting ? '保存中…' : '保存'),
+          ),
         ),
       ],
     );

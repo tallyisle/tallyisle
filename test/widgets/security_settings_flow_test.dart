@@ -15,6 +15,7 @@ import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/app_lock_rules.dart';
 import 'package:tallyisle/domain/rules/app_settings_rules.dart';
 import 'package:tallyisle/features/common/common.dart';
+import 'package:tallyisle/features/common/desktop_modal_page.dart';
 import 'package:tallyisle/features/receipt/diy_toolbar_settings_page.dart';
 import 'package:tallyisle/features/security/app_lock_gate.dart';
 import 'package:tallyisle/features/security/app_lock_providers.dart';
@@ -317,15 +318,49 @@ void main() {
 
       expect(find.textContaining('已启用 6 位加盐哈希密码保护'), findsOneWidget);
 
+      // No leading decorative icons and '立即锁定' action row has no chevron.
+      expect(find.byIcon(Icons.lock), findsNothing);
+      expect(find.byIcon(Icons.lock_open), findsNothing);
+      expect(find.byIcon(Icons.fingerprint), findsNothing);
+      expect(find.byIcon(Icons.password_outlined), findsNothing);
+      expect(find.byIcon(Icons.phonelink_lock_outlined), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('app_lock_lock_now_button')),
+          matching: find.byIcon(Icons.chevron_right_rounded),
+        ),
+        findsNothing,
+      );
+
       // Biometric switch is disabled because platform reports unsupportedPlatform
-      final bioSwitch = tester.widget<SwitchListTile>(
+      final bioSwitch = tester.widget<Switch>(
         find.byKey(const Key('app_lock_biometric_switch')),
       );
       expect(bioSwitch.onChanged, isNull);
 
-      // Select 60s timeout
+      // Push inline timeout sub-page, verify Esc pops sub-page without leaving page,
+      // then push again and select 60s timeout (auto-pops back to root).
+      await tester.tap(find.byKey(const Key('app_lock_timeout_row')));
+      await settle(tester);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsOneWidget);
+      expect(find.byKey(const Key('app_lock_timeout_60')), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settle(tester);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsNothing);
+      expect(find.byKey(const Key('app_lock_timeout_row')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('app_lock_timeout_row')));
+      await settle(tester);
       await tester.tap(find.byKey(const Key('app_lock_timeout_60')));
       await settle(tester);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('app_lock_timeout_row')),
+          matching: find.text(lockTimeoutLabel(60)),
+        ),
+        findsOneWidget,
+      );
 
       // Disable App Lock with current PIN verification
       await tester.tap(find.byKey(const Key('app_lock_enable_switch')));
@@ -379,16 +414,15 @@ void main() {
         find.byKey(const Key('setting_record_budget_mode_segmented')),
         findsNothing,
       );
-
-      // 4x2 theme swatch grid uses concise labels ('海岛青' & '自定义').
-      expect(find.byKey(const Key('theme_swatch_grid')), findsOneWidget);
-      expect(find.text('海岛青'), findsOneWidget);
-      expect(find.text('海岛青（默认）'), findsNothing);
-      expect(find.text('自定义'), findsOneWidget);
-      expect(find.textContaining('自定义 #'), findsNothing);
-      for (final preset in themeSeedPresets) {
-        expect(find.byKey(Key('theme_preset_${preset.hex}')), findsOneWidget);
-      }
+      // Root SettingsPage uses pure switch/nav cards with zero SegmentedButtons.
+      expect(find.byType(SegmentedButton<int>), findsNothing);
+      expect(
+        find.byType(SegmentedButton<AppThemeModePreference>),
+        findsNothing,
+      );
+      expect(find.text('首页与启动'), findsOneWidget);
+      expect(find.text('记账偏好'), findsOneWidget);
+      expect(find.text('外观与主题'), findsOneWidget);
 
       // Toggle showBalanceChangeRecordOnHome ON, showBadgeDots OFF, launchToQuickRecord ON
       final badgeSwitchFinder = find.byKey(
@@ -396,7 +430,7 @@ void main() {
       );
       expect(badgeSwitchFinder, findsOneWidget);
       expect(find.text('显示角标红点'), findsOneWidget);
-      expect(tester.widget<SwitchListTile>(badgeSwitchFinder).value, isTrue);
+      expect(tester.widget<Switch>(badgeSwitchFinder).value, isTrue);
 
       final quickLaunchSwitchFinder = find.byKey(
         const Key('setting_launch_quick_record_switch'),
@@ -404,10 +438,7 @@ void main() {
       expect(quickLaunchSwitchFinder, findsOneWidget);
       expect(find.text('启动时直接打开记账页'), findsOneWidget);
       expect(find.textContaining('默认关闭'), findsNothing);
-      expect(
-        tester.widget<SwitchListTile>(quickLaunchSwitchFinder).value,
-        isFalse,
-      );
+      expect(tester.widget<Switch>(quickLaunchSwitchFinder).value, isFalse);
 
       await tester.tap(
         find.byKey(const Key('setting_show_balance_change_switch')),
@@ -415,22 +446,70 @@ void main() {
       await settle(tester);
       await tester.tap(badgeSwitchFinder);
       await settle(tester);
-      expect(tester.widget<SwitchListTile>(badgeSwitchFinder).value, isFalse);
+      expect(tester.widget<Switch>(badgeSwitchFinder).value, isFalse);
 
       await tester.tap(quickLaunchSwitchFinder);
       await settle(tester);
+      expect(tester.widget<Switch>(quickLaunchSwitchFinder).value, isTrue);
+
+      // Default record type inline sub-page: push, select 收入, auto-pops back
+      await tester.tap(
+        find.byKey(const Key('setting_default_record_type_segmented')),
+      );
+      await settle(tester);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsOneWidget);
+      await tester.tap(find.byKey(const Key('default_record_type_income')));
+      await settle(tester);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsNothing);
       expect(
-        tester.widget<SwitchListTile>(quickLaunchSwitchFinder).value,
-        isTrue,
+        find.descendant(
+          of: find.byKey(const Key('setting_default_record_type_segmented')),
+          matching: find.text('收入'),
+        ),
+        findsOneWidget,
       );
 
-      // Apply custom theme hex #6A1B9A and verify 38dp live preview updates
+      // Theme mode inline sub-page: push, verify Esc pops without saving, then select 深色
+      await tester.tap(find.byKey(const Key('setting_theme_mode_segmented')));
+      await settle(tester);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settle(tester);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsNothing);
+
+      await tester.tap(find.byKey(const Key('setting_theme_mode_segmented')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('theme_mode_option_dark')));
+      await settle(tester);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsNothing);
+
+      // Push inline 主题配色 sub-page (zero stacked dialogs!): verify 4x2 swatch grid & inline hex input
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('setting_theme_color_row')),
+          matching: find.text('海岛青'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('setting_theme_color_row')));
+      await settle(tester);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsOneWidget);
+      expect(find.byKey(const Key('theme_swatch_grid')), findsOneWidget);
+      expect(find.text('海岛青'), findsOneWidget);
+      expect(find.text('海岛青（默认）'), findsNothing);
+      expect(find.text('自定义'), findsOneWidget);
+      for (final preset in themeSeedPresets) {
+        expect(find.byKey(Key('theme_preset_${preset.hex}')), findsOneWidget);
+      }
+
+      // Tap 自定义 focuses inline hex input (no dialog pushed!), verify 38dp live preview updates
       await tester.tap(find.byKey(const Key('theme_custom_hex_chip')));
       await settle(tester);
+      expect(find.byType(Dialog), findsNothing);
       expect(find.byKey(const Key('theme_custom_hex_preview')), findsOneWidget);
       await tester.enterText(
         find.byKey(const Key('theme_custom_hex_input')),
-        '#6a1b9a',
+        '#8e24aa',
       );
       await tester.pump();
       final previewDecoration =
@@ -440,17 +519,31 @@ void main() {
                   )
                   .decoration!
               as BoxDecoration;
-      expect(previewDecoration.color, const Color(0xFF6A1B9A));
+      expect(previewDecoration.color, const Color(0xFF8E24AA));
       await tester.tap(
         find.byKey(const Key('theme_custom_hex_confirm_button')),
       );
       await settle(tester);
 
+      // Pop inline theme color sub-page back via ← button and verify root value updates
+      await tester.tap(find.byKey(kTallyInlineBackButtonKey));
+      await settle(tester);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('setting_theme_color_row')),
+          matching: find.text('自定义 #8E24AA'),
+        ),
+        findsOneWidget,
+      );
+
       final persisted = await tester.runAsync(settingsService.getSettings);
       expect(persisted!.showBalanceChangeRecordOnHome, isTrue);
       expect(persisted.showBadgeDots, isFalse);
       expect(persisted.launchToQuickRecord, isTrue);
-      expect(persisted.themeSeedHex, '6A1B9A');
+      expect(persisted.defaultRecordType, RecordType.income);
+      expect(persisted.themeMode, AppThemeModePreference.dark);
+      expect(persisted.themeSeedHex, '8E24AA');
 
       // Reset defaults on SettingsPage preserves budget hint settings owned by DIY toolbar
       final resetBtn = find.byKey(const Key('setting_reset_defaults_button'));
@@ -822,8 +915,6 @@ void main() {
         ]) {
           expect(find.byIcon(removedIcon), findsNothing);
         }
-        // Only the custom swatch corner badge uses Icons.palette_outlined.
-        expect(find.byIcon(Icons.palette_outlined), findsOneWidget);
 
         for (final switchKey in const <Key>[
           Key('setting_show_asset_banner_switch'),
@@ -832,16 +923,14 @@ void main() {
           Key('setting_show_badge_dots_switch'),
           Key('setting_launch_quick_record_switch'),
         ]) {
-          final tile = tester.widget<SwitchListTile>(find.byKey(switchKey));
-          expect(tile.secondary, isNull);
+          expect(find.byKey(switchKey), findsOneWidget);
+          expect(tester.widget<Switch>(find.byKey(switchKey)), isA<Switch>());
         }
 
-        // 2. DIY toolbar entry is a transparent flat ListTile with right chevron.
+        // 2. DIY toolbar entry is a TallyValueNavRow with right chevron.
         expect(find.byType(TallyFormTile), findsNothing);
         final diyTileFinder = find.byKey(const Key('nav_diy_toolbar_tile'));
         expect(diyTileFinder, findsOneWidget);
-        final diyListTile = tester.widget<ListTile>(diyTileFinder);
-        expect(diyListTile.tileColor, Colors.transparent);
         expect(
           find.descendant(
             of: diyTileFinder,
@@ -850,7 +939,11 @@ void main() {
           findsOneWidget,
         );
 
-        // 3. All 8 theme swatches are transparent (no nested gray box fill).
+        // 3. Push into inline 主题配色 sub-page: all 8 theme swatches are transparent (no nested gray box fill).
+        await tester.tap(find.byKey(const Key('setting_theme_color_row')));
+        await settle(tester);
+        // Only the custom swatch corner badge uses Icons.palette_outlined.
+        expect(find.byIcon(Icons.palette_outlined), findsOneWidget);
         for (final preset in themeSeedPresets) {
           final swatch = find.byKey(Key('theme_preset_${preset.hex}'));
           final material = tester.widget<Material>(
@@ -868,7 +961,7 @@ void main() {
         expect(tester.takeException(), isNull);
       }
 
-      // 4. Verify exclusive same-color outer ring moves across preset & custom selection.
+      // 4. Verify exclusive same-color outer ring moves across preset & inline custom selection.
       final defaultSwatch = find.byKey(const Key('theme_preset_138EAA'));
       final forestSwatch = find.byKey(const Key('theme_preset_2E7D32'));
       final customSwatch = find.byKey(const Key('theme_custom_hex_chip'));
@@ -884,9 +977,10 @@ void main() {
       final afterPreset = await tester.runAsync(settingsService.getSettings);
       expect(afterPreset!.themeSeedHex, '2E7D32');
 
-      // Apply custom color #8E24AA -> custom swatch displays #8E24AA outer ring.
+      // Apply custom color #8E24AA inline -> custom swatch displays #8E24AA outer ring with no dialog.
       await tester.tap(customSwatch);
       await settle(tester);
+      expect(find.byType(Dialog), findsNothing);
       await tester.enterText(
         find.byKey(const Key('theme_custom_hex_input')),
         '#8E24AA',
@@ -901,6 +995,57 @@ void main() {
       expect(hasSelectionRing(customSwatch, const Color(0xFF8E24AA)), isTrue);
       final afterCustom = await tester.runAsync(settingsService.getSettings);
       expect(afterCustom!.themeSeedHex, '8E24AA');
+
+      // Verify Esc pops inline sub-page first inside a desktop centered modal before closing modal.
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey<String>('settings-modal-esc-scope'),
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: MaterialApp(
+            theme: ThemeData(
+              platform: TargetPlatform.linux,
+              useMaterial3: true,
+            ),
+            home: Builder(
+              builder: (ctx) => Scaffold(
+                body: Center(
+                  child: TextButton(
+                    key: const Key('open_settings_modal_btn'),
+                    onPressed: () => pushDesktopModalOrMaterialRoute<void>(
+                      ctx,
+                      maxWidth: 800,
+                      maxHeight: 720,
+                      child: const SettingsPage(),
+                    ),
+                    child: const Text('打开设置'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('open_settings_modal_btn')));
+      await settle(tester);
+      expect(find.byType(SettingsPage), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('setting_theme_color_row')));
+      await settle(tester);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsOneWidget);
+
+      // 1st Esc pops inline sub-page, keeping SettingsPage modal open.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settle(tester);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsNothing);
+      expect(find.byType(SettingsPage), findsOneWidget);
+
+      // 2nd Esc closes the centered modal dialog itself.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settle(tester);
+      expect(find.byType(SettingsPage), findsNothing);
 
       await closeCleanly();
     },

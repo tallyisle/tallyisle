@@ -573,9 +573,24 @@ void main() {
       expect(find.byKey(const Key('diy-up-tags')), findsNothing);
       expect(find.byKey(const Key('diy-down-tags')), findsNothing);
 
-      // Two-group split headers and fixed-switches card are present.
-      expect(find.text('工具栏项目（可拖拽排序）'), findsOneWidget);
+      // Section headers, caption, and zero leading decorative icons.
+      expect(find.text('工具栏项目（可拖拽排序）'), findsNothing);
+      expect(find.text('工具栏项目'), findsOneWidget);
       expect(find.text('账户与日期时间固定在工具栏最前常驻'), findsOneWidget);
+      expect(find.byIcon(Icons.sell_outlined), findsNothing);
+      expect(find.byIcon(Icons.photo_camera_back_outlined), findsNothing);
+      expect(find.byIcon(Icons.donut_small_outlined), findsNothing);
+
+      // Browse mode shows switches and hides drag handles; toggle button says '调整顺序'.
+      final reorderToggleBtn = find.byKey(
+        const Key('diy-toolbar-reorder-toggle-btn'),
+      );
+      expect(reorderToggleBtn, findsOneWidget);
+      expect(
+        find.descendant(of: reorderToggleBtn, matching: find.text('调整顺序')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('diy-drag-handle-images')), findsNothing);
 
       Switch switchFor(String key) =>
           tester.widget<Switch>(find.byKey(Key('diy-switch-$key')));
@@ -600,7 +615,18 @@ void main() {
       });
       await settle(tester);
 
-      // Mobile long-press drag reorder on the 7-item sortable pill group (move images above tags).
+      // Enter in-place reorder mode (zero popups!) -> morphs switches into drag handles.
+      await tester.tap(reorderToggleBtn);
+      await settle(tester);
+      expect(find.byType(Dialog), findsNothing);
+      expect(
+        find.descendant(of: reorderToggleBtn, matching: find.text('完成')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('diy-drag-handle-images')), findsOneWidget);
+      expect(find.byKey(const Key('diy-switch-tags')), findsNothing);
+
+      // Mobile long-press drag reorder on the 7-item sortable card (move images above tags).
       final rowImages = find.byKey(const ValueKey('diy-row-images'));
       final rowTags = find.byKey(const ValueKey('diy-row-tags'));
       final dragStart = tester.getCenter(rowImages);
@@ -614,6 +640,15 @@ void main() {
       await dragGesture.up();
       await settle(tester);
 
+      // Exit reorder mode -> back to switches.
+      await tester.tap(reorderToggleBtn);
+      await settle(tester);
+      expect(
+        find.descendant(of: reorderToggleBtn, matching: find.text('调整顺序')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('diy-drag-handle-images')), findsNothing);
+
       await tester.tap(find.byKey(const Key('diy-switch-tags')));
       await settle(tester);
       expect(switchFor('tags').value, isFalse);
@@ -621,10 +656,10 @@ void main() {
       await tester.scrollUntilVisible(
         find.byKey(const Key('diy-switch-frequent_remarks')),
         160,
-        scrollable: find.byType(Scrollable).last,
+        scrollable: find.byType(Scrollable).first,
       );
       await settle(tester);
-      expect(find.text('记账辅助开关'), findsOneWidget);
+      expect(find.text('记账辅助'), findsOneWidget);
       expect(find.text('记账辅助开关（固定位置无需排序）'), findsNothing);
       expect(find.byKey(const Key('diy-fixed-switches-card')), findsOneWidget);
       for (final fixedKey in const <String>[
@@ -644,7 +679,7 @@ void main() {
       await tester.scrollUntilVisible(
         find.byKey(const Key('diy-switch-keypad_mul_div')),
         160,
-        scrollable: find.byType(Scrollable).last,
+        scrollable: find.byType(Scrollable).first,
       );
       await settle(tester);
       expect(switchFor('keypad_mul_div').value, isFalse);
@@ -656,11 +691,11 @@ void main() {
       await tester.scrollUntilVisible(
         find.byKey(const Key('diy-switch-auto_select_first_cat')),
         160,
-        scrollable: find.byType(Scrollable).last,
+        scrollable: find.byType(Scrollable).first,
       );
       await settle(tester);
       expect(find.text('默认选中首个分类'), findsOneWidget);
-      expect(find.byIcon(Icons.category_outlined), findsWidgets);
+      expect(find.byIcon(Icons.category_outlined), findsNothing);
       expect(switchFor('auto_select_first_cat').value, isFalse);
 
       await tester.tap(
@@ -669,29 +704,35 @@ void main() {
       await settle(tester);
       expect(switchFor('auto_select_first_cat').value, isTrue);
 
-      // Budget hint switch & mode segmented control live at the end of 记账辅助开关.
-      final budgetModeSeg = find.byKey(
-        const Key('setting_record_budget_mode_segmented'),
+      // Budget hint is a merged TallyValueNavRow pushing inline TallyOptionListPage.
+      final budgetHintRow = find.byKey(
+        const Key('setting_show_record_budget_hint_switch'),
       );
       await tester.scrollUntilVisible(
-        budgetModeSeg,
+        budgetHintRow,
         160,
-        scrollable: find.byType(Scrollable).last,
+        scrollable: find.byType(Scrollable).first,
       );
+      await settle(tester);
+      expect(budgetHintRow, findsOneWidget);
+      expect(find.text('预算提示'), findsOneWidget);
+      await tester.tap(budgetHintRow);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('budget_hint_option_yearly')));
       await settle(tester);
       expect(
-        find.byKey(const Key('setting_show_record_budget_hint_switch')),
+        find.descendant(of: budgetHintRow, matching: find.text('年预算')),
         findsOneWidget,
       );
-      await tester.tap(
-        find.descendant(of: budgetModeSeg, matching: find.text('年预算')),
-      );
+
+      await tester.tap(budgetHintRow);
       await settle(tester);
-      await tester.tap(
-        find.byKey(const Key('setting_show_record_budget_hint_switch')),
-      );
+      await tester.tap(find.byKey(const Key('budget_hint_option_off')));
       await settle(tester);
-      expect(budgetModeSeg, findsNothing);
+      expect(
+        find.descendant(of: budgetHintRow, matching: find.text('已关闭')),
+        findsOneWidget,
+      );
 
       final appSettingsService = AppSettingsService(db);
       final appSettingsBeforeReset = await tester.runAsync(
@@ -732,10 +773,7 @@ void main() {
 
       await tester.tap(find.byKey(const Key('diy-toolbar-reset-btn')));
       await settle(tester);
-      await tester.drag(
-        find.byKey(const Key('diy-toolbar-list')),
-        const Offset(0, 3000),
-      );
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, 3000));
       await settle(tester);
       expect(switchFor('tags').value, isTrue);
 

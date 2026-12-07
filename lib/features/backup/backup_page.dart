@@ -629,20 +629,22 @@ class _BackupPageState extends ConsumerState<BackupPage>
     }
   }
 
-  Future<void> _handleRenameSyncDevice(CloudSyncSettings current) async {
-    final nextName = await showTallyAdaptiveSheetOrDialog<String?>(
-      context: context,
-      builder: (_) => _RenameSyncDeviceDialog(initialName: current.deviceName),
-    );
-    if (nextName == null || !mounted) return;
+  Future<bool> _saveSyncDeviceName(String nextName) async {
+    final trimmed = nextName.trim();
+    if (trimmed.isEmpty) {
+      _showMessage('设备名称不能为空');
+      return false;
+    }
     try {
       final service = await ref.read(tallyBackupServiceProvider.future);
-      await service.updateSyncDeviceName(nextName);
-      if (!mounted) return;
+      await service.updateSyncDeviceName(trimmed);
+      if (!mounted) return false;
       ref.invalidate(cloudSyncSettingsProvider);
-      _showMessage('已更新本机标识：${nextName.trim()}');
+      _showMessage('已更新本机标识：$trimmed');
+      return true;
     } catch (e) {
       _showMessage(safeMessage(e));
+      return false;
     }
   }
 
@@ -1336,7 +1338,7 @@ class _BackupPageState extends ConsumerState<BackupPage>
         isPageBusy: _busy,
         onToggleIncludeAttachments: _toggleIncludeAttachments,
         onUpdateQuickEntryVisibility: _updateQuickEntryVisibility,
-        onRenameSyncDevice: _handleRenameSyncDevice,
+        onSaveSyncDeviceName: _saveSyncDeviceName,
         onToggleAutoSync: _toggleAutoSync,
         onUpdateCloudSyncTriggers: _updateCloudSyncTriggers,
         onUpdateLocalAutoBackupPolicy: _updateLocalAutoBackupPolicy,
@@ -2379,7 +2381,7 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
     required this.isPageBusy,
     required this.onToggleIncludeAttachments,
     required this.onUpdateQuickEntryVisibility,
-    required this.onRenameSyncDevice,
+    required this.onSaveSyncDeviceName,
     required this.onToggleAutoSync,
     required this.onUpdateCloudSyncTriggers,
     required this.onUpdateLocalAutoBackupPolicy,
@@ -2391,7 +2393,7 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
   final Future<void> Function(bool value) onToggleIncludeAttachments;
   final Future<void> Function({bool? showHome, bool? showMe})
   onUpdateQuickEntryVisibility;
-  final Future<void> Function(CloudSyncSettings current) onRenameSyncDevice;
+  final Future<bool> Function(String nextName) onSaveSyncDeviceName;
   final Future<void> Function(bool value) onToggleAutoSync;
   final Future<void> Function({
     bool? syncOnStartup,
@@ -2406,17 +2408,28 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
   onUpdateLocalAutoBackupPolicy;
   final Future<void> Function(bool value) onToggleAutoBackup;
 
-  static Widget _singleLineText(String text) => FittedBox(
-    fit: BoxFit.scaleDown,
-    child: Text(text, maxLines: 1, softWrap: false),
-  );
-
   static String _formatIntervalMinutes(int minutes) {
     if (minutes >= 60 && minutes % 60 == 0) {
       return '${minutes ~/ 60} 小时';
     }
     return '$minutes 分钟';
   }
+
+  static CloudSyncSettings _readSyncSettings(
+    WidgetRef ref,
+    WebDavConfig davConfig,
+  ) =>
+      ref.watch(cloudSyncSettingsProvider).value ??
+      CloudSyncSettings(
+        backend: davConfig.isConfigured
+            ? CloudBackendType.webdav
+            : CloudBackendType.none,
+        deviceId: 'pending',
+      );
+
+  static LocalAutoBackupPolicy _readLocalPolicy(WidgetRef ref) => ref
+      .watch(localAutoBackupPolicyProvider)
+      .maybeWhen(data: (p) => p, orElse: () => LocalAutoBackupPolicy.defaults);
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -2431,20 +2444,8 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
     final s3Config = ref
         .watch(s3ConfigProvider)
         .maybeWhen(data: (c) => c, orElse: S3Config.unconfigured);
-    final syncSettings =
-        ref.watch(cloudSyncSettingsProvider).value ??
-        CloudSyncSettings(
-          backend: davConfig.isConfigured
-              ? CloudBackendType.webdav
-              : CloudBackendType.none,
-          deviceId: 'pending',
-        );
-    final localPolicy = ref
-        .watch(localAutoBackupPolicyProvider)
-        .maybeWhen(
-          data: (p) => p,
-          orElse: () => LocalAutoBackupPolicy.defaults,
-        );
+    final syncSettings = _readSyncSettings(ref, davConfig);
+    final localPolicy = _readLocalPolicy(ref);
     final serviceSyncing =
         ref.watch(cloudSyncInProgressProvider).value ?? false;
     final effectiveBusy = isPageBusy || serviceSyncing;
@@ -2465,117 +2466,16 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
       CloudBackendType.webdav => davConfig.autoBackupEnabled,
       CloudBackendType.none => false,
     };
+    final showCloudSubTriggers =
+        isActiveCloudReady && syncSettings.autoSyncEnabled;
 
-    final cloudIdleOptions = <int>{
-      ...autoIdleMinutesChoices,
-      syncSettings.idleMinutes,
-    }.toList()..sort();
-    final cloudScheduleOptions = <int>{
-      ...cloudScheduleIntervalMinutesChoices,
-      syncSettings.scheduleIntervalMinutes,
-    }.toList()..sort();
-    final localKeepOptions = <int>{
-      ...localBackupKeepCountChoices,
-      localPolicy.keepCount,
-    }.toList()..sort();
-    final localIdleOptions = <int>{
-      ...autoIdleMinutesChoices,
-      localPolicy.idleMinutes,
-    }.toList()..sort();
-    final localScheduleOptions = <int>{
-      ...localScheduleIntervalMinutesChoices,
-      localPolicy.scheduleIntervalMinutes,
-    }.toList()..sort();
-
-    final sectionTitleStyle = theme.textTheme.titleSmall?.copyWith(
-      fontWeight: FontWeight.w600,
-      color: scheme.primary,
-    );
-
-    return TallyModalScaffold(
+    return TallyInlineStackModal(
       key: const Key('backup_strategy_sheet'),
-      title: '同步与备份策略',
-      body: Column(
+      rootTitle: '同步与备份策略',
+      bodyBuilder: (_) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          // 1. 备份内容与移动端入口
-          Text(
-            effectiveIsDesktop ? '备份内容' : '备份内容与移动端入口',
-            style: sectionTitleStyle,
-          ),
-          const SizedBox(height: 6),
-          SwitchListTile(
-            key: const Key('include_attachments_switch'),
-            contentPadding: EdgeInsets.zero,
-            dense: effectiveIsDesktop ? null : true,
-            title: const Text('包含账单图片附件'),
-            subtitle: Text(
-              effectiveIncludeAttachments
-                  ? '打包全部 22 张业务表及原图附件并写入 SHA-256 校验清单'
-                  : '纯数据轻量备份（仅打包 22 张业务表，不含图片附件）',
-            ),
-            value: effectiveIncludeAttachments,
-            onChanged: effectiveBusy ? null : onToggleIncludeAttachments,
-          ),
-          if (!effectiveIsDesktop) ...[
-            const SizedBox(height: 8),
-            Material(
-              key: const Key('quick_entry_visibility_card'),
-              color: tallyNestedSurfaceColor(scheme),
-              borderRadius: BorderRadius.circular(kTallyNestedRadius),
-              clipBehavior: Clip.antiAlias,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '快捷入口显示',
-                      style: theme.textTheme.labelLarge?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '开启后在移动端对应页面顶部显示一键同步与本地备份入口。',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                    SwitchListTile(
-                      key: const Key('backup_show_home_quick_entry_switch'),
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      title: const Text('明细页顶栏快捷按钮'),
-                      subtitle: const Text('在明细页右上角显示同步与备份图标按钮'),
-                      value: syncSettings.showHomeQuickEntry,
-                      onChanged: effectiveBusy
-                          ? null
-                          : (v) => onUpdateQuickEntryVisibility(showHome: v),
-                    ),
-                    SwitchListTile(
-                      key: const Key('backup_show_me_quick_entry_switch'),
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      title: const Text('更多页顶部快捷卡片'),
-                      subtitle: const Text('在更多页顶部常驻一键同步与备份卡片'),
-                      value: syncSettings.showMeQuickEntry,
-                      onChanged: effectiveBusy
-                          ? null
-                          : (v) => onUpdateQuickEntryVisibility(showMe: v),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-
-          const SizedBox(height: 16),
-
-          // 2. 云同步设备与自动触发策略
-          Text('云同步设备与自动触发策略', style: sectionTitleStyle),
-          const SizedBox(height: 8),
           Container(
             key: const Key('cloud_sync_single_device_notice'),
             padding: const EdgeInsets.all(10),
@@ -2619,254 +2519,417 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
               ],
             ),
           ),
-          const SizedBox(height: 10),
-          Row(
-            key: const Key('cloud_sync_device_name_row'),
-            children: [
-              Icon(
-                Icons.devices_outlined,
-                size: 16,
-                color: scheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  '本机标识：${syncSettings.deviceName}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall,
-                ),
-              ),
-              const SizedBox(width: 8),
-              TallySoftButton(
-                key: const Key('edit_sync_device_name_button'),
-                compact: true,
-                onPressed: effectiveBusy
-                    ? null
-                    : () => onRenameSyncDevice(syncSettings),
-                child: _singleLineText('修改名称'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          SwitchListTile(
-            key: const Key('auto_cloud_sync_switch'),
-            contentPadding: EdgeInsets.zero,
-            dense: isDesktop ? null : true,
-            title: const Text('自动多端同步策略'),
-            subtitle: const Text('按需独立开启各自动同步时机，未开启时不会后台联网'),
-            value: syncSettings.autoSyncEnabled,
-            onChanged: !effectiveBusy && isActiveCloudReady
-                ? onToggleAutoSync
-                : null,
-          ),
-          SwitchListTile(
-            key: const Key('cloud_sync_trigger_startup'),
-            contentPadding: EdgeInsets.zero,
-            dense: isDesktop ? null : true,
-            title: const Text('启动 / 窗口激活时自动同步'),
-            subtitle: const Text('桌面获焦或回到前台时自动拉取或推送，预防多端陈旧冲突'),
-            value: syncSettings.syncOnStartup,
-            onChanged: !effectiveBusy && isActiveCloudReady
-                ? (v) => onUpdateCloudSyncTriggers(syncOnStartup: v)
-                : null,
-          ),
-          SwitchListTile(
-            key: const Key('cloud_sync_trigger_exit'),
-            contentPadding: EdgeInsets.zero,
-            dense: isDesktop ? null : true,
-            title: const Text('退出 / 切入后台时自动同步'),
-            subtitle: const Text('切入后台或桌面关窗时自动同步（超时 5 秒自动跳过，断网不影响关窗）'),
-            value: syncSettings.syncOnExit,
-            onChanged: !effectiveBusy && isActiveCloudReady
-                ? (v) => onUpdateCloudSyncTriggers(syncOnExit: v)
-                : null,
-          ),
-          SwitchListTile(
-            key: const Key('cloud_sync_trigger_idle'),
-            contentPadding: EdgeInsets.zero,
-            dense: isDesktop ? null : true,
-            title: const Text('记账变更静置后自动同步'),
-            subtitle: const Text('连续记账结束后静置指定时长合并推送一次'),
-            value: syncSettings.syncOnIdle,
-            onChanged: !effectiveBusy && isActiveCloudReady
-                ? (v) => onUpdateCloudSyncTriggers(syncOnIdle: v)
-                : null,
-          ),
-          Padding(
-            padding: EdgeInsets.only(top: isDesktop ? 6 : 0, bottom: 8),
-            child: TallySelectField<int>(
-              key: const Key('cloud_sync_idle_minutes_selector'),
-              label: '记账静置同步等待时长',
-              value: syncSettings.idleMinutes,
-              enabled: !effectiveBusy,
-              options: [
-                for (final m in cloudIdleOptions)
-                  TallySelectOption<int>(value: m, label: '$m 分钟'),
-              ],
-              onChanged: effectiveBusy
-                  ? null
-                  : (val) => onUpdateCloudSyncTriggers(idleMinutes: val),
-            ),
-          ),
-          SwitchListTile(
-            key: const Key('cloud_sync_trigger_schedule'),
-            contentPadding: EdgeInsets.zero,
-            dense: isDesktop ? null : true,
-            title: const Text('定时周期自动同步'),
-            subtitle: const Text('应用运行期间按固定间隔自动检查同步'),
-            value: syncSettings.syncOnSchedule,
-            onChanged: !effectiveBusy && isActiveCloudReady
-                ? (v) => onUpdateCloudSyncTriggers(syncOnSchedule: v)
-                : null,
-          ),
-          Padding(
-            padding: EdgeInsets.only(top: isDesktop ? 6 : 0, bottom: 4),
-            child: TallySelectField<int>(
-              key: const Key('cloud_sync_schedule_interval_selector'),
-              label: '定时自动同步周期',
-              value: syncSettings.scheduleIntervalMinutes,
-              enabled: !effectiveBusy,
-              options: [
-                for (final m in cloudScheduleOptions)
-                  TallySelectOption<int>(
-                    value: m,
-                    label: _formatIntervalMinutes(m),
-                  ),
-              ],
-              onChanged: effectiveBusy
-                  ? null
-                  : (val) =>
-                        onUpdateCloudSyncTriggers(scheduleIntervalMinutes: val),
-            ),
-          ),
-
           const SizedBox(height: 16),
 
-          // 3. 自动备份与保留策略
-          Text('自动备份与保留策略', style: sectionTitleStyle),
-          const SizedBox(height: 8),
-          TallySelectField<int>(
-            key: const Key('local_backup_keep_count_selector'),
-            label: '本地备份保留份数',
-            value: localPolicy.keepCount,
-            enabled: !effectiveBusy,
-            options: [
-              for (final n in localKeepOptions)
-                TallySelectOption<int>(value: n, label: '$n 份'),
+          // 1. 备份内容与入口
+          TallySettingsSection(
+            title: effectiveIsDesktop ? '备份内容' : '备份内容与入口',
+            children: [
+              TallySwitchRow(
+                switchKey: const Key('include_attachments_switch'),
+                title: '包含账单图片附件',
+                subtitle: effectiveIncludeAttachments
+                    ? '打包全部 22 张业务表及原图附件并写入 SHA-256 校验清单'
+                    : '纯数据轻量备份（仅打包 22 张业务表，不含图片附件）',
+                value: effectiveIncludeAttachments,
+                enabled: !effectiveBusy,
+                onChanged: effectiveBusy ? null : onToggleIncludeAttachments,
+              ),
+              if (!effectiveIsDesktop) ...[
+                TallySwitchRow(
+                  switchKey: const Key('backup_show_home_quick_entry_switch'),
+                  title: '明细页顶栏快捷按钮',
+                  subtitle: '在明细页右上角显示同步与备份图标按钮',
+                  value: syncSettings.showHomeQuickEntry,
+                  enabled: !effectiveBusy,
+                  onChanged: effectiveBusy
+                      ? null
+                      : (v) => onUpdateQuickEntryVisibility(showHome: v),
+                ),
+                TallySwitchRow(
+                  switchKey: const Key('backup_show_me_quick_entry_switch'),
+                  title: '更多页顶部快捷卡片',
+                  subtitle: '在更多页顶部常驻一键同步与备份卡片',
+                  value: syncSettings.showMeQuickEntry,
+                  enabled: !effectiveBusy,
+                  onChanged: effectiveBusy
+                      ? null
+                      : (v) => onUpdateQuickEntryVisibility(showMe: v),
+                ),
+              ],
             ],
-            onChanged: effectiveBusy
-                ? null
-                : (val) => onUpdateLocalAutoBackupPolicy(
-                    localPolicy.copyWith(keepCount: val),
-                  ),
           ),
-          const SizedBox(height: 4),
-          SwitchListTile(
-            key: const Key('local_backup_trigger_startup'),
-            contentPadding: EdgeInsets.zero,
-            dense: isDesktop ? null : true,
-            title: const Text('启动 App 时自动备份'),
-            subtitle: const Text('仅在本地账务数据有变更时生成新快照'),
-            value: localPolicy.backupOnStartup,
-            onChanged: effectiveBusy
-                ? null
-                : (v) => onUpdateLocalAutoBackupPolicy(
-                    localPolicy.copyWith(backupOnStartup: v),
+          const SizedBox(height: 16),
+
+          // 2. 云同步
+          TallySettingsSection.cards(
+            title: '云同步',
+            caption: !isActiveCloudReady ? '配置并启用 WebDAV 或 S3 后可开启自动云同步' : null,
+            cards: [
+              TallySettingsCard(
+                children: [
+                  TallySwitchRow(
+                    switchKey: const Key('auto_cloud_sync_switch'),
+                    title: '自动多端同步策略',
+                    subtitle: '按需独立开启各自动同步时机，未开启时不会后台联网',
+                    value: showCloudSubTriggers,
+                    enabled: !effectiveBusy && isActiveCloudReady,
+                    onChanged: !effectiveBusy && isActiveCloudReady
+                        ? onToggleAutoSync
+                        : null,
                   ),
-          ),
-          SwitchListTile(
-            key: const Key('local_backup_trigger_exit'),
-            contentPadding: EdgeInsets.zero,
-            dense: isDesktop ? null : true,
-            title: const Text('退出 / 切入后台时自动备份'),
-            subtitle: const Text('切入后台或关闭桌面窗口时保存变更快照'),
-            value: localPolicy.backupOnExit,
-            onChanged: effectiveBusy
-                ? null
-                : (v) => onUpdateLocalAutoBackupPolicy(
-                    localPolicy.copyWith(backupOnExit: v),
-                  ),
-          ),
-          SwitchListTile(
-            key: const Key('local_backup_trigger_idle'),
-            contentPadding: EdgeInsets.zero,
-            dense: isDesktop ? null : true,
-            title: const Text('记账变更静置后自动备份'),
-            subtitle: const Text('连续记账结束后静置指定分钟数自动打包备份'),
-            value: localPolicy.backupOnIdle,
-            onChanged: effectiveBusy
-                ? null
-                : (v) => onUpdateLocalAutoBackupPolicy(
-                    localPolicy.copyWith(backupOnIdle: v),
-                  ),
-          ),
-          Padding(
-            padding: EdgeInsets.only(top: isDesktop ? 6 : 0, bottom: 8),
-            child: TallySelectField<int>(
-              key: const Key('local_backup_idle_minutes_selector'),
-              label: '本地静置备份等待时长',
-              value: localPolicy.idleMinutes,
-              enabled: !effectiveBusy,
-              options: [
-                for (final m in localIdleOptions)
-                  TallySelectOption<int>(value: m, label: '$m 分钟'),
-              ],
-              onChanged: effectiveBusy
-                  ? null
-                  : (val) => onUpdateLocalAutoBackupPolicy(
-                      localPolicy.copyWith(idleMinutes: val),
+                  if (showCloudSubTriggers) ...[
+                    TallySwitchRow(
+                      switchKey: const Key('cloud_sync_trigger_startup'),
+                      title: '启动 / 窗口激活时自动同步',
+                      subtitle: '桌面获焦或回到前台时自动拉取或推送，预防多端陈旧冲突',
+                      value: syncSettings.syncOnStartup,
+                      enabled: !effectiveBusy && isActiveCloudReady,
+                      onChanged: !effectiveBusy && isActiveCloudReady
+                          ? (v) => onUpdateCloudSyncTriggers(syncOnStartup: v)
+                          : null,
                     ),
-            ),
-          ),
-          SwitchListTile(
-            key: const Key('local_backup_trigger_schedule'),
-            contentPadding: EdgeInsets.zero,
-            dense: isDesktop ? null : true,
-            title: const Text('定时周期自动备份'),
-            subtitle: const Text('距上次本地备份满设定周期且有数据变更时生成'),
-            value: localPolicy.backupOnSchedule,
-            onChanged: effectiveBusy
-                ? null
-                : (v) => onUpdateLocalAutoBackupPolicy(
-                    localPolicy.copyWith(backupOnSchedule: v),
-                  ),
-          ),
-          Padding(
-            padding: EdgeInsets.only(top: isDesktop ? 6 : 0, bottom: 4),
-            child: TallySelectField<int>(
-              key: const Key('local_backup_schedule_interval_selector'),
-              label: '本地定时备份周期',
-              value: localPolicy.scheduleIntervalMinutes,
-              enabled: !effectiveBusy,
-              options: [
-                for (final m in localScheduleOptions)
-                  TallySelectOption<int>(
-                    value: m,
-                    label: _formatIntervalMinutes(m),
-                  ),
-              ],
-              onChanged: effectiveBusy
-                  ? null
-                  : (val) => onUpdateLocalAutoBackupPolicy(
-                      localPolicy.copyWith(scheduleIntervalMinutes: val),
+                    TallySwitchRow(
+                      switchKey: const Key('cloud_sync_trigger_exit'),
+                      title: '退出 / 切入后台时自动同步',
+                      subtitle: '切入后台或桌面关窗时自动同步（超时 5 秒自动跳过，断网不影响关窗）',
+                      value: syncSettings.syncOnExit,
+                      enabled: !effectiveBusy && isActiveCloudReady,
+                      onChanged: !effectiveBusy && isActiveCloudReady
+                          ? (v) => onUpdateCloudSyncTriggers(syncOnExit: v)
+                          : null,
                     ),
-            ),
+                  ],
+                  TallySwitchRow(
+                    switchKey: const Key('auto_backup_switch'),
+                    title: '24 小时自动云端归档备份',
+                    subtitle: isActiveCloudReady
+                        ? '距上次云端备份满 24 小时且本地有新账单变动时自动上传'
+                        : '配置并启用 WebDAV 或 S3 后可开启自动云端归档',
+                    value: isActiveCloudReady && activeAutoBackupEnabled,
+                    enabled: !effectiveBusy && isActiveCloudReady,
+                    onChanged: !effectiveBusy && isActiveCloudReady
+                        ? onToggleAutoBackup
+                        : null,
+                  ),
+                ],
+              ),
+              TallySettingsCard(
+                children: [
+                  if (showCloudSubTriggers) ...[
+                    TallyValueNavRow(
+                      rowKey: const Key('cloud_sync_idle_minutes_selector'),
+                      title: '记账变更静置后自动同步',
+                      subtitle: '连续记账结束后静置指定时长合并推送一次',
+                      value: syncSettings.syncOnIdle
+                          ? '${syncSettings.idleMinutes} 分钟'
+                          : '已关闭',
+                      enabled: !effectiveBusy && isActiveCloudReady,
+                      subPageBuilder: (_) => TallyInlineSubPage(
+                        id: 'cloud-sync-idle',
+                        title: '记账变更静置后自动同步',
+                        builder: (_) => Consumer(
+                          builder: (context, ref, _) {
+                            final liveDav = ref
+                                .watch(webDavConfigProvider)
+                                .maybeWhen(
+                                  data: (c) => c,
+                                  orElse: WebDavConfig.unconfigured,
+                                );
+                            final liveSync = _readSyncSettings(ref, liveDav);
+                            final options = <int>{
+                              ...autoIdleMinutesChoices,
+                              liveSync.idleMinutes,
+                            }.toList()..sort();
+                            return TallyOptionListPage<int?>(
+                              selectedValue: liveSync.syncOnIdle
+                                  ? liveSync.idleMinutes
+                                  : null,
+                              options: [
+                                const TallyOptionItem<int?>(
+                                  value: null,
+                                  label: '已关闭',
+                                  subtitle: '不按静置时长触发自动同步',
+                                ),
+                                for (final m in options)
+                                  TallyOptionItem<int?>(
+                                    value: m,
+                                    label: '$m 分钟',
+                                  ),
+                              ],
+                              onSelected: (val) {
+                                if (val == null) {
+                                  onUpdateCloudSyncTriggers(syncOnIdle: false);
+                                } else {
+                                  onUpdateCloudSyncTriggers(
+                                    syncOnIdle: true,
+                                    idleMinutes: val,
+                                  );
+                                }
+                              },
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                    TallyValueNavRow(
+                      rowKey: const Key(
+                        'cloud_sync_schedule_interval_selector',
+                      ),
+                      title: '定时周期自动同步',
+                      subtitle: '应用运行期间按固定间隔自动检查同步',
+                      value: syncSettings.syncOnSchedule
+                          ? _formatIntervalMinutes(
+                              syncSettings.scheduleIntervalMinutes,
+                            )
+                          : '已关闭',
+                      enabled: !effectiveBusy && isActiveCloudReady,
+                      subPageBuilder: (_) => TallyInlineSubPage(
+                        id: 'cloud-sync-schedule',
+                        title: '定时周期自动同步',
+                        builder: (_) => Consumer(
+                          builder: (context, ref, _) {
+                            final liveDav = ref
+                                .watch(webDavConfigProvider)
+                                .maybeWhen(
+                                  data: (c) => c,
+                                  orElse: WebDavConfig.unconfigured,
+                                );
+                            final liveSync = _readSyncSettings(ref, liveDav);
+                            final options = <int>{
+                              ...cloudScheduleIntervalMinutesChoices,
+                              liveSync.scheduleIntervalMinutes,
+                            }.toList()..sort();
+                            return TallyOptionListPage<int?>(
+                              selectedValue: liveSync.syncOnSchedule
+                                  ? liveSync.scheduleIntervalMinutes
+                                  : null,
+                              options: [
+                                const TallyOptionItem<int?>(
+                                  value: null,
+                                  label: '已关闭',
+                                  subtitle: '不按固定周期触发自动同步',
+                                ),
+                                for (final m in options)
+                                  TallyOptionItem<int?>(
+                                    value: m,
+                                    label: _formatIntervalMinutes(m),
+                                  ),
+                              ],
+                              onSelected: (val) {
+                                if (val == null) {
+                                  onUpdateCloudSyncTriggers(
+                                    syncOnSchedule: false,
+                                  );
+                                } else {
+                                  onUpdateCloudSyncTriggers(
+                                    syncOnSchedule: true,
+                                    scheduleIntervalMinutes: val,
+                                  );
+                                }
+                              },
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
+                  KeyedSubtree(
+                    key: const Key('cloud_sync_device_name_row'),
+                    child: TallyValueNavRow(
+                      rowKey: const Key('edit_sync_device_name_button'),
+                      title: '本机设备标识',
+                      value: syncSettings.deviceName,
+                      enabled: !effectiveBusy,
+                      subPageBuilder: (_) => TallyInlineSubPage(
+                        id: 'rename-device',
+                        title: '修改本机设备标识',
+                        builder: (_) => _RenameSyncDeviceSubPage(
+                          initialName: syncSettings.deviceName,
+                          onSave: onSaveSyncDeviceName,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
-          SwitchListTile(
-            key: const Key('auto_backup_switch'),
-            contentPadding: EdgeInsets.zero,
-            dense: isDesktop ? null : true,
-            title: const Text('24 小时自动云端归档备份'),
-            subtitle: Text(
-              isActiveCloudReady
-                  ? '距上次云端备份满 24 小时且本地有新账单变动时自动上传'
-                  : '配置并启用 WebDAV 或 S3 后可开启自动云端归档',
-            ),
-            value: activeAutoBackupEnabled,
-            onChanged: !effectiveBusy && isActiveCloudReady
-                ? onToggleAutoBackup
-                : null,
+          const SizedBox(height: 16),
+
+          // 3. 本地自动备份
+          TallySettingsSection.cards(
+            title: '本地自动备份',
+            cards: [
+              TallySettingsCard(
+                children: [
+                  TallySwitchRow(
+                    switchKey: const Key('local_backup_trigger_startup'),
+                    title: '启动 App 时自动备份',
+                    subtitle: '仅在本地账务数据有变更时生成新快照',
+                    value: localPolicy.backupOnStartup,
+                    enabled: !effectiveBusy,
+                    onChanged: effectiveBusy
+                        ? null
+                        : (v) => onUpdateLocalAutoBackupPolicy(
+                            localPolicy.copyWith(backupOnStartup: v),
+                          ),
+                  ),
+                  TallySwitchRow(
+                    switchKey: const Key('local_backup_trigger_exit'),
+                    title: '退出 / 切入后台时自动备份',
+                    subtitle: '切入后台或关闭桌面窗口时保存变更快照',
+                    value: localPolicy.backupOnExit,
+                    enabled: !effectiveBusy,
+                    onChanged: effectiveBusy
+                        ? null
+                        : (v) => onUpdateLocalAutoBackupPolicy(
+                            localPolicy.copyWith(backupOnExit: v),
+                          ),
+                  ),
+                ],
+              ),
+              TallySettingsCard(
+                children: [
+                  TallyValueNavRow(
+                    rowKey: const Key('local_backup_idle_minutes_selector'),
+                    title: '记账变更静置后自动备份',
+                    subtitle: '连续记账结束后静置指定分钟数自动打包备份',
+                    value: localPolicy.backupOnIdle
+                        ? '${localPolicy.idleMinutes} 分钟'
+                        : '已关闭',
+                    enabled: !effectiveBusy,
+                    subPageBuilder: (_) => TallyInlineSubPage(
+                      id: 'local-backup-idle',
+                      title: '记账变更静置后自动备份',
+                      builder: (_) => Consumer(
+                        builder: (context, ref, _) {
+                          final livePolicy = _readLocalPolicy(ref);
+                          final options = <int>{
+                            ...autoIdleMinutesChoices,
+                            livePolicy.idleMinutes,
+                          }.toList()..sort();
+                          return TallyOptionListPage<int?>(
+                            selectedValue: livePolicy.backupOnIdle
+                                ? livePolicy.idleMinutes
+                                : null,
+                            options: [
+                              const TallyOptionItem<int?>(
+                                value: null,
+                                label: '已关闭',
+                                subtitle: '不按静置时长触发本地备份',
+                              ),
+                              for (final m in options)
+                                TallyOptionItem<int?>(value: m, label: '$m 分钟'),
+                            ],
+                            onSelected: (val) {
+                              if (val == null) {
+                                onUpdateLocalAutoBackupPolicy(
+                                  livePolicy.copyWith(backupOnIdle: false),
+                                );
+                              } else {
+                                onUpdateLocalAutoBackupPolicy(
+                                  livePolicy.copyWith(
+                                    backupOnIdle: true,
+                                    idleMinutes: val,
+                                  ),
+                                );
+                              }
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                  TallyValueNavRow(
+                    rowKey: const Key(
+                      'local_backup_schedule_interval_selector',
+                    ),
+                    title: '定时周期自动备份',
+                    subtitle: '距上次本地备份满设定周期且有数据变更时生成',
+                    value: localPolicy.backupOnSchedule
+                        ? _formatIntervalMinutes(
+                            localPolicy.scheduleIntervalMinutes,
+                          )
+                        : '已关闭',
+                    enabled: !effectiveBusy,
+                    subPageBuilder: (_) => TallyInlineSubPage(
+                      id: 'local-backup-schedule',
+                      title: '定时周期自动备份',
+                      builder: (_) => Consumer(
+                        builder: (context, ref, _) {
+                          final livePolicy = _readLocalPolicy(ref);
+                          final options = <int>{
+                            ...localScheduleIntervalMinutesChoices,
+                            livePolicy.scheduleIntervalMinutes,
+                          }.toList()..sort();
+                          return TallyOptionListPage<int?>(
+                            selectedValue: livePolicy.backupOnSchedule
+                                ? livePolicy.scheduleIntervalMinutes
+                                : null,
+                            options: [
+                              const TallyOptionItem<int?>(
+                                value: null,
+                                label: '已关闭',
+                                subtitle: '不按固定周期触发本地备份',
+                              ),
+                              for (final m in options)
+                                TallyOptionItem<int?>(
+                                  value: m,
+                                  label: _formatIntervalMinutes(m),
+                                ),
+                            ],
+                            onSelected: (val) {
+                              if (val == null) {
+                                onUpdateLocalAutoBackupPolicy(
+                                  livePolicy.copyWith(backupOnSchedule: false),
+                                );
+                              } else {
+                                onUpdateLocalAutoBackupPolicy(
+                                  livePolicy.copyWith(
+                                    backupOnSchedule: true,
+                                    scheduleIntervalMinutes: val,
+                                  ),
+                                );
+                              }
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                  TallyValueNavRow(
+                    rowKey: const Key('local_backup_keep_count_selector'),
+                    title: '本地备份保留份数',
+                    value: '${localPolicy.keepCount} 份',
+                    enabled: !effectiveBusy,
+                    subPageBuilder: (_) => TallyInlineSubPage(
+                      id: 'local-backup-keep-count',
+                      title: '本地备份保留份数',
+                      builder: (_) => Consumer(
+                        builder: (context, ref, _) {
+                          final livePolicy = _readLocalPolicy(ref);
+                          final options = <int>{
+                            ...localBackupKeepCountChoices,
+                            livePolicy.keepCount,
+                          }.toList()..sort();
+                          return TallyOptionListPage<int>(
+                            selectedValue: livePolicy.keepCount,
+                            options: [
+                              for (final n in options)
+                                TallyOptionItem<int>(value: n, label: '$n 份'),
+                            ],
+                            onSelected: (val) => onUpdateLocalAutoBackupPolicy(
+                              livePolicy.copyWith(keepCount: val),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
         ],
       ),
@@ -2881,21 +2944,26 @@ Color _backupCardColor(ThemeData theme) {
       : Color.lerp(scheme.surfaceContainerLow, scheme.surfaceContainer, 0.55)!;
 }
 
-final class _RenameSyncDeviceDialog extends StatefulWidget {
-  const _RenameSyncDeviceDialog({required this.initialName});
+final class _RenameSyncDeviceSubPage extends StatefulWidget {
+  const _RenameSyncDeviceSubPage({
+    required this.initialName,
+    required this.onSave,
+  });
 
   final String initialName;
+  final Future<bool> Function(String nextName) onSave;
 
   @override
-  State<_RenameSyncDeviceDialog> createState() =>
-      _RenameSyncDeviceDialogState();
+  State<_RenameSyncDeviceSubPage> createState() =>
+      _RenameSyncDeviceSubPageState();
 }
 
-final class _RenameSyncDeviceDialogState
-    extends State<_RenameSyncDeviceDialog> {
+final class _RenameSyncDeviceSubPageState
+    extends State<_RenameSyncDeviceSubPage> {
   late final TextEditingController _controller = TextEditingController(
     text: widget.initialName,
   );
+  bool _saving = false;
 
   @override
   void dispose() {
@@ -2903,31 +2971,46 @@ final class _RenameSyncDeviceDialogState
     super.dispose();
   }
 
+  Future<void> _submit() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    final ok = await widget.onSave(_controller.text);
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (ok) {
+      TallyInlineStackScope.of(context).pop();
+    }
+  }
+
   @override
-  Widget build(BuildContext context) => TallyModalScaffold(
-    key: const Key('rename_sync_device_dialog'),
-    title: '修改本机设备标识',
-    body: TextField(
-      key: const Key('sync_device_name_input'),
-      controller: _controller,
-      autofocus: true,
-      maxLength: 40,
-      decoration: const InputDecoration(
-        labelText: '设备名称',
-        hintText: '例如：家用台式机 / 随身手机',
-      ),
-      onSubmitted: (v) => Navigator.of(context).pop(v),
-    ),
-    actions: [
-      TallySoftButton(
-        onPressed: () => Navigator.of(context).pop(null),
-        child: const Text('取消'),
-      ),
-      FilledButton(
-        key: const Key('save_sync_device_name_button'),
-        onPressed: () => Navigator.of(context).pop(_controller.text),
-        child: const Text('保存'),
-      ),
-    ],
-  );
+  Widget build(BuildContext context) {
+    return Column(
+      key: const Key('rename_sync_device_dialog'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        TallySettingsCard.child(
+          child: TextField(
+            key: const Key('sync_device_name_input'),
+            controller: _controller,
+            autofocus: true,
+            enabled: !_saving,
+            maxLength: 40,
+            textInputAction: TextInputAction.done,
+            decoration: const InputDecoration(
+              labelText: '设备名称',
+              hintText: '例如：家用台式机 / 随身手机',
+            ),
+            onSubmitted: (_) => _submit(),
+          ),
+        ),
+        const SizedBox(height: 16),
+        FilledButton(
+          key: const Key('save_sync_device_name_button'),
+          onPressed: _saving ? null : _submit,
+          child: Text(_saving ? '保存中…' : '保存'),
+        ),
+      ],
+    );
+  }
 }

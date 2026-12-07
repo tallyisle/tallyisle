@@ -1427,9 +1427,10 @@ void main() {
           // enable auto_select_first_cat, pop back -> immediately selects 1st expense category & expands subcategories!
           await tester.tap(find.byKey(const Key('editor-diy-toolbar-btn')));
           await _settle(tester);
-          await tester.drag(
-            find.byType(ReorderableListView),
-            const Offset(0, -420),
+          await tester.scrollUntilVisible(
+            find.byKey(const Key('diy-switch-auto_select_first_cat')),
+            160,
+            scrollable: find.byType(Scrollable).first,
           );
           await _settle(tester, 4);
           await tester.tap(

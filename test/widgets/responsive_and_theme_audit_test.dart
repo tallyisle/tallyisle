@@ -589,7 +589,7 @@ void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
 
   testWidgets(
-    'SettingsPage: zero overflow & single-line SegmentedButtons across 360x640, 390x844, 960x800 in Light & Dark @ 1.2x',
+    'SettingsPage: zero overflow & inline theme color sub-page across 360x640, 390x844, 960x800 in Light & Dark @ 1.2x',
     (tester) async {
       final harness = await _AuditHarness.create(tester);
       try {
@@ -598,26 +598,40 @@ void main() {
           pageName: 'SettingsPage',
           harness: harness,
           pageBuilder: () => const SettingsPage(),
-          expectedMinSegmentedButtons: 1,
+          expectedMinSegmentedButtons: 0,
           onViewportReady: (tester, viewport, brightness, theme, ctx) async {
+            expect(
+              find.byKey(const Key('setting_show_record_budget_hint_switch')),
+              findsNothing,
+            );
             await tester.scrollUntilVisible(
-              find.byKey(const Key('theme_swatch_grid')),
+              find.byKey(const Key('setting_theme_color_row')),
               180,
               scrollable: find.byType(Scrollable).first,
             );
             await tester.pump(const Duration(milliseconds: 50));
             expect(
+              find.byKey(const Key('setting_theme_color_row')),
+              findsOneWidget,
+              reason: 'Theme color nav row must render on SettingsPage ($ctx)',
+            );
+            expect(find.text('海岛青'), findsOneWidget);
+
+            // Push inline theme color sub-page and audit 4x2 swatch grid + inline hex editor.
+            await tester.tap(find.byKey(const Key('setting_theme_color_row')));
+            await _settleClean(tester, ctx: '$ctx+ThemeColorSubPage');
+            expect(
               find.byKey(const Key('theme_swatch_grid')),
               findsOneWidget,
               reason:
-                  '4x2 theme swatch grid must render on SettingsPage ($ctx)',
+                  '4x2 theme swatch grid must render inside inline sub-page ($ctx)',
             );
             expect(find.text('海岛青'), findsOneWidget);
             expect(find.text('自定义'), findsOneWidget);
-            expect(
-              find.byKey(const Key('setting_show_record_budget_hint_switch')),
-              findsNothing,
-            );
+
+            // Pop back to root so the outer audit walks the full root scroll view.
+            await tester.tap(find.byKey(const Key('tally_inline_back_button')));
+            await _settleClean(tester, ctx: '$ctx+ThemeColorPop');
           },
         );
       } finally {
@@ -1035,7 +1049,7 @@ void main() {
   );
 
   testWidgets(
-    'McpSettingsPage: zero overflow & single-line SegmentedButton across 360x640, 390x844, 960x800 in Light & Dark @ 1.2x',
+    'McpSettingsPage: zero overflow & inline permission-tier sub-page across 360x640, 390x844, 960x800 in Light & Dark @ 1.2x',
     (tester) async {
       final harness = await _AuditHarness.create(tester);
       try {
@@ -1044,19 +1058,30 @@ void main() {
           pageName: 'McpSettingsPage',
           harness: harness,
           pageBuilder: () => const McpSettingsPage(),
-          expectedMinSegmentedButtons: 1,
+          expectedMinSegmentedButtons: 0,
           onViewportReady: (tester, viewport, brightness, theme, ctx) async {
-            expect(
-              find.byKey(const Key('mcp_permission_tier_segmented')),
-              findsOneWidget,
-              reason:
-                  'McpSettingsPage permission tier SegmentedButton must be rendered ($ctx)',
-            );
             expect(
               find.byKey(const Key('mcp_enable_switch')),
               findsOneWidget,
               reason: 'McpSettingsPage enable switch must be rendered ($ctx)',
             );
+            expect(
+              find.byKey(const Key('mcp_permission_tier_segmented')),
+              findsOneWidget,
+              reason:
+                  'McpSettingsPage permission tier nav row must be rendered ($ctx)',
+            );
+
+            await tester.tap(
+              find.byKey(const Key('mcp_permission_tier_segmented')),
+            );
+            await _settleClean(tester, ctx: '$ctx+McpTierSubPage');
+            expect(
+              find.byKey(const Key('tally_inline_back_button')),
+              findsOneWidget,
+            );
+            await tester.tap(find.byKey(const Key('tally_inline_back_button')));
+            await _settleClean(tester, ctx: '$ctx+McpTierPop');
           },
         );
       } finally {

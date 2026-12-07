@@ -7,6 +7,7 @@ import 'package:flutter/gestures.dart'
     show kLongPressTimeout, kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -30,6 +31,8 @@ import 'package:tallyisle/features/assets/archived_assets_sheet.dart';
 import 'package:tallyisle/features/assets/asset_detail_page.dart';
 import 'package:tallyisle/features/assets/asset_editor_page.dart';
 import 'package:tallyisle/features/assets/assets_page.dart';
+import 'package:tallyisle/features/common/common.dart'
+    show TallySettingsCard, TallySwitchRow;
 import 'package:tallyisle/features/common/desktop_modal_page.dart';
 import 'package:tallyisle/features/debt/debt_detail_page.dart';
 import 'package:tallyisle/features/deposit/fixed_deposit_page.dart';
@@ -861,8 +864,17 @@ void main() {
         ),
       );
       await _settle(tester);
-      expect(find.text('工具栏项目（可拖拽排序）'), findsOneWidget);
-      expect(find.text('账户与日期时间固定在工具栏最前常驻'), findsOneWidget);
+      expect(find.text('工具栏项目'), findsOneWidget);
+      expect(
+        find.byKey(const Key('diy-toolbar-reorder-toggle-btn')),
+        findsOneWidget,
+      );
+      // Browse mode shows switches and NO drag handles yet.
+      expect(find.byKey(const Key('diy-drag-handle-tags')), findsNothing);
+      expect(find.byKey(const Key('diy-drag-handle-images')), findsNothing);
+      // Tap '调整顺序' to enter in-place reorder mode: handles appear on 7 sortable items only!
+      await tester.tap(find.byKey(const Key('diy-toolbar-reorder-toggle-btn')));
+      await _settle(tester, 6);
       expect(find.byKey(const Key('diy-drag-handle-tags')), findsOneWidget);
       expect(find.byKey(const Key('diy-drag-handle-images')), findsOneWidget);
       expect(find.byKey(const Key('diy-drag-handle-templates')), findsNothing);
@@ -1266,14 +1278,42 @@ void main() {
       await _settle(tester, 6);
       expect(find.byKey(const Key('assets-reorder-normal')), findsOneWidget);
 
-      // D) Open '资产显示与分组设置' sheet: reorder groups, hide header, hide 1 account -> anti-deduction!
+      // D) Open '资产显示设置' sheet: pure switch card + flat privacy list (zero drag list in sheet), hide header & 1 account -> anti-deduction!
+      expect(find.byTooltip('资产显示设置'), findsOneWidget);
       await tester.tap(find.byKey(const Key('assets-display-settings-btn')));
       await _settle(tester, 8);
-      expect(find.text('资产显示与分组设置'), findsOneWidget);
+      expect(find.text('资产显示设置'), findsOneWidget);
+      expect(find.text('长按资产页分组标题可调整分组顺序'), findsOneWidget);
+      expect(find.byKey(const Key('asset-group-order-list')), findsNothing);
       // When nothing is custom-hidden, '全部显示' button is hidden to avoid greyed-out visual clutter
       expect(find.byKey(const Key('reset-show-all-assets-btn')), findsNothing);
 
-      // Drag 'credit' above 'normal' in the settings sheet
+      // Toggle hide overview header & hide single account (bocId)
+      await tester.tap(find.byKey(const Key('toggle-hide-asset-header')));
+      await _settle(tester, 4);
+      final toggleBoc = find.byKey(Key('toggle-hide-asset-$bocId'));
+      await tester.ensureVisible(toggleBoc);
+      await _settle(tester, 4);
+      await tester.tap(toggleBoc);
+      await _settle(tester, 6);
+
+      // Close sheet
+      Navigator.of(tester.element(find.text('资产显示设置'))).pop();
+      await _settle(tester, 6);
+
+      // Long-press a group header on AssetsPage -> enter in-page Group Order Mode and drag 'credit' above 'normal'!
+      await tester.longPress(
+        find.byKey(const Key('asset-group-header-normal')),
+      );
+      await _settle(tester, 6);
+      expect(
+        find.byKey(const Key('assets-group-reorder-banner')),
+        findsOneWidget,
+      );
+      expect(find.text('拖动调整分组顺序'), findsOneWidget);
+      expect(find.byKey(const Key('asset-group-order-list')), findsOneWidget);
+      expect(find.byKey(const Key('assets-reorder-normal')), findsNothing);
+
       final dragCredit = find.byKey(const Key('group-order-drag-credit'));
       final itemNormal = find.byKey(const ValueKey('group-order-item-normal'));
       await _mouseDrag(
@@ -1286,19 +1326,12 @@ void main() {
               20,
         ),
       );
-
-      // Toggle hide overview header & hide single account (bocId)
-      await tester.tap(find.byKey(const Key('toggle-hide-asset-header')));
-      await _settle(tester, 4);
-      final toggleBoc = find.byKey(Key('toggle-hide-asset-$bocId'));
-      await tester.ensureVisible(toggleBoc);
-      await _settle(tester, 4);
-      await tester.tap(toggleBoc);
+      await tester.tap(find.byKey(const Key('assets-group-reorder-done-btn')));
       await _settle(tester, 6);
-
-      // Close sheet
-      Navigator.of(tester.element(find.text('资产显示与分组设置'))).pop();
-      await _settle(tester, 6);
+      expect(
+        find.byKey(const Key('assets-group-reorder-banner')),
+        findsNothing,
+      );
 
       // Verify credit group now renders ABOVE normal group, and order persisted!
       expect(
@@ -1381,7 +1414,7 @@ void main() {
       await tester.tap(resetAllBtn);
       await _settle(tester, 6);
       expect(find.byKey(const Key('reset-show-all-assets-btn')), findsNothing);
-      Navigator.of(tester.element(find.text('资产显示与分组设置'))).pop();
+      Navigator.of(tester.element(find.text('资产显示设置'))).pop();
       await _settle(tester, 6);
 
       expect(find.text('-4654.04'), findsOneWidget);
@@ -1549,7 +1582,7 @@ void main() {
       expect(collapseZeroSwitch, findsOneWidget);
       await tester.tap(collapseZeroSwitch);
       await _settle(tester, 6);
-      Navigator.of(tester.element(find.text('资产显示与分组设置'))).pop();
+      Navigator.of(tester.element(find.text('资产显示设置'))).pop();
       await _settle(tester, 6);
 
       // Persisted in ti_preference
@@ -1615,7 +1648,7 @@ void main() {
       await _settle(tester, 4);
       await tester.tap(maskZeroWallet);
       await _settle(tester, 6);
-      Navigator.of(tester.element(find.text('资产显示与分组设置'))).pop();
+      Navigator.of(tester.element(find.text('资产显示设置'))).pop();
       await _settle(tester, 6);
 
       // Masked zero wallet is NOT folded (remains visible as '***'), so normal group has no zero-fold toggle!
@@ -1687,18 +1720,16 @@ void main() {
 
       await tester.tap(find.byKey(const Key('assets-display-settings-btn')));
       await _settle(tester, 8);
-      expect(find.text('资产显示与分组设置'), findsOneWidget);
+      expect(find.text('资产显示设置'), findsOneWidget);
       expect(find.byType(CloseButton), findsNothing);
-      final headerTopBeforeScroll = tester
-          .getTopLeft(find.text('资产显示与分组设置'))
-          .dy;
+      final headerTopBeforeScroll = tester.getTopLeft(find.text('资产显示设置')).dy;
 
       final searchInput = find.byKey(const Key('asset-hide-search-input'));
       await tester.ensureVisible(searchInput);
       await _settle(tester, 4);
       // Header stays pinned at exact same Y even when body scrolls!
       expect(
-        tester.getTopLeft(find.text('资产显示与分组设置')).dy,
+        tester.getTopLeft(find.text('资产显示设置')).dy,
         closeTo(headerTopBeforeScroll, 0.5),
       );
 
@@ -1723,7 +1754,7 @@ void main() {
         findsOneWidget,
       );
 
-      Navigator.of(tester.element(find.text('资产显示与分组设置'))).pop();
+      Navigator.of(tester.element(find.text('资产显示设置'))).pop();
       await _settle(tester, 6);
 
       // Verify SettingsPage split into '首页展示' + '记账偏好' + '外观与主题' + lightweight 'setting_reset_defaults_button'
@@ -1736,7 +1767,7 @@ void main() {
         ),
       );
       await _settle(tester, 8);
-      expect(find.text('首页展示'), findsOneWidget);
+      expect(find.text('首页与启动'), findsOneWidget);
       expect(find.text('记账偏好'), findsOneWidget);
       expect(find.text('外观与主题'), findsOneWidget);
       final resetBtn = find.byKey(const Key('setting_reset_defaults_button'));
@@ -1874,11 +1905,15 @@ void main() {
         expect(tester.widget(archiveBtn), isA<TextButton>());
         expect(find.byIcon(Icons.inventory_2_outlined), findsNothing);
 
-        // 5. Open _AssetDisplaySettingsPanel: thoroughly de-nested inside single-layer 16dp cards!
+        // 5. Open _AssetDisplaySettingsPanel: pure 2-switch '显示' card + dedicated flat '单独隐藏账户金额' card!
         await tester.tap(find.byKey(const Key('assets-display-settings-btn')));
         await _settle(tester, 8);
         expect(tester.takeException(), isNull);
-        expect(find.text('资产显示与分组设置'), findsOneWidget);
+        expect(find.text('资产显示设置'), findsOneWidget);
+        expect(find.text('显示'), findsOneWidget);
+        expect(find.text('单独隐藏账户金额'), findsOneWidget);
+        expect(find.text('长按资产页分组标题可调整分组顺序'), findsOneWidget);
+        expect(find.byKey(const Key('asset-group-order-list')), findsNothing);
         expect(find.byType(CloseButton), findsNothing);
         expect(find.byType(Divider), findsNothing);
         // Active accounts (2 <= 8) -> search box hidden; no custom hides -> '全部显示' hidden.
@@ -1888,52 +1923,74 @@ void main() {
           findsNothing,
         );
 
-        // Group card: all inner Material widgets must be transparent (no dark-gray nestedBg boxes).
+        // Card 1 ('显示'): single-layer TallySettingsCard with 2 pure TallySwitchRows and zero drag lists.
         final groupCard = find.byKey(const Key('asset-display-group-card'));
         expect(groupCard, findsOneWidget);
-        for (final el
-            in find
-                .descendant(of: groupCard, matching: find.byType(Material))
-                .evaluate()) {
-          final mat = el.widget as Material;
-          expect(
-            mat.color,
-            anyOf(isNull, equals(Colors.transparent)),
-            reason:
-                'group card must not contain nested opaque Material ($brightness)',
-          );
-        }
-        // Group sort rows have NO 28x28 colored square container around their leading icon.
-        final normalOrderRow = find.byKey(
-          const ValueKey('group-order-item-normal'),
+        expect(tester.widget(groupCard), isA<TallySettingsCard>());
+        expect(
+          find.descendant(of: groupCard, matching: find.byType(TallySwitchRow)),
+          findsNWidgets(2),
         );
         expect(
-          find.descendant(of: normalOrderRow, matching: find.byType(Container)),
+          find.descendant(
+            of: groupCard,
+            matching: find.byKey(const Key('toggle-collapse-zero-assets')),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: groupCard,
+            matching: find.byKey(const Key('toggle-hide-asset-header')),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: groupCard,
+            matching: find.byType(ReorderableListView),
+          ),
           findsNothing,
         );
+        final groupMaterials = find
+            .descendant(of: groupCard, matching: find.byType(Material))
+            .evaluate()
+            .map((e) => e.widget as Material)
+            .where((m) => m.color != null && m.color != Colors.transparent)
+            .toList();
         expect(
-          tester
-              .widget<SwitchListTile>(
-                find.byKey(const Key('toggle-collapse-zero-assets')),
-              )
-              .tileColor,
-          Colors.transparent,
+          groupMaterials,
+          hasLength(1),
+          reason:
+              'group card must have only its single outer tonal Material ($brightness)',
         );
 
-        // Privacy card: zero nested opaque Material boxes; SwitchListTile is transparent.
+        // Card 2 ('单独隐藏账户金额'): single-layer TallySettingsCard with ZERO switches!
         final privacyCard = find.byKey(const Key('asset-display-privacy-card'));
         expect(privacyCard, findsOneWidget);
+        expect(tester.widget(privacyCard), isA<TallySettingsCard>());
         expect(
-          find.descendant(of: privacyCard, matching: find.byType(Material)),
+          find.descendant(of: privacyCard, matching: find.byType(Switch)),
           findsNothing,
         );
         expect(
-          tester
-              .widget<SwitchListTile>(
-                find.byKey(const Key('toggle-hide-asset-header')),
-              )
-              .tileColor,
-          Colors.transparent,
+          find.descendant(
+            of: privacyCard,
+            matching: find.byType(SwitchListTile),
+          ),
+          findsNothing,
+        );
+        final privacyMaterials = find
+            .descendant(of: privacyCard, matching: find.byType(Material))
+            .evaluate()
+            .map((e) => e.widget as Material)
+            .where((m) => m.color != null && m.color != Colors.transparent)
+            .toList();
+        expect(
+          privacyMaterials,
+          hasLength(1),
+          reason:
+              'privacy card must have only its single outer tonal Material ($brightness)',
         );
 
         // Per-account hide row: unhidden shows ONLY borderless/backgroundless outline eye icon;
@@ -2011,7 +2068,7 @@ void main() {
         await _settle(tester, 6);
         expect(resetBtn, findsNothing);
 
-        Navigator.of(tester.element(find.text('资产显示与分组设置'))).pop();
+        Navigator.of(tester.element(find.text('资产显示设置'))).pop();
         await _settle(tester, 6);
       }
 
@@ -2101,6 +2158,263 @@ void main() {
       );
       await tester.tap(modalClose);
       await _settle(tester, 6);
+
+      await closeCleanly();
+    },
+  );
+
+  testWidgets(
+    '10) _AssetDisplaySettingsPanel empty-account Card 2 omission + AssetsPage Group Order Mode (long-press entry/exit, Esc exit, empty-group key splicing, collapsedGroups preservation, and allVisibleEmpty auto-reset)',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final (db, closeCleanly) = await _openTestDb(tester);
+      final ledger = LedgerService(db);
+      final debtSvc = DebtService(db);
+
+      // Part A: With zero active accounts, _AssetDisplaySettingsPanel omits Card 2 cleanly.
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: DesktopAdaptiveScope(
+            isDesktop: false,
+            child: MaterialApp(
+              builder: (ctx, child) => MediaQuery(
+                data: MediaQuery.of(
+                  ctx,
+                ).copyWith(textScaler: const TextScaler.linear(1.25)),
+                child: child!,
+              ),
+              home: const AssetsPage(),
+            ),
+          ),
+        ),
+      );
+      await _settle(tester, 8);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byKey(const Key('assets-display-settings-btn')));
+      await _settle(tester, 8);
+      expect(tester.takeException(), isNull);
+      expect(find.text('资产显示设置'), findsOneWidget);
+      expect(find.byKey(const Key('asset-display-group-card')), findsOneWidget);
+      expect(find.text('长按资产页分组标题可调整分组顺序'), findsOneWidget);
+      expect(find.byKey(const Key('asset-group-order-list')), findsNothing);
+      expect(find.byKey(const Key('asset-display-privacy-card')), findsNothing);
+      expect(find.text('单独隐藏账户金额'), findsNothing);
+
+      Navigator.of(tester.element(find.text('资产显示设置'))).pop();
+      await _settle(tester, 6);
+
+      // Unmount Part A cleanly before seeding DB for Part B (avoids Drift memory stream lock contention).
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _settle(tester, 6);
+
+      // Part B: Seed normal + debts (leaving credit EMPTY) to verify empty-group splicing & collapsedGroups preservation.
+      late int normalId;
+      late int debtId;
+      await tester.runAsync(() async {
+        normalId = await ledger.createAsset(
+          commandId: 'grp-order-normal',
+          name: '主力工资卡',
+          initial: Money.parse('3000.00'),
+        );
+        debtId = await debtSvc.createDebt(
+          commandId: 'grp-order-debt',
+          subType: AssetType.debtLend,
+          name: '朋友借款',
+          principal: Money.parse('500.00'),
+          bookId: 1,
+          startDate: DateTime(2026, 4, 1).millisecondsSinceEpoch,
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey('grp-order-part-b'),
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: DesktopAdaptiveScope(
+            isDesktop: false,
+            child: MaterialApp(
+              builder: (ctx, child) => MediaQuery(
+                data: MediaQuery.of(
+                  ctx,
+                ).copyWith(textScaler: const TextScaler.linear(1.25)),
+                child: child!,
+              ),
+              home: const AssetsPage(),
+            ),
+          ),
+        ),
+      );
+      await _settle(tester, 10);
+      expect(tester.takeException(), isNull);
+
+      // Collapse 'debts' first so prefs.collapsedGroups = {'debts'}.
+      await tester.tap(find.byKey(const Key('asset-group-header-debts')));
+      await _settle(tester, 6);
+      expect(find.byKey(const Key('assets-reorder-normal')), findsOneWidget);
+      expect(find.byKey(const Key('assets-reorder-debts')), findsNothing);
+
+      // Long-press 'normal' header -> enters Group Order Mode without writing to prefs.collapsedGroups!
+      await tester.longPress(
+        find.byKey(const Key('asset-group-header-normal')),
+      );
+      await _settle(tester, 6);
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const Key('assets-group-reorder-banner')),
+        findsOneWidget,
+      );
+      expect(find.text('拖动调整分组顺序'), findsOneWidget);
+      expect(
+        find.byKey(const Key('assets-group-reorder-done-btn')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('asset-group-order-list')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('group-order-item-normal')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('group-order-item-debts')),
+        findsOneWidget,
+      );
+      // Empty 'credit' group is not rendered in the reorder list
+      expect(
+        find.byKey(const ValueKey('group-order-item-credit')),
+        findsNothing,
+      );
+      // Individual account lists are NOT rendered during group reorder mode (zero nested ReorderableListView!)
+      expect(find.byKey(const Key('assets-reorder-normal')), findsNothing);
+      expect(find.byKey(const Key('assets-reorder-debts')), findsNothing);
+
+      // Verify saved collapsedGroups was NOT mutated by entering Group Order Mode!
+      final prefDuringReorder = await tester.runAsync(
+        () =>
+            (db.select(db.preferences)
+                  ..where((t) => t.key.equals(prefKeyAssetListDisplayPrefs)))
+                .getSingle(),
+      );
+      expect(
+        AssetListDisplayPrefs.parse(prefDuringReorder!.value).collapsedGroups,
+        equals(<String>{'debts'}),
+      );
+
+      // Drag 'debts' above 'normal' -> splices empty 'credit' back to preserve all 3 standard keys!
+      final dragDebts = find.byKey(const Key('group-order-drag-debts'));
+      final itemNormal = find.byKey(const ValueKey('group-order-item-normal'));
+      await _mouseDrag(
+        tester,
+        dragDebts,
+        Offset(
+          0,
+          tester.getCenter(itemNormal).dy - tester.getCenter(dragDebts).dy - 20,
+        ),
+      );
+      final prefAfterReorder = await tester.runAsync(
+        () =>
+            (db.select(db.preferences)
+                  ..where((t) => t.key.equals(prefKeyAssetListDisplayPrefs)))
+                .getSingle(),
+      );
+      final parsedAfterReorder = AssetListDisplayPrefs.parse(
+        prefAfterReorder!.value,
+      );
+      expect(parsedAfterReorder.groupOrder, const <String>[
+        'debts',
+        'credit',
+        'normal',
+      ]);
+      expect(parsedAfterReorder.collapsedGroups, equals(<String>{'debts'}));
+
+      // Tap '完成' -> exits Group Order Mode and restores saved collapsed/expanded states!
+      await tester.tap(find.byKey(const Key('assets-group-reorder-done-btn')));
+      await _settle(tester, 6);
+      expect(
+        find.byKey(const Key('assets-group-reorder-banner')),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('asset-group-order-list')), findsNothing);
+      expect(find.byKey(const Key('assets-reorder-debts')), findsNothing);
+      expect(find.byKey(const Key('assets-reorder-normal')), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.byKey(const Key('asset-group-header-debts'))).dy,
+        lessThan(
+          tester
+              .getTopLeft(find.byKey(const Key('asset-group-header-normal')))
+              .dy,
+        ),
+      );
+
+      // Re-enter via long-press, then exit by long-pressing a compact group header again!
+      await tester.longPress(
+        find.byKey(const Key('asset-group-header-normal')),
+      );
+      await _settle(tester, 6);
+      expect(
+        find.byKey(const Key('assets-group-reorder-banner')),
+        findsOneWidget,
+      );
+      await tester.longPress(
+        find.byKey(const ValueKey('group-order-item-normal')),
+      );
+      await _settle(tester, 6);
+      expect(
+        find.byKey(const Key('assets-group-reorder-banner')),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('assets-reorder-normal')), findsOneWidget);
+
+      // Re-enter via long-press, then exit by pressing Esc!
+      await tester.longPress(
+        find.byKey(const Key('asset-group-header-normal')),
+      );
+      await _settle(tester, 6);
+      expect(
+        find.byKey(const Key('assets-group-reorder-banner')),
+        findsOneWidget,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _settle(tester, 6);
+      expect(
+        find.byKey(const Key('assets-group-reorder-banner')),
+        findsNothing,
+      );
+
+      // Re-enter via long-press, then hide/settle all active accounts -> allVisibleEmpty auto-resets reorder mode!
+      await tester.longPress(
+        find.byKey(const Key('asset-group-header-normal')),
+      );
+      await _settle(tester, 6);
+      expect(
+        find.byKey(const Key('assets-group-reorder-banner')),
+        findsOneWidget,
+      );
+      await tester.runAsync(
+        () => ledger.setAssetStatus(
+          commandId: 'grp-hide-normal',
+          assetId: normalId,
+          status: AssetStatus.hidden,
+        ),
+      );
+      await _settle(tester, 6);
+      await tester.runAsync(
+        () => debtSvc.settleDebt(commandId: 'grp-settle-debt', debtId: debtId),
+      );
+      await _settle(tester, 8);
+      expect(
+        find.byKey(const Key('assets-group-reorder-banner')),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('assets-empty-guide-card')), findsOneWidget);
 
       await closeCleanly();
     },

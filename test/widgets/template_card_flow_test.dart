@@ -516,10 +516,12 @@ void main() {
       await tester.scrollUntilVisible(
         find.byKey(const Key('diy-switch-frequent_remarks')),
         120,
-        scrollable: find.descendant(
-          of: find.byKey(const Key('diy-toolbar-list')),
-          matching: find.byType(Scrollable),
-        ),
+        scrollable: find
+            .descendant(
+              of: find.byType(DiyToolbarSettingsPage),
+              matching: find.byType(Scrollable),
+            )
+            .first,
       );
       await settle(tester);
 

@@ -16,6 +16,7 @@ export 'tally_button.dart';
 export 'tally_card.dart';
 export 'tally_empty_state.dart';
 export 'tally_form_fields.dart';
+export 'tally_settings_ui.dart';
 export 'tally_sheet_or_dialog.dart';
 
 const _uuid = Uuid();

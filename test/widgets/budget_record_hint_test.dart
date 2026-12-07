@@ -303,66 +303,75 @@ void main() {
         );
         await settle(tester);
 
-        final modeSegmented = find.byKey(
-          const Key('setting_record_budget_mode_segmented'),
-        );
-        final hintSwitch = find.byKey(
+        final hintRow = find.byKey(
           const Key('setting_show_record_budget_hint_switch'),
         );
 
         await tester.scrollUntilVisible(
-          modeSegmented,
+          hintRow,
           200,
           scrollable: find.byType(Scrollable).last,
         );
         await settle(tester);
 
         // Default is auto -> prefers monthly when both exist
-        expect(hintSwitch, findsOneWidget);
-        expect(modeSegmented, findsOneWidget);
+        expect(hintRow, findsOneWidget);
+        expect(
+          find.descendant(of: hintRow, matching: find.text('自动')),
+          findsOneWidget,
+        );
         expect(find.text('优先显示月预算，未设月预算时自动回退年预算'), findsOneWidget);
         expect(find.text('月总预算: 剩余 ¥2000.00 (0.0%)'), findsOneWidget);
 
+        Future<void> selectBudgetOption(Key optionKey) async {
+          await tester.tap(hintRow);
+          await settle(tester);
+          await tester.tap(find.byKey(optionKey));
+          await settle(tester);
+        }
+
         // Switch to 年预算 -> shows yearly total budget
-        await tester.tap(
-          find.descendant(of: modeSegmented, matching: find.text('年预算')),
+        await selectBudgetOption(const Key('budget_hint_option_yearly'));
+        expect(
+          find.descendant(of: hintRow, matching: find.text('年预算')),
+          findsOneWidget,
         );
-        await settle(tester);
         expect(find.text('固定显示当前账期的年度分类或总预算进度'), findsOneWidget);
         expect(find.text('年总预算: 剩余 ¥36000.00 (0.0%)'), findsOneWidget);
 
         // Switch to 月预算 -> shows monthly total budget
-        await tester.tap(
-          find.descendant(of: modeSegmented, matching: find.text('月预算')),
+        await selectBudgetOption(const Key('budget_hint_option_monthly'));
+        expect(
+          find.descendant(of: hintRow, matching: find.text('月预算')),
+          findsOneWidget,
         );
-        await settle(tester);
         expect(find.text('固定显示当前账期的月度分类或总预算进度'), findsOneWidget);
         expect(find.text('月总预算: 剩余 ¥2000.00 (0.0%)'), findsOneWidget);
 
         // Switch back to 自动 -> prefers monthly
-        await tester.tap(
-          find.descendant(of: modeSegmented, matching: find.text('自动')),
+        await selectBudgetOption(const Key('budget_hint_option_auto'));
+        expect(
+          find.descendant(of: hintRow, matching: find.text('自动')),
+          findsOneWidget,
         );
-        await settle(tester);
         expect(find.text('优先显示月预算，未设月预算时自动回退年预算'), findsOneWidget);
         expect(find.text('月总预算: 剩余 ¥2000.00 (0.0%)'), findsOneWidget);
 
-        // Toggle visibility switch OFF -> hides hint bar AND hides segmented mode selector
-        await tester.tap(hintSwitch);
-        await settle(tester);
+        // Select 已关闭 -> hides hint bar and shows muted '已关闭'
+        await selectBudgetOption(const Key('budget_hint_option_off'));
         expect(find.byKey(const Key('record_budget_hint_bar')), findsNothing);
-        expect(modeSegmented, findsNothing);
+        expect(
+          find.descendant(of: hintRow, matching: find.text('已关闭')),
+          findsOneWidget,
+        );
+        expect(find.text('已关闭记一笔面板实时预算进度提示'), findsOneWidget);
 
         final persistedOff = await tester.runAsync(settingsService.getSettings);
         expect(persistedOff!.showRecordBudgetHint, isFalse);
 
-        // Toggle visibility switch back ON -> restores both
-        await tester.tap(hintSwitch);
-        await settle(tester);
+        // Re-enable via 自动 -> restores hint bar
+        await selectBudgetOption(const Key('budget_hint_option_auto'));
         expect(find.byKey(const Key('record_budget_hint_bar')), findsOneWidget);
-        expect(modeSegmented, findsOneWidget);
-        await tester.ensureVisible(modeSegmented);
-        await settle(tester);
 
         // Delete monthly budget so only yearly remains:
         // auto shows yearly, selecting 月预算 hides hint cleanly
@@ -375,10 +384,7 @@ void main() {
         await settle(tester);
         expect(find.text('年总预算: 剩余 ¥36000.00 (0.0%)'), findsOneWidget);
 
-        await tester.tap(
-          find.descendant(of: modeSegmented, matching: find.text('月预算')),
-        );
-        await settle(tester);
+        await selectBudgetOption(const Key('budget_hint_option_monthly'));
         expect(find.byKey(const Key('record_budget_hint_bar')), findsNothing);
 
         await closeCleanly();
@@ -410,22 +416,28 @@ void main() {
         );
         await settle(tester);
 
-        final modeSegmented = find.byKey(
-          const Key('setting_record_budget_mode_segmented'),
+        final hintRow = find.byKey(
+          const Key('setting_show_record_budget_hint_switch'),
         );
         await tester.scrollUntilVisible(
-          modeSegmented,
+          hintRow,
           160,
           scrollable: find.byType(Scrollable).last,
         );
         await settle(tester);
 
+        expect(hintRow, findsOneWidget);
+        expect(find.text('优先显示月预算，未设月预算时自动回退年预算'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        // Push into inline budget hint options sub-page -> zero overflow at 360x640 @ 1.2x
+        await tester.tap(hintRow);
+        await settle(tester);
+        expect(find.byKey(const Key('budget_hint_option_off')), findsOneWidget);
         expect(
-          find.byKey(const Key('setting_show_record_budget_hint_switch')),
+          find.byKey(const Key('budget_hint_option_auto')),
           findsOneWidget,
         );
-        expect(modeSegmented, findsOneWidget);
-        expect(find.text('优先显示月预算，未设月预算时自动回退年预算'), findsOneWidget);
         expect(tester.takeException(), isNull);
 
         // SettingsPage no longer hosts record budget hint controls.
@@ -441,7 +453,10 @@ void main() {
           find.byKey(const Key('setting_show_record_budget_hint_switch')),
           findsNothing,
         );
-        expect(modeSegmented, findsNothing);
+        expect(
+          find.byKey(const Key('setting_record_budget_mode_segmented')),
+          findsNothing,
+        );
 
         await closeCleanly();
       },

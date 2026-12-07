@@ -808,6 +808,7 @@ void main() {
       await tester.tap(find.byKey(const Key('nav-slot-assets')));
       await settle(tester);
       expectRightmostIconAligned(const Key('add-asset'), '资产');
+      expect(find.byTooltip('资产显示设置'), findsOneWidget);
 
       // 4. 更多 (MePage)
       await tester.tap(find.byKey(const Key('nav-slot-more')));

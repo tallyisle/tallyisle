@@ -6,7 +6,6 @@ import '../../app/adaptive.dart';
 import '../../domain/rules/app_lock_rules.dart';
 import '../../platform/biometrics.dart';
 import '../common/common.dart';
-import '../common/desktop_modal_page.dart';
 import 'app_lock_providers.dart';
 
 /// Settings page for configuring App Lock (`F-024`):
@@ -185,247 +184,134 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
     final configAsync = ref.watch(appLockConfigProvider);
     final bioAsync = ref.watch(biometricAvailabilityProvider);
     final theme = Theme.of(context);
-
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isPopupModal = isCenteredModalPopupRoute(context);
 
-    return DesktopModalEscapeScope(
-      enabled: isPopupModal,
-      child: Scaffold(
-        key: const Key('app_lock_settings_page'),
-        appBar: AppBar(
-          automaticallyImplyLeading: !isPopupModal,
-          scrolledUnderElevation: isDesktop ? 0 : null,
-          title: const Text('应用安全锁'),
-          actions: buildModalAppBarActions(context, isModal: isPopupModal),
-        ),
-        body: asyncBody(configAsync, (config) {
-          final bio =
-              bioAsync.value ??
-              const BiometricAvailability(
-                status: BiometricAvailabilityStatus.unsupportedPlatform,
-                reason: '正在检测设备生物识别支持状态…',
-              );
-
-          final listView = ListView(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            children: [
-              Card(
-                margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                elevation: 0,
-                surfaceTintColor: Colors.transparent,
-                clipBehavior: Clip.antiAlias,
-                shape: _softCardShape,
-                color: _softCardColor(theme),
-                child: Column(
-                  children: [
-                    SwitchListTile(
-                      key: const Key('app_lock_enable_switch'),
-                      secondary: Icon(
-                        config.isConfigured ? Icons.lock : Icons.lock_open,
-                      ),
-                      title: const Text('启用数字密码安全锁'),
-                      subtitle: Text(
-                        config.isConfigured
-                            ? '已启用 ${config.pinLength} 位加盐哈希密码保护'
-                            : '开启后冷启动或从后台切回时需验证身份',
-                      ),
-                      value: config.isConfigured,
-                      onChanged: _busy
-                          ? null
-                          : (next) => next
-                                ? _openEnableDialog()
-                                : _openDisableDialog(config),
-                    ),
-                    if (config.isConfigured) ...[
-                      ListTile(
-                        key: const Key('app_lock_change_pin_tile'),
-                        leading: const Icon(Icons.password_outlined),
-                        title: const Text('修改数字密码'),
-                        subtitle: Text(
-                          '当前为 ${config.pinLength} 位数字密码（支持切换 4/6 位）',
-                        ),
-                        trailing: const Icon(Icons.chevron_right),
-                        enabled: !_busy,
-                        onTap: () => _openChangePinDialog(config),
-                      ),
-                      ListTile(
-                        key: const Key('app_lock_lock_now_button'),
-                        leading: const Icon(Icons.phonelink_lock_outlined),
-                        title: const Text('立即锁定'),
-                        subtitle: const Text('立刻遮蔽账本界面并进入锁屏状态'),
-                        enabled: !_busy,
-                        onTap: () {
-                          ref.read(appLockSessionProvider.notifier).lockNow();
-                          _toast('应用已锁定');
-                        },
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
-                child: Text(
-                  isDesktop ? '自动锁定策略' : '生物识别与自动锁定',
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.3,
-                  ),
-                ),
-              ),
-              Card(
-                margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                elevation: 0,
-                surfaceTintColor: Colors.transparent,
-                clipBehavior: Clip.antiAlias,
-                shape: _softCardShape,
-                color: _softCardColor(theme),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (!isDesktop) ...[
-                      SwitchListTile(
-                        key: const Key('app_lock_biometric_switch'),
-                        secondary: const Icon(Icons.fingerprint),
-                        title: const Text('使用系统生物识别解锁'),
-                        subtitle: Text(bio.reason),
-                        value: config.isConfigured && config.biometricEnabled,
-                        onChanged:
-                            (!_busy &&
-                                config.isConfigured &&
-                                bio.canAuthenticate)
-                            ? (v) => _toggleBiometric(config, bio, v)
-                            : null,
-                      ),
-                    ],
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                      child: Text(
-                        '后台切回锁定延迟',
-                        style: theme.textTheme.titleSmall,
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-                      child: Column(
-                        children: [
-                          for (
-                            var rowStart = 0;
-                            rowStart < allowedLockTimeouts.length;
-                            rowStart += 2
-                          ) ...[
-                            if (rowStart > 0) const SizedBox(height: 8),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: _TimeoutChoiceChip(
-                                    seconds: allowedLockTimeouts[rowStart],
-                                    selected:
-                                        config.timeoutSeconds ==
-                                        allowedLockTimeouts[rowStart],
-                                    enabled: !_busy && config.isConfigured,
-                                    onSelected: () => _selectTimeout(
-                                      config,
-                                      allowedLockTimeouts[rowStart],
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child:
-                                      rowStart + 1 < allowedLockTimeouts.length
-                                      ? _TimeoutChoiceChip(
-                                          seconds:
-                                              allowedLockTimeouts[rowStart + 1],
-                                          selected:
-                                              config.timeoutSeconds ==
-                                              allowedLockTimeouts[rowStart + 1],
-                                          enabled:
-                                              !_busy && config.isConfigured,
-                                          onSelected: () => _selectTimeout(
-                                            config,
-                                            allowedLockTimeouts[rowStart + 1],
-                                          ),
-                                        )
-                                      : const SizedBox.shrink(),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-                child: Text(
-                  '安全说明：数字密码采用 16 字节随机盐与至少 10,000 轮 PBKDF2-HMAC-SHA256 单向派生存储，'
-                  '不保存明文密码；连续输错 5 次将锁定冷却 30 秒。请定期通过「备份与恢复」导出 .tally 备份。',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ),
-            ],
-          );
-
-          if (isDesktop) {
-            return Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 800),
-                child: listView,
-              ),
+    return TallyInlineStackScaffold(
+      scaffoldKey: const Key('app_lock_settings_page'),
+      rootTitle: '应用安全锁',
+      subPageMaxContentWidth: 800,
+      body: asyncBody(configAsync, (config) {
+        final bio =
+            bioAsync.value ??
+            const BiometricAvailability(
+              status: BiometricAvailabilityStatus.unsupportedPlatform,
+              reason: '正在检测设备生物识别支持状态…',
             );
-          }
-          return listView;
-        }),
-      ),
-    );
-  }
-}
 
-class _TimeoutChoiceChip extends StatelessWidget {
-  const _TimeoutChoiceChip({
-    required this.seconds,
-    required this.selected,
-    required this.enabled,
-    required this.onSelected,
-  });
+        final listView = ListView(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+          children: [
+            TallySettingsSection(
+              title: '安全锁',
+              children: [
+                TallySwitchRow(
+                  switchKey: const Key('app_lock_enable_switch'),
+                  title: '启用数字密码安全锁',
+                  subtitle: config.isConfigured
+                      ? '已启用 ${config.pinLength} 位加盐哈希密码保护'
+                      : '开启后冷启动或从后台切回时需验证身份',
+                  value: config.isConfigured,
+                  onChanged: _busy
+                      ? null
+                      : (next) => next
+                            ? _openEnableDialog()
+                            : _openDisableDialog(config),
+                ),
+                if (!isDesktop)
+                  TallySwitchRow(
+                    switchKey: const Key('app_lock_biometric_switch'),
+                    title: '使用系统生物识别解锁',
+                    subtitle: bio.reason,
+                    value: config.isConfigured && config.biometricEnabled,
+                    onChanged:
+                        (!_busy && config.isConfigured && bio.canAuthenticate)
+                        ? (v) => _toggleBiometric(config, bio, v)
+                        : null,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            TallySettingsSection(
+              title: '锁定设置',
+              children: [
+                TallyValueNavRow(
+                  rowKey: const Key('app_lock_timeout_row'),
+                  title: '后台切回锁定延迟',
+                  subtitle: config.isConfigured ? null : '启用安全锁后可设置',
+                  value: lockTimeoutLabel(config.timeoutSeconds),
+                  valueTone: config.isConfigured
+                      ? TallyValueTone.neutral
+                      : TallyValueTone.muted,
+                  enabled: !_busy && config.isConfigured,
+                  subPageBuilder: (_) => TallyInlineSubPage(
+                    id: 'app-lock-timeout',
+                    title: '后台切回锁定延迟',
+                    builder: (_) => Consumer(
+                      builder: (context, ref, _) {
+                        final liveConfig =
+                            ref.watch(appLockConfigProvider).value ?? config;
+                        return TallyOptionListPage<int>(
+                          options: [
+                            for (final s in allowedLockTimeouts)
+                              TallyOptionItem<int>(
+                                key: Key('app_lock_timeout_$s'),
+                                value: s,
+                                label: lockTimeoutLabel(s),
+                              ),
+                          ],
+                          selectedValue: liveConfig.timeoutSeconds,
+                          onSelected: (seconds) =>
+                              _selectTimeout(liveConfig, seconds),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+                if (config.isConfigured) ...[
+                  TallyValueNavRow(
+                    rowKey: const Key('app_lock_change_pin_tile'),
+                    title: '修改数字密码',
+                    subtitle: '支持 4 位或 6 位数字密码',
+                    value: '${config.pinLength} 位',
+                    enabled: !_busy,
+                    onTap: () => _openChangePinDialog(config),
+                  ),
+                  TallyActionRow(
+                    rowKey: const Key('app_lock_lock_now_button'),
+                    title: '立即锁定',
+                    subtitle: '立刻遮蔽账本界面并进入锁屏状态',
+                    enabled: !_busy,
+                    onTap: () {
+                      ref.read(appLockSessionProvider.notifier).lockNow();
+                      _toast('应用已锁定');
+                    },
+                  ),
+                ],
+              ],
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 14, 4, 12),
+              child: Text(
+                '安全说明：数字密码采用 16 字节随机盐与至少 10,000 轮 PBKDF2-HMAC-SHA256 单向派生存储，'
+                '不保存明文密码；连续输错 5 次将锁定冷却 30 秒。请定期通过「备份与恢复」导出 .tally 备份。',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        );
 
-  final int seconds;
-  final bool selected;
-  final bool enabled;
-  final VoidCallback onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    final isDesktop = DesktopAdaptive.isDesktop(context);
-    return ChoiceChip(
-      key: Key('app_lock_timeout_$seconds'),
-      showCheckmark: false,
-      visualDensity: isDesktop ? null : VisualDensity.compact,
-      padding: isDesktop
-          ? const EdgeInsets.symmetric(horizontal: 8, vertical: 6)
-          : null,
-      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
-      label: SizedBox(
-        width: double.infinity,
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text(
-            lockTimeoutLabel(seconds),
-            maxLines: 1,
-            softWrap: false,
-            textAlign: TextAlign.center,
-          ),
-        ),
-      ),
-      selected: selected,
-      onSelected: enabled ? (_) => onSelected() : null,
+        if (isDesktop) {
+          return Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 800),
+              child: listView,
+            ),
+          );
+        }
+        return listView;
+      }),
     );
   }
 }
@@ -735,15 +621,4 @@ class _VerifyCurrentPinDialogState extends State<_VerifyCurrentPinDialog> {
       ],
     );
   }
-}
-
-final _softCardShape = RoundedRectangleBorder(
-  borderRadius: BorderRadius.circular(16),
-);
-
-Color _softCardColor(ThemeData theme) {
-  final scheme = theme.colorScheme;
-  return theme.brightness == Brightness.dark
-      ? scheme.surfaceContainerLow
-      : Color.lerp(scheme.surfaceContainerLow, scheme.surfaceContainer, 0.55)!;
 }

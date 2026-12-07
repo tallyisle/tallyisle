@@ -21,6 +21,7 @@ import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/domain/ledger/asset_json.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/app_settings_rules.dart';
+import 'package:tallyisle/domain/rules/asset_overview.dart';
 import 'package:tallyisle/domain/rules/billing_period.dart';
 import 'package:tallyisle/domain/rules/budget_rules.dart';
 import 'package:tallyisle/features/assets/asset_detail_page.dart';
@@ -1260,6 +1261,184 @@ void main() {
         findsOneWidget,
       );
       expect(find.byType(FloatingActionButton), findsNothing);
+
+      await cleanUp();
+    },
+  );
+
+  testWidgets(
+    'Desktop 1280x800 AssetsPage Master-Detail (380px pane) Group Order Mode via right-click & long-press, mouse drag reorder, Esc & 完成 exit, and collapsedGroups preservation',
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      await tester.runAsync(() async {
+        final ledger = LedgerService(db);
+        final debtSvc = DebtService(db);
+        final book = await (db.select(db.accountBooks)..limit(1)).getSingle();
+        await ledger.createAsset(
+          commandId: 'desk-grp-normal',
+          name: '招行储蓄卡',
+          initial: Money.parse('12000.00'),
+        );
+        await ledger.createAsset(
+          commandId: 'desk-grp-credit',
+          name: '招行信用卡',
+          type: AssetType.credit,
+          initial: -Money.parse('320.00'),
+          limit: Money.parse('30000.00'),
+        );
+        await debtSvc.createDebt(
+          commandId: 'desk-grp-debt',
+          subType: AssetType.debtLend,
+          name: '同事借款',
+          principal: Money.parse('800.00'),
+          bookId: book.id,
+          startDate: DateTime(2026, 3, 1).millisecondsSinceEpoch,
+        );
+      });
+
+      var closed = false;
+      Future<void> cleanUp() async {
+        if (closed) return;
+        closed = true;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(db.close);
+      }
+
+      addTearDown(cleanUp);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: DesktopAdaptiveScope(
+            isDesktop: true,
+            child: MaterialApp(
+              builder: (ctx, child) => MediaQuery(
+                data: MediaQuery.of(
+                  ctx,
+                ).copyWith(textScaler: const TextScaler.linear(1.2)),
+                child: child!,
+              ),
+              home: const AssetsPage(),
+            ),
+          ),
+        ),
+      );
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+
+      final masterPane = find.byKey(const Key('assets-master-pane'));
+      final detailPane = find.byKey(const Key('assets-detail-pane'));
+      expect(masterPane, findsOneWidget);
+      expect(detailPane, findsOneWidget);
+      expect(tester.getSize(masterPane).width, 380.0);
+
+      // Collapse 'credit' group first to verify saved collapsedGroups is preserved across reorder mode!
+      await tester.tap(find.byKey(const Key('asset-group-header-credit')));
+      await _settle(tester);
+      expect(find.byKey(const Key('assets-reorder-credit')), findsNothing);
+      expect(find.byKey(const Key('assets-reorder-normal')), findsOneWidget);
+
+      // Right-click a group header on desktop -> enters Group Order Mode inside 380px master pane!
+      await tester.tap(
+        find.byKey(const Key('asset-group-header-normal')),
+        buttons: kSecondaryMouseButton,
+      );
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+
+      expect(
+        find.descendant(
+          of: masterPane,
+          matching: find.byKey(const Key('assets-group-reorder-banner')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: masterPane,
+          matching: find.byKey(const Key('asset-group-order-list')),
+        ),
+        findsOneWidget,
+      );
+      expect(detailPane, findsOneWidget);
+      expect(find.byKey(const Key('assets-reorder-normal')), findsNothing);
+      expect(find.byKey(const Key('assets-reorder-debts')), findsNothing);
+
+      // Drag 'credit' handle above 'normal' card inside 380px pane!
+      final dragCredit = find.byKey(const Key('group-order-drag-credit'));
+      final itemNormal = find.byKey(const ValueKey('group-order-item-normal'));
+      final start = tester.getCenter(dragCredit);
+      final delta = tester.getCenter(itemNormal) - start - const Offset(0, 20);
+      final gesture = await tester.startGesture(
+        start,
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+      for (var i = 0; i < 12; i++) {
+        await gesture.moveBy(delta / 12.0);
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await gesture.up();
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+
+      // Press Esc -> exits Group Order Mode cleanly and restores saved collapsedGroups!
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _settle(tester);
+      expect(
+        find.byKey(const Key('assets-group-reorder-banner')),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('asset-group-order-list')), findsNothing);
+      expect(find.byKey(const Key('assets-reorder-credit')), findsNothing);
+      expect(find.byKey(const Key('assets-reorder-normal')), findsOneWidget);
+      expect(
+        tester
+            .getTopLeft(find.byKey(const Key('asset-group-header-credit')))
+            .dy,
+        lessThan(
+          tester
+              .getTopLeft(find.byKey(const Key('asset-group-header-normal')))
+              .dy,
+        ),
+      );
+
+      final savedPref = await tester.runAsync(
+        () =>
+            (db.select(db.preferences)
+                  ..where((t) => t.key.equals(prefKeyAssetListDisplayPrefs)))
+                .getSingle(),
+      );
+      final parsed = AssetListDisplayPrefs.parse(savedPref!.value);
+      expect(parsed.groupOrder, const <String>['credit', 'normal', 'debts']);
+      expect(parsed.collapsedGroups, equals(<String>{'credit'}));
+
+      // Long-press entry also works on desktop, and '完成' exits cleanly!
+      await tester.longPress(
+        find.byKey(const Key('asset-group-header-normal')),
+      );
+      await _settle(tester);
+      expect(
+        find.byKey(const Key('assets-group-reorder-banner')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('assets-group-reorder-done-btn')));
+      await _settle(tester);
+      expect(
+        find.byKey(const Key('assets-group-reorder-banner')),
+        findsNothing,
+      );
 
       await cleanUp();
     },
