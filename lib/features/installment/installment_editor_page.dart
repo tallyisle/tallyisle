@@ -183,7 +183,7 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
   }
 
   Future<void> _pickStartDate() async {
-    final picked = await showDatePicker(
+    final picked = await showTallyDatePickerSheetOrDialog(
       context: context,
       initialDate: _startDate,
       firstDate: DateTime(2000),

@@ -212,7 +212,7 @@ class _FixedDepositEditorPageState
   Future<void> _pickDepositDate() async {
     if (_busy || _isSettled) return;
     final current = DateTime.fromMillisecondsSinceEpoch(_depositDateMs);
-    final picked = await showDatePicker(
+    final picked = await showTallyDatePickerSheetOrDialog(
       context: context,
       initialDate: current,
       firstDate: DateTime(2000),
@@ -236,7 +236,7 @@ class _FixedDepositEditorPageState
   Future<void> _pickDueDate() async {
     if (_busy || _isSettled) return;
     final current = DateTime.fromMillisecondsSinceEpoch(_dueDateMs);
-    final picked = await showDatePicker(
+    final picked = await showTallyDatePickerSheetOrDialog(
       context: context,
       initialDate: current,
       firstDate: DateTime(2000),

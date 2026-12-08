@@ -141,6 +141,15 @@ class _DiyToolbarSettingsPageState
     }
   }
 
+  static String _fixedSwitchSubtitle(DiyToolbarAction action) =>
+      switch (action) {
+        DiyToolbarAction.templates => '从常用记账模板快速填充账单',
+        DiyToolbarAction.frequentRemarks => '展示分类常用备注并统计词频',
+        DiyToolbarAction.keypadMultiplyDivide => '数字键盘长按 + / − 输入 × / ÷',
+        DiyToolbarAction.autoSelectFirstCategory => '进入记一笔或切类型自动选首分类',
+        _ => action.description,
+      };
+
   static String _budgetModeDescription(RecordBudgetHintMode mode) =>
       switch (mode) {
         RecordBudgetHintMode.auto => '优先显示月预算，未设月预算时自动回退年预算',
@@ -278,25 +287,12 @@ class _DiyToolbarSettingsPageState
         child: Row(
           children: [
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    action.label,
-                    style: theme.textTheme.bodyLarge?.copyWith(
-                      fontSize: 15,
-                      color: scheme.onSurface,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    action.description,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
+              child: Text(
+                action.label,
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  fontSize: 15,
+                  color: scheme.onSurface,
+                ),
               ),
             ),
             const SizedBox(width: 12),
@@ -337,7 +333,6 @@ class _DiyToolbarSettingsPageState
               rowKey: ValueKey('diy-row-${item.action.key}'),
               switchKey: Key('diy-switch-${item.action.key}'),
               title: item.action.label,
-              subtitle: item.action.description,
               value: item.enabled,
               onChanged: _busy
                   ? null
@@ -431,9 +426,6 @@ class _DiyToolbarSettingsPageState
             TallyValueNavRow(
               rowKey: const Key('setting_show_record_budget_hint_switch'),
               title: '记账页预算提示',
-              subtitle: budgetEnabled
-                  ? _budgetModeDescription(budgetMode)
-                  : '已关闭记一笔面板实时预算进度提示',
               value: !budgetEnabled ? '已关闭' : budgetMode.label,
               valueTone: !budgetEnabled
                   ? TallyValueTone.muted
@@ -500,7 +492,7 @@ class _DiyToolbarSettingsPageState
                             rowKey: ValueKey('diy-row-${item.action.key}'),
                             switchKey: Key('diy-switch-${item.action.key}'),
                             title: item.action.label,
-                            subtitle: item.action.description,
+                            subtitle: _fixedSwitchSubtitle(item.action),
                             value: item.enabled,
                             onChanged: _busy
                                 ? null
@@ -523,7 +515,6 @@ class _DiyToolbarSettingsPageState
                         : () => setState(() => _isReordering = !_isReordering),
                     child: Text(_isReordering ? '完成' : '调整顺序'),
                   ),
-                  caption: '账户与日期时间固定在工具栏最前常驻',
                   cards: [
                     _buildSortableCard(
                       context,

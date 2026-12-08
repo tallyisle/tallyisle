@@ -146,7 +146,7 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
   }
 
   Future<void> _pickStartDate() async {
-    final picked = await showDatePicker(
+    final picked = await showTallyDatePickerSheetOrDialog(
       context: context,
       initialDate: _startDate,
       firstDate: DateTime(2000),
@@ -163,7 +163,7 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
   }
 
   Future<void> _pickEndDate() async {
-    final picked = await showDatePicker(
+    final picked = await showTallyDatePickerSheetOrDialog(
       context: context,
       initialDate: _endDate ?? _startDate,
       firstDate: _startDate,

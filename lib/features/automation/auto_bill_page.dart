@@ -1149,15 +1149,9 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
       );
     }
 
-    Widget buildTopPlatformHeader() {
+    Widget? buildTopPlatformHeader() {
       if (isDesktop) {
-        return _DesktopAutoBillBanner(
-          onGoSmartTab: () {
-            _userChangedTab = true;
-            _tabController.animateTo(0);
-          },
-          onOpenStrategySheet: openStrategySheet,
-        );
+        return null;
       }
       if (isIosMobile) {
         return _IosAutoBillCard(
@@ -1294,6 +1288,13 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
             context,
             isModal: isPopupModal,
             actions: [
+              if (isDesktop)
+                IconButton(
+                  key: const Key('auto_bill_open_strategy_sheet_button'),
+                  tooltip: '策略设置',
+                  onPressed: openStrategySheet,
+                  icon: const Icon(Icons.tune_outlined),
+                ),
               IconButton(
                 key: const Key('auto_bill_refresh_status_button'),
                 tooltip: '刷新状态与待确认账单',
@@ -1322,64 +1323,6 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
                 ),
               )
             : tabView,
-      ),
-    );
-  }
-}
-
-class _DesktopAutoBillBanner extends StatelessWidget {
-  const _DesktopAutoBillBanner({
-    required this.onGoSmartTab,
-    required this.onOpenStrategySheet,
-  });
-
-  final VoidCallback onGoSmartTab;
-  final VoidCallback onOpenStrategySheet;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return _TonalCard(
-      key: const Key('auto_bill_desktop_banner'),
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        child: Row(
-          children: [
-            Icon(Icons.auto_awesome_outlined, size: 20, color: scheme.primary),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                '可在「智能识账」口语输入、粘贴短信或识图解析，也可在此核对待确认账单。',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            TallySoftButton(
-              key: const Key('auto_bill_open_strategy_sheet_button'),
-              compact: true,
-              onPressed: onOpenStrategySheet,
-              child: const FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text('策略设置', maxLines: 1, softWrap: false),
-              ),
-            ),
-            const SizedBox(width: 8),
-            TallySoftButton.icon(
-              key: const Key('auto_bill_desktop_paste_button'),
-              compact: true,
-              onPressed: onGoSmartTab,
-              icon: const Icon(Icons.auto_awesome_outlined, size: 17),
-              label: const FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text('去智能识账', maxLines: 1, softWrap: false),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -1917,7 +1860,6 @@ class _AutoBillStrategySettingsSheetState
           if (widget.showAndroidPromptSettings) ...[
             TallySettingsSection(
               title: '采集权限',
-              caption: '所有支付通知与账单页面均在本机离线识别，自动合并同一笔消费。',
               children: [
                 TallyValueNavRow(
                   rowKey: const Key('auto_bill_open_notif_settings_button'),
@@ -2071,7 +2013,6 @@ class _AutoBillStrategySettingsSheetState
               TallyValueNavRow(
                 rowKey: const Key('auto_bill_strategy_custom_regex_button'),
                 title: '自定义正则提取规则',
-                subtitle: '针对小众银行或专属通知自定义金额与商户提取',
                 value: '$customRegexCount 条',
                 valueTone: customRegexCount > 0
                     ? TallyValueTone.primary
@@ -2086,7 +2027,6 @@ class _AutoBillStrategySettingsSheetState
                 TallyValueNavRow(
                   rowKey: const Key('auto_bill_voice_long_press_switch'),
                   title: '长按「+」语音记账',
-                  subtitle: '点按仍打开常规记一笔',
                   value: !settings.voiceLongPressQuickRecord
                       ? '已关闭'
                       : settings.voiceLongPressMode.label,
@@ -2558,7 +2498,7 @@ class _DraftsTabView extends StatelessWidget {
     required this.onUndoAutoConfirmed,
   });
 
-  final Widget platformHeader;
+  final Widget? platformHeader;
   final AsyncValue<List<AutoBillDraft>> draftsAsync;
   final List<RecentAutoConfirmedBill> recentAutoConfirmed;
   final bool accessibilitySupported;
@@ -2587,8 +2527,10 @@ class _DraftsTabView extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
       children: [
-        platformHeader,
-        const SizedBox(height: 12),
+        if (platformHeader != null) ...[
+          platformHeader!,
+          const SizedBox(height: 12),
+        ],
         if (drafts == null)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 32),

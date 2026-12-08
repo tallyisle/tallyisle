@@ -63,7 +63,7 @@ class _CsvExportBodyViewState extends ConsumerState<CsvExportBodyView> {
 
   Future<void> _pickDate({required bool isStart}) async {
     final initial = isStart ? _startDate : _endDate;
-    final picked = await showDatePicker(
+    final picked = await showTallyDatePickerSheetOrDialog(
       context: context,
       initialDate: initial,
       firstDate: DateTime(2000),
@@ -320,11 +320,6 @@ class _CsvExportBodyViewState extends ConsumerState<CsvExportBodyView> {
                           : (selection) =>
                                 setState(() => _utf8WithBom = selection.first),
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    '完整保留多行备注与特殊标点，导出后可再次导入使用。',
-                    style: Theme.of(context).textTheme.bodySmall,
                   ),
                   const SizedBox(height: 16),
                   LayoutBuilder(

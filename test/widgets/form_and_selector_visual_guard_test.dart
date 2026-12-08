@@ -218,6 +218,43 @@ void main() {
     final outlineBorderCallPattern = RegExp(
       r'\bOutlineInputBorder\s*(?:\.\w+)?\s*\(',
     );
+    final nativeDateTimePickerCallPattern = RegExp(
+      r'\bshow(?:Date|Time|DateRange)Picker\s*\(',
+    );
+
+    test(
+      'lib/ has 0 non-comment occurrences of showDatePicker(, showTimePicker(, or showDateRangePicker(',
+      () {
+        final files = _listDartFiles('lib');
+        expect(files, isNotEmpty);
+        final violations = <String>[];
+
+        for (final file in files) {
+          final normalized = _normalizePath(file.path);
+          final stripped = _stripDartComments(file.readAsStringSync());
+          final lines = stripped.split('\n');
+          for (var i = 0; i < lines.length; i++) {
+            final line = lines[i];
+            if (line.contains('showDatePicker(') ||
+                line.contains('showTimePicker(') ||
+                line.contains('showDateRangePicker(') ||
+                nativeDateTimePickerCallPattern.hasMatch(line)) {
+              violations.add('$normalized:${i + 1}: ${line.trim()}');
+            }
+          }
+        }
+
+        expect(
+          violations,
+          isEmpty,
+          reason:
+              'Use showTallyDatePickerSheetOrDialog / showTallyTimePickerSheetOrDialog / '
+              'showTallyDateRangePickerSheetOrDialog / showRecordDateTimeDialog / '
+              'EmbeddedRecordDateTimePicker instead of native Material pickers:\n'
+              '${violations.join('\n')}',
+        );
+      },
+    );
 
     test(
       'lib/ has 0 non-comment occurrences of DropdownButton( or DropdownButtonFormField(',

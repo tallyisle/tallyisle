@@ -198,7 +198,7 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
 
   Future<void> _pickDate({required bool isStart}) async {
     final initial = isStart ? _startDate : _endDate;
-    final picked = await showDatePicker(
+    final picked = await showTallyDatePickerSheetOrDialog(
       context: context,
       initialDate: DateTime(initial.year, initial.month, initial.day),
       firstDate: DateTime(2000, 1, 1),

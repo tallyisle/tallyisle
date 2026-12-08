@@ -21,6 +21,7 @@ import 'package:tallyisle/domain/rules/tally_backup.dart';
 import 'package:tallyisle/features/backup/backup_page.dart';
 import 'package:tallyisle/features/backup/backup_providers.dart';
 import 'package:tallyisle/features/backup/mobile_sync_backup_quick_sheet.dart';
+import 'package:tallyisle/features/backup/s3_config_page.dart';
 import 'package:tallyisle/features/reminder/reminder_providers.dart';
 import 'package:tallyisle/platform/files.dart';
 import 'package:tallyisle/platform/notifications.dart';
@@ -287,32 +288,45 @@ void main() {
       );
       await settle(tester);
 
-      // 1. Title is 云同步与备份, channel defaults to 未启用, zero network calls, sync buttons & Card 3 hidden
+      // 1. Title is 云同步与备份, channel defaults to 未启用, zero network calls, level-1 shows clean 开启并配置云同步 button
       expect(find.text('云同步与备份'), findsOneWidget);
       expect(find.byKey(const Key('cloud_sync_card')), findsOneWidget);
+      expect(find.byKey(const Key('cloud_backend_selector')), findsNothing);
       expect(find.byKey(const Key('open_webdav_config_button')), findsNothing);
       expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
       expect(find.byKey(const Key('cloud_sync_now_button')), findsNothing);
+      expect(
+        find.byKey(const Key('cloud_sync_go_configure_button')),
+        findsOneWidget,
+      );
+      expect(find.text('开启并配置云同步'), findsOneWidget);
       expect(find.text('云端历史备份'), findsNothing);
       expect(httpCalls, 0);
 
-      // 2. Select S3 存储, verify WebDAV 配置 stays hidden while S3 配置 & Card 3 appear, then open S3ConfigPage
-      await tester.tap(
-        find.descendant(
-          of: find.byKey(const Key('cloud_backend_selector')),
-          matching: find.text('S3 存储'),
-        ),
-      );
+      // 2. Open strategy sheet -> select S3 对象存储 -> open inline S3ConfigFormBody
+      await tester.tap(find.byKey(const Key('cloud_sync_go_configure_button')));
+      await settle(tester);
+      expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('cloud_backend_selector')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('cloud_backend_option_s3')));
       await settle(tester);
       expect(find.byKey(const Key('open_s3_config_button')), findsOneWidget);
       expect(find.byKey(const Key('open_webdav_config_button')), findsNothing);
-      expect(find.byKey(const Key('cloud_sync_now_button')), findsOneWidget);
-      expect(find.text('云端历史备份'), findsOneWidget);
-      expect(find.text('S3 对象存储尚未完成配置，请点击上方「S3 配置」。'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('open_s3_config_button')));
       await settle(tester);
       expect(find.byKey(const Key('s3_config_page')), findsOneWidget);
+      expect(find.byType(S3ConfigFormBody), findsOneWidget);
+      expect(find.byType(SwitchListTile), findsNothing);
+      expect(find.byKey(const Key('s3_path_style_switch')), findsOneWidget);
+      expect(find.byKey(const Key('s3_clear_config_button')), findsNothing);
+      // Inline push inside the same modal host — zero stacked Dialog/BottomSheet
+      expect(
+        find.byType(Dialog).evaluate().length +
+            find.byType(BottomSheet).evaluate().length,
+        1,
+      );
 
       await tester.enterText(
         find.byKey(const Key('s3_endpoint_input')),
@@ -349,15 +363,18 @@ void main() {
       await tester.tap(saveBtn);
       await settle(tester);
 
-      expect(find.byKey(const Key('backup_page')), findsOneWidget);
-      expect(find.text('已配置'), findsOneWidget);
-
-      // 3. Open strategy sheet, toggle 自动多端同步, close sheet, and tap 立即同步 -> pushes r1 to S3 AND auto-archives initial 24h .tally backup
-      await tester.tap(
-        find.byKey(const Key('backup_open_strategy_sheet_button')),
-      );
-      await settle(tester);
+      // Pops back to strategy sheet root with 已配置 + toast
       expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
+      expect(find.text('S3 对象存储配置已更新'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('open_s3_config_button')),
+          matching: find.text('已配置'),
+        ),
+        findsOneWidget,
+      );
+
+      // 3. Toggle 自动多端同步 inside strategy sheet, close sheet, and tap 立即同步 -> pushes r1 to S3 AND auto-archives initial 24h .tally backup
       final autoSwitch = find.byKey(const Key('auto_cloud_sync_switch'));
       await tester.ensureVisible(autoSwitch);
       await settle(tester);
@@ -367,6 +384,12 @@ void main() {
         tester.element(find.byKey(const Key('backup_strategy_sheet'))),
       ).pop();
       await settle(tester);
+      expect(find.byKey(const Key('backup_page')), findsOneWidget);
+      expect(find.text('已配置'), findsOneWidget);
+      expect(
+        find.byKey(const Key('cloud_sync_go_configure_button')),
+        findsNothing,
+      );
 
       final syncNowBtn = find.byKey(const Key('cloud_sync_now_button'));
       await tester.ensureVisible(syncNowBtn);
@@ -455,6 +478,35 @@ void main() {
         s3Server.objects.keys.where((k) => k.startsWith('TallyIsle/backup_')),
         isEmpty,
       );
+
+      // 5. Clear S3 config inside inline sub-page header action -> pops back to strategy root with 待配置
+      await tester.tap(
+        find.byKey(const Key('backup_open_strategy_sheet_button')),
+      );
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('open_s3_config_button')));
+      await settle(tester);
+      expect(find.byKey(const Key('s3_clear_config_button')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('s3_clear_config_button')));
+      await settle(tester);
+      expect(find.text('清除 S3 对象存储配置？'), findsOneWidget);
+      await tester.tap(find.text('清除'));
+      await settle(tester);
+      expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
+      expect(find.text('S3 对象存储配置已清除'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('open_s3_config_button')),
+          matching: find.text('待配置'),
+        ),
+        findsOneWidget,
+      );
+      Navigator.of(
+        tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+      ).pop();
+      await settle(tester);
+      expect(find.byKey(const Key('cloud_sync_now_button')), findsNothing);
+      expect(find.text('前往配置 S3 对象存储'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);
@@ -950,6 +1002,7 @@ void main() {
             .data,
         '检测到同步冲突 · 待处理',
       );
+      expect(find.text('建议单设备主力记账，换设备前先同步接力。'), findsNothing);
       expect(find.byIcon(Icons.sync_problem_rounded), findsNWidgets(2));
       Navigator.of(
         tester.element(find.byKey(const Key('mobile_sync_backup_quick_sheet'))),

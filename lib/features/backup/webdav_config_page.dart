@@ -9,16 +9,176 @@ import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import 'backup_providers.dart';
 
-class WebDavConfigPage extends ConsumerStatefulWidget {
+class WebDavConfigPage extends StatefulWidget {
   const WebDavConfigPage({super.key, this.initialConfig});
 
   final WebDavConfig? initialConfig;
 
   @override
-  ConsumerState<WebDavConfigPage> createState() => _WebDavConfigPageState();
+  State<WebDavConfigPage> createState() => _WebDavConfigPageState();
 }
 
-class _WebDavConfigPageState extends ConsumerState<WebDavConfigPage> {
+class _WebDavConfigPageState extends State<WebDavConfigPage> {
+  final GlobalKey<WebDavConfigFormBodyState> _formKey =
+      GlobalKey<WebDavConfigFormBodyState>();
+
+  void _handleFormStateChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isPopupModal = isCenteredModalPopupRoute(context);
+    final formState = _formKey.currentState;
+    final isBusy = formState?.isBusy ?? false;
+    final isConfigured =
+        formState?.isConfigured ??
+        (widget.initialConfig?.isConfigured ?? false);
+
+    final scrollForm = SingleChildScrollView(
+      padding: isDesktop
+          ? const EdgeInsets.fromLTRB(20, 12, 20, 16)
+          : const EdgeInsets.all(16),
+      child: WebDavConfigFormBody(
+        key: _formKey,
+        initialConfig: widget.initialConfig,
+        embeddedInModal: false,
+        showActionButtons: !isDesktop,
+        onStateChanged: _handleFormStateChanged,
+      ),
+    );
+
+    return PopScope(
+      canPop: !isBusy,
+      child: DesktopModalEscapeScope(
+        enabled: isPopupModal,
+        child: Scaffold(
+          key: const Key('webdav_config_page'),
+          appBar: AppBar(
+            automaticallyImplyLeading: !isPopupModal,
+            scrolledUnderElevation: isDesktop ? 0 : null,
+            title: const Text('WebDAV 配置'),
+            actions: buildModalAppBarActions(
+              context,
+              isModal: isPopupModal,
+              actions: [
+                if (isConfigured)
+                  TextButton(
+                    key: const Key('webdav_clear_config_button'),
+                    onPressed: isBusy
+                        ? null
+                        : () => _formKey.currentState?.handleClear(),
+                    child: const Text('清除配置'),
+                  ),
+              ],
+            ),
+          ),
+          bottomNavigationBar: isDesktop
+              ? SafeArea(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
+                    child: _WebDavConfigActionButtons(
+                      busy: isBusy,
+                      onTestConnection: () =>
+                          _formKey.currentState?.handleTestConnection(),
+                      onSave: () => _formKey.currentState?.handleSave(),
+                    ),
+                  ),
+                )
+              : null,
+          body: Column(
+            children: [
+              if (isBusy)
+                const LinearProgressIndicator(key: Key('webdav_config_busy')),
+              Expanded(
+                child: isDesktop
+                    ? Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 640),
+                          child: scrollForm,
+                        ),
+                      )
+                    : scrollForm,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WebDavConfigActionButtons extends StatelessWidget {
+  const _WebDavConfigActionButtons({
+    required this.busy,
+    required this.onTestConnection,
+    required this.onSave,
+  });
+
+  final bool busy;
+  final VoidCallback onTestConnection;
+  final VoidCallback onSave;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: TallySoftButton.icon(
+            key: const Key('webdav_test_connection_button'),
+            onPressed: busy ? null : onTestConnection,
+            icon: const Icon(Icons.wifi_tethering, size: 18),
+            label: const FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text('测试连接', maxLines: 1, softWrap: false),
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: FilledButton.icon(
+            key: const Key('webdav_save_config_button'),
+            onPressed: busy ? null : onSave,
+            icon: const Icon(Icons.save_outlined, size: 18),
+            label: const FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text('保存配置', maxLines: 1, softWrap: false),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Reusable WebDAV server connection form body shared by standalone
+/// [WebDavConfigPage] (`/backup/webdav`) and inline sub-pages inside
+/// `_BackupStrategySettingsSheet` (`TallyInlineStackModal`).
+class WebDavConfigFormBody extends ConsumerStatefulWidget {
+  const WebDavConfigFormBody({
+    super.key,
+    this.initialConfig,
+    this.embeddedInModal = false,
+    this.showActionButtons = true,
+    this.onConfigChanged,
+    this.onStateChanged,
+  });
+
+  final WebDavConfig? initialConfig;
+  final bool embeddedInModal;
+  final bool showActionButtons;
+  final void Function({required bool cleared})? onConfigChanged;
+  final VoidCallback? onStateChanged;
+
+  @override
+  ConsumerState<WebDavConfigFormBody> createState() =>
+      WebDavConfigFormBodyState();
+}
+
+class WebDavConfigFormBodyState extends ConsumerState<WebDavConfigFormBody> {
   late WebDavConfig _baseConfig;
   late final TextEditingController _urlController;
   late final TextEditingController _usernameController;
@@ -31,6 +191,13 @@ class _WebDavConfigPageState extends ConsumerState<WebDavConfigPage> {
   bool _busy = false;
   String? _testStatusMessage;
   bool _testSucceeded = false;
+
+  bool get isBusy => _busy;
+  bool get isConfigured => _baseConfig.isConfigured;
+
+  void _notifyParentState() {
+    widget.onStateChanged?.call();
+  }
 
   @override
   void initState() {
@@ -68,6 +235,7 @@ class _WebDavConfigPageState extends ConsumerState<WebDavConfigPage> {
           ? '/TallyIsle'
           : loaded.remoteDirectory;
     });
+    _notifyParentState();
   }
 
   Future<void> _loadStoredConfig() async {
@@ -103,11 +271,19 @@ class _WebDavConfigPageState extends ConsumerState<WebDavConfigPage> {
     );
   }
 
-  Future<void> _handleTestConnection() async {
+  void _showToast(String text) {
+    ScaffoldMessenger.maybeOf(context)
+      ?..clearSnackBars()
+      ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> handleTestConnection() async {
+    if (_busy) return;
     setState(() {
       _busy = true;
       _testStatusMessage = null;
     });
+    _notifyParentState();
     try {
       final service = await ref.read(tallyBackupServiceProvider.future);
       await service.testWebDavConnection(_buildDraftConfig());
@@ -125,49 +301,54 @@ class _WebDavConfigPageState extends ConsumerState<WebDavConfigPage> {
     } finally {
       if (mounted) {
         setState(() => _busy = false);
+        _notifyParentState();
       }
     }
   }
 
-  Future<void> _handleSave() async {
+  Future<void> handleSave() async {
+    if (_busy) return;
     final draft = _buildDraftConfig();
     if (!draft.isConfigured) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('请填写有效的 http/https 服务器地址、用户名与密码')),
-      );
+      _showToast('请填写有效的 http/https 服务器地址、用户名与密码');
       return;
     }
     setState(() => _busy = true);
+    _notifyParentState();
     try {
       final service = await ref.read(tallyBackupServiceProvider.future);
       await service.saveWebDavConfig(draft);
       ref
         ..invalidate(webDavConfigProvider)
         ..invalidate(cloudSyncSettingsProvider)
+        ..invalidate(cloudSyncCursorProvider)
         ..invalidate(webDavBackupsProvider)
         ..invalidate(activeCloudBackupsProvider);
       if (!mounted) return;
-      if (Navigator.of(context).canPop()) {
+      if (widget.embeddedInModal) {
+        widget.onConfigChanged?.call(cleared: false);
+        _showToast('WebDAV 配置已更新');
+        TallyInlineStackScope.maybeOf(context)?.pop();
+      } else if (Navigator.of(context).canPop()) {
         Navigator.of(context).pop(true);
       } else {
         setState(() => _baseConfig = draft);
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('WebDAV 配置已更新')));
+        _notifyParentState();
+        _showToast('WebDAV 配置已更新');
       }
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(safeMessage(e))));
+      _showToast(safeMessage(e));
     } finally {
       if (mounted) {
         setState(() => _busy = false);
+        _notifyParentState();
       }
     }
   }
 
-  Future<void> _handleClear() async {
+  Future<void> handleClear() async {
+    if (_busy) return;
     final confirmed = await confirm(
       context,
       title: '清除 WebDAV 配置？',
@@ -176,16 +357,22 @@ class _WebDavConfigPageState extends ConsumerState<WebDavConfigPage> {
     );
     if (!confirmed || !mounted) return;
     setState(() => _busy = true);
+    _notifyParentState();
     try {
       final service = await ref.read(tallyBackupServiceProvider.future);
       await service.clearWebDavConfig();
       ref
         ..invalidate(webDavConfigProvider)
         ..invalidate(cloudSyncSettingsProvider)
+        ..invalidate(cloudSyncCursorProvider)
         ..invalidate(webDavBackupsProvider)
         ..invalidate(activeCloudBackupsProvider);
       if (!mounted) return;
-      if (Navigator.of(context).canPop()) {
+      if (widget.embeddedInModal) {
+        widget.onConfigChanged?.call(cleared: true);
+        _showToast('WebDAV 配置已清除');
+        TallyInlineStackScope.maybeOf(context)?.pop();
+      } else if (Navigator.of(context).canPop()) {
         Navigator.of(context).pop(true);
       } else {
         setState(() {
@@ -198,18 +385,16 @@ class _WebDavConfigPageState extends ConsumerState<WebDavConfigPage> {
           _passwordController.clear();
           _remoteDirController.text = '/TallyIsle';
         });
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('WebDAV 配置已清除')));
+        _notifyParentState();
+        _showToast('WebDAV 配置已清除');
       }
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(safeMessage(e))));
+      _showToast(safeMessage(e));
     } finally {
       if (mounted) {
         setState(() => _busy = false);
+        _notifyParentState();
       }
     }
   }
@@ -219,171 +404,98 @@ class _WebDavConfigPageState extends ConsumerState<WebDavConfigPage> {
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    final actionButtons = Row(
+    return Column(
+      key: widget.embeddedInModal ? const Key('webdav_config_page') : null,
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(
-          child: TallySoftButton.icon(
-            key: const Key('webdav_test_connection_button'),
-            onPressed: _busy ? null : _handleTestConnection,
-            icon: const Icon(Icons.wifi_tethering, size: 18),
-            label: const FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text('测试连接', maxLines: 1, softWrap: false),
-            ),
+        if (widget.embeddedInModal && _busy)
+          const Padding(
+            padding: EdgeInsets.only(bottom: 12),
+            child: LinearProgressIndicator(key: Key('webdav_config_busy')),
           ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: FilledButton.icon(
-            key: const Key('webdav_save_config_button'),
-            onPressed: _busy ? null : _handleSave,
-            icon: const Icon(Icons.save_outlined, size: 18),
-            label: const FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text('保存配置', maxLines: 1, softWrap: false),
+        TallyFormCard(
+          title: '服务器连接',
+          spacing: 12,
+          children: [
+            TextField(
+              key: const Key('webdav_url_input'),
+              controller: _urlController,
+              enabled: !_busy,
+              keyboardType: TextInputType.url,
+              onChanged: (_) => _userTouched = true,
+              decoration: const InputDecoration(
+                labelText: '服务器地址',
+                hintText: 'https://dav.jianguoyun.com/dav/',
+              ),
             ),
-          ),
-        ),
-      ],
-    );
-
-    final scrollForm = SingleChildScrollView(
-      padding: isDesktop
-          ? const EdgeInsets.fromLTRB(20, 12, 20, 16)
-          : const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          TallyFormCard(
-            title: '服务器连接',
-            spacing: 12,
-            children: [
-              TextField(
-                key: const Key('webdav_url_input'),
-                controller: _urlController,
-                enabled: !_busy,
-                keyboardType: TextInputType.url,
-                onChanged: (_) => _userTouched = true,
-                decoration: const InputDecoration(
-                  labelText: '服务器地址',
-                  hintText: 'https://dav.jianguoyun.com/dav/',
-                ),
-              ),
-              TextField(
-                key: const Key('webdav_username_input'),
-                controller: _usernameController,
-                enabled: !_busy,
-                onChanged: (_) => _userTouched = true,
-                decoration: const InputDecoration(labelText: '用户名 / 账号'),
-              ),
-              TextField(
-                key: const Key('webdav_password_input'),
-                controller: _passwordController,
-                enabled: !_busy,
-                obscureText: _obscurePassword,
-                onChanged: (_) => _userTouched = true,
-                decoration: InputDecoration(
-                  labelText: '密码 / 应用专用密码',
-                  suffixIcon: IconButton(
-                    visualDensity: isDesktop ? VisualDensity.compact : null,
-                    icon: Icon(
-                      _obscurePassword
-                          ? Icons.visibility
-                          : Icons.visibility_off,
-                    ),
-                    onPressed: () =>
-                        setState(() => _obscurePassword = !_obscurePassword),
+            TextField(
+              key: const Key('webdav_username_input'),
+              controller: _usernameController,
+              enabled: !_busy,
+              onChanged: (_) => _userTouched = true,
+              decoration: const InputDecoration(labelText: '用户名 / 账号'),
+            ),
+            TextField(
+              key: const Key('webdav_password_input'),
+              controller: _passwordController,
+              enabled: !_busy,
+              obscureText: _obscurePassword,
+              onChanged: (_) => _userTouched = true,
+              decoration: InputDecoration(
+                labelText: '密码 / 应用专用密码',
+                suffixIcon: IconButton(
+                  visualDensity: isDesktop ? VisualDensity.compact : null,
+                  icon: Icon(
+                    _obscurePassword ? Icons.visibility : Icons.visibility_off,
                   ),
+                  onPressed: () =>
+                      setState(() => _obscurePassword = !_obscurePassword),
                 ),
               ),
-              TextField(
-                key: const Key('webdav_remote_dir_input'),
-                controller: _remoteDirController,
-                enabled: !_busy,
-                onChanged: (_) => _userTouched = true,
-                decoration: const InputDecoration(
-                  labelText: '远端存储目录',
-                  hintText: '/TallyIsle',
-                ),
-              ),
-            ],
-          ),
-          if (_testStatusMessage != null) ...[
-            const SizedBox(height: 12),
-            Container(
-              key: const Key('webdav_test_result_banner'),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: _testSucceeded
-                    ? Colors.green.withValues(alpha: isDark ? 0.18 : 0.12)
-                    : Theme.of(context).colorScheme.errorContainer,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text(
-                _testStatusMessage!,
-                style: TextStyle(
-                  color: _testSucceeded
-                      ? (isDark ? Colors.green.shade300 : Colors.green.shade800)
-                      : Theme.of(context).colorScheme.onErrorContainer,
-                ),
+            ),
+            TextField(
+              key: const Key('webdav_remote_dir_input'),
+              controller: _remoteDirController,
+              enabled: !_busy,
+              onChanged: (_) => _userTouched = true,
+              decoration: const InputDecoration(
+                labelText: '远端存储目录',
+                hintText: '/TallyIsle',
               ),
             ),
           ],
-          if (!isDesktop) ...[const SizedBox(height: 20), actionButtons],
-        ],
-      ),
-    );
-
-    final isPopupModal = isCenteredModalPopupRoute(context);
-    return PopScope(
-      canPop: !_busy,
-      child: DesktopModalEscapeScope(
-        enabled: isPopupModal,
-        child: Scaffold(
-          key: const Key('webdav_config_page'),
-          appBar: AppBar(
-            automaticallyImplyLeading: !isPopupModal,
-            scrolledUnderElevation: isDesktop ? 0 : null,
-            title: const Text('WebDAV 配置'),
-            actions: buildModalAppBarActions(
-              context,
-              isModal: isPopupModal,
-              actions: [
-                if (_baseConfig.isConfigured)
-                  TextButton(
-                    key: const Key('webdav_clear_config_button'),
-                    onPressed: _busy ? null : _handleClear,
-                    child: const Text('清除配置'),
-                  ),
-              ],
+        ),
+        if (_testStatusMessage != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            key: const Key('webdav_test_result_banner'),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: _testSucceeded
+                  ? Colors.green.withValues(alpha: isDark ? 0.18 : 0.12)
+                  : Theme.of(context).colorScheme.errorContainer,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              _testStatusMessage!,
+              style: TextStyle(
+                color: _testSucceeded
+                    ? (isDark ? Colors.green.shade300 : Colors.green.shade800)
+                    : Theme.of(context).colorScheme.onErrorContainer,
+              ),
             ),
           ),
-          bottomNavigationBar: isDesktop
-              ? SafeArea(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
-                    child: actionButtons,
-                  ),
-                )
-              : null,
-          body: Column(
-            children: [
-              if (_busy)
-                const LinearProgressIndicator(key: Key('webdav_config_busy')),
-              Expanded(
-                child: isDesktop
-                    ? Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 640),
-                          child: scrollForm,
-                        ),
-                      )
-                    : scrollForm,
-              ),
-            ],
+        ],
+        if (widget.showActionButtons) ...[
+          const SizedBox(height: 16),
+          _WebDavConfigActionButtons(
+            busy: _busy,
+            onTestConnection: handleTestConnection,
+            onSave: handleSave,
           ),
-        ),
-      ),
+        ],
+      ],
     );
   }
 }

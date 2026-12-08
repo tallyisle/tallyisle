@@ -159,7 +159,7 @@ class _WishEditorPageState extends ConsumerState<WishEditorPage> {
   Future<void> _pickTargetDate() async {
     final now = DateTime.now();
     final initial = _targetDate ?? DateTime(now.year, now.month, now.day);
-    final picked = await showDatePicker(
+    final picked = await showTallyDatePickerSheetOrDialog(
       context: context,
       initialDate: initial,
       firstDate: DateTime(2000),

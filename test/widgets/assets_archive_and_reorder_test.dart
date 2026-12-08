@@ -1295,7 +1295,8 @@ void main() {
       await tester.tap(find.byKey(const Key('assets-display-settings-btn')));
       await _settle(tester, 8);
       expect(find.text('资产显示设置'), findsOneWidget);
-      expect(find.text('长按资产页分组标题可调整分组顺序'), findsOneWidget);
+      expect(find.text('长按资产页分组标题可调整分组顺序'), findsNothing);
+      expect(find.text('点按账户可单独隐藏金额，所属分组小计同步隐藏'), findsNothing);
       expect(find.byKey(const Key('asset-group-order-list')), findsNothing);
       // When nothing is custom-hidden, '全部显示' button is hidden to avoid greyed-out visual clutter
       expect(find.byKey(const Key('reset-show-all-assets-btn')), findsNothing);
@@ -1918,7 +1919,8 @@ void main() {
         expect(find.text('资产显示设置'), findsOneWidget);
         expect(find.text('显示'), findsOneWidget);
         expect(find.text('单独隐藏账户金额'), findsOneWidget);
-        expect(find.text('长按资产页分组标题可调整分组顺序'), findsOneWidget);
+        expect(find.text('长按资产页分组标题可调整分组顺序'), findsNothing);
+        expect(find.text('点按账户可单独隐藏金额，所属分组小计同步隐藏'), findsNothing);
         expect(find.byKey(const Key('asset-group-order-list')), findsNothing);
         expect(find.byType(CloseButton), findsNothing);
         expect(find.byType(Divider), findsNothing);
@@ -2217,7 +2219,7 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.text('资产显示设置'), findsOneWidget);
       expect(find.byKey(const Key('asset-display-group-card')), findsOneWidget);
-      expect(find.text('长按资产页分组标题可调整分组顺序'), findsOneWidget);
+      expect(find.text('长按资产页分组标题可调整分组顺序'), findsNothing);
       expect(find.byKey(const Key('asset-group-order-list')), findsNothing);
       expect(find.byKey(const Key('asset-display-privacy-card')), findsNothing);
       expect(find.text('单独隐藏账户金额'), findsNothing);

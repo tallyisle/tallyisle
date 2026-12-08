@@ -334,7 +334,7 @@ class _PeriodNavigationBar extends ConsumerWidget {
     final now = DateTime.now();
     if (rangeKind == StatRangeKind.custom) {
       final current = periodAsync.value;
-      final picked = await showDateRangePicker(
+      final picked = await showTallyDateRangePickerSheetOrDialog(
         context: context,
         firstDate: DateTime(2000),
         lastDate: DateTime(2100),
@@ -451,7 +451,7 @@ class _PeriodNavigationBar extends ConsumerWidget {
         }
         final now = DateTime.now();
         final current = periodAsync.value;
-        final picked = await showDateRangePicker(
+        final picked = await showTallyDateRangePickerSheetOrDialog(
           context: context,
           firstDate: DateTime(2000),
           lastDate: DateTime(2100),

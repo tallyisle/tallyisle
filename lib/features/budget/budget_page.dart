@@ -487,7 +487,6 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                 TallySwitchRow(
                   switchKey: const Key('setting_show_budget_card_switch'),
                   title: '明细展示本期预算进度',
-                  subtitle: '在明细页顶部展示当期总预算进度卡',
                   value: settings.showHomeBudgetCard,
                   onChanged: !settingsAsync.hasValue
                       ? null

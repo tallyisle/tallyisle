@@ -1194,5 +1194,47 @@ void main() {
         expect(manualBank.isInstitutionMatched, isFalse);
       },
     );
+
+    testWidgets(
+      'TallyThemeShirtIcon inherits IconTheme defaults and respects explicit size/color overrides',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Column(
+                children: const [
+                  IconTheme(
+                    data: IconThemeData(size: 24, color: Colors.teal),
+                    child: TallyThemeShirtIcon(key: Key('shirt_inherited')),
+                  ),
+                  TallyThemeShirtIcon(
+                    key: Key('shirt_explicit'),
+                    size: 20,
+                    color: Colors.indigo,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+
+        expect(
+          tester.getSize(find.byKey(const Key('shirt_inherited'))),
+          const Size.square(24),
+        );
+        expect(
+          tester.getSize(find.byKey(const Key('shirt_explicit'))),
+          const Size.square(20),
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('shirt_inherited')),
+            matching: find.byType(CustomPaint),
+          ),
+          findsOneWidget,
+        );
+        expect(find.byIcon(Icons.checkroom_outlined), findsNothing);
+      },
+    );
   });
 }

@@ -688,6 +688,7 @@ class _BatchEditConfigSheetState extends ConsumerState<_BatchEditConfigSheet> {
 
   bool _editDate = false;
   DateTime _shiftDate = DateTime.now();
+  bool _pickingDate = false;
 
   final Set<String> _addTagIds = <String>{};
   final Set<String> _removeTagIds = <String>{};
@@ -718,20 +719,35 @@ class _BatchEditConfigSheetState extends ConsumerState<_BatchEditConfigSheet> {
         BatchAssetSlot.unsupported,
   );
 
-  Future<void> _pickDate() async {
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: _shiftDate,
-      firstDate: DateTime(2000),
-      lastDate: DateTime(2100),
-    );
-    if (picked != null && mounted) {
-      setState(() => _shiftDate = picked);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
+    if (_pickingDate) {
+      final picker = EmbeddedRecordDateTimePicker(
+        title: '选择目标日期',
+        selectionMode: TallyDateTimeSelectionMode.dateOnly,
+        initialDateTime: _shiftDate,
+        firstDate: DateTime(2000),
+        lastDate: DateTime(2100),
+        onBack: () => setState(() => _pickingDate = false),
+        onConfirm: (res) => setState(() {
+          _shiftDate = DateTime(
+            res.dateTime.year,
+            res.dateTime.month,
+            res.dateTime.day,
+          );
+          _pickingDate = false;
+        }),
+      );
+      return widget.isDialog
+          ? picker
+          : Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(context).bottom,
+              ),
+              child: picker,
+            );
+    }
+
     final effectiveBookForCats = _editBook && _targetBookId != null
         ? _targetBookId!
         : widget.currentBookId;
@@ -923,7 +939,7 @@ class _BatchEditConfigSheetState extends ConsumerState<_BatchEditConfigSheet> {
         const SizedBox(height: 6),
         TallySoftButton.icon(
           key: const Key('batch-pick-date-btn'),
-          onPressed: _pickDate,
+          onPressed: () => setState(() => _pickingDate = true),
           icon: const Icon(Icons.calendar_today_outlined),
           label: Text('目标日期：${formatDate(_shiftDate)}'),
         ),

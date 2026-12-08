@@ -19,6 +19,9 @@ import 'package:tallyisle/domain/rules/cloud_sync_rules.dart';
 import 'package:tallyisle/features/backup/backup_page.dart';
 import 'package:tallyisle/features/backup/backup_providers.dart';
 import 'package:tallyisle/features/backup/mobile_sync_backup_quick_sheet.dart';
+import 'package:tallyisle/features/backup/s3_config_page.dart';
+import 'package:tallyisle/features/backup/webdav_config_page.dart';
+import 'package:tallyisle/features/common/common.dart';
 import 'package:tallyisle/features/reminder/reminder_providers.dart';
 import 'package:tallyisle/platform/files.dart';
 import 'package:tallyisle/platform/notifications.dart';
@@ -256,76 +259,109 @@ void main() {
       );
       await settle(tester);
 
-      // 1. Default 未启用 hides sync/config buttons & Card 3 (云端历史备份), while switching channels reveals only the matching config button & Card 3
+      // 1. Default 未启用 hides cloud_backend_selector / config / sync buttons & Card 3 on level-1 BackupPage,
+      // showing only a clean full-width 开启并配置云同步 button.
       expect(find.byKey(const Key('backup_page')), findsOneWidget);
       expect(find.byKey(const Key('backup_status_strip')), findsOneWidget);
       expect(find.text('云同步：未启用'), findsOneWidget);
       expect(find.text('含图片'), findsOneWidget);
       expect(find.byKey(const Key('include_attachments_switch')), findsNothing);
+      expect(find.byKey(const Key('cloud_backend_selector')), findsNothing);
       expect(find.byKey(const Key('open_webdav_config_button')), findsNothing);
       expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
       expect(find.byKey(const Key('cloud_sync_now_button')), findsNothing);
+      expect(
+        find.byKey(const Key('cloud_sync_go_configure_button')),
+        findsOneWidget,
+      );
+      expect(find.text('开启并配置云同步'), findsOneWidget);
       expect(find.text('云端历史备份'), findsNothing);
 
-      // Select WebDAV -> shows WebDAV 配置, 立即同步, 云端历史备份 (with 未配置 & WebDAV hint); hides S3 配置
-      await tester.tap(
-        find.descendant(
-          of: find.byKey(const Key('cloud_backend_selector')),
-          matching: find.text('WebDAV'),
-        ),
+      // Select WebDAV inside 同步与备份策略 -> 云同步 -> 云存储服务
+      await tester.tap(find.byKey(const Key('cloud_sync_go_configure_button')));
+      await settle(tester);
+      expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
+      expect(
+        find.byKey(const Key('cloud_sync_single_device_notice')),
+        findsNothing,
       );
+      // Verify single-line subtitle alignment (zero subtitles on any switch or nav row)
+      for (final el in find.byType(TallySwitchRow).evaluate()) {
+        expect((el.widget as TallySwitchRow).subtitle, isNull);
+      }
+      for (final el in find.byType(TallyValueNavRow).evaluate()) {
+        expect((el.widget as TallyValueNavRow).subtitle, isNull);
+      }
+
+      await tester.tap(find.byKey(const Key('cloud_backend_selector')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('cloud_backend_option_webdav')));
       await settle(tester);
       expect(
         find.byKey(const Key('open_webdav_config_button')),
         findsOneWidget,
       );
       expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
-      expect(find.byKey(const Key('cloud_sync_now_button')), findsOneWidget);
+
+      // Pop strategy sheet -> level-1 BackupPage shows 前往配置 WebDAV and Card 3 with updated hint
+      Navigator.of(
+        tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+      ).pop();
+      await settle(tester);
+      expect(find.byKey(const Key('open_webdav_config_button')), findsNothing);
+      expect(find.byKey(const Key('cloud_sync_now_button')), findsNothing);
+      expect(
+        find.byKey(const Key('cloud_sync_go_configure_button')),
+        findsOneWidget,
+      );
+      expect(find.text('前往配置 WebDAV'), findsOneWidget);
       expect(find.text('云端历史备份'), findsOneWidget);
       expect(find.text('未配置'), findsOneWidget);
-      expect(find.text('WebDAV 尚未完成配置，请点击上方「WebDAV 配置」。'), findsOneWidget);
+      expect(find.text('WebDAV尚未完成配置，请在「同步与备份策略」中完成连接配置。'), findsOneWidget);
       final uploadBtn = tester.widget<FilledButton>(
         find.byKey(const Key('webdav_backup_now_button')),
       );
       expect(uploadBtn.onPressed, isNull);
 
-      // Select S3 存储 -> shows S3 配置, 立即同步, 云端历史备份 (with S3 hint); hides WebDAV 配置
-      await tester.tap(
-        find.descendant(
-          of: find.byKey(const Key('cloud_backend_selector')),
-          matching: find.text('S3 存储'),
-        ),
-      );
+      // Select S3 对象存储 inside strategy sheet -> level-1 shows 前往配置 S3 对象存储 & S3 hint
+      await tester.tap(find.byKey(const Key('cloud_sync_go_configure_button')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('cloud_backend_selector')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('cloud_backend_option_s3')));
       await settle(tester);
       expect(find.byKey(const Key('open_s3_config_button')), findsOneWidget);
       expect(find.byKey(const Key('open_webdav_config_button')), findsNothing);
-      expect(find.byKey(const Key('cloud_sync_now_button')), findsOneWidget);
-      expect(find.text('云端历史备份'), findsOneWidget);
-      expect(find.text('S3 对象存储尚未完成配置，请点击上方「S3 配置」。'), findsOneWidget);
-
-      // Switch back to 未启用 -> hides action row and Card 3 again
-      await tester.tap(
-        find.descendant(
-          of: find.byKey(const Key('cloud_backend_selector')),
-          matching: find.text('未启用'),
-        ),
-      );
+      Navigator.of(
+        tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+      ).pop();
       await settle(tester);
-      expect(find.byKey(const Key('open_webdav_config_button')), findsNothing);
-      expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
-      expect(find.byKey(const Key('cloud_sync_now_button')), findsNothing);
-      expect(find.text('云端历史备份'), findsNothing);
+      expect(find.text('前往配置 S3 对象存储'), findsOneWidget);
+      expect(find.text('云端历史备份'), findsOneWidget);
+      expect(find.text('S3 对象存储尚未完成配置，请在「同步与备份策略」中完成连接配置。'), findsOneWidget);
 
-      // 2. Open adaptive strategy sheet and toggle lightweight / full export switch (§6.3)
+      // Switch back to 未启用 inside strategy sheet -> hides Card 3 again & toggle lightweight/full export switch
       await tester.tap(
         find.byKey(const Key('backup_open_strategy_sheet_button')),
       );
       await settle(tester);
       expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('cloud_backend_selector')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('cloud_backend_option_none')));
+      await settle(tester);
+      expect(find.byKey(const Key('open_webdav_config_button')), findsNothing);
+      expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
 
+      // 2. Toggle lightweight / full export switch (§6.3)
       await tester.tap(find.byKey(const Key('include_attachments_switch')));
       await settle(tester);
-      expect(find.text('仅备份账务数据，不含图片'), findsOneWidget);
+      expect(
+        tester
+            .widget<Switch>(find.byKey(const Key('include_attachments_switch')))
+            .value,
+        isFalse,
+      );
 
       expect(
         find.byKey(const Key('backup_strategy_sheet_done_button')),
@@ -335,6 +371,8 @@ void main() {
         tester.element(find.byKey(const Key('backup_strategy_sheet'))),
       ).pop();
       await settle(tester);
+      expect(find.text('云端历史备份'), findsNothing);
+      expect(find.text('开启并配置云同步'), findsOneWidget);
       expect(find.text('纯数据'), findsOneWidget);
 
       await tester.tap(
@@ -451,14 +489,15 @@ void main() {
       );
       await settle(tester);
 
-      // Select WebDAV channel first, then open WebDavConfigPage
+      // Open strategy sheet -> select WebDAV channel -> open inline WebDavConfigFormBody
       expect(find.byKey(const Key('open_webdav_config_button')), findsNothing);
-      await tester.tap(
-        find.descendant(
-          of: find.byKey(const Key('cloud_backend_selector')),
-          matching: find.text('WebDAV'),
-        ),
-      );
+      await tester.tap(find.byKey(const Key('cloud_sync_go_configure_button')));
+      await settle(tester);
+      expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('cloud_backend_selector')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('cloud_backend_option_webdav')));
       await settle(tester);
       expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
 
@@ -469,6 +508,14 @@ void main() {
       await settle(tester);
 
       expect(find.byKey(const Key('webdav_config_page')), findsOneWidget);
+      expect(find.byType(WebDavConfigFormBody), findsOneWidget);
+      // Inline push inside the same modal host — zero stacked Dialog/BottomSheet
+      expect(
+        find.byType(Dialog).evaluate().length +
+            find.byType(BottomSheet).evaluate().length,
+        1,
+      );
+      expect(find.byKey(const Key('webdav_clear_config_button')), findsNothing);
 
       await tester.enterText(
         find.byKey(const Key('webdav_url_input')),
@@ -487,7 +534,7 @@ void main() {
         '/TallyIsleCloud',
       );
 
-      // WebDAV connection page focuses strictly on credentials (no backup policy card)
+      // WebDAV connection form focuses strictly on credentials (no backup policy card)
       expect(find.byKey(const Key('webdav_keep_count_dropdown')), findsNothing);
       expect(find.byKey(const Key('webdav_auto_backup_switch')), findsNothing);
 
@@ -501,20 +548,33 @@ void main() {
       await settle(tester);
       expect(find.text('连接成功，远端目录读写权限验证通过'), findsOneWidget);
 
-      // Save config -> returns to BackupPage showing "已配置"
+      // Save config -> pops back to strategy root showing "已配置" and toast
       final saveCfgBtn = find.byKey(const Key('webdav_save_config_button'));
       await tester.ensureVisible(saveCfgBtn);
       await settle(tester);
       await tester.tap(saveCfgBtn);
       await settle(tester);
-      expect(find.byKey(const Key('backup_page')), findsOneWidget);
-      expect(find.text('已配置'), findsOneWidget);
+      expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
+      expect(find.text('WebDAV 配置已更新'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('open_webdav_config_button')),
+          matching: find.text('已配置'),
+        ),
+        findsOneWidget,
+      );
+
+      // Re-open inline WebDAV form -> exposes '清除配置' action in sub-page header, then go back
+      await tester.tap(find.byKey(const Key('open_webdav_config_button')));
+      await settle(tester);
+      expect(
+        find.byKey(const Key('webdav_clear_config_button')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(kTallyInlineBackButtonKey));
+      await settle(tester);
 
       // Configure cloud backup retention count (20 份) in unified Strategy Sheet
-      await tester.tap(
-        find.byKey(const Key('backup_open_strategy_sheet_button')),
-      );
-      await settle(tester);
       expect(find.text('云端自动备份'), findsOneWidget);
       final cloudKeepRow = find.byKey(
         const Key('cloud_backup_keep_count_selector'),
@@ -529,6 +589,13 @@ void main() {
         tester.element(find.byKey(const Key('backup_strategy_sheet'))),
       ).pop();
       await settle(tester);
+      expect(find.byKey(const Key('backup_page')), findsOneWidget);
+      expect(find.byKey(const Key('cloud_sync_now_button')), findsOneWidget);
+      expect(
+        find.byKey(const Key('cloud_sync_go_configure_button')),
+        findsNothing,
+      );
+      expect(find.text('已配置'), findsOneWidget);
       expect(find.textContaining('保留最近 20 份'), findsOneWidget);
 
       // Upload backup to WebDAV
@@ -1255,6 +1322,82 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       await settle(tester);
       await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'Standalone WebDavConfigPage and S3ConfigPage routes render cleanly on mobile and desktop with TallySwitchRow',
+    (tester) async {
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      tester.view.devicePixelRatio = 1.0;
+
+      for (final isDesktop in <bool>[false, true]) {
+        final size = isDesktop ? const Size(1280, 800) : const Size(360, 640);
+        tester.view.physicalSize = size;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [
+              desktopModeOverrideProvider.overrideWithValue(isDesktop),
+            ],
+            child: DesktopAdaptiveScope(
+              isDesktop: isDesktop,
+              child: const MaterialApp(
+                home: WebDavConfigPage(
+                  initialConfig: WebDavConfig(
+                    serverUrl: 'https://dav.example.com/dav',
+                    username: 'alice',
+                    password: 'secret',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const Key('webdav_config_page')), findsOneWidget);
+        expect(
+          find.byKey(const Key('webdav_clear_config_button')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('webdav_test_connection_button')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('webdav_save_config_button')),
+          findsOneWidget,
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [
+              desktopModeOverrideProvider.overrideWithValue(isDesktop),
+            ],
+            child: DesktopAdaptiveScope(
+              isDesktop: isDesktop,
+              child: const MaterialApp(home: S3ConfigPage()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const Key('s3_config_page')), findsOneWidget);
+        expect(find.byType(SwitchListTile), findsNothing);
+        expect(find.byKey(const Key('s3_path_style_switch')), findsOneWidget);
+        expect(
+          find.text('支持 R2 / AWS S3 / 阿里云 OSS / MinIO 端点地址'),
+          findsNothing,
+        );
+      }
+
+      await tester.pumpWidget(const SizedBox());
     },
   );
 }

@@ -40,7 +40,6 @@ import '../receipt/receipt_diy_providers.dart';
 import '../receipt/record_receipt_dialog.dart' show showRecordReceiptDialog;
 import '../stats/tag_stats_page.dart' show TagColorDot, parseTagColor;
 import 'desktop_record_editor_dialog.dart';
-import 'record_datetime_dialog.dart';
 import 'record_editor_page.dart';
 import 'record_labels.dart';
 

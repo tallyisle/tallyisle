@@ -1147,6 +1147,7 @@ class _SingleReimburseSheetState extends ConsumerState<_SingleReimburseSheet> {
   final _remarkCtrl = TextEditingController();
   late int _selectedAssetId;
   DateTime _selectedDate = DateTime.now();
+  bool _pickingDate = false;
   bool _submitting = false;
   String? _errorText;
 
@@ -1167,19 +1168,6 @@ class _SingleReimburseSheetState extends ConsumerState<_SingleReimburseSheet> {
     _amountCtrl.dispose();
     _remarkCtrl.dispose();
     super.dispose();
-  }
-
-  Future<void> _pickDate() async {
-    final now = DateTime.now();
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: _selectedDate,
-      firstDate: DateTime(2000),
-      lastDate: DateTime(now.year + 5, 12, 31),
-    );
-    if (picked != null && mounted) {
-      setState(() => _selectedDate = picked);
-    }
   }
 
   Future<void> _submit() async {
@@ -1234,6 +1222,35 @@ class _SingleReimburseSheetState extends ConsumerState<_SingleReimburseSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final isDialog = widget.isDesktopDialog;
+    if (_pickingDate) {
+      final now = DateTime.now();
+      final picker = EmbeddedRecordDateTimePicker(
+        title: '选择收款日期',
+        selectionMode: TallyDateTimeSelectionMode.dateOnly,
+        initialDateTime: _selectedDate,
+        firstDate: DateTime(2000),
+        lastDate: DateTime(now.year + 5, 12, 31),
+        onBack: () => setState(() => _pickingDate = false),
+        onConfirm: (res) => setState(() {
+          _selectedDate = DateTime(
+            res.dateTime.year,
+            res.dateTime.month,
+            res.dateTime.day,
+          );
+          _pickingDate = false;
+        }),
+      );
+      return isDialog
+          ? picker
+          : Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(context).bottom,
+              ),
+              child: picker,
+            );
+    }
+
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final item = widget.row.item;
@@ -1257,7 +1274,6 @@ class _SingleReimburseSheetState extends ConsumerState<_SingleReimburseSheet> {
       ReimbursePreviewKind.partial || null => cs.onSurfaceVariant,
     };
 
-    final isDialog = widget.isDesktopDialog;
     return Padding(
       padding: isDialog
           ? const EdgeInsets.fromLTRB(20, 16, 20, 20)
@@ -1341,7 +1357,9 @@ class _SingleReimburseSheetState extends ConsumerState<_SingleReimburseSheet> {
                   child: TallySoftButton.icon(
                     key: const Key('reimburse-dialog-date'),
                     minimumSize: isDialog ? const Size.fromHeight(44) : null,
-                    onPressed: _submitting ? null : _pickDate,
+                    onPressed: _submitting
+                        ? null
+                        : () => setState(() => _pickingDate = true),
                     icon: const Icon(Icons.calendar_today_rounded, size: 16),
                     label: Text('收款日期 ${formatDate(_selectedDate)}'),
                   ),
@@ -1404,6 +1422,7 @@ class _BatchReimburseSheetState extends ConsumerState<_BatchReimburseSheet> {
   final _remarkCtrl = TextEditingController();
   late int _selectedAssetId;
   DateTime _selectedDate = DateTime.now();
+  bool _pickingDate = false;
   bool _submitting = false;
   String? _errorText;
 
@@ -1420,19 +1439,6 @@ class _BatchReimburseSheetState extends ConsumerState<_BatchReimburseSheet> {
   void dispose() {
     _remarkCtrl.dispose();
     super.dispose();
-  }
-
-  Future<void> _pickDate() async {
-    final now = DateTime.now();
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: _selectedDate,
-      firstDate: DateTime(2000),
-      lastDate: DateTime(now.year + 5, 12, 31),
-    );
-    if (picked != null && mounted) {
-      setState(() => _selectedDate = picked);
-    }
   }
 
   Future<void> _submitBatch() async {
@@ -1493,6 +1499,35 @@ class _BatchReimburseSheetState extends ConsumerState<_BatchReimburseSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final isDialog = widget.isDesktopDialog;
+    if (_pickingDate) {
+      final now = DateTime.now();
+      final picker = EmbeddedRecordDateTimePicker(
+        title: '选择收款日期',
+        selectionMode: TallyDateTimeSelectionMode.dateOnly,
+        initialDateTime: _selectedDate,
+        firstDate: DateTime(2000),
+        lastDate: DateTime(now.year + 5, 12, 31),
+        onBack: () => setState(() => _pickingDate = false),
+        onConfirm: (res) => setState(() {
+          _selectedDate = DateTime(
+            res.dateTime.year,
+            res.dateTime.month,
+            res.dateTime.day,
+          );
+          _pickingDate = false;
+        }),
+      );
+      return isDialog
+          ? picker
+          : Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(context).bottom,
+              ),
+              child: picker,
+            );
+    }
+
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final totalMinor = widget.rows.fold<BigInt>(
@@ -1500,7 +1535,6 @@ class _BatchReimburseSheetState extends ConsumerState<_BatchReimburseSheet> {
       (sum, r) => sum + r.item.remainingMinor,
     );
 
-    final isDialog = widget.isDesktopDialog;
     return Padding(
       padding: isDialog
           ? const EdgeInsets.fromLTRB(20, 16, 20, 20)
@@ -1562,7 +1596,9 @@ class _BatchReimburseSheetState extends ConsumerState<_BatchReimburseSheet> {
             TallySoftButton.icon(
               key: const Key('reimburse-batch-date'),
               minimumSize: isDialog ? const Size.fromHeight(44) : null,
-              onPressed: _submitting ? null : _pickDate,
+              onPressed: _submitting
+                  ? null
+                  : () => setState(() => _pickingDate = true),
               icon: const Icon(Icons.calendar_today_rounded, size: 16),
               label: Text('收款日期 ${formatDate(_selectedDate)}'),
             ),

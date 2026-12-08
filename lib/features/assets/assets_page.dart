@@ -1715,7 +1715,6 @@ class _AssetDisplaySettingsPanelState
                   ],
                   TallySettingsSection.cards(
                     title: '显示',
-                    caption: '长按资产页分组标题可调整分组顺序',
                     cards: [
                       TallySettingsCard(
                         key: const Key('asset-display-group-card'),
@@ -1725,14 +1724,12 @@ class _AssetDisplaySettingsPanelState
                               'setting_show_asset_banner_switch',
                             ),
                             title: '明细展示净资产概览',
-                            subtitle: '在明细页顶部展示净资产与负债汇总',
                             value: showHomeAssetBanner,
                             onChanged: _toggleShowHomeAssetBanner,
                           ),
                           TallySwitchRow(
                             switchKey: const Key('toggle-collapse-zero-assets'),
                             title: '折叠余额为 0 的闲置账户',
-                            subtitle: '收起余额与待还均为 0 的账户，不影响分组小计',
                             value: prefs.collapseZeroBalanceAssets,
                             onChanged: (v) => _apply(
                               prefs.copyWith(collapseZeroBalanceAssets: v),
@@ -1741,7 +1738,6 @@ class _AssetDisplaySettingsPanelState
                           TallySwitchRow(
                             switchKey: const Key('toggle-hide-asset-header'),
                             title: '隐藏顶部净资产概览金额',
-                            subtitle: '将净资产、总资产与总负债显示为 ***',
                             value: prefs.hideOverviewHeader,
                             onChanged: (v) =>
                                 _apply(prefs.copyWith(hideOverviewHeader: v)),
@@ -1775,17 +1771,8 @@ class _AssetDisplaySettingsPanelState
                           key: const Key('asset-display-privacy-card'),
                           padding: const EdgeInsets.symmetric(vertical: 8),
                           children: [
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-                              child: Text(
-                                '点按账户可单独隐藏金额，所属分组小计同步隐藏',
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
                             if (activeAssets.length > 8) ...[
-                              const SizedBox(height: 10),
+                              const SizedBox(height: 4),
                               Padding(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 16,
@@ -1831,8 +1818,8 @@ class _AssetDisplaySettingsPanelState
                                   ),
                                 ),
                               ),
+                              const SizedBox(height: 6),
                             ],
-                            const SizedBox(height: 6),
                             if (filteredAssets.isEmpty)
                               Padding(
                                 padding: const EdgeInsets.symmetric(

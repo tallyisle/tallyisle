@@ -1431,7 +1431,7 @@ void main() {
         findsOneWidget,
       );
 
-      // 4) Desktop Tab 1 banner button ('去智能识账') switches to Tab 0
+      // 4) Desktop Tab 1 omits _DesktopAutoBillBanner and exposes strategy settings in AppBar actions
       tester.view.physicalSize = const Size(1280, 800);
       await tester.pumpWidget(
         buildApp(
@@ -1441,14 +1441,24 @@ void main() {
         ),
       );
       await settle(tester);
+      expect(find.byKey(const Key('auto_bill_desktop_banner')), findsNothing);
       expect(
         find.byKey(const Key('auto_bill_desktop_paste_button')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const Key('auto_bill_open_strategy_sheet_button')),
         findsOneWidget,
       );
-      expect(find.text('去智能识账'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('auto_bill_desktop_paste_button')));
+      await tester.tap(
+        find.byKey(const Key('auto_bill_open_strategy_sheet_button')),
+      );
       await settle(tester);
-      expect(find.byKey(const Key('smart_quick_text_input')), findsOneWidget);
+      expect(find.byKey(const Key('auto_bill_strategy_sheet')), findsOneWidget);
+      Navigator.of(
+        tester.element(find.byKey(const Key('auto_bill_strategy_sheet'))),
+      ).pop();
+      await settle(tester);
 
       await tearDownWidgetDb(
         tester,

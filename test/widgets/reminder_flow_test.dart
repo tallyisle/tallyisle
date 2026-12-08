@@ -47,24 +47,77 @@ void main() {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 20)),
       );
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 35));
     }
   }
 
-  Future<void> enterReminderTime(
-    WidgetTester tester,
-    int hour,
-    int minute,
-  ) async {
+  Future<void> pickInlineTimeViaWheel(
+    WidgetTester tester, {
+    required Key triggerRowKey,
+    required int hour,
+    required int minute,
+  }) async {
+    await tester.ensureVisible(find.byKey(triggerRowKey));
+    await tester.pump();
+    await tester.tap(find.byKey(triggerRowKey));
+    await settle(tester);
+
+    final hourWheel = tester.widget<ListWheelScrollView>(
+      find.byKey(const Key('datetime-wheel-hour')),
+    );
+    final minuteWheel = tester.widget<ListWheelScrollView>(
+      find.byKey(const Key('datetime-wheel-minute')),
+    );
+    (hourWheel.controller! as FixedExtentScrollController).jumpToItem(hour);
+    (minuteWheel.controller! as FixedExtentScrollController).jumpToItem(minute);
+    await tester.pump();
+
+    final confirmBtn = find.byKey(const Key('datetime-confirm-btn'));
+    await tester.ensureVisible(confirmBtn);
+    await tester.pump();
+    await tester.tap(confirmBtn);
+    await settle(tester);
+  }
+
+  Future<void> pickInlineTimeViaKeyboard(
+    WidgetTester tester, {
+    required Key triggerRowKey,
+    required int hour,
+    required int minute,
+  }) async {
+    await tester.ensureVisible(find.byKey(triggerRowKey));
+    await tester.pump();
+    await tester.tap(find.byKey(triggerRowKey));
+    await settle(tester);
+
+    // Switch 2-col wheel -> 24h dial -> inline keyboard direct input
+    final toggleStyleBtn = find.byKey(const Key('datetime-toggle-style-btn'));
+    await tester.ensureVisible(toggleStyleBtn);
+    await tester.pump();
+    await tester.tap(toggleStyleBtn);
+    await settle(tester);
+
+    final inputToggleBtn = find.byKey(const Key('datetime-dial-input-toggle'));
+    await tester.ensureVisible(inputToggleBtn);
+    await tester.pump();
+    await tester.tap(inputToggleBtn);
+    await settle(tester);
+
     await tester.enterText(
-      find.byKey(const Key('reminder_hour_input')),
+      find.byKey(const Key('datetime-hour-input')),
       hour.toString().padLeft(2, '0'),
     );
     await tester.enterText(
-      find.byKey(const Key('reminder_minute_input')),
+      find.byKey(const Key('datetime-minute-input')),
       minute.toString().padLeft(2, '0'),
     );
     await tester.pump();
+
+    final confirmBtn = find.byKey(const Key('datetime-confirm-btn'));
+    await tester.ensureVisible(confirmBtn);
+    await tester.pump();
+    await tester.tap(confirmBtn);
+    await settle(tester);
   }
 
   testWidgets(
@@ -132,6 +185,8 @@ void main() {
         findsOneWidget,
       );
       expect(find.byKey(const Key('due_reminder_card')), findsOneWidget);
+      // Redundant static caption under '账务到期提醒' must be absent
+      expect(find.textContaining('退回后台或关闭窗口后仍由系统准点提醒'), findsNothing);
       expect(
         find.descendant(
           of: find.byKey(const Key('daily_reminder_card')),
@@ -156,15 +211,58 @@ void main() {
       // 1. Tap compact empty state row directly to create 22:15 with blank tip
       await tester.tap(find.byKey(const Key('reminder_empty_state')));
       await settle(tester);
-      await enterReminderTime(tester, 22, 15);
+
+      // Verify reminder_time_row fills the entire 16dp TallySettingsCard width with zero trailing void
+      expect(find.byKey(const Key('reminder_hour_input')), findsNothing);
+      expect(find.byKey(const Key('reminder_minute_input')), findsNothing);
+      expect(
+        find.byKey(const Key('reminder_clock_picker_button')),
+        findsNothing,
+      );
+      final timeRowFinder = find.byKey(const Key('reminder_time_row'));
+      expect(timeRowFinder, findsOneWidget);
+      final timeCardFinder = find.ancestor(
+        of: timeRowFinder,
+        matching: find.byType(TallySettingsCard),
+      );
+      final timeCardRect = tester.getRect(timeCardFinder.first);
+      final timeRowRect = tester.getRect(timeRowFinder);
+      expect(timeRowRect.width, closeTo(timeCardRect.width, 0.5));
+      final reminderChevronRect = tester.getRect(
+        find.descendant(
+          of: timeRowFinder,
+          matching: find.byIcon(Icons.chevron_right_rounded),
+        ),
+      );
+      expect(
+        timeCardRect.right - reminderChevronRect.right,
+        lessThanOrEqualTo(16.0),
+      );
+
+      await pickInlineTimeViaWheel(
+        tester,
+        triggerRowKey: const Key('reminder_time_row'),
+        hour: 22,
+        minute: 15,
+      );
+      // Mobile sheet never stacked a centered Dialog when picking time inline
+      expect(find.byType(BottomSheet), findsOneWidget);
+      expect(find.byType(Dialog), findsNothing);
+      expect(find.text('每天 22:15'), findsOneWidget);
+
       await tester.tap(find.byKey(const Key('save_reminder_button')));
       await settle(tester);
       expect(find.byKey(const Key('reminder_empty_state')), findsNothing);
 
-      // 2. Create 08:00 with custom tip via card header `+ 新建提醒` button
+      // 2. Create 08:00 with custom tip via card header `+ 新建提醒` button (using inline keyboard time input)
       await tester.tap(find.byKey(const Key('add_reminder_fab')));
       await settle(tester);
-      await enterReminderTime(tester, 8, 0);
+      await pickInlineTimeViaKeyboard(
+        tester,
+        triggerRowKey: const Key('reminder_time_row'),
+        hour: 8,
+        minute: 0,
+      );
       await tester.enterText(
         find.byKey(const Key('reminder_tip_input')),
         '早安记一笔',
@@ -175,7 +273,12 @@ void main() {
       // 3. Create 12:30 with blank tip
       await tester.tap(find.byKey(const Key('add_reminder_fab')));
       await settle(tester);
-      await enterReminderTime(tester, 12, 30);
+      await pickInlineTimeViaWheel(
+        tester,
+        triggerRowKey: const Key('reminder_time_row'),
+        hour: 12,
+        minute: 30,
+      );
       await tester.tap(find.byKey(const Key('save_reminder_button')));
       await settle(tester);
 
@@ -192,7 +295,12 @@ void main() {
       // 4. Duplicate 12:30 is rejected with '不能重复创建提醒时间' (RE-08)
       await tester.tap(find.byKey(const Key('add_reminder_fab')));
       await settle(tester);
-      await enterReminderTime(tester, 12, 30);
+      await pickInlineTimeViaWheel(
+        tester,
+        triggerRowKey: const Key('reminder_time_row'),
+        hour: 12,
+        minute: 30,
+      );
       await tester.tap(find.byKey(const Key('save_reminder_button')));
       await settle(tester);
       expect(find.text('不能重复创建提醒时间'), findsOneWidget);
@@ -208,7 +316,12 @@ void main() {
       );
       expect(tipField.controller!.text, isEmpty);
 
-      await enterReminderTime(tester, 12, 45);
+      await pickInlineTimeViaWheel(
+        tester,
+        triggerRowKey: const Key('reminder_time_row'),
+        hour: 12,
+        minute: 45,
+      );
       await tester.tap(find.byKey(const Key('save_reminder_button')));
       await settle(tester);
 
@@ -296,6 +409,7 @@ void main() {
       );
       expect(find.text('提前 3 天 · 09:00'), findsOneWidget);
       expect(find.text('当前 1 笔定期存款进行中'), findsOneWidget);
+      expect(find.textContaining('退回后台或关闭窗口后仍由系统准点提醒'), findsNothing);
 
       // Open due schedule adaptive sheet, verify cancel button closes without saving
       await tester.ensureVisible(
@@ -305,12 +419,36 @@ void main() {
       await settle(tester);
       expect(find.byKey(const Key('due_schedule_sheet')), findsOneWidget);
 
+      // Verify due_time_row fills the entire 16dp TallySettingsCard width with zero trailing void
+      expect(find.byKey(const Key('due_hour_input')), findsNothing);
+      expect(find.byKey(const Key('due_minute_input')), findsNothing);
+      expect(find.byKey(const Key('due_clock_picker_button')), findsNothing);
+      final dueTimeRow = find.byKey(const Key('due_time_row'));
+      expect(dueTimeRow, findsOneWidget);
+      final dueTimeCard = find.ancestor(
+        of: dueTimeRow,
+        matching: find.byType(TallySettingsCard),
+      );
+      final dueTimeCardRect = tester.getRect(dueTimeCard.first);
+      final dueTimeRowRect = tester.getRect(dueTimeRow);
+      expect(dueTimeRowRect.width, closeTo(dueTimeCardRect.width, 0.5));
+      final dueChevronRect = tester.getRect(
+        find.descendant(
+          of: dueTimeRow,
+          matching: find.byIcon(Icons.chevron_right_rounded),
+        ),
+      );
+      expect(
+        dueTimeCardRect.right - dueChevronRect.right,
+        lessThanOrEqualTo(16.0),
+      );
+
       await tester.tap(find.byKey(const Key('cancel_due_schedule_button')));
       await settle(tester);
       expect(find.byKey(const Key('due_schedule_sheet')), findsNothing);
       expect(find.byKey(const Key('reminder_page')), findsOneWidget);
 
-      // Re-open due schedule adaptive sheet, switch to 提前 1 天与当天 and 08:30, then save
+      // Re-open due schedule adaptive sheet, switch to 提前 1 天与当天 and 08:30 via inline time picker, then save
       await tester.ensureVisible(
         find.byKey(const Key('due_reminder_schedule_tile')),
       );
@@ -320,8 +458,14 @@ void main() {
 
       await tester.tap(find.text('提前 1 天与当天'));
       await tester.pump();
-      await tester.enterText(find.byKey(const Key('due_hour_input')), '08');
-      await tester.enterText(find.byKey(const Key('due_minute_input')), '30');
+      await tester.ensureVisible(dueTimeRow);
+      await pickInlineTimeViaWheel(
+        tester,
+        triggerRowKey: const Key('due_time_row'),
+        hour: 8,
+        minute: 30,
+      );
+      expect(find.text('08:30'), findsOneWidget);
       await tester.tap(find.byKey(const Key('save_due_schedule_button')));
       await settle(tester);
 
@@ -469,7 +613,13 @@ void main() {
       await tester.tap(find.byKey(const Key('add_reminder_fab')));
       await settle(tester);
       expect(tester.takeException(), isNull);
-      await enterReminderTime(tester, 21, 30);
+      await pickInlineTimeViaWheel(
+        tester,
+        triggerRowKey: const Key('reminder_time_row'),
+        hour: 21,
+        minute: 30,
+      );
+      expect(tester.takeException(), isNull);
       await tester.enterText(
         find.byKey(const Key('reminder_tip_input')),
         '超长文案大字号窄屏不溢出验证测试提醒备注',

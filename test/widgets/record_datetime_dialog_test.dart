@@ -2,7 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:tallyisle/features/records/record_datetime_dialog.dart';
+import 'package:tallyisle/features/common/common.dart';
 
 Widget _buildTestHost({
   required ValueChanged<RecordDateTimeDialogResult?> onResult,
@@ -684,6 +684,371 @@ void main() {
             await tester.pumpAndSettle();
           }
         }
+      },
+    );
+
+    testWidgets(
+      'showTallyDatePickerSheetOrDialog (dateOnly) hides mode capsule, supports Jump-to-Today clamping & Calendar/Wheel toggle on mobile sheet and desktop dialog',
+      (tester) async {
+        addTearDown(() async {
+          tester.view.reset();
+          await tester.binding.setSurfaceSize(null);
+        });
+
+        final now = DateTime.now();
+        final today = DateTime(now.year, now.month, now.day);
+        final pastDate = today.subtract(const Duration(days: 12));
+        DateTime? pickedDate;
+
+        Widget buildDateHost() => MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: FilledButton(
+                  key: const Key('open-date-only'),
+                  onPressed: () async {
+                    pickedDate = await showTallyDatePickerSheetOrDialog(
+                      context: context,
+                      initialDate: DateTime(
+                        pastDate.year,
+                        pastDate.month,
+                        pastDate.day,
+                        19,
+                        42,
+                      ),
+                      firstDate: today.subtract(const Duration(days: 60)),
+                      lastDate: today.add(const Duration(days: 60)),
+                    );
+                  },
+                  child: const Text('选日期'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // 1. Mobile (< 720px) -> 20dp BottomSheet
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(390, 844);
+        await tester.binding.setSurfaceSize(const Size(390, 844));
+        await tester.pumpWidget(buildDateHost());
+
+        await tester.tap(find.byKey(const Key('open-date-only')));
+        await tester.pumpAndSettle();
+        expect(find.byType(BottomSheet), findsOneWidget);
+        expect(find.byType(Dialog), findsNothing);
+        expect(find.byKey(const Key('datetime-calendar-grid')), findsOneWidget);
+        expect(find.byKey(const Key('datetime-switch-mode-btn')), findsNothing);
+        expect(
+          find.byKey(const Key('datetime-toggle-style-btn')),
+          findsOneWidget,
+        );
+
+        // Selected date != today -> '回到今天' pill is visible
+        expect(
+          find.byKey(const Key('datetime-jump-today-btn')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const Key('datetime-jump-today-btn')));
+        await tester.pumpAndSettle();
+
+        // Once on today, '回到今天' pill hides cleanly
+        expect(find.byKey(const Key('datetime-jump-today-btn')), findsNothing);
+
+        // Toggle to 3-col wheel and back
+        await tester.tap(find.byKey(const Key('datetime-toggle-style-btn')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('datetime-date-wheel')), findsOneWidget);
+        expect(find.byKey(const Key('datetime-switch-mode-btn')), findsNothing);
+
+        await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+        await tester.pumpAndSettle();
+        expect(pickedDate, today);
+
+        // 2. Desktop (>= 720px) & clamped today when lastDate < today
+        final clampedMax = today.subtract(const Duration(days: 5));
+        final clampedInitial = today.subtract(const Duration(days: 20));
+        tester.view.physicalSize = const Size(1024, 768);
+        await tester.binding.setSurfaceSize(const Size(1024, 768));
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => Center(
+                  child: FilledButton(
+                    key: const Key('open-clamped-date'),
+                    onPressed: () async {
+                      pickedDate = await showTallyDatePickerSheetOrDialog(
+                        context: context,
+                        initialDate: clampedInitial,
+                        firstDate: today.subtract(const Duration(days: 60)),
+                        lastDate: clampedMax,
+                      );
+                    },
+                    child: const Text('受限选日期'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.byKey(const Key('open-clamped-date')));
+        await tester.pumpAndSettle();
+        expect(find.byType(Dialog), findsOneWidget);
+        expect(find.byType(BottomSheet), findsNothing);
+        expect(
+          find.byKey(const Key('datetime-jump-today-btn')),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const Key('datetime-jump-today-btn')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('datetime-jump-today-btn')), findsNothing);
+
+        await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+        await tester.pumpAndSettle();
+        expect(pickedDate, clampedMax);
+      },
+    );
+
+    testWidgets(
+      'showTallyTimePickerSheetOrDialog (timeOnly) starts on Time wheel, hides date capsule, and toggles 24h Dial + keyboard input on mobile & desktop',
+      (tester) async {
+        addTearDown(() async {
+          tester.view.reset();
+          await tester.binding.setSurfaceSize(null);
+        });
+
+        TimeOfDay? pickedTime;
+        Widget buildTimeHost() => MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: FilledButton(
+                  key: const Key('open-time-only'),
+                  onPressed: () async {
+                    pickedTime = await showTallyTimePickerSheetOrDialog(
+                      context: context,
+                      initialTime: const TimeOfDay(hour: 9, minute: 15),
+                    );
+                  },
+                  child: const Text('选时间'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // Mobile BottomSheet
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(390, 844);
+        await tester.binding.setSurfaceSize(const Size(390, 844));
+        await tester.pumpWidget(buildTimeHost());
+
+        await tester.tap(find.byKey(const Key('open-time-only')));
+        await tester.pumpAndSettle();
+        expect(find.byType(BottomSheet), findsOneWidget);
+        expect(find.byKey(const Key('datetime-time-wheel')), findsOneWidget);
+        expect(find.byKey(const Key('datetime-calendar-grid')), findsNothing);
+        expect(find.byKey(const Key('datetime-switch-mode-btn')), findsNothing);
+        expect(find.byKey(const Key('datetime-jump-today-btn')), findsNothing);
+
+        // Toggle style -> 24h Clock Dial -> keyboard direct input
+        await tester.tap(find.byKey(const Key('datetime-toggle-style-btn')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('datetime-clock-dial')), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('datetime-dial-input-toggle')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('datetime-hour-input')),
+          '21',
+        );
+        await tester.enterText(
+          find.byKey(const Key('datetime-minute-input')),
+          '40',
+        );
+        await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+        await tester.pumpAndSettle();
+        expect(pickedTime, const TimeOfDay(hour: 21, minute: 40));
+
+        // Desktop Dialog + cancel returns null
+        tester.view.physicalSize = const Size(1024, 768);
+        await tester.binding.setSurfaceSize(const Size(1024, 768));
+        await tester.pumpWidget(buildTimeHost());
+
+        await tester.tap(find.byKey(const Key('open-time-only')));
+        await tester.pumpAndSettle();
+        expect(find.byType(Dialog), findsOneWidget);
+        await tester.tap(find.byKey(const Key('datetime-cancel-btn')));
+        await tester.pumpAndSettle();
+        expect(pickedTime, isNull);
+      },
+    );
+
+    testWidgets(
+      'showTallyDateRangePickerSheetOrDialog supports start->end auto-advance, reverse end<start auto-swap, focus pills, wheel toggle, and mobile/desktop surfaces',
+      (tester) async {
+        addTearDown(() async {
+          tester.view.reset();
+          await tester.binding.setSurfaceSize(null);
+        });
+
+        DateTimeRange? pickedRange;
+        Widget buildRangeHost() => MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: FilledButton(
+                  key: const Key('open-date-range'),
+                  onPressed: () async {
+                    pickedRange = await showTallyDateRangePickerSheetOrDialog(
+                      context: context,
+                      initialDateRange: DateTimeRange(
+                        start: DateTime(2026, 11, 10),
+                        end: DateTime(2026, 11, 18),
+                      ),
+                      firstDate: DateTime(2020),
+                      lastDate: DateTime(2030, 12, 31),
+                    );
+                  },
+                  child: const Text('选区间'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // 1. Mobile (< 720px) -> 20dp BottomSheet
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(360, 740);
+        await tester.binding.setSurfaceSize(const Size(360, 740));
+        await tester.pumpWidget(buildRangeHost());
+
+        await tester.tap(find.byKey(const Key('open-date-range')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byType(BottomSheet), findsOneWidget);
+        expect(find.byType(Dialog), findsNothing);
+        expect(
+          find.byKey(const Key('tally-date-range-picker')),
+          findsOneWidget,
+        );
+        expect(find.text('2026-11-10'), findsOneWidget);
+        expect(find.text('2026-11-18'), findsOneWidget);
+
+        // Focus starts on start pill: tapping day 22 sets start=22 (end aligns to 22) and auto-advances focus to end!
+        await tester.tap(find.byKey(const Key('range-day-22')));
+        await tester.pump();
+        expect(find.text('2026-11-22'), findsNWidgets(2));
+
+        // Now focused on end: tapping earlier day 05 auto-swaps cleanly to 2026-11-05 ~ 2026-11-22!
+        await tester.tap(find.byKey(const Key('range-day-5')));
+        await tester.pump();
+        expect(find.text('2026-11-05'), findsOneWidget);
+        expect(find.text('2026-11-22'), findsOneWidget);
+
+        // Toggle Calendar ⇄ 3-Col Wheel and adjust end day to 26
+        await tester.tap(find.byKey(const Key('range-toggle-style-btn')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const Key('range-date-wheel')), findsOneWidget);
+
+        final dayWheel = tester.widget<ListWheelScrollView>(
+          find.byKey(const Key('range-wheel-day')),
+        );
+        (dayWheel.controller! as FixedExtentScrollController).jumpToItem(25);
+        await tester.pumpAndSettle();
+        expect(find.text('2026-11-26'), findsOneWidget);
+
+        // Tap range-start-pill to focus start in wheel mode
+        await tester.tap(find.byKey(const Key('range-start-pill')));
+        await tester.pumpAndSettle();
+        expect(find.text('选择开始日期'), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('range-confirm-btn')));
+        await tester.pumpAndSettle();
+        expect(
+          pickedRange,
+          DateTimeRange(
+            start: DateTime(2026, 11, 5),
+            end: DateTime(2026, 11, 26),
+          ),
+        );
+
+        // 2. Desktop (>= 720px) -> centered Dialog + cancel returns null
+        tester.view.physicalSize = const Size(1024, 768);
+        await tester.binding.setSurfaceSize(const Size(1024, 768));
+        await tester.pumpWidget(buildRangeHost());
+
+        await tester.tap(find.byKey(const Key('open-date-range')));
+        await tester.pumpAndSettle();
+        expect(find.byType(Dialog), findsOneWidget);
+        expect(find.byType(BottomSheet), findsNothing);
+
+        await tester.tap(find.byKey(const Key('range-cancel-btn')));
+        await tester.pumpAndSettle();
+        expect(pickedRange, isNull);
+      },
+    );
+
+    testWidgets(
+      'EmbeddedRecordDateTimePicker respects selectionMode (dateOnly & timeOnly) inline without stacking a second modal',
+      (tester) async {
+        RecordDateTimeDialogResult? confirmed;
+        var backPressed = 0;
+        var mode = TallyDateTimeSelectionMode.dateOnly;
+
+        await tester.pumpWidget(
+          StatefulBuilder(
+            builder: (context, setHostState) => MaterialApp(
+              home: Scaffold(
+                body: Column(
+                  children: [
+                    TextButton(
+                      key: const Key('switch-embedded-to-time'),
+                      onPressed: () => setHostState(
+                        () => mode = TallyDateTimeSelectionMode.timeOnly,
+                      ),
+                      child: const Text('切到纯时间'),
+                    ),
+                    Expanded(
+                      child: EmbeddedRecordDateTimePicker(
+                        initialDateTime: DateTime(2026, 11, 13, 16, 45),
+                        selectionMode: mode,
+                        onBack: () => backPressed++,
+                        onConfirm: (res) => confirmed = res,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // Starts in dateOnly mode with auto-default title '选择日期'
+        expect(find.byKey(const Key('datetime-back-btn')), findsOneWidget);
+        expect(find.text('选择日期'), findsOneWidget);
+        expect(find.byKey(const Key('datetime-calendar-grid')), findsOneWidget);
+        expect(find.byKey(const Key('datetime-switch-mode-btn')), findsNothing);
+
+        await tester.tap(find.byKey(const Key('datetime-day-20')));
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+        await tester.pump();
+        expect(confirmed?.dateTime, DateTime(2026, 11, 20, 16, 45));
+
+        // Switch embedded widget dynamically to timeOnly
+        await tester.tap(find.byKey(const Key('switch-embedded-to-time')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('datetime-time-wheel')), findsOneWidget);
+        expect(find.byKey(const Key('datetime-switch-mode-btn')), findsNothing);
+
+        await tester.tap(find.byKey(const Key('datetime-back-btn')));
+        await tester.pump();
+        expect(backPressed, 1);
       },
     );
   });

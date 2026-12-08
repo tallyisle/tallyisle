@@ -1581,8 +1581,15 @@ void main() {
             findsOneWidget,
           );
 
-          // Switch server & S3ConfigPage to a different S3 accessKeyId (new targetFingerprint):
+          // Switch server & inline S3 config inside strategy sheet to a different S3 accessKeyId (new targetFingerprint):
           s3.expectedAccessKey = 'AKIA_AUDIT_SWITCHED';
+          final openStrategyBtn = find.byKey(
+            const Key('backup_open_strategy_sheet_button'),
+          );
+          await tester.ensureVisible(openStrategyBtn);
+          await _settleWidget(tester);
+          await tester.tap(openStrategyBtn);
+          await _settleWidget(tester);
           expect(
             find.byKey(const Key('open_webdav_config_button')),
             findsNothing,
@@ -1604,6 +1611,10 @@ void main() {
           await tester.ensureVisible(saveS3Btn);
           await _settleWidget(tester);
           await tester.tap(saveS3Btn);
+          await _settleWidget(tester);
+          Navigator.of(
+            tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+          ).pop();
           await _settleWidget(tester);
 
           expect(find.byKey(const Key('backup_page')), findsOneWidget);

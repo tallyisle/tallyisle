@@ -22,7 +22,6 @@ import '../../domain/rules/cloud_sync_rules.dart';
 import '../../domain/rules/tally_backup.dart';
 import '../../platform/files.dart';
 import '../common/common.dart';
-import '../common/desktop_modal_page.dart';
 import 'backup_history_sheet.dart';
 import 'backup_providers.dart';
 import 'post_restore_refresh.dart';
@@ -534,34 +533,13 @@ class _BackupPageState extends ConsumerState<BackupPage>
     }
   }
 
-  Future<void> _openWebDavConfig(WebDavConfig current) async {
-    final changed = await pushDesktopModalOrMaterialRoute<bool>(
-      context,
-      child: WebDavConfigPage(initialConfig: current),
-    );
-    if (changed == true && mounted) {
-      setState(_clearPendingConflict);
-      _refreshAfterBackupChange();
-      ref
-        ..invalidate(cloudSyncSettingsProvider)
-        ..invalidate(cloudSyncCursorProvider);
-      _showMessage('WebDAV 配置已更新');
-    }
-  }
-
-  Future<void> _openS3Config(S3Config current) async {
-    final changed = await pushDesktopModalOrMaterialRoute<bool>(
-      context,
-      child: S3ConfigPage(initialConfig: current),
-    );
-    if (changed == true && mounted) {
-      setState(_clearPendingConflict);
-      _refreshAfterBackupChange();
-      ref
-        ..invalidate(cloudSyncSettingsProvider)
-        ..invalidate(cloudSyncCursorProvider);
-      _showMessage('S3 对象存储配置已更新');
-    }
+  void _handleCloudConfigChanged({required bool cleared}) {
+    if (!mounted) return;
+    setState(_clearPendingConflict);
+    _refreshAfterBackupChange();
+    ref
+      ..invalidate(cloudSyncSettingsProvider)
+      ..invalidate(cloudSyncCursorProvider);
   }
 
   Future<void> _handleSyncNow({SyncConflictResolution? resolution}) async {
@@ -1348,6 +1326,8 @@ class _BackupPageState extends ConsumerState<BackupPage>
       builder: (_) => _BackupStrategySettingsSheet(
         isDesktop: isDesktop,
         isPageBusy: _busy,
+        onSelectCloudBackend: _selectCloudBackend,
+        onCloudConfigChanged: _handleCloudConfigChanged,
         onToggleIncludeAttachments: _toggleIncludeAttachments,
         onUpdateQuickEntryVisibility: _updateQuickEntryVisibility,
         onSaveSyncDeviceName: _saveSyncDeviceName,
@@ -1651,141 +1631,73 @@ class _BackupPageState extends ConsumerState<BackupPage>
                                 ],
                               ),
                               const SizedBox(height: 10),
-                              SizedBox(
-                                width: double.infinity,
-                                child: SegmentedButton<CloudBackendType>(
-                                  key: const Key('cloud_backend_selector'),
-                                  showSelectedIcon: false,
-                                  style: isDesktop
-                                      ? const ButtonStyle(
-                                          padding: WidgetStatePropertyAll(
-                                            EdgeInsets.symmetric(
-                                              horizontal: 12,
-                                              vertical: 6,
-                                            ),
-                                          ),
-                                        )
-                                      : const ButtonStyle(
-                                          visualDensity: VisualDensity.compact,
-                                          padding: WidgetStatePropertyAll(
-                                            EdgeInsets.symmetric(
-                                              horizontal: 10,
-                                            ),
-                                          ),
-                                        ),
-                                  segments: <ButtonSegment<CloudBackendType>>[
-                                    ButtonSegment<CloudBackendType>(
-                                      value: CloudBackendType.none,
-                                      label: _singleLineText('未启用'),
-                                    ),
-                                    ButtonSegment<CloudBackendType>(
-                                      value: CloudBackendType.webdav,
-                                      label: _singleLineText('WebDAV'),
-                                    ),
-                                    ButtonSegment<CloudBackendType>(
-                                      value: CloudBackendType.s3,
-                                      label: _singleLineText('S3 存储'),
-                                    ),
-                                  ],
-                                  selected: <CloudBackendType>{activeBackend},
-                                  onSelectionChanged: effectiveBusy
-                                      ? null
-                                      : (selected) =>
-                                            _selectCloudBackend(selected.first),
-                                ),
-                              ),
-                              if (activeBackend != CloudBackendType.none) ...[
-                                const SizedBox(height: 10),
-                                Row(
-                                  children: [
-                                    if (activeBackend ==
-                                        CloudBackendType.webdav)
-                                      Expanded(
-                                        child: TallySoftButton(
-                                          key: const Key(
-                                            'open_webdav_config_button',
-                                          ),
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 10,
-                                          ),
-                                          onPressed: effectiveBusy
-                                              ? null
-                                              : () => _openWebDavConfig(
-                                                  davConfig,
-                                                ),
-                                          child: _singleLineText('WebDAV 配置'),
-                                        ),
-                                      )
-                                    else
-                                      Expanded(
-                                        child: TallySoftButton(
-                                          key: const Key(
-                                            'open_s3_config_button',
-                                          ),
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 10,
-                                          ),
-                                          onPressed: effectiveBusy
-                                              ? null
-                                              : () => _openS3Config(s3Config),
-                                          child: _singleLineText('S3 配置'),
-                                        ),
+                              if (isActiveCloudReady)
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: FilledButton(
+                                    key: const Key('cloud_sync_now_button'),
+                                    style: FilledButton.styleFrom(
+                                      elevation: 0,
+                                      shadowColor: Colors.transparent,
+                                      surfaceTintColor: Colors.transparent,
+                                      minimumSize: Size(0, isDesktop ? 40 : 42),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 10,
                                       ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: FilledButton(
-                                        key: const Key('cloud_sync_now_button'),
-                                        style: FilledButton.styleFrom(
-                                          elevation: 0,
-                                          shadowColor: Colors.transparent,
-                                          surfaceTintColor: Colors.transparent,
-                                          minimumSize: Size(
-                                            0,
-                                            isDesktop ? 40 : 42,
-                                          ),
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 10,
-                                          ),
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius: BorderRadius.circular(
-                                              kTallyNestedRadius,
-                                            ),
-                                          ),
-                                        ),
-                                        onPressed:
-                                            !effectiveBusy && isActiveCloudReady
-                                            ? _handleSyncNow
-                                            : null,
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            if (effectiveBusy)
-                                              const SizedBox(
-                                                width: 14,
-                                                height: 14,
-                                                child:
-                                                    CircularProgressIndicator(
-                                                      strokeWidth: 2,
-                                                    ),
-                                              )
-                                            else
-                                              const Icon(Icons.sync, size: 16),
-                                            const SizedBox(width: 4),
-                                            Flexible(
-                                              child: _singleLineText(
-                                                effectiveBusy ? '同步中…' : '立即同步',
-                                              ),
-                                            ),
-                                          ],
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(
+                                          kTallyNestedRadius,
                                         ),
                                       ),
                                     ),
-                                  ],
+                                    onPressed: !effectiveBusy
+                                        ? _handleSyncNow
+                                        : null,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (effectiveBusy)
+                                          const SizedBox(
+                                            width: 14,
+                                            height: 14,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        else
+                                          const Icon(Icons.sync, size: 16),
+                                        const SizedBox(width: 6),
+                                        Flexible(
+                                          child: _singleLineText(
+                                            effectiveBusy ? '同步中…' : '立即同步',
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                )
+                              else
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: TallySoftButton(
+                                    key: const Key(
+                                      'cloud_sync_go_configure_button',
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 10,
+                                    ),
+                                    onPressed: effectiveBusy
+                                        ? null
+                                        : _openStrategySettingsSheet,
+                                    child: _singleLineText(
+                                      activeBackend == CloudBackendType.none
+                                          ? '开启并配置云同步'
+                                          : '前往配置 ${activeBackend.displayLabel}',
+                                    ),
+                                  ),
                                 ),
-                              ],
                               if (isActiveCloudReady &&
                                   (backoffState.isAuthCircuitOpen ||
                                       backoffState.nextRetryAtMs != null)) ...[
@@ -2290,9 +2202,7 @@ class _BackupPageState extends ConsumerState<BackupPage>
                                       vertical: 6,
                                     ),
                                     child: Text(
-                                      activeBackend == CloudBackendType.s3
-                                          ? 'S3 对象存储尚未完成配置，请点击上方「S3 配置」。'
-                                          : 'WebDAV 尚未完成配置，请点击上方「WebDAV 配置」。',
+                                      '${activeBackend == CloudBackendType.s3 ? "S3 对象存储" : "WebDAV"}尚未完成配置，请在「同步与备份策略」中完成连接配置。',
                                       style: theme.textTheme.bodySmall
                                           ?.copyWith(
                                             color: scheme.onSurfaceVariant,
@@ -2492,6 +2402,8 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
   const _BackupStrategySettingsSheet({
     required this.isDesktop,
     required this.isPageBusy,
+    required this.onSelectCloudBackend,
+    required this.onCloudConfigChanged,
     required this.onToggleIncludeAttachments,
     required this.onUpdateQuickEntryVisibility,
     required this.onSaveSyncDeviceName,
@@ -2506,6 +2418,8 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
 
   final bool isDesktop;
   final bool isPageBusy;
+  final Future<void> Function(CloudBackendType backend) onSelectCloudBackend;
+  final void Function({required bool cleared}) onCloudConfigChanged;
   final Future<void> Function(bool value) onToggleIncludeAttachments;
   final Future<void> Function({bool? showHome, bool? showMe})
   onUpdateQuickEntryVisibility;
@@ -2550,8 +2464,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     final effectiveIsDesktop = isDesktop || DesktopAdaptive.isDesktop(context);
 
     final davConfig = ref
@@ -2606,9 +2518,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
               TallySwitchRow(
                 switchKey: const Key('include_attachments_switch'),
                 title: '包含账单图片附件',
-                subtitle: effectiveIncludeAttachments
-                    ? '同时备份账单图片附件'
-                    : '仅备份账务数据，不含图片',
                 value: effectiveIncludeAttachments,
                 enabled: !effectiveBusy,
                 onChanged: effectiveBusy ? null : onToggleIncludeAttachments,
@@ -2617,7 +2526,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
                 TallySwitchRow(
                   switchKey: const Key('backup_show_home_quick_entry_switch'),
                   title: '明细页顶栏快捷按钮',
-                  subtitle: '在明细页右上角显示同步与备份图标按钮',
                   value: syncSettings.showHomeQuickEntry,
                   enabled: !effectiveBusy,
                   onChanged: effectiveBusy
@@ -2627,7 +2535,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
                 TallySwitchRow(
                   switchKey: const Key('backup_show_me_quick_entry_switch'),
                   title: '更多页顶部快捷卡片',
-                  subtitle: '在更多页顶部常驻一键同步与备份卡片',
                   value: syncSettings.showMeQuickEntry,
                   enabled: !effectiveBusy,
                   onChanged: effectiveBusy
@@ -2646,47 +2553,121 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
             cards: [
               TallySettingsCard(
                 children: [
-                  TallySwitchRow(
-                    switchKey: const Key('auto_cloud_sync_switch'),
-                    title: '自动多端同步策略',
-                    subtitle: '按需独立开启各自动同步时机，未开启时不会后台联网',
-                    value: showCloudSubTriggers,
-                    enabled: !effectiveBusy && isActiveCloudReady,
-                    onChanged: !effectiveBusy && isActiveCloudReady
-                        ? onToggleAutoSync
-                        : null,
+                  TallyValueNavRow(
+                    rowKey: const Key('cloud_backend_selector'),
+                    title: '云存储服务',
+                    value: activeBackend.displayLabel,
+                    enabled: !effectiveBusy,
+                    subPageBuilder: (_) => TallyInlineSubPage(
+                      id: 'cloud-backend',
+                      title: '云存储服务',
+                      builder: (_) => Consumer(
+                        builder: (context, ref, _) {
+                          final liveDav = ref
+                              .watch(webDavConfigProvider)
+                              .maybeWhen(
+                                data: (c) => c,
+                                orElse: WebDavConfig.unconfigured,
+                              );
+                          final liveSync = _readSyncSettings(ref, liveDav);
+                          return TallyOptionListPage<CloudBackendType>(
+                            selectedValue: liveSync.backend,
+                            options: [
+                              for (final backend in CloudBackendType.values)
+                                TallyOptionItem<CloudBackendType>(
+                                  key: Key(
+                                    'cloud_backend_option_${backend.wireValue}',
+                                  ),
+                                  value: backend,
+                                  label: backend.displayLabel,
+                                ),
+                            ],
+                            onSelected: onSelectCloudBackend,
+                          );
+                        },
+                      ),
+                    ),
                   ),
-                  if (showCloudSubTriggers) ...[
-                    TallySwitchRow(
-                      switchKey: const Key('cloud_sync_trigger_startup'),
-                      title: '启动 / 窗口激活时自动同步',
-                      subtitle: '桌面获焦或回到前台时自动拉取或推送，预防多端陈旧冲突',
-                      value: syncSettings.syncOnStartup,
-                      enabled: !effectiveBusy && isActiveCloudReady,
-                      onChanged: !effectiveBusy && isActiveCloudReady
-                          ? (v) => onUpdateCloudSyncTriggers(syncOnStartup: v)
-                          : null,
+                  if (activeBackend == CloudBackendType.webdav)
+                    TallyValueNavRow(
+                      rowKey: const Key('open_webdav_config_button'),
+                      title: 'WebDAV 服务器配置',
+                      value: davConfig.isConfigured ? '已配置' : '待配置',
+                      valueTone: davConfig.isConfigured
+                          ? TallyValueTone.primary
+                          : TallyValueTone.warning,
+                      enabled: !effectiveBusy,
+                      subPageBuilder: (_) {
+                        final formKey = GlobalKey<WebDavConfigFormBodyState>();
+                        return TallyInlineSubPage(
+                          id: 'webdav-config',
+                          title: 'WebDAV 服务器配置',
+                          actions: [
+                            if (davConfig.isConfigured)
+                              TextButton(
+                                key: const Key('webdav_clear_config_button'),
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                  ),
+                                ),
+                                onPressed: () =>
+                                    formKey.currentState?.handleClear(),
+                                child: const Text('清除配置'),
+                              ),
+                          ],
+                          builder: (_) => WebDavConfigFormBody(
+                            key: formKey,
+                            initialConfig: davConfig,
+                            embeddedInModal: true,
+                            onConfigChanged: onCloudConfigChanged,
+                          ),
+                        );
+                      },
                     ),
-                    TallySwitchRow(
-                      switchKey: const Key('cloud_sync_trigger_exit'),
-                      title: '退出 / 切入后台时自动同步',
-                      subtitle: '切入后台或桌面关窗时自动同步（超时 5 秒自动跳过，断网不影响关窗）',
-                      value: syncSettings.syncOnExit,
-                      enabled: !effectiveBusy && isActiveCloudReady,
-                      onChanged: !effectiveBusy && isActiveCloudReady
-                          ? (v) => onUpdateCloudSyncTriggers(syncOnExit: v)
-                          : null,
+                  if (activeBackend == CloudBackendType.s3)
+                    TallyValueNavRow(
+                      rowKey: const Key('open_s3_config_button'),
+                      title: 'S3 对象存储配置',
+                      value: s3Config.isConfigured ? '已配置' : '待配置',
+                      valueTone: s3Config.isConfigured
+                          ? TallyValueTone.primary
+                          : TallyValueTone.warning,
+                      enabled: !effectiveBusy,
+                      subPageBuilder: (_) {
+                        final formKey = GlobalKey<S3ConfigFormBodyState>();
+                        return TallyInlineSubPage(
+                          id: 's3-config',
+                          title: 'S3 对象存储配置',
+                          actions: [
+                            if (s3Config.isConfigured)
+                              TextButton(
+                                key: const Key('s3_clear_config_button'),
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                  ),
+                                ),
+                                onPressed: () =>
+                                    formKey.currentState?.handleClear(),
+                                child: const Text('清除配置'),
+                              ),
+                          ],
+                          builder: (_) => S3ConfigFormBody(
+                            key: formKey,
+                            initialConfig: s3Config,
+                            embeddedInModal: true,
+                            onConfigChanged: onCloudConfigChanged,
+                          ),
+                        );
+                      },
                     ),
-                  ],
-                ],
-              ),
-              TallySettingsCard(
-                children: [
                   if (showCloudSubTriggers) ...[
                     TallyValueNavRow(
                       rowKey: const Key('cloud_sync_idle_minutes_selector'),
                       title: '记账变更静置后自动同步',
-                      subtitle: '连续记账结束后静置指定时长合并推送一次',
                       value: syncSettings.syncOnIdle
                           ? '${syncSettings.idleMinutes} 分钟'
                           : '已关闭',
@@ -2715,7 +2696,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
                                 const TallyOptionItem<int?>(
                                   value: null,
                                   label: '已关闭',
-                                  subtitle: '不按静置时长触发自动同步',
                                 ),
                                 for (final m in options)
                                   TallyOptionItem<int?>(
@@ -2743,7 +2723,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
                         'cloud_sync_schedule_interval_selector',
                       ),
                       title: '定时周期自动同步',
-                      subtitle: '应用运行期间按固定间隔自动检查同步',
                       value: syncSettings.syncOnSchedule
                           ? _formatIntervalMinutes(
                               syncSettings.scheduleIntervalMinutes,
@@ -2774,7 +2753,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
                                 const TallyOptionItem<int?>(
                                   value: null,
                                   label: '已关闭',
-                                  subtitle: '不按固定周期触发自动同步',
                                 ),
                                 for (final m in options)
                                   TallyOptionItem<int?>(
@@ -2819,6 +2797,39 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
                   ),
                 ],
               ),
+              TallySettingsCard(
+                children: [
+                  TallySwitchRow(
+                    switchKey: const Key('auto_cloud_sync_switch'),
+                    title: '自动多端同步策略',
+                    value: showCloudSubTriggers,
+                    enabled: !effectiveBusy && isActiveCloudReady,
+                    onChanged: !effectiveBusy && isActiveCloudReady
+                        ? onToggleAutoSync
+                        : null,
+                  ),
+                  if (showCloudSubTriggers) ...[
+                    TallySwitchRow(
+                      switchKey: const Key('cloud_sync_trigger_startup'),
+                      title: '启动 / 窗口激活时自动同步',
+                      value: syncSettings.syncOnStartup,
+                      enabled: !effectiveBusy && isActiveCloudReady,
+                      onChanged: !effectiveBusy && isActiveCloudReady
+                          ? (v) => onUpdateCloudSyncTriggers(syncOnStartup: v)
+                          : null,
+                    ),
+                    TallySwitchRow(
+                      switchKey: const Key('cloud_sync_trigger_exit'),
+                      title: '退出 / 切入后台时自动同步',
+                      value: syncSettings.syncOnExit,
+                      enabled: !effectiveBusy && isActiveCloudReady,
+                      onChanged: !effectiveBusy && isActiveCloudReady
+                          ? (v) => onUpdateCloudSyncTriggers(syncOnExit: v)
+                          : null,
+                    ),
+                  ],
+                ],
+              ),
             ],
           ),
           const SizedBox(height: 16),
@@ -2835,7 +2846,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
                   TallySwitchRow(
                     switchKey: const Key('auto_backup_switch'),
                     title: '24 小时自动云端归档备份',
-                    subtitle: '距上次云端备份满 24 小时且本地有新账单变动时自动上传',
                     value: isActiveCloudReady && activeAutoBackupEnabled,
                     enabled: !effectiveBusy && isActiveCloudReady,
                     onChanged: !effectiveBusy && isActiveCloudReady
@@ -2908,7 +2918,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
                   TallySwitchRow(
                     switchKey: const Key('local_backup_trigger_startup'),
                     title: '启动 App 时自动备份',
-                    subtitle: '仅在本地账务数据有变更时生成新快照',
                     value: localPolicy.backupOnStartup,
                     enabled: !effectiveBusy,
                     onChanged: effectiveBusy
@@ -2920,7 +2929,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
                   TallySwitchRow(
                     switchKey: const Key('local_backup_trigger_exit'),
                     title: '退出 / 切入后台时自动备份',
-                    subtitle: '切入后台或关闭桌面窗口时保存变更快照',
                     value: localPolicy.backupOnExit,
                     enabled: !effectiveBusy,
                     onChanged: effectiveBusy
@@ -2936,7 +2944,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
                   TallyValueNavRow(
                     rowKey: const Key('local_backup_idle_minutes_selector'),
                     title: '记账变更静置后自动备份',
-                    subtitle: '连续记账结束后静置指定分钟数自动打包备份',
                     value: localPolicy.backupOnIdle
                         ? '${localPolicy.idleMinutes} 分钟'
                         : '已关闭',
@@ -2959,7 +2966,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
                               const TallyOptionItem<int?>(
                                 value: null,
                                 label: '已关闭',
-                                subtitle: '不按静置时长触发本地备份',
                               ),
                               for (final m in options)
                                 TallyOptionItem<int?>(value: m, label: '$m 分钟'),
@@ -2988,7 +2994,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
                       'local_backup_schedule_interval_selector',
                     ),
                     title: '定时周期自动备份',
-                    subtitle: '距上次本地备份满设定周期且有数据变更时生成',
                     value: localPolicy.backupOnSchedule
                         ? _formatIntervalMinutes(
                             localPolicy.scheduleIntervalMinutes,
@@ -3013,7 +3018,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
                               const TallyOptionItem<int?>(
                                 value: null,
                                 label: '已关闭',
-                                subtitle: '不按固定周期触发本地备份',
                               ),
                               for (final m in options)
                                 TallyOptionItem<int?>(
@@ -3072,18 +3076,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
                 ],
               ),
             ],
-          ),
-          const SizedBox(height: 14),
-          Padding(
-            key: const Key('cloud_sync_single_device_notice'),
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: Text(
-              '建议单设备主力记账，换设备前先同步；产生冲突时会自动另存本机冲突快照供对比选择。',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-                height: 1.4,
-              ),
-            ),
           ),
         ],
       ),

@@ -151,7 +151,6 @@ class _AppearanceSettingsSheetState
                   TallySwitchRow(
                     switchKey: const Key('setting_show_badge_dots_switch'),
                     title: '显示角标红点',
-                    subtitle: '导航栏与待处理项展示数字或红点提示',
                     value: settings.showBadgeDots,
                     onChanged: _busy
                         ? null

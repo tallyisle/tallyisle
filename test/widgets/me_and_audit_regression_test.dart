@@ -15,6 +15,7 @@ import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/app_settings_rules.dart';
 import 'package:tallyisle/domain/rules/installment_rules.dart';
+import 'package:tallyisle/features/common/common.dart' show TallyThemeShirtIcon;
 import 'package:tallyisle/features/common/desktop_modal_page.dart';
 import 'package:tallyisle/features/installment/installment_detail_page.dart';
 import 'package:tallyisle/features/installment/installment_page.dart';
@@ -110,7 +111,7 @@ void main() {
     );
 
     testWidgets(
-      'Appearance Quick Icon: MePage renders Icons.checkroom_outlined in narrow mobile mode',
+      'Appearance Quick Icon: MePage renders TallyThemeShirtIcon (zero checkroom_outlined) in narrow mobile mode',
       (tester) async {
         final db = AppDatabase(NativeDatabase.memory());
         tester.view.physicalSize = const Size(390, 844);
@@ -136,10 +137,11 @@ void main() {
         expect(
           find.descendant(
             of: mobileAppearanceBtn,
-            matching: find.byIcon(Icons.checkroom_outlined),
+            matching: find.byType(TallyThemeShirtIcon),
           ),
           findsOneWidget,
         );
+        expect(find.byIcon(Icons.checkroom_outlined), findsNothing);
         expect(
           find.descendant(
             of: mobileAppearanceBtn,
@@ -153,7 +155,7 @@ void main() {
     );
 
     testWidgets(
-      'Appearance Quick Icon: MePage renders Icons.checkroom_outlined and opens AppearanceSettingsSheet in expanded desktop mode',
+      'Appearance Quick Icon: MePage renders TallyThemeShirtIcon (zero checkroom_outlined) and opens AppearanceSettingsSheet in expanded desktop mode',
       variant: TargetPlatformVariant.only(TargetPlatform.linux),
       (tester) async {
         final db = AppDatabase(NativeDatabase.memory());
@@ -180,10 +182,11 @@ void main() {
         expect(
           find.descendant(
             of: desktopAppearanceBtn,
-            matching: find.byIcon(Icons.checkroom_outlined),
+            matching: find.byType(TallyThemeShirtIcon),
           ),
           findsOneWidget,
         );
+        expect(find.byIcon(Icons.checkroom_outlined), findsNothing);
         expect(
           find.descendant(
             of: desktopAppearanceBtn,

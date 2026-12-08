@@ -486,12 +486,11 @@ void main() {
       await _settle(tester);
       await tester.tap(find.byKey(const Key('me-backup')));
       await _settle(tester);
-      await tester.tap(
-        find.descendant(
-          of: find.byKey(const Key('cloud_backend_selector')),
-          matching: find.text('S3 存储'),
-        ),
-      );
+      await tester.tap(find.byKey(const Key('cloud_sync_go_configure_button')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('cloud_backend_selector')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('cloud_backend_option_s3')));
       await _settle(tester);
       await tester.tap(find.byKey(const Key('open_s3_config_button')));
       await _settle(tester);
@@ -519,11 +518,8 @@ void main() {
       await tester.tap(saveBtnB);
       await _settle(tester);
 
-      // Enable automatic multi-device cloud sync on Device B (`auto_cloud_sync_switch`).
-      await tester.tap(
-        find.byKey(const Key('backup_open_strategy_sheet_button')),
-      );
-      await _settle(tester);
+      // Enable automatic multi-device cloud sync on Device B (`auto_cloud_sync_switch`) right on strategy root.
+      expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
       final autoSyncSwitchB = find.byKey(const Key('auto_cloud_sync_switch'));
       await tester.ensureVisible(autoSyncSwitchB);
       await _settle(tester);

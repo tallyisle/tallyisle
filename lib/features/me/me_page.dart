@@ -957,8 +957,7 @@ class _MePageState extends ConsumerState<MePage> {
                               TallyAppBarIconButton(
                                 key: const Key('me-appearance'),
                                 tooltip: '外观与主题',
-                                icon: Icon(
-                                  Icons.checkroom_outlined,
+                                icon: TallyThemeShirtIcon(
                                   size: 20,
                                   color: scheme.onSurfaceVariant,
                                 ),
@@ -1085,7 +1084,7 @@ class _MePageState extends ConsumerState<MePage> {
         TallyAppBarIconButton(
           key: const Key('me-appearance'),
           tooltip: '外观与主题',
-          icon: const Icon(Icons.checkroom_outlined),
+          icon: const TallyThemeShirtIcon(),
           onPressed: () => showAppearanceSettingsSheet(context),
         ),
         TallyAppBarIconButton(

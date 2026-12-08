@@ -160,6 +160,7 @@ void main() {
           find.byKey(const Key('mobile_sync_backup_quick_sheet')),
           findsOneWidget,
         );
+        expect(find.text('建议单设备主力记账，换设备前先同步接力。'), findsNothing);
         expect(
           find.byKey(const Key('quick_sheet_busy_indicator')),
           findsOneWidget,
@@ -174,7 +175,7 @@ void main() {
         );
 
         await tester.fling(
-          find.byKey(const Key('mobile_sync_backup_quick_sheet')),
+          find.byKey(const Key('quick_sheet_status_text')),
           const Offset(0, 320),
           1200,
         );

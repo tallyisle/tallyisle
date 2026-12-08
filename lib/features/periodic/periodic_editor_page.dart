@@ -324,7 +324,7 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
   }
 
   Future<void> _pickStartDate() async {
-    final picked = await showDatePicker(
+    final picked = await showTallyDatePickerSheetOrDialog(
       context: context,
       initialDate: DateTime(_startDate.year, _startDate.month, _startDate.day),
       firstDate: DateTime(2000),
@@ -342,7 +342,7 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
 
   Future<void> _pickEndDate() async {
     final initial = _endDate.isBefore(_startDate) ? _startDate : _endDate;
-    final picked = await showDatePicker(
+    final picked = await showTallyDatePickerSheetOrDialog(
       context: context,
       initialDate: DateTime(initial.year, initial.month, initial.day),
       firstDate: DateTime(_startDate.year, _startDate.month, _startDate.day),
@@ -354,7 +354,7 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
   }
 
   Future<void> _pickRecordTime() async {
-    final picked = await showTimePicker(
+    final picked = await showTallyTimePickerSheetOrDialog(
       context: context,
       initialTime: TimeOfDay(hour: _rtHour, minute: _rtMinute),
     );

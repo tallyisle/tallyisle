@@ -654,7 +654,7 @@ void main() {
   );
 
   testWidgets(
-    'BackupPage: renders "S3 存储", zero overflow & single-line SegmentedButton across 360x640, 390x844, 960x800 in Light & Dark @ 1.2x',
+    'BackupPage: renders clean level-1 configure button & inline strategy cloud backend picker with zero overflow across 360x640, 390x844, 960x800 in Light & Dark @ 1.2x',
     (tester) async {
       final harness = await _AuditHarness.create(tester);
       try {
@@ -663,13 +663,44 @@ void main() {
           pageName: 'BackupPage',
           harness: harness,
           pageBuilder: () => const BackupPage(),
-          expectedMinSegmentedButtons: 1,
+          expectedMinSegmentedButtons: 0,
           onViewportReady: (tester, viewport, brightness, theme, ctx) async {
             expect(
-              find.text('S3 存储'),
+              find.byKey(const Key('cloud_sync_go_configure_button')),
               findsOneWidget,
-              reason: '"S3 存储" must be rendered on BackupPage ($ctx)',
+              reason:
+                  'cloud_sync_go_configure_button must render on level-1 BackupPage ($ctx)',
             );
+            expect(
+              find.byKey(const Key('cloud_backend_selector')),
+              findsNothing,
+              reason:
+                  'cloud_backend_selector must move into strategy sheet ($ctx)',
+            );
+
+            await tester.tap(
+              find.byKey(const Key('cloud_sync_go_configure_button')),
+            );
+            await _settleClean(tester, ctx: '$ctx+StrategySheet');
+            expect(
+              find.byKey(const Key('backup_strategy_sheet')),
+              findsOneWidget,
+            );
+            await tester.tap(find.byKey(const Key('cloud_backend_selector')));
+            await _settleClean(tester, ctx: '$ctx+CloudBackendSubPage');
+            expect(
+              find.text('S3 对象存储'),
+              findsOneWidget,
+              reason:
+                  '"S3 对象存储" must render inside strategy cloud backend picker ($ctx)',
+            );
+
+            await tester.tap(find.byKey(const Key('tally_inline_back_button')));
+            await _settleClean(tester, ctx: '$ctx+CloudBackendPop');
+            Navigator.of(
+              tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+            ).pop();
+            await _settleClean(tester, ctx: '$ctx+StrategySheetClose');
           },
         );
       } finally {

@@ -316,12 +316,24 @@ void main() {
       await tester.tap(find.byKey(const Key('confirm_set_pin_button')));
       await settle(tester);
 
-      expect(find.textContaining('已启用 6 位数字密码保护'), findsOneWidget);
+      expect(
+        tester
+            .widget<Switch>(find.byKey(const Key('app_lock_enable_switch')))
+            .value,
+        isTrue,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('app_lock_change_pin_tile')),
+          matching: find.text('6 位'),
+        ),
+        findsOneWidget,
+      );
       expect(find.textContaining('加盐哈希'), findsNothing);
       expect(find.textContaining('PBKDF2'), findsNothing);
       expect(
         find.text('密码仅加密保存在本机；连续输错 5 次将冷却 30 秒。请定期导出 .tally 备份。'),
-        findsOneWidget,
+        findsNothing,
       );
 
       // No leading decorative icons and '立即锁定' action row has no chevron.
@@ -369,7 +381,13 @@ void main() {
       await tester.tap(find.byKey(const Key('confirm_verify_pin_button')));
       await settle(tester);
 
-      expect(find.textContaining('开启后冷启动或从后台切回时需验证身份'), findsOneWidget);
+      expect(
+        tester
+            .widget<Switch>(find.byKey(const Key('app_lock_enable_switch')))
+            .value,
+        isFalse,
+      );
+      expect(find.byKey(const Key('app_lock_change_pin_tile')), findsNothing);
 
       await closeCleanly();
     },
@@ -810,7 +828,7 @@ void main() {
           find.byKey(const Key('setting_show_badge_dots_switch')),
           findsOneWidget,
         );
-        expect(find.text('导航栏与待处理项展示数字或红点提示'), findsOneWidget);
+        expect(find.text('导航栏与待处理项展示数字或红点提示'), findsNothing);
 
         // Push into inline 主题配色 sub-page: all 8 theme swatches are transparent (no nested gray box fill).
         await tester.tap(find.byKey(const Key('setting_theme_color_row')));

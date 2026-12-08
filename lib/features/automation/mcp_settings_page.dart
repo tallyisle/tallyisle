@@ -339,7 +339,6 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView>
                   TallySwitchRow(
                     switchKey: const Key('mcp_enable_switch'),
                     title: '启用本机 MCP 服务',
-                    subtitle: '通过标准 Streamable HTTP 协议向智能体开放离线账务上下文与工具调用',
                     value: config.enabled,
                     enabled: !_busy && status.isPlatformSupported,
                     onChanged: (v) => _runMutation(
@@ -356,10 +355,6 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView>
                   TallyValueNavRow(
                     rowKey: const Key('mcp_permission_tier_segmented'),
                     title: '智能体权限档位',
-                    subtitle:
-                        config.permissionTier == McpPermissionTier.fullAccess
-                        ? null
-                        : config.permissionTier.description,
                     value: config.permissionTier.label,
                     enabled: !_busy,
                     onTap: () => _pickPermissionTier(config.permissionTier),
@@ -528,7 +523,6 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView>
                   TallyValueNavRow(
                     rowKey: const Key('mcp_port_tile'),
                     title: '监听端口',
-                    subtitle: '支持 1024 至 65535',
                     value: '${config.port}',
                     enabled: !_busy,
                     onTap: () => _openPortSheet(config.port),
@@ -549,7 +543,18 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView>
                     TallyActionRow(
                       rowKey: const Key('mcp_refresh_lan_ips_button'),
                       title: '刷新网卡地址',
-                      subtitle: '当前未检测到活动局域网地址',
+                      trailing: Text(
+                        '未检测到',
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontSize: 14,
+                          color: scheme.onSurfaceVariant.withValues(
+                            alpha: 0.72,
+                          ),
+                        ),
+                      ),
                       enabled: !_busy,
                       onTap: () =>
                           unawaited(_runMutation((svc) => svc.refreshLanIps())),

@@ -111,6 +111,86 @@ class TallyAppBarIconButton extends StatelessWidget {
   }
 }
 
+/// Custom-painted rounded shirt silhouette icon (`👚/👕` outline without a coat
+/// hanger) for the "外观与主题" quick action.
+///
+/// Matches Material Outlined icons' `24×24` geometry with `2.0` stroke width,
+/// round caps, and round joins, and inherits ambient [IconTheme] sizing/color.
+class TallyThemeShirtIcon extends StatelessWidget {
+  const TallyThemeShirtIcon({super.key, this.size, this.color});
+
+  final double? size;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final iconTheme = IconTheme.of(context);
+    final resolvedSize = size ?? iconTheme.size ?? 22.0;
+    final resolvedColor =
+        color ??
+        iconTheme.color ??
+        Theme.of(context).colorScheme.onSurfaceVariant;
+    return SizedBox.square(
+      dimension: resolvedSize,
+      child: CustomPaint(
+        painter: _TallyThemeShirtIconPainter(
+          color: resolvedColor,
+          strokeWidth: 2.0 * (resolvedSize / 24.0),
+        ),
+      ),
+    );
+  }
+}
+
+class _TallyThemeShirtIconPainter extends CustomPainter {
+  const _TallyThemeShirtIconPainter({
+    required this.color,
+    required this.strokeWidth,
+  });
+
+  final Color color;
+  final double strokeWidth;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final sx = size.width / 24.0;
+    final sy = size.height / 24.0;
+
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final path = Path()
+      // Rounded crew neckline across the top center.
+      ..moveTo(8.5 * sx, 3.5 * sy)
+      ..quadraticBezierTo(12.0 * sx, 9.0 * sy, 15.5 * sx, 3.5 * sy)
+      // Right shoulder & short sleeve down to the underarm.
+      ..lineTo(21.2 * sx, 6.8 * sy)
+      ..lineTo(19.3 * sx, 11.2 * sy)
+      ..lineTo(17.0 * sx, 10.2 * sy)
+      // Gently contoured right torso to a rounded bottom hem.
+      ..quadraticBezierTo(16.6 * sx, 14.8 * sy, 17.2 * sx, 19.3 * sy)
+      ..quadraticBezierTo(17.2 * sx, 20.5 * sy, 16.0 * sx, 20.5 * sy)
+      ..lineTo(8.0 * sx, 20.5 * sy)
+      // Rounded bottom-left corner & gently contoured left torso.
+      ..quadraticBezierTo(6.8 * sx, 20.5 * sy, 6.8 * sx, 19.3 * sy)
+      ..quadraticBezierTo(7.4 * sx, 14.8 * sy, 7.0 * sx, 10.2 * sy)
+      // Left underarm, short sleeve & shoulder back to collar.
+      ..lineTo(4.7 * sx, 11.2 * sy)
+      ..lineTo(2.8 * sx, 6.8 * sy)
+      ..close();
+
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(_TallyThemeShirtIconPainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.strokeWidth != strokeWidth;
+}
+
 /// Borderless arrow-free soft tonal capsule for top-bar period/filter triggers.
 class TallyTopBarPill extends StatelessWidget {
   const TallyTopBarPill({

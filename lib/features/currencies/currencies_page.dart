@@ -1071,7 +1071,6 @@ class _CurrencyDialogState extends ConsumerState<_CurrencyDialog> {
                   TallySelectOption<String>(
                     value: p.code,
                     label: '${p.name}（${p.code}）',
-                    subtitle: p.popular ? '常用币种' : null,
                     searchKeywords:
                         '${p.code} ${p.name} ${p.symbol} ${p.keywords}',
                     leading: CircleAvatar(

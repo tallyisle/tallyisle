@@ -161,52 +161,59 @@ class AboutHelpPage extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 16),
-        TallySettingsSection(
+        TallySettingsSection.cards(
           title: '反馈与许可',
-          children: [
-            TallyActionRow(
-              rowKey: const Key('about_feedback_email_tile'),
-              title: '问题反馈与建议',
-              subtitle: tallyIsleFeedbackEmail,
-              trailing: IconButton(
-                key: const Key('about_copy_feedback_email_button'),
-                visualDensity: VisualDensity.compact,
-                tooltip: '复制反馈邮箱',
-                icon: const Icon(Icons.copy_rounded, size: 18),
-                onPressed: () => unawaited(
-                  _copyLink(
-                    context,
-                    url: tallyIsleFeedbackEmail,
-                    message: '已复制反馈邮箱',
-                  ),
-                ),
-              ),
-              onTap: () => unawaited(
-                _openExternalLink(context, tallyIsleFeedbackMailto),
-              ),
-            ),
-            TallyValueNavRow(
-              rowKey: const Key('about_licenses_tile'),
-              title: '第三方开源组件与图标许可',
-              subtitle: '查看开源组件及银行矢量图标许可证（MIT）',
-              onTap: () {
-                showLicensePage(
-                  context: context,
-                  applicationName: '帐屿 / TallyIsle',
-                  applicationVersion: appVersionName,
-                  applicationIcon: Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
-                      child: Image.asset(
-                        kTallyIsleBundledLogoAsset,
-                        width: 56,
-                        height: 56,
+          cards: [
+            TallySettingsCard(
+              children: [
+                TallyActionRow(
+                  rowKey: const Key('about_feedback_email_tile'),
+                  title: '问题反馈与建议',
+                  subtitle: tallyIsleFeedbackEmail,
+                  trailing: IconButton(
+                    key: const Key('about_copy_feedback_email_button'),
+                    visualDensity: VisualDensity.compact,
+                    tooltip: '复制反馈邮箱',
+                    icon: const Icon(Icons.copy_rounded, size: 18),
+                    onPressed: () => unawaited(
+                      _copyLink(
+                        context,
+                        url: tallyIsleFeedbackEmail,
+                        message: '已复制反馈邮箱',
                       ),
                     ),
                   ),
-                );
-              },
+                  onTap: () => unawaited(
+                    _openExternalLink(context, tallyIsleFeedbackMailto),
+                  ),
+                ),
+              ],
+            ),
+            TallySettingsCard(
+              children: [
+                TallyValueNavRow(
+                  rowKey: const Key('about_licenses_tile'),
+                  title: '第三方开源组件与图标许可',
+                  onTap: () {
+                    showLicensePage(
+                      context: context,
+                      applicationName: '帐屿 / TallyIsle',
+                      applicationVersion: appVersionName,
+                      applicationIcon: Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(14),
+                          child: Image.asset(
+                            kTallyIsleBundledLogoAsset,
+                            width: 56,
+                            height: 56,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
             ),
           ],
         ),

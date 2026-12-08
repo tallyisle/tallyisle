@@ -314,13 +314,13 @@ void main() {
         );
         await settle(tester);
 
-        // Default is auto -> prefers monthly when both exist
+        // Default is auto -> prefers monthly when both exist; inline row is clean single-line without subtitle
         expect(hintRow, findsOneWidget);
         expect(
           find.descendant(of: hintRow, matching: find.text('自动')),
           findsOneWidget,
         );
-        expect(find.text('优先显示月预算，未设月预算时自动回退年预算'), findsOneWidget);
+        expect(find.text('优先显示月预算，未设月预算时自动回退年预算'), findsNothing);
         expect(find.text('月总预算: 剩余 ¥2000.00 (0.0%)'), findsOneWidget);
 
         Future<void> selectBudgetOption(Key optionKey) async {
@@ -336,7 +336,7 @@ void main() {
           find.descendant(of: hintRow, matching: find.text('年预算')),
           findsOneWidget,
         );
-        expect(find.text('固定显示当前账期的年度分类或总预算进度'), findsOneWidget);
+        expect(find.text('固定显示当前账期的年度分类或总预算进度'), findsNothing);
         expect(find.text('年总预算: 剩余 ¥36000.00 (0.0%)'), findsOneWidget);
 
         // Switch to 月预算 -> shows monthly total budget
@@ -345,7 +345,7 @@ void main() {
           find.descendant(of: hintRow, matching: find.text('月预算')),
           findsOneWidget,
         );
-        expect(find.text('固定显示当前账期的月度分类或总预算进度'), findsOneWidget);
+        expect(find.text('固定显示当前账期的月度分类或总预算进度'), findsNothing);
         expect(find.text('月总预算: 剩余 ¥2000.00 (0.0%)'), findsOneWidget);
 
         // Switch back to 自动 -> prefers monthly
@@ -354,7 +354,7 @@ void main() {
           find.descendant(of: hintRow, matching: find.text('自动')),
           findsOneWidget,
         );
-        expect(find.text('优先显示月预算，未设月预算时自动回退年预算'), findsOneWidget);
+        expect(find.text('优先显示月预算，未设月预算时自动回退年预算'), findsNothing);
         expect(find.text('月总预算: 剩余 ¥2000.00 (0.0%)'), findsOneWidget);
 
         // Select 已关闭 -> hides hint bar and shows muted '已关闭'
@@ -364,7 +364,7 @@ void main() {
           find.descendant(of: hintRow, matching: find.text('已关闭')),
           findsOneWidget,
         );
-        expect(find.text('已关闭记一笔面板实时预算进度提示'), findsOneWidget);
+        expect(find.text('已关闭记一笔面板实时预算进度提示'), findsNothing);
 
         final persistedOff = await tester.runAsync(settingsService.getSettings);
         expect(persistedOff!.showRecordBudgetHint, isFalse);
@@ -427,10 +427,10 @@ void main() {
         await settle(tester);
 
         expect(hintRow, findsOneWidget);
-        expect(find.text('优先显示月预算，未设月预算时自动回退年预算'), findsOneWidget);
+        expect(find.text('优先显示月预算，未设月预算时自动回退年预算'), findsNothing);
         expect(tester.takeException(), isNull);
 
-        // Open adaptive budget hint options sheet -> zero overflow at 360x640 @ 1.2x
+        // Open adaptive budget hint options sheet -> all 4 options retain descriptions, zero overflow at 360x640 @ 1.2x
         await tester.tap(hintRow);
         await settle(tester);
         expect(find.byKey(const Key('budget_hint_option_off')), findsOneWidget);
@@ -438,6 +438,7 @@ void main() {
           find.byKey(const Key('budget_hint_option_auto')),
           findsOneWidget,
         );
+        expect(find.text('优先显示月预算，未设月预算时自动回退年预算'), findsOneWidget);
         expect(tester.takeException(), isNull);
         await tester.tap(find.byKey(const Key('budget_hint_option_auto')));
         await settle(tester);

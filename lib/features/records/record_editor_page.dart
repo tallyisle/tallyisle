@@ -47,7 +47,6 @@ import '../templates/template_providers.dart';
 import '../templates/templates_page.dart'
     show TemplatePrefill, TemplateQuickBar, TemplatesPage;
 import 'desktop_record_editor_dialog.dart';
-import 'record_datetime_dialog.dart';
 import 'record_keypad.dart';
 
 /// Keypad upper bound (`docs/reference/ledger-catalog.md` §5).

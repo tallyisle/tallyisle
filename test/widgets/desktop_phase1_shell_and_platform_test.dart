@@ -677,11 +677,15 @@ void main() {
         child: MaterialApp(home: home),
       );
 
-      // 1. AutoBillPage hides Android Accessibility card and shows desktop paste banner
+      // 1. AutoBillPage hides Android Accessibility card & removed desktop intro banner, keeping AppBar strategy button
       await tester.pumpWidget(wrap(const AutoBillPage(initialTab: 'drafts')));
       await _settle(tester);
-      expect(find.byKey(const Key('auto_bill_desktop_banner')), findsOneWidget);
+      expect(find.byKey(const Key('auto_bill_desktop_banner')), findsNothing);
       expect(find.byKey(const Key('auto_bill_status_badge')), findsNothing);
+      expect(
+        find.byKey(const Key('auto_bill_open_strategy_sheet_button')),
+        findsOneWidget,
+      );
 
       // 2. ReminderPage on macOS supports UNUserNotificationCenter permissions & due reminders without Android-only cards
       await tester.pumpWidget(wrap(const ReminderPage()));

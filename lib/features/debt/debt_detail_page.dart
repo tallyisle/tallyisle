@@ -798,6 +798,7 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
   int _selectedFundingId = noRef;
   bool _excludeBudget = false;
   late DateTime _operateDate;
+  bool _pickingDate = false;
   bool _submitting = false;
   String? _dialogError;
 
@@ -833,6 +834,25 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
 
   @override
   Widget build(BuildContext context) {
+    if (_pickingDate) {
+      return EmbeddedRecordDateTimePicker(
+        title: '选择操作日期',
+        selectionMode: TallyDateTimeSelectionMode.dateOnly,
+        initialDateTime: _operateDate,
+        firstDate: DateTime(2000),
+        lastDate: DateTime(2100),
+        onBack: () => setState(() => _pickingDate = false),
+        onConfirm: (res) => setState(() {
+          _operateDate = DateTime(
+            res.dateTime.year,
+            res.dateTime.month,
+            res.dateTime.day,
+          );
+          _pickingDate = false;
+        }),
+      );
+    }
+
     final debt = widget.view.debt;
     final isBorrow = debt.subType == AssetType.debtBorrow;
     final debtCurr = normalizeCurrency(debt.currency) ?? baseCurrency;
@@ -970,23 +990,7 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
             title: '操作日期',
             trailing: Text(formatDate(_operateDate)),
             enabled: !_submitting,
-            onTap: () async {
-              final picked = await showDatePicker(
-                context: context,
-                initialDate: _operateDate,
-                firstDate: DateTime(2000),
-                lastDate: DateTime(2100),
-              );
-              if (picked != null && mounted) {
-                setState(() {
-                  _operateDate = DateTime(
-                    picked.year,
-                    picked.month,
-                    picked.day,
-                  );
-                });
-              }
-            },
+            onTap: () => setState(() => _pickingDate = true),
           ),
           const SizedBox(height: 12),
           TextField(
@@ -1108,6 +1112,7 @@ class _AddPrincipalDialogState extends ConsumerState<_AddPrincipalDialog> {
   late int _selectedBookId;
   int _selectedFundingId = noRef;
   late DateTime _operateDate;
+  bool _pickingDate = false;
   bool _submitting = false;
   String? _dialogError;
 
@@ -1136,6 +1141,25 @@ class _AddPrincipalDialogState extends ConsumerState<_AddPrincipalDialog> {
 
   @override
   Widget build(BuildContext context) {
+    if (_pickingDate) {
+      return EmbeddedRecordDateTimePicker(
+        title: '选择操作日期',
+        selectionMode: TallyDateTimeSelectionMode.dateOnly,
+        initialDateTime: _operateDate,
+        firstDate: DateTime(2000),
+        lastDate: DateTime(2100),
+        onBack: () => setState(() => _pickingDate = false),
+        onConfirm: (res) => setState(() {
+          _operateDate = DateTime(
+            res.dateTime.year,
+            res.dateTime.month,
+            res.dateTime.day,
+          );
+          _pickingDate = false;
+        }),
+      );
+    }
+
     final debt = widget.view.debt;
     final isBorrow = debt.subType == AssetType.debtBorrow;
     final debtCurr = normalizeCurrency(debt.currency) ?? baseCurrency;
@@ -1188,23 +1212,7 @@ class _AddPrincipalDialogState extends ConsumerState<_AddPrincipalDialog> {
             title: '操作日期',
             trailing: Text(formatDate(_operateDate)),
             enabled: !_submitting,
-            onTap: () async {
-              final picked = await showDatePicker(
-                context: context,
-                initialDate: _operateDate,
-                firstDate: DateTime(2000),
-                lastDate: DateTime(2100),
-              );
-              if (picked != null && mounted) {
-                setState(() {
-                  _operateDate = DateTime(
-                    picked.year,
-                    picked.month,
-                    picked.day,
-                  );
-                });
-              }
-            },
+            onTap: () => setState(() => _pickingDate = true),
           ),
           const SizedBox(height: 12),
           TextField(

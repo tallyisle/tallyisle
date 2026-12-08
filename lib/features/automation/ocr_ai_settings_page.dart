@@ -1454,12 +1454,36 @@ class _OcrAiSettingsPageState extends ConsumerState<OcrAiSettingsPage> {
                     TallyFormTile(
                       key: const Key('speech_preset_picker_button'),
                       title: '快速填入服务商预设',
-                      subtitle: matchedSpeechPreset?.name,
-                      subtitleMaxLines: 1,
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        size: 20,
-                        color: scheme.onSurfaceVariant,
+                      trailing: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 136),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                matchedSpeechPreset?.name ?? '选择预设',
+                                maxLines: 1,
+                                softWrap: false,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  fontSize: 13,
+                                  fontWeight: matchedSpeechPreset != null
+                                      ? FontWeight.w500
+                                      : FontWeight.w400,
+                                  color: matchedSpeechPreset != null
+                                      ? scheme.primary
+                                      : scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 20,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ],
+                        ),
                       ),
                       onTap: _saving ? null : _pickSpeechPreset,
                     ),
@@ -1574,7 +1598,6 @@ class _OcrAiSettingsPageState extends ConsumerState<OcrAiSettingsPage> {
                   TallySwitchRow(
                     switchKey: const Key('ocr_ai_enable_switch'),
                     title: '启用 AI 智能解析',
-                    subtitle: '支持 OpenAI 兼容、Claude、Gemini 与本地 Ollama 四种协议',
                     value: showAiFields,
                     enabled: !_saving && _mode != OcrModePreference.aiVision,
                     onChanged: (v) => setState(() {
@@ -1615,12 +1638,36 @@ class _OcrAiSettingsPageState extends ConsumerState<OcrAiSettingsPage> {
                     TallyFormTile(
                       key: const Key('ocr_ai_preset_picker_button'),
                       title: '快速填入服务商预设',
-                      subtitle: matchedAiPreset?.name,
-                      subtitleMaxLines: 1,
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        size: 20,
-                        color: scheme.onSurfaceVariant,
+                      trailing: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 136),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                matchedAiPreset?.name ?? '选择预设',
+                                maxLines: 1,
+                                softWrap: false,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  fontSize: 13,
+                                  fontWeight: matchedAiPreset != null
+                                      ? FontWeight.w500
+                                      : FontWeight.w400,
+                                  color: matchedAiPreset != null
+                                      ? scheme.primary
+                                      : scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 20,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ],
+                        ),
                       ),
                       onTap: _saving ? null : _pickAiPreset,
                     ),

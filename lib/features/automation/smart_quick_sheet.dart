@@ -1100,26 +1100,14 @@ class _SmartQuickContentState extends ConsumerState<SmartQuickContent> {
 
   Future<void> _pickDateTime() async {
     final current = DateTime.fromMillisecondsSinceEpoch(_singleTimeMs);
-    final date = await showDatePicker(
+    final picked = await showRecordDateTimeDialog(
       context: context,
-      initialDate: current,
+      initialDateTime: current,
       firstDate: DateTime(2000),
       lastDate: DateTime(2100),
     );
-    if (date == null || !mounted) return;
-    final tod = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay.fromDateTime(current),
-    );
-    if (!mounted) return;
-    final next = DateTime(
-      date.year,
-      date.month,
-      date.day,
-      tod?.hour ?? current.hour,
-      tod?.minute ?? current.minute,
-    );
-    setState(() => _singleTimeMs = next.millisecondsSinceEpoch);
+    if (picked == null || !mounted) return;
+    setState(() => _singleTimeMs = picked.dateTime.millisecondsSinceEpoch);
   }
 
   Future<void> _maybePersistLearnedRule({

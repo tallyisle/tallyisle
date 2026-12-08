@@ -369,19 +369,20 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                         ),
                       ),
                       onPressed: () async {
-                        final picked = await showDateRangePicker(
-                          context: context,
-                          firstDate: DateTime(2000),
-                          lastDate: DateTime(2100),
-                          initialDateRange:
-                              _startDate != null && _endDate != null
-                              ? DateTimeRange(
-                                  start: _startDate!,
-                                  end: _endDate!,
-                                )
-                              : null,
-                        );
-                        if (picked != null) {
+                        final picked =
+                            await showTallyDateRangePickerSheetOrDialog(
+                              context: context,
+                              firstDate: DateTime(2000),
+                              lastDate: DateTime(2100),
+                              initialDateRange:
+                                  _startDate != null && _endDate != null
+                                  ? DateTimeRange(
+                                      start: _startDate!,
+                                      end: _endDate!,
+                                    )
+                                  : null,
+                            );
+                        if (picked != null && mounted) {
                           setState(() {
                             _startDate = picked.start;
                             _endDate = picked.end;

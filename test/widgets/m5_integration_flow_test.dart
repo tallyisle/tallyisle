@@ -163,7 +163,7 @@ void main() {
       expect(find.byKey(const Key('me-migration')), findsNothing);
       expect(find.text('第三方数据导入'), findsNothing);
 
-      // 1. /backup + nested WebDavConfigPage
+      // 1. /backup + inline WebDAV config inside strategy sheet
       await tester.scrollUntilVisible(
         find.byKey(const Key('me-backup')),
         200,
@@ -174,31 +174,40 @@ void main() {
       await tester.tap(find.byKey(const Key('me-backup')));
       await _settle(tester);
       expect(find.byKey(const Key('backup_page')), findsOneWidget);
+      expect(find.byKey(const Key('cloud_backend_selector')), findsNothing);
       expect(find.byKey(const Key('open_webdav_config_button')), findsNothing);
       expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
       expect(find.byKey(const Key('cloud_sync_now_button')), findsNothing);
+      expect(
+        find.byKey(const Key('cloud_sync_go_configure_button')),
+        findsOneWidget,
+      );
       expect(find.text('云端历史备份'), findsNothing);
 
-      await tester.tap(
-        find.descendant(
-          of: find.byKey(const Key('cloud_backend_selector')),
-          matching: find.text('WebDAV'),
-        ),
-      );
+      await tester.tap(find.byKey(const Key('cloud_sync_go_configure_button')));
+      await _settle(tester);
+      expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('cloud_backend_selector')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('cloud_backend_option_webdav')));
       await _settle(tester);
       expect(
         find.byKey(const Key('open_webdav_config_button')),
         findsOneWidget,
       );
       expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
-      expect(find.byKey(const Key('cloud_sync_now_button')), findsOneWidget);
-      expect(find.text('云端历史备份'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('open_webdav_config_button')));
       await _settle(tester);
       expect(find.byKey(const Key('webdav_config_page')), findsOneWidget);
-      await _goBack(tester);
+      await tester.tap(find.byKey(const Key('tally_inline_back_button')));
+      await _settle(tester);
+      Navigator.of(
+        tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+      ).pop();
+      await _settle(tester);
       expect(find.byKey(const Key('backup_page')), findsOneWidget);
+      expect(find.text('云端历史备份'), findsOneWidget);
       await _goBack(tester);
 
       // 2. Unified 3-tab Data & Backup hub on MePage (`me-import-csv` -> 账单导入与导出)

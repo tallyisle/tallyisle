@@ -58,7 +58,7 @@ Future<void> _disposeApp(WidgetTester tester) async {
 
 void main() {
   testWidgets(
-    'BackupPage shows prominent single-device snapshot relay notice and AboutHelpPage shows 6-platform HarmonyOS & Cloud Sync FAQ',
+    'BackupPage strategy sheet omits removed bottom footnote with aligned single-line rows and AboutHelpPage shows multi-platform Cloud Sync FAQ',
     (tester) async {
       tester.view.physicalSize = const Size(360, 740);
       tester.view.devicePixelRatio = 1.0;
@@ -78,7 +78,7 @@ void main() {
 
       final db = AppDatabase(NativeDatabase.memory());
 
-      // 1. BackupPage clean main view + single-device relay notice inside strategy sheet
+      // 1. BackupPage clean main view + single-line strategy sheet without bottom footnote
       await tester.pumpWidget(
         ProviderScope(
           retry: (_, _) => null,
@@ -96,6 +96,10 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('backup_status_strip')), findsOneWidget);
       expect(
+        find.byKey(const Key('cloud_sync_go_configure_button')),
+        findsOneWidget,
+      );
+      expect(
         find.byKey(const Key('cloud_sync_single_device_notice')),
         findsNothing,
       );
@@ -108,9 +112,9 @@ void main() {
       expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
       expect(
         find.byKey(const Key('cloud_sync_single_device_notice')),
-        findsOneWidget,
+        findsNothing,
       );
-      expect(find.textContaining('本机冲突快照'), findsOneWidget);
+      expect(find.textContaining('建议单设备主力记账'), findsNothing);
       expect(find.textContaining('conflict_*.tally'), findsNothing);
       expect(find.textContaining('22 张业务表'), findsNothing);
       expect(find.text('云端自动备份'), findsOneWidget);
@@ -118,6 +122,12 @@ void main() {
         find.byKey(const Key('cloud_backup_keep_count_selector')),
         findsOneWidget,
       );
+      for (final el in find.byType(TallySwitchRow).evaluate()) {
+        expect((el.widget as TallySwitchRow).subtitle, isNull);
+      }
+      for (final el in find.byType(TallyValueNavRow).evaluate()) {
+        expect((el.widget as TallyValueNavRow).subtitle, isNull);
+      }
 
       // 2. AboutHelpPage 6-platform HarmonyOS & Cloud Sync FAQ
       await tester.pumpWidget(const MaterialApp(home: AboutHelpPage()));
@@ -247,36 +257,17 @@ void main() {
         expect(find.byKey(const Key('backup_status_strip')), findsOneWidget);
         expect(find.byKey(const Key('cloud_sync_card')), findsOneWidget);
         expect(find.text('云端历史备份'), findsNothing);
+        expect(find.byKey(const Key('cloud_backend_selector')), findsNothing);
         expect(
           find.byKey(const Key('open_webdav_config_button')),
           findsNothing,
         );
         expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
         expect(find.byKey(const Key('cloud_sync_now_button')), findsNothing);
-
-        await tester.tap(
-          find.descendant(
-            of: find.byKey(const Key('cloud_backend_selector')),
-            matching: find.text('WebDAV'),
-          ),
-        );
-        await _settle(tester);
-        expect(tester.takeException(), isNull);
-        expect(find.text('云端历史备份'), findsOneWidget);
         expect(
-          find.byKey(const Key('open_webdav_config_button')),
+          find.byKey(const Key('cloud_sync_go_configure_button')),
           findsOneWidget,
         );
-        expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
-
-        await tester.tap(
-          find.descendant(
-            of: find.byKey(const Key('cloud_backend_selector')),
-            matching: find.text('未启用'),
-          ),
-        );
-        await _settle(tester);
-        expect(find.text('云端历史备份'), findsNothing);
         expect(
           find.byKey(const Key('quick_entry_visibility_card')),
           findsNothing,
@@ -288,6 +279,10 @@ void main() {
         await _settle(tester);
         expect(tester.takeException(), isNull);
         expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
+        expect(
+          find.byKey(const Key('cloud_sync_single_device_notice')),
+          findsNothing,
+        );
         // Eliminates old nested dark quick_entry_visibility_card; switches live flat in Section 1
         expect(
           find.byKey(const Key('quick_entry_visibility_card')),
@@ -301,6 +296,53 @@ void main() {
           find.byKey(const Key('backup_show_me_quick_entry_switch')),
           findsOneWidget,
         );
+        // Switch cloud backend inline (WebDAV -> WebDAV form -> S3 -> S3 form -> 未启用) at 360x640 @ 1.2x with zero overflow
+        await tester.tap(find.byKey(const Key('cloud_backend_selector')));
+        await _settle(tester);
+        expect(tester.takeException(), isNull);
+        await tester.tap(find.byKey(const Key('cloud_backend_option_webdav')));
+        await _settle(tester);
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const Key('open_webdav_config_button')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
+        await tester.tap(find.byKey(const Key('open_webdav_config_button')));
+        await _settle(tester);
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const Key('webdav_config_page')), findsOneWidget);
+        expect(find.byType(BottomSheet), findsOneWidget);
+        await tester.tap(find.byKey(kTallyInlineBackButtonKey));
+        await _settle(tester);
+
+        await tester.tap(find.byKey(const Key('cloud_backend_selector')));
+        await _settle(tester);
+        await tester.tap(find.byKey(const Key('cloud_backend_option_s3')));
+        await _settle(tester);
+        expect(find.byKey(const Key('open_s3_config_button')), findsOneWidget);
+        expect(
+          find.byKey(const Key('open_webdav_config_button')),
+          findsNothing,
+        );
+        await tester.tap(find.byKey(const Key('open_s3_config_button')));
+        await _settle(tester);
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const Key('s3_config_page')), findsOneWidget);
+        expect(find.byType(BottomSheet), findsOneWidget);
+        await tester.tap(find.byKey(kTallyInlineBackButtonKey));
+        await _settle(tester);
+
+        await tester.tap(find.byKey(const Key('cloud_backend_selector')));
+        await _settle(tester);
+        await tester.tap(find.byKey(const Key('cloud_backend_option_none')));
+        await _settle(tester);
+        expect(
+          find.byKey(const Key('open_webdav_config_button')),
+          findsNothing,
+        );
+        expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
+
         // Unconfigured cloud state disables cloud switches and shows caption, while device rename stays active
         expect(find.text('配置并启用 WebDAV 或 S3 后可开启自动云同步'), findsOneWidget);
         final autoSyncSwitch = tester.widget<Switch>(
@@ -587,6 +629,7 @@ void main() {
         find.byKey(const Key('mobile_sync_backup_quick_sheet')),
         findsOneWidget,
       );
+      expect(find.text('建议单设备主力记账，换设备前先同步接力。'), findsNothing);
       await tester.tap(
         find.byKey(const Key('quick_sheet_local_backup_button')),
       );

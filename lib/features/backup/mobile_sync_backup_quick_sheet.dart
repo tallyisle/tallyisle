@@ -563,14 +563,6 @@ class _MobileSyncBackupQuickSheetState
                   ],
                 ),
               ],
-              const SizedBox(height: 10),
-              Text(
-                '建议单设备主力记账，换设备前先同步接力。',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
             ],
           ),
         ),

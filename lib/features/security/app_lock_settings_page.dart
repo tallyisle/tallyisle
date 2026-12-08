@@ -202,7 +202,6 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
   Widget build(BuildContext context) {
     final configAsync = ref.watch(appLockConfigProvider);
     final bioAsync = ref.watch(biometricAvailabilityProvider);
-    final theme = Theme.of(context);
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final isPopupModal = isCenteredModalPopupRoute(context);
 
@@ -229,13 +228,13 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
             children: [
               TallySettingsSection(
                 title: '安全锁',
+                caption: (!isDesktop && !bio.canAuthenticate)
+                    ? bio.reason
+                    : null,
                 children: [
                   TallySwitchRow(
                     switchKey: const Key('app_lock_enable_switch'),
                     title: '启用数字密码安全锁',
-                    subtitle: config.isConfigured
-                        ? '已启用 ${config.pinLength} 位数字密码保护'
-                        : '开启后冷启动或从后台切回时需验证身份',
                     value: config.isConfigured,
                     onChanged: _busy
                         ? null
@@ -247,7 +246,6 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
                     TallySwitchRow(
                       switchKey: const Key('app_lock_biometric_switch'),
                       title: '使用系统生物识别解锁',
-                      subtitle: bio.reason,
                       value: config.isConfigured && config.biometricEnabled,
                       onChanged:
                           (!_busy && config.isConfigured && bio.canAuthenticate)
@@ -263,7 +261,6 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
                   TallyValueNavRow(
                     rowKey: const Key('app_lock_timeout_row'),
                     title: '后台切回锁定延迟',
-                    subtitle: config.isConfigured ? null : '启用安全锁后可设置',
                     value: lockTimeoutLabel(config.timeoutSeconds),
                     valueTone: config.isConfigured
                         ? TallyValueTone.neutral
@@ -275,7 +272,6 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
                     TallyValueNavRow(
                       rowKey: const Key('app_lock_change_pin_tile'),
                       title: '修改数字密码',
-                      subtitle: '支持 4 位或 6 位数字密码',
                       value: '${config.pinLength} 位',
                       enabled: !_busy,
                       onTap: () => _openChangePinDialog(config),
@@ -283,7 +279,6 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
                     TallyActionRow(
                       rowKey: const Key('app_lock_lock_now_button'),
                       title: '立即锁定',
-                      subtitle: '立刻遮蔽账本界面并进入锁屏状态',
                       enabled: !_busy,
                       onTap: () {
                         ref.read(appLockSessionProvider.notifier).lockNow();
@@ -292,15 +287,6 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
                     ),
                   ],
                 ],
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(4, 14, 4, 12),
-                child: Text(
-                  '密码仅加密保存在本机；连续输错 5 次将冷却 30 秒。请定期导出 .tally 备份。',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
               ),
             ],
           );
