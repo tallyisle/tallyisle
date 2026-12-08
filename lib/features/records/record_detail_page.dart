@@ -875,6 +875,14 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
         children: [
           Card(
             key: const Key('detail-header-card'),
+            margin: EdgeInsets.zero,
+            elevation: 0,
+            surfaceTintColor: Colors.transparent,
+            color: tallyCardColor(context),
+            clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(kTallyCardRadius),
+            ),
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Row(
@@ -916,6 +924,14 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
           const SizedBox(height: 10),
           Card(
             key: const Key('detail-fields-card'),
+            margin: EdgeInsets.zero,
+            elevation: 0,
+            surfaceTintColor: Colors.transparent,
+            color: tallyCardColor(context),
+            clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(kTallyCardRadius),
+            ),
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 4),
               child: Column(
@@ -1264,6 +1280,14 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
             const SizedBox(height: 10),
             Card(
               key: const Key('detail-links-card'),
+              margin: EdgeInsets.zero,
+              elevation: 0,
+              surfaceTintColor: Colors.transparent,
+              color: tallyCardColor(context),
+              clipBehavior: Clip.antiAlias,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(kTallyCardRadius),
+              ),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Column(
@@ -1356,7 +1380,7 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
             TallySoftButton(
               key: const Key('view-advance-origin'),
               onPressed: () => unawaited(_openRelatedRecord(adbiOriginId)),
-              child: const Text('这是预收/预支结算记录，查看原预收/预支单'),
+              child: const Text('查看原预收/预支单'),
             ),
           ],
           if (instKey != null) ...[
@@ -1365,7 +1389,7 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
               key: const Key('view-installment-plan'),
               onPressed: () =>
                   _openPlanRoute('/installments/${instKey.installmentId}'),
-              child: const Text('这是分期入账记录，查看所属分期计划'),
+              child: const Text('查看所属分期计划'),
             ),
           ],
           if (linkState.savingsPlanId != null) ...[
@@ -1374,7 +1398,7 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
               key: const Key('view-savings-plan'),
               onPressed: () =>
                   _openPlanRoute('/savings/${linkState.savingsPlanId}'),
-              child: const Text('这是存钱打卡记录，查看所属存钱计划'),
+              child: const Text('查看所属存钱计划'),
             ),
           ],
           if (linkState.fixedDepositHost != null) ...[
@@ -1384,7 +1408,7 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
               onPressed: () => _openPlanRoute(
                 '/deposits?assetId=${linkState.fixedDepositHost!.hostAssetId}',
               ),
-              child: const Text('这是定期存款关联记录，查看所属定期存款'),
+              child: const Text('查看所属定期存款'),
             ),
           ],
           if (error != null)
@@ -1394,7 +1418,7 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
             TallySoftButton(
               key: const Key('view-fee-parent'),
               onPressed: () => _openFeeParentRecord(feeParent),
-              child: const Text('这是转账手续费，查看所属转账'),
+              child: const Text('查看所属转账'),
             )
           else ...[
             if (isAdvance && !advanceSettled) ...[

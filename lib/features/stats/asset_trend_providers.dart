@@ -92,12 +92,25 @@ final trendUseOriginalCurrencyProvider =
       TrendUseOriginalCurrencyNotifier.new,
     );
 
-/// Real-time asset and liability distribution calculation (Card 1).
+/// Unfiltered real-time effective asset and liability distribution
+/// (used by StatsPage `AssetTrendOverviewCard` so it is never affected by
+/// `AssetTrendPage`'s internal filter).
+final allEffectiveAssetDistributionProvider =
+    Provider<AssetDistributionResult?>((ref) {
+      final accounts = ref.watch(trendAccountsProvider).value;
+      final rates = ref.watch(trendRateTableProvider).value;
+      if (accounts == null || rates == null) return null;
+      return computeAssetDistribution(accounts, rates);
+    });
+
+/// Scoped real-time asset and liability distribution calculation (Card 1).
 final assetDistributionProvider = Provider<AssetDistributionResult?>((ref) {
   final accounts = ref.watch(trendAccountsProvider).value;
   final rates = ref.watch(trendRateTableProvider).value;
+  final filter = ref.watch(trendFilterProvider);
   if (accounts == null || rates == null) return null;
-  return computeAssetDistribution(accounts, rates);
+  final scopedAccounts = accounts.where(filter.matches).toList();
+  return computeAssetDistribution(scopedAccounts, rates);
 });
 
 /// Monthly asset trend result calculation (Card 2 & Card 3).

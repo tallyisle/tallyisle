@@ -638,7 +638,8 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
 
         final topTile = ListTile(
           key: Key('category-${top.name}'),
-          contentPadding: EdgeInsets.only(left: isDesktop ? 10 : 16, right: 8),
+          contentPadding: EdgeInsets.only(left: isDesktop ? 10 : 16, right: 4),
+          horizontalTitleGap: 12,
           onTap: subs.isEmpty ? null : () => _toggleParentExpanded(top.id),
           leading: isDesktop
               ? Row(
@@ -676,64 +677,51 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
               ],
-              if (top.isHide) ...[
-                const SizedBox(width: 6),
-                Flexible(
-                  flex: 0,
-                  child: Text(
-                    '(已隐藏)',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ],
             ],
           ),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IconButton(
-                key: Key('add-subcat-${top.id}'),
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.add_circle_outline),
-                tooltip: '添加子分类',
-                onPressed: () => _addCategory(
+          subtitle: top.isHide
+              ? Text(
+                  '已隐藏',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                )
+              : null,
+          trailing: PopupMenuButton<String>(
+            key: Key('cat-menu-${top.id}'),
+            padding: EdgeInsets.zero,
+            iconSize: 20,
+            onSelected: (val) {
+              if (val == 'add_sub') {
+                _addCategory(
                   bookId,
                   type,
                   parentCatId: top.id,
                   parentCategory: top,
-                ),
+                );
+              } else if (val == 'hide') {
+                _toggleHide(top);
+              } else if (val == 'edit') {
+                _editCategory(top);
+              } else if (val == 'delete') {
+                _deleteCategory(top, all);
+              }
+            },
+            itemBuilder: (context) => [
+              PopupMenuItem(
+                key: Key('add-subcat-${top.id}'),
+                value: 'add_sub',
+                child: const Text('添加子分类'),
               ),
-              IconButton(
+              PopupMenuItem(
                 key: Key('hide-cat-${top.id}'),
-                visualDensity: VisualDensity.compact,
-                icon: Icon(
-                  top.isHide
-                      ? Icons.visibility_outlined
-                      : Icons.visibility_off_outlined,
-                ),
-                tooltip: top.isHide ? '取消隐藏' : '隐藏',
-                onPressed: () => _toggleHide(top),
+                value: 'hide',
+                child: Text(top.isHide ? '取消隐藏' : '隐藏'),
               ),
-              PopupMenuButton<String>(
-                key: Key('cat-menu-${top.id}'),
-                padding: const EdgeInsets.all(4),
-                onSelected: (val) {
-                  if (val == 'edit') {
-                    _editCategory(top);
-                  } else if (val == 'delete') {
-                    _deleteCategory(top, all);
-                  }
-                },
-                itemBuilder: (context) => [
-                  const PopupMenuItem(value: 'edit', child: Text('编辑')),
-                  const PopupMenuItem(value: 'delete', child: Text('删除')),
-                ],
-              ),
+              const PopupMenuItem(value: 'edit', child: Text('编辑')),
+              const PopupMenuItem(value: 'delete', child: Text('删除')),
             ],
           ),
         );
@@ -822,46 +810,39 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage>
                         subtitle: sub.isHide
                             ? Text(
                                 '已隐藏',
-                                style: TextStyle(
-                                  fontSize: 12,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
                                   color: theme.colorScheme.onSurfaceVariant,
                                 ),
                               )
                             : null,
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
+                        trailing: PopupMenuButton<String>(
+                          key: Key('cat-menu-${sub.id}'),
+                          padding: EdgeInsets.zero,
+                          iconSize: 20,
+                          onSelected: (val) {
+                            if (val == 'hide') {
+                              _toggleHide(sub);
+                            } else if (val == 'edit') {
+                              _editCategory(sub, parentCategory: top);
+                            } else if (val == 'delete') {
+                              _deleteCategory(sub, all);
+                            }
+                          },
+                          itemBuilder: (context) => [
+                            PopupMenuItem(
                               key: Key('hide-cat-${sub.id}'),
-                              visualDensity: VisualDensity.compact,
-                              icon: Icon(
-                                sub.isHide
-                                    ? Icons.visibility_outlined
-                                    : Icons.visibility_off_outlined,
-                              ),
-                              tooltip: sub.isHide ? '取消隐藏' : '隐藏',
-                              onPressed: () => _toggleHide(sub),
+                              value: 'hide',
+                              child: Text(sub.isHide ? '取消隐藏' : '隐藏'),
                             ),
-                            PopupMenuButton<String>(
-                              key: Key('cat-menu-${sub.id}'),
-                              padding: const EdgeInsets.all(4),
-                              onSelected: (val) {
-                                if (val == 'edit') {
-                                  _editCategory(sub, parentCategory: top);
-                                } else if (val == 'delete') {
-                                  _deleteCategory(sub, all);
-                                }
-                              },
-                              itemBuilder: (context) => [
-                                const PopupMenuItem(
-                                  value: 'edit',
-                                  child: Text('编辑'),
-                                ),
-                                const PopupMenuItem(
-                                  value: 'delete',
-                                  child: Text('删除'),
-                                ),
-                              ],
+                            const PopupMenuItem(
+                              value: 'edit',
+                              child: Text('编辑'),
+                            ),
+                            const PopupMenuItem(
+                              value: 'delete',
+                              child: Text('删除'),
                             ),
                           ],
                         ),
@@ -1035,7 +1016,9 @@ class _CategoryEditorDialogState extends State<_CategoryEditorDialog> {
                         children: [
                           Text('图标与配色', style: theme.textTheme.bodyMedium),
                           Text(
-                            '${visual.label} · 点击更换图标或颜色',
+                            visual.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant,
                             ),

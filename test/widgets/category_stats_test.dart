@@ -158,14 +158,52 @@ void main() {
       // 150.00 / 158.00 = 94.94%
       expect(find.text('¥150.00'), findsOneWidget);
 
-      // Verify Uncategorized fallback closing row (ASYM-CAT-01)
+      // Verify Uncategorized fallback closing row (ASYM-CAT-01) without internal jargon
       expect(
         find.byKey(const Key('category-row-uncategorized')),
         findsOneWidget,
       );
       expect(find.text('未分类 / 其他'), findsOneWidget);
       expect(find.text('¥8.00'), findsOneWidget);
-      expect(find.text('兜底闭合'), findsOneWidget);
+      expect(find.text('兜底闭合'), findsNothing);
+      expect(find.textContaining('头卡占比'), findsNothing);
+      expect(find.textContaining('占比 '), findsOneWidget);
+      expect(find.byType(Drawer), findsNothing);
+      expect(
+        find.byKey(const Key('category-stats-granularity-switch')),
+        findsOneWidget,
+      );
+
+      // Verify filter button opens adaptive modal sheet/dialog with TallyMultiSelectFields (no endDrawer)
+      await tester.tap(find.byKey(const Key('category-stats-filter-button')));
+      await settle();
+      expect(
+        find.byKey(const Key('category-stats-filter-sheet')),
+        findsOneWidget,
+      );
+      expect(find.byType(Drawer), findsNothing);
+      expect(
+        find.byKey(const Key('filter-include-exclude-budget-switch')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('category-stats-filter-books')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('category-stats-filter-assets')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('category-stats-filter-tags')),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('完成筛选'));
+      await settle();
+      expect(
+        find.byKey(const Key('category-stats-filter-sheet')),
+        findsNothing,
+      );
 
       // Expand 餐饮 row to see direct child "餐饮直属" and "正餐"
       final expandBtn = find.descendant(

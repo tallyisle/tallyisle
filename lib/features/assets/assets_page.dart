@@ -460,7 +460,15 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
           surfaceTintColor: Colors.transparent,
           scrolledUnderElevation: 0,
           automaticallyImplyLeading: !showModalCloseButton,
-          title: Text(isManagementMode ? '账户管理' : '资产'),
+          title: Text(
+            isManagementMode ? '账户管理' : '资产',
+            style: isManagementMode
+                ? null
+                : const TextStyle(
+                    fontSize: kTallyMainTabTitleFontSize,
+                    fontWeight: FontWeight.w600,
+                  ),
+          ),
           actions: buildModalAppBarActions(
             context,
             isModal: showModalCloseButton,
@@ -1551,6 +1559,7 @@ class _AssetDisplaySettingsPanel extends ConsumerStatefulWidget {
 class _AssetDisplaySettingsPanelState
     extends ConsumerState<_AssetDisplaySettingsPanel> {
   AssetListDisplayPrefs? _localPrefs;
+  bool? _optimisticShowHomeAssetBanner;
   final TextEditingController _searchCtrl = TextEditingController();
   String _searchQuery = '';
 
@@ -1563,6 +1572,24 @@ class _AssetDisplaySettingsPanelState
   Future<void> _apply(AssetListDisplayPrefs next) async {
     setState(() => _localPrefs = next);
     await widget.onSavePrefs(next);
+  }
+
+  Future<void> _toggleShowHomeAssetBanner(bool value) async {
+    setState(() => _optimisticShowHomeAssetBanner = value);
+    try {
+      final svc = await ref.read(appSettingsServiceProvider.future);
+      final latest = await svc.getSettings();
+      await svc.saveSettings(
+        commandId: _uuid.v4(),
+        settings: latest.copyWith(showHomeAssetSummaryBanner: value),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _optimisticShowHomeAssetBanner = null);
+      ScaffoldMessenger.maybeOf(
+        context,
+      )?.showSnackBar(SnackBar(content: Text(safeMessage(e))));
+    }
   }
 
   static String _groupKeyOfAsset(Asset a) {
@@ -1578,8 +1605,16 @@ class _AssetDisplaySettingsPanelState
     final isDialog = DesktopAdaptive.useCenteredModalDialog(context);
     final streamPrefs = ref.watch(assetListDisplayPrefsProvider).value;
     final prefs = _localPrefs ?? streamPrefs ?? AssetListDisplayPrefs.defaults;
-    final globalHidden =
-        ref.watch(appSettingsProvider).value?.hideAssetMoney ?? false;
+    final appSettings = ref.watch(appSettingsProvider).value;
+    if (_optimisticShowHomeAssetBanner != null &&
+        appSettings?.showHomeAssetSummaryBanner ==
+            _optimisticShowHomeAssetBanner) {
+      _optimisticShowHomeAssetBanner = null;
+    }
+    final showHomeAssetBanner =
+        _optimisticShowHomeAssetBanner ??
+        (appSettings?.showHomeAssetSummaryBanner ?? true);
+    final globalHidden = appSettings?.hideAssetMoney ?? false;
     final allAssets = ref.watch(bookAssetsProvider).value ?? const <Asset>[];
     final activeAssets = allAssets
         .where((a) => a.status == AssetStatus.active)
@@ -1685,6 +1720,15 @@ class _AssetDisplaySettingsPanelState
                       TallySettingsCard(
                         key: const Key('asset-display-group-card'),
                         children: [
+                          TallySwitchRow(
+                            switchKey: const Key(
+                              'setting_show_asset_banner_switch',
+                            ),
+                            title: '明细展示净资产概览',
+                            subtitle: '在明细页顶部展示净资产与负债汇总',
+                            value: showHomeAssetBanner,
+                            onChanged: _toggleShowHomeAssetBanner,
+                          ),
                           TallySwitchRow(
                             switchKey: const Key('toggle-collapse-zero-assets'),
                             title: '折叠余额为 0 的闲置账户',

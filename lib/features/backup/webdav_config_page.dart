@@ -5,7 +5,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/adaptive.dart';
 import '../../data/backup/webdav_client.dart';
-import '../../domain/rules/tally_backup.dart';
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import 'backup_providers.dart';
@@ -20,16 +19,12 @@ class WebDavConfigPage extends ConsumerStatefulWidget {
 }
 
 class _WebDavConfigPageState extends ConsumerState<WebDavConfigPage> {
-  static const List<int> _presetKeepCounts = <int>[5, 10, 20, 30, 50];
-
   late WebDavConfig _baseConfig;
   late final TextEditingController _urlController;
   late final TextEditingController _usernameController;
   late final TextEditingController _passwordController;
   late final TextEditingController _remoteDirController;
 
-  late int _keepCount;
-  late bool _autoBackupEnabled;
   ProviderSubscription<AsyncValue<WebDavConfig>>? _configSub;
   bool _userTouched = false;
   bool _obscurePassword = true;
@@ -48,8 +43,6 @@ class _WebDavConfigPageState extends ConsumerState<WebDavConfigPage> {
     _remoteDirController = TextEditingController(
       text: cfg.remoteDirectory.isEmpty ? '/TallyIsle' : cfg.remoteDirectory,
     );
-    _keepCount = cfg.keepCount > 0 ? cfg.keepCount : defaultWebDavKeepCount;
-    _autoBackupEnabled = cfg.autoBackupEnabled;
     if (widget.initialConfig == null) {
       _configSub = ref.listenManual<AsyncValue<WebDavConfig>>(
         webDavConfigProvider,
@@ -74,10 +67,6 @@ class _WebDavConfigPageState extends ConsumerState<WebDavConfigPage> {
       _remoteDirController.text = loaded.remoteDirectory.isEmpty
           ? '/TallyIsle'
           : loaded.remoteDirectory;
-      _keepCount = loaded.keepCount > 0
-          ? loaded.keepCount
-          : defaultWebDavKeepCount;
-      _autoBackupEnabled = loaded.autoBackupEnabled;
     });
   }
 
@@ -111,8 +100,6 @@ class _WebDavConfigPageState extends ConsumerState<WebDavConfigPage> {
       username: _usernameController.text.trim(),
       password: _passwordController.text,
       remoteDirectory: remoteDir,
-      keepCount: _keepCount,
-      autoBackupEnabled: _autoBackupEnabled,
     );
   }
 
@@ -204,13 +191,12 @@ class _WebDavConfigPageState extends ConsumerState<WebDavConfigPage> {
         setState(() {
           _baseConfig = WebDavConfig(
             includeAttachments: _baseConfig.includeAttachments,
-            keepCount: _keepCount,
+            keepCount: _baseConfig.keepCount,
           );
           _urlController.clear();
           _usernameController.clear();
           _passwordController.clear();
           _remoteDirController.text = '/TallyIsle';
-          _autoBackupEnabled = false;
         });
         ScaffoldMessenger.of(
           context,
@@ -232,8 +218,6 @@ class _WebDavConfigPageState extends ConsumerState<WebDavConfigPage> {
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final keepOptions = <int>{..._presetKeepCounts, _keepCount}.toList()
-      ..sort();
 
     final actionButtons = Row(
       children: [
@@ -321,42 +305,6 @@ class _WebDavConfigPageState extends ConsumerState<WebDavConfigPage> {
                   labelText: '远端存储目录',
                   hintText: '/TallyIsle',
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          TallyFormCard(
-            title: '备份策略',
-            spacing: 8,
-            children: [
-              TallySelectField<int>(
-                key: const Key('webdav_keep_count_dropdown'),
-                label: '远端自动保留备份份数',
-                value: _keepCount,
-                enabled: !_busy,
-                options: [
-                  for (final n in keepOptions)
-                    TallySelectOption<int>(value: n, label: '保留最近 $n 份备份'),
-                ],
-                onChanged: _busy
-                    ? null
-                    : (val) {
-                        _userTouched = true;
-                        setState(() => _keepCount = val);
-                      },
-              ),
-              SwitchListTile(
-                key: const Key('webdav_auto_backup_switch'),
-                contentPadding: EdgeInsets.zero,
-                title: const Text('开启自动静默云备份'),
-                subtitle: const Text('距上次备份超过 24 小时且本地产生新账单变动时自动上传'),
-                value: _autoBackupEnabled,
-                onChanged: _busy
-                    ? null
-                    : (val) {
-                        _userTouched = true;
-                        setState(() => _autoBackupEnabled = val);
-                      },
               ),
             ],
           ),

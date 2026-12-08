@@ -222,7 +222,6 @@ class _BankCardEditorPageState extends ConsumerState<BankCardEditorPage> {
     final validAssetId = assets.any((a) => a.id == _cardAssetId)
         ? _cardAssetId
         : noRef;
-    final luhn = inspectCardLuhn(_noController.text);
     final groupedPreview = formatCardNumberGrouped(_noController.text);
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
@@ -266,30 +265,48 @@ class _BankCardEditorPageState extends ConsumerState<BankCardEditorPage> {
                           title: '卡片信息',
                           spacing: 12,
                           children: [
-                            Wrap(
-                              spacing: 8,
-                              children: [
-                                ChoiceChip(
-                                  key: const Key('bank_card_type_0'),
-                                  label: const Text('储蓄卡'),
-                                  selected: _cardType == BankCardType.debit,
-                                  onSelected: _busy
-                                      ? null
-                                      : (_) => setState(
-                                          () => _cardType = BankCardType.debit,
-                                        ),
+                            SizedBox(
+                              width: double.infinity,
+                              child: SegmentedButton<int>(
+                                showSelectedIcon: false,
+                                style: const ButtonStyle(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: WidgetStatePropertyAll(
+                                    EdgeInsets.symmetric(horizontal: 12),
+                                  ),
                                 ),
-                                ChoiceChip(
-                                  key: const Key('bank_card_type_1'),
-                                  label: const Text('信用卡'),
-                                  selected: _cardType == BankCardType.credit,
-                                  onSelected: _busy
-                                      ? null
-                                      : (_) => setState(
-                                          () => _cardType = BankCardType.credit,
-                                        ),
-                                ),
-                              ],
+                                segments: const [
+                                  ButtonSegment<int>(
+                                    value: BankCardType.debit,
+                                    label: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        '储蓄卡',
+                                        key: Key('bank_card_type_0'),
+                                        maxLines: 1,
+                                        softWrap: false,
+                                      ),
+                                    ),
+                                  ),
+                                  ButtonSegment<int>(
+                                    value: BankCardType.credit,
+                                    label: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        '信用卡',
+                                        key: Key('bank_card_type_1'),
+                                        maxLines: 1,
+                                        softWrap: false,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                                selected: {_cardType},
+                                onSelectionChanged: _busy
+                                    ? null
+                                    : (s) =>
+                                          setState(() => _cardType = s.first),
+                              ),
                             ),
                             TextField(
                               key: const Key('bank_card_name_input'),
@@ -309,6 +326,18 @@ class _BankCardEditorPageState extends ConsumerState<BankCardEditorPage> {
                                   cardName: _nameController.text.trim(),
                                   cardType: _cardType,
                                 );
+                                final String? visualSubtitle;
+                                if (cardVisual.isInstitutionMatched) {
+                                  visualSubtitle =
+                                      '${cardVisual.visual.label}（已按名称自动关联）';
+                                } else if (cardVisual.manualIconKey != null) {
+                                  visualSubtitle = cardVisual.visual.label;
+                                } else if (cardVisual.visual.label == '银行卡' ||
+                                    cardVisual.visual.label == '信用卡') {
+                                  visualSubtitle = null;
+                                } else {
+                                  visualSubtitle = cardVisual.visual.label;
+                                }
                                 return Material(
                                   color: tallyNestedSurfaceColor(
                                     theme.colorScheme,
@@ -347,26 +376,33 @@ class _BankCardEditorPageState extends ConsumerState<BankCardEditorPage> {
                                             child: Column(
                                               crossAxisAlignment:
                                                   CrossAxisAlignment.start,
+                                              mainAxisSize: MainAxisSize.min,
                                               children: [
                                                 Text(
                                                   '银行行标',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
                                                   style: theme
                                                       .textTheme
                                                       .bodyMedium,
                                                 ),
-                                                Text(
-                                                  cardVisual.isAutoMatched
-                                                      ? '${cardVisual.visual.label}（按名称智能关联）· 点击更换'
-                                                      : '${cardVisual.visual.label}（手动指定）· 点击更换或恢复自动',
-                                                  style: theme
-                                                      .textTheme
-                                                      .bodySmall
-                                                      ?.copyWith(
-                                                        color: theme
-                                                            .colorScheme
-                                                            .onSurfaceVariant,
-                                                      ),
-                                                ),
+                                                if (visualSubtitle != null)
+                                                  Text(
+                                                    visualSubtitle,
+                                                    maxLines: 1,
+                                                    softWrap: false,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: theme
+                                                        .textTheme
+                                                        .bodySmall
+                                                        ?.copyWith(
+                                                          color: theme
+                                                              .colorScheme
+                                                              .onSurfaceVariant,
+                                                        ),
+                                                  ),
                                               ],
                                             ),
                                           ),
@@ -400,92 +436,30 @@ class _BankCardEditorPageState extends ConsumerState<BankCardEditorPage> {
                                 hintText: '支持输入或粘贴带空格/连字符的卡号',
                               ),
                             ),
-                            Builder(
-                              builder: (context) {
-                                final theme = Theme.of(context);
-                                final isDark =
-                                    theme.brightness == Brightness.dark;
-                                final luhnBgColor = luhn.passesLuhn
-                                    ? (isDark
-                                          ? Colors.green.shade900.withValues(
-                                              alpha: 0.45,
-                                            )
-                                          : Colors.green.withValues(
-                                              alpha: 0.14,
-                                            ))
-                                    : tallyNestedSurfaceColor(
-                                        theme.colorScheme,
-                                      );
-                                final luhnFgColor = luhn.passesLuhn
-                                    ? (isDark
-                                          ? Colors.green.shade300
-                                          : Colors.green.shade700)
-                                    : theme.colorScheme.onSurfaceVariant;
-                                return Row(
-                                  children: [
-                                    Flexible(
-                                      child: Container(
-                                        key: const Key('editor_luhn_badge'),
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                          vertical: 4,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: luhnBgColor,
-                                          borderRadius: BorderRadius.circular(
-                                            999,
-                                          ),
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Icon(
-                                              luhn.passesLuhn
-                                                  ? Icons.verified_outlined
-                                                  : Icons.info_outline,
-                                              size: 16,
-                                              color: luhnFgColor,
-                                            ),
-                                            const SizedBox(width: 4),
-                                            Flexible(
-                                              child: Text(
-                                                luhn.badgeLabel,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: theme
-                                                    .textTheme
-                                                    .labelSmall
-                                                    ?.copyWith(
-                                                      color: luhnFgColor,
-                                                    ),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
+                            if (groupedPreview.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(left: 4),
+                                child: Text(
+                                  groupedPreview,
+                                  key: const Key('editor_grouped_preview'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(
+                                        color: Theme.of(
+                                          context,
+                                        ).colorScheme.onSurfaceVariant,
+                                        fontFeatures: const <FontFeature>[
+                                          FontFeature.tabularFigures(),
+                                        ],
                                       ),
-                                    ),
-                                    if (groupedPreview.isNotEmpty) ...[
-                                      const SizedBox(width: 12),
-                                      Expanded(
-                                        child: Text(
-                                          groupedPreview,
-                                          key: const Key(
-                                            'editor_grouped_preview',
-                                          ),
-                                          overflow: TextOverflow.ellipsis,
-                                          style: theme.textTheme.bodySmall,
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                );
-                              },
-                            ),
+                                ),
+                              ),
                           ],
                         ),
                         const SizedBox(height: 12),
                         TallyFormCard(
-                          title: '归属与关联',
+                          title: '归属与备注',
                           spacing: 12,
                           children: [
                             TextField(
@@ -515,47 +489,6 @@ class _BankCardEditorPageState extends ConsumerState<BankCardEditorPage> {
                               ],
                               onChanged: (v) =>
                                   setState(() => _cardAssetId = v),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        TallyFormCard(
-                          title: '卡片配色与备注',
-                          spacing: 12,
-                          children: [
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: [
-                                ChoiceChip(
-                                  key: const Key('card_color_default'),
-                                  label: const Text('默认'),
-                                  selected: _explicitColorHex == null,
-                                  onSelected: _busy
-                                      ? null
-                                      : (_) => setState(
-                                          () => _explicitColorHex = null,
-                                        ),
-                                ),
-                                for (final (hex, label) in presetBankCardColors)
-                                  ChoiceChip(
-                                    key: Key('card_color_$hex'),
-                                    avatar: CircleAvatar(
-                                      backgroundColor: parseCardColorOrNull(
-                                        hex,
-                                      ),
-                                      radius: 8,
-                                    ),
-                                    label: Text(label),
-                                    selected:
-                                        _explicitColorHex?.toUpperCase() == hex,
-                                    onSelected: _busy
-                                        ? null
-                                        : (_) => setState(
-                                            () => _explicitColorHex = hex,
-                                          ),
-                                  ),
-                              ],
                             ),
                             TextField(
                               key: const Key('bank_card_remark_input'),

@@ -39,7 +39,7 @@ void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
 
   testWidgets(
-    'DesktopShell pinned /settings uses classic gear settings_outlined / settings_rounded icon across sidebar and rail, and desktop + button ignores long-press voice',
+    'DesktopShell normalizes pinned /settings to /settings/diy-toolbar with tune_outlined / tune_rounded icon across sidebar and rail, and desktop + button ignores long-press voice',
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
     (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
@@ -112,12 +112,15 @@ void main() {
       await _settle(tester);
       expect(tester.takeException(), isNull);
 
-      final pinnedSettings = find.byKey(const Key('nav-pinned-/settings'));
+      final pinnedSettings = find.byKey(
+        const Key('nav-pinned-/settings/diy-toolbar'),
+      );
       expect(pinnedSettings, findsOneWidget);
+      expect(find.byKey(const Key('nav-pinned-/settings')), findsNothing);
       expect(
         find.descendant(
           of: pinnedSettings,
-          matching: find.byIcon(Icons.settings_outlined),
+          matching: find.byIcon(Icons.tune_outlined),
         ),
         findsOneWidget,
       );
@@ -131,7 +134,7 @@ void main() {
       expect(
         find.descendant(
           of: pinnedSettings,
-          matching: find.byIcon(Icons.tune_outlined),
+          matching: find.byIcon(Icons.settings_outlined),
         ),
         findsNothing,
       );
@@ -141,31 +144,31 @@ void main() {
       await _settle(tester);
       expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
 
-      // Selecting pinned /settings switches icon to settings_rounded
+      // Selecting pinned /settings/diy-toolbar switches icon to tune_rounded
       await tester.tap(pinnedSettings);
       await _settle(tester);
       expect(
         find.descendant(
           of: pinnedSettings,
-          matching: find.byIcon(Icons.settings_rounded),
+          matching: find.byIcon(Icons.tune_rounded),
         ),
         findsOneWidget,
       );
       expect(
         find.descendant(
           of: pinnedSettings,
-          matching: find.byIcon(Icons.tune_rounded),
+          matching: find.byIcon(Icons.settings_rounded),
         ),
         findsNothing,
       );
 
-      // Compact rail (900x700) also renders settings_rounded when selected
+      // Compact rail (900x700) also renders tune_rounded when selected
       tester.view.physicalSize = const Size(900, 700);
       await _settle(tester);
       expect(
         find.descendant(
-          of: find.byKey(const Key('nav-pinned-/settings')),
-          matching: find.byIcon(Icons.settings_rounded),
+          of: find.byKey(const Key('nav-pinned-/settings/diy-toolbar')),
+          matching: find.byIcon(Icons.tune_rounded),
         ),
         findsOneWidget,
       );
@@ -266,25 +269,25 @@ void main() {
       );
       await _settle(tester);
 
-      // 1) Landscape tablet expanded sidebar (1180x820): continuous WeChat-style press-and-hold starts recording immediately without onLongPressCancel interruption across Dialog barrier!
-      final holdSidebar = await tester.startGesture(
-        tester.getCenter(find.byKey(const Key('add-record'))),
+      // 1) Landscape tablet expanded sidebar (1180x820): continuous WeChat-style press-and-hold starts recording immediately in the concentric in-place overlay without onLongPressCancel interruption!
+      final addBtnCenter = tester.getCenter(
+        find.byKey(const Key('add-record')),
       );
+      final holdSidebar = await tester.startGesture(addBtnCenter);
       await tester.pump(kLongPressTimeout + const Duration(milliseconds: 80));
       await _settle(tester);
+      expect(
+        find.byKey(const Key('voice_hold_inline_overlay')),
+        findsOneWidget,
+      );
       expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
       expect(speechBridge.isListening, isTrue);
-      // Centered dialog renders CloseButton on the top-right
-      final sheetCenter = tester.getCenter(
-        find.byKey(const Key('voice_record_sheet')),
+      // Concentric orb renders centered on the pressed '+' button (0px offset)
+      final orbCenter = tester.getCenter(
+        find.byKey(const Key('voice_record_hold_button')),
       );
-      final closeCenter = tester.getCenter(
-        find.descendant(
-          of: find.byKey(const Key('voice_record_sheet')),
-          matching: find.byType(CloseButton),
-        ),
-      );
-      expect(closeCenter.dx, greaterThan(sheetCenter.dx));
+      expect((orbCenter.dx - addBtnCenter.dx).abs(), lessThanOrEqualTo(1.0));
+      expect((orbCenter.dy - addBtnCenter.dy).abs(), lessThanOrEqualTo(1.0));
 
       // Slide upward > 36dp while held -> switches to cancel state, and releasing cancels & closes dialog
       await holdSidebar.moveBy(const Offset(0, -60));
@@ -310,6 +313,17 @@ void main() {
       await _settle(tester);
       expect(speechBridge.isListening, isFalse);
       expect(find.byKey(const Key('voice_confirm_card')), findsOneWidget);
+      // Promoted centered dialog renders CloseButton on the top-right
+      final promotedSheetCenter = tester.getCenter(
+        find.byKey(const Key('voice_record_sheet')),
+      );
+      final promotedCloseCenter = tester.getCenter(
+        find.descendant(
+          of: find.byKey(const Key('voice_record_sheet')),
+          matching: find.byType(CloseButton),
+        ),
+      );
+      expect(promotedCloseCenter.dx, greaterThan(promotedSheetCenter.dx));
       Navigator.of(
         tester.element(find.byKey(const Key('voice_record_sheet'))),
       ).pop();

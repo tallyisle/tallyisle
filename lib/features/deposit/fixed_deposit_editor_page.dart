@@ -609,7 +609,7 @@ class _FixedDepositEditorPageState
                                 tileKey: const Key('deposit_due_date_tile'),
                                 leading: const Icon(Icons.event_available),
                                 title: '到期日期',
-                                subtitle: '系统自动推算，点击可手动覆盖',
+                                subtitle: '自动推算',
                                 trailing: Text(
                                   formatDate(
                                     DateTime.fromMillisecondsSinceEpoch(

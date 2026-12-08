@@ -14,6 +14,7 @@ import '../../domain/rules/currency_rates.dart' show baseCurrency;
 import '../../domain/rules/periodic_records.dart';
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
+import '../common/catalog_icons.dart';
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import 'periodic_providers.dart';
@@ -64,7 +65,6 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
   int _recordType = RecordType.expense;
   int? _bookId;
   int? _categoryId;
-  int? _parentCatId;
   int _assetId = noRef;
   int _fromAssetId = noRef;
   int _toAssetId = noRef;
@@ -510,27 +510,56 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
                           title: '账单信息',
                           spacing: 12,
                           children: [
-                            Wrap(
-                              spacing: 8,
-                              children: [
-                                for (final (val, label) in const [
-                                  (RecordType.expense, '支出'),
-                                  (RecordType.income, '收入'),
-                                  (RecordType.transfer, '转账'),
-                                ])
-                                  ChoiceChip(
-                                    key: Key('periodic_type_$val'),
-                                    label: Text(label),
-                                    selected: _recordType == val,
-                                    onSelected: _busy
-                                        ? null
-                                        : (_) => setState(() {
-                                            _recordType = val;
-                                            _categoryId = null;
-                                            _parentCatId = null;
-                                          }),
+                            SizedBox(
+                              width: double.infinity,
+                              child: SegmentedButton<int>(
+                                showSelectedIcon: false,
+                                segments: const [
+                                  ButtonSegment<int>(
+                                    value: RecordType.expense,
+                                    label: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        '支出',
+                                        key: Key('periodic_type_0'),
+                                        maxLines: 1,
+                                        softWrap: false,
+                                      ),
+                                    ),
                                   ),
-                              ],
+                                  ButtonSegment<int>(
+                                    value: RecordType.income,
+                                    label: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        '收入',
+                                        key: Key('periodic_type_1'),
+                                        maxLines: 1,
+                                        softWrap: false,
+                                      ),
+                                    ),
+                                  ),
+                                  ButtonSegment<int>(
+                                    value: RecordType.transfer,
+                                    label: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        '转账',
+                                        key: Key('periodic_type_2'),
+                                        maxLines: 1,
+                                        softWrap: false,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                                selected: {_recordType},
+                                onSelectionChanged: _busy
+                                    ? null
+                                    : (s) => setState(() {
+                                        _recordType = s.first;
+                                        _categoryId = null;
+                                      }),
+                              ),
                             ),
                             TextField(
                               key: const Key('periodic_amount_input'),
@@ -602,32 +631,24 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
                                   : (v) => setState(() => _excludeBudget = v),
                             ),
                             if (tags.isNotEmpty) ...[
-                              Text(
-                                '标签',
-                                style: Theme.of(context).textTheme.labelLarge,
-                              ),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
+                              const SizedBox(height: 4),
+                              TallyMultiSelectField<String>(
+                                key: const Key('periodic_tags_picker'),
+                                label: '标签',
+                                placeholder: '不选标签',
+                                enabled: !_busy,
+                                values: _selectedTagIds,
+                                options: [
                                   for (final t in tags)
-                                    FilterChip(
-                                      key: Key('periodic_tag_${t.name}'),
-                                      label: Text(t.name),
-                                      selected: _selectedTagIds.contains(
-                                        t.tagId,
-                                      ),
-                                      onSelected: _busy
-                                          ? null
-                                          : (sel) => setState(() {
-                                              if (sel) {
-                                                _selectedTagIds.add(t.tagId);
-                                              } else {
-                                                _selectedTagIds.remove(t.tagId);
-                                              }
-                                            }),
+                                    TallySelectOption<String>(
+                                      value: t.tagId,
+                                      label: '#${t.name}',
+                                      searchKeywords: t.name,
+                                      optionKey: Key('periodic_tag_${t.name}'),
                                     ),
                                 ],
+                                onChanged: (next) =>
+                                    setState(() => _selectedTagIds = next),
                               ),
                             ],
                           ],
@@ -652,19 +673,71 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
     );
   }
 
-  TallySelectOption<int>? _fallbackAssetOption(
+  List<Asset> _pickerAssetsFor(
     int selectedId,
     List<Asset> allAssets,
     List<Asset> activeAssets,
   ) {
     if (selectedId == noRef || activeAssets.any((a) => a.id == selectedId)) {
-      return null;
+      return activeAssets;
     }
     final inactive = allAssets.where((a) => a.id == selectedId).firstOrNull;
-    final label = inactive != null
-        ? '${inactive.name} (已停用)'
-        : '账户#$selectedId (已删除)';
-    return TallySelectOption<int>(value: selectedId, label: label);
+    if (inactive == null) {
+      return activeAssets;
+    }
+    return <Asset>[
+      ...activeAssets,
+      inactive.copyWith(name: '${inactive.name} (已停用)'),
+    ];
+  }
+
+  Widget _buildAccountField({
+    required Key fieldKey,
+    required String label,
+    required int selectedId,
+    required List<Asset> allAssets,
+    required List<Asset> activeAssets,
+    required bool allowNone,
+    required String noneLabel,
+    required ValueChanged<int> onChanged,
+  }) {
+    final isDeleted =
+        selectedId != noRef && !allAssets.any((a) => a.id == selectedId);
+    if (isDeleted) {
+      return TallySelectField<int>(
+        key: fieldKey,
+        label: label,
+        value: selectedId,
+        enabled: !_busy,
+        options: [
+          if (allowNone) TallySelectOption<int>(value: noRef, label: noneLabel),
+          for (final a in activeAssets)
+            TallySelectOption<int>(value: a.id, label: a.name),
+          TallySelectOption<int>(
+            value: selectedId,
+            label: '账户#$selectedId (已删除)',
+          ),
+        ],
+        onChanged: onChanged,
+      );
+    }
+    final pickerAssets = _pickerAssetsFor(selectedId, allAssets, activeAssets);
+    return TallyAccountSelectField(
+      key: fieldKey,
+      label: label,
+      assets: pickerAssets,
+      value: selectedId == noRef ? null : selectedId,
+      allowNone: allowNone,
+      noneLabel: noneLabel,
+      enabled: !_busy,
+      onChanged: (v) {
+        if (allowNone) {
+          onChanged(v ?? noRef);
+        } else if (v != null) {
+          onChanged(v);
+        }
+      },
+    );
   }
 
   List<Widget> _buildCategoryAndAssetSection(
@@ -672,92 +745,59 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
     List<Asset> allAssets,
     List<Asset> activeAssets,
   ) {
-    if (_categoryId != null && _parentCatId == null) {
-      final chosen = all.where((c) => c.id == _categoryId).firstOrNull;
-      if (chosen != null) {
-        _parentCatId = chosen.parentCatId == noRef
-            ? chosen.id
-            : chosen.parentCatId;
-      }
-    }
-    final topCats = all
-        .where(
-          (c) => c.type == _recordType && !c.isHide && c.parentCatId == noRef,
-        )
-        .toList();
-    final subCats = _parentCatId == null
-        ? const <RecordCategory>[]
-        : all.where((c) => c.parentCatId == _parentCatId && !c.isHide).toList();
-
-    final fallbackAsset = _fallbackAssetOption(
-      _assetId,
-      allAssets,
-      activeAssets,
-    );
+    final typedCats = all.where((c) => c.type == _recordType).toList();
+    final visibleOptions = buildCategorySelectOptions(typedCats);
+    final hasSelected =
+        _categoryId != null &&
+        visibleOptions.any((o) => o.value == _categoryId);
+    final fallbackCat = (_categoryId != null && !hasSelected)
+        ? all.where((c) => c.id == _categoryId).firstOrNull
+        : null;
+    final categoryOptions = <TallySelectOption<int?>>[
+      for (final opt in visibleOptions)
+        TallySelectOption<int?>(
+          value: opt.value,
+          label: opt.label,
+          subtitle: opt.subtitle,
+          leading: opt.leading,
+          searchKeywords: opt.searchKeywords,
+          enabled: opt.enabled,
+          optionKey: Key('periodic_cat_${opt.label}'),
+        ),
+      if (fallbackCat != null)
+        TallySelectOption<int?>(
+          value: fallbackCat.id,
+          label: '${fallbackCat.name} (已隐藏)',
+          leading: CategoryIconAvatar(
+            iconKey: fallbackCat.icon,
+            colorHex: fallbackCat.colorFill,
+            name: fallbackCat.name,
+            type: fallbackCat.type,
+            size: 28,
+            selected: false,
+          ),
+        ),
+    ];
 
     return [
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('分类', style: Theme.of(context).textTheme.labelLarge),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final c in topCats)
-                ChoiceChip(
-                  key: Key('periodic_cat_${c.name}'),
-                  label: Text(c.name),
-                  selected: _parentCatId == c.id,
-                  onSelected: _busy
-                      ? null
-                      : (_) => setState(() {
-                          _parentCatId = c.id;
-                          _categoryId = c.id;
-                        }),
-                ),
-            ],
-          ),
-          if (subCats.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                ChoiceChip(
-                  key: const Key('periodic_subcat_all'),
-                  label: const Text('全部'),
-                  selected: _categoryId == _parentCatId,
-                  onSelected: _busy
-                      ? null
-                      : (_) => setState(() => _categoryId = _parentCatId),
-                ),
-                for (final s in subCats)
-                  ChoiceChip(
-                    key: Key('periodic_cat_${s.name}'),
-                    label: Text(s.name),
-                    selected: _categoryId == s.id,
-                    onSelected: _busy
-                        ? null
-                        : (_) => setState(() => _categoryId = s.id),
-                  ),
-              ],
-            ),
-          ],
-        ],
+      TallySelectField<int?>(
+        key: const Key('periodic_category_picker'),
+        label: '分类',
+        hintText: categoryOptions.isEmpty ? '当前账本暂无可用分类' : '请选择分类',
+        value: _categoryId,
+        enabled: !_busy && categoryOptions.isNotEmpty,
+        searchable: true,
+        options: categoryOptions,
+        onChanged: (v) => setState(() => _categoryId = v),
       ),
-      TallySelectField<int>(
-        key: const Key('periodic_asset_picker'),
+      _buildAccountField(
+        fieldKey: const Key('periodic_asset_picker'),
         label: '关联账户',
-        value: _assetId,
-        enabled: !_busy,
-        options: [
-          const TallySelectOption(value: noRef, label: '不选账户'),
-          for (final a in activeAssets)
-            TallySelectOption(value: a.id, label: a.name),
-          if (fallbackAsset != null) fallbackAsset,
-        ],
+        selectedId: _assetId,
+        allAssets: allAssets,
+        activeAssets: activeAssets,
+        allowNone: true,
+        noneLabel: '不选账户',
         onChanged: (v) => setState(() => _assetId = v),
       ),
     ];
@@ -767,45 +807,26 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
     List<Asset> allAssets,
     List<Asset> activeAssets,
   ) {
-    final fromFallback = _fallbackAssetOption(
-      _fromAssetId,
-      allAssets,
-      activeAssets,
-    );
-    final toFallback = _fallbackAssetOption(
-      _toAssetId,
-      allAssets,
-      activeAssets,
-    );
-    final fromValue = _fromAssetId == noRef ? null : _fromAssetId;
-    final toValue = _toAssetId == noRef ? null : _toAssetId;
-
     return [
       if (activeAssets.length < 2) const Text('周期转账至少需要两个启用状态的账户。'),
-      TallySelectField<int>(
-        key: const Key('periodic_from_asset_picker'),
+      _buildAccountField(
+        fieldKey: const Key('periodic_from_asset_picker'),
         label: '转出账户',
-        hintText: '请选择转出账户',
-        value: fromValue,
-        enabled: !_busy,
-        options: [
-          for (final a in activeAssets)
-            TallySelectOption(value: a.id, label: a.name),
-          if (fromFallback != null) fromFallback,
-        ],
+        selectedId: _fromAssetId,
+        allAssets: allAssets,
+        activeAssets: activeAssets,
+        allowNone: false,
+        noneLabel: '请选择转出账户',
         onChanged: (v) => setState(() => _fromAssetId = v),
       ),
-      TallySelectField<int>(
-        key: const Key('periodic_to_asset_picker'),
+      _buildAccountField(
+        fieldKey: const Key('periodic_to_asset_picker'),
         label: '转入账户',
-        hintText: '请选择转入账户',
-        value: toValue,
-        enabled: !_busy,
-        options: [
-          for (final a in activeAssets)
-            TallySelectOption(value: a.id, label: a.name),
-          if (toFallback != null) toFallback,
-        ],
+        selectedId: _toAssetId,
+        allAssets: allAssets,
+        activeAssets: activeAssets,
+        allowNone: false,
+        noneLabel: '请选择转入账户',
         onChanged: (v) => setState(() => _toAssetId = v),
       ),
       TextField(
@@ -839,19 +860,30 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
     };
 
     return [
-      Wrap(
-        spacing: 8,
-        children: [
-          for (final entry in PeriodType.labels.entries)
-            ChoiceChip(
-              key: Key('period_type_${entry.key}'),
-              label: Text(entry.value),
-              selected: _periodType == entry.key,
-              onSelected: _busy
-                  ? null
-                  : (_) => setState(() => _periodType = entry.key),
-            ),
-        ],
+      SizedBox(
+        width: double.infinity,
+        child: SegmentedButton<int>(
+          showSelectedIcon: false,
+          segments: [
+            for (final entry in PeriodType.labels.entries)
+              ButtonSegment<int>(
+                value: entry.key,
+                label: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    entry.value,
+                    key: Key('period_type_${entry.key}'),
+                    maxLines: 1,
+                    softWrap: false,
+                  ),
+                ),
+              ),
+          ],
+          selected: {_periodType},
+          onSelectionChanged: _busy
+              ? null
+              : (s) => setState(() => _periodType = s.first),
+        ),
       ),
       TextField(
         key: const Key('periodic_frequency_input'),
@@ -904,40 +936,21 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
           children: [
             const Text('选择每月日期（可多选，不足月自动取当月末日并锚定初始日）'),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (var d = 1; d <= 31; d++)
-                  FilterChip(
-                    key: Key('monthly_day_$d'),
-                    label: Text('$d日'),
-                    selected: _monthlyDays.contains('$d'),
-                    onSelected: _busy
-                        ? null
-                        : (sel) => setState(() {
-                            if (sel) {
-                              _monthlyDays.add('$d');
-                            } else if (_monthlyDays.length > 1) {
-                              _monthlyDays.remove('$d');
-                            }
-                          }),
-                  ),
-                FilterChip(
-                  key: const Key('monthly_day_-12'),
-                  label: const Text('月末'),
-                  selected: _monthlyDays.contains(monthEndToken),
-                  onSelected: _busy
-                      ? null
-                      : (sel) => setState(() {
-                          if (sel) {
-                            _monthlyDays.add(monthEndToken);
-                          } else if (_monthlyDays.length > 1) {
-                            _monthlyDays.remove(monthEndToken);
-                          }
-                        }),
-                ),
-              ],
+            TallyMonthDayGrid(
+              selectedTokens: _monthlyDays,
+              enabled: !_busy,
+              endOfMonthToken: monthEndToken,
+              dayKeyBuilder: (d) => Key('periodic_month_day_$d'),
+              endOfMonthKey: const Key('periodic_month_day_last'),
+              onToggleToken: (token) => setState(() {
+                if (_monthlyDays.contains(token)) {
+                  if (_monthlyDays.length > 1) {
+                    _monthlyDays.remove(token);
+                  }
+                } else {
+                  _monthlyDays.add(token);
+                }
+              }),
             ),
           ],
         )
@@ -999,34 +1012,53 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
         children: [
           Text('结束条件', style: Theme.of(context).textTheme.labelLarge),
           const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            children: [
-              ChoiceChip(
-                key: const Key('periodic_end_mode_0'),
-                label: const Text('永不结束'),
-                selected: _endMode == PeriodEndMode.never,
-                onSelected: _busy
-                    ? null
-                    : (_) => setState(() => _endMode = PeriodEndMode.never),
-              ),
-              ChoiceChip(
-                key: const Key('periodic_end_mode_1'),
-                label: const Text('按次数结束'),
-                selected: _endMode == PeriodEndMode.count,
-                onSelected: _busy
-                    ? null
-                    : (_) => setState(() => _endMode = PeriodEndMode.count),
-              ),
-              ChoiceChip(
-                key: const Key('periodic_end_mode_2'),
-                label: const Text('按截止日期'),
-                selected: _endMode == PeriodEndMode.date,
-                onSelected: _busy
-                    ? null
-                    : (_) => setState(() => _endMode = PeriodEndMode.date),
-              ),
-            ],
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<PeriodEndMode>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment<PeriodEndMode>(
+                  value: PeriodEndMode.never,
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '永不结束',
+                      key: Key('periodic_end_mode_0'),
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
+                ),
+                ButtonSegment<PeriodEndMode>(
+                  value: PeriodEndMode.count,
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '按次数',
+                      key: Key('periodic_end_mode_1'),
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
+                ),
+                ButtonSegment<PeriodEndMode>(
+                  value: PeriodEndMode.date,
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '按日期',
+                      key: Key('periodic_end_mode_2'),
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
+                ),
+              ],
+              selected: {_endMode},
+              onSelectionChanged: _busy
+                  ? null
+                  : (s) => setState(() => _endMode = s.first),
+            ),
           ),
         ],
       ),

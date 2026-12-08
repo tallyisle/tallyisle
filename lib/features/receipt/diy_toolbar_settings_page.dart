@@ -3,17 +3,19 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/adaptive.dart';
+import '../../domain/model/codes.dart';
 import '../../domain/rules/app_settings_rules.dart';
 import '../attachments/attachment_providers.dart'
     show billAttachmentServiceProvider;
 import '../common/common.dart';
+import '../common/desktop_modal_page.dart';
 import '../settings/settings_providers.dart'
     show appSettingsProvider, appSettingsServiceProvider;
 import 'receipt_diy_providers.dart';
 
 enum _BudgetHintChoice { off, auto, monthly, yearly }
 
-/// Settings page for customizing the record-editor function toolbar (`F-036`, `/bkp/ARPFDAct`).
+/// Recording preferences & toolbar customization page ("记账偏好", `F-036` / `F-038`).
 class DiyToolbarSettingsPage extends ConsumerStatefulWidget {
   const DiyToolbarSettingsPage({super.key});
 
@@ -29,6 +31,12 @@ class _DiyToolbarSettingsPageState
   bool _isReordering = false;
   int _saveSeq = 0;
   DiyToolbarConfig? _optimisticConfig;
+
+  static String _recordTypeLabel(int type) => switch (type) {
+    RecordType.income => '收入',
+    RecordType.transfer => '转账',
+    _ => '支出',
+  };
 
   Future<void> _persist(DiyToolbarConfig next) async {
     setState(() {
@@ -64,10 +72,9 @@ class _DiyToolbarSettingsPageState
       final service = await ref.read(appSettingsServiceProvider.future);
       await service.saveSettings(
         commandId: _ids.forPayload([
-          'ui-diy-budget-hint',
+          'ui-diy-app-settings',
           _saveSeq++,
-          next.recordBudgetHintMode.code,
-          next.showRecordBudgetHint,
+          next.toJson(),
         ]),
         settings: next,
       );
@@ -99,14 +106,17 @@ class _DiyToolbarSettingsPageState
     try {
       final settingsService = await ref.read(appSettingsServiceProvider.future);
       final currentSettings = await settingsService.getSettings();
-      if (!currentSettings.showRecordBudgetHint ||
-          currentSettings.recordBudgetHintMode != RecordBudgetHintMode.auto) {
+      final nextSettings = currentSettings.copyWith(
+        defaultRecordType: RecordType.expense,
+        launchToQuickRecord: false,
+        showBalanceChangeRecordOnHome: false,
+        showRecordBudgetHint: true,
+        recordBudgetHintMode: RecordBudgetHintMode.auto,
+      );
+      if (nextSettings != currentSettings) {
         await settingsService.saveSettings(
-          commandId: _ids.forPayload(['ui-diy-budget-hint-reset', _saveSeq++]),
-          settings: currentSettings.copyWith(
-            showRecordBudgetHint: true,
-            recordBudgetHintMode: RecordBudgetHintMode.auto,
-          ),
+          commandId: _ids.forPayload(['ui-diy-prefs-reset', _saveSeq++]),
+          settings: nextSettings,
         );
       }
       final service = await ref.read(billAttachmentServiceProvider.future);
@@ -167,6 +177,71 @@ class _DiyToolbarSettingsPageState
     };
     if (next == current) return;
     _saveAppSettings(next);
+  }
+
+  Future<void> _pickDefaultRecordType(AppSettings current) async {
+    final picked = await showTallyOptionSheetOrDialog<int>(
+      context: context,
+      title: '“记一笔”默认类型',
+      selectedValue: current.defaultRecordType,
+      options: const [
+        TallyOptionItem<int>(
+          key: Key('default_record_type_expense'),
+          value: RecordType.expense,
+          label: '支出',
+        ),
+        TallyOptionItem<int>(
+          key: Key('default_record_type_income'),
+          value: RecordType.income,
+          label: '收入',
+        ),
+        TallyOptionItem<int>(
+          key: Key('default_record_type_transfer'),
+          value: RecordType.transfer,
+          label: '转账',
+        ),
+      ],
+    );
+    if (picked == null || picked == current.defaultRecordType || !mounted) {
+      return;
+    }
+    await _saveAppSettings(current.copyWith(defaultRecordType: picked));
+  }
+
+  Future<void> _pickBudgetHintMode(AppSettings current) async {
+    final picked = await showTallyOptionSheetOrDialog<_BudgetHintChoice>(
+      context: context,
+      title: '记账页预算提示',
+      selectedValue: _choiceFor(current),
+      options: [
+        const TallyOptionItem<_BudgetHintChoice>(
+          key: Key('budget_hint_option_off'),
+          value: _BudgetHintChoice.off,
+          label: '已关闭',
+          subtitle: '已关闭记一笔面板实时预算进度提示',
+        ),
+        TallyOptionItem<_BudgetHintChoice>(
+          key: const Key('budget_hint_option_auto'),
+          value: _BudgetHintChoice.auto,
+          label: RecordBudgetHintMode.auto.label,
+          subtitle: _budgetModeDescription(RecordBudgetHintMode.auto),
+        ),
+        TallyOptionItem<_BudgetHintChoice>(
+          key: const Key('budget_hint_option_monthly'),
+          value: _BudgetHintChoice.monthly,
+          label: RecordBudgetHintMode.monthly.label,
+          subtitle: _budgetModeDescription(RecordBudgetHintMode.monthly),
+        ),
+        TallyOptionItem<_BudgetHintChoice>(
+          key: const Key('budget_hint_option_yearly'),
+          value: _BudgetHintChoice.yearly,
+          label: RecordBudgetHintMode.yearly.label,
+          subtitle: _budgetModeDescription(RecordBudgetHintMode.yearly),
+        ),
+      ],
+    );
+    if (picked == null || !mounted) return;
+    _applyBudgetHintChoice(current, picked);
   }
 
   Widget _buildReorderableRow(
@@ -306,69 +381,67 @@ class _DiyToolbarSettingsPageState
     );
   }
 
-  Widget _buildBudgetHintSection(BuildContext context) {
-    final settings = ref.watch(appSettingsProvider).value;
-    final enabled = settings?.showRecordBudgetHint ?? true;
-    final mode = settings?.recordBudgetHintMode ?? RecordBudgetHintMode.auto;
+  Widget _buildDefaultsAndDisplaySection(
+    BuildContext context,
+    AppSettings? settings,
+  ) {
+    final effective = settings ?? AppSettings.defaults;
+    final canEditSettings = !_busy && settings != null;
+    final budgetEnabled = effective.showRecordBudgetHint;
+    final budgetMode = effective.recordBudgetHintMode;
 
-    return TallySettingsSection(
-      title: '预算提示',
-      children: [
-        TallyValueNavRow(
-          rowKey: const Key('setting_show_record_budget_hint_switch'),
-          title: '记账页预算提示',
-          subtitle: enabled ? _budgetModeDescription(mode) : '已关闭记一笔面板实时预算进度提示',
-          value: !enabled ? '已关闭' : mode.label,
-          valueTone: !enabled ? TallyValueTone.muted : TallyValueTone.neutral,
-          enabled: !_busy && settings != null,
-          subPageBuilder: (_) => TallyInlineSubPage(
-            id: 'record-budget-hint',
-            title: '记账页预算提示',
-            builder: (_) => Consumer(
-              builder: (context, ref, _) {
-                final live = ref.watch(appSettingsProvider).value ?? settings;
-                return TallyOptionListPage<_BudgetHintChoice>(
-                  options: [
-                    const TallyOptionItem<_BudgetHintChoice>(
-                      key: Key('budget_hint_option_off'),
-                      value: _BudgetHintChoice.off,
-                      label: '已关闭',
-                      subtitle: '已关闭记一笔面板实时预算进度提示',
+    return TallySettingsSection.cards(
+      title: '默认与显示',
+      cards: [
+        TallySettingsCard(
+          children: [
+            TallySwitchRow(
+              switchKey: const Key('setting_launch_quick_record_switch'),
+              title: '启动时直接打开记账页',
+              subtitle: '冷启动直达记一笔，返回后回到明细',
+              value: effective.launchToQuickRecord,
+              onChanged: !canEditSettings
+                  ? null
+                  : (val) => _saveAppSettings(
+                      effective.copyWith(launchToQuickRecord: val),
                     ),
-                    TallyOptionItem<_BudgetHintChoice>(
-                      key: const Key('budget_hint_option_auto'),
-                      value: _BudgetHintChoice.auto,
-                      label: RecordBudgetHintMode.auto.label,
-                      subtitle: _budgetModeDescription(
-                        RecordBudgetHintMode.auto,
-                      ),
-                    ),
-                    TallyOptionItem<_BudgetHintChoice>(
-                      key: const Key('budget_hint_option_monthly'),
-                      value: _BudgetHintChoice.monthly,
-                      label: RecordBudgetHintMode.monthly.label,
-                      subtitle: _budgetModeDescription(
-                        RecordBudgetHintMode.monthly,
-                      ),
-                    ),
-                    TallyOptionItem<_BudgetHintChoice>(
-                      key: const Key('budget_hint_option_yearly'),
-                      value: _BudgetHintChoice.yearly,
-                      label: RecordBudgetHintMode.yearly.label,
-                      subtitle: _budgetModeDescription(
-                        RecordBudgetHintMode.yearly,
-                      ),
-                    ),
-                  ],
-                  selectedValue: _choiceFor(live),
-                  onSelected: (choice) {
-                    if (live == null) return;
-                    _applyBudgetHintChoice(live, choice);
-                  },
-                );
-              },
             ),
-          ),
+            TallySwitchRow(
+              switchKey: const Key('setting_show_balance_change_switch'),
+              title: '明细显示余额调整记录',
+              subtitle: '流水中展示余额调整，不计入收支',
+              value: effective.showBalanceChangeRecordOnHome,
+              onChanged: !canEditSettings
+                  ? null
+                  : (val) => _saveAppSettings(
+                      effective.copyWith(showBalanceChangeRecordOnHome: val),
+                    ),
+            ),
+          ],
+        ),
+        TallySettingsCard(
+          children: [
+            TallyValueNavRow(
+              rowKey: const Key('setting_default_record_type_segmented'),
+              title: '“记一笔”默认类型',
+              value: _recordTypeLabel(effective.defaultRecordType),
+              enabled: canEditSettings,
+              onTap: () => _pickDefaultRecordType(effective),
+            ),
+            TallyValueNavRow(
+              rowKey: const Key('setting_show_record_budget_hint_switch'),
+              title: '记账页预算提示',
+              subtitle: budgetEnabled
+                  ? _budgetModeDescription(budgetMode)
+                  : '已关闭记一笔面板实时预算进度提示',
+              value: !budgetEnabled ? '已关闭' : budgetMode.label,
+              valueTone: !budgetEnabled
+                  ? TallyValueTone.muted
+                  : TallyValueTone.neutral,
+              enabled: canEditSettings,
+              onTap: () => _pickBudgetHintMode(effective),
+            ),
+          ],
         ),
       ],
     );
@@ -377,89 +450,105 @@ class _DiyToolbarSettingsPageState
   @override
   Widget build(BuildContext context) {
     final configAsync = ref.watch(diyToolbarConfigProvider);
+    final settings = ref.watch(appSettingsProvider).value;
+
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
-    return TallyInlineStackScaffold(
-      rootTitle: '记账工具栏自定义',
-      subPageMaxContentWidth: 760,
-      rootActions: [
-        TextButton(
-          key: const Key('diy-toolbar-reset-btn'),
-          onPressed: _busy || !configAsync.hasValue
-              ? null
-              : () => _resetAll(configAsync.requireValue),
-          child: const Text('恢复默认'),
-        ),
-      ],
-      body: asyncBody(configAsync, (rawConfig) {
-        final config = _optimisticConfig ?? rawConfig;
-        final sortableItems = config.sortableItems;
-        final fixedItems = config.fixedSwitchItems;
-
-        final list = ListView(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
-          children: [
-            TallySettingsSection.cards(
-              title: '工具栏项目',
-              trailing: TallySoftButton(
-                key: const Key('diy-toolbar-reorder-toggle-btn'),
-                compact: true,
-                onPressed: _busy
+    return DesktopModalEscapeScope(
+      enabled: isPopupModal,
+      child: Scaffold(
+        appBar: AppBar(
+          automaticallyImplyLeading: !isPopupModal,
+          scrolledUnderElevation: isDesktop ? 0 : null,
+          title: const Text('记账偏好'),
+          actions: buildModalAppBarActions(
+            context,
+            isModal: isPopupModal,
+            actions: [
+              TextButton(
+                key: const Key('diy-toolbar-reset-btn'),
+                onPressed: _busy || !configAsync.hasValue
                     ? null
-                    : () => setState(() => _isReordering = !_isReordering),
-                child: Text(_isReordering ? '完成' : '调整顺序'),
+                    : () => _resetAll(configAsync.requireValue),
+                child: const Text('恢复默认'),
               ),
-              caption: '账户与日期时间固定在工具栏最前常驻',
-              cards: [
-                _buildSortableCard(
-                  context,
-                  config: config,
-                  sortableItems: sortableItems,
-                  isDesktop: isDesktop,
+            ],
+          ),
+        ),
+        body: asyncBody(configAsync, (rawConfig) {
+          final config = _optimisticConfig ?? rawConfig;
+          final sortableItems = config.sortableItems;
+          final fixedItems = config.fixedSwitchItems;
+
+          final list = SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildDefaultsAndDisplaySection(context, settings),
+                const SizedBox(height: 16),
+                TallySettingsSection.cards(
+                  key: const Key('diy-fixed-switches-section'),
+                  title: '记账辅助',
+                  cards: [
+                    TallySettingsCard(
+                      key: const Key('diy-fixed-switches-card'),
+                      children: [
+                        for (final item in fixedItems)
+                          TallySwitchRow(
+                            rowKey: ValueKey('diy-row-${item.action.key}'),
+                            switchKey: Key('diy-switch-${item.action.key}'),
+                            title: item.action.label,
+                            subtitle: item.action.description,
+                            value: item.enabled,
+                            onChanged: _busy
+                                ? null
+                                : (enabled) => _persist(
+                                    config.setEnabled(item.action, enabled),
+                                  ),
+                          ),
+                      ],
+                    ),
+                  ],
                 ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            TallySettingsSection.cards(
-              key: const Key('diy-fixed-switches-section'),
-              title: '记账辅助',
-              cards: [
-                TallySettingsCard(
-                  key: const Key('diy-fixed-switches-card'),
-                  children: [
-                    for (final item in fixedItems)
-                      TallySwitchRow(
-                        rowKey: ValueKey('diy-row-${item.action.key}'),
-                        switchKey: Key('diy-switch-${item.action.key}'),
-                        title: item.action.label,
-                        subtitle: item.action.description,
-                        value: item.enabled,
-                        onChanged: _busy
-                            ? null
-                            : (enabled) => _persist(
-                                config.setEnabled(item.action, enabled),
-                              ),
-                      ),
+                const SizedBox(height: 16),
+                TallySettingsSection.cards(
+                  title: '工具栏项目',
+                  trailing: TallySoftButton(
+                    key: const Key('diy-toolbar-reorder-toggle-btn'),
+                    compact: true,
+                    onPressed: _busy
+                        ? null
+                        : () => setState(() => _isReordering = !_isReordering),
+                    child: Text(_isReordering ? '完成' : '调整顺序'),
+                  ),
+                  caption: '账户与日期时间固定在工具栏最前常驻',
+                  cards: [
+                    _buildSortableCard(
+                      context,
+                      config: config,
+                      sortableItems: sortableItems,
+                      isDesktop: isDesktop,
+                    ),
                   ],
                 ),
               ],
             ),
-            const SizedBox(height: 16),
-            _buildBudgetHintSection(context),
-          ],
-        );
+          );
 
-        if (!isDesktop) {
-          return list;
-        }
-        return Align(
-          alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
-            child: list,
-          ),
-        );
-      }),
+          if (!isDesktop) {
+            return list;
+          }
+          return Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: list,
+            ),
+          );
+        }),
+      ),
     );
   }
 }

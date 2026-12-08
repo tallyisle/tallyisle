@@ -125,16 +125,16 @@ void main() {
       await settle(tester);
       expect(find.text('临时备注-已改'), findsNothing);
 
-      // Create reusable remark '工作日午餐'
+      // Create reusable remark '工作日午餐' (manual usedTimes input is hidden)
       await tester.tap(find.byKey(const Key('add_remark_fab')));
       await settle(tester);
+      expect(
+        find.byKey(const Key('remark_dialog_used_times_input')),
+        findsNothing,
+      );
       await tester.enterText(
         find.byKey(const Key('remark_dialog_content_input')),
         '工作日午餐',
-      );
-      await tester.enterText(
-        find.byKey(const Key('remark_dialog_used_times_input')),
-        '3',
       );
       await tester.tap(find.byKey(const Key('remark_dialog_save')));
       await settle(tester);
@@ -169,10 +169,18 @@ void main() {
         find.byKey(const Key('template_amount_input')),
         '25.50',
       );
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('template_category_picker')),
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('template_category_picker')));
+      await settle(tester);
       await tester.tap(find.byKey(const Key('template_cat_餐饮')));
       await settle(tester);
 
-      // Select account from controlled DropdownButton<int>
+      // Select account from TallyAccountSelectField
       await tester.scrollUntilVisible(
         find.byKey(const Key('template_asset_dropdown')),
         180,
@@ -396,7 +404,7 @@ void main() {
         '4111-1111 1111 1111',
       );
       await tester.pump();
-      expect(find.text('Luhn 校验通过'), findsOneWidget);
+      expect(find.text('Luhn 校验通过'), findsNothing);
 
       await tester.enterText(
         find.byKey(const Key('bank_card_owner_input')),
@@ -429,7 +437,7 @@ void main() {
         '6222 0000 0000 9876',
       );
       await tester.pump();
-      expect(find.textContaining('仍可保存'), findsOneWidget);
+      expect(find.textContaining('仍可保存'), findsNothing);
       await tester.tap(find.byKey(const Key('save_bank_card_button')));
       await settle(tester);
 

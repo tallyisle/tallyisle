@@ -151,6 +151,21 @@ void main() {
       await settle(tester);
       expect(find.byKey(const Key('budget_page')), findsOneWidget);
 
+      // 5. Verify AppBar budget_display_settings_button toggles showHomeBudgetCard
+      await tester.tap(find.byKey(const Key('budget_display_settings_button')));
+      await settle(tester);
+      expect(find.text('预算显示设置'), findsOneWidget);
+      expect(find.text('明细展示本期预算进度'), findsOneWidget);
+      final budgetHomeSw = find.byKey(
+        const Key('setting_show_budget_card_switch'),
+      );
+      expect(tester.widget<Switch>(budgetHomeSw).value, isTrue);
+      await tester.tap(budgetHomeSw);
+      await settle(tester);
+      expect(tester.widget<Switch>(budgetHomeSw).value, isFalse);
+      Navigator.of(tester.element(budgetHomeSw)).pop();
+      await settle(tester);
+
       // Clean up
       await tester.pumpWidget(const SizedBox());
       await settle(tester);

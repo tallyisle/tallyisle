@@ -325,7 +325,7 @@ void main() {
 
       await tester.tap(find.byKey(const Key('include_attachments_switch')));
       await settle(tester);
-      expect(find.textContaining('纯数据轻量备份'), findsOneWidget);
+      expect(find.text('仅备份账务数据，不含图片'), findsOneWidget);
 
       expect(
         find.byKey(const Key('backup_strategy_sheet_done_button')),
@@ -487,14 +487,9 @@ void main() {
         '/TallyIsleCloud',
       );
 
-      // Select retention count 20 via controlled DropdownButton<int>
-      final keepDropdown = find.byKey(const Key('webdav_keep_count_dropdown'));
-      await tester.ensureVisible(keepDropdown);
-      await settle(tester);
-      await tester.tap(keepDropdown);
-      await settle(tester);
-      await tester.tap(find.text('保留最近 20 份备份').last);
-      await settle(tester);
+      // WebDAV connection page focuses strictly on credentials (no backup policy card)
+      expect(find.byKey(const Key('webdav_keep_count_dropdown')), findsNothing);
+      expect(find.byKey(const Key('webdav_auto_backup_switch')), findsNothing);
 
       // Test connection against real loopback server
       final testConnBtn = find.byKey(
@@ -514,6 +509,27 @@ void main() {
       await settle(tester);
       expect(find.byKey(const Key('backup_page')), findsOneWidget);
       expect(find.text('已配置'), findsOneWidget);
+
+      // Configure cloud backup retention count (20 份) in unified Strategy Sheet
+      await tester.tap(
+        find.byKey(const Key('backup_open_strategy_sheet_button')),
+      );
+      await settle(tester);
+      expect(find.text('云端自动备份'), findsOneWidget);
+      final cloudKeepRow = find.byKey(
+        const Key('cloud_backup_keep_count_selector'),
+      );
+      await tester.ensureVisible(cloudKeepRow);
+      await settle(tester);
+      await tester.tap(cloudKeepRow);
+      await settle(tester);
+      await tester.tap(find.text('20 份').last);
+      await settle(tester);
+      Navigator.of(
+        tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+      ).pop();
+      await settle(tester);
+      expect(find.textContaining('保留最近 20 份'), findsOneWidget);
 
       // Upload backup to WebDAV
       final cloudUploadBtn = find.byKey(const Key('webdav_backup_now_button'));

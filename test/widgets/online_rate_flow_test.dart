@@ -176,6 +176,7 @@ void main() {
       expect(tester.widget<SwitchListTile>(autoSwitchFinder).value, isTrue);
       expect(find.byKey(const Key('online-rate-sync-now')), findsOneWidget);
       expect(find.byKey(const Key('online-rate-source-btn')), findsOneWidget);
+      expect(find.textContaining('内置公共免密钥多源容灾'), findsNothing);
       expect(requestedUrls, isEmpty);
 
       // 4. Tap "立即同步汇率" -> fetches from built-in open.er-api.com and updates USD to 7.2 CNY

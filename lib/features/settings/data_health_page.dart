@@ -130,6 +130,53 @@ class _DataHealthPageState extends ConsumerState<DataHealthPage> {
     return false;
   }
 
+  Widget _buildMetricsGrid(DataHealthReport report) {
+    final tiles = <Widget>[
+      _MetricTile(label: '已检账户', value: '${report.checkedAssetCount}'),
+      _MetricTile(label: '已检流水', value: '${report.checkedRecordCount}'),
+      _MetricTile(label: '可自动修复', value: '${report.repairableCount}'),
+      _MetricTile(label: '提示信息', value: '${report.infoCount}'),
+    ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 460) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(child: tiles[0]),
+                  const SizedBox(width: 8),
+                  Expanded(child: tiles[1]),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(child: tiles[2]),
+                  const SizedBox(width: 8),
+                  Expanded(child: tiles[3]),
+                ],
+              ),
+            ],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: tiles[0]),
+            const SizedBox(width: 8),
+            Expanded(child: tiles[1]),
+            const SizedBox(width: 8),
+            Expanded(child: tiles[2]),
+            const SizedBox(width: 8),
+            Expanded(child: tiles[3]),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final reportAsync = ref.watch(dataHealthReportProvider);
@@ -223,209 +270,172 @@ class _DataHealthPageState extends ConsumerState<DataHealthPage> {
             ),
           ),
           data: (report) {
-            final healthy = report.isHealthy;
-            final bannerBg = healthy
-                ? scheme.secondaryContainer
-                : (report.errorCount > 0
-                      ? scheme.errorContainer
-                      : scheme.tertiaryContainer);
-            final bannerFg = healthy
-                ? scheme.onSecondaryContainer
-                : (report.errorCount > 0
-                      ? scheme.onErrorContainer
-                      : scheme.onTertiaryContainer);
+            final Widget listView;
+            if (report.issues.isEmpty) {
+              listView = ListView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+                children: [
+                  Card(
+                    key: const Key('data_health_status_banner'),
+                    margin: EdgeInsets.zero,
+                    elevation: 0,
+                    surfaceTintColor: Colors.transparent,
+                    clipBehavior: Clip.antiAlias,
+                    shape: _softCardShape,
+                    color: _softCardColor(theme),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 28, 20, 24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 56,
+                            height: 56,
+                            decoration: BoxDecoration(
+                              color: scheme.primaryContainer.withValues(
+                                alpha: 0.65,
+                              ),
+                              shape: BoxShape.circle,
+                            ),
+                            alignment: Alignment.center,
+                            child: Icon(
+                              Icons.verified_user_outlined,
+                              size: 30,
+                              color: scheme.primary,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          Text(
+                            '账本数据健康',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            '已核对 ${report.checkedAssetCount} 个账户、${report.checkedRecordCount} 条流水与 ${report.checkedTagRecordCount} 条标签关联，所有余额与引用均一致。',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              height: 1.45,
+                            ),
+                          ),
+                          const SizedBox(height: 18),
+                          TallySoftButton.icon(
+                            compact: true,
+                            onPressed: _repairing ? null : _recheck,
+                            icon: const Icon(Icons.refresh, size: 17),
+                            label: const Text('重新体检'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            } else {
+              final healthy = report.isHealthy;
+              final bannerBg = healthy
+                  ? scheme.secondaryContainer
+                  : (report.errorCount > 0
+                        ? scheme.errorContainer
+                        : scheme.tertiaryContainer);
+              final bannerFg = healthy
+                  ? scheme.onSecondaryContainer
+                  : (report.errorCount > 0
+                        ? scheme.onErrorContainer
+                        : scheme.onTertiaryContainer);
 
-            final listView = ListView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-              children: [
-                Card(
-                  key: const Key('data_health_status_banner'),
-                  margin: EdgeInsets.zero,
-                  elevation: 0,
-                  surfaceTintColor: Colors.transparent,
-                  clipBehavior: Clip.antiAlias,
-                  shape: _softCardShape,
-                  color: bannerBg,
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(
-                          healthy
-                              ? Icons.verified_user_outlined
-                              : Icons.warning_amber_rounded,
-                          size: 32,
-                          color: bannerFg,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
+              listView = ListView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+                children: [
+                  Card(
+                    key: const Key('data_health_status_banner'),
+                    margin: EdgeInsets.zero,
+                    elevation: 0,
+                    surfaceTintColor: Colors.transparent,
+                    clipBehavior: Clip.antiAlias,
+                    shape: _softCardShape,
+                    color: bannerBg,
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
+                              Icon(
                                 healthy
-                                    ? '账本数据健康'
-                                    : '发现 ${report.errorCount} 项错误 · ${report.warningCount} 项警告',
-                                style: theme.textTheme.titleMedium?.copyWith(
-                                  color: bannerFg,
-                                  fontWeight: FontWeight.w700,
-                                ),
+                                    ? Icons.verified_user_outlined
+                                    : Icons.warning_amber_rounded,
+                                size: 30,
+                                color: bannerFg,
                               ),
-                              const SizedBox(height: 4),
-                              Text(
-                                healthy
-                                    ? '已核对 ${report.checkedAssetCount} 个账户、${report.checkedRecordCount} 条流水与 ${report.checkedTagRecordCount} 条标签关联，所有派生余额与引用均一致。'
-                                    : '已扫描 ${report.checkedAssetCount} 个账户与 ${report.checkedRecordCount} 条流水；其中 ${report.repairableCount} 项派生偏差支持一键安全校准。',
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                  color: bannerFg,
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      healthy
+                                          ? '账本数据健康'
+                                          : '发现 ${report.errorCount} 项错误 · ${report.warningCount} 项警告',
+                                      style: theme.textTheme.titleMedium
+                                          ?.copyWith(
+                                            color: bannerFg,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      healthy
+                                          ? '已核对 ${report.checkedAssetCount} 个账户与 ${report.checkedRecordCount} 条流水，派生余额均一致（含 ${report.infoCount} 项说明提示）。'
+                                          : '已扫描 ${report.checkedAssetCount} 个账户与 ${report.checkedRecordCount} 条流水；其中 ${report.repairableCount} 项偏差支持一键校准。',
+                                      style: theme.textTheme.bodyMedium
+                                          ?.copyWith(color: bannerFg),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
                           ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _MetricTile(
-                        label: '已检账户',
-                        value: '${report.checkedAssetCount}',
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _MetricTile(
-                        label: '已检流水',
-                        value: '${report.checkedRecordCount}',
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _MetricTile(
-                        label: '可自动修复',
-                        value: '${report.repairableCount}',
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _MetricTile(
-                        label: '提示信息',
-                        value: '${report.infoCount}',
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Card(
-                  margin: EdgeInsets.zero,
-                  elevation: 0,
-                  surfaceTintColor: Colors.transparent,
-                  clipBehavior: Clip.antiAlias,
-                  shape: _softCardShape,
-                  color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(
-                          Icons.info_outline,
-                          size: 20,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            '核对口径：普通/储蓄/投资账户核对「期初金额 + 流水变动」；借贷账户重算本金与结清状态；信用账户的授信额度不计入余额，建卡期初欠款仅作提示、不会自动覆盖。',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Card(
-                  margin: EdgeInsets.zero,
-                  elevation: 0,
-                  surfaceTintColor: Colors.transparent,
-                  clipBehavior: Clip.antiAlias,
-                  shape: _softCardShape,
-                  color: _softCardColor(theme),
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (report.repairableCount > 0) ...[
-                          TallySoftButton.icon(
-                            key: const Key('data_health_repair_button'),
-                            onPressed: _repairing
-                                ? null
-                                : () => _confirmAndRepair(report),
-                            icon: _repairing
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : const Icon(Icons.build_circle_outlined),
-                            label: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(
-                                '一键修复可自动校准项 (${report.repairableCount})',
-                                maxLines: 1,
-                                softWrap: false,
+                          if (report.repairableCount > 0) ...[
+                            const SizedBox(height: 12),
+                            TallySoftButton.icon(
+                              key: const Key('data_health_repair_button'),
+                              onPressed: _repairing
+                                  ? null
+                                  : () => _confirmAndRepair(report),
+                              icon: _repairing
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.build_circle_outlined),
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  '一键修复可自动校准项 (${report.repairableCount})',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                ),
                               ),
                             ),
-                          ),
-                          const SizedBox(height: 8),
+                          ],
                         ],
-                        TallySoftButton.icon(
-                          onPressed: _repairing ? null : _recheck,
-                          icon: const Icon(Icons.refresh),
-                          label: const FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text('重新体检', maxLines: 1, softWrap: false),
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 16),
-                if (report.issues.isEmpty)
+                  const SizedBox(height: 12),
+                  _buildMetricsGrid(report),
+                  const SizedBox(height: 16),
                   Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 28),
-                    child: Column(
-                      children: [
-                        Icon(
-                          Icons.task_alt,
-                          size: 48,
-                          color: scheme.primary.withValues(alpha: 0.8),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          '未发现任何异常或提示项',
-                          style: theme.textTheme.bodyLarge?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  )
-                else ...[
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.only(left: 4, bottom: 8),
                     child: Text(
                       '诊断明细（共 ${report.issues.length} 项）',
                       style: theme.textTheme.titleSmall?.copyWith(
@@ -447,8 +457,8 @@ class _DataHealthPageState extends ConsumerState<DataHealthPage> {
                       ),
                     ),
                 ],
-              ],
-            );
+              );
+            }
 
             if (isDesktop) {
               return Center(
@@ -494,7 +504,7 @@ class _MetricTile extends StatelessWidget {
       shape: _softCardShape,
       color: _softCardColor(theme),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
         child: Column(
           children: [
             FittedBox(

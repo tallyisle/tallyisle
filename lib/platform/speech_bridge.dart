@@ -121,6 +121,8 @@ abstract interface class SpeechBridge {
 
   Future<SpeechSttCapability> getCapability();
 
+  Future<bool> requestMicrophonePermission();
+
   Future<bool> startListening({String locale = 'zh-CN'});
 
   Future<void> stopListening();
@@ -252,6 +254,18 @@ final class MethodChannelSpeechBridge implements SpeechBridge {
       return _defaultSttCapability;
     } on PlatformException {
       return _defaultSttCapability;
+    }
+  }
+
+  @override
+  Future<bool> requestMicrophonePermission() async {
+    try {
+      final granted = await _channel.invokeMethod<bool>('requestPermission');
+      return granted ?? true;
+    } on MissingPluginException {
+      return true;
+    } on PlatformException {
+      return false;
     }
   }
 
@@ -402,6 +416,7 @@ final class InMemorySpeechBridge implements SpeechBridge {
 
   bool isListening = false;
   bool isRecordingWav = false;
+  int requestPermissionCount = 0;
   int startListeningCount = 0;
   int stopListeningCount = 0;
   int cancelListeningCount = 0;
@@ -409,6 +424,7 @@ final class InMemorySpeechBridge implements SpeechBridge {
   int stopWavCount = 0;
   int cancelWavCount = 0;
   String? autoFinalTranscriptOnStop;
+  Future<bool> Function()? onRequestPermission;
 
   final StreamController<String> _partialController =
       StreamController<String>.broadcast(sync: true);
@@ -448,6 +464,15 @@ final class InMemorySpeechBridge implements SpeechBridge {
 
   @override
   Future<SpeechSttCapability> getCapability() async => sttCapability;
+
+  @override
+  Future<bool> requestMicrophonePermission() async {
+    requestPermissionCount++;
+    if (onRequestPermission != null) {
+      return onRequestPermission!();
+    }
+    return permissionDeniedMessage == null;
+  }
 
   @override
   Future<bool> startListening({String locale = 'zh-CN'}) async {

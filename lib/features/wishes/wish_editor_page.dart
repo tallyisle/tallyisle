@@ -24,11 +24,11 @@ class WishEditorPage extends ConsumerStatefulWidget {
 class _WishEditorPageState extends ConsumerState<WishEditorPage> {
   final _contentCtrl = TextEditingController();
   final _amountCtrl = TextEditingController(text: '0.00');
-  final _sortCtrl = TextEditingController();
   final _ids = CommandIds();
 
   DateTime? _targetDate;
   String? _selectedIcon = 'star';
+  int? _existingSort;
 
   bool _loading = true;
   bool _busy = false;
@@ -55,7 +55,7 @@ class _WishEditorPageState extends ConsumerState<WishEditorPage> {
       }
       _contentCtrl.text = existing.content;
       _amountCtrl.text = formatMinor(existing.valueMinor);
-      _sortCtrl.text = '${existing.sort}';
+      _existingSort = existing.sort;
       _selectedIcon = existing.icon;
       if (existing.targetDate > 0) {
         final dt = DateTime.fromMillisecondsSinceEpoch(existing.targetDate);
@@ -73,8 +73,87 @@ class _WishEditorPageState extends ConsumerState<WishEditorPage> {
   void dispose() {
     _contentCtrl.dispose();
     _amountCtrl.dispose();
-    _sortCtrl.dispose();
     super.dispose();
+  }
+
+  String _selectedIconLabel() {
+    final key = _selectedIcon?.trim();
+    if (key != null && key.isNotEmpty) {
+      for (final opt in presetWishIcons) {
+        if (opt.key == key) return opt.label;
+      }
+      return '默认图标';
+    }
+    return presetWishIcons.first.label;
+  }
+
+  Future<void> _pickIcon() async {
+    final picked = await showTallyAdaptiveSheetOrDialog<String>(
+      context: context,
+      builder: (sheetCtx) {
+        final theme = Theme.of(sheetCtx);
+        final scheme = theme.colorScheme;
+        return TallyModalScaffold(
+          title: '选择心愿图标',
+          body: GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 4,
+              mainAxisSpacing: 10,
+              crossAxisSpacing: 10,
+              childAspectRatio: 1.05,
+            ),
+            itemCount: presetWishIcons.length,
+            itemBuilder: (_, index) {
+              final option = presetWishIcons[index];
+              final selected = _selectedIcon == option.key;
+              return Material(
+                color: selected
+                    ? tallySoftButtonFillColor(scheme)
+                    : tallyNestedSurfaceColor(scheme),
+                borderRadius: BorderRadius.circular(kTallyNestedRadius),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  key: Key('wish_icon_chip_${option.key}'),
+                  borderRadius: BorderRadius.circular(kTallyNestedRadius),
+                  onTap: () => Navigator.of(sheetCtx).pop(option.key),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        wishIconData(option.key),
+                        size: 22,
+                        color: selected
+                            ? scheme.onPrimaryContainer
+                            : scheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        option.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          fontWeight: selected
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: selected
+                              ? scheme.onPrimaryContainer
+                              : scheme.onSurface,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        );
+      },
+    );
+    if (picked != null && mounted) {
+      setState(() => _selectedIcon = picked);
+    }
   }
 
   Future<void> _pickTargetDate() async {
@@ -101,14 +180,7 @@ class _WishEditorPageState extends ConsumerState<WishEditorPage> {
     });
     try {
       final value = parseWishAmount(_amountCtrl.text);
-      final sortText = _sortCtrl.text.trim();
-      int? parsedSort;
-      if (sortText.isNotEmpty) {
-        parsedSort = int.tryParse(sortText);
-        if (parsedSort == null) {
-          throw const Failure(FailureCode.validation, '排序值须为整数');
-        }
-      }
+      final resolvedSort = _editing ? _existingSort : 0;
       final targetMs = _targetDate == null
           ? unsetWishTargetDate
           : DateTime(
@@ -125,7 +197,7 @@ class _WishEditorPageState extends ConsumerState<WishEditorPage> {
         value.toJson(),
         targetMs,
         _selectedIcon,
-        parsedSort,
+        resolvedSort,
       ];
       final commandId = _ids.forPayload(payload);
 
@@ -137,7 +209,7 @@ class _WishEditorPageState extends ConsumerState<WishEditorPage> {
           value: value,
           targetDate: targetMs,
           icon: _selectedIcon,
-          sort: parsedSort,
+          sort: resolvedSort,
         );
       } else {
         await service.createWish(
@@ -146,7 +218,7 @@ class _WishEditorPageState extends ConsumerState<WishEditorPage> {
           value: value,
           targetDate: targetMs,
           icon: _selectedIcon,
-          sort: parsedSort,
+          sort: resolvedSort,
         );
       }
       if (mounted) Navigator.of(context).pop();
@@ -188,11 +260,6 @@ class _WishEditorPageState extends ConsumerState<WishEditorPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final hasCustomLegacyIcon =
-        _selectedIcon != null &&
-        _selectedIcon!.trim().isNotEmpty &&
-        !presetWishIcons.any((o) => o.key == _selectedIcon!.trim());
-
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final formBody = ListView(
       padding: isDesktop
@@ -242,38 +309,29 @@ class _WishEditorPageState extends ConsumerState<WishEditorPage> {
         ),
         const SizedBox(height: 12),
         TallyFormCard(
-          title: '心愿图标',
-          children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final option in presetWishIcons)
-                  ChoiceChip(
-                    key: Key('wish_icon_chip_${option.key}'),
-                    avatar: Icon(wishIconData(option.key), size: 18),
-                    label: Text(option.label),
-                    selected: _selectedIcon == option.key,
-                    onSelected: (_) =>
-                        setState(() => _selectedIcon = option.key),
-                  ),
-                if (hasCustomLegacyIcon)
-                  ChoiceChip(
-                    key: const Key('wish_icon_chip_legacy'),
-                    avatar: const Icon(Icons.auto_awesome, size: 18),
-                    label: Text('原图标 (${_selectedIcon!})'),
-                    selected: true,
-                    onSelected: (_) {},
-                  ),
-              ],
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        TallyFormCard(
-          title: '目标与排序',
+          title: '图标与目标日期',
           spacing: 12,
           children: [
+            TallyFormTile(
+              tileKey: const Key('wish_icon_picker_trigger'),
+              leading: Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: tallySoftButtonFillColor(theme.colorScheme),
+                  shape: BoxShape.circle,
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  wishIconData(_selectedIcon),
+                  size: 18,
+                  color: theme.colorScheme.onPrimaryContainer,
+                ),
+              ),
+              title: '心愿图标',
+              subtitle: _selectedIconLabel(),
+              onTap: _pickIcon,
+            ),
             Material(
               color: tallyNestedSurfaceColor(theme.colorScheme),
               elevation: 0,
@@ -334,15 +392,6 @@ class _WishEditorPageState extends ConsumerState<WishEditorPage> {
                     ),
                   ],
                 ),
-              ),
-            ),
-            TextField(
-              key: const Key('wish_sort_input'),
-              controller: _sortCtrl,
-              keyboardType: const TextInputType.numberWithOptions(signed: true),
-              decoration: const InputDecoration(
-                labelText: '排序权重（可选，数值越小越靠前）',
-                hintText: '留空则默认置顶',
               ),
             ),
           ],

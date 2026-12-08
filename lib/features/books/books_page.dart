@@ -225,7 +225,11 @@ class _BooksPageState extends ConsumerState<BooksPage> {
               clipBehavior: Clip.antiAlias,
               shape: cardShape,
               child: ListTile(
-                contentPadding: const EdgeInsets.only(left: 16, right: 12),
+                contentPadding: const EdgeInsets.only(left: 16, right: 8),
+                horizontalTitleGap: 12,
+                onTap: b.id == currentBookId
+                    ? null
+                    : () => _setCurrentBook(b.id),
                 leading: Icon(
                   b.id == currentBookId
                       ? Icons.bookmark
@@ -263,31 +267,34 @@ class _BooksPageState extends ConsumerState<BooksPage> {
                     ],
                   ],
                 ),
-                subtitle: Text('每月 ${b.startDay} 日起始'),
+                subtitle: Text(
+                  '每月 ${b.startDay} 日起始',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (b.id != currentBookId)
-                      TextButton(
-                        key: Key('book-set-current-${b.id}'),
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                        ),
-                        onPressed: () => _setCurrentBook(b.id),
-                        child: const Text('切到此本'),
-                      ),
                     PopupMenuButton<String>(
                       key: Key('book-menu-${b.id}'),
-                      padding: const EdgeInsets.all(4),
+                      padding: EdgeInsets.zero,
+                      iconSize: 20,
                       onSelected: (val) {
-                        if (val == 'edit') {
+                        if (val == 'set_current') {
+                          _setCurrentBook(b.id);
+                        } else if (val == 'edit') {
                           _editBook(b);
                         } else if (val == 'delete') {
                           _deleteBook(b);
                         }
                       },
                       itemBuilder: (context) => [
+                        if (b.id != currentBookId)
+                          PopupMenuItem(
+                            key: Key('book-set-current-${b.id}'),
+                            value: 'set_current',
+                            child: const Text('切到此本'),
+                          ),
                         const PopupMenuItem(value: 'edit', child: Text('编辑')),
                         const PopupMenuItem(value: 'delete', child: Text('删除')),
                       ],
@@ -296,7 +303,7 @@ class _BooksPageState extends ConsumerState<BooksPage> {
                       index: index,
                       child: const Padding(
                         padding: EdgeInsets.all(4),
-                        child: Icon(Icons.drag_handle),
+                        child: Icon(Icons.drag_handle_rounded, size: 20),
                       ),
                     ),
                   ],

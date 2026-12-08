@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../app/adaptive.dart';
 import 'desktop_modal_page.dart';
 import 'tally_card.dart';
+import 'tally_sheet_or_dialog.dart';
 
 /// Semantic tone for the trailing current-value label in [TallyValueNavRow].
 enum TallyValueTone { neutral, primary, warning, muted }
@@ -356,9 +357,9 @@ class TallyValueNavRow extends StatelessWidget {
                   : 360.0;
               final fixedTrailing =
                   (hasDot ? 18.0 : 0.0) + (showChevron ? 22.0 : 0.0);
-              final maxValueWidth = (avail * 0.52 - fixedTrailing).clamp(
+              final maxValueWidth = (avail * 0.46 - fixedTrailing).clamp(
                 36.0,
-                168.0,
+                156.0,
               );
 
               final hasTrailingCluster = hasDot || hasValue || showChevron;
@@ -547,6 +548,9 @@ class _SettingsRowTitleColumn extends StatelessWidget {
       children: [
         Text(
           title,
+          maxLines: 1,
+          softWrap: false,
+          overflow: TextOverflow.ellipsis,
           style: theme.textTheme.bodyLarge?.copyWith(
             fontSize: 15,
             fontWeight: FontWeight.w500,
@@ -808,6 +812,80 @@ class TallyOptionListPage<T> extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Shows an adaptive single-select option sheet (20dp bottom sheet with drag
+/// handle and no `×` on mobile; 20dp centered dialog with right [CloseButton]
+/// on desktop/tablet) backed by [TallyOptionListPage].
+Future<T?> showTallyOptionSheetOrDialog<T>({
+  required BuildContext context,
+  required String title,
+  required List<TallyOptionItem<T>> options,
+  required T selectedValue,
+  Key? modalKey,
+  double maxDialogWidth = 460,
+}) {
+  return showTallyAdaptiveSheetOrDialog<T>(
+    context: context,
+    maxDialogWidth: maxDialogWidth,
+    builder: (ctx) {
+      final theme = Theme.of(ctx);
+      final isDialog = DesktopAdaptive.useCenteredModalDialog(ctx);
+      final horizontalPad = isDialog ? 20.0 : 16.0;
+
+      return Column(
+        key: modalKey,
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              horizontalPad,
+              isDialog ? 14 : 6,
+              isDialog ? 10 : horizontalPad,
+              10,
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (isDialog) ...[
+                  const SizedBox(width: 8),
+                  CloseButton(onPressed: () => Navigator.of(ctx).pop()),
+                ],
+              ],
+            ),
+          ),
+          Flexible(
+            child: SingleChildScrollView(
+              primary: false,
+              padding: EdgeInsets.fromLTRB(
+                horizontalPad,
+                4,
+                horizontalPad,
+                isDialog ? 20 : 16,
+              ),
+              child: TallyOptionListPage<T>(
+                options: options,
+                selectedValue: selectedValue,
+                popOnSelect: false,
+                scrollable: false,
+                onSelected: (v) => Navigator.of(ctx).pop(v),
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
 }
 
 /// Descriptor for an inline sub-page pushed onto a [TallyInlineStackController]

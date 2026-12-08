@@ -207,7 +207,7 @@ void main() {
         expect(defaults.remindMinuteOfDay, 540);
         expect(defaults.advanceDaysMode, 3);
         expect(defaults.advanceDayOffsets, const <int>[3, 0]);
-        expect(defaults.scheduleSummaryLabel, '提前 3 天与当天 · 09:00');
+        expect(defaults.scheduleSummaryLabel, '提前 3 天 · 09:00');
 
         final custom = defaults
             .copyWith(
@@ -217,12 +217,16 @@ void main() {
             )
             .validated();
         expect(custom.advanceDayOffsets, const <int>[1, 0]);
-        expect(custom.scheduleSummaryLabel, '提前 1 天与当天 · 08:30');
+        expect(custom.scheduleSummaryLabel, '提前 1 天 · 08:30');
         expect(DueReminderSettings.parse(custom.encode()), custom);
 
         expect(
           custom.copyWith(advanceDaysMode: 0).advanceDayOffsets,
           const <int>[0],
+        );
+        expect(
+          custom.copyWith(advanceDaysMode: 0).scheduleSummaryLabel,
+          '当天 · 08:30',
         );
         expect(DueReminderSettings.parse(null), defaults);
         expect(DueReminderSettings.parse('  '), defaults);

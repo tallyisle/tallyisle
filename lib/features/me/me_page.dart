@@ -26,13 +26,14 @@ import '../debt/debt_page.dart';
 import '../installment/installment_page.dart';
 import '../notes/notes_wishes_hub_page.dart';
 import '../periodic/periodic_page.dart';
+import '../receipt/diy_toolbar_settings_page.dart';
 import '../reimburse/reimburse_page.dart';
 import '../reminder/reminder_page.dart';
 import '../savings/savings_deposit_hub_page.dart';
 import '../security/app_lock_settings_page.dart';
 import '../settings/about_help_page.dart';
+import '../settings/appearance_settings_sheet.dart';
 import '../settings/data_health_page.dart';
-import '../settings/settings_page.dart';
 import '../tags/tags_page.dart';
 import '../templates/templates_page.dart';
 
@@ -124,6 +125,12 @@ List<_MeSectionData> _buildMeSections({
           icon: Icons.currency_exchange,
           title: '币种与汇率',
           route: '/currencies',
+        ),
+        _MeMenuEntry(
+          key: Key('me-diy-toolbar'),
+          icon: Icons.tune_outlined,
+          title: '记账偏好',
+          route: '/settings/diy-toolbar',
         ),
       ],
     ),
@@ -280,7 +287,6 @@ List<_MeSectionData> _buildMeSections({
 
 const Set<String> _meHeaderSystemRoutes = <String>{
   '/security/app-lock',
-  '/settings',
   '/about',
 };
 
@@ -289,6 +295,7 @@ const Set<String> _supportedEmbeddedRoutes = <String>{
   '/categories',
   '/tags',
   '/currencies',
+  '/settings/diy-toolbar',
   '/budget',
   '/reimburse',
   '/periodic',
@@ -456,6 +463,8 @@ _NormalizedEmbeddedTarget? _resolveEmbeddedTarget(
         route: '/automation/url-scheme',
         externalTab: showAndroidWidgets ? 2 : 0,
       );
+    case '/settings':
+      return const _NormalizedEmbeddedTarget(route: '/settings/diy-toolbar');
     default:
       if (!_supportedEmbeddedRoutes.contains(path)) return null;
       return _NormalizedEmbeddedTarget(route: path);
@@ -531,7 +540,7 @@ Widget _buildEmbeddedMePage(
     initialTab: target.externalTab,
   ),
   '/security/app-lock' => const AppLockSettingsPage(),
-  '/settings' => const SettingsPage(),
+  '/settings/diy-toolbar' || '/settings' => const DiyToolbarSettingsPage(),
   '/settings/data-health' => const DataHealthPage(),
   '/about' => const AboutHelpPage(),
   _ => const BooksPage(),
@@ -902,7 +911,7 @@ class _MePageState extends ConsumerState<MePage> {
           !_meHeaderSystemRoutes.contains(effectiveTarget.route)) {
         final fallbackRoute = sections.isNotEmpty
             ? sections.first.entries.first.route
-            : '/settings';
+            : '/about';
         effectiveTarget = _NormalizedEmbeddedTarget(route: fallbackRoute);
       }
 
@@ -925,7 +934,7 @@ class _MePageState extends ConsumerState<MePage> {
                       children: [
                         Container(
                           height: kToolbarHeight,
-                          padding: const EdgeInsets.fromLTRB(14, 0, 8, 0),
+                          padding: const EdgeInsets.fromLTRB(16, 0, 8, 0),
                           child: Row(
                             children: [
                               Expanded(
@@ -934,10 +943,27 @@ class _MePageState extends ConsumerState<MePage> {
                                   maxLines: 1,
                                   softWrap: false,
                                   overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.titleMedium?.copyWith(
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                                  style:
+                                      (theme.appBarTheme.titleTextStyle ??
+                                              theme.textTheme.titleMedium)
+                                          ?.copyWith(
+                                            fontSize:
+                                                kTallyMainTabTitleFontSize,
+                                            fontWeight: FontWeight.w600,
+                                            color: scheme.onSurface,
+                                          ),
                                 ),
+                              ),
+                              TallyAppBarIconButton(
+                                key: const Key('me-appearance'),
+                                tooltip: '外观与主题',
+                                icon: Icon(
+                                  Icons.checkroom_outlined,
+                                  size: 20,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                                onPressed: () =>
+                                    showAppearanceSettingsSheet(context),
                               ),
                               _buildDirectoryHeaderAction(
                                 context,
@@ -949,15 +975,6 @@ class _MePageState extends ConsumerState<MePage> {
                                 selected:
                                     effectiveTarget.route ==
                                     '/security/app-lock',
-                              ),
-                              _buildDirectoryHeaderAction(
-                                context,
-                                actionKey: const Key('me-settings'),
-                                tooltip: '系统与首页设置',
-                                icon: Icons.settings_outlined,
-                                selectedIcon: Icons.settings_rounded,
-                                route: '/settings',
-                                selected: effectiveTarget.route == '/settings',
                               ),
                               _buildDirectoryHeaderAction(
                                 context,
@@ -1055,19 +1072,27 @@ class _MePageState extends ConsumerState<MePage> {
       surfaceTintColor: Colors.transparent,
       scrolledUnderElevation: 0,
       titleSpacing: 16,
-      title: const Text('更多'),
+      title: Text(
+        '更多',
+        style: (theme.appBarTheme.titleTextStyle ?? theme.textTheme.titleMedium)
+            ?.copyWith(
+              fontSize: kTallyMainTabTitleFontSize,
+              fontWeight: FontWeight.w600,
+              color: scheme.onSurface,
+            ),
+      ),
       actions: [
+        TallyAppBarIconButton(
+          key: const Key('me-appearance'),
+          tooltip: '外观与主题',
+          icon: const Icon(Icons.checkroom_outlined),
+          onPressed: () => showAppearanceSettingsSheet(context),
+        ),
         TallyAppBarIconButton(
           key: const Key('me-app-lock'),
           tooltip: '应用安全锁',
           icon: const Icon(Icons.lock_outline),
           onPressed: () => context.push('/security/app-lock'),
-        ),
-        TallyAppBarIconButton(
-          key: const Key('me-settings'),
-          tooltip: '系统与首页设置',
-          icon: const Icon(Icons.settings_outlined),
-          onPressed: () => context.push('/settings'),
         ),
         TallyAppBarIconButton(
           key: const Key('me-about'),

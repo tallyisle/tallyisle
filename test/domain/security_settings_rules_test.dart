@@ -685,6 +685,15 @@ void main() {
           '/automation/auto-bill',
         ]);
         expect(sidebarPinnableCatalog, hasLength(24));
+        final diyItem = sidebarPinnableItemForRoute('/settings/diy-toolbar');
+        expect(diyItem, isNotNull);
+        expect(diyItem!.title, '记账偏好');
+        expect(diyItem.shortLabel, '偏好');
+        expect(diyItem.groupTitle, '基础管理');
+        expect(
+          canonicalizeSidebarPinnedRoute('/settings'),
+          '/settings/diy-toolbar',
+        );
 
         // Legacy alias normalization, deduplication, order preservation, and unknown-route filtering.
         expect(
@@ -699,6 +708,7 @@ void main() {
             '/export/csv',
             '/remarks',
             '/automation/ocr',
+            '/settings',
             '/unknown/route',
             42,
             null,
@@ -711,6 +721,7 @@ void main() {
             '/import/csv',
             '/templates',
             '/automation/auto-bill',
+            '/settings/diy-toolbar',
             '/backup',
           ],
         );

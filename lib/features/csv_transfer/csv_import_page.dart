@@ -317,7 +317,7 @@ class _CsvImportPageState extends ConsumerState<CsvImportPage>
                   const SizedBox(height: 8),
                   Text(
                     '支持 .csv、.xlsx、.xls、.zip 格式（单文件最大 64MB），'
-                    '自动识别 UTF-8 / GBK / UTF-16LE 编码及内嵌/压缩包账单图片。'
+                    '自动兼容常见表格编码及内嵌或压缩包中的账单图片。'
                     '导入后可在「导入批次」中随时一键撤销整个批次。',
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),

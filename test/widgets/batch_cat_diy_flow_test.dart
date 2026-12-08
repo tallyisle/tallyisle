@@ -330,9 +330,13 @@ void main() {
       await tester.tap(find.text('钱包B').last);
       await settle(tester);
 
-      final addTagFinder = find.byKey(Key('batch-add-tag-$tagId'));
-      await tester.ensureVisible(addTagFinder);
-      await tester.tap(addTagFinder);
+      final addTagsPicker = find.byKey(const Key('batch-add-tags-picker'));
+      await tester.ensureVisible(addTagsPicker);
+      await tester.tap(addTagsPicker);
+      await settle(tester);
+      await tester.tap(find.byKey(Key('batch-add-tag-$tagId')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('tally-multiselect-confirm-btn')));
       await settle(tester);
 
       final applyBtn = find.byKey(const Key('batch-apply-edit-btn'));
@@ -472,7 +476,8 @@ void main() {
       await tester.tap(find.text('立即清理'));
       await settle(tester);
 
-      expect(find.textContaining('无用缓存 0 个'), findsOneWidget);
+      expect(find.textContaining('无用缓存'), findsNothing);
+      expect(find.byKey(const Key('bill-images-cleanup-btn')), findsNothing);
       final orphanExists = await tester.runAsync(
         () => File(p.join(attDir.path, 'orphan_extra.png')).exists(),
       );
@@ -544,7 +549,11 @@ void main() {
         },
       );
 
-      // 1. Test DiyToolbarSettingsPage
+      // 1. Test DiyToolbarSettingsPage (taller viewport to see all 3 sections clearly)
+      tester.view.physicalSize = const Size(800, 1100);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
       final attService = BillAttachmentService(db);
       await tester.pumpWidget(
         ProviderScope(
@@ -575,8 +584,13 @@ void main() {
 
       // Section headers, caption, and zero leading decorative icons.
       expect(find.text('工具栏项目（可拖拽排序）'), findsNothing);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('diy-toolbar-reorder-toggle-btn')),
+        160,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
       expect(find.text('工具栏项目'), findsOneWidget);
-      expect(find.text('账户与日期时间固定在工具栏最前常驻'), findsOneWidget);
       expect(find.byIcon(Icons.sell_outlined), findsNothing);
       expect(find.byIcon(Icons.photo_camera_back_outlined), findsNothing);
       expect(find.byIcon(Icons.donut_small_outlined), findsNothing);
@@ -595,6 +609,12 @@ void main() {
       Switch switchFor(String key) =>
           tester.widget<Switch>(find.byKey(Key('diy-switch-$key')));
 
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('diy-switch-tags')),
+        160,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
       expect(switchFor('tags').value, isTrue);
 
       // Seed custom date/time picker styles & default account in ti_preference and ensure UI setEnabled & moveSortableItem preserve them.
@@ -704,18 +724,16 @@ void main() {
       await settle(tester);
       expect(switchFor('auto_select_first_cat').value, isTrue);
 
-      // Budget hint is a merged TallyValueNavRow pushing inline TallyOptionListPage.
+      // Budget hint is a merged TallyValueNavRow opening option sheet/dialog.
       final budgetHintRow = find.byKey(
         const Key('setting_show_record_budget_hint_switch'),
       );
-      await tester.scrollUntilVisible(
-        budgetHintRow,
-        160,
-        scrollable: find.byType(Scrollable).first,
-      );
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, 3000));
+      await settle(tester);
+      await tester.ensureVisible(budgetHintRow);
       await settle(tester);
       expect(budgetHintRow, findsOneWidget);
-      expect(find.text('预算提示'), findsOneWidget);
+      expect(find.text('记账页预算提示'), findsOneWidget);
       await tester.tap(budgetHintRow);
       await settle(tester);
       await tester.tap(find.byKey(const Key('budget_hint_option_yearly')));
@@ -773,7 +791,11 @@ void main() {
 
       await tester.tap(find.byKey(const Key('diy-toolbar-reset-btn')));
       await settle(tester);
-      await tester.drag(find.byType(Scrollable).first, const Offset(0, 3000));
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('diy-switch-tags')),
+        160,
+        scrollable: find.byType(Scrollable).first,
+      );
       await settle(tester);
       expect(switchFor('tags').value, isTrue);
 
@@ -804,7 +826,7 @@ void main() {
 
       await unmountCleanly(tester);
 
-      // 2. Test BillLocationEditorDialog
+      // 2. Test BillLocationEditorDialog via adaptive sheet/dialog (hides lat/lng inputs while preserving existing coordinates)
       BillLocationInfo? editedLocation;
       await tester.pumpWidget(
         MaterialApp(
@@ -813,9 +835,13 @@ void main() {
               body: ElevatedButton(
                 key: const Key('open-loc-editor'),
                 onPressed: () async {
-                  editedLocation = await showDialog<BillLocationInfo>(
-                    context: ctx,
-                    builder: (_) => const BillLocationEditorDialog(),
+                  editedLocation = await showBillLocationEditorSheetOrDialog(
+                    ctx,
+                    initial: BillLocationInfo(
+                      simpleName: '旧地点',
+                      latitude: 31.24,
+                      longitude: 121.49,
+                    ),
                   );
                 },
                 child: const Text('编辑地点'),
@@ -826,13 +852,14 @@ void main() {
       );
       await tester.tap(find.byKey(const Key('open-loc-editor')));
       await tester.pumpAndSettle();
+      expect(find.byKey(const Key('loc-latitude')), findsNothing);
+      expect(find.byKey(const Key('loc-longitude')), findsNothing);
       await tester.enterText(find.byKey(const Key('loc-simple-name')), '外滩');
-      await tester.enterText(find.byKey(const Key('loc-latitude')), '31.24');
-      await tester.enterText(find.byKey(const Key('loc-longitude')), '121.49');
       await tester.tap(find.byKey(const Key('loc-save-btn')));
       await tester.pumpAndSettle();
       expect(editedLocation?.simpleName, '外滩');
       expect(editedLocation?.latitude, 31.24);
+      expect(editedLocation?.longitude, 121.49);
 
       // 3. Test RecordReceiptDialog
       await tester.pumpWidget(

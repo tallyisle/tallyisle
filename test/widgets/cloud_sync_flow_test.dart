@@ -779,6 +779,15 @@ void main() {
       expect(savedCloud.scheduleIntervalMinutes, 360);
       expect(savedCloud.autoSyncEnabled, isTrue);
 
+      // 2b. Configure Cloud Auto-Backup keepCount (30 份) in dedicated 云端自动备份 section
+      expect(find.text('云端自动备份'), findsOneWidget);
+      await selectInlineOption(
+        const Key('cloud_backup_keep_count_selector'),
+        '30 份',
+      );
+      final savedS3AfterKeep = (await tester.runAsync(service.getS3Config))!;
+      expect(savedS3AfterKeep.keepCount, 30);
+
       // 3. Configure Local Auto-Backup keepCount (20 份), toggle startup/exit switches, and select 15 分钟 + 12 小时 inline
       await selectInlineOption(
         const Key('local_backup_keep_count_selector'),

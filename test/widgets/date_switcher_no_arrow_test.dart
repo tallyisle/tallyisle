@@ -14,6 +14,7 @@ import 'package:tallyisle/features/automation/automation_providers.dart'
     show autoBillDraftCountProvider;
 import 'package:tallyisle/features/budget/budget_page.dart';
 import 'package:tallyisle/features/calendar/calendar_page.dart';
+import 'package:tallyisle/features/common/common.dart';
 import 'package:tallyisle/features/reminder/reminder_providers.dart';
 import 'package:tallyisle/features/stats/annual_report_page.dart';
 import 'package:tallyisle/features/stats/category_stats_page.dart';
@@ -46,13 +47,22 @@ void _expectNoDropdownArrowInside(Finder triggerFinder) {
   }
 }
 
-void _expectTitleFont18W600(WidgetTester tester, Finder textFinder) {
+void _expectTitleFont20W600(WidgetTester tester, Finder textFinder) {
   expect(textFinder, findsOneWidget);
   final textWidget = tester.widget<Text>(textFinder);
   final style =
       textWidget.style ?? DefaultTextStyle.of(tester.element(textFinder)).style;
-  expect(style.fontSize, 18.0);
+  expect(style.fontSize, 20.0);
   expect(style.fontWeight, FontWeight.w600);
+}
+
+void _expectCapsuleFreePeriodButton(WidgetTester tester, Finder triggerFinder) {
+  expect(triggerFinder, findsOneWidget);
+  expect(tester.widget(triggerFinder), isA<TallyTopBarPeriodButton>());
+  final material = tester.widget<Material>(
+    find.descendant(of: triggerFinder, matching: find.byType(Material)).first,
+  );
+  expect(material.color, Colors.transparent);
 }
 
 Future<void> _verifyYearMonthPickerOpensAndToggles(
@@ -87,7 +97,7 @@ void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
 
   testWidgets(
-    'Home & Stats top-bar book/period switchers (mobile, medium desktop, expanded desktop) and YearMonthPickerDialog have zero dropdown/chevron arrows and use 18sp w600 titles',
+    'Home & Stats top-bar book/period switchers (mobile, medium desktop, expanded desktop) and YearMonthPickerDialog have zero dropdown/chevron arrows, capsule-free period buttons, and 20sp w600 titles',
     (tester) async {
       final db = AppDatabase(NativeDatabase.memory());
       final reminderScheduler = InMemoryReminderScheduler();
@@ -130,26 +140,34 @@ void main() {
         );
         await _settle(tester);
 
-        // 1. Mobile HomePage: book-picker & home-period-picker-trigger have ZERO dropdown/chevron arrows, 18sp w600 title.
+        // 1. Mobile HomePage: book-picker & home-period-picker-trigger have ZERO dropdown/chevron arrows, capsule-free period button, 20sp w600 title.
         final bookPicker = find.byKey(const Key('book-picker'));
         _expectNoDropdownArrowInside(bookPicker);
-        _expectTitleFont18W600(
+        _expectTitleFont20W600(
           tester,
           find.descendant(of: bookPicker, matching: find.byType(Text)),
+        );
+        _expectCapsuleFreePeriodButton(
+          tester,
+          find.byKey(const Key('home-period-picker-trigger')),
         );
         await _verifyYearMonthPickerOpensAndToggles(
           tester,
           find.byKey(const Key('home-period-picker-trigger')),
         );
 
-        // 2. Mobile StatsPage: stats-book-switcher & stats-period-picker-trigger have ZERO dropdown/chevron arrows, 18sp w600 title.
+        // 2. Mobile StatsPage: stats-book-switcher & stats-period-picker-trigger have ZERO dropdown/chevron arrows, capsule-free period button, 20sp w600 title.
         await tester.tap(find.text('统计'));
         await _settle(tester);
         final statsBookSwitcher = find.byKey(const Key('stats-book-switcher'));
         _expectNoDropdownArrowInside(statsBookSwitcher);
-        _expectTitleFont18W600(
+        _expectTitleFont20W600(
           tester,
           find.descendant(of: statsBookSwitcher, matching: find.byType(Text)),
+        );
+        _expectCapsuleFreePeriodButton(
+          tester,
+          find.byKey(const Key('stats-period-picker-trigger')),
         );
         await _verifyYearMonthPickerOpensAndToggles(
           tester,
@@ -163,12 +181,16 @@ void main() {
         setMode(() => forceDesktop = true);
         await _settle(tester);
         _expectNoDropdownArrowInside(find.byKey(const Key('book-picker')));
-        _expectTitleFont18W600(
+        _expectTitleFont20W600(
           tester,
           find.descendant(
             of: find.byKey(const Key('book-picker')),
             matching: find.byType(Text),
           ),
+        );
+        _expectCapsuleFreePeriodButton(
+          tester,
+          find.byKey(const Key('home-period-picker-trigger')),
         );
         await _verifyYearMonthPickerOpensAndToggles(
           tester,
@@ -178,7 +200,7 @@ void main() {
         // 4. Desktop expanded (HomePage & StatsPage).
         tester.view.physicalSize = const Size(1280, 800);
         await _settle(tester);
-        _expectTitleFont18W600(
+        _expectTitleFont20W600(
           tester,
           find.descendant(of: find.byType(AppBar), matching: find.text('账单明细')),
         );
@@ -189,7 +211,7 @@ void main() {
 
         await tester.tap(find.byKey(const Key('nav-slot-stats')));
         await _settle(tester);
-        _expectTitleFont18W600(
+        _expectTitleFont20W600(
           tester,
           find.descendant(of: find.byType(AppBar), matching: find.text('统计总览')),
         );

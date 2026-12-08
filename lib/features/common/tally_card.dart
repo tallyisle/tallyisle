@@ -19,6 +19,11 @@ const double kTallyCardRadius = 16.0;
 /// Corner radius of nested tonal sub-blocks inside a card.
 const double kTallyNestedRadius = 12.0;
 
+/// Primary top-bar title font size (`20sp`) shared by the 4 main tabs
+/// (`明细`, `统计`, `资产`, `更多`), while secondary pages keep `18sp` via
+/// [tallyAppBarTheme].
+const double kTallyMainTabTitleFontSize = 20.0;
+
 /// Default outer margin of a [TallyDailyRecordCard].
 const EdgeInsets kTallyDailyCardMargin = EdgeInsets.fromLTRB(
   kTallyPageHorizontalPadding,
@@ -151,6 +156,59 @@ class TallyTopBarPill extends StatelessWidget {
               style: theme.textTheme.labelLarge?.copyWith(
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
+                color: fg,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Capsule-free plain-text top-bar period trigger for main tabs (`明细` & `统计`).
+class TallyTopBarPeriodButton extends StatelessWidget {
+  const TallyTopBarPeriodButton({
+    super.key,
+    required this.label,
+    this.labelKey,
+    this.highlighted = false,
+    this.maxWidth = 148,
+    required this.onTap,
+  });
+
+  final String label;
+  final Key? labelKey;
+  final bool highlighted;
+  final double maxWidth;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final fg = highlighted ? scheme.primary : scheme.onSurfaceVariant;
+    final weight = highlighted ? FontWeight.w600 : FontWeight.w500;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(8),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            child: Text(
+              label,
+              key: labelKey,
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontSize: 15,
+                fontWeight: weight,
                 color: fg,
               ),
             ),

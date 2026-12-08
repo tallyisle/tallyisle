@@ -110,7 +110,7 @@ void main() {
     );
 
     testWidgets(
-      'Classic Gear Settings Icon: MePage renders Icons.settings_outlined in narrow mobile mode',
+      'Appearance Quick Icon: MePage renders Icons.checkroom_outlined in narrow mobile mode',
       (tester) async {
         final db = AppDatabase(NativeDatabase.memory());
         tester.view.physicalSize = const Size(390, 844);
@@ -130,35 +130,30 @@ void main() {
         );
         await settle(tester);
 
-        final mobileSettingsBtn = find.byKey(const Key('me-settings'));
-        expect(mobileSettingsBtn, findsOneWidget);
+        final mobileAppearanceBtn = find.byKey(const Key('me-appearance'));
+        expect(mobileAppearanceBtn, findsOneWidget);
+        expect(find.byKey(const Key('me-settings')), findsNothing);
         expect(
           find.descendant(
-            of: mobileSettingsBtn,
-            matching: find.byIcon(Icons.settings_outlined),
+            of: mobileAppearanceBtn,
+            matching: find.byIcon(Icons.checkroom_outlined),
           ),
           findsOneWidget,
         );
         expect(
           find.descendant(
-            of: mobileSettingsBtn,
-            matching: find.byIcon(Icons.display_settings_outlined),
+            of: mobileAppearanceBtn,
+            matching: find.byIcon(Icons.settings_outlined),
           ),
           findsNothing,
         );
-        expect(
-          find.descendant(
-            of: mobileSettingsBtn,
-            matching: find.byIcon(Icons.tune_outlined),
-          ),
-          findsNothing,
-        );
+        expect(find.byKey(const Key('me-diy-toolbar')), findsOneWidget);
         await disposeTreeAndDb(tester, db);
       },
     );
 
     testWidgets(
-      'Classic Gear Settings Icon: MePage renders Icons.settings_outlined -> settings_rounded in expanded desktop mode',
+      'Appearance Quick Icon: MePage renders Icons.checkroom_outlined and opens AppearanceSettingsSheet in expanded desktop mode',
       variant: TargetPlatformVariant.only(TargetPlatform.linux),
       (tester) async {
         final db = AppDatabase(NativeDatabase.memory());
@@ -179,39 +174,34 @@ void main() {
         );
         await settle(tester);
 
-        final desktopSettingsBtn = find.byKey(const Key('me-settings'));
-        expect(desktopSettingsBtn, findsOneWidget);
+        final desktopAppearanceBtn = find.byKey(const Key('me-appearance'));
+        expect(desktopAppearanceBtn, findsOneWidget);
+        expect(find.byKey(const Key('me-settings')), findsNothing);
         expect(
           find.descendant(
-            of: desktopSettingsBtn,
-            matching: find.byIcon(Icons.settings_outlined),
+            of: desktopAppearanceBtn,
+            matching: find.byIcon(Icons.checkroom_outlined),
           ),
           findsOneWidget,
         );
         expect(
           find.descendant(
-            of: desktopSettingsBtn,
-            matching: find.byIcon(Icons.display_settings_outlined),
-          ),
-          findsNothing,
-        );
-        expect(
-          find.descendant(
-            of: desktopSettingsBtn,
-            matching: find.byIcon(Icons.tune_outlined),
+            of: desktopAppearanceBtn,
+            matching: find.byIcon(Icons.settings_outlined),
           ),
           findsNothing,
         );
 
-        await tester.tap(desktopSettingsBtn);
+        await tester.tap(desktopAppearanceBtn);
         await settle(tester);
         expect(
-          find.descendant(
-            of: desktopSettingsBtn,
-            matching: find.byIcon(Icons.settings_rounded),
-          ),
+          find.byKey(const Key('appearance_settings_sheet')),
           findsOneWidget,
         );
+        Navigator.of(
+          tester.element(find.byKey(const Key('appearance_settings_sheet'))),
+        ).pop();
+        await settle(tester);
         await disposeTreeAndDb(tester, db);
       },
     );

@@ -392,7 +392,7 @@ void main() {
     );
 
     testWidgets(
-      'DiyToolbarSettingsPage renders record budget hint controls with zero overflow at 360x640 and 1.2x text scale, and SettingsPage omits them',
+      'DiyToolbarSettingsPage and backward-compatible SettingsPage render record budget hint controls with zero overflow at 360x640 and 1.2x text scale',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(360, 640));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -430,7 +430,7 @@ void main() {
         expect(find.text('优先显示月预算，未设月预算时自动回退年预算'), findsOneWidget);
         expect(tester.takeException(), isNull);
 
-        // Push into inline budget hint options sub-page -> zero overflow at 360x640 @ 1.2x
+        // Open adaptive budget hint options sheet -> zero overflow at 360x640 @ 1.2x
         await tester.tap(hintRow);
         await settle(tester);
         expect(find.byKey(const Key('budget_hint_option_off')), findsOneWidget);
@@ -439,8 +439,10 @@ void main() {
           findsOneWidget,
         );
         expect(tester.takeException(), isNull);
+        await tester.tap(find.byKey(const Key('budget_hint_option_auto')));
+        await settle(tester);
 
-        // SettingsPage no longer hosts record budget hint controls.
+        // Legacy SettingsPage delegates directly to DiyToolbarSettingsPage ("记账偏好").
         await tester.pumpWidget(
           ProviderScope(
             retry: (_, _) => null,
@@ -449,9 +451,10 @@ void main() {
           ),
         );
         await settle(tester);
+        expect(find.text('记账偏好'), findsOneWidget);
         expect(
           find.byKey(const Key('setting_show_record_budget_hint_switch')),
-          findsNothing,
+          findsOneWidget,
         );
         expect(
           find.byKey(const Key('setting_record_budget_mode_segmented')),

@@ -572,17 +572,7 @@ class _BankCardTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final tint = parseCardColorOrNull(card.cardColor);
-    final luhn = inspectCardLuhn(card.cardNo);
-    final luhnBgColor = luhn.passesLuhn
-        ? (isDark
-              ? Colors.green.shade900.withValues(alpha: 0.45)
-              : Colors.green.withValues(alpha: 0.14))
-        : theme.colorScheme.surfaceContainerHighest;
-    final luhnFgColor = luhn.passesLuhn
-        ? (isDark ? Colors.green.shade300 : Colors.green.shade700)
-        : theme.colorScheme.onSurfaceVariant;
     final displayNumber = masked
         ? formatCardNumberMasked(card.cardNo)
         : formatCardNumberGrouped(card.cardNo);
@@ -605,81 +595,50 @@ class _BankCardTile extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SizedBox(
-              width: double.infinity,
-              child: Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (dragHandle != null) ...[
-                        dragHandle!,
-                        const SizedBox(width: 6),
-                      ],
-                      BankCardIconAvatar(
-                        key: _scopedKey('bank_card_avatar_${card.id}'),
-                        cardColorMeta: card.cardColor,
-                        cardName: card.cardName,
-                        cardType: card.cardType,
-                        size: 30,
-                      ),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          card.cardName,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: tallyNestedSurfaceColor(theme.colorScheme),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          BankCardType.labelOf(card.cardType),
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                      Container(
-                        key: _scopedKey('card_luhn_badge_${card.id}'),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: luhnBgColor,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          luhn.passesLuhn ? 'Luhn 校验通过' : '非标准校验号',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: luhnFgColor,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+            Row(
+              children: [
+                if (dragHandle != null) ...[
+                  dragHandle!,
+                  const SizedBox(width: 6),
                 ],
-              ),
+                BankCardIconAvatar(
+                  key: _scopedKey('bank_card_avatar_${card.id}'),
+                  cardColorMeta: card.cardColor,
+                  cardName: card.cardName,
+                  cardType: card.cardType,
+                  size: 30,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    card.cardName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: tallyNestedSurfaceColor(theme.colorScheme),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    BankCardType.labelOf(card.cardType),
+                    maxLines: 1,
+                    softWrap: false,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 8),
             Row(

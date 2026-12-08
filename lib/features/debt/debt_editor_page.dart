@@ -364,14 +364,37 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
                                 ),
                               )
                             else
-                              TallyFormTile(
-                                title: '借贷方向',
-                                trailing: Chip(
-                                  label: Text(
-                                    _subType == AssetType.debtBorrow
-                                        ? '借入（应付）'
-                                        : '借出（应收）',
-                                  ),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 2,
+                                  vertical: 4,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Text(
+                                      '借贷方向',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.copyWith(
+                                            color: Theme.of(
+                                              context,
+                                            ).colorScheme.onSurfaceVariant,
+                                          ),
+                                    ),
+                                    const Spacer(),
+                                    Text(
+                                      _subType == AssetType.debtBorrow
+                                          ? '借入（应付）'
+                                          : '借出（应收）',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             TextField(
@@ -487,44 +510,24 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
                           title: '账本与日期',
                           spacing: 12,
                           children: [
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '关联账本',
-                                  style: Theme.of(context).textTheme.labelLarge,
-                                ),
-                                const SizedBox(height: 8),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 8,
-                                  children: [
-                                    for (final b in books)
-                                      FilterChip(
-                                        key: Key('debt_book_chip_${b.id}'),
-                                        label: Text(b.name),
-                                        selected: _selectedBookIds.contains(
-                                          b.id,
-                                        ),
-                                        onSelected: _busy
-                                            ? null
-                                            : (selected) {
-                                                setState(() {
-                                                  if (selected) {
-                                                    _selectedBookIds.add(b.id);
-                                                  } else if (_selectedBookIds
-                                                          .length >
-                                                      1) {
-                                                    _selectedBookIds.remove(
-                                                      b.id,
-                                                    );
-                                                  }
-                                                });
-                                              },
-                                      ),
-                                  ],
-                                ),
+                            TallyMultiSelectField<int>(
+                              key: const Key('debt_books_picker'),
+                              label: '关联账本',
+                              placeholder: '请选择账本',
+                              enabled: !_busy && books.isNotEmpty,
+                              values: _selectedBookIds,
+                              options: [
+                                for (final b in books)
+                                  TallySelectOption<int>(
+                                    value: b.id,
+                                    label: b.name,
+                                    optionKey: Key('debt_book_chip_${b.id}'),
+                                  ),
                               ],
+                              onChanged: (next) {
+                                if (next.isEmpty) return;
+                                setState(() => _selectedBookIds = next);
+                              },
                             ),
                             TallyFormTile(
                               tileKey: const Key('debt_start_date_tile'),

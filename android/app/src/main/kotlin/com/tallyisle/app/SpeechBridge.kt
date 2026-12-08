@@ -38,6 +38,9 @@ class SpeechBridge(private val activity: Activity) {
     private var speechRecognizer: SpeechRecognizer? = null
     private var lastPartialText: String = ""
     private var sttActive = false
+    private var recognizerReady = false
+    private var speechBegun = false
+    private var stopSafetyRunnable: Runnable? = null
     private val sessionGen = AtomicLong(0L)
 
     private var pendingPermissionContinuation: ((Boolean) -> Unit)? = null
@@ -123,16 +126,48 @@ class SpeechBridge(private val activity: Activity) {
                     ),
                 )
             }
+            "requestPermission" -> {
+                ensureAudioPermission { granted ->
+                    result.success(granted)
+                }
+            }
             "startListening" -> {
                 val locale = call.argument<String>("locale")?.trim()
                     ?.takeIf { it.isNotEmpty() } ?: "zh-CN"
                 startListening(locale, result)
             }
             "stopListening" -> {
+                val expectedGen = sessionGen.get()
                 mainHandler.post {
-                    try {
-                        speechRecognizer?.stopListening()
-                    } catch (_: Throwable) {
+                    clearStopSafetyRunnableOnMain()
+                    if (sttActive && expectedGen == sessionGen.get()) {
+                        if (!recognizerReady) {
+                            sttActive = false
+                            val finalText = lastPartialText
+                            lastPartialText = ""
+                            destroyRecognizerOnMain()
+                            channel?.invokeMethod("onSpeechFinal", mapOf("text" to finalText))
+                        } else {
+                            try {
+                                speechRecognizer?.stopListening()
+                            } catch (_: Throwable) {
+                            }
+                            val safetyTask = Runnable {
+                                stopSafetyRunnable = null
+                                if (sttActive && expectedGen == sessionGen.get()) {
+                                    sttActive = false
+                                    val fallbackText = lastPartialText
+                                    lastPartialText = ""
+                                    destroyRecognizerOnMain()
+                                    channel?.invokeMethod(
+                                        "onSpeechFinal",
+                                        mapOf("text" to fallbackText),
+                                    )
+                                }
+                            }
+                            stopSafetyRunnable = safetyTask
+                            mainHandler.postDelayed(safetyTask, STOP_SAFETY_TIMEOUT_MS)
+                        }
                     }
                     result.success(null)
                 }
@@ -200,13 +235,24 @@ class SpeechBridge(private val activity: Activity) {
                 cancelWavInternal(bumpGen = false)
                 destroyRecognizerOnMain()
                 lastPartialText = ""
+                recognizerReady = false
+                speechBegun = false
                 try {
                     val recognizer = SpeechRecognizer.createSpeechRecognizer(activity)
                     speechRecognizer = recognizer
                     sttActive = true
                     recognizer.setRecognitionListener(object : RecognitionListener {
-                        override fun onReadyForSpeech(params: Bundle?) {}
-                        override fun onBeginningOfSpeech() {}
+                        override fun onReadyForSpeech(params: Bundle?) {
+                            if (!sttActive || myGen != sessionGen.get()) return
+                            recognizerReady = true
+                        }
+
+                        override fun onBeginningOfSpeech() {
+                            if (!sttActive || myGen != sessionGen.get()) return
+                            recognizerReady = true
+                            speechBegun = true
+                        }
+
                         override fun onRmsChanged(rmsdB: Float) {}
                         override fun onBufferReceived(buffer: ByteArray?) {}
                         override fun onEndOfSpeech() {}
@@ -214,6 +260,8 @@ class SpeechBridge(private val activity: Activity) {
 
                         override fun onPartialResults(partialResults: Bundle?) {
                             if (!sttActive || myGen != sessionGen.get()) return
+                            recognizerReady = true
+                            speechBegun = true
                             val list = partialResults
                                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             val text = list?.firstOrNull()?.trim().orEmpty()
@@ -226,43 +274,40 @@ class SpeechBridge(private val activity: Activity) {
                         override fun onResults(results: Bundle?) {
                             if (!sttActive || myGen != sessionGen.get()) return
                             sttActive = false
+                            clearStopSafetyRunnableOnMain()
                             val list = results
                                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             val text = list?.firstOrNull()?.trim()
                                 ?.takeIf { it.isNotEmpty() } ?: lastPartialText
+                            lastPartialText = ""
                             channel?.invokeMethod("onSpeechFinal", mapOf("text" to text))
+                            destroyRecognizerOnMain()
                         }
 
                         override fun onError(error: Int) {
                             if (!sttActive || myGen != sessionGen.get()) return
                             sttActive = false
+                            clearStopSafetyRunnableOnMain()
+                            val partial = lastPartialText
+                            lastPartialText = ""
                             if ((error == SpeechRecognizer.ERROR_NO_MATCH ||
-                                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
-                                lastPartialText.isNotEmpty()
+                                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                                    (error == SpeechRecognizer.ERROR_CLIENT && speechBegun)) &&
+                                partial.isNotEmpty()
                             ) {
                                 channel?.invokeMethod(
                                     "onSpeechFinal",
-                                    mapOf("text" to lastPartialText),
+                                    mapOf("text" to partial),
                                 )
+                                destroyRecognizerOnMain()
                                 return
                             }
-                            val message = when (error) {
-                                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
-                                    "未获得麦克风权限，请在系统设置中授权"
-                                SpeechRecognizer.ERROR_AUDIO ->
-                                    "麦克风采音异常，请检查录音设备"
-                                SpeechRecognizer.ERROR_NO_MATCH,
-                                SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
-                                    "未听到清晰语音，请靠近麦克风再试一次"
-                                SpeechRecognizer.ERROR_NETWORK,
-                                SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-                                    "系统语音服务需要网络或离线语音包支持"
-                                else -> "语音识别未完成，请重试"
-                            }
+                            val (code, message) = mapSpeechError(error)
                             channel?.invokeMethod(
                                 "onSpeechError",
-                                mapOf("code" to "ERROR_$error", "message" to message),
+                                mapOf("code" to code, "message" to message),
                             )
+                            destroyRecognizerOnMain()
                         }
                     })
                     val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -297,6 +342,12 @@ class SpeechBridge(private val activity: Activity) {
         }
     }
 
+    private fun clearStopSafetyRunnableOnMain() {
+        val pending = stopSafetyRunnable ?: return
+        stopSafetyRunnable = null
+        mainHandler.removeCallbacks(pending)
+    }
+
     private fun cancelSpeechInternal(bumpGen: Boolean = true) {
         if (bumpGen) {
             sessionGen.incrementAndGet()
@@ -309,6 +360,9 @@ class SpeechBridge(private val activity: Activity) {
     }
 
     private fun destroyRecognizerOnMain() {
+        clearStopSafetyRunnableOnMain()
+        recognizerReady = false
+        speechBegun = false
         val rec = speechRecognizer ?: return
         speechRecognizer = null
         try {
@@ -522,8 +576,38 @@ class SpeechBridge(private val activity: Activity) {
     companion object {
         const val CHANNEL_NAME = "com.tallyisle/speech"
         const val REQUEST_RECORD_AUDIO = 4102
+        private const val STOP_SAFETY_TIMEOUT_MS = 1500L
         private const val SAMPLE_RATE_HZ = 16000
         private const val MIN_VALID_PCM_BYTES = 3200
         private const val MAX_PCM_BYTES = SAMPLE_RATE_HZ * 2 * 60
+
+        private const val ERROR_TOO_MANY_REQUESTS = 10
+        private const val ERROR_SERVER_DISCONNECTED = 11
+        private const val ERROR_LANGUAGE_NOT_SUPPORTED = 12
+        private const val ERROR_LANGUAGE_UNAVAILABLE = 13
+
+        internal fun mapSpeechError(error: Int): Pair<String, String> = when (error) {
+            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                "PERMISSION_DENIED" to "未获得麦克风权限，请在系统设置中授权"
+            SpeechRecognizer.ERROR_AUDIO ->
+                "AUDIO_ERROR" to "麦克风采音异常，请检查录音设备"
+            SpeechRecognizer.ERROR_NO_MATCH,
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                "NO_SPEECH" to "未听到清晰语音，请靠近麦克风再试一次"
+            SpeechRecognizer.ERROR_NETWORK,
+            SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                "NETWORK_REQUIRED" to "系统语音服务需要联网或离线语音包，也可在识别设置中切换自定义语音接口"
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+            ERROR_TOO_MANY_REQUESTS ->
+                "SERVICE_BUSY" to "系统语音服务正忙，请稍候重试或在识别设置中切换自定义语音接口"
+            SpeechRecognizer.ERROR_CLIENT,
+            SpeechRecognizer.ERROR_SERVER,
+            ERROR_SERVER_DISCONNECTED,
+            ERROR_LANGUAGE_NOT_SUPPORTED,
+            ERROR_LANGUAGE_UNAVAILABLE ->
+                "SERVICE_UNAVAILABLE" to "当前系统语音服务暂不可用或受系统限制，可在识别设置中配置自定义语音接口"
+            else ->
+                "SERVICE_UNAVAILABLE" to "当前系统语音服务暂不可用或受系统限制，可在识别设置中配置自定义语音接口"
+        }
     }
 }

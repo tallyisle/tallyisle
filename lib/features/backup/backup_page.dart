@@ -53,7 +53,7 @@ Future<SyncConflictResolution?> showCloudSyncConflictResolutionDialog(
       conflict?.conflictBackupFileName ??
       fallbackBackupFileName ??
       cursor?.lastConflictFileName ??
-      'conflict_*.tally';
+      '本机冲突快照';
 
   return showTallyAdaptiveSheetOrDialog<SyncConflictResolution?>(
     context: context,
@@ -522,6 +522,18 @@ class _BackupPageState extends ConsumerState<BackupPage>
     }
   }
 
+  Future<void> _updateCloudBackupKeepCount(int keepCount) async {
+    try {
+      final service = await ref.read(tallyBackupServiceProvider.future);
+      await service.setCloudBackupKeepCount(keepCount);
+      ref
+        ..invalidate(webDavConfigProvider)
+        ..invalidate(s3ConfigProvider);
+    } catch (e) {
+      _showMessage(safeMessage(e));
+    }
+  }
+
   Future<void> _openWebDavConfig(WebDavConfig current) async {
     final changed = await pushDesktopModalOrMaterialRoute<bool>(
       context,
@@ -824,7 +836,7 @@ class _BackupPageState extends ConsumerState<BackupPage>
     final ok = await confirm(
       context,
       title: '确认从文件恢复？',
-      message: '将先校验「${selected.name}」完整性，校验通过后覆盖当前全部 22 张业务数据表。',
+      message: '将先校验「${selected.name}」完整性，校验通过后覆盖当前全部账务与配置数据。',
       ok: '确认恢复',
     );
     if (!ok || !mounted) return;
@@ -1343,6 +1355,7 @@ class _BackupPageState extends ConsumerState<BackupPage>
         onUpdateCloudSyncTriggers: _updateCloudSyncTriggers,
         onUpdateLocalAutoBackupPolicy: _updateLocalAutoBackupPolicy,
         onToggleAutoBackup: _toggleAutoBackup,
+        onUpdateCloudBackupKeepCount: _updateCloudBackupKeepCount,
       ),
     );
   }
@@ -1873,76 +1886,104 @@ class _BackupPageState extends ConsumerState<BackupPage>
                                 canOpenFolder: canOpenExternalDir,
                               ),
                               const SizedBox(height: 10),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: TallySoftButton(
-                                      key: const Key(
-                                        'local_backup_create_button',
-                                      ),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 10,
-                                      ),
-                                      onPressed: effectiveBusy
-                                          ? null
-                                          : _handleCreateLocalBackup,
-                                      child: _singleLineText('新建备份'),
+                              Builder(
+                                builder: (context) {
+                                  final isNarrow =
+                                      MediaQuery.sizeOf(context).width < 420;
+                                  final showShare =
+                                      !isDesktop || canShareExternal;
+                                  final createBtn = TallySoftButton(
+                                    key: const Key(
+                                      'local_backup_create_button',
                                     ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Expanded(
-                                    child: TallySoftButton(
-                                      key: const Key(
-                                        'local_backup_import_button',
-                                      ),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 10,
-                                      ),
-                                      onPressed: effectiveBusy
-                                          ? null
-                                          : _handleImportAndRestore,
-                                      child: _singleLineText('导入恢复'),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 10,
                                     ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Expanded(
-                                    child: TallySoftButton(
-                                      key: const Key(
-                                        'local_backup_export_button',
-                                      ),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 10,
-                                      ),
-                                      onPressed:
-                                          !effectiveBusy && canSaveExternal
-                                          ? _handleExportSaveAs
-                                          : null,
-                                      child: _singleLineText('导出文件'),
+                                    onPressed: effectiveBusy
+                                        ? null
+                                        : _handleCreateLocalBackup,
+                                    child: _singleLineText('新建备份'),
+                                  );
+                                  final importBtn = TallySoftButton(
+                                    key: const Key(
+                                      'local_backup_import_button',
                                     ),
-                                  ),
-                                  if (!isDesktop || canShareExternal) ...[
-                                    const SizedBox(width: 6),
-                                    Expanded(
-                                      child: TallySoftButton(
-                                        key: const Key(
-                                          'local_backup_share_button',
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 10,
+                                    ),
+                                    onPressed: effectiveBusy
+                                        ? null
+                                        : _handleImportAndRestore,
+                                    child: _singleLineText('导入恢复'),
+                                  );
+                                  final exportBtn = TallySoftButton(
+                                    key: const Key(
+                                      'local_backup_export_button',
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 10,
+                                    ),
+                                    onPressed: !effectiveBusy && canSaveExternal
+                                        ? _handleExportSaveAs
+                                        : null,
+                                    child: _singleLineText('导出文件'),
+                                  );
+                                  final shareBtn = showShare
+                                      ? TallySoftButton(
+                                          key: const Key(
+                                            'local_backup_share_button',
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 10,
+                                          ),
+                                          onPressed:
+                                              !effectiveBusy && canShareExternal
+                                              ? _handleShareBackup
+                                              : null,
+                                          child: _singleLineText('系统分享'),
+                                        )
+                                      : null;
+                                  if (isNarrow) {
+                                    return Column(
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(child: createBtn),
+                                            const SizedBox(width: 8),
+                                            Expanded(child: importBtn),
+                                          ],
                                         ),
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 6,
-                                          vertical: 10,
+                                        const SizedBox(height: 8),
+                                        Row(
+                                          children: [
+                                            Expanded(child: exportBtn),
+                                            if (shareBtn != null) ...[
+                                              const SizedBox(width: 8),
+                                              Expanded(child: shareBtn),
+                                            ],
+                                          ],
                                         ),
-                                        onPressed:
-                                            !effectiveBusy && canShareExternal
-                                            ? _handleShareBackup
-                                            : null,
-                                        child: _singleLineText('系统分享'),
-                                      ),
-                                    ),
-                                  ],
-                                ],
+                                      ],
+                                    );
+                                  }
+                                  return Row(
+                                    children: [
+                                      Expanded(child: createBtn),
+                                      const SizedBox(width: 6),
+                                      Expanded(child: importBtn),
+                                      const SizedBox(width: 6),
+                                      Expanded(child: exportBtn),
+                                      if (shareBtn != null) ...[
+                                        const SizedBox(width: 6),
+                                        Expanded(child: shareBtn),
+                                      ],
+                                    ],
+                                  );
+                                },
                               ),
                               const SizedBox(height: 10),
                               localListAsync.when(
@@ -2097,78 +2138,150 @@ class _BackupPageState extends ConsumerState<BackupPage>
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: Wrap(
-                                        spacing: 6,
-                                        runSpacing: 4,
+                                Builder(
+                                  builder: (context) {
+                                    final isNarrow =
+                                        MediaQuery.sizeOf(context).width < 420;
+                                    final statusPill = _TonalPill(
+                                      key: const Key('webdav_status_badge'),
+                                      label: activeBadgeText,
+                                      backgroundColor: isActiveCloudReady
+                                          ? scheme.primaryContainer
+                                          : scheme.surfaceContainerHighest,
+                                      foregroundColor: isActiveCloudReady
+                                          ? scheme.onPrimaryContainer
+                                          : scheme.onSurfaceVariant,
+                                    );
+                                    final uploadBtn = TallySoftButton(
+                                      key: const Key(
+                                        'webdav_backup_now_button',
+                                      ),
+                                      compact: !isNarrow,
+                                      padding: isNarrow
+                                          ? const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 9,
+                                            )
+                                          : null,
+                                      onPressed:
+                                          !effectiveBusy && isActiveCloudReady
+                                          ? () => _handleCloudBackupUpload(
+                                              activeBackend,
+                                            )
+                                          : null,
+                                      child: _singleLineText('立即云备份'),
+                                    );
+                                    final refreshBtn = TallySoftButton(
+                                      key: const Key('webdav_refresh_button'),
+                                      compact: !isNarrow,
+                                      padding: isNarrow
+                                          ? const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 9,
+                                            )
+                                          : null,
+                                      onPressed:
+                                          !effectiveBusy && isActiveCloudReady
+                                          ? _refreshAfterBackupChange
+                                          : null,
+                                      child: _singleLineText('刷新'),
+                                    );
+                                    if (isNarrow) {
+                                      return Column(
                                         crossAxisAlignment:
-                                            WrapCrossAlignment.center,
+                                            CrossAxisAlignment.start,
                                         children: [
-                                          Text('云端历史备份', style: titleStyle),
-                                          _TonalPill(
-                                            key: const Key(
-                                              'webdav_status_badge',
+                                          Row(
+                                            children: [
+                                              Flexible(
+                                                child: Text(
+                                                  '云端历史备份',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: titleStyle,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 8),
+                                              statusPill,
+                                            ],
+                                          ),
+                                          if (activeCloudSubtitle
+                                              .isNotEmpty) ...[
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              activeCloudSubtitle,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: theme.textTheme.bodySmall
+                                                  ?.copyWith(
+                                                    color:
+                                                        scheme.onSurfaceVariant,
+                                                  ),
                                             ),
-                                            label: activeBadgeText,
-                                            backgroundColor: isActiveCloudReady
-                                                ? scheme.primaryContainer
-                                                : scheme
-                                                      .surfaceContainerHighest,
-                                            foregroundColor: isActiveCloudReady
-                                                ? scheme.onPrimaryContainer
-                                                : scheme.onSurfaceVariant,
+                                          ],
+                                          const SizedBox(height: 10),
+                                          Row(
+                                            children: [
+                                              Expanded(child: uploadBtn),
+                                              const SizedBox(width: 8),
+                                              Expanded(child: refreshBtn),
+                                            ],
                                           ),
                                         ],
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Row(
-                                      mainAxisSize: MainAxisSize.min,
+                                      );
+                                    }
+                                    return Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       children: [
-                                        TallySoftButton(
-                                          key: const Key(
-                                            'webdav_backup_now_button',
-                                          ),
-                                          compact: true,
-                                          onPressed:
-                                              !effectiveBusy &&
-                                                  isActiveCloudReady
-                                              ? () => _handleCloudBackupUpload(
-                                                  activeBackend,
-                                                )
-                                              : null,
-                                          child: _singleLineText('立即云备份'),
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Row(
+                                                children: [
+                                                  Flexible(
+                                                    child: Text(
+                                                      '云端历史备份',
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: titleStyle,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 8),
+                                                  statusPill,
+                                                ],
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                uploadBtn,
+                                                const SizedBox(width: 6),
+                                                refreshBtn,
+                                              ],
+                                            ),
+                                          ],
                                         ),
-                                        const SizedBox(width: 6),
-                                        TallySoftButton(
-                                          key: const Key(
-                                            'webdav_refresh_button',
+                                        if (activeCloudSubtitle.isNotEmpty) ...[
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            activeCloudSubtitle,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: theme.textTheme.bodySmall
+                                                ?.copyWith(
+                                                  color:
+                                                      scheme.onSurfaceVariant,
+                                                ),
                                           ),
-                                          compact: true,
-                                          onPressed:
-                                              !effectiveBusy &&
-                                                  isActiveCloudReady
-                                              ? _refreshAfterBackupChange
-                                              : null,
-                                          child: _singleLineText('刷新'),
-                                        ),
+                                        ],
                                       ],
-                                    ),
-                                  ],
+                                    );
+                                  },
                                 ),
-                                if (activeCloudSubtitle.isNotEmpty) ...[
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    activeCloudSubtitle,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.bodySmall?.copyWith(
-                                      color: scheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ],
                                 const SizedBox(height: 10),
                                 if (!isActiveCloudReady)
                                   Padding(
@@ -2386,7 +2499,10 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
     required this.onUpdateCloudSyncTriggers,
     required this.onUpdateLocalAutoBackupPolicy,
     required this.onToggleAutoBackup,
+    required this.onUpdateCloudBackupKeepCount,
   });
+
+  static const List<int> _cloudKeepCountChoices = <int>[5, 10, 20, 30, 50];
 
   final bool isDesktop;
   final bool isPageBusy;
@@ -2407,6 +2523,7 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
   final Future<void> Function(LocalAutoBackupPolicy nextPolicy)
   onUpdateLocalAutoBackupPolicy;
   final Future<void> Function(bool value) onToggleAutoBackup;
+  final Future<void> Function(int keepCount) onUpdateCloudBackupKeepCount;
 
   static String _formatIntervalMinutes(int minutes) {
     if (minutes >= 60 && minutes % 60 == 0) {
@@ -2435,7 +2552,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
     final effectiveIsDesktop = isDesktop || DesktopAdaptive.isDesktop(context);
 
     final davConfig = ref
@@ -2466,6 +2582,13 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
       CloudBackendType.webdav => davConfig.autoBackupEnabled,
       CloudBackendType.none => false,
     };
+    final rawCloudKeepCount = switch (activeBackend) {
+      CloudBackendType.s3 => s3Config.keepCount,
+      CloudBackendType.webdav || CloudBackendType.none => davConfig.keepCount,
+    };
+    final activeCloudKeepCount = rawCloudKeepCount > 0
+        ? rawCloudKeepCount
+        : defaultWebDavKeepCount;
     final showCloudSubTriggers =
         isActiveCloudReady && syncSettings.autoSyncEnabled;
 
@@ -2476,51 +2599,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            key: const Key('cloud_sync_single_device_notice'),
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: isDark
-                  ? scheme.tertiaryContainer.withValues(alpha: 0.34)
-                  : scheme.tertiaryContainer.withValues(alpha: 0.62),
-              borderRadius: BorderRadius.circular(kTallyNestedRadius),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(
-                  Icons.info_outline_rounded,
-                  size: 18,
-                  color: scheme.onTertiaryContainer,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '使用前提：单设备主力记账 · 换设备前同步接力',
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          color: scheme.onTertiaryContainer,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        '建议固定一台主力设备记账，切换设备前先同步；若双端同时改动产生冲突，会自动将本机数据另存为 conflict_*.tally 供对比选择。',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          height: 1.35,
-                          color: scheme.onTertiaryContainer,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-
           // 1. 备份内容与入口
           TallySettingsSection(
             title: effectiveIsDesktop ? '备份内容' : '备份内容与入口',
@@ -2529,8 +2607,8 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
                 switchKey: const Key('include_attachments_switch'),
                 title: '包含账单图片附件',
                 subtitle: effectiveIncludeAttachments
-                    ? '打包全部 22 张业务表及原图附件并写入 SHA-256 校验清单'
-                    : '纯数据轻量备份（仅打包 22 张业务表，不含图片附件）',
+                    ? '同时备份账单图片附件'
+                    : '仅备份账务数据，不含图片',
                 value: effectiveIncludeAttachments,
                 enabled: !effectiveBusy,
                 onChanged: effectiveBusy ? null : onToggleIncludeAttachments,
@@ -2600,18 +2678,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
                           : null,
                     ),
                   ],
-                  TallySwitchRow(
-                    switchKey: const Key('auto_backup_switch'),
-                    title: '24 小时自动云端归档备份',
-                    subtitle: isActiveCloudReady
-                        ? '距上次云端备份满 24 小时且本地有新账单变动时自动上传'
-                        : '配置并启用 WebDAV 或 S3 后可开启自动云端归档',
-                    value: isActiveCloudReady && activeAutoBackupEnabled,
-                    enabled: !effectiveBusy && isActiveCloudReady,
-                    onChanged: !effectiveBusy && isActiveCloudReady
-                        ? onToggleAutoBackup
-                        : null,
-                  ),
                 ],
               ),
               TallySettingsCard(
@@ -2757,7 +2823,83 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
           ),
           const SizedBox(height: 16),
 
-          // 3. 本地自动备份
+          // 3. 云端自动备份
+          TallySettingsSection.cards(
+            title: '云端自动备份',
+            caption: !isActiveCloudReady
+                ? '配置并启用 WebDAV 或 S3 后可开启自动云端归档'
+                : null,
+            cards: [
+              TallySettingsCard(
+                children: [
+                  TallySwitchRow(
+                    switchKey: const Key('auto_backup_switch'),
+                    title: '24 小时自动云端归档备份',
+                    subtitle: '距上次云端备份满 24 小时且本地有新账单变动时自动上传',
+                    value: isActiveCloudReady && activeAutoBackupEnabled,
+                    enabled: !effectiveBusy && isActiveCloudReady,
+                    onChanged: !effectiveBusy && isActiveCloudReady
+                        ? onToggleAutoBackup
+                        : null,
+                  ),
+                ],
+              ),
+              TallySettingsCard(
+                children: [
+                  TallyValueNavRow(
+                    rowKey: const Key('cloud_backup_keep_count_selector'),
+                    title: '云端备份保留份数',
+                    value: '$activeCloudKeepCount 份',
+                    enabled: !effectiveBusy && isActiveCloudReady,
+                    subPageBuilder: (_) => TallyInlineSubPage(
+                      id: 'cloud-backup-keep-count',
+                      title: '云端备份保留份数',
+                      builder: (_) => Consumer(
+                        builder: (context, ref, _) {
+                          final liveDav = ref
+                              .watch(webDavConfigProvider)
+                              .maybeWhen(
+                                data: (c) => c,
+                                orElse: WebDavConfig.unconfigured,
+                              );
+                          final liveS3 = ref
+                              .watch(s3ConfigProvider)
+                              .maybeWhen(
+                                data: (c) => c,
+                                orElse: S3Config.unconfigured,
+                              );
+                          final liveSync = _readSyncSettings(ref, liveDav);
+                          final rawKeep = switch (liveSync.backend) {
+                            CloudBackendType.s3 => liveS3.keepCount,
+                            CloudBackendType.webdav ||
+                            CloudBackendType.none => liveDav.keepCount,
+                          };
+                          final currentKeep = rawKeep > 0
+                              ? rawKeep
+                              : defaultWebDavKeepCount;
+                          final options = <int>{
+                            ..._cloudKeepCountChoices,
+                            currentKeep,
+                          }.toList()..sort();
+                          return TallyOptionListPage<int>(
+                            selectedValue: currentKeep,
+                            options: [
+                              for (final n in options)
+                                TallyOptionItem<int>(value: n, label: '$n 份'),
+                            ],
+                            onSelected: onUpdateCloudBackupKeepCount,
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+
+          // 4. 本地自动备份
           TallySettingsSection.cards(
             title: '本地自动备份',
             cards: [
@@ -2930,6 +3072,18 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
                 ],
               ),
             ],
+          ),
+          const SizedBox(height: 14),
+          Padding(
+            key: const Key('cloud_sync_single_device_notice'),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text(
+              '建议单设备主力记账，换设备前先同步；产生冲突时会自动另存本机冲突快照供对比选择。',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                height: 1.4,
+              ),
+            ),
           ),
         ],
       ),

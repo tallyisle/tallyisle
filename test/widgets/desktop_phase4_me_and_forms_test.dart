@@ -18,9 +18,10 @@ import 'package:tallyisle/features/backup/backup_providers.dart';
 import 'package:tallyisle/features/books/books_page.dart';
 import 'package:tallyisle/features/categories/categories_page.dart';
 import 'package:tallyisle/features/common/desktop_modal_page.dart';
+import 'package:tallyisle/features/receipt/diy_toolbar_settings_page.dart';
 import 'package:tallyisle/features/reminder/reminder_providers.dart';
 import 'package:tallyisle/features/settings/about_help_page.dart';
-import 'package:tallyisle/features/settings/settings_page.dart';
+import 'package:tallyisle/features/settings/appearance_settings_sheet.dart';
 import 'package:tallyisle/features/stats/stats_page.dart';
 import 'package:tallyisle/platform/notifications.dart';
 
@@ -136,9 +137,10 @@ void main() {
 
       // 3 system icons live in the '管理与设置' directory header bar + customize button at bottom
       for (final actionKey in const <Key>[
+        Key('me-appearance'),
         Key('me-app-lock'),
-        Key('me-settings'),
         Key('me-about'),
+        Key('me-diy-toolbar'),
         Key('me-customize-sidebar-pins'),
       ]) {
         expect(
@@ -275,14 +277,26 @@ void main() {
         findsOneWidget,
       );
 
-      // Click header icon 系统与首页设置 -> SettingsPage in-place
-      await tester.tap(find.byKey(const Key('me-settings')));
+      // Click 记账偏好 in directory -> DiyToolbarSettingsPage in-place
+      await tester.ensureVisible(find.byKey(const Key('me-diy-toolbar')));
+      await tester.tap(find.byKey(const Key('me-diy-toolbar')));
       await _settle(tester);
       expect(tester.takeException(), isNull);
       expect(
-        find.descendant(of: paneFinder, matching: find.byType(SettingsPage)),
+        find.descendant(
+          of: paneFinder,
+          matching: find.byType(DiyToolbarSettingsPage),
+        ),
         findsOneWidget,
       );
+
+      // Click header clothes icon 外观与主题 -> opens adaptive AppearanceSettingsSheet dialog
+      await tester.tap(find.byKey(const Key('me-appearance')));
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byType(AppearanceSettingsSheet), findsOneWidget);
+      Navigator.of(tester.element(find.byType(AppearanceSettingsSheet))).pop();
+      await _settle(tester);
 
       // Click header icon 帮助与关于 -> AboutHelpPage in-place without back button
       await tester.tap(find.byKey(const Key('me-about')));
@@ -382,8 +396,8 @@ void main() {
       expect(find.byKey(const Key('me-desktop-card-grid')), findsOneWidget);
       expect(find.text('安全与系统设置'), findsNothing);
       for (final actionKey in const <Key>[
+        Key('me-appearance'),
         Key('me-app-lock'),
-        Key('me-settings'),
         Key('me-about'),
       ]) {
         expect(

@@ -31,7 +31,7 @@ import 'package:tallyisle/features/budget/budget_providers.dart';
 import 'package:tallyisle/features/calendar/calendar_page.dart';
 import 'package:tallyisle/features/common/desktop_modal_page.dart';
 import 'package:tallyisle/features/reminder/reminder_providers.dart';
-import 'package:tallyisle/features/settings/settings_page.dart';
+import 'package:tallyisle/features/settings/about_help_page.dart';
 import 'package:tallyisle/features/stats/annual_report_page.dart';
 import 'package:tallyisle/features/stats/category_stats_page.dart';
 import 'package:tallyisle/features/stats/category_stats_providers.dart';
@@ -336,7 +336,7 @@ void main() {
   );
 
   testWidgets(
-    'B-07b & SettingsPage shortcuts card: desktop sidebar scopes cloudSyncCursor to active targetFingerprint',
+    'B-07b & AboutHelpPage shortcuts card: desktop sidebar scopes cloudSyncCursor to active targetFingerprint',
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
     (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
@@ -469,13 +469,13 @@ void main() {
       expect(find.text('S3 对象存储 · 待同步'), findsOneWidget);
       expect(find.textContaining('09:30'), findsNothing);
 
-      // Verify SettingsPage _DesktopShortcutsCard mentions 明细 / 日历 / 预算 / 统计
+      // Verify AboutHelpPage _DesktopShortcutsCard mentions 明细 / 日历 / 预算 / 统计
       await tester.pumpWidget(
         ProviderScope(
           key: const ValueKey('settings-shortcuts-scope'),
           retry: (_, _) => null,
           overrides: [databaseProvider.overrideWith((ref) async => db)],
-          child: const MaterialApp(home: SettingsPage()),
+          child: const MaterialApp(home: AboutHelpPage()),
         ),
       );
       await _settle(tester);

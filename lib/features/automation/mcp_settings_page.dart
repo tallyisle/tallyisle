@@ -9,6 +9,7 @@ import '../../data/automation/mcp_server_service.dart';
 import '../../data/automation/mcp_tool_dispatcher.dart';
 import '../../domain/rules/mcp_rules.dart';
 import '../common/common.dart';
+import '../common/desktop_modal_page.dart';
 import 'automation_providers.dart';
 
 const List<String> _monoFontFallbackChain = <String>[
@@ -68,10 +69,19 @@ class McpSettingsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const TallyInlineStackScaffold(
-      rootTitle: 'MCP 服务',
-      subPageMaxContentWidth: 800,
-      body: McpSettingsBodyView(),
+    final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isPopupModal = isCenteredModalPopupRoute(context);
+    return DesktopModalEscapeScope(
+      enabled: isPopupModal,
+      child: Scaffold(
+        appBar: AppBar(
+          automaticallyImplyLeading: !isPopupModal,
+          scrolledUnderElevation: isDesktop ? 0 : null,
+          title: const Text('MCP 服务'),
+          actions: buildModalAppBarActions(context, isModal: isPopupModal),
+        ),
+        body: const McpSettingsBodyView(),
+      ),
     );
   }
 }
@@ -167,6 +177,91 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView>
     ScaffoldMessenger.of(context)
       ..clearSnackBars()
       ..showSnackBar(const SnackBar(content: Text('已生成新的 MCP 访问令牌')));
+  }
+
+  Future<void> _pickPermissionTier(McpPermissionTier currentTier) async {
+    if (_busy) return;
+    final picked = await showTallyOptionSheetOrDialog<McpPermissionTier>(
+      context: context,
+      title: '智能体权限档位',
+      selectedValue: currentTier,
+      options: [
+        for (final tier in McpPermissionTier.values)
+          TallyOptionItem<McpPermissionTier>(
+            key: Key('mcp_permission_tier_option_${tier.wireName}'),
+            value: tier,
+            label: tier.label,
+            subtitle: tier.description,
+          ),
+      ],
+    );
+    if (picked == null || picked == currentTier || !mounted) return;
+    await _runMutation(
+      (svc) => svc.setPermissionTier(
+        picked,
+        commandId: _nextCommandId('tier', picked.wireName),
+      ),
+    );
+  }
+
+  Future<void> _pickLanIp({
+    required List<String> lanIps,
+    required int effectivePort,
+    required String currentIp,
+  }) async {
+    if (_busy || lanIps.isEmpty) return;
+    final picked = await showTallyOptionSheetOrDialog<String>(
+      context: context,
+      title: '连接网卡地址',
+      selectedValue: currentIp,
+      options: [
+        for (final ip in lanIps)
+          TallyOptionItem<String>(
+            key: Key('mcp_lan_ip_option_$ip'),
+            value: ip,
+            label: ip,
+            subtitle: 'http://$ip:$effectivePort/mcp',
+          ),
+      ],
+    );
+    if (picked == null || !mounted) return;
+    setState(() => _selectedLanIp = picked);
+  }
+
+  Future<void> _pickClientFormat() async {
+    final picked = await showTallyOptionSheetOrDialog<McpClientConfigFormat>(
+      context: context,
+      title: '客户端兼容格式',
+      selectedValue: _clientFormat,
+      options: [
+        for (final fmt in McpClientConfigFormat.values)
+          TallyOptionItem<McpClientConfigFormat>(
+            key: Key('mcp_client_format_option_${fmt.name}'),
+            value: fmt,
+            label: fmt.label,
+            subtitle: fmt.subtitle,
+          ),
+      ],
+    );
+    if (picked == null || picked == _clientFormat || !mounted) return;
+    setState(() => _clientFormat = picked);
+  }
+
+  Future<void> _openPortSheet(int currentPort) async {
+    if (_busy) return;
+    final nextPort = await showTallyAdaptiveSheetOrDialog<int>(
+      context: context,
+      maxDialogWidth: 420,
+      builder: (_) => _McpPortSheet(initialPort: currentPort),
+    );
+    if (nextPort == null || !mounted) return;
+    final latestPort =
+        ref.read(mcpServerConfigProvider).value?.port ?? currentPort;
+    if (nextPort == latestPort) return;
+    await _runMutation(
+      (svc) =>
+          svc.setPort(nextPort, commandId: _nextCommandId('port', nextPort)),
+    );
   }
 
   @override
@@ -267,46 +362,7 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView>
                         : config.permissionTier.description,
                     value: config.permissionTier.label,
                     enabled: !_busy,
-                    subPageBuilder: (_) => TallyInlineSubPage(
-                      id: 'mcp-permission-tier',
-                      title: '智能体权限档位',
-                      builder: (_) => Consumer(
-                        builder: (subCtx, subRef, _) {
-                          final liveConfig =
-                              subRef.watch(mcpServerConfigProvider).value ??
-                              config;
-                          return TallyOptionListPage<McpPermissionTier>(
-                            options: [
-                              for (final tier in McpPermissionTier.values)
-                                TallyOptionItem<McpPermissionTier>(
-                                  key: Key(
-                                    'mcp_permission_tier_option_${tier.wireName}',
-                                  ),
-                                  value: tier,
-                                  label: tier.label,
-                                  subtitle: tier.description,
-                                  enabled: !_busy,
-                                ),
-                            ],
-                            selectedValue: liveConfig.permissionTier,
-                            onSelected: (next) {
-                              if (next == liveConfig.permissionTier) return;
-                              unawaited(
-                                _runMutation(
-                                  (svc) => svc.setPermissionTier(
-                                    next,
-                                    commandId: _nextCommandId(
-                                      'tier',
-                                      next.wireName,
-                                    ),
-                                  ),
-                                ),
-                              );
-                            },
-                          );
-                        },
-                      ),
-                    ),
+                    onTap: () => _pickPermissionTier(config.permissionTier),
                   ),
                 ],
               ),
@@ -366,6 +422,105 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView>
                       ),
                     ),
                   ),
+                  if (config.effectiveRequireAuth)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '访问令牌',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            key: const Key('mcp_token_value_text'),
+                            _revealToken
+                                ? config.authToken
+                                : maskMcpToken(config.authToken),
+                            style: monoStyle,
+                          ),
+                          const SizedBox(height: 6),
+                          Builder(
+                            builder: (context) {
+                              final tokenActionStyle = TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                minimumSize: const Size(0, 34),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 6,
+                                ),
+                              );
+                              return FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerLeft,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    TextButton.icon(
+                                      key: const Key(
+                                        'mcp_token_visibility_button',
+                                      ),
+                                      style: tokenActionStyle,
+                                      onPressed: () => setState(
+                                        () => _revealToken = !_revealToken,
+                                      ),
+                                      icon: Icon(
+                                        _revealToken
+                                            ? Icons.visibility_off_outlined
+                                            : Icons.visibility_outlined,
+                                        size: 16,
+                                      ),
+                                      label: Text(
+                                        _revealToken ? '隐藏令牌' : '显示令牌',
+                                        maxLines: 1,
+                                        softWrap: false,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    TextButton.icon(
+                                      key: const Key('mcp_token_copy_button'),
+                                      style: tokenActionStyle,
+                                      onPressed: () =>
+                                          _copyText(config.authToken, ' 访问令牌'),
+                                      icon: const Icon(
+                                        Icons.copy_outlined,
+                                        size: 16,
+                                      ),
+                                      label: const Text(
+                                        '复制令牌',
+                                        maxLines: 1,
+                                        softWrap: false,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    TextButton.icon(
+                                      key: const Key(
+                                        'mcp_token_regenerate_button',
+                                      ),
+                                      style: tokenActionStyle,
+                                      onPressed: _busy
+                                          ? null
+                                          : _confirmRegenerateToken,
+                                      icon: const Icon(Icons.refresh, size: 16),
+                                      label: const Text(
+                                        '重置令牌',
+                                        maxLines: 1,
+                                        softWrap: false,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
                 ],
               ),
               TallySettingsCard(
@@ -376,27 +531,7 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView>
                     subtitle: '支持 1024 至 65535',
                     value: '${config.port}',
                     enabled: !_busy,
-                    subPageBuilder: (_) => TallyInlineSubPage(
-                      id: 'mcp-port',
-                      title: '修改监听端口',
-                      builder: (_) => _McpPortInlineSubPage(
-                        initialPort: config.port,
-                        onSubmitPort: (nextPort) {
-                          final currentPort =
-                              ref.read(mcpServerConfigProvider).value?.port ??
-                              config.port;
-                          if (nextPort == currentPort) return;
-                          unawaited(
-                            _runMutation(
-                              (svc) => svc.setPort(
-                                nextPort,
-                                commandId: _nextCommandId('port', nextPort),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
+                    onTap: () => _openPortSheet(config.port),
                   ),
                   if (config.bindLan && status.lanIps.isNotEmpty)
                     TallyValueNavRow(
@@ -404,82 +539,10 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView>
                       title: '连接网卡地址',
                       value: effectiveLanIp,
                       enabled: !_busy,
-                      subPageBuilder: (_) => TallyInlineSubPage(
-                        id: 'mcp-lan-ip',
-                        title: '连接网卡地址',
-                        actions: [
-                          IconButton(
-                            key: const Key('mcp_refresh_lan_ips_button'),
-                            tooltip: '刷新网卡地址',
-                            onPressed: _busy
-                                ? null
-                                : () => unawaited(
-                                    _runMutation((svc) => svc.refreshLanIps()),
-                                  ),
-                            icon: const Icon(Icons.refresh_rounded),
-                          ),
-                        ],
-                        builder: (_) => Consumer(
-                          builder: (subCtx, subRef, _) {
-                            final liveConfig =
-                                subRef.watch(mcpServerConfigProvider).value ??
-                                config;
-                            final liveStatus =
-                                subRef.watch(mcpRuntimeStatusProvider).value ??
-                                status;
-                            final livePort = liveStatus.isRunning
-                                ? liveStatus.port
-                                : liveConfig.port;
-                            final liveIps = liveStatus.lanIps;
-                            if (liveIps.isEmpty) {
-                              return ListView(
-                                primary: false,
-                                padding: const EdgeInsets.fromLTRB(
-                                  kTallyPageHorizontalPadding,
-                                  10,
-                                  kTallyPageHorizontalPadding,
-                                  32,
-                                ),
-                                children: [
-                                  TallySettingsCard(
-                                    children: [
-                                      TallyActionRow(
-                                        title: '刷新网卡地址',
-                                        subtitle: '当前未检测到活动局域网地址，请检查网络连接后重试',
-                                        enabled: !_busy,
-                                        onTap: () => unawaited(
-                                          _runMutation(
-                                            (svc) => svc.refreshLanIps(),
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              );
-                            }
-                            final liveEffectiveIp =
-                                _selectedLanIp != null &&
-                                    liveIps.contains(_selectedLanIp)
-                                ? _selectedLanIp!
-                                : liveIps.first;
-                            return TallyOptionListPage<String>(
-                              options: [
-                                for (final ip in liveIps)
-                                  TallyOptionItem<String>(
-                                    key: Key('mcp_lan_ip_option_$ip'),
-                                    value: ip,
-                                    label: ip,
-                                    subtitle: 'http://$ip:$livePort/mcp',
-                                    enabled: !_busy,
-                                  ),
-                              ],
-                              selectedValue: liveEffectiveIp,
-                              onSelected: (ip) =>
-                                  setState(() => _selectedLanIp = ip),
-                            );
-                          },
-                        ),
+                      onTap: () => _pickLanIp(
+                        lanIps: status.lanIps,
+                        effectivePort: effectivePort,
+                        currentIp: effectiveLanIp!,
                       ),
                     )
                   else if (config.bindLan)
@@ -493,68 +556,6 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView>
                     ),
                 ],
               ),
-              TallySettingsCard.child(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '访问令牌',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      key: const Key('mcp_token_value_text'),
-                      _revealToken
-                          ? config.authToken
-                          : maskMcpToken(config.authToken),
-                      style: monoStyle,
-                    ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        TallySoftButton.icon(
-                          key: const Key('mcp_token_visibility_button'),
-                          compact: true,
-                          onPressed: () =>
-                              setState(() => _revealToken = !_revealToken),
-                          icon: Icon(
-                            _revealToken
-                                ? Icons.visibility_off_outlined
-                                : Icons.visibility_outlined,
-                            size: 16,
-                          ),
-                          label: Text(_revealToken ? '隐藏令牌' : '显示令牌'),
-                        ),
-                        TallySoftButton.icon(
-                          key: const Key('mcp_token_copy_button'),
-                          compact: true,
-                          onPressed: () => _copyText(config.authToken, ' 访问令牌'),
-                          icon: const Icon(Icons.copy_outlined, size: 16),
-                          label: const Text('复制令牌'),
-                        ),
-                        TextButton.icon(
-                          key: const Key('mcp_token_regenerate_button'),
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 6,
-                            ),
-                          ),
-                          onPressed: _busy ? null : _confirmRegenerateToken,
-                          icon: const Icon(Icons.refresh, size: 16),
-                          label: const Text('重置令牌'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
             ],
           ),
           const SizedBox(height: 16),
@@ -567,27 +568,7 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView>
                     rowKey: const Key('mcp_client_format_select'),
                     title: '客户端兼容格式',
                     value: _clientFormat.label,
-                    subPageBuilder: (_) => TallyInlineSubPage(
-                      id: 'mcp-client-format',
-                      title: '客户端兼容格式',
-                      builder: (_) =>
-                          TallyOptionListPage<McpClientConfigFormat>(
-                            options: [
-                              for (final fmt in McpClientConfigFormat.values)
-                                TallyOptionItem<McpClientConfigFormat>(
-                                  key: Key(
-                                    'mcp_client_format_option_${fmt.name}',
-                                  ),
-                                  value: fmt,
-                                  label: fmt.label,
-                                  subtitle: fmt.subtitle,
-                                ),
-                            ],
-                            selectedValue: _clientFormat,
-                            onSelected: (fmt) =>
-                                setState(() => _clientFormat = fmt),
-                          ),
-                    ),
+                    onTap: _pickClientFormat,
                   ),
                 ],
               ),
@@ -659,12 +640,7 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView>
       );
     });
 
-    final hasOuterStack = TallyInlineStackScope.maybeOf(context) != null;
-    final content = hasOuterStack
-        ? body
-        : _LocalInlineStackHost(subPageMaxContentWidth: 800, child: body);
-
-    return KeyedSubtree(key: const Key('mcp_settings_page'), child: content);
+    return KeyedSubtree(key: const Key('mcp_settings_page'), child: body);
   }
 }
 
@@ -855,10 +831,15 @@ class _McpToolsSummaryCard extends StatelessWidget {
     final scheme = theme.colorScheme;
     final permittedCount = mcpToolsForPermissionTier(permissionTier).length;
 
-    Widget buildGroup(String title, McpToolTier tier, List<McpToolSpec> tools) {
+    Widget buildCapabilityLine({
+      required String title,
+      required String summary,
+      required McpToolTier tier,
+      required int count,
+    }) {
       final enabled = permissionTier.allows(tier);
       return Padding(
-        padding: const EdgeInsets.only(top: 12),
+        padding: const EdgeInsets.only(top: 10),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -868,15 +849,16 @@ class _McpToolsSummaryCard extends StatelessWidget {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
-                  '$title · ${tools.length} 项',
+                  '$title（$count 项）',
                   style: theme.textTheme.labelLarge?.copyWith(
                     fontWeight: FontWeight.w600,
+                    color: enabled ? scheme.onSurface : scheme.onSurfaceVariant,
                   ),
                 ),
                 Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 1,
+                    horizontal: 7,
+                    vertical: 1.5,
                   ),
                   decoration: BoxDecoration(
                     color: enabled
@@ -885,7 +867,7 @@ class _McpToolsSummaryCard extends StatelessWidget {
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Text(
-                    enabled ? '已开放' : '当前档位已拦截',
+                    enabled ? '已开放' : '未开放',
                     style: theme.textTheme.labelSmall?.copyWith(
                       color: enabled
                           ? scheme.onSecondaryContainer
@@ -895,48 +877,28 @@ class _McpToolsSummaryCard extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final tool in tools)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: enabled
-                          ? tallyNestedSurfaceColor(scheme)
-                          : scheme.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      tool.name,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: enabled
-                            ? scheme.onSurface
-                            : scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-              ],
+            const SizedBox(height: 3),
+            Text(
+              summary,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                height: 1.4,
+              ),
             ),
           ],
         ),
       );
     }
 
-    final readTools = mcpToolCatalog
+    final readCount = mcpToolCatalog
         .where((t) => t.tier == McpToolTier.read)
-        .toList(growable: false);
-    final appendTools = mcpToolCatalog
+        .length;
+    final appendCount = mcpToolCatalog
         .where((t) => t.tier == McpToolTier.append)
-        .toList(growable: false);
-    final fullTools = mcpToolCatalog
+        .length;
+    final fullCount = mcpToolCatalog
         .where((t) => t.tier == McpToolTier.full)
-        .toList(growable: false);
+        .length;
 
     return _mcpCard(
       key: const Key('mcp_tools_summary_card'),
@@ -947,21 +909,29 @@ class _McpToolsSummaryCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '可用工具与资源目录 · 已开放 $permittedCount / ${mcpToolCatalog.length} 项',
+              '当前档位开放能力 · 已启用 $permittedCount / ${mcpToolCatalog.length} 项',
               style: theme.textTheme.titleSmall?.copyWith(
                 fontWeight: FontWeight.w600,
               ),
             ),
-            const SizedBox(height: 4),
-            Text(
-              '只读资源：tallyisle://overview · tallyisle://books · tallyisle://assets',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
+            buildCapabilityLine(
+              title: '只读查询',
+              summary: '查询账本、账户余额、分类标签、账单明细、统计报表与数据体检结果',
+              tier: McpToolTier.read,
+              count: readCount,
             ),
-            buildGroup('只读查询工具', McpToolTier.read, readTools),
-            buildGroup('新增与待确认账单', McpToolTier.append, appendTools),
-            buildGroup('修改与删除工具', McpToolTier.full, fullTools),
+            buildCapabilityLine(
+              title: '新增与待确认账单',
+              summary: '新建收支与转账记录，解析口语或通知文本并暂存待确认账单',
+              tier: McpToolTier.append,
+              count: appendCount,
+            ),
+            buildCapabilityLine(
+              title: '修改与删除',
+              summary: '编辑或删除既有账单、确认待确认账单、维护分类标签与财务计划',
+              tier: McpToolTier.full,
+              count: fullCount,
+            ),
           ],
         ),
       ),
@@ -969,20 +939,16 @@ class _McpToolsSummaryCard extends StatelessWidget {
   }
 }
 
-class _McpPortInlineSubPage extends StatefulWidget {
-  const _McpPortInlineSubPage({
-    required this.initialPort,
-    required this.onSubmitPort,
-  });
+class _McpPortSheet extends StatefulWidget {
+  const _McpPortSheet({required this.initialPort});
 
   final int initialPort;
-  final ValueChanged<int> onSubmitPort;
 
   @override
-  State<_McpPortInlineSubPage> createState() => _McpPortInlineSubPageState();
+  State<_McpPortSheet> createState() => _McpPortSheetState();
 }
 
-class _McpPortInlineSubPageState extends State<_McpPortInlineSubPage> {
+class _McpPortSheetState extends State<_McpPortSheet> {
   late final TextEditingController _controller;
   String? _error;
 
@@ -1001,9 +967,7 @@ class _McpPortInlineSubPageState extends State<_McpPortInlineSubPage> {
   void _submit() {
     try {
       final port = parseAndValidateMcpPort(_controller.text);
-      final scope = TallyInlineStackScope.maybeOf(context);
-      widget.onSubmitPort(port);
-      scope?.pop();
+      Navigator.of(context).pop(port);
     } catch (e) {
       setState(() => _error = safeMessage(e));
     }
@@ -1011,352 +975,53 @@ class _McpPortInlineSubPageState extends State<_McpPortInlineSubPage> {
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      key: const Key('mcp_port_dialog'),
-      primary: false,
-      padding: const EdgeInsets.fromLTRB(
-        kTallyPageHorizontalPadding,
-        10,
-        kTallyPageHorizontalPadding,
-        32,
-      ),
-      children: [
-        TallySettingsSection.cards(
-          title: '监听端口',
-          caption: '修改端口后会立即尝试重新监听；若端口被占用，将自动回滚并保持原端口运行。',
-          cards: [
-            TallySettingsCard.child(
-              child: TextField(
-                key: const Key('mcp_port_input'),
-                controller: _controller,
-                keyboardType: TextInputType.number,
-                autofocus: true,
-                onSubmitted: (_) => _submit(),
-                onChanged: (_) {
-                  if (_error != null) {
-                    setState(() => _error = null);
-                  }
-                },
-                decoration: InputDecoration(
-                  labelText: '端口号，范围 1024–65535',
-                  hintText: '$defaultMcpPort',
-                  errorText: _error,
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 20),
-        SizedBox(
-          width: double.infinity,
-          child: FilledButton(
-            key: const Key('mcp_port_save_button'),
-            onPressed: _submit,
-            child: const Text('保存'),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _LocalInlineStackEntry {
-  _LocalInlineStackEntry({required this.seq, required this.page});
-
-  final int seq;
-  TallyInlineSubPage page;
-  final GlobalKey subtreeKey = GlobalKey();
-}
-
-/// Local inline sub-page fallback host used when [McpSettingsBodyView] is
-/// mounted directly inside `ExternalIntegrationHubPage`'s `TabBarView` without
-/// an ancestor [TallyInlineStackScaffold].
-class _LocalInlineStackHost extends StatefulWidget {
-  const _LocalInlineStackHost({
-    required this.child,
-    this.subPageMaxContentWidth,
-  });
-
-  final Widget child;
-  final double? subPageMaxContentWidth;
-
-  @override
-  State<_LocalInlineStackHost> createState() => _LocalInlineStackHostState();
-}
-
-class _LocalInlineStackHostState extends State<_LocalInlineStackHost>
-    with SingleTickerProviderStateMixin {
-  final TallyInlineStackController _controller = TallyInlineStackController();
-  final GlobalKey _rootSubtreeKey = GlobalKey();
-  final List<_LocalInlineStackEntry> _entries = <_LocalInlineStackEntry>[];
-  late final AnimationController _animController;
-  late final CurvedAnimation _curvedAnim;
-  ScrollPosition? _tabScrollPosition;
-  int? _activeTabPageIndex;
-  int _seqCounter = 0;
-  int _lastDepth = 0;
-  bool _isPushTransition = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _animController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 200),
-      value: 1.0,
-    );
-    _curvedAnim = CurvedAnimation(
-      parent: _animController,
-      curve: Curves.easeOutCubic,
-    );
-    _controller.addListener(_handleStackChanged);
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _attachTabScrollPosition();
-  }
-
-  @override
-  void dispose() {
-    _tabScrollPosition?.removeListener(_handleTabScroll);
-    _tabScrollPosition = null;
-    _controller.removeListener(_handleStackChanged);
-    _controller.dispose();
-    _curvedAnim.dispose();
-    _animController.dispose();
-    super.dispose();
-  }
-
-  void _attachTabScrollPosition() {
-    final scrollable = Scrollable.maybeOf(context);
-    final nextPosition =
-        scrollable != null &&
-            (scrollable.axisDirection == AxisDirection.right ||
-                scrollable.axisDirection == AxisDirection.left)
-        ? scrollable.position
-        : null;
-    if (identical(nextPosition, _tabScrollPosition)) return;
-    _tabScrollPosition?.removeListener(_handleTabScroll);
-    _tabScrollPosition = nextPosition;
-    _tabScrollPosition?.addListener(_handleTabScroll);
-  }
-
-  double? _currentTabPage() {
-    final pos = _tabScrollPosition;
-    if (pos == null) return null;
-    if (pos is PageMetrics &&
-        pos.hasPixels &&
-        pos.hasViewportDimension &&
-        pos.viewportDimension > 0) {
-      return (pos as PageMetrics).page;
-    }
-    return null;
-  }
-
-  void _handleTabScroll() {
-    if (!mounted || !_controller.canPop) return;
-    final activePage = _activeTabPageIndex;
-    if (activePage == null) {
-      _activeTabPageIndex = _currentTabPage()?.round();
-      return;
-    }
-    final currentPage = _currentTabPage();
-    if (currentPage != null && (currentPage - activePage).abs() >= 0.5) {
-      _activeTabPageIndex = null;
-      _controller.popToRoot();
-    }
-  }
-
-  void _handleStackChanged() {
-    if (!mounted) return;
-    if (_controller.canPop) {
-      _activeTabPageIndex ??= _currentTabPage()?.round();
-    } else {
-      _activeTabPageIndex = null;
-    }
-    setState(() {
-      final target = _controller.stack;
-      var common = 0;
-      while (common < _entries.length &&
-          common < target.length &&
-          _entries[common].page.id == target[common].id) {
-        _entries[common].page = target[common];
-        common++;
-      }
-      for (var i = _entries.length - 1; i >= common; i--) {
-        _entries.removeAt(i);
-      }
-      for (var i = common; i < target.length; i++) {
-        _entries.add(
-          _LocalInlineStackEntry(seq: ++_seqCounter, page: target[i]),
-        );
-      }
-      final nextDepth = _entries.length;
-      if (nextDepth != _lastDepth) {
-        _isPushTransition = nextDepth > _lastDepth;
-        _animController.forward(from: 0.0);
-      }
-      _lastDepth = nextDepth;
-    });
-  }
-
-  Widget _wrapMaxWidth(BuildContext context, Widget child) {
-    final maxWidth = widget.subPageMaxContentWidth;
-    if (maxWidth == null || !DesktopAdaptive.isDesktop(context)) {
-      return child;
-    }
-    return Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: maxWidth),
-        child: child,
-      ),
-    );
-  }
-
-  Widget _buildLayer({
-    Key? key,
-    required bool isActive,
-    required Animation<Offset> slide,
-    required Animation<double> fade,
-    required Widget child,
-  }) {
-    return Offstage(
-      key: key,
-      offstage: !isActive,
-      child: TickerMode(
-        enabled: isActive,
-        child: ExcludeSemantics(
-          excluding: !isActive,
-          child: ExcludeFocus(
-            excluding: !isActive,
-            child: FadeTransition(
-              opacity: fade,
-              child: SlideTransition(position: slide, child: child),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final hasSubPage = _entries.isNotEmpty;
-
-    final activeSlideAnimation = Tween<Offset>(
-      begin: Offset(_isPushTransition ? 0.07 : -0.04, 0.0),
-      end: Offset.zero,
-    ).animate(_curvedAnim);
-    final activeFadeAnimation = Tween<double>(
-      begin: _isPushTransition ? 0.0 : 0.72,
-      end: 1.0,
-    ).animate(_curvedAnim);
-
-    const idleSlide = AlwaysStoppedAnimation<Offset>(Offset.zero);
-    const idleFade = AlwaysStoppedAnimation<double>(1.0);
-
-    final stackWidget = ClipRect(
-      child: Stack(
-        fit: StackFit.expand,
+    final scheme = theme.colorScheme;
+    return TallyModalScaffold(
+      key: const Key('mcp_port_dialog'),
+      title: '监听端口',
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _buildLayer(
-            isActive: !hasSubPage,
-            slide: !hasSubPage ? activeSlideAnimation : idleSlide,
-            fade: !hasSubPage ? activeFadeAnimation : idleFade,
-            child: KeyedSubtree(key: _rootSubtreeKey, child: widget.child),
-          ),
-          for (var i = 0; i < _entries.length; i++)
-            _buildLayer(
-              key: ValueKey<int>(_entries[i].seq),
-              isActive: i == _entries.length - 1,
-              slide: i == _entries.length - 1
-                  ? activeSlideAnimation
-                  : idleSlide,
-              fade: i == _entries.length - 1 ? activeFadeAnimation : idleFade,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Material(
-                    color: theme.colorScheme.surface,
-                    child: _wrapMaxWidth(
-                      context,
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(4, 4, 8, 4),
-                        child: Row(
-                          children: [
-                            IconButton(
-                              key: i == _entries.length - 1
-                                  ? kTallyInlineBackButtonKey
-                                  : null,
-                              icon: const Icon(Icons.arrow_back_rounded),
-                              tooltip: '返回',
-                              onPressed: _controller.pop,
-                            ),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: Text(
-                                _entries[i].page.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                            ..._entries[i].page.actions,
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  Expanded(
-                    child: PrimaryScrollController.none(
-                      child: KeyedSubtree(
-                        key: _entries[i].subtreeKey,
-                        child: Builder(
-                          builder: (subCtx) => _wrapMaxWidth(
-                            subCtx,
-                            _entries[i].page.builder(subCtx),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+          TextField(
+            key: const Key('mcp_port_input'),
+            controller: _controller,
+            keyboardType: TextInputType.number,
+            autofocus: true,
+            onSubmitted: (_) => _submit(),
+            onChanged: (_) {
+              if (_error != null) {
+                setState(() => _error = null);
+              }
+            },
+            decoration: InputDecoration(
+              labelText: '端口号（1024–65535）',
+              hintText: '$defaultMcpPort',
+              errorText: _error,
             ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '修改端口后会立即尝试重新监听；若端口被占用，将自动恢复原端口运行。',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+              height: 1.4,
+            ),
+          ),
         ],
       ),
-    );
-
-    return TallyInlineStackScope(
-      controller: _controller,
-      child: PopScope<Object?>(
-        canPop: !hasSubPage,
-        onPopInvokedWithResult: (didPop, _) {
-          if (!didPop && _controller.canPop) {
-            _controller.pop();
-          }
-        },
-        child: Focus(
-          canRequestFocus: false,
-          onKeyEvent: (_, event) {
-            if (_controller.canPop &&
-                event is KeyDownEvent &&
-                event.logicalKey == LogicalKeyboardKey.escape &&
-                (ModalRoute.of(context)?.isCurrent ?? true)) {
-              _controller.pop();
-              return KeyEventResult.handled;
-            }
-            return KeyEventResult.ignored;
-          },
-          child: FocusScope(autofocus: true, child: stackWidget),
+      actions: [
+        TallySoftButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
         ),
-      ),
+        FilledButton(
+          key: const Key('mcp_port_save_button'),
+          onPressed: _submit,
+          child: const Text('保存'),
+        ),
+      ],
     );
   }
 }

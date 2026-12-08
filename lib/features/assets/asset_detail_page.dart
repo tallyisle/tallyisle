@@ -1270,16 +1270,6 @@ class _StickyDetailControlBarDelegate extends SliverPersistentHeaderDelegate {
       child: Container(
         height: 48.0,
         padding: const EdgeInsets.symmetric(horizontal: 16),
-        decoration: BoxDecoration(
-          border: Border(
-            bottom: BorderSide(
-              color: colorScheme.outlineVariant.withValues(
-                alpha: overlapsContent || shrinkOffset > 0 ? 0.65 : 0.35,
-              ),
-              width: 0.6,
-            ),
-          ),
-        ),
         child: LayoutBuilder(
           builder: (context, constraints) {
             final compact = constraints.maxWidth < 380;

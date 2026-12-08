@@ -363,21 +363,31 @@ void main() {
       // Initially untagged bill4 ("无标签早餐") is visible
       expect(find.textContaining('无标签早餐'), findsOneWidget);
 
-      // Expand filter panel and select BOTH "机票" and "酒店"
+      // Expand filter panel and select BOTH "机票" and "酒店" via TallyMultiSelectField
       await tester.tap(find.byKey(const Key('search-filter-toggle')));
       await settle();
 
-      final flightFilterChip = find.byKey(
-        Key('search-tag-chip-${flightTag.tagId}'),
-      );
-      final hotelFilterChip = find.byKey(
-        Key('search-tag-chip-${hotelTag.tagId}'),
-      );
-      await tester.ensureVisible(flightFilterChip);
+      final tagsField = find.byKey(const Key('search-tags-field'));
+      await tester.ensureVisible(tagsField);
       await settle();
-      await tester.tap(flightFilterChip);
+      await tester.tap(tagsField);
       await settle();
-      await tester.tap(hotelFilterChip);
+
+      expect(
+        find.byKey(Key('search-tag-option-${grpTag.tagId}')),
+        findsNothing,
+      );
+      final flightOption = find.byKey(
+        Key('search-tag-option-${flightTag.tagId}'),
+      );
+      final hotelOption = find.byKey(
+        Key('search-tag-option-${hotelTag.tagId}'),
+      );
+      await tester.tap(flightOption);
+      await settle();
+      await tester.tap(hotelOption);
+      await settle();
+      await tester.tap(find.byKey(const Key('tally-multiselect-confirm-btn')));
       await settle();
 
       // Collapse filter panel to inspect full record list

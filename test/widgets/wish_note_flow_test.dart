@@ -102,6 +102,7 @@ void main() {
       await settle(tester);
       expect(find.text('请输入心愿内容'), findsOneWidget);
 
+      expect(find.byKey(const Key('wish_sort_input')), findsNothing);
       await tester.enterText(
         find.byKey(const Key('wish_content_input')),
         '冲绳潜水之旅',
@@ -110,8 +111,10 @@ void main() {
         find.byKey(const Key('wish_amount_input')),
         '6800.50',
       );
+      await tester.tap(find.byKey(const Key('wish_icon_picker_trigger')));
+      await settle(tester);
       await tester.tap(find.byKey(const Key('wish_icon_chip_travel')));
-      await tester.pump();
+      await settle(tester);
       await tester.tap(find.byKey(const Key('save_wish_button')));
       await settle(tester);
 

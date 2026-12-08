@@ -154,9 +154,6 @@ class DesktopWidgetsBodyViewState extends ConsumerState<DesktopWidgetsBodyView>
     final capability = bridge.capability;
     final theme = Theme.of(context);
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isOhos =
-        DesktopAdaptive.isOhos(context) ||
-        capability.reason.contains('HarmonyOS');
 
     return KeyedSubtree(
       key: const Key('desktop_widgets_page'),
@@ -173,14 +170,25 @@ class DesktopWidgetsBodyViewState extends ConsumerState<DesktopWidgetsBodyView>
                   key: const Key('widget_capability_banner'),
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: theme.colorScheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(12),
+                    color: tallyNestedSurfaceColor(theme.colorScheme),
+                    borderRadius: BorderRadius.circular(kTallyNestedRadius),
                   ),
                   child: Row(
                     children: [
-                      const Icon(Icons.info_outline),
+                      Icon(
+                        Icons.info_outline,
+                        size: 18,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
                       const SizedBox(width: 10),
-                      Expanded(child: Text(capability.reason)),
+                      Expanded(
+                        child: Text(
+                          capability.reason,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -188,103 +196,42 @@ class DesktopWidgetsBodyViewState extends ConsumerState<DesktopWidgetsBodyView>
             _WidgetPreviewSection(
               kind: DesktopWidgetKind.quickAdd,
               activeCount: counts[DesktopWidgetKind.quickAdd] ?? 0,
-              description: '1×1 极简图标入口，点击直接拉起“记一笔”页面。',
+              description: '1×1 图标入口，点击直接打开记一笔。',
               onPin: isWidgetSupported
                   ? () => _pinWidget(DesktopWidgetKind.quickAdd)
                   : null,
               preview: const _QuickAddPreviewCard(),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             _WidgetPreviewSection(
               kind: DesktopWidgetKind.monthSummary,
               activeCount: counts[DesktopWidgetKind.monthSummary] ?? 0,
-              description: '2×2 卡片实时展示当前账本本期支出、收入与预算剩余（或结余）。',
+              description: '2×2 卡片实时展示当前账本本期支出、收入与预算剩余。',
               onPin: isWidgetSupported
                   ? () => _pinWidget(DesktopWidgetKind.monthSummary)
                   : null,
               preview: _MonthSummaryPreviewCard(snapshot: snapshot),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             _WidgetPreviewSection(
               kind: DesktopWidgetKind.monthBar,
               activeCount: counts[DesktopWidgetKind.monthBar] ?? 0,
-              description: '4×1 紧凑横条同时展示本期支出、本期收入、今日支出与快捷记账按钮。',
+              description: '4×1 横条同时展示本期支出、本期收入、今日支出与记账入口。',
               onPin: isWidgetSupported
                   ? () => _pinWidget(DesktopWidgetKind.monthBar)
                   : null,
               preview: _MonthBarPreviewCard(snapshot: snapshot),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             _WidgetPreviewSection(
               kind: DesktopWidgetKind.smartQuick,
               activeCount: counts[DesktopWidgetKind.smartQuick] ?? 0,
-              description: '4×1 / 2×2 智能速记卡：实时显示当前账本与待确认角标，一键直达记一笔、口语粘贴与选图识账。',
+              description: '4×1 / 2×2 速记卡：显示待确认数量，一键直达记一笔、口语粘贴与识图。',
               onPin: isWidgetSupported
                   ? () => _pinWidget(DesktopWidgetKind.smartQuick)
                   : null,
               preview: _SmartQuickPreviewCard(snapshot: snapshot),
             ),
-            if (isWidgetSupported) ...[
-              const SizedBox(height: 20),
-              if (isOhos)
-                Card(
-                  key: const Key('widget_ohos_guide_card'),
-                  margin: EdgeInsets.zero,
-                  elevation: 0,
-                  surfaceTintColor: Colors.transparent,
-                  clipBehavior: Clip.antiAlias,
-                  color: _tonalCardColor(theme),
-                  shape: _tonalCardShape,
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'HarmonyOS 服务卡片添加指引',
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        const Text(
-                          '双指捏合桌面或长按帐屿图标 → 服务卡片，即可添加 4 款原生万能卡片（快捷记一笔、月度概览、月度横条、智能速记）。',
-                        ),
-                      ],
-                    ),
-                  ),
-                )
-              else
-                Card(
-                  key: const Key('widget_add_guide_card'),
-                  margin: EdgeInsets.zero,
-                  elevation: 0,
-                  surfaceTintColor: Colors.transparent,
-                  clipBehavior: Clip.antiAlias,
-                  color: _tonalCardColor(theme),
-                  shape: _tonalCardShape,
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '手动添加小组件指引',
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        const Text('1. 返回手机系统桌面，长按空白区域进入桌面编辑模式。'),
-                        const SizedBox(height: 4),
-                        const Text('2. 点击“小组件 / Widgets”，在列表中找到“帐屿”。'),
-                        const SizedBox(height: 4),
-                        const Text('3. 选择 1×1、2×2 或 4×1 尺寸并拖拽至桌面即可实时联动。'),
-                      ],
-                    ),
-                  ),
-                ),
-            ],
           ],
         );
         if (!isDesktop) return listView;
@@ -318,7 +265,6 @@ class _WidgetPreviewSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
 
     return Card(
       key: Key('widget_section_${kind.wireKey}'),
@@ -326,8 +272,10 @@ class _WidgetPreviewSection extends StatelessWidget {
       elevation: 0,
       surfaceTintColor: Colors.transparent,
       clipBehavior: Clip.antiAlias,
-      color: _tonalCardColor(theme),
-      shape: _tonalCardShape,
+      color: tallyCardColor(context),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(kTallyCardRadius),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -338,35 +286,35 @@ class _WidgetPreviewSection extends StatelessWidget {
                 Expanded(
                   child: Text(
                     '${kind.title}（${kind.gridLabel}）',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.bold,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ),
                 if (activeCount > 0) ...[
                   const SizedBox(width: 8),
-                  Chip(
-                    label: Text('已添加 $activeCount 个'),
-                    visualDensity: VisualDensity.compact,
+                  Text(
+                    '已添加 $activeCount 个',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: scheme.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ],
               ],
             ),
             const SizedBox(height: 4),
-            Text(description, style: theme.textTheme.bodySmall),
-            const SizedBox(height: 14),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? scheme.surfaceContainerHigh.withValues(alpha: 0.65)
-                    : scheme.surfaceContainerHighest.withValues(alpha: 0.45),
-                borderRadius: BorderRadius.circular(12),
+            Text(
+              description,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
               ),
-              child: Center(child: preview),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
+            Align(alignment: Alignment.centerLeft, child: preview),
+            const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
               child: TallySoftButton.icon(
@@ -398,8 +346,6 @@ class _WidgetPreviewSection extends StatelessWidget {
 class _WidgetPreviewPalette {
   const _WidgetPreviewPalette._({
     required this.cardColor,
-    required this.borderColor,
-    required this.shadowColor,
     required this.accentColor,
     required this.primaryTextColor,
     required this.bodyTextColor,
@@ -408,34 +354,18 @@ class _WidgetPreviewPalette {
   });
 
   factory _WidgetPreviewPalette.of(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    if (isDark) {
-      return const _WidgetPreviewPalette._(
-        cardColor: Color(0xFF242A35),
-        borderColor: Color(0xFF374151),
-        shadowColor: Color(0x28000000),
-        accentColor: Color(0xFF60A5FA),
-        primaryTextColor: Color(0xFFF3F4F6),
-        bodyTextColor: Color(0xFFD1D5DB),
-        secondaryTextColor: Color(0xFF9CA3AF),
-        pillBgColor: Color(0xFF1E3A5F),
-      );
-    }
-    return const _WidgetPreviewPalette._(
-      cardColor: Color(0xFFFFFFFF),
-      borderColor: Color(0xFFE0E6EE),
-      shadowColor: Color(0x12000000),
-      accentColor: Color(0xFF1F6FEB),
-      primaryTextColor: Color(0xFF111827),
-      bodyTextColor: Color(0xFF374151),
-      secondaryTextColor: Color(0xFF6B7280),
-      pillBgColor: Color(0xFFEFF6FF),
+    final scheme = Theme.of(context).colorScheme;
+    return _WidgetPreviewPalette._(
+      cardColor: tallyNestedSurfaceColor(scheme),
+      accentColor: scheme.primary,
+      primaryTextColor: scheme.onSurface,
+      bodyTextColor: scheme.onSurfaceVariant,
+      secondaryTextColor: scheme.onSurfaceVariant,
+      pillBgColor: tallySoftButtonFillColor(scheme),
     );
   }
 
   final Color cardColor;
-  final Color borderColor;
-  final Color shadowColor;
   final Color accentColor;
   final Color primaryTextColor;
   final Color bodyTextColor;
@@ -451,20 +381,12 @@ class _QuickAddPreviewCard extends StatelessWidget {
     final palette = _WidgetPreviewPalette.of(context);
     return Container(
       key: const Key('widget_preview_quick_add'),
-      width: 84,
-      height: 84,
+      width: 80,
+      height: 80,
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
         color: palette.cardColor,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: palette.borderColor),
-        boxShadow: [
-          BoxShadow(
-            color: palette.shadowColor,
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
       ),
       child: FittedBox(
         fit: BoxFit.scaleDown,
@@ -519,19 +441,12 @@ class _MonthSummaryPreviewCard extends StatelessWidget {
 
     return Container(
       key: const Key('widget_preview_month_summary'),
-      width: 220,
+      width: double.infinity,
+      constraints: const BoxConstraints(maxWidth: 260),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: palette.cardColor,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: palette.borderColor),
-        boxShadow: [
-          BoxShadow(
-            color: palette.shadowColor,
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -562,7 +477,7 @@ class _MonthSummaryPreviewCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           Text(
             '本期支出',
             style: TextStyle(fontSize: 11, color: palette.secondaryTextColor),
@@ -581,16 +496,9 @@ class _MonthSummaryPreviewCard extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Text(
-            '收入 ${_formatWidgetMoney(sym, snapshot.incomeFormatted)}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12, color: palette.bodyTextColor),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            secondaryText,
+            '收入 ${_formatWidgetMoney(sym, snapshot.incomeFormatted)} · $secondaryText',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 12, color: palette.bodyTextColor),
@@ -610,72 +518,117 @@ class _MonthBarPreviewCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = _WidgetPreviewPalette.of(context);
     final sym = snapshot.currencySymbol;
+    final quickAddPill = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: palette.pillBgColor,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(
+        '+ 记一笔',
+        maxLines: 1,
+        softWrap: false,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: palette.accentColor,
+        ),
+      ),
+    );
+
     return Container(
       key: const Key('widget_preview_month_bar'),
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: palette.cardColor,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: palette.borderColor),
-        boxShadow: [
-          BoxShadow(
-            color: palette.shadowColor,
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
       ),
-      child: Row(
-        children: [
-          Expanded(
-            child: _BarMetric(
-              label: '${snapshot.bookName}支出',
-              value: _formatWidgetMoney(sym, snapshot.expenseFormatted),
-              palette: palette,
-            ),
-          ),
-          const SizedBox(width: 4),
-          Expanded(
-            child: _BarMetric(
-              label: '本期收入',
-              value: _formatWidgetMoney(sym, snapshot.incomeFormatted),
-              palette: palette,
-            ),
-          ),
-          const SizedBox(width: 4),
-          Expanded(
-            child: _BarMetric(
-              label: '今日支出',
-              value: _formatWidgetMoney(sym, snapshot.todayExpenseFormatted),
-              palette: palette,
-            ),
-          ),
-          const SizedBox(width: 6),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 68),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-              decoration: BoxDecoration(
-                color: palette.pillBgColor,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  '+ 记一笔',
-                  maxLines: 1,
-                  softWrap: false,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                    color: palette.accentColor,
-                  ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < 360) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${snapshot.bookName} · 今日支出 ${_formatWidgetMoney(sym, snapshot.todayExpenseFormatted)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: palette.secondaryTextColor,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    quickAddPill,
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _BarMetric(
+                        label: '本期支出',
+                        value: _formatWidgetMoney(
+                          sym,
+                          snapshot.expenseFormatted,
+                        ),
+                        palette: palette,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _BarMetric(
+                        label: '本期收入',
+                        value: _formatWidgetMoney(
+                          sym,
+                          snapshot.incomeFormatted,
+                        ),
+                        palette: palette,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(
+                child: _BarMetric(
+                  label: '${snapshot.bookName}支出',
+                  value: _formatWidgetMoney(sym, snapshot.expenseFormatted),
+                  palette: palette,
                 ),
               ),
-            ),
-          ),
-        ],
+              const SizedBox(width: 8),
+              Expanded(
+                child: _BarMetric(
+                  label: '本期收入',
+                  value: _formatWidgetMoney(sym, snapshot.incomeFormatted),
+                  palette: palette,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _BarMetric(
+                  label: '今日支出',
+                  value: _formatWidgetMoney(
+                    sym,
+                    snapshot.todayExpenseFormatted,
+                  ),
+                  palette: palette,
+                ),
+              ),
+              const SizedBox(width: 8),
+              quickAddPill,
+            ],
+          );
+        },
       ),
     );
   }
@@ -699,15 +652,7 @@ class _SmartQuickPreviewCard extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: palette.cardColor,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: palette.borderColor),
-        boxShadow: [
-          BoxShadow(
-            color: palette.shadowColor,
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -727,21 +672,14 @@ class _SmartQuickPreviewCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: palette.pillBgColor,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  badgeText,
-                  maxLines: 1,
-                  softWrap: false,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.bold,
-                    color: palette.accentColor,
-                  ),
+              Text(
+                badgeText,
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: palette.accentColor,
                 ),
               ),
             ],
@@ -779,7 +717,7 @@ class _SmartActionPill extends StatelessWidget {
     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
     decoration: BoxDecoration(
       color: palette.pillBgColor,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(10),
     ),
     alignment: Alignment.center,
     child: FittedBox(
@@ -790,7 +728,7 @@ class _SmartActionPill extends StatelessWidget {
         softWrap: false,
         style: TextStyle(
           fontSize: 12,
-          fontWeight: FontWeight.bold,
+          fontWeight: FontWeight.w600,
           color: palette.accentColor,
         ),
       ),
@@ -820,27 +758,20 @@ class _BarMetric extends StatelessWidget {
         style: TextStyle(fontSize: 11, color: palette.secondaryTextColor),
       ),
       const SizedBox(height: 2),
-      Text(
-        value,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.bold,
-          color: palette.primaryTextColor,
+      FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: Text(
+          value,
+          maxLines: 1,
+          softWrap: false,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.bold,
+            color: palette.primaryTextColor,
+          ),
         ),
       ),
     ],
   );
-}
-
-final _tonalCardShape = RoundedRectangleBorder(
-  borderRadius: BorderRadius.circular(16),
-);
-
-Color _tonalCardColor(ThemeData theme) {
-  final scheme = theme.colorScheme;
-  return theme.brightness == Brightness.dark
-      ? scheme.surfaceContainerLow
-      : Color.lerp(scheme.surfaceContainerLow, scheme.surfaceContainer, 0.55)!;
 }

@@ -240,6 +240,15 @@ void main() {
       '（F01）',
       '草稿箱',
       '待确认草稿',
+      '兜底闭合',
+      '头卡占比',
+      'PBKDF2',
+      'Luhn 校验',
+      '系统级协议已接入',
+      'HarmonyOS 原生已接入',
+      '点击更换图标',
+      '内置公共免密钥多源容灾',
+      'RFC 4180',
     ];
 
     test('lib/features/ non-comment code contains no forbidden UI terms', () {

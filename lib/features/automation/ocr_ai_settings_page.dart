@@ -1016,6 +1016,87 @@ class _OcrAiSettingsPageState extends ConsumerState<OcrAiSettingsPage> {
     );
   }
 
+  String? _matchedSpeechPresetId() {
+    final url = _speechUrlController.text.trim();
+    final model = _speechModelController.text.trim();
+    for (final preset in speechProviderPresets) {
+      if (preset.endpointUrl == url && preset.model == model) {
+        return preset.id;
+      }
+    }
+    return null;
+  }
+
+  String? _matchedAiPresetId() {
+    final url = _aiBaseUrlController.text.trim();
+    final model = _aiModelController.text.trim();
+    for (final preset in aiProviderPresets) {
+      if (preset.protocol == _aiProtocol &&
+          preset.baseUrl == url &&
+          preset.exampleModel == model) {
+        return preset.id;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _pickSpeechPreset() async {
+    if (_saving) return;
+    final currentId = _matchedSpeechPresetId() ?? '';
+    final pickedId = await showTallyOptionSheetOrDialog<String>(
+      context: context,
+      title: '选择语音服务商预设',
+      selectedValue: currentId,
+      options: [
+        for (final preset in speechProviderPresets)
+          TallyOptionItem<String>(
+            key: Key('speech_preset_${preset.id}'),
+            value: preset.id,
+            label: preset.name,
+            subtitle: '${preset.model} · ${preset.endpointUrl}',
+          ),
+      ],
+    );
+    if (pickedId == null || !mounted) return;
+    final preset = speechProviderPresets
+        .where((p) => p.id == pickedId)
+        .firstOrNull;
+    if (preset == null) return;
+    setState(() {
+      _userTouched = true;
+      _speechUrlController.text = preset.endpointUrl;
+      _speechModelController.text = preset.model;
+    });
+  }
+
+  Future<void> _pickAiPreset() async {
+    if (_saving) return;
+    final currentId = _matchedAiPresetId() ?? '';
+    final pickedId = await showTallyOptionSheetOrDialog<String>(
+      context: context,
+      title: '选择 AI 服务商预设',
+      selectedValue: currentId,
+      options: [
+        for (final preset in aiProviderPresets)
+          TallyOptionItem<String>(
+            key: Key('ocr_ai_preset_${preset.id}'),
+            value: preset.id,
+            label: preset.name,
+            subtitle: '${preset.exampleModel} · ${preset.baseUrl}',
+          ),
+      ],
+    );
+    if (pickedId == null || !mounted) return;
+    final preset = aiProviderPresets.where((p) => p.id == pickedId).firstOrNull;
+    if (preset == null) return;
+    setState(() {
+      _userTouched = true;
+      _aiProtocol = preset.protocol;
+      _aiBaseUrlController.text = preset.baseUrl;
+      _aiModelController.text = preset.exampleModel;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -1107,6 +1188,13 @@ class _OcrAiSettingsPageState extends ConsumerState<OcrAiSettingsPage> {
             ],
           );
 
+    final matchedSpeechPreset = speechProviderPresets
+        .where((p) => p.id == _matchedSpeechPresetId())
+        .firstOrNull;
+    final matchedAiPreset = aiProviderPresets
+        .where((p) => p.id == _matchedAiPresetId())
+        .firstOrNull;
+
     final scrollForm = SingleChildScrollView(
       padding: isDesktop
           ? const EdgeInsets.fromLTRB(20, 12, 20, 16)
@@ -1114,535 +1202,548 @@ class _OcrAiSettingsPageState extends ConsumerState<OcrAiSettingsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TallyFormCard(
+          TallySettingsSection.cards(
             title: '图片识别引擎',
-            spacing: 12,
-            children: [
-              SizedBox(
-                width: double.infinity,
-                child: SegmentedButton<OcrModePreference>(
-                  key: const Key('ocr_mode_segment'),
-                  showSelectedIcon: false,
-                  segments: const [
-                    ButtonSegment(
-                      value: OcrModePreference.nativeOffline,
-                      label: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text('本机离线', maxLines: 1, softWrap: false),
-                      ),
-                    ),
-                    ButtonSegment(
-                      value: OcrModePreference.customHttp,
-                      label: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text('HTTP OCR', maxLines: 1, softWrap: false),
-                      ),
-                    ),
-                    ButtonSegment(
-                      value: OcrModePreference.aiVision,
-                      label: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text('AI 识图', maxLines: 1, softWrap: false),
-                      ),
-                    ),
-                  ],
-                  selected: {_mode},
-                  onSelectionChanged: _saving
-                      ? null
-                      : (s) => setState(() {
-                          _userTouched = true;
-                          _mode = s.first;
-                          if (_mode == OcrModePreference.aiVision) {
-                            _aiEnabled = true;
-                            _aiUseForImages = true;
-                          }
-                        }),
-                ),
-              ),
-              Text(
-                modeStatusHint,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-              if (_mode == OcrModePreference.customHttp) ...[
-                TextField(
-                  key: const Key('ocr_endpoint_input'),
-                  controller: _urlController,
-                  enabled: !_saving,
-                  keyboardType: TextInputType.url,
-                  onChanged: (_) => _userTouched = true,
-                  decoration: const InputDecoration(
-                    labelText: 'OCR 接口地址',
-                    hintText: 'https://ocr.example.com/v1/recognize',
-                  ),
-                ),
-                TextField(
-                  key: const Key('ocr_apikey_input'),
-                  controller: _apiKeyController,
-                  enabled: !_saving,
-                  obscureText: true,
-                  onChanged: (_) => _userTouched = true,
-                  decoration: const InputDecoration(
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        'Bearer API Key（可选）',
-                        maxLines: 1,
-                        softWrap: false,
-                      ),
+            cards: [
+              TallyFormCard(
+                spacing: 12,
+                children: [
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<OcrModePreference>(
+                      key: const Key('ocr_mode_segment'),
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(
+                          value: OcrModePreference.nativeOffline,
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('本机离线', maxLines: 1, softWrap: false),
+                          ),
+                        ),
+                        ButtonSegment(
+                          value: OcrModePreference.customHttp,
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              'HTTP OCR',
+                              maxLines: 1,
+                              softWrap: false,
+                            ),
+                          ),
+                        ),
+                        ButtonSegment(
+                          value: OcrModePreference.aiVision,
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('AI 识图', maxLines: 1, softWrap: false),
+                          ),
+                        ),
+                      ],
+                      selected: {_mode},
+                      onSelectionChanged: _saving
+                          ? null
+                          : (s) => setState(() {
+                              _userTouched = true;
+                              _mode = s.first;
+                              if (_mode == OcrModePreference.aiVision) {
+                                _aiEnabled = true;
+                                _aiUseForImages = true;
+                              }
+                            }),
                     ),
                   ),
-                ),
-                SizedBox(
-                  width: double.infinity,
-                  child: SegmentedButton<OcrHttpPayloadFormat>(
-                    key: const Key('ocr_payload_format_segment'),
-                    showSelectedIcon: false,
-                    segments: const [
-                      ButtonSegment(
-                        value: OcrHttpPayloadFormat.base64Json,
+                  Text(
+                    modeStatusHint,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  if (_mode == OcrModePreference.customHttp) ...[
+                    TextField(
+                      key: const Key('ocr_endpoint_input'),
+                      controller: _urlController,
+                      enabled: !_saving,
+                      keyboardType: TextInputType.url,
+                      onChanged: (_) => _userTouched = true,
+                      decoration: const InputDecoration(
+                        labelText: 'OCR 接口地址',
+                        hintText: 'https://ocr.example.com/v1/recognize',
+                      ),
+                    ),
+                    TextField(
+                      key: const Key('ocr_apikey_input'),
+                      controller: _apiKeyController,
+                      enabled: !_saving,
+                      obscureText: true,
+                      onChanged: (_) => _userTouched = true,
+                      decoration: const InputDecoration(
                         label: FittedBox(
                           fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
                           child: Text(
-                            'Base64 JSON',
+                            'Bearer API Key（可选）',
                             maxLines: 1,
                             softWrap: false,
                           ),
                         ),
                       ),
-                      ButtonSegment(
-                        value: OcrHttpPayloadFormat.multipartForm,
-                        label: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text('表单文件', maxLines: 1, softWrap: false),
+                    ),
+                    SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<OcrHttpPayloadFormat>(
+                        key: const Key('ocr_payload_format_segment'),
+                        showSelectedIcon: false,
+                        segments: const [
+                          ButtonSegment(
+                            value: OcrHttpPayloadFormat.base64Json,
+                            label: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                'Base64 JSON',
+                                maxLines: 1,
+                                softWrap: false,
+                              ),
+                            ),
+                          ),
+                          ButtonSegment(
+                            value: OcrHttpPayloadFormat.multipartForm,
+                            label: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text('表单文件', maxLines: 1, softWrap: false),
+                            ),
+                          ),
+                        ],
+                        selected: {_ocrPayloadFormat},
+                        onSelectionChanged: _saving
+                            ? null
+                            : (s) => setState(() {
+                                _userTouched = true;
+                                _ocrPayloadFormat = s.first;
+                              }),
+                      ),
+                    ),
+                    TextField(
+                      key: const Key('ocr_file_field_input'),
+                      controller: _ocrFileFieldController,
+                      enabled: !_saving,
+                      onChanged: (_) => _userTouched = true,
+                      decoration: const InputDecoration(
+                        labelText: '图片字段名',
+                        hintText: '可选，默认 image_base64（JSON）或 file（表单）',
+                      ),
+                    ),
+                    TextField(
+                      key: const Key('ocr_response_path_input'),
+                      controller: _ocrResponsePathController,
+                      enabled: !_saving,
+                      onChanged: (_) => _userTouched = true,
+                      decoration: const InputDecoration(
+                        labelText: '响应文本路径',
+                        hintText: '可选，例：data.text 或 results[].words',
+                      ),
+                    ),
+                    TextField(
+                      key: const Key('ocr_custom_headers_input'),
+                      controller: _ocrHeadersController,
+                      enabled: !_saving,
+                      obscureText: _hideOcrHeaders,
+                      maxLines: _hideOcrHeaders ? 1 : 2,
+                      minLines: 1,
+                      onChanged: (_) => _userTouched = true,
+                      decoration: InputDecoration(
+                        labelText: '自定义请求头',
+                        hintText: '可选，每行一条 Header-Name: 值',
+                        suffixIcon: IconButton(
+                          key: const Key(
+                            'ocr_custom_headers_visibility_toggle',
+                          ),
+                          tooltip: _hideOcrHeaders ? '显示请求头' : '隐藏请求头',
+                          onPressed: _saving
+                              ? null
+                              : () => setState(
+                                  () => _hideOcrHeaders = !_hideOcrHeaders,
+                                ),
+                          icon: Icon(
+                            _hideOcrHeaders
+                                ? Icons.visibility_off_outlined
+                                : Icons.visibility_outlined,
+                            size: 18,
+                          ),
                         ),
                       ),
-                    ],
-                    selected: {_ocrPayloadFormat},
-                    onSelectionChanged: _saving
-                        ? null
-                        : (s) => setState(() {
-                            _userTouched = true;
-                            _ocrPayloadFormat = s.first;
-                          }),
-                  ),
-                ),
-                TextField(
-                  key: const Key('ocr_file_field_input'),
-                  controller: _ocrFileFieldController,
-                  enabled: !_saving,
-                  onChanged: (_) => _userTouched = true,
-                  decoration: const InputDecoration(
-                    labelText: '图片字段名',
-                    hintText: '可选，默认 image_base64（JSON）或 file（表单）',
-                  ),
-                ),
-                TextField(
-                  key: const Key('ocr_response_path_input'),
-                  controller: _ocrResponsePathController,
-                  enabled: !_saving,
-                  onChanged: (_) => _userTouched = true,
-                  decoration: const InputDecoration(
-                    labelText: '响应文本路径',
-                    hintText: '可选，例：data.text 或 results[].words',
-                  ),
-                ),
-                TextField(
-                  key: const Key('ocr_custom_headers_input'),
-                  controller: _ocrHeadersController,
-                  enabled: !_saving,
-                  obscureText: _hideOcrHeaders,
-                  maxLines: _hideOcrHeaders ? 1 : 2,
-                  minLines: 1,
-                  onChanged: (_) => _userTouched = true,
-                  decoration: InputDecoration(
-                    labelText: '自定义请求头',
-                    hintText: '可选，每行一条 Header-Name: 值',
-                    suffixIcon: IconButton(
-                      key: const Key('ocr_custom_headers_visibility_toggle'),
-                      tooltip: _hideOcrHeaders ? '显示请求头' : '隐藏请求头',
-                      onPressed: _saving
-                          ? null
-                          : () => setState(
-                              () => _hideOcrHeaders = !_hideOcrHeaders,
-                            ),
-                      icon: Icon(
-                        _hideOcrHeaders
-                            ? Icons.visibility_off_outlined
-                            : Icons.visibility_outlined,
-                        size: 18,
+                    ),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TallySoftButton.icon(
+                        key: const Key('ocr_test_endpoint_button'),
+                        compact: true,
+                        onPressed: _saving || _testingOcr
+                            ? null
+                            : _testOcrEndpoint,
+                        icon: const Icon(Icons.network_check_rounded, size: 16),
+                        label: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            _testingOcr ? '测试中…' : '测试接口',
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                ),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TallySoftButton.icon(
-                    key: const Key('ocr_test_endpoint_button'),
-                    compact: true,
-                    onPressed: _saving || _testingOcr ? null : _testOcrEndpoint,
-                    icon: const Icon(Icons.network_check_rounded, size: 16),
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        _testingOcr ? '测试中…' : '测试接口',
-                        maxLines: 1,
-                        softWrap: false,
+                    if (_ocrTestMessage != null)
+                      _buildProbeResultBanner(
+                        key: const Key('ocr_test_result_banner'),
+                        success: _ocrTestSuccess,
+                        message: _ocrTestMessage!,
                       ),
-                    ),
-                  ),
-                ),
-                if (_ocrTestMessage != null)
-                  _buildProbeResultBanner(
-                    key: const Key('ocr_test_result_banner'),
-                    success: _ocrTestSuccess,
-                    message: _ocrTestMessage!,
-                  ),
-              ],
+                  ],
+                ],
+              ),
             ],
           ),
-          const SizedBox(height: 12),
-          TallyFormCard(
+          const SizedBox(height: 16),
+          TallySettingsSection.cards(
             title: '语音识别引擎',
-            spacing: 12,
-            children: [
-              SizedBox(
-                width: double.infinity,
-                child: SegmentedButton<SpeechEngineMode>(
-                  key: const Key('speech_mode_segment'),
-                  showSelectedIcon: false,
-                  segments: const [
-                    ButtonSegment(
-                      value: SpeechEngineMode.nativeOffline,
-                      label: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text('系统端侧离线', maxLines: 1, softWrap: false),
-                      ),
-                    ),
-                    ButtonSegment(
-                      value: SpeechEngineMode.customHttp,
-                      label: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text('自定义语音接口', maxLines: 1, softWrap: false),
-                      ),
-                    ),
-                  ],
-                  selected: {_speechMode},
-                  onSelectionChanged: _saving
-                      ? null
-                      : (s) => setState(() {
-                          _userTouched = true;
-                          _speechMode = s.first;
-                        }),
-                ),
-              ),
-              Text(
-                speechStatusHint,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-              if (_speechMode == SpeechEngineMode.customHttp) ...[
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final preset in speechProviderPresets)
-                      ActionChip(
-                        key: Key('speech_preset_${preset.id}'),
-                        label: Text(preset.name),
-                        onPressed: _saving
-                            ? null
-                            : () => setState(() {
-                                _userTouched = true;
-                                _speechUrlController.text = preset.endpointUrl;
-                                _speechModelController.text = preset.model;
-                              }),
-                      ),
-                  ],
-                ),
-                TextField(
-                  key: const Key('speech_endpoint_input'),
-                  controller: _speechUrlController,
-                  enabled: !_saving,
-                  keyboardType: TextInputType.url,
-                  onChanged: (_) => _userTouched = true,
-                  decoration: const InputDecoration(
-                    labelText: '语音接口地址',
-                    hintText: 'https://api.siliconflow.cn/v1',
-                  ),
-                ),
-                TextField(
-                  key: const Key('speech_model_input'),
-                  controller: _speechModelController,
-                  enabled: !_saving,
-                  onChanged: (_) => _userTouched = true,
-                  decoration: const InputDecoration(
-                    labelText: '语音模型名称',
-                    hintText: 'FunAudioLLM/SenseVoiceSmall 或 whisper-1',
-                  ),
-                ),
-                TextField(
-                  key: const Key('speech_apikey_input'),
-                  controller: _speechApiKeyController,
-                  enabled: !_saving,
-                  obscureText: true,
-                  onChanged: (_) => _userTouched = true,
-                  decoration: const InputDecoration(
-                    labelText: 'API Key（可选）',
-                    hintText: '本地 faster-whisper 服务可留空',
-                  ),
-                ),
-                TextField(
-                  key: const Key('speech_prompt_input'),
-                  controller: _speechPromptController,
-                  enabled: !_saving,
-                  maxLength: maxSpeechPromptLength,
-                  onChanged: (_) => _userTouched = true,
-                  decoration: const InputDecoration(
-                    labelText: '识别提示词',
-                    hintText: '可选，常用账户名或方言词汇（最长 200 字）',
-                  ),
-                ),
-                TextField(
-                  key: const Key('speech_headers_input'),
-                  controller: _speechHeadersController,
-                  enabled: !_saving,
-                  obscureText: _hideSpeechHeaders,
-                  maxLines: _hideSpeechHeaders ? 1 : 2,
-                  minLines: 1,
-                  onChanged: (_) => _userTouched = true,
-                  decoration: InputDecoration(
-                    labelText: '自定义请求头',
-                    hintText: '可选，每行一条 Header-Name: 值',
-                    suffixIcon: IconButton(
-                      key: const Key('speech_headers_visibility_toggle'),
-                      tooltip: _hideSpeechHeaders ? '显示请求头' : '隐藏请求头',
-                      onPressed: _saving
-                          ? null
-                          : () => setState(
-                              () => _hideSpeechHeaders = !_hideSpeechHeaders,
+            cards: [
+              TallyFormCard(
+                spacing: 12,
+                children: [
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<SpeechEngineMode>(
+                      key: const Key('speech_mode_segment'),
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(
+                          value: SpeechEngineMode.nativeOffline,
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('系统端侧离线', maxLines: 1, softWrap: false),
+                          ),
+                        ),
+                        ButtonSegment(
+                          value: SpeechEngineMode.customHttp,
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              '自定义语音接口',
+                              maxLines: 1,
+                              softWrap: false,
                             ),
-                      icon: Icon(
-                        _hideSpeechHeaders
-                            ? Icons.visibility_off_outlined
-                            : Icons.visibility_outlined,
-                        size: 18,
-                      ),
+                          ),
+                        ),
+                      ],
+                      selected: {_speechMode},
+                      onSelectionChanged: _saving
+                          ? null
+                          : (s) => setState(() {
+                              _userTouched = true;
+                              _speechMode = s.first;
+                            }),
                     ),
                   ),
-                ),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TallySoftButton.icon(
-                    key: const Key('speech_test_connection_button'),
-                    compact: true,
-                    onPressed: _saving || _testingSpeech
-                        ? null
-                        : _testSpeechConnection,
-                    icon: const Icon(Icons.network_check_rounded, size: 16),
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        _testingSpeech ? '测试中…' : '测试连接',
-                        maxLines: 1,
-                        softWrap: false,
-                      ),
+                  Text(
+                    speechStatusHint,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
                     ),
                   ),
-                ),
-                if (_speechTestMessage != null)
-                  _buildProbeResultBanner(
-                    key: const Key('speech_test_result_banner'),
-                    success: _speechTestSuccess,
-                    message: _speechTestMessage!,
-                  ),
-              ],
+                  if (_speechMode == SpeechEngineMode.customHttp) ...[
+                    TallyFormTile(
+                      key: const Key('speech_preset_picker_button'),
+                      title: '快速填入服务商预设',
+                      subtitle: matchedSpeechPreset?.name,
+                      subtitleMaxLines: 1,
+                      trailing: Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      onTap: _saving ? null : _pickSpeechPreset,
+                    ),
+                    TextField(
+                      key: const Key('speech_endpoint_input'),
+                      controller: _speechUrlController,
+                      enabled: !_saving,
+                      keyboardType: TextInputType.url,
+                      onChanged: (_) => setState(() => _userTouched = true),
+                      decoration: const InputDecoration(
+                        labelText: '语音接口地址',
+                        hintText: 'https://api.siliconflow.cn/v1',
+                      ),
+                    ),
+                    TextField(
+                      key: const Key('speech_model_input'),
+                      controller: _speechModelController,
+                      enabled: !_saving,
+                      onChanged: (_) => setState(() => _userTouched = true),
+                      decoration: const InputDecoration(
+                        labelText: '语音模型名称',
+                        hintText: 'FunAudioLLM/SenseVoiceSmall 或 whisper-1',
+                      ),
+                    ),
+                    TextField(
+                      key: const Key('speech_apikey_input'),
+                      controller: _speechApiKeyController,
+                      enabled: !_saving,
+                      obscureText: true,
+                      onChanged: (_) => _userTouched = true,
+                      decoration: const InputDecoration(
+                        labelText: 'API Key（可选）',
+                        hintText: '本地 faster-whisper 服务可留空',
+                      ),
+                    ),
+                    TextField(
+                      key: const Key('speech_prompt_input'),
+                      controller: _speechPromptController,
+                      enabled: !_saving,
+                      maxLength: maxSpeechPromptLength,
+                      onChanged: (_) => _userTouched = true,
+                      decoration: const InputDecoration(
+                        labelText: '识别提示词',
+                        hintText: '可选，常用账户名或方言词汇（最长 200 字）',
+                      ),
+                    ),
+                    TextField(
+                      key: const Key('speech_headers_input'),
+                      controller: _speechHeadersController,
+                      enabled: !_saving,
+                      obscureText: _hideSpeechHeaders,
+                      maxLines: _hideSpeechHeaders ? 1 : 2,
+                      minLines: 1,
+                      onChanged: (_) => _userTouched = true,
+                      decoration: InputDecoration(
+                        labelText: '自定义请求头',
+                        hintText: '可选，每行一条 Header-Name: 值',
+                        suffixIcon: IconButton(
+                          key: const Key('speech_headers_visibility_toggle'),
+                          tooltip: _hideSpeechHeaders ? '显示请求头' : '隐藏请求头',
+                          onPressed: _saving
+                              ? null
+                              : () => setState(
+                                  () =>
+                                      _hideSpeechHeaders = !_hideSpeechHeaders,
+                                ),
+                          icon: Icon(
+                            _hideSpeechHeaders
+                                ? Icons.visibility_off_outlined
+                                : Icons.visibility_outlined,
+                            size: 18,
+                          ),
+                        ),
+                      ),
+                    ),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TallySoftButton.icon(
+                        key: const Key('speech_test_connection_button'),
+                        compact: true,
+                        onPressed: _saving || _testingSpeech
+                            ? null
+                            : _testSpeechConnection,
+                        icon: const Icon(Icons.network_check_rounded, size: 16),
+                        label: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            _testingSpeech ? '测试中…' : '测试连接',
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (_speechTestMessage != null)
+                      _buildProbeResultBanner(
+                        key: const Key('speech_test_result_banner'),
+                        success: _speechTestSuccess,
+                        message: _speechTestMessage!,
+                      ),
+                  ],
+                ],
+              ),
             ],
           ),
-          const SizedBox(height: 12),
-          TallyFormCard(
+          const SizedBox(height: 16),
+          TallySettingsSection.cards(
             title: 'AI 大模型智能解析',
-            spacing: 10,
-            children: [
-              SwitchListTile(
-                key: const Key('ocr_ai_enable_switch'),
-                contentPadding: EdgeInsets.zero,
-                title: const Text('启用 AI 智能解析'),
-                subtitle: const Text(
-                  '支持 OpenAI 兼容、Claude、Gemini 与本地 Ollama 四种协议',
-                ),
-                value: showAiFields,
-                onChanged: _saving || _mode == OcrModePreference.aiVision
-                    ? null
-                    : (v) => setState(() {
+            cards: [
+              TallySettingsCard(
+                children: [
+                  TallySwitchRow(
+                    switchKey: const Key('ocr_ai_enable_switch'),
+                    title: '启用 AI 智能解析',
+                    subtitle: '支持 OpenAI 兼容、Claude、Gemini 与本地 Ollama 四种协议',
+                    value: showAiFields,
+                    enabled: !_saving && _mode != OcrModePreference.aiVision,
+                    onChanged: (v) => setState(() {
+                      _userTouched = true;
+                      _aiEnabled = v;
+                    }),
+                  ),
+                  if (showAiFields) ...[
+                    TallySwitchRow(
+                      switchKey: const Key('ocr_ai_vision_switch'),
+                      title: '允许用于多模态图片直识',
+                      value:
+                          _aiUseForImages ||
+                          _mode == OcrModePreference.aiVision,
+                      enabled: !_saving && _mode != OcrModePreference.aiVision,
+                      onChanged: (v) => setState(() {
                         _userTouched = true;
-                        _aiEnabled = v;
+                        _aiUseForImages = v;
                       }),
+                    ),
+                    TallySwitchRow(
+                      switchKey: const Key('ocr_ai_fallback_switch'),
+                      title: '仅在离线规则置信度不足时调用',
+                      value: _aiFallbackOnly,
+                      enabled: !_saving,
+                      onChanged: (v) => setState(() {
+                        _userTouched = true;
+                        _aiFallbackOnly = v;
+                      }),
+                    ),
+                  ],
+                ],
               ),
-              if (showAiFields) ...[
-                TallySelectField<AiApiProtocol>(
-                  key: const Key('ocr_ai_protocol_select'),
-                  label: '接口协议',
-                  value: _aiProtocol,
-                  options: [
-                    for (final proto in AiApiProtocol.values)
-                      TallySelectOption(value: proto, label: proto.label),
-                  ],
-                  onChanged: _saving
-                      ? null
-                      : (v) {
-                          setState(() {
-                            _userTouched = true;
-                            _aiProtocol = v;
-                          });
-                        },
-                ),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
+              if (showAiFields)
+                TallyFormCard(
+                  spacing: 12,
                   children: [
-                    for (final preset in aiProviderPresets)
-                      ActionChip(
-                        key: Key('ocr_ai_preset_${preset.id}'),
-                        label: Text(preset.name),
-                        onPressed: _saving
-                            ? null
-                            : () => setState(() {
+                    TallyFormTile(
+                      key: const Key('ocr_ai_preset_picker_button'),
+                      title: '快速填入服务商预设',
+                      subtitle: matchedAiPreset?.name,
+                      subtitleMaxLines: 1,
+                      trailing: Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      onTap: _saving ? null : _pickAiPreset,
+                    ),
+                    TallySelectField<AiApiProtocol>(
+                      key: const Key('ocr_ai_protocol_select'),
+                      label: '接口协议',
+                      value: _aiProtocol,
+                      options: [
+                        for (final proto in AiApiProtocol.values)
+                          TallySelectOption(value: proto, label: proto.label),
+                      ],
+                      onChanged: _saving
+                          ? null
+                          : (v) {
+                              setState(() {
                                 _userTouched = true;
-                                _aiProtocol = preset.protocol;
-                                _aiBaseUrlController.text = preset.baseUrl;
-                                _aiModelController.text = preset.exampleModel;
-                              }),
+                                _aiProtocol = v;
+                              });
+                            },
+                    ),
+                    TextField(
+                      key: const Key('ocr_ai_baseurl_input'),
+                      controller: _aiBaseUrlController,
+                      enabled: !_saving,
+                      keyboardType: TextInputType.url,
+                      onChanged: (_) => setState(() => _userTouched = true),
+                      decoration: InputDecoration(
+                        labelText: 'Base URL 地址',
+                        helperText: '按当前所选协议（${_aiProtocol.label}）自动补全请求路径',
+                        helperMaxLines: 2,
+                        hintText: 'https://api.deepseek.com/v1',
+                      ),
+                    ),
+                    TextField(
+                      key: const Key('ocr_ai_model_input'),
+                      controller: _aiModelController,
+                      enabled: !_saving,
+                      onChanged: (_) => setState(() => _userTouched = true),
+                      decoration: const InputDecoration(
+                        labelText: '模型名称',
+                        hintText: '例如：deepseek-chat、claude-3-5-haiku-latest',
+                      ),
+                    ),
+                    TextField(
+                      key: const Key('ocr_ai_apikey_input'),
+                      controller: _aiApiKeyController,
+                      enabled: !_saving,
+                      obscureText: true,
+                      onChanged: (_) => _userTouched = true,
+                      decoration: const InputDecoration(
+                        labelText: 'API Key（可选）',
+                        helperText: '本地模型可留空',
+                        helperMaxLines: 2,
+                      ),
+                    ),
+                    TextField(
+                      key: const Key('ocr_ai_custom_prompt_input'),
+                      controller: _aiCustomPromptController,
+                      enabled: !_saving,
+                      maxLength: maxAiCustomPromptLength,
+                      maxLines: 3,
+                      minLines: 1,
+                      onChanged: (_) => _userTouched = true,
+                      decoration: const InputDecoration(
+                        labelText: '记账偏好提示词',
+                        hintText: '可选，例：咖啡归入零食饮料，默认优先选招行卡（最长 1000 字）',
+                      ),
+                    ),
+                    TextField(
+                      key: const Key('ocr_ai_headers_input'),
+                      controller: _aiHeadersController,
+                      enabled: !_saving,
+                      obscureText: _hideAiHeaders,
+                      maxLines: _hideAiHeaders ? 1 : 2,
+                      minLines: 1,
+                      onChanged: (_) => _userTouched = true,
+                      decoration: InputDecoration(
+                        labelText: '自定义请求头',
+                        hintText: '可选，每行一条 Header-Name: 值',
+                        suffixIcon: IconButton(
+                          key: const Key('ocr_ai_headers_visibility_toggle'),
+                          tooltip: _hideAiHeaders ? '显示请求头' : '隐藏请求头',
+                          onPressed: _saving
+                              ? null
+                              : () => setState(
+                                  () => _hideAiHeaders = !_hideAiHeaders,
+                                ),
+                          icon: Icon(
+                            _hideAiHeaders
+                                ? Icons.visibility_off_outlined
+                                : Icons.visibility_outlined,
+                            size: 18,
+                          ),
+                        ),
+                      ),
+                    ),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TallySoftButton.icon(
+                        key: const Key('ocr_ai_test_connection_button'),
+                        compact: true,
+                        onPressed: _saving || _testingAi
+                            ? null
+                            : _testAiConnection,
+                        icon: const Icon(Icons.network_check_rounded, size: 16),
+                        label: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            _testingAi ? '测试中…' : '测试连接',
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (_aiTestMessage != null)
+                      _buildProbeResultBanner(
+                        key: const Key('ocr_ai_test_result_banner'),
+                        success: _aiTestSuccess,
+                        message: _aiTestMessage!,
                       ),
                   ],
                 ),
-                TextField(
-                  key: const Key('ocr_ai_baseurl_input'),
-                  controller: _aiBaseUrlController,
-                  enabled: !_saving,
-                  keyboardType: TextInputType.url,
-                  onChanged: (_) => _userTouched = true,
-                  decoration: InputDecoration(
-                    labelText: 'Base URL 地址',
-                    helperText: '按当前所选协议（${_aiProtocol.label}）自动补全请求路径',
-                    helperMaxLines: 2,
-                    hintText: 'https://api.deepseek.com/v1',
-                  ),
-                ),
-                TextField(
-                  key: const Key('ocr_ai_model_input'),
-                  controller: _aiModelController,
-                  enabled: !_saving,
-                  onChanged: (_) => _userTouched = true,
-                  decoration: const InputDecoration(
-                    labelText: '模型名称',
-                    hintText: '例如：deepseek-chat、claude-3-5-haiku-latest',
-                  ),
-                ),
-                TextField(
-                  key: const Key('ocr_ai_apikey_input'),
-                  controller: _aiApiKeyController,
-                  enabled: !_saving,
-                  obscureText: true,
-                  onChanged: (_) => _userTouched = true,
-                  decoration: const InputDecoration(
-                    labelText: 'API Key（可选）',
-                    helperText: '本地模型可留空',
-                    helperMaxLines: 2,
-                  ),
-                ),
-                TextField(
-                  key: const Key('ocr_ai_custom_prompt_input'),
-                  controller: _aiCustomPromptController,
-                  enabled: !_saving,
-                  maxLength: maxAiCustomPromptLength,
-                  maxLines: 3,
-                  minLines: 1,
-                  onChanged: (_) => _userTouched = true,
-                  decoration: const InputDecoration(
-                    labelText: '记账偏好提示词',
-                    hintText: '可选，例：咖啡归入零食饮料，默认优先选招行卡（最长 1000 字）',
-                  ),
-                ),
-                TextField(
-                  key: const Key('ocr_ai_headers_input'),
-                  controller: _aiHeadersController,
-                  enabled: !_saving,
-                  obscureText: _hideAiHeaders,
-                  maxLines: _hideAiHeaders ? 1 : 2,
-                  minLines: 1,
-                  onChanged: (_) => _userTouched = true,
-                  decoration: InputDecoration(
-                    labelText: '自定义请求头',
-                    hintText: '可选，每行一条 Header-Name: 值',
-                    suffixIcon: IconButton(
-                      key: const Key('ocr_ai_headers_visibility_toggle'),
-                      tooltip: _hideAiHeaders ? '显示请求头' : '隐藏请求头',
-                      onPressed: _saving
-                          ? null
-                          : () => setState(
-                              () => _hideAiHeaders = !_hideAiHeaders,
-                            ),
-                      icon: Icon(
-                        _hideAiHeaders
-                            ? Icons.visibility_off_outlined
-                            : Icons.visibility_outlined,
-                        size: 18,
-                      ),
-                    ),
-                  ),
-                ),
-                SwitchListTile(
-                  key: const Key('ocr_ai_vision_switch'),
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('允许用于多模态图片直识'),
-                  value: _aiUseForImages || _mode == OcrModePreference.aiVision,
-                  onChanged: _saving || _mode == OcrModePreference.aiVision
-                      ? null
-                      : (v) => setState(() {
-                          _userTouched = true;
-                          _aiUseForImages = v;
-                        }),
-                ),
-                SwitchListTile(
-                  key: const Key('ocr_ai_fallback_switch'),
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('仅在离线规则置信度不足时调用'),
-                  value: _aiFallbackOnly,
-                  onChanged: _saving
-                      ? null
-                      : (v) => setState(() {
-                          _userTouched = true;
-                          _aiFallbackOnly = v;
-                        }),
-                ),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TallySoftButton.icon(
-                    key: const Key('ocr_ai_test_connection_button'),
-                    compact: true,
-                    onPressed: _saving || _testingAi ? null : _testAiConnection,
-                    icon: const Icon(Icons.network_check_rounded, size: 16),
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        _testingAi ? '测试中…' : '测试连接',
-                        maxLines: 1,
-                        softWrap: false,
-                      ),
-                    ),
-                  ),
-                ),
-                if (_aiTestMessage != null)
-                  _buildProbeResultBanner(
-                    key: const Key('ocr_ai_test_result_banner'),
-                    success: _aiTestSuccess,
-                    message: _aiTestMessage!,
-                  ),
-              ],
             ],
           ),
           if (_error != null) ...[

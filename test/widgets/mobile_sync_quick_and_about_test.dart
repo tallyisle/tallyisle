@@ -110,8 +110,14 @@ void main() {
         find.byKey(const Key('cloud_sync_single_device_notice')),
         findsOneWidget,
       );
-      expect(find.text('使用前提：单设备主力记账 · 换设备前同步接力'), findsOneWidget);
-      expect(find.textContaining('conflict_*.tally'), findsOneWidget);
+      expect(find.textContaining('本机冲突快照'), findsOneWidget);
+      expect(find.textContaining('conflict_*.tally'), findsNothing);
+      expect(find.textContaining('22 张业务表'), findsNothing);
+      expect(find.text('云端自动备份'), findsOneWidget);
+      expect(
+        find.byKey(const Key('cloud_backup_keep_count_selector')),
+        findsOneWidget,
+      );
 
       // 2. AboutHelpPage 6-platform HarmonyOS & Cloud Sync FAQ
       await tester.pumpWidget(const MaterialApp(home: AboutHelpPage()));

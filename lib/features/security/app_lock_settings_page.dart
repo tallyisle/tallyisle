@@ -6,6 +6,7 @@ import '../../app/adaptive.dart';
 import '../../domain/rules/app_lock_rules.dart';
 import '../../platform/biometrics.dart';
 import '../common/common.dart';
+import '../common/desktop_modal_page.dart';
 import 'app_lock_providers.dart';
 
 /// Settings page for configuring App Lock (`F-024`):
@@ -179,139 +180,142 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
     }
   }
 
+  Future<void> _pickTimeout(AppLockConfig config) async {
+    final picked = await showTallyOptionSheetOrDialog<int>(
+      context: context,
+      title: '后台切回锁定延迟',
+      selectedValue: config.timeoutSeconds,
+      options: [
+        for (final s in allowedLockTimeouts)
+          TallyOptionItem<int>(
+            key: Key('app_lock_timeout_$s'),
+            value: s,
+            label: lockTimeoutLabel(s),
+          ),
+      ],
+    );
+    if (picked == null || !mounted) return;
+    await _selectTimeout(config, picked);
+  }
+
   @override
   Widget build(BuildContext context) {
     final configAsync = ref.watch(appLockConfigProvider);
     final bioAsync = ref.watch(biometricAvailabilityProvider);
     final theme = Theme.of(context);
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isPopupModal = isCenteredModalPopupRoute(context);
 
-    return TallyInlineStackScaffold(
-      scaffoldKey: const Key('app_lock_settings_page'),
-      rootTitle: '应用安全锁',
-      subPageMaxContentWidth: 800,
-      body: asyncBody(configAsync, (config) {
-        final bio =
-            bioAsync.value ??
-            const BiometricAvailability(
-              status: BiometricAvailabilityStatus.unsupportedPlatform,
-              reason: '正在检测设备生物识别支持状态…',
-            );
+    return DesktopModalEscapeScope(
+      enabled: isPopupModal,
+      child: Scaffold(
+        key: const Key('app_lock_settings_page'),
+        appBar: AppBar(
+          automaticallyImplyLeading: !isPopupModal,
+          scrolledUnderElevation: isDesktop ? 0 : null,
+          title: const Text('应用安全锁'),
+          actions: buildModalAppBarActions(context, isModal: isPopupModal),
+        ),
+        body: asyncBody(configAsync, (config) {
+          final bio =
+              bioAsync.value ??
+              const BiometricAvailability(
+                status: BiometricAvailabilityStatus.unsupportedPlatform,
+                reason: '正在检测设备生物识别支持状态…',
+              );
 
-        final listView = ListView(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
-          children: [
-            TallySettingsSection(
-              title: '安全锁',
-              children: [
-                TallySwitchRow(
-                  switchKey: const Key('app_lock_enable_switch'),
-                  title: '启用数字密码安全锁',
-                  subtitle: config.isConfigured
-                      ? '已启用 ${config.pinLength} 位加盐哈希密码保护'
-                      : '开启后冷启动或从后台切回时需验证身份',
-                  value: config.isConfigured,
-                  onChanged: _busy
-                      ? null
-                      : (next) => next
-                            ? _openEnableDialog()
-                            : _openDisableDialog(config),
-                ),
-                if (!isDesktop)
+          final listView = ListView(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+            children: [
+              TallySettingsSection(
+                title: '安全锁',
+                children: [
                   TallySwitchRow(
-                    switchKey: const Key('app_lock_biometric_switch'),
-                    title: '使用系统生物识别解锁',
-                    subtitle: bio.reason,
-                    value: config.isConfigured && config.biometricEnabled,
-                    onChanged:
-                        (!_busy && config.isConfigured && bio.canAuthenticate)
-                        ? (v) => _toggleBiometric(config, bio, v)
-                        : null,
+                    switchKey: const Key('app_lock_enable_switch'),
+                    title: '启用数字密码安全锁',
+                    subtitle: config.isConfigured
+                        ? '已启用 ${config.pinLength} 位数字密码保护'
+                        : '开启后冷启动或从后台切回时需验证身份',
+                    value: config.isConfigured,
+                    onChanged: _busy
+                        ? null
+                        : (next) => next
+                              ? _openEnableDialog()
+                              : _openDisableDialog(config),
                   ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            TallySettingsSection(
-              title: '锁定设置',
-              children: [
-                TallyValueNavRow(
-                  rowKey: const Key('app_lock_timeout_row'),
-                  title: '后台切回锁定延迟',
-                  subtitle: config.isConfigured ? null : '启用安全锁后可设置',
-                  value: lockTimeoutLabel(config.timeoutSeconds),
-                  valueTone: config.isConfigured
-                      ? TallyValueTone.neutral
-                      : TallyValueTone.muted,
-                  enabled: !_busy && config.isConfigured,
-                  subPageBuilder: (_) => TallyInlineSubPage(
-                    id: 'app-lock-timeout',
+                  if (!isDesktop)
+                    TallySwitchRow(
+                      switchKey: const Key('app_lock_biometric_switch'),
+                      title: '使用系统生物识别解锁',
+                      subtitle: bio.reason,
+                      value: config.isConfigured && config.biometricEnabled,
+                      onChanged:
+                          (!_busy && config.isConfigured && bio.canAuthenticate)
+                          ? (v) => _toggleBiometric(config, bio, v)
+                          : null,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              TallySettingsSection(
+                title: '锁定设置',
+                children: [
+                  TallyValueNavRow(
+                    rowKey: const Key('app_lock_timeout_row'),
                     title: '后台切回锁定延迟',
-                    builder: (_) => Consumer(
-                      builder: (context, ref, _) {
-                        final liveConfig =
-                            ref.watch(appLockConfigProvider).value ?? config;
-                        return TallyOptionListPage<int>(
-                          options: [
-                            for (final s in allowedLockTimeouts)
-                              TallyOptionItem<int>(
-                                key: Key('app_lock_timeout_$s'),
-                                value: s,
-                                label: lockTimeoutLabel(s),
-                              ),
-                          ],
-                          selectedValue: liveConfig.timeoutSeconds,
-                          onSelected: (seconds) =>
-                              _selectTimeout(liveConfig, seconds),
-                        );
+                    subtitle: config.isConfigured ? null : '启用安全锁后可设置',
+                    value: lockTimeoutLabel(config.timeoutSeconds),
+                    valueTone: config.isConfigured
+                        ? TallyValueTone.neutral
+                        : TallyValueTone.muted,
+                    enabled: !_busy && config.isConfigured,
+                    onTap: () => _pickTimeout(config),
+                  ),
+                  if (config.isConfigured) ...[
+                    TallyValueNavRow(
+                      rowKey: const Key('app_lock_change_pin_tile'),
+                      title: '修改数字密码',
+                      subtitle: '支持 4 位或 6 位数字密码',
+                      value: '${config.pinLength} 位',
+                      enabled: !_busy,
+                      onTap: () => _openChangePinDialog(config),
+                    ),
+                    TallyActionRow(
+                      rowKey: const Key('app_lock_lock_now_button'),
+                      title: '立即锁定',
+                      subtitle: '立刻遮蔽账本界面并进入锁屏状态',
+                      enabled: !_busy,
+                      onTap: () {
+                        ref.read(appLockSessionProvider.notifier).lockNow();
+                        _toast('应用已锁定');
                       },
                     ),
-                  ),
-                ),
-                if (config.isConfigured) ...[
-                  TallyValueNavRow(
-                    rowKey: const Key('app_lock_change_pin_tile'),
-                    title: '修改数字密码',
-                    subtitle: '支持 4 位或 6 位数字密码',
-                    value: '${config.pinLength} 位',
-                    enabled: !_busy,
-                    onTap: () => _openChangePinDialog(config),
-                  ),
-                  TallyActionRow(
-                    rowKey: const Key('app_lock_lock_now_button'),
-                    title: '立即锁定',
-                    subtitle: '立刻遮蔽账本界面并进入锁屏状态',
-                    enabled: !_busy,
-                    onTap: () {
-                      ref.read(appLockSessionProvider.notifier).lockNow();
-                      _toast('应用已锁定');
-                    },
-                  ),
+                  ],
                 ],
-              ],
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 14, 4, 12),
-              child: Text(
-                '安全说明：数字密码采用 16 字节随机盐与至少 10,000 轮 PBKDF2-HMAC-SHA256 单向派生存储，'
-                '不保存明文密码；连续输错 5 次将锁定冷却 30 秒。请定期通过「备份与恢复」导出 .tally 备份。',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 14, 4, 12),
+                child: Text(
+                  '密码仅加密保存在本机；连续输错 5 次将冷却 30 秒。请定期导出 .tally 备份。',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
                 ),
               ),
-            ),
-          ],
-        );
-
-        if (isDesktop) {
-          return Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 800),
-              child: listView,
-            ),
+            ],
           );
-        }
-        return listView;
-      }),
+
+          if (isDesktop) {
+            return Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 800),
+                child: listView,
+              ),
+            );
+          }
+          return listView;
+        }),
+      ),
     );
   }
 }

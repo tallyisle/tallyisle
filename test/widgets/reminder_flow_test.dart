@@ -1,7 +1,6 @@
 import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/app/adaptive.dart';
@@ -119,10 +118,19 @@ void main() {
       await tester.pumpWidget(buildApp(db: db, scheduler: scheduler));
       await settle(tester);
 
-      // Both daily and due cards render as unified TallyFormCards on the first screen
-      // without any floating FAB occluding the bottom switches.
+      // Both daily and due sections render as flat TallySettingsSections without
+      // nested TallyFormCard / TallyFormTile boxes or floating FAB occlusion.
       expect(find.byType(FloatingActionButton), findsNothing);
+      expect(find.byType(TallyFormCard), findsNothing);
+      expect(find.byType(TallyFormTile), findsNothing);
       expect(find.byKey(const Key('daily_reminder_card')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('daily_reminder_card')),
+          matching: find.byType(TallySettingsCard),
+        ),
+        findsOneWidget,
+      );
       expect(find.byKey(const Key('due_reminder_card')), findsOneWidget);
       expect(
         find.descendant(
@@ -240,7 +248,7 @@ void main() {
   );
 
   testWidgets(
-    'Due reminder section: split switch & choice TallySettingsCards, dynamic counts, inline schedule sub-page with back/Esc pop, and switch toggles',
+    'Due reminder section: split switch & choice TallySettingsCards, dynamic counts, adaptive schedule sheet, and switch toggles',
     (tester) async {
       final db = AppDatabase(NativeDatabase.memory());
       final scheduler = InMemoryReminderScheduler();
@@ -286,52 +294,39 @@ void main() {
         find.descendant(of: dueSection, matching: find.byType(TallyFormTile)),
         findsNothing,
       );
-      expect(find.text('提前 3 天与当天 · 09:00'), findsOneWidget);
+      expect(find.text('提前 3 天 · 09:00'), findsOneWidget);
       expect(find.text('当前 1 笔定期存款进行中'), findsOneWidget);
 
-      // Open due schedule inline sub-page, verify back button pops without saving
+      // Open due schedule adaptive sheet, verify cancel button closes without saving
       await tester.ensureVisible(
         find.byKey(const Key('due_reminder_schedule_tile')),
       );
       await tester.tap(find.byKey(const Key('due_reminder_schedule_tile')));
       await settle(tester);
-      expect(find.byKey(const Key('due_schedule_subpage')), findsOneWidget);
-      expect(find.byKey(kTallyInlineBackButtonKey), findsOneWidget);
+      expect(find.byKey(const Key('due_schedule_sheet')), findsOneWidget);
 
-      await tester.tap(find.byKey(kTallyInlineBackButtonKey));
+      await tester.tap(find.byKey(const Key('cancel_due_schedule_button')));
       await settle(tester);
-      expect(find.byKey(const Key('due_schedule_subpage')), findsNothing);
+      expect(find.byKey(const Key('due_schedule_sheet')), findsNothing);
       expect(find.byKey(const Key('reminder_page')), findsOneWidget);
 
-      // Re-open inline sub-page and verify Esc pops sub-page before dismissing page
+      // Re-open due schedule adaptive sheet, switch to 提前 1 天与当天 and 08:30, then save
       await tester.ensureVisible(
         find.byKey(const Key('due_reminder_schedule_tile')),
       );
       await tester.tap(find.byKey(const Key('due_reminder_schedule_tile')));
       await settle(tester);
-      expect(find.byKey(const Key('due_schedule_subpage')), findsOneWidget);
+      expect(find.byKey(const Key('due_schedule_sheet')), findsOneWidget);
 
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await settle(tester);
-      expect(find.byKey(const Key('due_schedule_subpage')), findsNothing);
-      expect(find.byKey(const Key('reminder_page')), findsOneWidget);
-
-      // Open due schedule inline sub-page, switch to 提前 1 天 and 08:30, then save
-      await tester.ensureVisible(
-        find.byKey(const Key('due_reminder_schedule_tile')),
-      );
-      await tester.tap(find.byKey(const Key('due_reminder_schedule_tile')));
-      await settle(tester);
-
-      await tester.tap(find.text('提前 1 天'));
+      await tester.tap(find.text('提前 1 天与当天'));
       await tester.pump();
       await tester.enterText(find.byKey(const Key('due_hour_input')), '08');
       await tester.enterText(find.byKey(const Key('due_minute_input')), '30');
       await tester.tap(find.byKey(const Key('save_due_schedule_button')));
       await settle(tester);
 
-      expect(find.byKey(const Key('due_schedule_subpage')), findsNothing);
-      expect(find.text('提前 1 天与当天 · 08:30'), findsOneWidget);
+      expect(find.byKey(const Key('due_schedule_sheet')), findsNothing);
+      expect(find.text('提前 1 天 · 08:30'), findsOneWidget);
       expect(scheduler.scheduledList.where((r) => r.isOnce), hasLength(2));
 
       // Toggle periodic reminder switch ON
@@ -385,6 +380,30 @@ void main() {
       await tester.tap(find.byKey(const Key('reminder_autostart_action')));
       await settle(tester);
       expect(scheduler.openAutostartSettingsCount, 1);
+
+      // Healthy Android mobile with OEM autostart does NOT show redundant "已就绪" banner
+      final healthyMobileScheduler = InMemoryReminderScheduler(
+        exactAlarmGranted: true,
+        ignoringBatteryOptimizations: true,
+        canOpenOemAutostart: true,
+      );
+      await tester.pumpWidget(
+        buildApp(
+          db: db,
+          scheduler: healthyMobileScheduler,
+          isDesktopOverride: false,
+        ),
+      );
+      await settle(tester);
+      expect(
+        find.byKey(const Key('reminder_android_protection_card')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const Key('reminder_android_autostart_compact_tile')),
+        findsNothing,
+      );
+      expect(find.text('后台送达保护已就绪'), findsNothing);
 
       // Healthy desktop environment shows no blanket disclaimer banner, and shows
       // limited-environment notice ONLY when sandboxed/agent-denied.
@@ -460,7 +479,7 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.text('每天 21:30'), findsOneWidget);
 
-      // Scroll to due schedule row and push inline sub-page under 320px @ 1.8x
+      // Scroll to due schedule row and open adaptive schedule sheet under 320px @ 1.8x
       await tester.scrollUntilVisible(
         find.byKey(const Key('due_reminder_schedule_tile')),
         120,
@@ -472,11 +491,12 @@ void main() {
       await tester.tap(find.byKey(const Key('due_reminder_schedule_tile')));
       await settle(tester);
       expect(tester.takeException(), isNull);
-      expect(find.byKey(const Key('due_schedule_subpage')), findsOneWidget);
+      expect(find.byKey(const Key('due_schedule_sheet')), findsOneWidget);
 
-      await tester.tap(find.byKey(kTallyInlineBackButtonKey));
+      await tester.tap(find.byKey(const Key('cancel_due_schedule_button')));
       await settle(tester);
       expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('due_schedule_sheet')), findsNothing);
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);

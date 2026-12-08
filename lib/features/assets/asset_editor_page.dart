@@ -650,32 +650,46 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
                                   : '如：现金、招行储蓄卡、微信钱包、支付宝',
                             ),
                           ),
-                          TallyFormTile(
-                            tileKey: const Key('asset-visual-picker-trigger'),
-                            enabled: !busy,
-                            onTap: _pickVisual,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 10,
-                            ),
-                            leading: AssetIconAvatar(
-                              iconKey: visual.iconKey,
-                              colorHex: visual.colorHex,
-                              name: visual.label,
-                              assetType: type,
-                              subType: original?.subType,
-                              size: 40,
-                            ),
-                            title: '账户图标与颜色',
-                            subtitle:
-                                !_userPickedVisual &&
-                                    matchReviewedInstitution(
-                                          name.text.trim(),
-                                          assetType: type,
-                                        ) !=
-                                        null
-                                ? '${visual.label}（已按名称智能关联）· 点击更换'
-                                : '${visual.label} · 点击更换图标或配色',
+                          Builder(
+                            builder: (_) {
+                              final isAutoInstitution =
+                                  !_userPickedVisual &&
+                                  matchReviewedInstitution(
+                                        name.text.trim(),
+                                        assetType: type,
+                                      ) !=
+                                      null;
+                              final isGenericDefault =
+                                  !_userPickedVisual &&
+                                  !isAutoInstitution &&
+                                  (visual.label == '银行卡' ||
+                                      visual.label == '信用卡');
+                              final visualSubtitle = isAutoInstitution
+                                  ? '${visual.label}（已按名称自动关联）'
+                                  : (isGenericDefault ? null : visual.label);
+                              return TallyFormTile(
+                                tileKey: const Key(
+                                  'asset-visual-picker-trigger',
+                                ),
+                                enabled: !busy,
+                                onTap: _pickVisual,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                leading: AssetIconAvatar(
+                                  iconKey: visual.iconKey,
+                                  colorHex: visual.colorHex,
+                                  name: visual.label,
+                                  assetType: type,
+                                  subType: original?.subType,
+                                  size: 40,
+                                ),
+                                title: '账户图标与颜色',
+                                subtitle: visualSubtitle,
+                                subtitleMaxLines: 1,
+                              );
+                            },
                           ),
                           if (!editing)
                             TextField(
@@ -693,16 +707,53 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
                               ),
                             )
                           else
-                            TallyFormTile(
-                              title: isCredit ? '当前欠款/溢存' : '当前余额',
-                              subtitle: '修改余额请在账户详情里使用“调整余额”',
-                              trailing: Text(
-                                formatMinor(
-                                  original?.balanceMinor ?? BigInt.zero,
-                                ),
-                                style: theme.textTheme.titleSmall?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 4,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          isCredit ? '当前欠款/溢存' : '当前余额',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: theme.textTheme.bodyMedium,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Text(
+                                        formatMinor(
+                                          original?.balanceMinor ?? BigInt.zero,
+                                        ),
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        style: theme.textTheme.titleSmall
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.w600,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                            ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '请在账户详情中调整余额',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           TallySelectField<String>(
@@ -767,7 +818,11 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
                             ),
                             SwitchListTile(
                               contentPadding: EdgeInsets.zero,
-                              title: const Text('账单日当天的消费计入本期账单'),
+                              title: const Text(
+                                '账单日当天消费计入本期',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                               value: billDayCounted,
                               onChanged: busy
                                   ? null

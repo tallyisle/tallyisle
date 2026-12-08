@@ -11,9 +11,11 @@ import 'package:tallyisle/data/periodic/periodic_service.dart';
 import 'package:tallyisle/data/repo/periodic_queries.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/periodic_records.dart';
+import 'package:tallyisle/features/common/tally_account_picker.dart';
 import 'package:tallyisle/features/common/tally_form_fields.dart';
 import 'package:tallyisle/features/periodic/periodic_editor_page.dart';
 import 'package:tallyisle/features/periodic/periodic_page.dart';
+import 'package:tallyisle/features/records/record_detail_page.dart';
 
 void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
@@ -69,6 +71,8 @@ void main() {
         find.byKey(const Key('periodic_amount_input')),
         '35.00',
       );
+      await tester.tap(find.byKey(const Key('periodic_category_picker')));
+      await settle(tester);
       await tester.tap(find.byKey(const Key('periodic_cat_餐饮')));
       await settle(tester);
 
@@ -76,6 +80,11 @@ void main() {
       await settle(tester);
       await tester.tap(find.text('招商卡').last);
       await settle(tester);
+
+      // Monthly default shows 7-column TallyMonthDayGrid (1..31 + 月末)
+      expect(find.byType(TallyMonthDayGrid), findsOneWidget);
+      expect(find.byKey(const Key('periodic_month_day_1')), findsOneWidget);
+      expect(find.byKey(const Key('periodic_month_day_last')), findsOneWidget);
 
       await tester.ensureVisible(find.byKey(const Key('period_type_0')));
       await tester.pump();
@@ -98,6 +107,14 @@ void main() {
       expect(find.byKey(const Key('periodic_history_page')), findsOneWidget);
       expect(find.textContaining('共生成 1 笔记录'), findsOneWidget);
       expect(find.text('-35.00'), findsOneWidget);
+
+      // Mobile tapping generated history record navigates to RecordDetailPage
+      await tester.tap(find.text('-35.00'));
+      await settle(tester);
+      expect(find.byType(RecordDetailPage), findsOneWidget);
+      await tester.pageBack();
+      await settle(tester);
+      expect(find.byKey(const Key('periodic_history_page')), findsOneWidget);
 
       await tester.tap(find.byType(BackButton));
       await settle(tester);
@@ -320,7 +337,7 @@ void main() {
       await settle(tester);
 
       expect(find.byKey(const Key('periodic_editor_page')), findsOneWidget);
-      final assetDropdown = tester.widget<TallySelectField<int>>(
+      final assetDropdown = tester.widget<TallyAccountSelectField>(
         find.byKey(const Key('periodic_asset_picker')),
       );
       expect(assetDropdown.value, assetId);

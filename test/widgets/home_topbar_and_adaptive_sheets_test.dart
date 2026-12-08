@@ -97,6 +97,17 @@ void main() {
       final periodFinder = find.byKey(const Key('home-period-picker-trigger'));
       expect(bookFinder, findsOneWidget);
       expect(periodFinder, findsOneWidget);
+      expect(tester.widget(periodFinder), isA<TallyTopBarPeriodButton>());
+      final periodMaterial = tester.widget<Material>(
+        find
+            .descendant(of: periodFinder, matching: find.byType(Material))
+            .first,
+      );
+      expect(periodMaterial.color, Colors.transparent);
+      final bookText = tester.widget<Text>(
+        find.descendant(of: bookFinder, matching: find.byType(Text)),
+      );
+      expect(bookText.style?.fontSize, kTallyMainTabTitleFontSize);
       expect(find.byKey(const Key('home-pinned-period-header')), findsNothing);
       expect(find.byType(SliverPersistentHeader), findsNothing);
 

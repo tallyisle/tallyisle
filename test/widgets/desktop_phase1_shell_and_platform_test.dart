@@ -23,7 +23,7 @@ import 'package:tallyisle/features/reminder/reminder_page.dart';
 import 'package:tallyisle/features/reminder/reminder_providers.dart';
 import 'package:tallyisle/features/security/app_lock_providers.dart';
 import 'package:tallyisle/features/security/app_lock_settings_page.dart';
-import 'package:tallyisle/features/settings/settings_page.dart';
+import 'package:tallyisle/features/settings/about_help_page.dart';
 import 'package:tallyisle/platform/app_widgets.dart';
 import 'package:tallyisle/platform/auto_bill_bridge.dart';
 import 'package:tallyisle/platform/biometrics.dart';
@@ -707,8 +707,8 @@ void main() {
       expect(find.text('锁定设置'), findsOneWidget);
       expect(find.byKey(const Key('app_lock_timeout_row')), findsOneWidget);
 
-      // 4. SettingsPage renders desktop shortcuts card with macOS ⌘ / ⌥ modifiers
-      await tester.pumpWidget(wrap(const SettingsPage()));
+      // 4. AboutHelpPage renders desktop shortcuts card with macOS ⌘ / ⌥ modifiers
+      await tester.pumpWidget(wrap(const AboutHelpPage()));
       await _settle(tester);
       await tester.scrollUntilVisible(
         find.byKey(const Key('desktop_shortcuts_card')),

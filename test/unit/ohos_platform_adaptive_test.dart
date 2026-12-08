@@ -182,8 +182,8 @@ void main() {
           expect(find.byKey(const Key('me-migration')), findsNothing);
           expect(find.text('安全与系统设置'), findsNothing);
           for (final appBarKey in const <Key>[
+            Key('me-appearance'),
             Key('me-app-lock'),
-            Key('me-settings'),
             Key('me-about'),
           ]) {
             expect(
@@ -293,16 +293,17 @@ void main() {
           findsNothing,
         );
 
-        // 3. UrlSchemePage: HarmonyOS badge & protocol description, zero yyjz
+        // 3. UrlSchemePage: clean badge-free protocol description, zero yyjz
         await tester.pumpWidget(buildApp(const UrlSchemePage()));
         await _settle(tester);
         expect(
           find.byKey(const Key('url_scheme_platform_badge')),
-          findsOneWidget,
+          findsNothing,
         );
         if (isRealOhos) {
-          expect(find.text('HarmonyOS 原生已接入'), findsOneWidget);
+          expect(find.text('HarmonyOS 原生已接入'), findsNothing);
         }
+        expect(find.text('系统级协议已接入'), findsNothing);
         expect(find.textContaining('HarmonyOS'), findsWidgets);
         expect(find.textContaining('yyjz'), findsNothing);
 
@@ -359,12 +360,8 @@ void main() {
           final pinBtn = tester.widget<FilledButton>(pinFinder);
           expect(pinBtn.onPressed, isNotNull);
         }
-        await tester.scrollUntilVisible(
-          find.byKey(const Key('widget_ohos_guide_card')),
-          220,
-          scrollable: widgetScroll,
-        );
-        expect(find.byKey(const Key('widget_ohos_guide_card')), findsOneWidget);
+        expect(find.byKey(const Key('widget_ohos_guide_card')), findsNothing);
+        expect(find.byKey(const Key('widget_add_guide_card')), findsNothing);
         expect(find.textContaining('仅支持 Android'), findsNothing);
 
         // 7. SettingsPage compiles and renders cleanly without desktop shortcuts card

@@ -6,6 +6,7 @@ import '../../app/adaptive.dart';
 import '../../app/providers.dart';
 import '../../core/money.dart';
 import '../../data/db/database.dart';
+import '../../domain/rules/app_settings_rules.dart';
 import '../../domain/rules/billing_period.dart';
 import '../../domain/rules/budget_rules.dart';
 import '../automation/automation_providers.dart'
@@ -470,6 +471,58 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
     }
   }
 
+  void _showBudgetDisplaySettingsSheet(BuildContext context) {
+    final pageContext = context;
+    showTallyAdaptiveSheetOrDialog<void>(
+      context: context,
+      maxDialogWidth: 440,
+      builder: (_) => Consumer(
+        builder: (sheetCtx, ref, _) {
+          final settingsAsync = ref.watch(appSettingsProvider);
+          final settings = settingsAsync.value ?? AppSettings.defaults;
+          return TallyModalScaffold(
+            title: '预算显示设置',
+            body: TallySettingsCard(
+              children: [
+                TallySwitchRow(
+                  switchKey: const Key('setting_show_budget_card_switch'),
+                  title: '明细展示本期预算进度',
+                  subtitle: '在明细页顶部展示当期总预算进度卡',
+                  value: settings.showHomeBudgetCard,
+                  onChanged: !settingsAsync.hasValue
+                      ? null
+                      : (val) async {
+                          try {
+                            final svc = await ref.read(
+                              appSettingsServiceProvider.future,
+                            );
+                            await svc.saveSettings(
+                              commandId: _commandIds.forPayload([
+                                'budget-home-card',
+                                val,
+                                _uuid.v4(),
+                              ]),
+                              settings: settings.copyWith(
+                                showHomeBudgetCard: val,
+                              ),
+                            );
+                          } catch (e) {
+                            if (pageContext.mounted) {
+                              ScaffoldMessenger.of(pageContext).showSnackBar(
+                                SnackBar(content: Text(safeMessage(e))),
+                              );
+                            }
+                          }
+                        },
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final modeAsync = ref.watch(budgetModeProvider);
@@ -493,7 +546,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
           actions: [
             modeAsync.when(
               data: (mode) => Padding(
-                padding: EdgeInsets.only(right: isPopupModal ? 0 : 8),
+                padding: const EdgeInsets.only(right: 4),
                 child: SegmentedButton<BudgetMode>(
                   key: const Key('budget_mode_toggle'),
                   showSelectedIcon: false,
@@ -548,6 +601,14 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
               loading: () => const SizedBox.shrink(),
               error: (_, __) => const SizedBox.shrink(),
             ),
+            TallyAppBarIconButton(
+              key: const Key('budget_display_settings_button'),
+              tooltip: '预算显示设置',
+              icon: const Icon(Icons.tune_rounded),
+              onPressed: () => _showBudgetDisplaySettingsSheet(context),
+            ),
+            if (!isPopupModal)
+              const SizedBox(width: kTallyAppBarActionsTrailingGap),
           ],
         ),
       ),

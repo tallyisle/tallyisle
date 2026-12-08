@@ -13,7 +13,7 @@ import '../../domain/rules/income_expense.dart';
 import '../common/catalog_icons.dart';
 import '../common/common.dart';
 import '../records/record_labels.dart';
-import '../stats/tag_stats_page.dart' show TagColorDot, parseTagColor;
+import '../stats/tag_stats_page.dart' show TagColorDot;
 
 class SearchPage extends ConsumerStatefulWidget {
   const SearchPage({super.key});
@@ -277,70 +277,76 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   ) {
     final theme = Theme.of(context);
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final selectableTags = allTags
+        .where((t) => t.parent != 1 && !t.hidden)
+        .toList(growable: false);
     return Card(
       key: const Key('search-filter-panel'),
       margin: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      elevation: 0,
+      surfaceTintColor: Colors.transparent,
+      color: tallyCardColor(context),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(kTallyCardRadius),
+      ),
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: isDesktop ? 340 : 280),
+        constraints: BoxConstraints(maxHeight: isDesktop ? 360 : 300),
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              // Type row
-              Row(
-                children: [
-                  Text('类型：', style: theme.textTheme.bodyMedium),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Wrap(
-                      spacing: 8,
-                      children: [
-                        ChoiceChip(
-                          label: const Text('全部'),
-                          selected: _selectedType == null,
-                          onSelected: (selected) {
-                            if (selected) setState(() => _selectedType = null);
-                          },
-                        ),
-                        ChoiceChip(
-                          label: const Text('支出'),
-                          selected: _selectedType == RecordType.expense,
-                          onSelected: (selected) {
-                            setState(
-                              () => _selectedType = selected
-                                  ? RecordType.expense
-                                  : null,
-                            );
-                          },
-                        ),
-                        ChoiceChip(
-                          label: const Text('收入'),
-                          selected: _selectedType == RecordType.income,
-                          onSelected: (selected) {
-                            setState(
-                              () => _selectedType = selected
-                                  ? RecordType.income
-                                  : null,
-                            );
-                          },
-                        ),
-                        ChoiceChip(
-                          label: const Text('转账'),
-                          selected: _selectedType == RecordType.transfer,
-                          onSelected: (selected) {
-                            setState(
-                              () => _selectedType = selected
-                                  ? RecordType.transfer
-                                  : null,
-                            );
-                          },
-                        ),
-                      ],
+              // Type selector (full-width single-line SegmentedButton)
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<int?>(
+                  key: const Key('search-type-segmented'),
+                  showSelectedIcon: false,
+                  style: const ButtonStyle(
+                    visualDensity: VisualDensity.compact,
+                    padding: WidgetStatePropertyAll(
+                      EdgeInsets.symmetric(horizontal: 6),
                     ),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                ],
+                  segments: const [
+                    ButtonSegment<int?>(
+                      value: null,
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('全部', maxLines: 1, softWrap: false),
+                      ),
+                    ),
+                    ButtonSegment<int?>(
+                      value: RecordType.expense,
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('支出', maxLines: 1, softWrap: false),
+                      ),
+                    ),
+                    ButtonSegment<int?>(
+                      value: RecordType.income,
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('收入', maxLines: 1, softWrap: false),
+                      ),
+                    ),
+                    ButtonSegment<int?>(
+                      value: RecordType.transfer,
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('转账', maxLines: 1, softWrap: false),
+                      ),
+                    ),
+                  ],
+                  selected: {_selectedType},
+                  onSelectionChanged: (selection) {
+                    if (selection.isEmpty) return;
+                    setState(() => _selectedType = selection.first);
+                  },
+                ),
               ),
               const SizedBox(height: 8),
 
@@ -445,53 +451,30 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               ),
               const SizedBox(height: 8),
 
-              // Tags multi-select FilterChip row
-              if (allTags.isNotEmpty) ...[
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: Text('标签：', style: theme.textTheme.bodyMedium),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          for (final t in allTags)
-                            Builder(
-                              builder: (context) {
-                                final selected = _selectedTagIds.contains(
-                                  t.tagId,
-                                );
-                                final tint = parseTagColor(t.color);
-                                return FilterChip(
-                                  key: Key('search-tag-chip-${t.tagId}'),
-                                  visualDensity: VisualDensity.compact,
-                                  avatar: t.color != null && t.color!.isNotEmpty
-                                      ? TagColorDot(colorHex: t.color, size: 8)
-                                      : null,
-                                  selectedColor: tint?.withValues(alpha: 0.22),
-                                  label: Text(t.name),
-                                  selected: selected,
-                                  onSelected: (sel) {
-                                    setState(() {
-                                      if (sel) {
-                                        _selectedTagIds.add(t.tagId);
-                                      } else {
-                                        _selectedTagIds.remove(t.tagId);
-                                      }
-                                    });
-                                  },
-                                );
-                              },
-                            ),
-                        ],
+              // Tags multi-select drawer field (excludes tag groups & hidden tags)
+              if (selectableTags.isNotEmpty) ...[
+                TallyMultiSelectField<String>(
+                  key: const Key('search-tags-field'),
+                  label: '标签',
+                  placeholder: '所有标签',
+                  isDense: !isDesktop,
+                  values: _selectedTagIds,
+                  options: [
+                    for (final t in selectableTags)
+                      TallySelectOption<String>(
+                        value: t.tagId,
+                        label: t.name,
+                        optionKey: Key('search-tag-option-${t.tagId}'),
+                        leading: t.color != null && t.color!.isNotEmpty
+                            ? TagColorDot(colorHex: t.color, size: 10)
+                            : null,
                       ),
-                    ),
                   ],
+                  onChanged: (picked) => setState(() {
+                    _selectedTagIds
+                      ..clear()
+                      ..addAll(picked);
+                  }),
                 ),
                 const SizedBox(height: 8),
               ],
@@ -592,6 +575,13 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     return Card(
       key: const Key('search-summary-bar'),
       margin: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+      elevation: 0,
+      surfaceTintColor: Colors.transparent,
+      color: tallyCardColor(context),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(kTallyCardRadius),
+      ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
         child: Row(

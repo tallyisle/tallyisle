@@ -108,6 +108,11 @@ void main() {
       expect(find.byKey(const Key('url_scheme_page')), findsOneWidget);
       expect(find.text('快捷链接'), findsOneWidget);
       expect(find.text('URL Scheme 外部调用'), findsNothing);
+      expect(find.byKey(const Key('url_scheme_platform_badge')), findsNothing);
+      expect(find.text('系统级协议已接入'), findsNothing);
+      expect(find.text('在线调试与协议解析'), findsNothing);
+      expect(find.text('打开账单明细'), findsOneWidget);
+      expect(find.text('打开首页明细'), findsNothing);
       expect(find.textContaining('yyjz'), findsNothing);
       expect(find.textContaining('双协议'), findsNothing);
       expect(find.text('复制 yyjz://'), findsNothing);
@@ -125,6 +130,8 @@ void main() {
         find.byKey(const Key('url_scheme_result_success')),
         findsOneWidget,
       );
+      expect(find.text('已成功记入账单'), findsOneWidget);
+      expect(find.textContaining('生效账本 ID'), findsNothing);
       final rows = await tester.runAsync(() => db.select(db.records).get());
       expect(rows, hasLength(1));
       expect(rows!.single.moneyMinor, BigInt.from(2680));
@@ -280,6 +287,8 @@ void main() {
       await tester.tap(find.byKey(const Key('widget_pin_smart_quick')));
       await settle(tester);
       expect(widgetBridge.pinRequests.last, DesktopWidgetKind.smartQuick);
+      expect(find.byKey(const Key('widget_add_guide_card')), findsNothing);
+      expect(find.byKey(const Key('widget_ohos_guide_card')), findsNothing);
 
       await tearDownWidgetDb(
         tester,
@@ -593,9 +602,15 @@ void main() {
       await tester.ensureVisible(cmbToggle);
       await settle(tester);
       expect(tester.widget<FilterChip>(cmbToggle).selected, isTrue);
+      expect(tester.widget<FilterChip>(cmbToggle).showCheckmark, isFalse);
+      final widthBeforeToggle = tester.getSize(cmbToggle).width;
       await tester.tap(cmbToggle);
       await settle(tester);
       expect(tester.widget<FilterChip>(cmbToggle).selected, isFalse);
+      expect(
+        (tester.getSize(cmbToggle).width - widthBeforeToggle).abs(),
+        lessThan(1.0),
+      );
       expect(
         tester
             .widget<FilterChip>(
@@ -636,6 +651,9 @@ void main() {
       expect(find.byKey(kTallyInlineBackButtonKey), findsNothing);
 
       // Switches update live in-place without closing the sheet
+      expect(find.text('明细显示待确认提醒横条'), findsOneWidget);
+      expect(find.text('首页显示待确认提醒横条'), findsNothing);
+      expect(find.textContaining('15 秒内跨通道自动合并防重'), findsNothing);
       final autoConfirmSwitch = find.byKey(
         const Key('auto_bill_auto_confirm_switch'),
       );
@@ -1941,9 +1959,13 @@ void main() {
         await settle(tester);
         await tester.tap(cancelRegexEditBtn);
         await settle(tester);
-        await tester.tap(
+        expect(
           find.byKey(const Key('custom_regex_sheet_done_button')),
+          findsNothing,
         );
+        Navigator.of(
+          tester.element(find.byKey(const Key('custom_regex_rules_sheet'))),
+        ).pop();
         await settle(tester);
       }
 
@@ -3034,8 +3056,14 @@ void main() {
       expect(savedRegexRules.single.name, '地方银行消费短信');
       expect(savedRegexRules.single.enabled, isTrue);
 
-      // Close CustomRegexRulesPanel
-      await tester.tap(find.byKey(const Key('custom_regex_sheet_done_button')));
+      // Close CustomRegexRulesPanel (no redundant bottom '完成' button)
+      expect(
+        find.byKey(const Key('custom_regex_sheet_done_button')),
+        findsNothing,
+      );
+      Navigator.of(
+        tester.element(find.byKey(const Key('custom_regex_rules_sheet'))),
+      ).pop();
       await settle(tester);
       expect(find.byKey(const Key('custom_regex_rules_sheet')), findsNothing);
 

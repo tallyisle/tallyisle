@@ -201,8 +201,8 @@ final class UrlSchemeTemplate {
 
 const List<UrlSchemeTemplate> urlSchemeTemplates = [
   UrlSchemeTemplate(
-    title: '打开首页明细',
-    description: '直接拉起帐屿并定位至首页明细列表。',
+    title: '打开账单明细',
+    description: '直接拉起帐屿并定位至明细列表。',
     tallyIsleUri: 'tallyisle://home',
   ),
   UrlSchemeTemplate(

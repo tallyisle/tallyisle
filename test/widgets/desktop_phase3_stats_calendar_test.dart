@@ -583,7 +583,7 @@ void main() {
             find.byKey(const Key('trend-scope-picker-dialog')),
             findsOneWidget,
           );
-          await tester.tap(find.text('全部有效净资产 (默认)'));
+          await tester.tap(find.text('全部有效资产'));
           await _settle(tester);
           await tester.tap(find.byKey(const Key('trend-perspective-netWorth')));
           await _settle(tester);

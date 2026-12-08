@@ -24,6 +24,7 @@ import 'package:tallyisle/domain/rules/app_settings_rules.dart';
 import 'package:tallyisle/domain/rules/mcp_rules.dart';
 import 'package:tallyisle/features/assets/assets_page.dart';
 import 'package:tallyisle/features/automation/automation_providers.dart';
+import 'package:tallyisle/features/automation/external_integration_hub_page.dart';
 import 'package:tallyisle/features/automation/mcp_settings_page.dart';
 import 'package:tallyisle/features/backup/backup_providers.dart';
 import 'package:tallyisle/features/common/tally_button.dart';
@@ -247,11 +248,11 @@ void main() {
       expect(find.text('运行中'), findsOneWidget);
       expect(service.currentStatus.isRunning, isTrue);
 
-      // 4. Switch permission tier to 完整读写 via inline option sub-page
+      // 4. Switch permission tier to 完整读写 via adaptive option sheet
       await scrollToKey(tester, const Key('mcp_permission_tier_segmented'));
       await tester.tap(find.byKey(const Key('mcp_permission_tier_segmented')));
       await settle(tester);
-      expect(find.byKey(kTallyInlineBackButtonKey), findsOneWidget);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsNothing);
       await tester.tap(
         find.byKey(const Key('mcp_permission_tier_option_full_access')),
       );
@@ -261,6 +262,38 @@ void main() {
         McpPermissionTier.fullAccess,
       );
       expect(find.byKey(const Key('mcp_full_access_warning')), findsOneWidget);
+
+      // 4b. Toggle requireAuth OFF (while LAN is off) -> completely hides token text & all 3 buttons!
+      await scrollToKey(tester, const Key('mcp_require_auth_switch'));
+      expect(find.byKey(const Key('mcp_token_value_text')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('mcp_require_auth_switch')));
+      await settle(tester);
+      expect(find.byKey(const Key('mcp_token_value_text')), findsNothing);
+      expect(
+        find.byKey(const Key('mcp_token_visibility_button')),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('mcp_token_copy_button')), findsNothing);
+      expect(
+        find.byKey(const Key('mcp_token_regenerate_button')),
+        findsNothing,
+      );
+
+      // Toggle requireAuth back ON -> token text & 3 single-line uniform TextButtons reappear!
+      await tester.tap(find.byKey(const Key('mcp_require_auth_switch')));
+      await settle(tester);
+      expect(find.byKey(const Key('mcp_token_value_text')), findsOneWidget);
+      final visRect = tester.getRect(
+        find.byKey(const Key('mcp_token_visibility_button')),
+      );
+      final copyRect = tester.getRect(
+        find.byKey(const Key('mcp_token_copy_button')),
+      );
+      final regenRect = tester.getRect(
+        find.byKey(const Key('mcp_token_regenerate_button')),
+      );
+      expect((visRect.center.dy - copyRect.center.dy).abs(), lessThan(1.0));
+      expect((copyRect.center.dy - regenRect.center.dy).abs(), lessThan(1.0));
 
       // 5. Enable LAN -> forces requireAuth switch locked ON and shows LAN IP selector
       await scrollToKey(tester, const Key('mcp_bind_lan_switch'));
@@ -272,23 +305,19 @@ void main() {
       expect(authSwitch.value, isTrue);
       expect(authSwitch.onChanged, isNull);
 
-      // Select second NIC ('10.0.1.25') via inline LAN IP sub-page
+      // Select second NIC ('10.0.1.25') via adaptive LAN IP option sheet
       await scrollToKey(tester, const Key('mcp_lan_ip_select'));
       await tester.tap(find.byKey(const Key('mcp_lan_ip_select')));
       await settle(tester);
-      expect(
-        find.byKey(const Key('mcp_refresh_lan_ips_button')),
-        findsOneWidget,
-      );
       await tester.tap(find.byKey(const Key('mcp_lan_ip_option_10.0.1.25')));
       await settle(tester);
 
-      // 6. Edit port via inline sub-page (first simulate port conflict -> rolls back to 39179 & stays running!)
+      // 6. Edit port via adaptive port sheet (first simulate port conflict -> rolls back to 39179 & stays running!)
       fakeBinding.failNextBind = true;
       await scrollToKey(tester, const Key('mcp_port_tile'));
       await tester.tap(find.byKey(const Key('mcp_port_tile')));
       await settle(tester);
-      expect(find.byKey(kTallyInlineBackButtonKey), findsOneWidget);
+      expect(find.byKey(const Key('mcp_port_dialog')), findsOneWidget);
       await tester.enterText(find.byKey(const Key('mcp_port_input')), '45120');
       await tester.tap(find.byKey(const Key('mcp_port_save_button')));
       await settle(tester);
@@ -355,11 +384,13 @@ void main() {
               as Map<String, Object?>;
       expect(tallyCamel['type'], 'streamableHttp');
 
-      // 9. Scroll down to verify available tools summary card renders cleanly
+      // 9. Scroll down to verify available tools summary card renders natural Chinese without snake_case chips
       await scrollToKey(tester, const Key('mcp_tools_summary_card'));
       expect(find.byKey(const Key('mcp_tools_summary_card')), findsOneWidget);
       expect(find.textContaining('新增与待确认账单'), findsOneWidget);
       expect(find.textContaining('新增与草稿工具'), findsNothing);
+      expect(find.text('list_records'), findsNothing);
+      expect(find.text('delete_record'), findsNothing);
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);
@@ -420,6 +451,18 @@ void main() {
           expect(tester.takeException(), isNull);
 
           final listFinder = find.byKey(const Key('mcp_settings_list'));
+          await scrollToKey(tester, const Key('mcp_token_visibility_button'));
+          final vis360 = tester.getRect(
+            find.byKey(const Key('mcp_token_visibility_button')),
+          );
+          final copy360 = tester.getRect(
+            find.byKey(const Key('mcp_token_copy_button')),
+          );
+          final regen360 = tester.getRect(
+            find.byKey(const Key('mcp_token_regenerate_button')),
+          );
+          expect((vis360.center.dy - copy360.center.dy).abs(), lessThan(1.0));
+          expect((copy360.center.dy - regen360.center.dy).abs(), lessThan(1.0));
           for (var step = 0; step < 7; step++) {
             await tester.drag(listFinder, const Offset(0, -260));
             await tester.pump(const Duration(milliseconds: 50));
@@ -439,7 +482,7 @@ void main() {
   );
 
   testWidgets(
-    'McpSettingsPage inline sub-pages: push + back button & Esc pop without dismissing outer route; ultra-narrow 320px @ 1.8x zero overflow',
+    'McpSettingsPage adaptive option & port sheets: dismissing sheets keeps outer route intact; ultra-narrow 320px @ 1.8x zero overflow; ExternalIntegrationHubPage has zero double header',
     (tester) async {
       tester.view.physicalSize = const Size(320, 640);
       tester.view.devicePixelRatio = 1.0;
@@ -502,268 +545,86 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('mcp_settings_page')), findsOneWidget);
 
-      // Push permission tier sub-page -> pop via inline back button
+      // Open permission tier bottom sheet -> system back pops sheet without dismissing McpSettingsPage
       await scrollToKey(tester, const Key('mcp_permission_tier_segmented'));
       await tester.tap(find.byKey(const Key('mcp_permission_tier_segmented')));
       await settle(tester);
       expect(tester.takeException(), isNull);
-      expect(find.byKey(kTallyInlineBackButtonKey), findsOneWidget);
-
-      await tester.tap(find.byKey(kTallyInlineBackButtonKey));
-      await settle(tester);
       expect(find.byKey(kTallyInlineBackButtonKey), findsNothing);
-      expect(find.byKey(const Key('mcp_settings_page')), findsOneWidget);
-
-      // Push port sub-page -> pop via Esc without closing McpSettingsPage route
-      await scrollToKey(tester, const Key('mcp_port_tile'));
-      await tester.tap(find.byKey(const Key('mcp_port_tile')));
-      await settle(tester);
-      expect(tester.takeException(), isNull);
-      expect(find.byKey(const Key('mcp_port_input')), findsOneWidget);
-
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await settle(tester);
-      expect(find.byKey(const Key('mcp_port_input')), findsNothing);
-      expect(find.byKey(const Key('mcp_settings_page')), findsOneWidget);
-      expect(navKey.currentState!.canPop(), isTrue);
-
-      await tester.pumpWidget(const SizedBox());
-      await settle(tester);
-      await tester.runAsync(service.dispose);
-      await tester.runAsync(db.close);
-      await tester.pump(const Duration(seconds: 1));
-    },
-  );
-
-  testWidgets(
-    'Embedded McpSettingsBodyView (without outer TallyInlineStackScaffold) supports local inline sub-page push, selection, back button, Esc, and PopScope',
-    (tester) async {
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
-      });
-
-      late final AppDatabase db;
-      late final McpServerService service;
-      final fakeBinding = _FakeMcpHttpBinding();
-      await tester.runAsync(() async {
-        db = AppDatabase(NativeDatabase.memory());
-        service = McpServerService(db, httpBinding: fakeBinding);
-        final cfg = await service.getConfig();
-        await service.saveConfig(cfg.copyWith(enabled: true, bindLan: true));
-      });
-
-      final navKey = GlobalKey<NavigatorState>();
-      await tester.pumpWidget(
-        ProviderScope(
-          retry: (_, _) => null,
-          overrides: [
-            databaseProvider.overrideWith((ref) async => db),
-            mcpServerServiceProvider.overrideWith((ref) async => service),
-          ],
-          child: MaterialApp(
-            navigatorKey: navKey,
-            localizationsDelegates: GlobalMaterialLocalizations.delegates,
-            supportedLocales: const <Locale>[Locale('zh'), Locale('en')],
-            theme: _buildTestTheme(Brightness.light),
-            home: Builder(
-              builder: (ctx) => Scaffold(
-                body: Center(
-                  child: TextButton(
-                    key: const Key('open_embedded_mcp_btn'),
-                    onPressed: () => Navigator.of(ctx).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => Scaffold(
-                          appBar: AppBar(title: const Text('外部联动与组件')),
-                          body: const McpSettingsBodyView(),
-                        ),
-                      ),
-                    ),
-                    child: const Text('打开'),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-      await settle(tester);
-
-      await tester.tap(find.byKey(const Key('open_embedded_mcp_btn')));
-      await settle(tester);
-      expect(find.text('外部联动与组件'), findsOneWidget);
-      expect(find.byKey(const Key('mcp_settings_page')), findsOneWidget);
-
-      // 1. Push permission tier sub-page locally -> header shows inline back button + title, Esc pops sub-page only
-      await scrollToKey(tester, const Key('mcp_permission_tier_segmented'));
-      await tester.tap(find.byKey(const Key('mcp_permission_tier_segmented')));
-      await settle(tester);
-      expect(find.byKey(kTallyInlineBackButtonKey), findsOneWidget);
       expect(
         find.byKey(const Key('mcp_permission_tier_option_read_only')),
         findsOneWidget,
       );
 
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await settle(tester);
-      expect(find.byKey(kTallyInlineBackButtonKey), findsNothing);
-      expect(find.byKey(const Key('mcp_settings_page')), findsOneWidget);
-      expect(navKey.currentState!.canPop(), isTrue);
-
-      // 2. Push client format sub-page locally -> system back (maybePop) pops local sub-page before dismissing outer route
-      await scrollToKey(tester, const Key('mcp_client_format_select'));
-      await tester.tap(find.byKey(const Key('mcp_client_format_select')));
-      await settle(tester);
-      expect(find.byKey(kTallyInlineBackButtonKey), findsOneWidget);
-
       await navKey.currentState!.maybePop();
       await settle(tester);
-      expect(find.byKey(kTallyInlineBackButtonKey), findsNothing);
-      expect(find.byKey(const Key('mcp_settings_page')), findsOneWidget);
-      expect(navKey.currentState!.canPop(), isTrue);
-
-      // 3. Push permission tier sub-page locally -> select 仅只读 saves and auto-pops
-      await tester.scrollUntilVisible(
-        find.byKey(const Key('mcp_permission_tier_segmented')),
-        -180,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await settle(tester);
-      await tester.tap(find.byKey(const Key('mcp_permission_tier_segmented')));
-      await settle(tester);
-      await tester.tap(
-        find.byKey(const Key('mcp_permission_tier_option_read_only')),
-      );
-      await settle(tester);
-      expect(find.byKey(kTallyInlineBackButtonKey), findsNothing);
       expect(
-        (await tester.runAsync(service.getConfig))!.permissionTier,
-        McpPermissionTier.readOnly,
+        find.byKey(const Key('mcp_permission_tier_option_read_only')),
+        findsNothing,
       );
+      expect(find.byKey(const Key('mcp_settings_page')), findsOneWidget);
 
-      // 4. Push port sub-page locally -> back button returns cleanly
+      // Open port sheet -> cancel pops sheet without closing McpSettingsPage route
       await scrollToKey(tester, const Key('mcp_port_tile'));
       await tester.tap(find.byKey(const Key('mcp_port_tile')));
       await settle(tester);
+      expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('mcp_port_input')), findsOneWidget);
-      await tester.tap(find.byKey(kTallyInlineBackButtonKey));
+
+      await navKey.currentState!.maybePop();
       await settle(tester);
       expect(find.byKey(const Key('mcp_port_input')), findsNothing);
+      expect(find.byKey(const Key('mcp_settings_page')), findsOneWidget);
+      expect(navKey.currentState!.canPop(), isTrue);
 
-      await tester.pumpWidget(const SizedBox());
-      await settle(tester);
-      await tester.runAsync(service.dispose);
-      await tester.runAsync(db.close);
-      await tester.pump(const Duration(seconds: 1));
-    },
-  );
-
-  testWidgets(
-    'Embedded McpSettingsBodyView inside TabBarView resets local inline sub-page on tab switch so system back pops route on first press',
-    (tester) async {
+      // Mount ExternalIntegrationHubPage on MCP tab -> single clean AppBar, zero inline double header
       tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
-      });
-
-      late final AppDatabase db;
-      late final McpServerService service;
-      final fakeBinding = _FakeMcpHttpBinding();
-      await tester.runAsync(() async {
-        db = AppDatabase(NativeDatabase.memory());
-        service = McpServerService(db, httpBinding: fakeBinding);
-      });
-
-      final navKey = GlobalKey<NavigatorState>();
       await tester.pumpWidget(
         ProviderScope(
+          key: const ValueKey('hub-mcp-scope'),
           retry: (_, _) => null,
           overrides: [
             databaseProvider.overrideWith((ref) async => db),
             mcpServerServiceProvider.overrideWith((ref) async => service),
+            autoBillBridgeProvider.overrideWithValue(InMemoryAutoBillBridge()),
+            appWidgetBridgeProvider.overrideWithValue(
+              InMemoryAppWidgetBridge(),
+            ),
           ],
           child: MaterialApp(
-            navigatorKey: navKey,
             localizationsDelegates: GlobalMaterialLocalizations.delegates,
             supportedLocales: const <Locale>[Locale('zh'), Locale('en')],
             theme: _buildTestTheme(Brightness.light),
-            home: Builder(
-              builder: (ctx) => Scaffold(
-                body: Center(
-                  child: TextButton(
-                    key: const Key('open_hub_tabs_btn'),
-                    onPressed: () => Navigator.of(ctx).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => DefaultTabController(
-                          length: 2,
-                          initialIndex: 1,
-                          child: Scaffold(
-                            appBar: AppBar(
-                              title: const Text('外部联动与组件'),
-                              bottom: const TabBar(
-                                tabs: [
-                                  Tab(
-                                    key: Key('test_tab_url_scheme'),
-                                    text: '快捷链接',
-                                  ),
-                                  Tab(key: Key('test_tab_mcp'), text: 'MCP 服务'),
-                                ],
-                              ),
-                            ),
-                            body: const TabBarView(
-                              children: [
-                                Center(child: Text('快捷链接内容')),
-                                McpSettingsBodyView(),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    child: const Text('打开'),
-                  ),
-                ),
-              ),
-            ),
+            home: const ExternalIntegrationHubPage(initialTab: 1),
           ),
         ),
       );
       await settle(tester);
+      expect(find.text('外部联动与组件'), findsOneWidget);
+      expect(find.byType(AppBar), findsOneWidget);
+      expect(find.byKey(kTallyInlineBackButtonKey), findsNothing);
 
-      await tester.tap(find.byKey(const Key('open_hub_tabs_btn')));
-      await settle(tester);
-      expect(find.byKey(const Key('mcp_settings_page')), findsOneWidget);
-
-      // Push an MCP inline sub-page while on tab 1
-      final mcpListScrollable = find.descendant(
+      final hubScrollable = find.descendant(
         of: find.byKey(const Key('mcp_settings_list')),
         matching: find.byType(Scrollable),
       );
       await tester.scrollUntilVisible(
         find.byKey(const Key('mcp_permission_tier_segmented')),
         180,
-        scrollable: mcpListScrollable,
+        scrollable: hubScrollable,
       );
       await settle(tester);
       await tester.tap(find.byKey(const Key('mcp_permission_tier_segmented')));
       await settle(tester);
-      expect(find.byKey(kTallyInlineBackButtonKey), findsOneWidget);
-
-      // Switch to tab 0 -> off-screen MCP sub-page must reset to root so PopScope is unblocked
-      await tester.tap(find.byKey(const Key('test_tab_url_scheme')));
-      await settle(tester);
-      expect(find.text('快捷链接内容'), findsOneWidget);
       expect(find.byKey(kTallyInlineBackButtonKey), findsNothing);
-
-      // System back must pop the enclosing hub route immediately on the first press
-      await tester.binding.handlePopRoute();
+      await tester.tap(
+        find.byKey(const Key('mcp_permission_tier_option_read_only')),
+      );
       await settle(tester);
-      expect(find.byKey(const Key('open_hub_tabs_btn')), findsOneWidget);
-      expect(navKey.currentState!.canPop(), isFalse);
+      expect(
+        (await tester.runAsync(service.getConfig))!.permissionTier,
+        McpPermissionTier.readOnly,
+      );
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -516,6 +517,8 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('ocr_config_dialog')), findsOneWidget);
       expect(find.text('智能识别引擎设置'), findsOneWidget);
+      expect(find.byType(SwitchListTile), findsNothing);
+      expect(find.byType(ActionChip), findsNothing);
 
       // Verify all legacy & new keys exist
       for (final keyName in const [
@@ -528,10 +531,12 @@ void main() {
         'ocr_custom_headers_input',
         'ocr_test_endpoint_button',
         'speech_mode_segment',
+        'speech_preset_picker_button',
         'speech_endpoint_input',
         'speech_model_input',
         'speech_test_connection_button',
         'ocr_ai_enable_switch',
+        'ocr_ai_preset_picker_button',
         'ocr_ai_protocol_select',
         'ocr_ai_baseurl_input',
         'ocr_ai_model_input',
@@ -549,6 +554,27 @@ void main() {
           reason: 'Expected Key($keyName)',
         );
       }
+
+      // Open Speech & AI provider preset sheets and verify bottom-sheet/dialog selection
+      await tester.ensureVisible(
+        find.byKey(const Key('speech_preset_picker_button')),
+      );
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('speech_preset_picker_button')));
+      await _settle(tester);
+      expect(find.text('选择语音服务商预设'), findsOneWidget);
+      Navigator.of(tester.element(find.text('选择语音服务商预设'))).pop();
+      await _settle(tester);
+
+      await tester.ensureVisible(
+        find.byKey(const Key('ocr_ai_preset_picker_button')),
+      );
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('ocr_ai_preset_picker_button')));
+      await _settle(tester);
+      expect(find.text('选择 AI 服务商预设'), findsOneWidget);
+      Navigator.of(tester.element(find.text('选择 AI 服务商预设'))).pop();
+      await _settle(tester);
 
       // Test OCR endpoint button
       await tester.ensureVisible(
@@ -699,15 +725,23 @@ void main() {
       );
       await _settle(tester);
 
-      final holdGesture = await tester.startGesture(
-        tester.getCenter(find.byKey(const Key('add-record'))),
-      );
+      final addCenter = tester.getCenter(find.byKey(const Key('add-record')));
+      final holdGesture = await tester.startGesture(addCenter);
       await tester.pump(kLongPressTimeout + const Duration(milliseconds: 80));
       await _settle(tester);
 
-      // Sheet is mounted WITH modal barrier while finger is STILL DOWN, and recording MUST stay active (not cancelled by onLongPressCancel)!
+      // Concentric inline overlay is mounted at EXACT '+' coordinates (0px offset, no tutorial box, no CloseButton)!
+      expect(
+        find.byKey(const Key('voice_hold_inline_overlay')),
+        findsOneWidget,
+      );
       expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
+      expect(find.textContaining('支持一句话说出金额'), findsNothing);
       expect(find.byType(CloseButton), findsNothing);
+      final orbCenter = tester.getCenter(
+        find.byKey(const Key('voice_record_hold_button')),
+      );
+      expect((orbCenter - addCenter).distance, lessThan(0.5));
       expect(speechBridge.isListening, isTrue);
       expect(find.text('正在聆听… 松开识别，上滑取消'), findsOneWidget);
       expect(find.byKey(const Key('voice_record_finish_button')), findsNothing);
@@ -715,6 +749,7 @@ void main() {
       speechBridge.autoFinalTranscriptOnStop = '早饭买包子微信花了8块';
       speechBridge.emitPartial('早饭买包子微信花了8块');
       await tester.pump();
+      expect(find.byKey(const Key('voice_live_transcript')), findsOneWidget);
       expect(find.text('早饭买包子微信花了8块'), findsOneWidget);
 
       // Release finger -> automatically stops mic and parses into confirm card (and does NOT open RecordEditorPage!)
@@ -752,6 +787,44 @@ void main() {
       expect(speechBridge.cancelListeningCount, greaterThan(cancelsBefore));
       expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
       expect(find.byKey(const Key('editor-quick-save-btn')), findsNothing);
+
+      // 3b. Hold-to-Talk with voiceAutoConfirmWhenComplete == true: directly books & shows Undo SnackBar with ZERO modal flash!
+      // ignore: unawaited_futures
+      autoSvc.saveSettings(
+        commandId: 'enable-inline-auto-confirm',
+        settings: const AutoBillSettings(
+          voiceLongPressQuickRecord: true,
+          voiceAutoConfirmWhenComplete: true,
+        ),
+      );
+      await _settle(tester);
+
+      speechBridge.autoFinalTranscriptOnStop = '早饭买煎饼微信花了9块5';
+      final autoBookHold = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('add-record'))),
+      );
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 80));
+      await _settle(tester);
+      expect(
+        find.byKey(const Key('voice_hold_inline_overlay')),
+        findsOneWidget,
+      );
+      await autoBookHold.up();
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_record_sheet')), findsNothing);
+      expect(find.byKey(const Key('voice_confirm_card')), findsNothing);
+      expect(find.textContaining('语音已入账 ¥9.50'), findsOneWidget);
+
+      // Reset voiceAutoConfirmWhenComplete back to false for step 4
+      // ignore: unawaited_futures
+      autoSvc.saveSettings(
+        commandId: 'reset-inline-auto-confirm',
+        settings: const AutoBillSettings(
+          voiceLongPressQuickRecord: true,
+          voiceAutoConfirmWhenComplete: false,
+        ),
+      );
+      await _settle(tester);
 
       // 4. Switch to VoiceLongPressMode.openSheetFirst:
       //    Long-press triggers mediumImpact haptic feedback and opens standby VoiceRecordSheet
@@ -948,6 +1021,73 @@ void main() {
       await _settle(tester);
       speechBridge.permissionDeniedMessage = null;
 
+      // 2b. Domestic ROM SERVICE_UNAVAILABLE error surfaces engine settings shortcut button
+      final serviceErrHold = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('add-record'))),
+      );
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 80));
+      await _settle(tester);
+      speechBridge.emitError(
+        'SERVICE_UNAVAILABLE',
+        '当前系统语音服务暂不可用或受系统限制，可在识别设置中配置自定义语音接口',
+      );
+      await serviceErrHold.up();
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_permission_banner')), findsOneWidget);
+      expect(
+        find.byKey(const Key('voice_open_engine_settings_button')),
+        findsOneWidget,
+      );
+      Navigator.of(
+        tester.element(find.byKey(const Key('voice_record_sheet'))),
+      ).pop();
+      await _settle(tester);
+
+      // 2c. System permission prompt (permissionGranted == false): suppresses AppLifecycleState.inactive during prompt!
+      final permGate = Completer<bool>();
+      speechBridge.sttCapability = const SpeechSttCapability(
+        supported: true,
+        permissionGranted: false,
+        offlineAvailable: true,
+        statusLabel: '需要授予麦克风权限',
+      );
+      speechBridge.onRequestPermission = () => permGate.future;
+      final permPromptHold = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('add-record'))),
+      );
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 80));
+      await _settle(tester, 4);
+      expect(speechBridge.requestPermissionCount, 1);
+
+      // Simulate Android system permission dialog putting Flutter into AppLifecycleState.inactive
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      // Must NOT kill the hold session while awaiting permission!
+      expect(
+        find.byKey(const Key('voice_hold_inline_overlay')),
+        findsOneWidget,
+      );
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      speechBridge.sttCapability = const SpeechSttCapability(
+        supported: true,
+        permissionGranted: true,
+        offlineAvailable: true,
+        statusLabel: '系统语音识别就绪',
+      );
+      speechBridge.onRequestPermission = null;
+      speechBridge.autoFinalTranscriptOnStop = '早饭买豆浆微信花了5块';
+      permGate.complete(true);
+      await _settle(tester);
+      expect(speechBridge.isListening, isTrue);
+      await permPromptHold.up();
+      await _settle(tester);
+      expect(find.byKey(const Key('voice_confirm_card')), findsOneWidget);
+      Navigator.of(
+        tester.element(find.byKey(const Key('voice_record_sheet'))),
+      ).pop();
+      await _settle(tester);
+
       // 3. Custom HTTP STT failing immediately in a microtask on Hold-to-Talk release:
       //    zero unhandled Zone error, error banner rendered cleanly in promoted sheet!
       final ocrSvc = OcrService(db, bridge: autoBridge);
@@ -990,12 +1130,19 @@ void main() {
       await _settle(tester);
       expect(find.byKey(const Key('desktop-sidebar')), findsOneWidget);
 
-      final resizeHold = await tester.startGesture(
-        tester.getCenter(find.byKey(const Key('add-record'))),
+      final sidebarAddCenter = tester.getCenter(
+        find.byKey(const Key('add-record')),
       );
+      final resizeHold = await tester.startGesture(sidebarAddCenter);
       await tester.pump(kLongPressTimeout + const Duration(milliseconds: 80));
       await _settle(tester);
       expect(find.byKey(const Key('voice_record_sheet')), findsOneWidget);
+      expect(
+        (tester.getCenter(find.byKey(const Key('voice_record_hold_button'))) -
+                sidebarAddCenter)
+            .distance,
+        lessThan(0.5),
+      );
       expect(speechBridge.isListening, isTrue);
 
       // Resize across 1080px (Expanded sidebar -> Compact rail) while finger is still held!

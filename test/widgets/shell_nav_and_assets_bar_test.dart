@@ -138,14 +138,14 @@ void main() {
       expect(
         find.descendant(
           of: find.byType(AppBar),
-          matching: find.byKey(const Key('me-app-lock')),
+          matching: find.byKey(const Key('me-appearance')),
         ),
         findsOneWidget,
       );
       expect(
         find.descendant(
           of: find.byType(AppBar),
-          matching: find.byKey(const Key('me-settings')),
+          matching: find.byKey(const Key('me-app-lock')),
         ),
         findsOneWidget,
       );
@@ -156,7 +156,20 @@ void main() {
         ),
         findsOneWidget,
       );
+      expect(find.byKey(const Key('me-settings')), findsNothing);
+      expect(find.byTooltip('外观与主题'), findsOneWidget);
       expect(find.byTooltip('帮助与关于'), findsOneWidget);
+
+      // Tapping me-appearance opens AppearanceSettingsSheet bottom sheet cleanly.
+      await tester.tap(find.byKey(const Key('me-appearance')));
+      await settle(tester);
+      expect(
+        find.byKey(const Key('appearance_settings_sheet')),
+        findsOneWidget,
+      );
+      expect(find.text('外观与主题'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await settle(tester);
       await tester.tap(find.byKey(const Key('me-about')));
       await settle(tester);
       expect(find.text('版本 $appDisplayVersion'), findsOneWidget);
@@ -449,6 +462,7 @@ void main() {
         Key('me-categories'),
         Key('me-tags'),
         Key('me-currencies'),
+        Key('me-diy-toolbar'),
         Key('me-budget'),
         Key('me-reimburse'),
         Key('me-periodic'),
@@ -468,8 +482,8 @@ void main() {
         Key('me-url-scheme'),
       ];
       const appBarActions = <(Key, String)>[
+        (Key('me-appearance'), '外观与主题'),
         (Key('me-app-lock'), '应用安全锁'),
-        (Key('me-settings'), '系统与首页设置'),
         (Key('me-about'), '帮助与关于'),
       ];
 
@@ -508,6 +522,11 @@ void main() {
           expect(find.text('安全与系统设置'), findsNothing);
           expect(find.text('帮助与关于'), findsNothing);
           expect(find.text('3'), findsOneWidget);
+          final moreTitle = tester.widget<Text>(
+            find.descendant(of: find.byType(AppBar), matching: find.text('更多')),
+          );
+          expect(moreTitle.style?.fontSize, 20.0);
+          expect(moreTitle.style?.fontWeight, FontWeight.w600);
 
           for (final (actionKey, tooltip) in appBarActions) {
             expect(
@@ -818,8 +837,8 @@ void main() {
       // Verify < 1080px MePage omits 安全与系统设置 bottom card and puts 数据体检 inside 数据与备份 card.
       expect(find.text('安全与系统设置'), findsNothing);
       for (final actionKey in const <Key>[
+        Key('me-appearance'),
         Key('me-app-lock'),
-        Key('me-settings'),
         Key('me-about'),
       ]) {
         expect(

@@ -4,9 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/adaptive.dart';
+import '../../app/providers.dart';
 import '../../data/automation/url_scheme_service.dart';
 import '../../domain/rules/url_scheme_rules.dart';
 import '../common/common.dart';
+import '../common/desktop_modal_page.dart';
 import 'automation_providers.dart';
 
 const List<String> _monoFontFallbackChain = <String>[
@@ -53,12 +55,18 @@ class UrlSchemePage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    return Scaffold(
-      appBar: AppBar(
-        scrolledUnderElevation: isDesktop ? 0 : null,
-        title: const Text('快捷链接'),
+    final isPopupModal = isCenteredModalPopupRoute(context);
+    return DesktopModalEscapeScope(
+      enabled: isPopupModal,
+      child: Scaffold(
+        appBar: AppBar(
+          automaticallyImplyLeading: !isPopupModal,
+          scrolledUnderElevation: isDesktop ? 0 : null,
+          title: const Text('快捷链接'),
+          actions: buildModalAppBarActions(context, isModal: isPopupModal),
+        ),
+        body: UrlSchemeBodyView(onNavigateRoute: onNavigateRoute),
       ),
-      body: UrlSchemeBodyView(onNavigateRoute: onNavigateRoute),
     );
   }
 }
@@ -163,10 +171,13 @@ class _UrlSchemeBodyViewState extends ConsumerState<UrlSchemeBodyView>
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final isOhos = DesktopAdaptive.isOhos(context);
-    final badgeLabel = isOhos
-        ? 'HarmonyOS 原生已接入'
-        : (isDesktop ? '在线调试与协议解析' : '系统级协议已接入');
+    final books = ref.watch(booksProvider).value ?? const [];
+    final resolvedBookName = _lastResult?.resolvedBookId == null
+        ? null
+        : books
+              .where((b) => b.id == _lastResult!.resolvedBookId)
+              .map((b) => b.name)
+              .firstOrNull;
     final listView = ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -181,44 +192,18 @@ class _UrlSchemeBodyViewState extends ConsumerState<UrlSchemeBodyView>
                     Icon(Icons.link, color: scheme.primary),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            '外部协议支持',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          Container(
-                            key: const Key('url_scheme_platform_badge'),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: scheme.primaryContainer,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Text(
-                              badgeLabel,
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: scheme.onPrimaryContainer,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
+                      child: Text(
+                        '外部协议支持',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  '帐屿全平台支持外部协议头 tallyisle://（Android / iOS / HarmonyOS / Windows / macOS / Linux 系统级协议唤起均已原生接入），'
-                  '可通过快捷指令、用机场景自动化、桌面自动化脚本或外部应用一键跳转页面或直接静默记账。',
+                  '全平台（Android / iOS / HarmonyOS / Windows / macOS / Linux）均支持 tallyisle:// 快捷链接，可配合快捷指令、用机场景或自动化脚本快速打开页面或记账。',
                 ),
               ],
             ),
@@ -305,6 +290,7 @@ class _UrlSchemeBodyViewState extends ConsumerState<UrlSchemeBodyView>
                   const SizedBox(height: 12),
                   _ExecutionResultBanner(
                     result: _lastResult!,
+                    resolvedBookName: resolvedBookName,
                     onOpenRoute: () {
                       const draftsHubRoute = '/automation/auto-bill?tab=drafts';
                       final rawTarget = _lastResult!.targetRoute;
@@ -364,10 +350,37 @@ class _UrlSchemeBodyViewState extends ConsumerState<UrlSchemeBodyView>
   }
 }
 
+String _friendlyTargetRouteLabel(String? route) {
+  if (route == null || route.trim().isEmpty) return '应用页面';
+  final path = Uri.tryParse(route)?.path ?? route;
+  return switch (path) {
+    '/' => '账单明细',
+    '/calendar' => '收支日历',
+    '/stats' => '统计总览',
+    '/assets' => '资产总览',
+    '/me' => '更多',
+    '/record/new' => '记一笔',
+    '/reminders' => '记账提醒',
+    '/periodic' => '周期记账',
+    '/automation/ocr' => '识图记账',
+    '/automation/smart-bill' => '智能识账',
+    '/automation/auto-bill' => route.contains('tab=drafts') ? '待确认账单' : '智能记账',
+    _ when path.startsWith('/assets/') => '账户详情',
+    _ when path.startsWith('/deposits') => '定期存款',
+    _ when path.startsWith('/debts/') => '借贷详情',
+    _ => '目标页面',
+  };
+}
+
 class _ExecutionResultBanner extends StatelessWidget {
-  const _ExecutionResultBanner({required this.result, this.onOpenRoute});
+  const _ExecutionResultBanner({
+    required this.result,
+    this.resolvedBookName,
+    this.onOpenRoute,
+  });
 
   final UrlSchemeExecutionResult result;
+  final String? resolvedBookName;
   final VoidCallback? onOpenRoute;
 
   @override
@@ -376,17 +389,17 @@ class _ExecutionResultBanner extends StatelessWidget {
     final hasNavTarget =
         result.targetRoute != null || result.createdDraftId != null;
     final statusTitle = result.wroteRecord
-        ? '已成功写入账单（ID: ${result.createdRecordId}）'
+        ? '已成功记入账单'
         : result.createdDraftId != null
-        ? '已智能识别并加入待确认账单（#${result.createdDraftId}）'
-        : '解析成功：目标路由 ${result.targetRoute ?? '内部动作'}';
+        ? '已识别并加入待确认账单'
+        : '链接解析成功，可前往「${_friendlyTargetRouteLabel(result.targetRoute)}」';
     return Container(
       key: const Key('url_scheme_result_success'),
       width: double.infinity,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: theme.colorScheme.secondaryContainer,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -398,11 +411,11 @@ class _ExecutionResultBanner extends StatelessWidget {
               fontWeight: FontWeight.w600,
             ),
           ),
-          if (result.resolvedBookId != null)
+          if (resolvedBookName != null && resolvedBookName!.trim().isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(
-                '生效账本 ID：${result.resolvedBookId}',
+                '所属账本：$resolvedBookName',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSecondaryContainer,
                 ),
@@ -509,23 +522,23 @@ class _ParameterDocsCard extends StatelessWidget {
   const _ParameterDocsCard();
 
   static const _params = <(String, String)>[
-    ('type', '账单类型：0 支出（默认）、1 收入、2 转账、3 报销、9 预收、16 预支'),
-    ('money', '金额（最多两位小数，如 25.50；使用整数分精确计算）'),
-    ('currency / curr', '原币种代码（如 CNY、USD、HKD；外币户自动按汇率折算）'),
-    ('discount', '优惠金额（可选，支持支出/收入/转账还款立减，不大于 money）'),
-    ('fee', '转账手续费（元，可选，type=2 时生成关联手续费记录）'),
-    ('book', '账本名称或数字 ID（省略时写入当前默认账本）'),
-    ('category', '分类名称、“父分类>子分类”路径或数字 ID'),
-    ('asset1', '账户 / 转出账户名称或数字 ID'),
-    ('asset2', '转入账户名称或数字 ID（type=2 转账必填）'),
-    ('remark', '备注文本（可选，最长 2000 字）'),
-    ('datetime', '时间（支持毫秒时间戳、YYYY-MM-DD HH:mm:ss 或 YYYYMMDDHHmmss）'),
-    ('tags', '标签名称或 ID 列表（多个标签以英文或中文逗号分隔）'),
-    ('exbudget / exstat', '传 1 或 true 时标记不计入预算 / 不计入收支统计'),
-    ('showsheet', '传 1 或 true 时改为拉起记账编辑页确认，不直接静默入账'),
+    ('type', '账单类型：支持填写 支出（默认）、收入、转账、报销、预收、预支'),
+    ('money', '账单金额（最多两位小数，如 25.50）'),
+    ('currency / curr', '币种代码（如 CNY、USD、HKD；外币账户自动按汇率折算）'),
+    ('discount', '优惠减免金额（可选，支持支出、收入与转账还款立减）'),
+    ('fee', '转账手续费（元，可选，仅转账时生效）'),
+    ('book', '账本名称（省略时写入当前默认账本）'),
+    ('category', '分类名称，支持“父分类>子分类”层级写法'),
+    ('asset1', '资金账户或转出账户名称'),
+    ('asset2', '转入账户名称（转账必填）'),
+    ('remark', '备注说明（可选，最长 2000 字）'),
+    ('datetime', '记账时间（如 2026-11-25 12:30:00，省略时取当前时间）'),
+    ('tags', '标签名称列表（多个标签用逗号分隔）'),
+    ('exbudget / exstat', '填 1 时标记为不计入预算或不计入收支统计'),
+    ('showsheet', '填 1 时打开记一笔页面确认，不直接静默入账'),
     ('text (smartbill)', '口语短句、支付通知或短信原文（如 早饭包子8.5微信）'),
-    ('clipboard (smartbill)', '传 1 时拉起智能核对页并读取一次剪贴板（仅主动点击生效）'),
-    ('mode (smartbill)', 'auto（熟店自动入账否则待确认）| draft（暂存待确认）| confirm（打开核对）'),
+    ('clipboard (smartbill)', '填 1 时打开智能核对面板并读取一次剪贴板（仅主动点击生效）'),
+    ('mode (smartbill)', 'auto（熟店自动入账，否则进入待确认）| draft（暂存待确认）| confirm（打开核对）'),
   ];
 
   @override
@@ -584,22 +597,15 @@ class _TonalCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 4),
       elevation: 0,
       surfaceTintColor: Colors.transparent,
       clipBehavior: Clip.antiAlias,
-      color: isDark
-          ? scheme.surfaceContainerLow
-          : Color.lerp(
-              scheme.surfaceContainerLow,
-              scheme.surfaceContainer,
-              0.55,
-            )!,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      color: tallyCardColor(context),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(kTallyCardRadius),
+      ),
       child: child,
     );
   }

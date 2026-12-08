@@ -106,6 +106,9 @@ final class _DelayedStartSpeechBridge implements SpeechBridge {
       );
 
   @override
+  Future<bool> requestMicrophonePermission() async => true;
+
+  @override
   Future<WavCaptureCapability> getWavCaptureCapability() async =>
       const WavCaptureCapability(
         supported: true,

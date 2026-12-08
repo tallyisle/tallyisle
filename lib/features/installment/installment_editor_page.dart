@@ -563,24 +563,23 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
                                 onChanged: (v) =>
                                     setState(() => _remainderIn = v),
                               ),
-                              TallySelectField<int>(
+                              TallyAccountSelectField(
                                 key: const Key('installment_asset_dropdown'),
                                 label: '扣款账户',
+                                assets: usableAssets,
                                 value: usableAssets.any((a) => a.id == _assetId)
                                     ? _assetId
                                     : null,
-                                hintText: usableAssets.isEmpty
+                                allowNone: false,
+                                noneLabel: usableAssets.isEmpty
                                     ? '暂无可用扣款账户'
                                     : '请选择扣款账户',
                                 enabled: !_busy && usableAssets.isNotEmpty,
-                                options: [
-                                  for (final a in usableAssets)
-                                    TallySelectOption(
-                                      value: a.id,
-                                      label: a.name,
-                                    ),
-                                ],
-                                onChanged: (v) => setState(() => _assetId = v),
+                                onChanged: (v) {
+                                  if (v != null) {
+                                    setState(() => _assetId = v);
+                                  }
+                                },
                               ),
                               TallyFormTile(
                                 tileKey: const Key(
@@ -716,32 +715,26 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
                                   : (v) => setState(() => _excludeExIn = v),
                             ),
                             if (tags.isNotEmpty) ...[
-                              Text(
-                                '标签',
-                                style: Theme.of(context).textTheme.labelLarge,
-                              ),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
+                              const SizedBox(height: 4),
+                              TallyMultiSelectField<String>(
+                                key: const Key('installment_tags_picker'),
+                                label: '标签',
+                                placeholder: '不选标签',
+                                enabled: !_busy,
+                                values: _selectedTagIds,
+                                options: [
                                   for (final t in tags)
-                                    FilterChip(
-                                      key: Key('installment_tag_${t.tagId}'),
-                                      label: Text(t.name),
-                                      selected: _selectedTagIds.contains(
-                                        t.tagId,
+                                    TallySelectOption<String>(
+                                      value: t.tagId,
+                                      label: '#${t.name}',
+                                      searchKeywords: t.name,
+                                      optionKey: Key(
+                                        'installment_tag_${t.tagId}',
                                       ),
-                                      onSelected: _busy
-                                          ? null
-                                          : (sel) => setState(() {
-                                              if (sel) {
-                                                _selectedTagIds.add(t.tagId);
-                                              } else {
-                                                _selectedTagIds.remove(t.tagId);
-                                              }
-                                            }),
                                     ),
                                 ],
+                                onChanged: (next) =>
+                                    setState(() => _selectedTagIds = next),
                               ),
                             ],
                           ],

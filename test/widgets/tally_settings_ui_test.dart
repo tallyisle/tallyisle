@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/app/adaptive.dart';
+import 'package:tallyisle/domain/rules/template_card_rules.dart';
+import 'package:tallyisle/features/common/catalog_icons.dart';
 import 'package:tallyisle/features/common/common.dart';
 import 'package:tallyisle/features/common/desktop_modal_page.dart';
 
@@ -935,6 +937,261 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('strategy_inline_modal')), findsNothing);
+      },
+    );
+  });
+
+  group('Adaptive option sheet, multi-select, month-day grid & period button', () {
+    testWidgets(
+      'showTallyOptionSheetOrDialog renders mobile bottom sheet without CloseButton and desktop dialog with CloseButton',
+      (tester) async {
+        _configureViewport(tester, size: const Size(390, 844));
+        String? pickedMobile;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: _buildTestTheme(
+              brightness: Brightness.light,
+              platform: TargetPlatform.android,
+            ),
+            home: Builder(
+              builder: (ctx) => Scaffold(
+                body: Center(
+                  child: FilledButton(
+                    key: const Key('open_opt_mobile'),
+                    onPressed: () async {
+                      pickedMobile = await showTallyOptionSheetOrDialog<String>(
+                        context: ctx,
+                        title: '选择默认类型',
+                        modalKey: const Key('test_opt_modal'),
+                        selectedValue: 'expense',
+                        options: const [
+                          TallyOptionItem(
+                            key: Key('opt_exp'),
+                            value: 'expense',
+                            label: '支出',
+                          ),
+                          TallyOptionItem(
+                            key: Key('opt_inc'),
+                            value: 'income',
+                            label: '收入',
+                          ),
+                        ],
+                      );
+                    },
+                    child: const Text('打开单选'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.byKey(const Key('open_opt_mobile')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('test_opt_modal')), findsOneWidget);
+        expect(find.byType(BottomSheet), findsOneWidget);
+        expect(find.byType(CloseButton), findsNothing);
+        await tester.tap(find.byKey(const Key('opt_inc')));
+        await tester.pumpAndSettle();
+        expect(pickedMobile, 'income');
+
+        // Desktop dialog shows CloseButton
+        tester.view.physicalSize = const Size(1280, 800);
+        await tester.pumpWidget(
+          DesktopAdaptiveScope(
+            isDesktop: true,
+            child: MaterialApp(
+              theme: _buildTestTheme(
+                brightness: Brightness.light,
+                platform: TargetPlatform.linux,
+              ),
+              home: Builder(
+                builder: (ctx) => Scaffold(
+                  body: Center(
+                    child: FilledButton(
+                      key: const Key('open_opt_desktop'),
+                      onPressed: () => showTallyOptionSheetOrDialog<String>(
+                        context: ctx,
+                        title: '选择默认类型',
+                        modalKey: const Key('test_opt_dialog'),
+                        selectedValue: 'expense',
+                        options: const [
+                          TallyOptionItem(value: 'expense', label: '支出'),
+                        ],
+                      ),
+                      child: const Text('打开桌面单选'),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.byKey(const Key('open_opt_desktop')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('test_opt_dialog')), findsOneWidget);
+        expect(find.byType(Dialog), findsOneWidget);
+        expect(find.byType(CloseButton), findsOneWidget);
+        await tester.tap(find.byType(CloseButton));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('test_opt_dialog')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'TallyMultiSelectField, TallyMonthDayGrid, TallyTopBarPeriodButton, TallyFormTile.subtitleMaxLines, and BankCardVisual.isInstitutionMatched work as specified',
+      (tester) async {
+        _configureViewport(tester, size: const Size(360, 800));
+        var selectedTags = <String>{'t1'};
+        var selectedDays = <String>{'1', '15', '-12'};
+
+        final manyOptions = <TallySelectOption<String>>[
+          for (var i = 1; i <= 14; i++)
+            TallySelectOption<String>(
+              value: 't$i',
+              label: '#标签$i',
+              optionKey: Key('tag_opt_$i'),
+            ),
+        ];
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: _buildTestTheme(
+              brightness: Brightness.light,
+              platform: TargetPlatform.android,
+            ),
+            home: StatefulBuilder(
+              builder: (context, setState) => Scaffold(
+                appBar: AppBar(
+                  title: Row(
+                    children: [
+                      const Expanded(child: Text('测试页')),
+                      TallyTopBarPeriodButton(
+                        key: const Key('test_period_btn'),
+                        label: '2026年12月',
+                        highlighted: true,
+                        onTap: () {},
+                      ),
+                    ],
+                  ),
+                ),
+                body: SingleChildScrollView(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      TallyMultiSelectField<String>(
+                        key: const Key('test_multiselect'),
+                        label: '标签',
+                        options: manyOptions,
+                        values: selectedTags,
+                        onChanged: (next) =>
+                            setState(() => selectedTags = next),
+                      ),
+                      const SizedBox(height: 12),
+                      TallyMonthDayGrid(
+                        selectedTokens: selectedDays,
+                        dayKeyBuilder: (d) => Key('day_$d'),
+                        endOfMonthKey: const Key('day_last'),
+                        onToggleToken: (token) => setState(() {
+                          if (selectedDays.contains(token)) {
+                            selectedDays.remove(token);
+                          } else {
+                            selectedDays.add(token);
+                          }
+                        }),
+                      ),
+                      const SizedBox(height: 12),
+                      const TallyFormTile(
+                        tileKey: Key('single_line_sub_tile'),
+                        title: '银行行标',
+                        subtitle: '招商银行（已按名称自动关联）超长副标题不折行测试',
+                        subtitleMaxLines: 1,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // 1. TallyTopBarPeriodButton has transparent Material and 15sp w600 primary text.
+        final periodMaterial = tester.widget<Material>(
+          find
+              .descendant(
+                of: find.byKey(const Key('test_period_btn')),
+                matching: find.byType(Material),
+              )
+              .first,
+        );
+        expect(periodMaterial.color, Colors.transparent);
+        final periodText = tester.widget<Text>(find.text('2026年12月'));
+        expect(periodText.style?.fontSize, 15.0);
+        expect(periodText.style?.fontWeight, FontWeight.w600);
+
+        // 2. TallyFormTile(subtitleMaxLines: 1) enforces maxLines: 1 & softWrap: false.
+        final subText = tester.widget<Text>(
+          find.text('招商银行（已按名称自动关联）超长副标题不折行测试'),
+        );
+        expect(subText.maxLines, 1);
+        expect(subText.softWrap, isFalse);
+
+        // 3. TallyMonthDayGrid renders equal-width 7-column cells + 4-column wide 月末.
+        final day1Rect = tester.getRect(find.byKey(const Key('day_1')));
+        final day29Rect = tester.getRect(find.byKey(const Key('day_29')));
+        final day25Rect = tester.getRect(find.byKey(const Key('day_25')));
+        final day28Rect = tester.getRect(find.byKey(const Key('day_28')));
+        final endRect = tester.getRect(find.byKey(const Key('day_last')));
+        expect(day29Rect.width, closeTo(day1Rect.width, 0.05));
+        expect(endRect.left, closeTo(day25Rect.left, 0.05));
+        expect(endRect.right, closeTo(day28Rect.right, 0.05));
+        await tester.tap(find.byKey(const Key('day_31')));
+        await tester.pump();
+        expect(selectedDays.contains('31'), isTrue);
+
+        // 4. TallyMultiSelectField summary & auto-search (> 12 options) & 全选 / 清空 / 确定.
+        expect(find.text('#标签1'), findsOneWidget);
+        await tester.tap(find.byKey(const Key('test_multiselect')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('tally-multiselect-search-input')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const Key('tally-multiselect-select-all-btn')),
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const Key('tally-multiselect-confirm-btn')),
+        );
+        await tester.pumpAndSettle();
+        expect(selectedTags.length, 14);
+        expect(find.text('已选 14 项'), findsOneWidget);
+
+        // 5. BankCardVisual.isInstitutionMatched distinguishes true institution match from generic fallback & manual override.
+        final unmatchedBlank = resolveBankCardVisual(
+          cardName: '',
+          cardType: BankCardType.debit,
+        );
+        final unmatchedGeneric = resolveBankCardVisual(
+          cardName: '日常工资卡',
+          cardType: BankCardType.debit,
+        );
+        final matchedBank = resolveBankCardVisual(
+          cardName: '招商银行一卡通',
+          cardType: BankCardType.debit,
+        );
+        final manualBank = resolveBankCardVisual(
+          cardColorMeta: '#138EAA|icon:wallet',
+          cardName: '招商银行一卡通',
+          cardType: BankCardType.debit,
+        );
+        expect(unmatchedBlank.isInstitutionMatched, isFalse);
+        expect(unmatchedGeneric.isInstitutionMatched, isFalse);
+        expect(matchedBank.isInstitutionMatched, isTrue);
+        expect(manualBank.isInstitutionMatched, isFalse);
       },
     );
   });

@@ -6,6 +6,7 @@ import '../../app/adaptive.dart';
 import '../../domain/ledger/asset_json.dart' show endOfMonthDay;
 import 'tally_button.dart';
 import 'tally_card.dart';
+import 'tally_sheet_or_dialog.dart';
 
 /// Borderless/ring 12dp [OutlineInputBorder] subclass whose [isOutline] is
 /// `false`, so Flutter's [InputDecorator] places floating `labelText` cleanly
@@ -1122,6 +1123,7 @@ class TallyFormTile extends StatelessWidget {
     this.leading,
     required this.title,
     this.subtitle,
+    this.subtitleMaxLines = 2,
     this.trailing,
     this.onTap,
     this.enabled = true,
@@ -1132,6 +1134,7 @@ class TallyFormTile extends StatelessWidget {
   final Widget? leading;
   final String title;
   final String? subtitle;
+  final int subtitleMaxLines;
   final Widget? trailing;
   final VoidCallback? onTap;
   final bool enabled;
@@ -1192,7 +1195,8 @@ class TallyFormTile extends StatelessWidget {
                       const SizedBox(height: 2),
                       Text(
                         subtitle!,
-                        maxLines: 2,
+                        maxLines: subtitleMaxLines,
+                        softWrap: subtitleMaxLines != 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: subtitleColor,
@@ -1210,6 +1214,758 @@ class TallyFormTile extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Shows an adaptive multi-select picker: 20dp bottom sheet on mobile and 20dp
+/// centered dialog on desktop/tablet, with `清空` / `全选` quick buttons, optional
+/// search field (`enableSearch ?? (options.length > 12)`), checkmark rows, and
+/// bottom `取消` / `确定` action buttons.
+Future<Set<T>?> showTallyMultiSelectSheetOrDialog<T>({
+  required BuildContext context,
+  required String title,
+  required List<TallySelectOption<T>> options,
+  required Set<T> initialValues,
+  bool? enableSearch,
+  String searchHintText = '搜索选项…',
+  Key? modalKey,
+}) {
+  return showTallyAdaptiveSheetOrDialog<Set<T>>(
+    context: context,
+    maxDialogWidth: 460,
+    builder: (ctx) => _TallyMultiSelectContent<T>(
+      key: modalKey,
+      title: title,
+      options: options,
+      initialValues: initialValues,
+      enableSearch: enableSearch,
+      searchHintText: searchHintText,
+      showCloseButton: DesktopAdaptive.useCenteredModalDialog(ctx),
+    ),
+  );
+}
+
+class _TallyMultiSelectContent<T> extends StatefulWidget {
+  const _TallyMultiSelectContent({
+    super.key,
+    required this.title,
+    required this.options,
+    required this.initialValues,
+    required this.enableSearch,
+    required this.searchHintText,
+    required this.showCloseButton,
+  });
+
+  final String title;
+  final List<TallySelectOption<T>> options;
+  final Set<T> initialValues;
+  final bool? enableSearch;
+  final String searchHintText;
+  final bool showCloseButton;
+
+  @override
+  State<_TallyMultiSelectContent<T>> createState() =>
+      _TallyMultiSelectContentState<T>();
+}
+
+class _TallyMultiSelectContentState<T>
+    extends State<_TallyMultiSelectContent<T>> {
+  final TextEditingController _searchController = TextEditingController();
+  late Set<T> _selected;
+  String _query = '';
+
+  bool get _showSearch => widget.enableSearch ?? (widget.options.length > 12);
+
+  @override
+  void initState() {
+    super.initState();
+    _selected = Set<T>.of(widget.initialValues);
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  List<TallySelectOption<T>> _filteredOptions() {
+    final q = _query.trim().toLowerCase();
+    if (q.isEmpty) return widget.options;
+    return widget.options
+        .where((opt) {
+          if (opt.label.toLowerCase().contains(q)) return true;
+          if (opt.subtitle != null && opt.subtitle!.toLowerCase().contains(q)) {
+            return true;
+          }
+          if (opt.searchKeywords != null &&
+              opt.searchKeywords!.toLowerCase().contains(q)) {
+            return true;
+          }
+          return false;
+        })
+        .toList(growable: false);
+  }
+
+  void _toggleOption(T value) {
+    setState(() {
+      if (_selected.contains(value)) {
+        _selected.remove(value);
+      } else {
+        _selected.add(value);
+      }
+    });
+  }
+
+  void _clearAll() {
+    if (_selected.isEmpty) return;
+    setState(() {
+      _selected = <T>{};
+    });
+  }
+
+  void _selectAll() {
+    setState(() {
+      for (final opt in widget.options) {
+        if (opt.enabled) {
+          _selected.add(opt.value);
+        }
+      }
+    });
+  }
+
+  Widget _buildOptionTile(
+    TallySelectOption<T> opt,
+    ColorScheme scheme,
+    ThemeData theme,
+  ) {
+    final isSelected = _selected.contains(opt.value);
+    final enabled = opt.enabled;
+    final bgColor = isSelected
+        ? tallySoftButtonFillColor(scheme)
+        : Colors.transparent;
+    final fgColor = !enabled
+        ? scheme.onSurface.withValues(alpha: 0.38)
+        : (isSelected ? scheme.onPrimaryContainer : scheme.onSurface);
+    final subColor = !enabled
+        ? scheme.onSurface.withValues(alpha: 0.30)
+        : (isSelected
+              ? scheme.onPrimaryContainer.withValues(alpha: 0.78)
+              : scheme.onSurfaceVariant);
+
+    return Material(
+      color: bgColor,
+      borderRadius: BorderRadius.circular(kTallyNestedRadius),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: opt.optionKey,
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
+        onTap: enabled ? () => _toggleOption(opt.value) : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          child: Row(
+            children: [
+              if (opt.leading != null) ...[
+                Opacity(opacity: enabled ? 1.0 : 0.45, child: opt.leading),
+                const SizedBox(width: 12),
+              ],
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      opt.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        color: fgColor,
+                        fontWeight: isSelected
+                            ? FontWeight.w600
+                            : FontWeight.w400,
+                      ),
+                    ),
+                    if (opt.subtitle != null && opt.subtitle!.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        opt.subtitle!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: subColor,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (isSelected)
+                Icon(
+                  Icons.check_rounded,
+                  size: 20,
+                  color: scheme.brightness == Brightness.dark
+                      ? scheme.onPrimaryContainer
+                      : scheme.primary,
+                )
+              else
+                const SizedBox(width: 20, height: 20),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final filtered = _filteredOptions();
+    final enabledOptions = widget.options.where((o) => o.enabled).toList();
+    final allEnabledSelected =
+        enabledOptions.isNotEmpty &&
+        enabledOptions.every((o) => _selected.contains(o.value));
+    final borderlessInput = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(kTallyNestedRadius),
+      borderSide: BorderSide.none,
+    );
+
+    final cancelButton = TallySoftButton(
+      key: const Key('tally-multiselect-cancel-btn'),
+      onPressed: () => Navigator.of(context).pop(),
+      child: const Text('取消'),
+    );
+    final confirmButton = FilledButton(
+      key: const Key('tally-multiselect-confirm-btn'),
+      onPressed: () => Navigator.of(context).pop(Set<T>.of(_selected)),
+      child: const Text('确定'),
+    );
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            18,
+            widget.showCloseButton ? 12 : 4,
+            widget.showCloseButton ? 10 : 12,
+            8,
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  widget.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              TextButton(
+                key: const Key('tally-multiselect-clear-btn'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: _selected.isEmpty ? null : _clearAll,
+                child: const Text('清空'),
+              ),
+              TextButton(
+                key: const Key('tally-multiselect-select-all-btn'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: enabledOptions.isEmpty || allEnabledSelected
+                    ? null
+                    : _selectAll,
+                child: const Text('全选'),
+              ),
+              if (widget.showCloseButton) ...[
+                const SizedBox(width: 4),
+                CloseButton(onPressed: () => Navigator.of(context).pop()),
+              ],
+            ],
+          ),
+        ),
+        if (_showSearch)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: TextField(
+              key: const Key('tally-multiselect-search-input'),
+              controller: _searchController,
+              onChanged: (v) => setState(() => _query = v),
+              decoration: InputDecoration(
+                hintText: widget.searchHintText,
+                filled: true,
+                fillColor: tallyNestedSurfaceColor(scheme),
+                border: borderlessInput,
+                enabledBorder: borderlessInput,
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(kTallyNestedRadius),
+                  borderSide: BorderSide(
+                    color: scheme.primary.withValues(alpha: 0.65),
+                    width: 1.2,
+                  ),
+                ),
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                suffixIcon: _query.isEmpty
+                    ? null
+                    : IconButton(
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.clear_rounded, size: 18),
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() => _query = '');
+                        },
+                      ),
+              ),
+            ),
+          ),
+        if (filtered.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+            child: Center(
+              child: Text(
+                widget.options.isEmpty ? '暂无可选项' : '无匹配选项',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          )
+        else if (filtered.length <= 35)
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var i = 0; i < filtered.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 4),
+                    _buildOptionTile(filtered[i], scheme, theme),
+                  ],
+                ],
+              ),
+            ),
+          )
+        else
+          Flexible(
+            child: ListView.separated(
+              shrinkWrap: true,
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              itemCount: filtered.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 4),
+              itemBuilder: (context, index) =>
+                  _buildOptionTile(filtered[index], scheme, theme),
+            ),
+          ),
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            8,
+            16,
+            widget.showCloseButton ? 16 : 14,
+          ),
+          child: widget.showCloseButton
+              ? Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    cancelButton,
+                    const SizedBox(width: 10),
+                    confirmButton,
+                  ],
+                )
+              : Row(
+                  children: [
+                    Expanded(child: cancelButton),
+                    const SizedBox(width: 12),
+                    Expanded(child: confirmButton),
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Borderless 12dp tonal multi-select trigger matching [TallySelectField],
+/// replacing flat `FilterChip` `Wrap` blocks across forms and filter sheets.
+class TallyMultiSelectField<T> extends StatelessWidget {
+  const TallyMultiSelectField({
+    super.key,
+    required this.label,
+    required this.options,
+    required this.values,
+    required this.onChanged,
+    this.placeholder = '未选择',
+    this.enabled = true,
+    this.isDense = false,
+    this.enableSearch,
+    this.maxSummaryItems = 3,
+    this.sheetTitle,
+    this.searchHintText = '搜索选项…',
+    this.leading,
+    this.helperText,
+    this.modalKey,
+  });
+
+  final String label;
+  final List<TallySelectOption<T>> options;
+  final Set<T> values;
+  final ValueChanged<Set<T>>? onChanged;
+  final String placeholder;
+  final bool enabled;
+  final bool isDense;
+  final bool? enableSearch;
+  final int maxSummaryItems;
+  final String? sheetTitle;
+  final String searchHintText;
+  final Widget? leading;
+  final String? helperText;
+  final Key? modalKey;
+
+  String _resolveSummaryText() {
+    if (values.isEmpty) return placeholder;
+    final matched = options
+        .where((opt) => values.contains(opt.value))
+        .toList(growable: false);
+    if (matched.isEmpty) {
+      return '已选 ${values.length} 项';
+    }
+    if (matched.length <= maxSummaryItems) {
+      return matched.map((opt) => opt.label).join('、');
+    }
+    return '已选 ${matched.length} 项';
+  }
+
+  Future<void> _handleTap(BuildContext context) async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (onChanged == null) return;
+    final resolvedTitle =
+        sheetTitle ?? (label.trim().isNotEmpty ? label : '请选择');
+    final picked = await showTallyMultiSelectSheetOrDialog<T>(
+      context: context,
+      title: resolvedTitle,
+      options: options,
+      initialValues: values,
+      enableSearch: enableSearch,
+      searchHintText: searchHintText,
+      modalKey: modalKey,
+    );
+    if (picked != null && context.mounted) {
+      onChanged!(picked);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDesktop = DesktopAdaptive.isDesktop(context);
+    final hasLabel = label.trim().isNotEmpty;
+    final isPlaceholder = values.isEmpty;
+    final resolvedText = _resolveSummaryText();
+    final hasHelper = helperText != null && helperText!.trim().isNotEmpty;
+    final interactive = enabled && onChanged != null;
+
+    final densityDy = theme.visualDensity.baseSizeAdjustment.dy;
+    final minHeight = hasLabel
+        ? (isDense
+              ? (isDesktop ? 42.0 : 40.0)
+              : math.max(44.0, (isDesktop ? 56.0 : 54.0) + densityDy))
+        : (isDense
+              ? (isDesktop ? 38.0 : 36.0)
+              : math.max(36.0, (isDesktop ? 40.0 : 38.0) + densityDy));
+
+    final fillColor = enabled
+        ? tallyNestedSurfaceColor(scheme)
+        : scheme.onSurface.withValues(alpha: 0.05);
+    final labelColor = !enabled
+        ? scheme.onSurface.withValues(alpha: 0.38)
+        : scheme.onSurfaceVariant;
+    final valueColor = !enabled
+        ? scheme.onSurface.withValues(alpha: 0.38)
+        : (isPlaceholder ? scheme.onSurfaceVariant : scheme.onSurface);
+    final chevronColor = !enabled
+        ? scheme.onSurface.withValues(alpha: 0.38)
+        : scheme.onSurfaceVariant;
+
+    const hPad = 12.0;
+    final vPad = hasLabel
+        ? (isDense
+              ? 4.0
+              : math.max(4.0, (isDesktop ? 8.0 : 7.0) + densityDy / 2.0))
+        : (isDense
+              ? 6.0
+              : math.max(5.0, (isDesktop ? 8.0 : 7.0) + densityDy / 2.0));
+
+    final fieldBox = Material(
+      color: fillColor,
+      elevation: 0,
+      surfaceTintColor: Colors.transparent,
+      borderRadius: BorderRadius.circular(kTallyNestedRadius),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
+        onTap: interactive ? () => _handleTap(context) : null,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: minHeight),
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: hPad, vertical: vPad),
+            child: Row(
+              children: [
+                if (leading != null) ...[
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      maxWidth: 40,
+                      maxHeight: 40,
+                    ),
+                    child: FittedBox(fit: BoxFit.scaleDown, child: leading),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (hasLabel) ...[
+                        Text(
+                          label,
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            height: 1.15,
+                            color: labelColor,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                      ],
+                      Text(
+                        resolvedText,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style:
+                            (isDense
+                                    ? theme.textTheme.bodyMedium
+                                    : theme.textTheme.bodyLarge)
+                                ?.copyWith(height: 1.25, color: valueColor),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 20,
+                  color: chevronColor,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (!hasHelper) return fieldBox;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        fieldBox,
+        Padding(
+          padding: const EdgeInsets.only(left: 14, right: 14, top: 6),
+          child: Text(
+            helperText!,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Strict 7-column equal-width monthly calendar-day grid (`'1'`..`'31'` plus a
+/// 4-column wide `'月末'` button for [endOfMonthToken]).
+class TallyMonthDayGrid extends StatelessWidget {
+  const TallyMonthDayGrid({
+    super.key,
+    required this.selectedTokens,
+    required this.onToggleToken,
+    this.enabled = true,
+    this.endOfMonthToken = '-12',
+    this.dayKeyBuilder,
+    this.endOfMonthKey,
+  });
+
+  final Set<String> selectedTokens;
+  final ValueChanged<String> onToggleToken;
+  final bool enabled;
+  final String endOfMonthToken;
+  final Key Function(int day)? dayKeyBuilder;
+  final Key? endOfMonthKey;
+
+  Widget _buildCell({
+    required ThemeData theme,
+    required ColorScheme scheme,
+    required String token,
+    required String label,
+    required String semanticsLabel,
+    Key? cellKey,
+  }) {
+    final isSelected = selectedTokens.contains(token);
+    final bgColor = !enabled
+        ? (isSelected
+              ? scheme.primaryContainer.withValues(alpha: 0.45)
+              : scheme.onSurface.withValues(alpha: 0.05))
+        : (isSelected
+              ? scheme.primaryContainer
+              : tallyNestedSurfaceColor(scheme));
+    final fgColor = !enabled
+        ? (isSelected
+              ? scheme.onPrimaryContainer.withValues(alpha: 0.45)
+              : scheme.onSurface.withValues(alpha: 0.38))
+        : (isSelected ? scheme.onPrimaryContainer : scheme.onSurface);
+
+    return Semantics(
+      label: semanticsLabel,
+      button: true,
+      selected: isSelected,
+      enabled: enabled,
+      excludeSemantics: true,
+      child: Material(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(10),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: cellKey,
+          borderRadius: BorderRadius.circular(10),
+          onTap: enabled ? () => onToggleToken(token) : null,
+          child: SizedBox(
+            height: 40,
+            child: Center(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: isSelected
+                          ? FontWeight.w600
+                          : FontWeight.w500,
+                      color: fgColor,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    const gap = 6.0;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final hasFiniteWidth = constraints.maxWidth.isFinite;
+        final cellWidth = hasFiniteWidth
+            ? math.max(0.0, (constraints.maxWidth - 6 * gap) / 7.0)
+            : 0.0;
+        final endWidth = hasFiniteWidth ? (4 * cellWidth + 3 * gap) : 0.0;
+
+        Widget wrapSingle(Widget child) => hasFiniteWidth
+            ? SizedBox(width: cellWidth, child: child)
+            : Expanded(child: child);
+
+        Widget wrapEnd(Widget child) => hasFiniteWidth
+            ? SizedBox(width: endWidth, child: child)
+            : Expanded(flex: 4, child: child);
+
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var row = 0; row < 4; row++) ...[
+              if (row > 0) const SizedBox(height: gap),
+              Row(
+                children: [
+                  for (var col = 0; col < 7; col++) ...[
+                    if (col > 0) const SizedBox(width: gap),
+                    wrapSingle(
+                      _buildCell(
+                        theme: theme,
+                        scheme: scheme,
+                        token: '${row * 7 + col + 1}',
+                        label: '${row * 7 + col + 1}',
+                        semanticsLabel: '每月 ${row * 7 + col + 1} 日',
+                        cellKey: dayKeyBuilder?.call(row * 7 + col + 1),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+            const SizedBox(height: gap),
+            Row(
+              children: [
+                for (var day = 29; day <= 31; day++) ...[
+                  if (day > 29) const SizedBox(width: gap),
+                  wrapSingle(
+                    _buildCell(
+                      theme: theme,
+                      scheme: scheme,
+                      token: '$day',
+                      label: '$day',
+                      semanticsLabel: '每月 $day 日',
+                      cellKey: dayKeyBuilder?.call(day),
+                    ),
+                  ),
+                ],
+                const SizedBox(width: gap),
+                wrapEnd(
+                  _buildCell(
+                    theme: theme,
+                    scheme: scheme,
+                    token: endOfMonthToken,
+                    label: '月末',
+                    semanticsLabel: '每月月末',
+                    cellKey: endOfMonthKey,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        );
+      },
     );
   }
 }

@@ -447,10 +447,16 @@ void main() {
 
       expect(find.byKey(const Key('installment_editor_page')), findsOneWidget);
       expect(find.text('购物'), findsOneWidget);
+      expect(find.byKey(const Key('installment_tags_picker')), findsOneWidget);
+      expect(find.text('#历史标签'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('installment_tags_picker')));
+      await settle(tester);
       expect(
         find.byKey(const Key('installment_tag_hidden-tag')),
         findsOneWidget,
       );
+      await tester.tap(find.byKey(const Key('tally-multiselect-cancel-btn')));
+      await settle(tester);
       await unmountApp(tester);
     },
   );

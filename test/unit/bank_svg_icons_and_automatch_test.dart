@@ -805,27 +805,29 @@ void main() {
           // 1. Create account named '招行工资卡' (and preview live changes for 众安银行, Visa信用卡, 招行Visa信用卡, 余额宝) -> auto-saves builtin:bank.cmb
           await tester.tap(find.byKey(const Key('add-asset')));
           await _settle(tester);
+          // Generic default hides redundant '银行卡 · 点击更换图标或配色' subtitle
+          expect(find.textContaining('点击更换'), findsNothing);
           await tester.enterText(find.byKey(const Key('asset-name')), '众安银行');
           await _settle(tester);
-          expect(find.textContaining('众安银行（已按名称智能关联）'), findsOneWidget);
+          expect(find.text('众安银行（已按名称自动关联）'), findsOneWidget);
           await tester.enterText(
             find.byKey(const Key('asset-name')),
             'Visa信用卡',
           );
           await _settle(tester);
-          expect(find.textContaining('Visa（已按名称智能关联）'), findsOneWidget);
+          expect(find.text('Visa（已按名称自动关联）'), findsOneWidget);
           await tester.enterText(
             find.byKey(const Key('asset-name')),
             '招行Visa信用卡',
           );
           await _settle(tester);
-          expect(find.textContaining('招商银行（已按名称智能关联）'), findsOneWidget);
+          expect(find.text('招商银行（已按名称自动关联）'), findsOneWidget);
           await tester.enterText(find.byKey(const Key('asset-name')), '余额宝');
           await _settle(tester);
-          expect(find.textContaining('余额宝（已按名称智能关联）'), findsOneWidget);
+          expect(find.text('余额宝（已按名称自动关联）'), findsOneWidget);
           await tester.enterText(find.byKey(const Key('asset-name')), '招行工资卡');
           await _settle(tester);
-          expect(find.textContaining('招商银行（已按名称智能关联）'), findsOneWidget);
+          expect(find.text('招商银行（已按名称自动关联）'), findsOneWidget);
 
           await tester.enterText(
             find.byKey(const Key('asset-balance')),
@@ -843,6 +845,7 @@ void main() {
           // 2. Edit '招行工资卡' -> rename to '工行工资卡' without touching picker -> updates to builtin:bank.icbc
           unawaited(router.push('/assets/${row.id}/edit'));
           await _settle(tester);
+          expect(find.text('请在账户详情中调整余额'), findsOneWidget);
           await tester.enterText(find.byKey(const Key('asset-name')), '工行工资卡');
           await _settle(tester);
           await tester.tap(find.byKey(const Key('asset-save')));
@@ -926,12 +929,18 @@ void main() {
           // Add '招商银行储蓄卡' -> live auto-matches builtin:bank.cmb while keeping card_color null
           await tester.tap(find.byKey(const Key('add_bank_card_fab')));
           await _settle(tester);
+          // Unmatched empty card hides generic subtitle and removes Luhn badge / duplicate color card
+          expect(find.textContaining('点击更换'), findsNothing);
+          expect(find.textContaining('Luhn'), findsNothing);
+          expect(find.byKey(const Key('editor_luhn_badge')), findsNothing);
+          expect(find.byKey(const Key('card_color_default')), findsNothing);
+
           await tester.enterText(
             find.byKey(const Key('bank_card_name_input')),
             '招商银行储蓄卡',
           );
           await _settle(tester);
-          expect(find.textContaining('招商银行（按名称智能关联）'), findsOneWidget);
+          expect(find.text('招商银行（已按名称自动关联）'), findsOneWidget);
 
           await tester.enterText(
             find.byKey(const Key('bank_card_no_input')),
@@ -943,14 +952,17 @@ void main() {
           var savedCard = await (db.select(db.bankCards)).getSingle();
           expect(savedCard.cardColor, isNull);
           expect(find.byType(BankCardIconAvatar), findsOneWidget);
+          expect(find.textContaining('Luhn'), findsNothing);
 
-          // Edit card -> manually pick 'builtin:bank-icon.bosc' + '#1565C0' -> rename to '工行卡' -> manual icon preserved!
+          // Edit card -> manually pick 'builtin:bank-icon.bosc' + '#1677FF' in visual picker -> rename to '工行工资卡' -> manual icon preserved!
           await tester.tap(find.byKey(Key('edit_bank_card_${savedCard.id}')));
           await _settle(tester);
           await tester.tap(
             find.byKey(const Key('bank_card_icon_picker_trigger')),
           );
           await _settle(tester);
+          await tester.tap(find.byKey(const Key('visual-color-#1677FF')));
+          await tester.pump();
           await tester.enterText(
             find.byKey(const Key('asset-picker-search-input')),
             '上海银行',
@@ -963,29 +975,24 @@ void main() {
           await tester.tap(find.byKey(const Key('visual-picker-confirm')));
           await _settle(tester);
 
-          expect(find.textContaining('上海银行（手动指定）'), findsOneWidget);
+          expect(find.text('上海银行'), findsOneWidget);
+          expect(find.textContaining('手动指定'), findsNothing);
           await tester.enterText(
             find.byKey(const Key('bank_card_name_input')),
             '工行工资卡',
           );
           await _settle(tester);
           // Manual override must NOT be overwritten by typing '工行工资卡'!
-          expect(find.textContaining('上海银行（手动指定）'), findsOneWidget);
+          expect(find.text('上海银行'), findsOneWidget);
+          expect(find.textContaining('中国工商银行'), findsNothing);
 
-          await tester.scrollUntilVisible(
-            find.byKey(const Key('card_color_#1565C0')),
-            160,
-            scrollable: find.byType(Scrollable).first,
-          );
-          await tester.tap(find.byKey(const Key('card_color_#1565C0')));
-          await tester.pump();
           await tester.tap(find.byKey(const Key('save_bank_card_button')));
           await _settle(tester);
 
           savedCard = await (db.select(db.bankCards)).getSingle();
-          expect(savedCard.cardColor, '#1565C0|icon:builtin:bank-icon.bosc');
+          expect(savedCard.cardColor, '#1677FF|icon:builtin:bank-icon.bosc');
 
-          // Edit again -> tap '自动匹配' chip -> resets back to pure '#1565C0' & ICBC auto-match!
+          // Edit again -> tap '自动匹配' chip -> resets back to pure '#1677FF' & ICBC auto-match!
           await tester.tap(find.byKey(Key('edit_bank_card_${savedCard.id}')));
           await _settle(tester);
           await tester.tap(
@@ -996,12 +1003,12 @@ void main() {
             find.byKey(const Key('bank-card-picker-reset-auto')),
           );
           await _settle(tester);
-          expect(find.textContaining('中国工商银行（按名称智能关联）'), findsOneWidget);
+          expect(find.text('中国工商银行（已按名称自动关联）'), findsOneWidget);
           await tester.tap(find.byKey(const Key('save_bank_card_button')));
           await _settle(tester);
 
           savedCard = await (db.select(db.bankCards)).getSingle();
-          expect(savedCard.cardColor, '#1565C0');
+          expect(savedCard.cardColor, '#1677FF');
 
           await _disposeApp(tester);
           await db.close();

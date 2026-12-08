@@ -519,8 +519,9 @@ class _TagsPageState extends ConsumerState<TagsPage> {
                         key: Key('tag-${grp.name}'),
                         contentPadding: EdgeInsets.only(
                           left: isDesktop ? 10 : 16,
-                          right: 8,
+                          right: 4,
                         ),
+                        horizontalTitleGap: 12,
                         onTap: () => _openTagStats(grp),
                         leading: isDesktop
                             ? Row(
@@ -537,12 +538,9 @@ class _TagsPageState extends ConsumerState<TagsPage> {
                                 ],
                               )
                             : grpIcon,
-                        title: Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          crossAxisAlignment: WrapCrossAlignment.center,
+                        title: Row(
                           children: [
-                            if (grpColor != null && !grp.hidden)
+                            if (grpColor != null && !grp.hidden) ...[
                               Container(
                                 width: 8,
                                 height: 8,
@@ -551,35 +549,23 @@ class _TagsPageState extends ConsumerState<TagsPage> {
                                   shape: BoxShape.circle,
                                 ),
                               ),
-                            Text(
-                              grp.name,
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                decoration: grp.hidden
-                                    ? TextDecoration.lineThrough
-                                    : null,
-                              ),
-                            ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 1,
-                              ),
-                              decoration: BoxDecoration(
-                                color: theme.colorScheme.secondaryContainer,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            Flexible(
                               child: Text(
-                                '标签组',
+                                grp.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w500,
-                                  color: theme.colorScheme.onSecondaryContainer,
+                                  fontWeight: FontWeight.bold,
+                                  decoration: grp.hidden
+                                      ? TextDecoration.lineThrough
+                                      : null,
                                 ),
                               ),
                             ),
-                            _buildBillCountBadge(context, grp.tagId, grpCount),
-                            if (children.isNotEmpty)
+                            if (children.isNotEmpty) ...[
+                              const SizedBox(width: 4),
                               InkWell(
                                 key: Key('toggle-expand-tag-${grp.tagId}'),
                                 borderRadius: BorderRadius.circular(12),
@@ -595,15 +581,42 @@ class _TagsPageState extends ConsumerState<TagsPage> {
                                   ),
                                 ),
                               ),
-                            if (grp.hidden)
+                            ],
+                          ],
+                        ),
+                        subtitle: Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
                               Text(
-                                '(已隐藏)',
-                                style: TextStyle(
-                                  fontSize: 12,
+                                '标签组',
+                                maxLines: 1,
+                                style: theme.textTheme.bodySmall?.copyWith(
                                   color: theme.colorScheme.onSurfaceVariant,
                                 ),
                               ),
-                          ],
+                              const SizedBox(width: 6),
+                              _buildBillCountBadge(
+                                context,
+                                grp.tagId,
+                                grpCount,
+                              ),
+                              if (grp.hidden) ...[
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    '已隐藏',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -611,26 +624,24 @@ class _TagsPageState extends ConsumerState<TagsPage> {
                             IconButton(
                               key: Key('add-subtag-${grp.tagId}'),
                               visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 34,
+                                height: 34,
+                              ),
+                              padding: EdgeInsets.zero,
+                              iconSize: 20,
                               icon: const Icon(Icons.add_circle_outline),
                               tooltip: '添加子标签',
                               onPressed: () => _addTag(parentTagId: grp.tagId),
                             ),
-                            IconButton(
-                              key: Key('hide-tag-${grp.tagId}'),
-                              visualDensity: VisualDensity.compact,
-                              icon: Icon(
-                                grp.hidden
-                                    ? Icons.visibility_outlined
-                                    : Icons.visibility_off_outlined,
-                              ),
-                              tooltip: grp.hidden ? '取消隐藏' : '隐藏',
-                              onPressed: () => _toggleHide(grp),
-                            ),
                             PopupMenuButton<String>(
                               key: Key('tag-menu-${grp.tagId}'),
-                              padding: const EdgeInsets.all(4),
+                              padding: EdgeInsets.zero,
+                              iconSize: 20,
                               onSelected: (val) {
-                                if (val == 'stats') {
+                                if (val == 'hide') {
+                                  _toggleHide(grp);
+                                } else if (val == 'stats') {
                                   _openTagStats(grp);
                                 } else if (val == 'edit') {
                                   _editTag(grp);
@@ -638,13 +649,21 @@ class _TagsPageState extends ConsumerState<TagsPage> {
                                   _deleteTag(grp);
                                 }
                               },
-                              itemBuilder: (context) => const [
+                              itemBuilder: (context) => [
                                 PopupMenuItem(
+                                  key: Key('hide-tag-${grp.tagId}'),
+                                  value: 'hide',
+                                  child: Text(grp.hidden ? '取消隐藏' : '隐藏'),
+                                ),
+                                const PopupMenuItem(
                                   value: 'stats',
                                   child: Text('查看账单与统计'),
                                 ),
-                                PopupMenuItem(value: 'edit', child: Text('编辑')),
-                                PopupMenuItem(
+                                const PopupMenuItem(
+                                  value: 'edit',
+                                  child: Text('编辑'),
+                                ),
+                                const PopupMenuItem(
                                   value: 'delete',
                                   child: Text('删除'),
                                 ),
@@ -720,8 +739,9 @@ class _TagsPageState extends ConsumerState<TagsPage> {
                                       key: Key('tag-${child.name}'),
                                       contentPadding: EdgeInsets.only(
                                         left: isDesktop ? 10 : 16,
-                                        right: 8,
+                                        right: 4,
                                       ),
+                                      horizontalTitleGap: 12,
                                       onTap: () => _openTagStats(child),
                                       leading: isDesktop
                                           ? Row(
@@ -738,20 +758,21 @@ class _TagsPageState extends ConsumerState<TagsPage> {
                                               ],
                                             )
                                           : childIcon,
-                                      title: Wrap(
-                                        spacing: 6,
-                                        runSpacing: 4,
-                                        crossAxisAlignment:
-                                            WrapCrossAlignment.center,
+                                      title: Row(
                                         children: [
-                                          Text(
-                                            child.name,
-                                            style: TextStyle(
-                                              decoration: child.hidden
-                                                  ? TextDecoration.lineThrough
-                                                  : null,
+                                          Flexible(
+                                            child: Text(
+                                              child.name,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                decoration: child.hidden
+                                                    ? TextDecoration.lineThrough
+                                                    : null,
+                                              ),
                                             ),
                                           ),
+                                          const SizedBox(width: 6),
                                           _buildBillCountBadge(
                                             context,
                                             child.tagId,
@@ -759,50 +780,53 @@ class _TagsPageState extends ConsumerState<TagsPage> {
                                           ),
                                         ],
                                       ),
-                                      trailing: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          IconButton(
+                                      subtitle: child.hidden
+                                          ? Text(
+                                              '已隐藏',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: theme.textTheme.bodySmall
+                                                  ?.copyWith(
+                                                    color: theme
+                                                        .colorScheme
+                                                        .onSurfaceVariant,
+                                                  ),
+                                            )
+                                          : null,
+                                      trailing: PopupMenuButton<String>(
+                                        key: Key('tag-menu-${child.tagId}'),
+                                        padding: EdgeInsets.zero,
+                                        iconSize: 20,
+                                        onSelected: (val) {
+                                          if (val == 'hide') {
+                                            _toggleHide(child);
+                                          } else if (val == 'stats') {
+                                            _openTagStats(child);
+                                          } else if (val == 'edit') {
+                                            _editTag(child);
+                                          } else if (val == 'delete') {
+                                            _deleteTag(child);
+                                          }
+                                        },
+                                        itemBuilder: (context) => [
+                                          PopupMenuItem(
                                             key: Key('hide-tag-${child.tagId}'),
-                                            visualDensity:
-                                                VisualDensity.compact,
-                                            icon: Icon(
-                                              child.hidden
-                                                  ? Icons.visibility_outlined
-                                                  : Icons
-                                                        .visibility_off_outlined,
+                                            value: 'hide',
+                                            child: Text(
+                                              child.hidden ? '取消隐藏' : '隐藏',
                                             ),
-                                            tooltip: child.hidden
-                                                ? '取消隐藏'
-                                                : '隐藏',
-                                            onPressed: () => _toggleHide(child),
                                           ),
-                                          PopupMenuButton<String>(
-                                            key: Key('tag-menu-${child.tagId}'),
-                                            padding: const EdgeInsets.all(4),
-                                            onSelected: (val) {
-                                              if (val == 'stats') {
-                                                _openTagStats(child);
-                                              } else if (val == 'edit') {
-                                                _editTag(child);
-                                              } else if (val == 'delete') {
-                                                _deleteTag(child);
-                                              }
-                                            },
-                                            itemBuilder: (context) => const [
-                                              PopupMenuItem(
-                                                value: 'stats',
-                                                child: Text('查看账单与统计'),
-                                              ),
-                                              PopupMenuItem(
-                                                value: 'edit',
-                                                child: Text('编辑'),
-                                              ),
-                                              PopupMenuItem(
-                                                value: 'delete',
-                                                child: Text('删除'),
-                                              ),
-                                            ],
+                                          const PopupMenuItem(
+                                            value: 'stats',
+                                            child: Text('查看账单与统计'),
+                                          ),
+                                          const PopupMenuItem(
+                                            value: 'edit',
+                                            child: Text('编辑'),
+                                          ),
+                                          const PopupMenuItem(
+                                            value: 'delete',
+                                            child: Text('删除'),
                                           ),
                                         ],
                                       ),
@@ -900,8 +924,9 @@ class _TagsPageState extends ConsumerState<TagsPage> {
                               key: Key('tag-${st.name}'),
                               contentPadding: EdgeInsets.only(
                                 left: isDesktop ? 10 : 16,
-                                right: 8,
+                                right: 4,
                               ),
+                              horizontalTitleGap: 12,
                               onTap: () => _openTagStats(st),
                               leading: isDesktop
                                   ? Row(
@@ -918,19 +943,21 @@ class _TagsPageState extends ConsumerState<TagsPage> {
                                       ],
                                     )
                                   : stIcon,
-                              title: Wrap(
-                                spacing: 6,
-                                runSpacing: 4,
-                                crossAxisAlignment: WrapCrossAlignment.center,
+                              title: Row(
                                 children: [
-                                  Text(
-                                    st.name,
-                                    style: TextStyle(
-                                      decoration: st.hidden
-                                          ? TextDecoration.lineThrough
-                                          : null,
+                                  Flexible(
+                                    child: Text(
+                                      st.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        decoration: st.hidden
+                                            ? TextDecoration.lineThrough
+                                            : null,
+                                      ),
                                     ),
                                   ),
+                                  const SizedBox(width: 6),
                                   _buildBillCountBadge(
                                     context,
                                     st.tagId,
@@ -938,46 +965,51 @@ class _TagsPageState extends ConsumerState<TagsPage> {
                                   ),
                                 ],
                               ),
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  IconButton(
+                              subtitle: st.hidden
+                                  ? Text(
+                                      '已隐藏',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: theme
+                                                .colorScheme
+                                                .onSurfaceVariant,
+                                          ),
+                                    )
+                                  : null,
+                              trailing: PopupMenuButton<String>(
+                                key: Key('tag-menu-${st.tagId}'),
+                                padding: EdgeInsets.zero,
+                                iconSize: 20,
+                                onSelected: (val) {
+                                  if (val == 'hide') {
+                                    _toggleHide(st);
+                                  } else if (val == 'stats') {
+                                    _openTagStats(st);
+                                  } else if (val == 'edit') {
+                                    _editTag(st);
+                                  } else if (val == 'delete') {
+                                    _deleteTag(st);
+                                  }
+                                },
+                                itemBuilder: (context) => [
+                                  PopupMenuItem(
                                     key: Key('hide-tag-${st.tagId}'),
-                                    visualDensity: VisualDensity.compact,
-                                    icon: Icon(
-                                      st.hidden
-                                          ? Icons.visibility_outlined
-                                          : Icons.visibility_off_outlined,
-                                    ),
-                                    tooltip: st.hidden ? '取消隐藏' : '隐藏',
-                                    onPressed: () => _toggleHide(st),
+                                    value: 'hide',
+                                    child: Text(st.hidden ? '取消隐藏' : '隐藏'),
                                   ),
-                                  PopupMenuButton<String>(
-                                    key: Key('tag-menu-${st.tagId}'),
-                                    padding: const EdgeInsets.all(4),
-                                    onSelected: (val) {
-                                      if (val == 'stats') {
-                                        _openTagStats(st);
-                                      } else if (val == 'edit') {
-                                        _editTag(st);
-                                      } else if (val == 'delete') {
-                                        _deleteTag(st);
-                                      }
-                                    },
-                                    itemBuilder: (context) => const [
-                                      PopupMenuItem(
-                                        value: 'stats',
-                                        child: Text('查看账单与统计'),
-                                      ),
-                                      PopupMenuItem(
-                                        value: 'edit',
-                                        child: Text('编辑'),
-                                      ),
-                                      PopupMenuItem(
-                                        value: 'delete',
-                                        child: Text('删除'),
-                                      ),
-                                    ],
+                                  const PopupMenuItem(
+                                    value: 'stats',
+                                    child: Text('查看账单与统计'),
+                                  ),
+                                  const PopupMenuItem(
+                                    value: 'edit',
+                                    child: Text('编辑'),
+                                  ),
+                                  const PopupMenuItem(
+                                    value: 'delete',
+                                    child: Text('删除'),
                                   ),
                                 ],
                               ),

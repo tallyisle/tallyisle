@@ -536,7 +536,6 @@ class _RemarkEditDialog extends ConsumerStatefulWidget {
 
 class _RemarkEditDialogState extends ConsumerState<_RemarkEditDialog> {
   late final TextEditingController _contentController;
-  late final TextEditingController _usedTimesController;
   final CommandIds _ids = CommandIds();
   late int _categoryId;
   bool _busy = false;
@@ -547,16 +546,12 @@ class _RemarkEditDialogState extends ConsumerState<_RemarkEditDialog> {
     super.initState();
     final old = widget.existing;
     _contentController = TextEditingController(text: old?.content ?? '');
-    _usedTimesController = TextEditingController(
-      text: '${old?.usedTimes ?? 0}',
-    );
     _categoryId = old?.recordCatId ?? widget.defaultCategoryId;
   }
 
   @override
   void dispose() {
     _contentController.dispose();
-    _usedTimesController.dispose();
     super.dispose();
   }
 
@@ -567,29 +562,21 @@ class _RemarkEditDialogState extends ConsumerState<_RemarkEditDialog> {
       _error = null;
     });
     try {
-      final usedText = _usedTimesController.text.trim();
-      final parsedUsed = usedText.isEmpty ? 0 : int.tryParse(usedText);
-      if (parsedUsed == null || parsedUsed < 0) {
-        setState(() {
-          _error = '使用次数须为非负整数';
-          _busy = false;
-        });
-        return;
-      }
       final svc = await ref.read(templateRemarkServiceProvider.future);
       final old = widget.existing;
+      final preservedUsed = old?.usedTimes ?? 0;
       if (old == null) {
         final payload = <Object?>[
           'create',
           _contentController.text,
           _categoryId,
-          parsedUsed,
+          preservedUsed,
         ];
         await svc.createRemark(
           commandId: _ids.forPayload(payload),
           content: _contentController.text,
           recordCatId: _categoryId,
-          usedTimes: parsedUsed,
+          usedTimes: preservedUsed,
         );
       } else {
         final payload = <Object?>[
@@ -597,14 +584,14 @@ class _RemarkEditDialogState extends ConsumerState<_RemarkEditDialog> {
           old.id,
           _contentController.text,
           _categoryId,
-          parsedUsed,
+          preservedUsed,
         ];
         await svc.updateRemark(
           commandId: _ids.forPayload(payload),
           id: old.id,
           content: _contentController.text,
           recordCatId: _categoryId,
-          usedTimes: parsedUsed,
+          usedTimes: preservedUsed,
         );
       }
       if (!mounted) return;
@@ -652,14 +639,6 @@ class _RemarkEditDialogState extends ConsumerState<_RemarkEditDialog> {
             value: effectiveCatId,
             options: categoryOptions,
             onChanged: (v) => setState(() => _categoryId = v),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            key: const Key('remark_dialog_used_times_input'),
-            controller: _usedTimesController,
-            enabled: !_busy,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(labelText: '累计使用次数'),
           ),
           if (_error != null) ...[
             const SizedBox(height: 8),

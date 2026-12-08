@@ -652,7 +652,19 @@ class _SerratedPaperPainter extends CustomPainter {
       oldDelegate.color != color;
 }
 
-/// Reusable dialog for manually entering or clearing `BillLocationInfo` (`F-036`).
+/// Opens the adaptive location editor (mobile bottom sheet / desktop centered
+/// dialog) returning the updated [BillLocationInfo], or `null` if cancelled.
+Future<BillLocationInfo?> showBillLocationEditorSheetOrDialog(
+  BuildContext context, {
+  BillLocationInfo? initial,
+}) => showTallyAdaptiveSheetOrDialog<BillLocationInfo>(
+  context: context,
+  builder: (_) => BillLocationEditorDialog(initial: initial),
+);
+
+/// Reusable modal body for manually entering or clearing [BillLocationInfo]
+/// (`F-036`). Designed for use inside [showTallyAdaptiveSheetOrDialog] (via
+/// [showBillLocationEditorSheetOrDialog]).
 class BillLocationEditorDialog extends StatefulWidget {
   const BillLocationEditorDialog({super.key, this.initial});
 
@@ -666,8 +678,6 @@ class BillLocationEditorDialog extends StatefulWidget {
 class _BillLocationEditorDialogState extends State<BillLocationEditorDialog> {
   late final TextEditingController _simpleController;
   late final TextEditingController _detailController;
-  late final TextEditingController _latController;
-  late final TextEditingController _lngController;
   String? _error;
 
   @override
@@ -677,42 +687,22 @@ class _BillLocationEditorDialogState extends State<BillLocationEditorDialog> {
       text: widget.initial?.simpleName ?? '',
     );
     _detailController = TextEditingController(text: widget.initial?.name ?? '');
-    _latController = TextEditingController(
-      text: widget.initial?.latitude?.toString() ?? '',
-    );
-    _lngController = TextEditingController(
-      text: widget.initial?.longitude?.toString() ?? '',
-    );
   }
 
   @override
   void dispose() {
     _simpleController.dispose();
     _detailController.dispose();
-    _latController.dispose();
-    _lngController.dispose();
     super.dispose();
   }
 
   void _save() {
     try {
-      final latText = _latController.text.trim();
-      final lngText = _lngController.text.trim();
-      final double? lat = latText.isEmpty ? null : double.tryParse(latText);
-      final double? lng = lngText.isEmpty ? null : double.tryParse(lngText);
-      if (latText.isNotEmpty && lat == null) {
-        setState(() => _error = '纬度格式无效');
-        return;
-      }
-      if (lngText.isNotEmpty && lng == null) {
-        setState(() => _error = '经度格式无效');
-        return;
-      }
       final loc = BillLocationInfo(
         simpleName: _simpleController.text,
         name: _detailController.text,
-        latitude: lat,
-        longitude: lng,
+        latitude: widget.initial?.latitude,
+        longitude: widget.initial?.longitude,
       );
       Navigator.pop(context, loc);
     } on Failure catch (e) {
@@ -723,74 +713,44 @@ class _BillLocationEditorDialogState extends State<BillLocationEditorDialog> {
   @override
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
-    final fieldGap = isDesktop ? 12.0 : 8.0;
-    Widget content = Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        TextField(
-          key: const Key('loc-simple-name'),
-          controller: _simpleController,
-          decoration: const InputDecoration(labelText: '地点简称（如：人民广场）'),
-        ),
-        SizedBox(height: fieldGap),
-        TextField(
-          key: const Key('loc-detail-name'),
-          controller: _detailController,
-          decoration: const InputDecoration(labelText: '详细地址（选填）'),
-        ),
-        SizedBox(height: fieldGap),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                key: const Key('loc-latitude'),
-                controller: _latController,
-                keyboardType: const TextInputType.numberWithOptions(
-                  signed: true,
-                  decimal: true,
-                ),
-                decoration: const InputDecoration(labelText: '纬度（选填）'),
-              ),
+    final fieldGap = isDesktop ? 12.0 : 10.0;
+
+    return TallyModalScaffold(
+      title: '设置消费地点',
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            key: const Key('loc-simple-name'),
+            controller: _simpleController,
+            decoration: const InputDecoration(labelText: '地点简称（如：人民广场）'),
+          ),
+          SizedBox(height: fieldGap),
+          TextField(
+            key: const Key('loc-detail-name'),
+            controller: _detailController,
+            decoration: const InputDecoration(labelText: '详细地址（选填）'),
+          ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              key: const Key('loc-clear-btn'),
+              onPressed: () => Navigator.pop(context, BillLocationInfo()),
+              child: const Text('清除地点'),
             ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: TextField(
-                key: const Key('loc-longitude'),
-                controller: _lngController,
-                keyboardType: const TextInputType.numberWithOptions(
-                  signed: true,
-                  decimal: true,
-                ),
-                decoration: const InputDecoration(labelText: '经度（选填）'),
-              ),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              _error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
           ],
-        ),
-        if (_error != null) ...[
-          const SizedBox(height: 8),
-          Text(
-            _error!,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
         ],
-      ],
-    );
-    if (isDesktop) {
-      content = ConstrainedBox(
-        constraints: const BoxConstraints(minWidth: 380, maxWidth: 440),
-        child: content,
-      );
-    }
-    return AlertDialog(
-      title: const Text('设置消费地点'),
-      content: SingleChildScrollView(child: content),
+      ),
       actions: [
-        TextButton(
-          key: const Key('loc-clear-btn'),
-          onPressed: () => Navigator.pop(context, BillLocationInfo()),
-          child: const Text('清除地点'),
-        ),
-        TextButton(
+        TallySoftButton(
           onPressed: () => Navigator.pop(context),
           child: const Text('取消'),
         ),

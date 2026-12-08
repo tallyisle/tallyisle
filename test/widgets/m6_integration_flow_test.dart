@@ -95,27 +95,35 @@ void main() {
         await _goBack(tester);
         await _goBack(tester);
 
-        // 3. SettingsPage -> DiyToolbarSettingsPage via nav_diy_toolbar_tile
-        // On < 1080px viewports, me-settings lives in the MePage AppBar.
+        // 3. AppearanceSettingsSheet via me-appearance & DiyToolbarSettingsPage ("记账偏好") via me-diy-toolbar
         expect(
           find.descendant(
             of: find.byType(AppBar),
-            matching: find.byKey(const Key('me-settings')),
+            matching: find.byKey(const Key('me-appearance')),
           ),
           findsOneWidget,
         );
-        await tester.tap(find.byKey(const Key('me-settings')));
+        await tester.tap(find.byKey(const Key('me-appearance')));
         await _settle(tester);
+        expect(find.text('外观与主题'), findsOneWidget);
+        expect(
+          find.byKey(const Key('setting_show_badge_dots_switch')),
+          findsOneWidget,
+        );
+        Navigator.of(
+          tester.element(find.byKey(const Key('appearance_settings_sheet'))),
+        ).pop();
+        await _settle(tester);
+
         await tester.scrollUntilVisible(
-          find.byKey(const Key('nav_diy_toolbar_tile')),
+          find.byKey(const Key('me-diy-toolbar')),
           200,
-          scrollable: find.byType(Scrollable).last,
+          scrollable: find.byType(Scrollable).first,
         );
         await _settle(tester, 4);
-        await tester.tap(find.byKey(const Key('nav_diy_toolbar_tile')));
+        await tester.tap(find.byKey(const Key('me-diy-toolbar')));
         await _settle(tester);
-        expect(find.text('记账工具栏自定义'), findsOneWidget);
-        await _goBack(tester);
+        expect(find.text('记账偏好'), findsOneWidget);
         await _goBack(tester);
 
         // 4. Consolidated M6 destinations on MePage (data-health under 数据与备份,
@@ -152,7 +160,6 @@ void main() {
 
         const appBarMeRoutes = <(Key, String)>[
           (Key('me-app-lock'), '应用安全锁'),
-          (Key('me-settings'), '系统与首页设置'),
           (Key('me-about'), '帮助与关于'),
         ];
         for (final (actionKey, expectedTitle) in appBarMeRoutes) {

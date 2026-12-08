@@ -136,7 +136,7 @@ class _CurrenciesPageState extends ConsumerState<CurrenciesPage> {
     if (nextUrl == null) return;
     await _saveOnlineSettings(current.copyWith(customEndpointUrl: nextUrl));
     if (!mounted) return;
-    _toast(nextUrl.isEmpty ? '已恢复使用内置公共免密钥多源容灾' : '已保存自定义汇率源');
+    _toast(nextUrl.isEmpty ? '已恢复使用默认公共汇率源' : '已保存自定义汇率源');
   }
 
   Future<void> _edit({Currency? existing, required Set<String> used}) async {
@@ -303,16 +303,13 @@ class _CurrenciesPageState extends ConsumerState<CurrenciesPage> {
             scheme.surfaceContainer,
             0.55,
           )!;
-    final nestedColor = isDark
-        ? scheme.surfaceContainerHigh.withValues(alpha: 0.65)
-        : scheme.surfaceContainerHighest.withValues(alpha: 0.45);
     final lastSyncText = settings.lastSyncedAtMs > 0
         ? '上次同步：${formatDateTime(DateTime.fromMillisecondsSinceEpoch(settings.lastSyncedAtMs))}'
               '${settings.lastSyncSource.isNotEmpty ? ' · 来源：${settings.lastSyncSource}' : ''}'
         : '上次同步：尚未执行在线同步';
     final sourceSummary = settings.hasCustomEndpoint
         ? '当前汇率源：自定义（${settings.customEndpointUrl}）'
-        : '当前汇率源：内置公共免密钥多源容灾';
+        : '当前汇率源：默认公共汇率源';
 
     return Card(
       margin: const EdgeInsets.fromLTRB(16, 12, 16, 8),
@@ -327,9 +324,7 @@ class _CurrenciesPageState extends ConsumerState<CurrenciesPage> {
           SwitchListTile(
             key: const Key('online-rate-enable-switch'),
             title: const Text('联网获取汇率'),
-            subtitle: const Text(
-              '默认关闭，不联网获取任何数据；开启后支持一键刷新与每 24 小时自动同步。历史已记账单的折算快照不受影响。',
-            ),
+            subtitle: const Text('开启后支持一键刷新与每 24 小时自动更新汇率'),
             value: settings.enabled,
             onChanged: _syncing
                 ? null
@@ -346,102 +341,80 @@ class _CurrenciesPageState extends ConsumerState<CurrenciesPage> {
                 ),
               ),
             ),
-          if (settings.enabled)
+          if (settings.enabled) ...[
+            SwitchListTile(
+              key: const Key('online-rate-auto-switch'),
+              title: const Text('自动同步（每 24 小时）'),
+              subtitle: const Text('距上次成功同步满 24 小时后自动静默刷新已添加的外币汇率'),
+              value: settings.autoSyncOnLaunch,
+              onChanged: _syncing
+                  ? null
+                  : (autoSync) => _saveOnlineSettings(
+                      settings.copyWith(autoSyncOnLaunch: autoSync),
+                    ),
+            ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-              child: Material(
-                color: nestedColor,
-                borderRadius: BorderRadius.circular(12),
-                clipBehavior: Clip.antiAlias,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    SwitchListTile(
-                      key: const Key('online-rate-auto-switch'),
-                      title: const Text('自动同步（每 24 小时）'),
-                      subtitle: const Text('距上次成功同步满 24 小时后自动静默刷新已添加的外币汇率'),
-                      value: settings.autoSyncOnLaunch,
-                      onChanged: _syncing
-                          ? null
-                          : (autoSync) => _saveOnlineSettings(
-                              settings.copyWith(autoSyncOnLaunch: autoSync),
-                            ),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(sourceSummary, style: theme.textTheme.bodySmall),
+                  const SizedBox(height: 2),
+                  Text(
+                    lastSyncText,
+                    key: const Key('online-rate-last-sync-status'),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
                     ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(sourceSummary, style: theme.textTheme.bodySmall),
-                          const SizedBox(height: 2),
-                          Text(
-                            lastSyncText,
-                            key: const Key('online-rate-last-sync-status'),
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: TallySoftButton.icon(
-                              key: const Key('online-rate-sync-now'),
-                              onPressed: _syncing ? null : _syncNow,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                              ),
-                              icon: _syncing
-                                  ? const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : const Icon(Icons.sync, size: 18),
-                              label: FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Text(
-                                  _syncing ? '同步中…' : '立即同步汇率',
-                                  maxLines: 1,
-                                  softWrap: false,
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: TallySoftButton.icon(
-                              key: const Key('online-rate-source-btn'),
-                              onPressed: _syncing
-                                  ? null
-                                  : () => _configureCustomSource(settings),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                              ),
-                              icon: const Icon(Icons.tune, size: 18),
-                              label: const FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Text(
-                                  '自定义汇率源',
-                                  maxLines: 1,
-                                  softWrap: false,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TallySoftButton.icon(
+                      key: const Key('online-rate-sync-now'),
+                      onPressed: _syncing ? null : _syncNow,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      icon: _syncing
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.sync, size: 18),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          _syncing ? '同步中…' : '立即同步汇率',
+                          maxLines: 1,
+                          softWrap: false,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TallySoftButton.icon(
+                      key: const Key('online-rate-source-btn'),
+                      onPressed: _syncing
+                          ? null
+                          : () => _configureCustomSource(settings),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      icon: const Icon(Icons.tune, size: 18),
+                      label: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('自定义汇率源', maxLines: 1, softWrap: false),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -478,7 +451,7 @@ class _CustomRateSourceDialogState extends State<_CustomRateSourceDialog> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            '留空则使用内置公共免密钥多源容灾；填写 https:// 或 http:// 地址则优先请求该 CNY 基准 JSON 接口。',
+            '留空则使用默认公共汇率源；填写 https:// 或 http:// 地址则优先请求该 CNY 基准 JSON 接口。',
           ),
           const SizedBox(height: 12),
           TextField(
@@ -536,7 +509,6 @@ class _CurrencyDialogState extends ConsumerState<_CurrencyDialog> {
   int _cmdGen = 0;
   int _autoFetchRequestId = 0;
 
-  late final _searchController = TextEditingController();
   late final code = TextEditingController(text: widget.existing?.code ?? '');
   late final name = TextEditingController(text: widget.existing?.name ?? '');
   late final symbol = TextEditingController(
@@ -548,7 +520,6 @@ class _CurrencyDialogState extends ConsumerState<_CurrencyDialog> {
         : priceFromRateToAnchor(widget.existing!.rateToAnchor),
   );
 
-  String _searchQuery = '';
   FetchedExchangeRates? _cachedRates;
   Future<FetchedExchangeRates>? _inFlightFetch;
   bool _fetching = false;
@@ -565,7 +536,6 @@ class _CurrencyDialogState extends ConsumerState<_CurrencyDialog> {
 
   @override
   void dispose() {
-    _searchController.dispose();
     code.dispose();
     name.dispose();
     symbol.dispose();
@@ -1057,21 +1027,6 @@ class _CurrencyDialogState extends ConsumerState<_CurrencyDialog> {
     final allUnused = editing
         ? const <WorldCurrencySpec>[]
         : searchWorldCurrencies('', excludeCodes: widget.used);
-    final isSearching = _searchQuery.trim().isNotEmpty;
-    final List<WorldCurrencySpec> chipItems;
-    if (editing) {
-      chipItems = const <WorldCurrencySpec>[];
-    } else if (isSearching) {
-      chipItems = searchWorldCurrencies(
-        _searchQuery,
-        excludeCodes: widget.used,
-      );
-    } else {
-      final popularUnused = allUnused.where((c) => c.popular).toList();
-      chipItems = popularUnused.isNotEmpty
-          ? popularUnused
-          : allUnused.take(16).toList();
-    }
     final selectedCode = normalizeCurrency(code.text);
     final displayCode = selectedCode ?? '外币';
     final helperText = _fetching
@@ -1099,128 +1054,52 @@ class _CurrencyDialogState extends ConsumerState<_CurrencyDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (!editing) ...[
-            TextField(
-              key: const Key('currency-search-input'),
-              controller: _searchController,
+          if (!editing && orderedUnused.isNotEmpty) ...[
+            TallySelectField<String>(
+              key: const Key('currency-preset'),
+              label: '选择预设币种',
+              hintText: '搜索或选择全球币种（如美元、土耳其里拉）',
+              value: orderedUnused.any((p) => p.code == selectedCode)
+                  ? selectedCode
+                  : null,
               enabled: !_saving,
-              onChanged: (v) => setState(() => _searchQuery = v),
-              decoration: InputDecoration(
-                isDense: true,
-                contentPadding: compactFieldPadding,
-                prefixIcon: const Icon(Icons.search, size: 18),
-                prefixIconConstraints: const BoxConstraints(
-                  minWidth: 34,
-                  minHeight: 34,
-                ),
-                suffixIcon: _searchQuery.isEmpty
-                    ? null
-                    : IconButton(
-                        key: const Key('currency-search-clear'),
-                        tooltip: '清空搜索',
-                        icon: const Icon(Icons.close, size: 16),
-                        visualDensity: VisualDensity.compact,
-                        onPressed: _saving
-                            ? null
-                            : () => setState(() {
-                                _searchController.clear();
-                                _searchQuery = '';
-                              }),
+              searchable: true,
+              sheetTitle: '选择预设币种',
+              isDense: true,
+              options: [
+                for (final p in orderedUnused)
+                  TallySelectOption<String>(
+                    value: p.code,
+                    label: '${p.name}（${p.code}）',
+                    subtitle: p.popular ? '常用币种' : null,
+                    searchKeywords:
+                        '${p.code} ${p.name} ${p.symbol} ${p.keywords}',
+                    leading: CircleAvatar(
+                      radius: 14,
+                      backgroundColor: tallySoftButtonFillColor(
+                        theme.colorScheme,
                       ),
-                hintText: '搜索全球 150+ 币种（如：土耳其 / 里拉 / TRY）',
-              ),
-            ),
-            SizedBox(height: fieldGap),
-            if (chipItems.isEmpty && isSearching)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Text(
-                  '未找到匹配的内置币种，可直接在下方填写代码与名称',
-                  key: const Key('currency-search-empty'),
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              )
-            else if (chipItems.isNotEmpty) ...[
-              ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: isSearching ? 96 : 56),
-                child: SingleChildScrollView(
-                  child: Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final p in chipItems)
-                        ChoiceChip(
-                          key: Key('currency-preset-chip-${p.code}'),
-                          label: Text('${p.name} ${p.code}'),
-                          selected: selectedCode == p.code,
-                          showCheckmark: false,
-                          visualDensity: VisualDensity.compact,
-                          materialTapTargetSize:
-                              MaterialTapTargetSize.shrinkWrap,
-                          padding: EdgeInsets.symmetric(
-                            horizontal: isDesktop ? 8 : 6,
-                            vertical: isDesktop ? 4 : 0,
-                          ),
-                          labelStyle: theme.textTheme.labelSmall,
-                          onSelected: _saving
-                              ? null
-                              : (_) => _selectWorldCurrency(p),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-              SizedBox(height: fieldGap),
-            ],
-            if (orderedUnused.isNotEmpty) ...[
-              TallySelectField<String>(
-                key: const Key('currency-preset'),
-                label: '选择全球预设币种',
-                hintText: '点击浏览或搜索全球预设币种',
-                value: orderedUnused.any((p) => p.code == selectedCode)
-                    ? selectedCode
-                    : null,
-                enabled: !_saving,
-                searchable: true,
-                sheetTitle: '选择全球预设币种',
-                isDense: true,
-                options: [
-                  for (final p in orderedUnused)
-                    TallySelectOption<String>(
-                      value: p.code,
-                      label: '${p.name}（${p.code}）',
-                      subtitle: p.popular ? '常用币种' : null,
-                      searchKeywords:
-                          '${p.code} ${p.name} ${p.symbol} ${p.keywords}',
-                      leading: CircleAvatar(
-                        radius: 14,
-                        backgroundColor: tallySoftButtonFillColor(
-                          theme.colorScheme,
-                        ),
-                        foregroundColor: theme.colorScheme.onPrimaryContainer,
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Padding(
-                            padding: const EdgeInsets.all(2),
-                            child: Text(
-                              p.symbol.isNotEmpty
-                                  ? p.symbol.characters.first
-                                  : p.code.characters.first,
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
+                      foregroundColor: theme.colorScheme.onPrimaryContainer,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Padding(
+                          padding: const EdgeInsets.all(2),
+                          child: Text(
+                            p.symbol.isNotEmpty
+                                ? p.symbol.characters.first
+                                : p.code.characters.first,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                         ),
                       ),
                     ),
-                ],
-                onChanged: _pickPreset,
-              ),
-              SizedBox(height: fieldGap),
-            ],
+                  ),
+              ],
+              onChanged: _pickPreset,
+            ),
+            SizedBox(height: fieldGap),
           ],
           Row(
             children: [

@@ -1456,6 +1456,8 @@ void main() {
         '19.90',
       );
       await settle(tester);
+      await tester.tap(find.byKey(const Key('periodic_category_picker')));
+      await settle(tester);
       await tester.tap(find.byKey(const Key('periodic_cat_餐饮')));
       await settle(tester);
       await tester.tap(find.byKey(const Key('save_periodic_button')));

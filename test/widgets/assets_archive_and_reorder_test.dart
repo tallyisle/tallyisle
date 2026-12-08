@@ -864,17 +864,29 @@ void main() {
         ),
       );
       await _settle(tester);
-      expect(find.text('工具栏项目'), findsOneWidget);
-      expect(
-        find.byKey(const Key('diy-toolbar-reorder-toggle-btn')),
-        findsOneWidget,
+      final reorderToggleBtn = find.byKey(
+        const Key('diy-toolbar-reorder-toggle-btn'),
       );
+      await tester.scrollUntilVisible(
+        reorderToggleBtn,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await _settle(tester, 4);
+      expect(find.text('工具栏项目'), findsOneWidget);
+      expect(reorderToggleBtn, findsOneWidget);
       // Browse mode shows switches and NO drag handles yet.
       expect(find.byKey(const Key('diy-drag-handle-tags')), findsNothing);
       expect(find.byKey(const Key('diy-drag-handle-images')), findsNothing);
       // Tap '调整顺序' to enter in-place reorder mode: handles appear on 7 sortable items only!
-      await tester.tap(find.byKey(const Key('diy-toolbar-reorder-toggle-btn')));
+      await tester.tap(reorderToggleBtn);
       await _settle(tester, 6);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('diy-drag-handle-images')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await _settle(tester, 4);
       expect(find.byKey(const Key('diy-drag-handle-tags')), findsOneWidget);
       expect(find.byKey(const Key('diy-drag-handle-images')), findsOneWidget);
       expect(find.byKey(const Key('diy-drag-handle-templates')), findsNothing);
@@ -1757,7 +1769,7 @@ void main() {
       Navigator.of(tester.element(find.text('资产显示设置'))).pop();
       await _settle(tester, 6);
 
-      // Verify SettingsPage split into '首页展示' + '记账偏好' + '外观与主题' + lightweight 'setting_reset_defaults_button'
+      // Verify legacy SettingsPage delegates cleanly to 记账偏好 (默认与显示 + 记账辅助 + 工具栏项目 + diy-toolbar-reset-btn)
       await tester.pumpWidget(
         ProviderScope(
           key: const ValueKey('settings-split-scope'),
@@ -1767,16 +1779,10 @@ void main() {
         ),
       );
       await _settle(tester, 8);
-      expect(find.text('首页与启动'), findsOneWidget);
       expect(find.text('记账偏好'), findsOneWidget);
-      expect(find.text('外观与主题'), findsOneWidget);
-      final resetBtn = find.byKey(const Key('setting_reset_defaults_button'));
-      await tester.scrollUntilVisible(
-        resetBtn,
-        200,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await _settle(tester, 4);
+      expect(find.text('默认与显示'), findsOneWidget);
+      expect(find.text('记账辅助'), findsOneWidget);
+      final resetBtn = find.byKey(const Key('diy-toolbar-reset-btn'));
       expect(resetBtn, findsOneWidget);
 
       await closeCleanly();
@@ -1923,13 +1929,20 @@ void main() {
           findsNothing,
         );
 
-        // Card 1 ('显示'): single-layer TallySettingsCard with 2 pure TallySwitchRows and zero drag lists.
+        // Card 1 ('显示'): single-layer TallySettingsCard with 3 pure TallySwitchRows and zero drag lists.
         final groupCard = find.byKey(const Key('asset-display-group-card'));
         expect(groupCard, findsOneWidget);
         expect(tester.widget(groupCard), isA<TallySettingsCard>());
         expect(
           find.descendant(of: groupCard, matching: find.byType(TallySwitchRow)),
-          findsNWidgets(2),
+          findsNWidgets(3),
+        );
+        expect(
+          find.descendant(
+            of: groupCard,
+            matching: find.byKey(const Key('setting_show_asset_banner_switch')),
+          ),
+          findsOneWidget,
         );
         expect(
           find.descendant(

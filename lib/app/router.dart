@@ -60,7 +60,6 @@ import '../features/security/app_lock_providers.dart'
 import '../features/security/app_lock_settings_page.dart';
 import '../features/settings/about_help_page.dart';
 import '../features/settings/data_health_page.dart';
-import '../features/settings/settings_page.dart';
 import '../features/stats/annual_report_page.dart';
 import '../features/stats/asset_trend_page.dart';
 import '../features/stats/category_stats_page.dart';
@@ -643,7 +642,10 @@ GoRouter buildRouter({
       path: '/security/app-lock',
       builder: (_, _) => const AppLockSettingsPage(),
     ),
-    GoRoute(path: '/settings', builder: (_, _) => const SettingsPage()),
+    GoRoute(
+      path: '/settings',
+      builder: (_, _) => const DiyToolbarSettingsPage(),
+    ),
     GoRoute(
       path: '/settings/data-health',
       builder: (_, _) => const DataHealthPage(),

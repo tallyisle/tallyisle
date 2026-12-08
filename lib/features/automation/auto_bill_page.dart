@@ -1917,7 +1917,7 @@ class _AutoBillStrategySettingsSheetState
           if (widget.showAndroidPromptSettings) ...[
             TallySettingsSection(
               title: '采集权限',
-              caption: '双通道本机离线提取支付通知与结果页，15 秒内跨通道自动合并防重，零数据上传。',
+              caption: '所有支付通知与账单页面均在本机离线识别，自动合并同一笔消费。',
               children: [
                 TallyValueNavRow(
                   rowKey: const Key('auto_bill_open_notif_settings_button'),
@@ -2156,7 +2156,7 @@ class _AutoBillStrategySettingsSheetState
               ),
               TallySwitchRow(
                 switchKey: const Key('auto_bill_home_banner_switch'),
-                title: '首页显示待确认提醒横条',
+                title: '明细显示待确认提醒横条',
                 subtitle: '有待确认账单时在明细页顶部展示快捷入口',
                 value: settings.showHomeDraftBanner,
                 onChanged: (v) => widget.onSaveSettings(
@@ -2375,7 +2375,7 @@ class _AutoBillMonitoredAppsSubPageState
                                 selected: option.packages.every(
                                   monitoredSet.contains,
                                 ),
-                                showCheckmark: true,
+                                showCheckmark: false,
                                 side: BorderSide.none,
                                 visualDensity: VisualDensity.compact,
                                 materialTapTargetSize:
@@ -4049,13 +4049,6 @@ class _CustomRegexRulesPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     return TallyInlineStackModal(
       rootTitle: '自定义正则提取规则',
-      rootFooterActions: [
-        FilledButton(
-          key: const Key('custom_regex_sheet_done_button'),
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('完成'),
-        ),
-      ],
       bodyBuilder: (_) => const _CustomRegexRulesListBody(),
     );
   }

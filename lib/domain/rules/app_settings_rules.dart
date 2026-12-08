@@ -137,6 +137,12 @@ const List<SidebarPinnableItem> sidebarPinnableCatalog = <SidebarPinnableItem>[
     shortLabel: '汇率',
     groupTitle: '基础管理',
   ),
+  SidebarPinnableItem(
+    route: '/settings/diy-toolbar',
+    title: '记账偏好',
+    shortLabel: '偏好',
+    groupTitle: '基础管理',
+  ),
   // 计划与提醒
   SidebarPinnableItem(
     route: '/budget',
@@ -251,12 +257,6 @@ const List<SidebarPinnableItem> sidebarPinnableCatalog = <SidebarPinnableItem>[
     groupTitle: '安全与系统设置',
   ),
   SidebarPinnableItem(
-    route: '/settings',
-    title: '系统与首页设置',
-    shortLabel: '设置',
-    groupTitle: '安全与系统设置',
-  ),
-  SidebarPinnableItem(
     route: '/about',
     title: '帮助与关于',
     shortLabel: '关于',
@@ -303,6 +303,7 @@ String? canonicalizeSidebarPinnedRoute(String? raw) {
     '/export/csv' || '/import/batches' => '/import/csv',
     '/remarks' => '/templates',
     '/automation/ocr' => '/automation/auto-bill',
+    '/settings' => '/settings/diy-toolbar',
     _ => path,
   };
   return _sidebarPinnableByRoute.containsKey(mapped) ? mapped : null;

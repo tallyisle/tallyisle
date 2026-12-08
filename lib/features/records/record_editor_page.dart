@@ -4453,7 +4453,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
             ),
           IconButton(
             key: const Key('editor-diy-toolbar-btn'),
-            tooltip: '记账工具栏自定义',
+            tooltip: '记账偏好',
             icon: const Icon(Icons.tune, size: 21),
             onPressed: busy
                 ? null
@@ -5420,15 +5420,18 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                       color: asset == null ? cs.outline : cs.onSurface,
                     ),
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    asset == null
-                        ? '点击选择'
-                        : '${normalizeCurrency(asset.currency) ?? baseCurrency} ${watchIsAssetAmountHidden(ref, asset.id) ? '***' : formatMinor(asset.balanceMinor)}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
-                  ),
+                  if (asset != null) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      '${normalizeCurrency(asset.currency) ?? baseCurrency} ${watchIsAssetAmountHidden(ref, asset.id) ? '***' : formatMinor(asset.balanceMinor)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -7434,8 +7437,6 @@ class _LocationEditSheetOrDialogState
     extends State<_LocationEditSheetOrDialog> {
   late final TextEditingController _simpleController;
   late final TextEditingController _detailController;
-  late final TextEditingController _latController;
-  late final TextEditingController _lngController;
   String? _error;
 
   @override
@@ -7445,42 +7446,22 @@ class _LocationEditSheetOrDialogState
       text: widget.initial?.simpleName ?? '',
     );
     _detailController = TextEditingController(text: widget.initial?.name ?? '');
-    _latController = TextEditingController(
-      text: widget.initial?.latitude?.toString() ?? '',
-    );
-    _lngController = TextEditingController(
-      text: widget.initial?.longitude?.toString() ?? '',
-    );
   }
 
   @override
   void dispose() {
     _simpleController.dispose();
     _detailController.dispose();
-    _latController.dispose();
-    _lngController.dispose();
     super.dispose();
   }
 
   void _save() {
     try {
-      final latText = _latController.text.trim();
-      final lngText = _lngController.text.trim();
-      final double? lat = latText.isEmpty ? null : double.tryParse(latText);
-      final double? lng = lngText.isEmpty ? null : double.tryParse(lngText);
-      if (latText.isNotEmpty && lat == null) {
-        setState(() => _error = '纬度格式无效');
-        return;
-      }
-      if (lngText.isNotEmpty && lng == null) {
-        setState(() => _error = '经度格式无效');
-        return;
-      }
       final loc = BillLocationInfo(
         simpleName: _simpleController.text,
         name: _detailController.text,
-        latitude: lat,
-        longitude: lng,
+        latitude: widget.initial?.latitude,
+        longitude: widget.initial?.longitude,
       );
       Navigator.pop(context, loc);
     } on Failure catch (e) {
@@ -7532,34 +7513,6 @@ class _LocationEditSheetOrDialogState
             key: const Key('loc-detail-name'),
             controller: _detailController,
             decoration: const InputDecoration(labelText: '详细地址（选填）'),
-          ),
-          SizedBox(height: fieldGap),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  key: const Key('loc-latitude'),
-                  controller: _latController,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    signed: true,
-                    decimal: true,
-                  ),
-                  decoration: const InputDecoration(labelText: '纬度（选填）'),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                  key: const Key('loc-longitude'),
-                  controller: _lngController,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    signed: true,
-                    decimal: true,
-                  ),
-                  decoration: const InputDecoration(labelText: '经度（选填）'),
-                ),
-              ),
-            ],
           ),
           if (_error != null) ...[
             const SizedBox(height: 8),

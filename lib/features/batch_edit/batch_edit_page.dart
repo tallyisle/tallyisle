@@ -932,50 +932,48 @@ class _BatchEditConfigSheetState extends ConsumerState<_BatchEditConfigSheet> {
       // 5. Tags
       if (leafTags.isNotEmpty) ...[
         const SizedBox(height: 12),
-        Text('增加标签', style: Theme.of(context).textTheme.labelLarge),
-        const SizedBox(height: 6),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
+        TallyMultiSelectField<String>(
+          key: const Key('batch-add-tags-picker'),
+          label: '增加标签',
+          placeholder: '不增加',
+          values: _addTagIds,
+          options: [
             for (final t in leafTags)
-              FilterChip(
-                key: Key('batch-add-tag-${t.tagId}'),
-                label: Text('+ ${t.name}'),
-                selected: _addTagIds.contains(t.tagId),
-                onSelected: (sel) => setState(() {
-                  if (sel) {
-                    _addTagIds.add(t.tagId);
-                    _removeTagIds.remove(t.tagId);
-                  } else {
-                    _addTagIds.remove(t.tagId);
-                  }
-                }),
+              TallySelectOption<String>(
+                value: t.tagId,
+                label: '#${t.name}',
+                searchKeywords: t.name,
+                optionKey: Key('batch-add-tag-${t.tagId}'),
               ),
           ],
+          onChanged: (next) => setState(() {
+            _addTagIds
+              ..clear()
+              ..addAll(next);
+            _removeTagIds.removeAll(next);
+          }),
         ),
-        const SizedBox(height: 8),
-        Text('移除标签', style: Theme.of(context).textTheme.labelLarge),
-        const SizedBox(height: 6),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
+        const SizedBox(height: 10),
+        TallyMultiSelectField<String>(
+          key: const Key('batch-remove-tags-picker'),
+          label: '移除标签',
+          placeholder: '不移除',
+          values: _removeTagIds,
+          options: [
             for (final t in leafTags)
-              FilterChip(
-                key: Key('batch-rm-tag-${t.tagId}'),
-                label: Text('- ${t.name}'),
-                selected: _removeTagIds.contains(t.tagId),
-                onSelected: (sel) => setState(() {
-                  if (sel) {
-                    _removeTagIds.add(t.tagId);
-                    _addTagIds.remove(t.tagId);
-                  } else {
-                    _removeTagIds.remove(t.tagId);
-                  }
-                }),
+              TallySelectOption<String>(
+                value: t.tagId,
+                label: '#${t.name}',
+                searchKeywords: t.name,
+                optionKey: Key('batch-rm-tag-${t.tagId}'),
               ),
           ],
+          onChanged: (next) => setState(() {
+            _removeTagIds
+              ..clear()
+              ..addAll(next);
+            _addTagIds.removeAll(next);
+          }),
         ),
       ],
 

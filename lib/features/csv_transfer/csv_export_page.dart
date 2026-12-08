@@ -275,8 +275,8 @@ class _CsvExportBodyViewState extends ConsumerState<CsvExportBodyView> {
                   SwitchListTile(
                     key: const Key('export_include_currency_switch'),
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('包含「币种」列（15 列标准格式）'),
-                    subtitle: const Text('关闭后将导出兼容无币种列的 14 列 CSV 格式'),
+                    title: const Text('包含「币种」列'),
+                    subtitle: const Text('支持包含外币币种信息；关闭后导出不含币种列的精简表格'),
                     value: _includeCurrency,
                     onChanged: _busy
                         ? null
@@ -323,7 +323,7 @@ class _CsvExportBodyViewState extends ConsumerState<CsvExportBodyView> {
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    '遵循 RFC 4180 标准转义，备注中的逗号、双引号及多行换行均可无损往返导入。',
+                    '完整保留多行备注与特殊标点，导出后可再次导入使用。',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                   const SizedBox(height: 16),

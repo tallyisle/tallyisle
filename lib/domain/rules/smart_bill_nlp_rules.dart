@@ -49,7 +49,7 @@ enum AutoBillPromptMode {
   overlay('overlay', '底部悬浮记账窗'),
 
   /// No interruption; only the home-page pending-draft banner.
-  silent('silent', '纯静默（仅首页提醒）');
+  silent('silent', '纯静默（仅明细提醒）');
 
   const AutoBillPromptMode(this.wireKey, this.label);
 

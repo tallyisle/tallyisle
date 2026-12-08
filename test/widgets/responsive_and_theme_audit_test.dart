@@ -15,6 +15,7 @@ import 'package:tallyisle/app/adaptive.dart';
 import 'package:tallyisle/app/app.dart';
 import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/features/common/tally_button.dart';
+import 'package:tallyisle/features/common/tally_card.dart';
 import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/budget/budget_service.dart';
 import 'package:tallyisle/data/catalog/catalog_service.dart';
@@ -45,6 +46,7 @@ import 'package:tallyisle/features/debt/debt_page.dart';
 import 'package:tallyisle/features/periodic/periodic_page.dart';
 import 'package:tallyisle/features/reminder/reminder_providers.dart';
 import 'package:tallyisle/features/settings/about_help_page.dart';
+import 'package:tallyisle/features/settings/appearance_settings_sheet.dart';
 import 'package:tallyisle/features/settings/settings_page.dart';
 import 'package:tallyisle/features/stats/stats_page.dart';
 import 'package:tallyisle/features/tags/tags_page.dart';
@@ -589,7 +591,7 @@ void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
 
   testWidgets(
-    'SettingsPage: zero overflow & inline theme color sub-page across 360x640, 390x844, 960x800 in Light & Dark @ 1.2x',
+    'SettingsPage (记账偏好) & AppearanceSettingsSheet: zero overflow & inline theme color sub-page across 360x640, 390x844, 960x800 in Light & Dark @ 1.2x',
     (tester) async {
       final harness = await _AuditHarness.create(tester);
       try {
@@ -602,18 +604,29 @@ void main() {
           onViewportReady: (tester, viewport, brightness, theme, ctx) async {
             expect(
               find.byKey(const Key('setting_show_record_budget_hint_switch')),
-              findsNothing,
+              findsOneWidget,
+              reason:
+                  'Record budget hint row must render on SettingsPage / 记账偏好 ($ctx)',
             );
-            await tester.scrollUntilVisible(
-              find.byKey(const Key('setting_theme_color_row')),
-              180,
-              scrollable: find.byType(Scrollable).first,
+            expect(
+              find.byKey(const Key('setting_default_record_type_segmented')),
+              findsOneWidget,
             );
-            await tester.pump(const Duration(milliseconds: 50));
+          },
+        );
+        await _runPageAuditMatrix(
+          tester,
+          pageName: 'AppearanceSettingsSheet',
+          harness: harness,
+          pageBuilder: () =>
+              const Scaffold(body: Center(child: AppearanceSettingsSheet())),
+          expectedMinSegmentedButtons: 0,
+          onViewportReady: (tester, viewport, brightness, theme, ctx) async {
             expect(
               find.byKey(const Key('setting_theme_color_row')),
               findsOneWidget,
-              reason: 'Theme color nav row must render on SettingsPage ($ctx)',
+              reason:
+                  'Theme color nav row must render on AppearanceSettingsSheet ($ctx)',
             );
             expect(find.text('海岛青'), findsOneWidget);
 
@@ -796,7 +809,7 @@ void main() {
   );
 
   testWidgets(
-    'TagsPage: zero overflow & "标签组" badge uses secondaryContainer/onSecondaryContainer with contrast > 4.5 across Light & Dark @ 1.2x',
+    'TagsPage: zero overflow & "标签组" subtitle uses onSurfaceVariant on card surface with contrast > 4.5 across Light & Dark @ 1.2x',
     (tester) async {
       final harness = await _AuditHarness.create(tester);
       try {
@@ -810,45 +823,30 @@ void main() {
             expect(
               badgeTextFinder,
               findsAtLeastNWidgets(1),
-              reason: '"标签组" badge must be rendered on TagsPage ($ctx)',
+              reason: '"标签组" subtitle must be rendered on TagsPage ($ctx)',
             );
 
             final badgeText = tester.widget<Text>(badgeTextFinder.first);
-            final containerFinder = find.ancestor(
-              of: badgeTextFinder.first,
-              matching: find.byWidgetPredicate(
-                (w) => w is Container && w.decoration is BoxDecoration,
-              ),
-            );
-            expect(containerFinder, findsAtLeastNWidgets(1));
-            final badgeContainer = tester.widget<Container>(
-              containerFinder.first,
-            );
-            final boxDecoration = badgeContainer.decoration! as BoxDecoration;
-
             final scheme = theme.colorScheme;
             expect(
-              boxDecoration.color,
-              equals(scheme.secondaryContainer),
-              reason:
-                  '"标签组" badge background must use colorScheme.secondaryContainer ($ctx)',
-            );
-            expect(
               badgeText.style?.color,
-              equals(scheme.onSecondaryContainer),
+              equals(scheme.onSurfaceVariant),
               reason:
-                  '"标签组" badge text must use colorScheme.onSecondaryContainer ($ctx)',
+                  '"标签组" subtitle text must use colorScheme.onSurfaceVariant ($ctx)',
             );
 
+            final cardBg = tallyCardColor(
+              tester.element(badgeTextFinder.first),
+            );
             final contrast = _wcagContrastRatio(
               badgeText.style!.color!,
-              boxDecoration.color!,
+              cardBg,
             );
             expect(
               contrast,
               greaterThan(4.5),
               reason:
-                  '"标签组" badge contrast ratio ($contrast) must exceed 4.5:1 ($ctx)',
+                  '"标签组" subtitle contrast ratio ($contrast) must exceed 4.5:1 ($ctx)',
             );
           },
         );
@@ -1049,7 +1047,7 @@ void main() {
   );
 
   testWidgets(
-    'McpSettingsPage: zero overflow & inline permission-tier sub-page across 360x640, 390x844, 960x800 in Light & Dark @ 1.2x',
+    'McpSettingsPage: zero overflow & adaptive permission-tier option sheet across 360x640, 390x844, 960x800 in Light & Dark @ 1.2x',
     (tester) async {
       final harness = await _AuditHarness.create(tester);
       try {
@@ -1075,12 +1073,12 @@ void main() {
             await tester.tap(
               find.byKey(const Key('mcp_permission_tier_segmented')),
             );
-            await _settleClean(tester, ctx: '$ctx+McpTierSubPage');
-            expect(
-              find.byKey(const Key('tally_inline_back_button')),
-              findsOneWidget,
+            await _settleClean(tester, ctx: '$ctx+McpTierSheet');
+            final fullAccessOption = find.byKey(
+              const Key('mcp_permission_tier_option_full_access'),
             );
-            await tester.tap(find.byKey(const Key('tally_inline_back_button')));
+            expect(fullAccessOption, findsOneWidget);
+            Navigator.of(tester.element(fullAccessOption)).pop();
             await _settleClean(tester, ctx: '$ctx+McpTierPop');
           },
         );

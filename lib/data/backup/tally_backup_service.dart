@@ -1807,6 +1807,40 @@ final class TallyBackupService {
     );
   }
 
+  /// Updates the remote cloud backup retention keep-count across BOTH
+  /// WebDAV and S3 stored configurations regardless of `isConfigured`.
+  Future<void> setCloudBackupKeepCount(int keepCount) async {
+    if (keepCount < 1) {
+      throw const Failure(FailureCode.validation, '保留份数须至少为 1 份');
+    }
+    final currentDav = await getWebDavConfig();
+    final currentS3 = await getS3Config();
+    await guardDatabase(
+      () => db.transaction(() async {
+        await db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: prefKeyWebDavConfig,
+                value: jsonEncode(
+                  currentDav.copyWith(keepCount: keepCount).toJson(),
+                ),
+              ),
+            );
+        await db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: prefKeyS3Config,
+                value: jsonEncode(
+                  currentS3.copyWith(keepCount: keepCount).toJson(),
+                ),
+              ),
+            );
+      }),
+    );
+  }
+
   /// Updates the silent 24h auto-backup switch (§1.5, R7) for the active cloud target.
   Future<void> setAutoBackupEnabled(bool enabled) async {
     final settings = await getCloudSyncSettings();

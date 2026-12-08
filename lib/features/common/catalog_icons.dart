@@ -2713,11 +2713,17 @@ final class BankCardVisual {
     required this.visual,
     required this.explicitColorHex,
     required this.manualIconKey,
+    this.isInstitutionMatched = false,
   });
 
   final AssetVisual visual;
   final String? explicitColorHex;
   final String? manualIconKey;
+
+  /// `true` only when [manualIconKey] is `null` and a non-empty card name
+  /// matched a reviewed bank/card institution (false for generic fallback
+  /// `'银行卡'` / `'信用卡'`).
+  final bool isInstitutionMatched;
 
   bool get isAutoMatched => manualIconKey == null;
 }
@@ -2747,14 +2753,17 @@ BankCardVisual resolveBankCardVisual({
       visual: resolved,
       explicitColorHex: meta.colorHex,
       manualIconKey: meta.iconKey,
+      isInstitutionMatched: false,
     );
   }
 
-  final inst = matchReviewedInstitution(
-    cardName,
-    assetType: mappedAssetType,
-    isBankCardMemo: true,
-  );
+  final inst = cardName.trim().isEmpty
+      ? null
+      : matchReviewedInstitution(
+          cardName,
+          assetType: mappedAssetType,
+          isBankCardMemo: true,
+        );
   if (inst != null) {
     final vector = resolveBundledVectorIcon(inst.iconKey)!;
     final resolved = _buildBundledVectorAssetVisual(
@@ -2766,6 +2775,7 @@ BankCardVisual resolveBankCardVisual({
       visual: resolved,
       explicitColorHex: meta.colorHex,
       manualIconKey: null,
+      isInstitutionMatched: true,
     );
   }
 
@@ -2782,6 +2792,7 @@ BankCardVisual resolveBankCardVisual({
     visual: resolved,
     explicitColorHex: meta.colorHex,
     manualIconKey: null,
+    isInstitutionMatched: false,
   );
 }
 

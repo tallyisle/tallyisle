@@ -347,7 +347,6 @@ class _MobileSyncBackupQuickSheetState
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
     // Touch databaseProvider inside the sheet so status streams warm up cleanly.
     ref.watch(databaseProvider);
     final syncInProgress = ref
@@ -442,39 +441,6 @@ class _MobileSyncBackupQuickSheetState
                       ? scheme.error
                       : scheme.onSurfaceVariant,
                   fontWeight: preview.hasConflict ? FontWeight.w600 : null,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? scheme.tertiaryContainer.withValues(alpha: 0.32)
-                      : scheme.tertiaryContainer.withValues(alpha: 0.55),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(
-                      Icons.info_outline_rounded,
-                      size: 16,
-                      color: scheme.onTertiaryContainer,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '提示：快照云同步适用于单设备主力记账，换设备前请先同步接力，避免多台设备离线并发记账。',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: scheme.onTertiaryContainer,
-                          height: 1.35,
-                        ),
-                      ),
-                    ),
-                  ],
                 ),
               ),
               if (busy) ...[
@@ -597,6 +563,14 @@ class _MobileSyncBackupQuickSheetState
                   ],
                 ),
               ],
+              const SizedBox(height: 10),
+              Text(
+                '建议单设备主力记账，换设备前先同步接力。',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
             ],
           ),
         ),

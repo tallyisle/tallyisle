@@ -456,9 +456,9 @@ final class DueReminderSettings {
   };
 
   String get advanceDaysLabel => switch (advanceDaysMode) {
-    0 => '到期当天',
-    1 => '提前 1 天与当天',
-    _ => '提前 3 天与当天',
+    0 => '当天',
+    1 => '提前 1 天',
+    _ => '提前 3 天',
   };
 
   String get scheduleSummaryLabel => '$advanceDaysLabel · ${remindTime.hhmm}';

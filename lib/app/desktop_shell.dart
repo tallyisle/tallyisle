@@ -884,10 +884,8 @@ class _DesktopNavigationScaffoldState
     icon: Icons.lock_outline,
     selectedIcon: Icons.lock_rounded,
   ),
-  '/settings' => (
-    icon: Icons.settings_outlined,
-    selectedIcon: Icons.settings_rounded,
-  ),
+  '/settings/diy-toolbar' ||
+  '/settings' => (icon: Icons.tune_outlined, selectedIcon: Icons.tune_rounded),
   '/about' => (icon: Icons.help_outline, selectedIcon: Icons.help_rounded),
   _ => (icon: Icons.widgets_outlined, selectedIcon: Icons.widgets_rounded),
 };

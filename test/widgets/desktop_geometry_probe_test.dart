@@ -1300,7 +1300,7 @@ void main() {
               'me-auto-bill',
               'me-url-scheme',
               'me-app-lock',
-              'me-settings',
+              'me-diy-toolbar',
               'me-about',
             ];
             for (final keyName in meKeys) {
@@ -1484,6 +1484,37 @@ void main() {
                 }
               }
             }
+
+            // Probe adaptive AppearanceSettingsSheet launched from top-right clothes icon
+            final appearanceFinder = find.byKey(const Key('me-appearance'));
+            await tester.ensureVisible(appearanceFinder);
+            await tester.pump(const Duration(milliseconds: 30));
+            await tester.tap(appearanceFinder);
+            await _settleProbe(
+              tester,
+              violations,
+              '$tagPrefix:Me/me-appearance',
+            );
+            expect(
+              find.byKey(const Key('appearance_settings_sheet')),
+              findsOneWidget,
+            );
+            _probeCurrentTree(
+              tester,
+              scene: '$tagPrefix:Me/me-appearance',
+              viewport: size,
+              violations: violations,
+            );
+            Navigator.of(
+              tester.element(
+                find.byKey(const Key('appearance_settings_sheet')),
+              ),
+            ).pop();
+            await _settleProbe(
+              tester,
+              violations,
+              '$tagPrefix:Me/me-appearance/close',
+            );
           }
         }
       }

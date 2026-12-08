@@ -6,7 +6,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/adaptive.dart';
 import '../../data/backup/s3_client.dart';
 import '../../domain/rules/s3_sigv4_rules.dart';
-import '../../domain/rules/tally_backup.dart';
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import 'backup_providers.dart';
@@ -21,8 +20,6 @@ class S3ConfigPage extends ConsumerStatefulWidget {
 }
 
 class _S3ConfigPageState extends ConsumerState<S3ConfigPage> {
-  static const List<int> _presetKeepCounts = <int>[5, 10, 20, 30, 50];
-
   late S3Config _baseConfig;
   late final TextEditingController _endpointController;
   late final TextEditingController _regionController;
@@ -32,8 +29,6 @@ class _S3ConfigPageState extends ConsumerState<S3ConfigPage> {
   late final TextEditingController _prefixController;
 
   late bool _forcePathStyle;
-  late int _keepCount;
-  late bool _autoBackupEnabled;
   ProviderSubscription<AsyncValue<S3Config>>? _configSub;
   bool _userTouched = false;
   bool _obscureSecretKey = true;
@@ -57,8 +52,6 @@ class _S3ConfigPageState extends ConsumerState<S3ConfigPage> {
       text: cfg.remotePrefix.isEmpty ? defaultS3RemotePrefix : cfg.remotePrefix,
     );
     _forcePathStyle = cfg.forcePathStyle;
-    _keepCount = cfg.keepCount > 0 ? cfg.keepCount : defaultWebDavKeepCount;
-    _autoBackupEnabled = cfg.autoBackupEnabled;
 
     if (widget.initialConfig == null) {
       _configSub = ref.listenManual<AsyncValue<S3Config>>(s3ConfigProvider, (
@@ -89,10 +82,6 @@ class _S3ConfigPageState extends ConsumerState<S3ConfigPage> {
           ? defaultS3RemotePrefix
           : loaded.remotePrefix;
       _forcePathStyle = loaded.forcePathStyle;
-      _keepCount = loaded.keepCount > 0
-          ? loaded.keepCount
-          : defaultWebDavKeepCount;
-      _autoBackupEnabled = loaded.autoBackupEnabled;
     });
   }
 
@@ -132,8 +121,6 @@ class _S3ConfigPageState extends ConsumerState<S3ConfigPage> {
       secretAccessKey: _secretKeyController.text,
       remotePrefix: prefixText,
       forcePathStyle: _forcePathStyle,
-      keepCount: _keepCount,
-      autoBackupEnabled: _autoBackupEnabled,
     );
   }
 
@@ -229,7 +216,7 @@ class _S3ConfigPageState extends ConsumerState<S3ConfigPage> {
         setState(() {
           _baseConfig = S3Config(
             includeAttachments: _baseConfig.includeAttachments,
-            keepCount: _keepCount,
+            keepCount: _baseConfig.keepCount,
             forcePathStyle: _forcePathStyle,
           );
           _endpointController.clear();
@@ -238,7 +225,6 @@ class _S3ConfigPageState extends ConsumerState<S3ConfigPage> {
           _accessKeyController.clear();
           _secretKeyController.clear();
           _prefixController.text = defaultS3RemotePrefix;
-          _autoBackupEnabled = false;
         });
         ScaffoldMessenger.of(
           context,
@@ -260,8 +246,6 @@ class _S3ConfigPageState extends ConsumerState<S3ConfigPage> {
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final keepOptions = <int>{..._presetKeepCounts, _keepCount}.toList()
-      ..sort();
 
     final actionButtons = Row(
       children: [
@@ -301,7 +285,7 @@ class _S3ConfigPageState extends ConsumerState<S3ConfigPage> {
           TallyFormCard(
             title: '对象存储连接',
             subtitle:
-                '兼容 AWS S3、Cloudflare R2、阿里云 OSS、腾讯云 COS、MinIO 与 Backblaze B2（标准 AWS SigV4 签名）。',
+                '兼容 AWS S3、Cloudflare R2、阿里云 OSS、腾讯云 COS、MinIO 与 Backblaze B2。',
             spacing: 12,
             children: [
               TextField(
@@ -403,42 +387,6 @@ class _S3ConfigPageState extends ConsumerState<S3ConfigPage> {
                     : (val) {
                         _userTouched = true;
                         setState(() => _forcePathStyle = val);
-                      },
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          TallyFormCard(
-            title: '备份策略',
-            spacing: 8,
-            children: [
-              TallySelectField<int>(
-                key: const Key('s3_keep_count_dropdown'),
-                label: '远端自动保留备份份数',
-                value: _keepCount,
-                enabled: !_busy,
-                options: [
-                  for (final n in keepOptions)
-                    TallySelectOption<int>(value: n, label: '保留最近 $n 份备份'),
-                ],
-                onChanged: _busy
-                    ? null
-                    : (val) {
-                        _userTouched = true;
-                        setState(() => _keepCount = val);
-                      },
-              ),
-              SwitchListTile(
-                key: const Key('s3_auto_backup_switch'),
-                contentPadding: EdgeInsets.zero,
-                title: const Text('开启自动静默云备份'),
-                subtitle: const Text('距上次备份超过 24 小时且本地产生新账单变动时自动归档上传'),
-                value: _autoBackupEnabled,
-                onChanged: _busy
-                    ? null
-                    : (val) {
-                        _userTouched = true;
-                        setState(() => _autoBackupEnabled = val);
                       },
               ),
             ],

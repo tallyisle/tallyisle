@@ -711,32 +711,44 @@ class _FreePlanCheckInDialogState
             const SizedBox(height: 8),
           ],
           if (!widget.masked) ...[
-            Wrap(
-              spacing: 8,
-              children: [
-                ChoiceChip(
-                  key: const Key('free_mode_direct'),
-                  label: const Text('按本次金额'),
-                  selected: !_cumulativeMode,
-                  onSelected: _submitting
-                      ? null
-                      : (_) => setState(() {
-                          _cumulativeMode = false;
-                          _error = null;
-                        }),
-                ),
-                ChoiceChip(
-                  key: const Key('free_mode_cumulative'),
-                  label: const Text('按累计目标额'),
-                  selected: _cumulativeMode,
-                  onSelected: _submitting
-                      ? null
-                      : (_) => setState(() {
-                          _cumulativeMode = true;
-                          _error = null;
-                        }),
-                ),
-              ],
+            SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<bool>(
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment<bool>(
+                    value: false,
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '按本次金额',
+                        key: Key('free_mode_direct'),
+                        maxLines: 1,
+                        softWrap: false,
+                      ),
+                    ),
+                  ),
+                  ButtonSegment<bool>(
+                    value: true,
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '按累计目标额',
+                        key: Key('free_mode_cumulative'),
+                        maxLines: 1,
+                        softWrap: false,
+                      ),
+                    ),
+                  ),
+                ],
+                selected: {_cumulativeMode},
+                onSelectionChanged: _submitting
+                    ? null
+                    : (s) => setState(() {
+                        _cumulativeMode = s.first;
+                        _error = null;
+                      }),
+              ),
             ),
             const SizedBox(height: 12),
           ],

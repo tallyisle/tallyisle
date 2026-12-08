@@ -593,20 +593,23 @@ void main() {
       await settle(tester);
       expect(tester.takeException(), isNull);
 
-      // Search input and popular chips are immediately available
-      final searchInput = find.byKey(const Key('currency-search-input'));
-      expect(searchInput, findsOneWidget);
-      expect(find.byKey(const Key('currency-preset-chip-USD')), findsOneWidget);
-      expect(find.byKey(const Key('currency-preset-chip-TRY')), findsOneWidget);
+      // Single searchable preset selector replaces the legacy triple picker
+      expect(find.byKey(const Key('currency-search-input')), findsNothing);
+      final presetField = find.byKey(const Key('currency-preset'));
+      expect(presetField, findsOneWidget);
+      await tester.tap(presetField);
+      await settle(tester);
 
-      // Search '土耳其' -> filters chips to TRY and hides unrelated USD chip
+      // Search '土耳其' -> filters options to TRY and hides unrelated USD
+      final searchInput = find.byKey(const Key('tally-select-search-input'));
+      expect(searchInput, findsOneWidget);
       await tester.enterText(searchInput, '土耳其');
       await tester.pump();
-      expect(find.byKey(const Key('currency-preset-chip-TRY')), findsOneWidget);
-      expect(find.byKey(const Key('currency-preset-chip-USD')), findsNothing);
+      expect(find.text('土耳其里拉（TRY）'), findsOneWidget);
+      expect(find.text('美元（USD）'), findsNothing);
 
-      // Tap TRY chip -> auto-fills code, name, symbol and triggers online fetch
-      await tester.tap(find.byKey(const Key('currency-preset-chip-TRY')));
+      // Tap TRY option -> auto-fills code, name, symbol and triggers online fetch
+      await tester.tap(find.text('土耳其里拉（TRY）').last);
       await settle(tester);
 
       expect(
@@ -707,14 +710,16 @@ void main() {
         'R',
       );
 
-      // Also verify searching '肯尼亚' and picking KES chip offline + saving with manual rate
+      // Also verify searching '肯尼亚' via preset selector and picking KES offline + saving with manual rate
+      await tester.tap(find.byKey(const Key('currency-preset')));
+      await settle(tester);
       await tester.enterText(
-        find.byKey(const Key('currency-search-input')),
+        find.byKey(const Key('tally-select-search-input')),
         '肯尼亚',
       );
       await tester.pump();
-      await tester.tap(find.byKey(const Key('currency-preset-chip-KES')));
-      await tester.pump();
+      await tester.tap(find.text('肯尼亚先令（KES）').last);
+      await settle(tester);
 
       expect(
         tester

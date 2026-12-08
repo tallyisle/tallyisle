@@ -272,7 +272,7 @@ class _StatsPageState extends ConsumerState<StatsPage> {
     final appBarTitleStyle =
         (theme.appBarTheme.titleTextStyle ?? theme.textTheme.titleMedium)
             ?.copyWith(
-              fontSize: 18,
+              fontSize: kTallyMainTabTitleFontSize,
               fontWeight: FontWeight.w600,
               color: scheme.onSurface,
             );
@@ -467,7 +467,7 @@ class _StatsPageState extends ConsumerState<StatsPage> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  TallyTopBarPill(
+                  TallyTopBarPeriodButton(
                     key: const Key('stats-period-picker-trigger'),
                     label: periodLabel,
                     labelKey: const Key('stats-period-label'),

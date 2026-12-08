@@ -6,7 +6,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/asset_trend.dart';
+import 'package:tallyisle/features/common/catalog_icons.dart';
 import 'package:tallyisle/features/stats/asset_trend_page.dart';
+import 'package:tallyisle/features/stats/asset_trend_providers.dart';
 
 void main() {
   late AppDatabase db;
@@ -200,10 +203,31 @@ void main() {
     expect(
       find.descendant(
         of: find.byKey(const Key('trend-card-chart')),
-        matching: find.text('月度期末趋势按已入账真实流水逆推，不含信用账户未入账分期'),
+        matching: find.text('按已入账流水逆推期末余额，不含未入账分期'),
       ),
       findsOneWidget,
     );
+
+    // Dynamic year selector does not hardcode back to 2008
+    expect(find.byKey(const Key('trend-year-all')), findsOneWidget);
+    expect(find.byKey(const Key('trend-year-2008')), findsNothing);
+
+    // Scope picker uses concise labels and AssetIconAvatar for individual accounts
+    await tester.tap(find.byKey(const Key('trend-filter-button')));
+    await settle(tester);
+    expect(find.text('全部有效资产'), findsOneWidget);
+    expect(find.text('全部有效净资产 (默认)'), findsNothing);
+    expect(find.text('资金账户'), findsOneWidget);
+    expect(find.text('普通资金账户'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('trend-scope-picker-dialog')),
+        matching: find.byType(AssetIconAvatar),
+      ),
+      findsWidgets,
+    );
+    await tester.tap(find.text('全部有效资产'));
+    await settle(tester);
 
     // Card 3: 资产流水
     expect(find.byKey(const Key('trend-card-flow')), findsOneWidget);
@@ -233,7 +257,7 @@ void main() {
         find.byKey(const Key('trend-chart-methodology-hint')),
         findsOneWidget,
       );
-      expect(find.text('月度期末趋势按已入账真实流水逆推，不含信用账户未入账分期'), findsOneWidget);
+      expect(find.text('按已入账流水逆推期末余额，不含未入账分期'), findsOneWidget);
 
       await cleanUp(tester);
     },
@@ -278,6 +302,12 @@ void main() {
       expect(find.text('招行信用卡 趋势'), findsOneWidget);
       expect(find.text('欠款趋势'), findsOneWidget);
 
+      // Single-account mode hides Card 1 distribution donut & other accounts
+      expect(find.byKey(const Key('trend-card-distribution')), findsNothing);
+      expect(find.text('资产状况'), findsNothing);
+      expect(find.text('招行储蓄卡'), findsNothing);
+      expect(find.text('现金'), findsNothing);
+
       // Arrears should be rendered without double negative: 欠款：¥200.00
       expect(find.text('欠款：¥200.00'), findsWidgets);
       expect(find.textContaining('欠款：-¥'), findsNothing);
@@ -299,11 +329,16 @@ void main() {
       expect(find.textContaining('¥714.29'), findsWidgets);
 
       // Switch to original currency USD $
-      await tester.tap(find.byKey(const Key('trend-currency-switch')));
+      await tester.tap(find.byKey(const Key('trend-currency-original')));
       await settle(tester);
 
       // In original currency mode: shows $100.00
       expect(find.textContaining(r'$100.00'), findsWidgets);
+
+      // Switch back to base currency CNY ¥
+      await tester.tap(find.byKey(const Key('trend-currency-base')));
+      await settle(tester);
+      expect(find.textContaining('¥714.29'), findsWidgets);
 
       await cleanUp(tester);
     },
@@ -350,4 +385,67 @@ void main() {
 
     await cleanUp(tester);
   });
+
+  testWidgets(
+    'Single-account mode hides Card 1 on desktop split pane, resets filter on re-entry without initialAssetId, and keeps AssetTrendOverviewCard global',
+    (tester) async {
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+
+      final container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [databaseProvider.overrideWith((ref) async => db)],
+      );
+      addTearDown(container.dispose);
+
+      // 1. Open single-account trend page (credit card 104) on desktop split pane
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: AssetTrendPage(initialAssetId: 104)),
+        ),
+      );
+      await settle(tester);
+
+      expect(
+        find.byKey(const Key('asset-trend-desktop-split')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('trend-card-distribution')), findsNothing);
+      expect(find.byKey(const Key('trend-card-chart')), findsOneWidget);
+      expect(find.byKey(const Key('trend-card-flow')), findsOneWidget);
+      expect(
+        container.read(trendFilterProvider),
+        const AssetTrendFilter.singleAsset(104),
+      );
+
+      // Global overview distribution stays unfiltered while trendFilterProvider is singleAsset(104)
+      final globalDist = container.read(allEffectiveAssetDistributionProvider);
+      expect(globalDist, isNotNull);
+      expect(globalDist!.positiveItems.length, greaterThanOrEqualTo(3));
+
+      // 2. Re-enter AssetTrendPage with initialAssetId == null (as from StatsPage):
+      // filter must reset back to allEffective without leaking singleAsset(104)!
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: AssetTrendPage()),
+        ),
+      );
+      await settle(tester);
+
+      expect(find.text('资产趋势'), findsOneWidget);
+      expect(find.byKey(const Key('trend-card-distribution')), findsOneWidget);
+      expect(
+        container.read(trendFilterProvider),
+        const AssetTrendFilter.allEffective(),
+      );
+
+      await cleanUp(tester);
+    },
+  );
 }

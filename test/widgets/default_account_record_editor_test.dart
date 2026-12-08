@@ -19,6 +19,7 @@ import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/app_settings_rules.dart';
 import 'package:tallyisle/features/assets/asset_editor_page.dart';
 import 'package:tallyisle/features/receipt/diy_toolbar_settings_page.dart';
+import 'package:tallyisle/features/receipt/receipt_diy_providers.dart';
 import 'package:tallyisle/features/records/desktop_record_editor_dialog.dart';
 import 'package:tallyisle/features/records/record_editor_page.dart';
 import 'package:tallyisle/features/settings/settings_page.dart';
@@ -313,13 +314,17 @@ void main() {
             appSettingsProvider.overrideWith(
               (ref) => Stream<AppSettings>.value(AppSettings.defaults),
             ),
+            diyToolbarConfigProvider.overrideWith(
+              (ref) =>
+                  Stream<DiyToolbarConfig>.value(DiyToolbarConfig.defaults()),
+            ),
           ],
           child: const MaterialApp(home: SettingsPage()),
         ),
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('系统与首页设置'), findsOneWidget);
+      expect(find.text('记账偏好'), findsOneWidget);
       expect(find.text('默认选择指定账户'), findsNothing);
       expect(
         find.byKey(const Key('setting_default_account_switch')),

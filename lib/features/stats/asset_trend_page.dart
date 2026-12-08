@@ -5,8 +5,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/adaptive.dart';
 import '../../app/providers.dart'
-    show appSettingsProvider, assetListDisplayPrefsProvider, databaseProvider;
+    show
+        appSettingsProvider,
+        assetListDisplayPrefsProvider,
+        assetsProvider,
+        currentBookIdProvider,
+        databaseProvider;
 import '../../core/money.dart';
+import '../../data/db/database.dart' show Asset;
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart'
     show
@@ -16,6 +22,7 @@ import '../../domain/rules/asset_overview.dart'
         shouldMaskAssetOverviewSummary;
 import '../../domain/rules/asset_trend.dart';
 import '../budget/budget_widgets.dart' show tonalCardColor;
+import '../common/catalog_icons.dart' show AssetIconAvatar;
 import '../common/common.dart'
     show formatCurrencyMinor, watchAssetListDisplayPrefs, watchHideAssetMoney;
 import '../common/desktop_modal_page.dart'
@@ -39,30 +46,34 @@ class AssetTrendPage extends ConsumerStatefulWidget {
 class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
   int? _selectedChartIndex;
   bool _showLiabilitiesInCard1 = false;
-  bool _initializedFromProps = false;
+  AssetTrendFilter? _pendingInitialFilter;
 
-  @override
-  void initState() {
-    super.initState();
+  AssetTrendFilter get _expectedInitialFilter => widget.initialAssetId != null
+      ? AssetTrendFilter.singleAsset(widget.initialAssetId!)
+      : const AssetTrendFilter.allEffective();
+
+  void _scheduleInitialSync({required bool loadYearMode}) {
+    final targetFilter = _expectedInitialFilter;
+    _pendingInitialFilter = targetFilter;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (widget.initialAssetId != null && !_initializedFromProps) {
-        _initializedFromProps = true;
-        ref
-            .read(trendFilterProvider.notifier)
-            .setFilter(AssetTrendFilter.singleAsset(widget.initialAssetId!));
-      } else if (!_initializedFromProps) {
-        _initializedFromProps = true;
-        // Check preference for default year mode
+      if (!mounted) return;
+      ref.read(trendFilterProvider.notifier).setFilter(targetFilter);
+      ref
+          .read(trendUseOriginalCurrencyProvider.notifier)
+          .setUseOriginalCurrency(false);
+      if (_pendingInitialFilter != null) {
+        setState(() => _pendingInitialFilter = null);
+      }
+      if (loadYearMode) {
         ref.read(assetTrendQueriesProvider.future).then((q) async {
           final mode = await q.getAssetTrendMode();
-          if (mounted) {
-            if (mode == '1') {
-              ref.read(trendSelectedYearProvider.notifier).setYear(null);
-            } else {
-              ref
-                  .read(trendSelectedYearProvider.notifier)
-                  .setYear(DateTime.now().year);
-            }
+          if (!mounted) return;
+          if (mode == '1') {
+            ref.read(trendSelectedYearProvider.notifier).setYear(null);
+          } else {
+            ref
+                .read(trendSelectedYearProvider.notifier)
+                .setYear(DateTime.now().year);
           }
         });
       }
@@ -70,23 +81,69 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    _scheduleInitialSync(loadYearMode: true);
+  }
+
+  @override
+  void didUpdateWidget(covariant AssetTrendPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialAssetId != widget.initialAssetId) {
+      _selectedChartIndex = null;
+      _scheduleInitialSync(loadYearMode: false);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final filter = ref.watch(trendFilterProvider);
+    final providerFilter = ref.watch(trendFilterProvider);
+    final filter = _pendingInitialFilter ?? providerFilter;
     final perspective = ref.watch(trendPerspectiveProvider);
     final selectedYear = ref.watch(trendSelectedYearProvider);
-    final useOriginalCurrency = ref.watch(trendUseOriginalCurrencyProvider);
+    final useOriginalCurrency = _pendingInitialFilter != null
+        ? false
+        : ref.watch(trendUseOriginalCurrencyProvider);
+    final hasPendingFilterMismatch =
+        _pendingInitialFilter != null &&
+        _pendingInitialFilter != providerFilter;
 
     final accountsAsync = ref.watch(trendAccountsProvider);
     final accounts = accountsAsync.value ?? const [];
-    final distribution = ref.watch(assetDistributionProvider);
-    final trendResult = ref.watch(assetTrendResultProvider);
+    final records = ref.watch(trendRecordsProvider).value;
+    final rates = ref.watch(trendRateTableProvider).value;
+    final distribution = hasPendingFilterMismatch
+        ? (accountsAsync.value != null && rates != null
+              ? computeAssetDistribution(
+                  accounts.where(filter.matches).toList(),
+                  rates,
+                )
+              : null)
+        : ref.watch(assetDistributionProvider);
+    final trendResult = hasPendingFilterMismatch
+        ? (accountsAsync.value != null && records != null && rates != null
+              ? computeAssetTrend(
+                  accounts: accounts,
+                  records: records,
+                  rates: rates,
+                  filter: filter,
+                  perspective: perspective,
+                  selectedYear: selectedYear,
+                  useOriginalCurrency: useOriginalCurrency,
+                  bookStartDays:
+                      ref.watch(trendBookStartDaysProvider).value ?? const {},
+                  activeBookId: ref.watch(currentBookIdProvider).value,
+                )
+              : null)
+        : ref.watch(assetTrendResultProvider);
     final hideGlobal = watchHideAssetMoney(ref);
     final displayPrefs = watchAssetListDisplayPrefs(ref);
     final hiddenIds = displayPrefs.hiddenAmountAssetIds;
 
+    final scopedAccounts = accounts.where(filter.matches).toList();
     final isDistributionMasked = shouldMaskAssetOverviewSummary(
       accounts: [
-        for (final a in accounts)
+        for (final a in scopedAccounts)
           OverviewAccount(
             id: a.id,
             type: a.type,
@@ -99,18 +156,20 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
           ),
       ],
       hideAssetMoney: hideGlobal,
-      hideOverviewHeader: displayPrefs.hideOverviewHeader,
+      hideOverviewHeader:
+          filter is AssetTrendFilterAllEffective &&
+          displayPrefs.hideOverviewHeader,
       hiddenAmountAssetIds: hiddenIds,
     );
     final isScopeMasked =
         hideGlobal ||
         (filter is AssetTrendFilterAllEffective &&
             displayPrefs.hideOverviewHeader) ||
-        accounts.any(
-          (a) =>
-              filter.matches(a) &&
-              (hiddenIds.contains(a.id) || a.status == AssetStatus.hidden),
+        scopedAccounts.any(
+          (a) => hiddenIds.contains(a.id) || a.status == AssetStatus.hidden,
         );
+
+    final showDistributionCard = filter is! AssetTrendFilterSingleAsset;
 
     TrendAccount? singleAccount;
     if (filter is AssetTrendFilterSingleAsset) {
@@ -169,22 +228,26 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
         children: [
           // 1. Top Year Filter Row
           _buildYearSelector(context, selectedYear),
-          const SizedBox(height: 12),
 
           // 2. Perspective SegmentedButton or Foreign Currency Switch
-          if (filter is! AssetTrendFilterSingleAsset)
-            _buildPerspectiveSegment(context, perspective)
-          else if (isForeignCurrency)
+          if (filter is! AssetTrendFilterSingleAsset) ...[
+            const SizedBox(height: 12),
+            _buildPerspectiveSegment(context, perspective),
+          ] else if (isForeignCurrency) ...[
+            const SizedBox(height: 12),
             _buildCurrencySwitchRow(
               context,
               singleAccount,
               useOriginalCurrency,
             ),
+          ],
           const SizedBox(height: 16),
 
-          // 3. Card 1: Real-time Asset Distribution
-          distributionWidget,
-          const SizedBox(height: 16),
+          // 3. Card 1: Real-time Asset Distribution (hidden for single-account mode)
+          if (showDistributionCard) ...[
+            distributionWidget,
+            const SizedBox(height: 16),
+          ],
 
           // 4. Card 2: Trend Line Chart
           chartWidget,
@@ -278,8 +341,10 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
                                   24,
                                 ),
                                 children: [
-                                  distributionWidget,
-                                  const SizedBox(height: 16),
+                                  if (showDistributionCard) ...[
+                                    distributionWidget,
+                                    const SizedBox(height: 16),
+                                  ],
                                   chartWidget,
                                 ],
                               ),
@@ -333,10 +398,24 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
   }
 
   Widget _buildYearSelector(BuildContext context, int? selectedYear) {
+    final records =
+        ref.watch(trendRecordsProvider).value ?? const <TrendRecord>[];
     final currentYear = DateTime.now().year;
+    var minYear = currentYear;
+    var maxYear = currentYear;
+    for (final r in records) {
+      if (r.recordTime <= 0) continue;
+      final y = DateTime.fromMillisecondsSinceEpoch(r.recordTime).year;
+      if (y < minYear) minYear = y;
+      if (y > maxYear) maxYear = y;
+    }
+    if (selectedYear != null) {
+      if (selectedYear < minYear) minYear = selectedYear;
+      if (selectedYear > maxYear) maxYear = selectedYear;
+    }
     final years = <int?>[
       null, // "所有时间"
-      for (var y = currentYear; y >= 2008; y--) y,
+      for (var y = maxYear; y >= minYear; y--) y,
     ];
 
     return SizedBox(
@@ -442,69 +521,52 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
     TrendAccount account,
     bool useOriginal,
   ) {
-    final theme = Theme.of(context);
     final originalSymbol = currencySymbolOf(account.currency);
-    return Card(
-      elevation: 0,
-      surfaceTintColor: Colors.transparent,
-      clipBehavior: Clip.antiAlias,
-      color: tonalCardColor(context),
-      margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '显示币种',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    useOriginal
-                        ? '$originalSymbol (${account.currency})'
-                        : '¥ (折算本币)',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
+    return SizedBox(
+      width: double.infinity,
+      child: SegmentedButton<bool>(
+        key: const Key('trend-currency-switch'),
+        showSelectedIcon: false,
+        style: const ButtonStyle(
+          visualDensity: VisualDensity.compact,
+          padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 12)),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        segments: [
+          const ButtonSegment<bool>(
+            value: false,
+            label: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                '折算本币 (¥)',
+                key: Key('trend-currency-base'),
+                maxLines: 1,
+                softWrap: false,
               ),
             ),
-            const SizedBox(width: 8),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  '原币 ($originalSymbol)',
-                  maxLines: 1,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Switch(
-                  key: const Key('trend-currency-switch'),
-                  value: useOriginal,
-                  onChanged: (val) {
-                    ref
-                        .read(trendUseOriginalCurrencyProvider.notifier)
-                        .setUseOriginalCurrency(val);
-                  },
-                ),
-              ],
+          ),
+          ButtonSegment<bool>(
+            value: true,
+            label: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                '原币 ($originalSymbol)',
+                key: const Key('trend-currency-original'),
+                maxLines: 1,
+                softWrap: false,
+              ),
             ),
-          ],
-        ),
+          ),
+        ],
+        selected: {useOriginal},
+        onSelectionChanged: (selected) {
+          if (selected.isNotEmpty) {
+            ref
+                .read(trendUseOriginalCurrencyProvider.notifier)
+                .setUseOriginalCurrency(selected.first);
+            setState(() => _selectedChartIndex = null);
+          }
+        },
       ),
     );
   }
@@ -805,7 +867,7 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
             ),
             const SizedBox(height: 10),
             Text(
-              '月度期末趋势按已入账真实流水逆推，不含信用账户未入账分期',
+              '按已入账流水逆推期末余额，不含未入账分期',
               key: const Key('trend-chart-methodology-hint'),
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
@@ -1038,10 +1100,10 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
           ),
           const SizedBox(height: 12),
 
-          // 1. 全部有效净资产
+          // 1. 全部有效资产
           ListTile(
             leading: const Icon(Icons.account_balance),
-            title: const Text('全部有效净资产 (默认)'),
+            title: const Text('全部有效资产'),
             selected: currentFilter is AssetTrendFilterAllEffective,
             onTap: () {
               ref
@@ -1058,7 +1120,7 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
           ),
           ListTile(
             leading: const Icon(Icons.account_balance_wallet),
-            title: const Text('普通资金账户'),
+            title: const Text('资金账户'),
             selected:
                 currentFilter is AssetTrendFilterCategory &&
                 currentFilter.categoryCode == AssetType.normal,
@@ -1153,6 +1215,14 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
               final hiddenIds = watchAssetListDisplayPrefs(
                 modalRef,
               ).hiddenAmountAssetIds;
+              final fullAssets =
+                  (modalRef.exists(databaseProvider) ||
+                      modalRef.exists(assetsProvider))
+                  ? (modalRef.watch(assetsProvider).value ?? const <Asset>[])
+                  : const <Asset>[];
+              final assetById = <int, Asset>{
+                for (final item in fullAssets) item.id: item,
+              };
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -1160,15 +1230,19 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
                     Builder(
                       builder: (_) {
                         final accSymbol = currencySymbolOf(a.currency);
+                        final fullAsset = assetById[a.id];
                         final isAccMasked =
                             hideGlobal ||
                             hiddenIds.contains(a.id) ||
                             a.status == AssetStatus.hidden;
                         return ListTile(
-                          leading: Icon(
-                            a.isCredit
-                                ? Icons.credit_card
-                                : Icons.account_balance_wallet_outlined,
+                          leading: AssetIconAvatar(
+                            iconKey: fullAsset?.icon,
+                            colorHex: fullAsset?.color,
+                            name: a.name,
+                            assetType: a.type,
+                            subType: a.subType,
+                            size: 34,
                           ),
                           title: Text(a.name),
                           subtitle: a.status == AssetStatus.hidden
@@ -1597,7 +1671,7 @@ class AssetTrendOverviewCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
-    final dist = ref.watch(assetDistributionProvider);
+    final dist = ref.watch(allEffectiveAssetDistributionProvider);
     final hideGlobal =
         (ref.exists(databaseProvider) || ref.exists(appSettingsProvider))
         ? ref.watch(

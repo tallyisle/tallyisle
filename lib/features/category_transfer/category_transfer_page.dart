@@ -476,14 +476,8 @@ class _CategoryTransferPageState extends ConsumerState<CategoryTransferPage>
                     final incSub = visible
                         .where((c) => c.type == 1 && c.parentCatId != -1)
                         .length;
-                    return Container(
-                      decoration: BoxDecoration(
-                        color: tallyNestedSurfaceColor(
-                          Theme.of(context).colorScheme,
-                        ),
-                        borderRadius: BorderRadius.circular(kTallyNestedRadius),
-                      ),
-                      padding: const EdgeInsets.all(12),
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 4),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -492,9 +486,25 @@ class _CategoryTransferPageState extends ConsumerState<CategoryTransferPage>
                             style: Theme.of(context).textTheme.titleSmall,
                           ),
                           const SizedBox(height: 6),
-                          Text('支出分类：一级 $expTop 个 · 二级 $expSub 个'),
+                          Text(
+                            '支出分类：一级 $expTop 个 · 二级 $expSub 个',
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
+                                ),
+                          ),
                           const SizedBox(height: 4),
-                          Text('收入分类：一级 $incTop 个 · 二级 $incSub 个'),
+                          Text(
+                            '收入分类：一级 $incTop 个 · 二级 $incSub 个',
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
+                                ),
+                          ),
                         ],
                       ),
                     );
@@ -723,40 +733,26 @@ class _CategoryTransferPageState extends ConsumerState<CategoryTransferPage>
                       final visible = _copyIncludeHidden
                           ? cats
                           : cats.where((c) => !c.isHide).toList();
-                      return Container(
-                        decoration: BoxDecoration(
-                          color: tallyNestedSurfaceColor(
-                            Theme.of(context).colorScheme,
-                          ),
-                          borderRadius: BorderRadius.circular(
-                            kTallyNestedRadius,
-                          ),
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: Column(
-                          children: [
-                            for (final c in visible)
-                              CheckboxListTile(
-                                key: Key('cat-copy-check-${c.id}'),
-                                title: Text(_formatCategoryOption(c, byId)),
-                                subtitle: Text(c.type == 0 ? '支出' : '收入'),
-                                value: _selectedSourceCategoryIds.contains(
-                                  c.id,
-                                ),
-                                onChanged: _busy
-                                    ? null
-                                    : (checked) => setState(() {
-                                        if (checked == true) {
-                                          _selectedSourceCategoryIds.add(c.id);
-                                        } else {
-                                          _selectedSourceCategoryIds.remove(
-                                            c.id,
-                                          );
-                                        }
-                                      }),
-                              ),
-                          ],
-                        ),
+                      return Column(
+                        children: [
+                          for (final c in visible)
+                            CheckboxListTile(
+                              key: Key('cat-copy-check-${c.id}'),
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(_formatCategoryOption(c, byId)),
+                              subtitle: Text(c.type == 0 ? '支出' : '收入'),
+                              value: _selectedSourceCategoryIds.contains(c.id),
+                              onChanged: _busy
+                                  ? null
+                                  : (checked) => setState(() {
+                                      if (checked == true) {
+                                        _selectedSourceCategoryIds.add(c.id);
+                                      } else {
+                                        _selectedSourceCategoryIds.remove(c.id);
+                                      }
+                                    }),
+                            ),
+                        ],
                       );
                     },
                     loading: () => const LinearProgressIndicator(),

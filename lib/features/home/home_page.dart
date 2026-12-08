@@ -443,7 +443,17 @@ class _HomePageState extends ConsumerState<HomePage> {
               titleSpacing: 16,
               title: Row(
                 children: [
-                  const Text('账单明细'),
+                  Text(
+                    '账单明细',
+                    style:
+                        (theme.appBarTheme.titleTextStyle ??
+                                theme.textTheme.titleMedium)
+                            ?.copyWith(
+                              fontSize: kTallyMainTabTitleFontSize,
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSurface,
+                            ),
+                  ),
                   const SizedBox(width: 12),
                   Flexible(child: desktopPeriodStrip),
                 ],
@@ -495,7 +505,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                                 (theme.appBarTheme.titleTextStyle ??
                                         theme.textTheme.titleMedium)
                                     ?.copyWith(
-                                      fontSize: 18,
+                                      fontSize: kTallyMainTabTitleFontSize,
                                       fontWeight: FontWeight.w600,
                                       color: scheme.onSurface,
                                     ),
@@ -505,7 +515,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  TallyTopBarPill(
+                  TallyTopBarPeriodButton(
                     key: const Key('home-period-picker-trigger'),
                     label: periodTitle,
                     highlighted: currentPeriodOffset != 0,

@@ -27,8 +27,6 @@ class CategoryStatsPage extends ConsumerStatefulWidget {
 }
 
 class _CategoryStatsPageState extends ConsumerState<CategoryStatsPage> {
-  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
-
   @override
   void initState() {
     super.initState();
@@ -149,9 +147,7 @@ class _CategoryStatsPageState extends ConsumerState<CategoryStatsPage> {
     );
 
     return Scaffold(
-      key: _scaffoldKey,
       drawerEdgeDragWidth: 0,
-      endDrawerEnableOpenDragGesture: false,
       appBar: AppBar(
         title: const Text('分类统计'),
         actions: [
@@ -176,11 +172,10 @@ class _CategoryStatsPageState extends ConsumerState<CategoryStatsPage> {
             key: const Key('category-stats-filter-button'),
             tooltip: '多维筛选',
             icon: const Icon(Icons.tune),
-            onPressed: () => _openFilterDrawer(context),
+            onPressed: () => _openFilterSheet(context),
           ),
         ],
       ),
-      endDrawer: const _CategoryStatsFilterDrawer(),
       body: isExpandedDesktop
           ? Column(
               children: [
@@ -310,8 +305,12 @@ class _CategoryStatsPageState extends ConsumerState<CategoryStatsPage> {
     );
   }
 
-  void _openFilterDrawer(BuildContext context) {
-    _scaffoldKey.currentState?.openEndDrawer();
+  Future<void> _openFilterSheet(BuildContext context) {
+    return showTallyAdaptiveSheetOrDialog<void>(
+      context: context,
+      maxDialogWidth: 480,
+      builder: (_) => const _CategoryStatsFilterSheet(),
+    );
   }
 }
 
@@ -407,65 +406,71 @@ class _PeriodNavigationBar extends ConsumerWidget {
       }
     });
 
-    final granularityChips = Wrap(
-      spacing: 8,
-      runSpacing: 4,
-      alignment: WrapAlignment.center,
-      children: [
-        ChoiceChip(
-          key: const Key('period-kind-month'),
-          label: const Text('按月'),
-          selected: rangeKind == StatRangeKind.month,
-          onSelected: (selected) {
-            if (selected) {
-              ref
-                  .read(categoryStatsRangeKindProvider.notifier)
-                  .setRangeKind(StatRangeKind.month);
-              ref.read(categoryStatsOffsetProvider.notifier).reset();
-            }
-          },
+    final granularitySwitch = SegmentedButton<StatRangeKind>(
+      key: const Key('category-stats-granularity-switch'),
+      showSelectedIcon: false,
+      style: const ButtonStyle(
+        visualDensity: VisualDensity.compact,
+        padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10)),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      segments: const [
+        ButtonSegment<StatRangeKind>(
+          value: StatRangeKind.month,
+          label: FittedBox(
+            key: Key('period-kind-month'),
+            fit: BoxFit.scaleDown,
+            child: Text('按月', maxLines: 1, softWrap: false),
+          ),
         ),
-        ChoiceChip(
-          key: const Key('period-kind-year'),
-          label: const Text('按年'),
-          selected: rangeKind == StatRangeKind.year,
-          onSelected: (selected) {
-            if (selected) {
-              ref
-                  .read(categoryStatsRangeKindProvider.notifier)
-                  .setRangeKind(StatRangeKind.year);
-              ref.read(categoryStatsOffsetProvider.notifier).reset();
-            }
-          },
+        ButtonSegment<StatRangeKind>(
+          value: StatRangeKind.year,
+          label: FittedBox(
+            key: Key('period-kind-year'),
+            fit: BoxFit.scaleDown,
+            child: Text('按年', maxLines: 1, softWrap: false),
+          ),
         ),
-        ChoiceChip(
-          key: const Key('period-kind-custom'),
-          label: const Text('自定义'),
-          selected: rangeKind == StatRangeKind.custom,
-          onSelected: (selected) async {
-            if (selected) {
-              final now = DateTime.now();
-              final picked = await showDateRangePicker(
-                context: context,
-                firstDate: DateTime(2000),
-                lastDate: DateTime(2100),
-                initialDateRange: DateTimeRange(
+        ButtonSegment<StatRangeKind>(
+          value: StatRangeKind.custom,
+          label: FittedBox(
+            key: Key('period-kind-custom'),
+            fit: BoxFit.scaleDown,
+            child: Text('自定义', maxLines: 1, softWrap: false),
+          ),
+        ),
+      ],
+      selected: {rangeKind},
+      onSelectionChanged: (selection) async {
+        if (selection.isEmpty) return;
+        final next = selection.first;
+        if (next == StatRangeKind.month || next == StatRangeKind.year) {
+          ref.read(categoryStatsRangeKindProvider.notifier).setRangeKind(next);
+          ref.read(categoryStatsOffsetProvider.notifier).reset();
+          return;
+        }
+        final now = DateTime.now();
+        final current = periodAsync.value;
+        final picked = await showDateRangePicker(
+          context: context,
+          firstDate: DateTime(2000),
+          lastDate: DateTime(2100),
+          initialDateRange: current != null
+              ? DateTimeRange(start: current.start, end: current.end)
+              : DateTimeRange(
                   start: now.subtract(const Duration(days: 30)),
                   end: now,
                 ),
-              );
-              if (picked != null && context.mounted) {
-                ref
-                    .read(categoryStatsRangeKindProvider.notifier)
-                    .setRangeKind(StatRangeKind.custom);
-                ref
-                    .read(categoryStatsCustomRangeProvider.notifier)
-                    .setRange(picked.start, picked.end);
-              }
-            }
-          },
-        ),
-      ],
+        );
+        if (picked != null && context.mounted) {
+          ref
+              .read(categoryStatsRangeKindProvider.notifier)
+              .setRangeKind(StatRangeKind.custom);
+          ref
+              .read(categoryStatsCustomRangeProvider.notifier)
+              .setRange(picked.start, picked.end);
+        }
+      },
     );
 
     final showResetPill = rangeKind != StatRangeKind.custom && offset != 0;
@@ -540,7 +545,7 @@ class _PeriodNavigationBar extends ConsumerWidget {
     if (compactDesktop) {
       return Row(
         children: [
-          granularityChips,
+          granularitySwitch,
           const SizedBox(width: 16),
           Expanded(child: periodSwitcherRow),
         ],
@@ -549,7 +554,7 @@ class _PeriodNavigationBar extends ConsumerWidget {
 
     return Column(
       children: [
-        granularityChips,
+        SizedBox(width: double.infinity, child: granularitySwitch),
         const SizedBox(height: 8),
         periodSwitcherRow,
       ],
@@ -1935,37 +1940,13 @@ class _UncategorizedRowWidget extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          uncategorized.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 1,
-                        ),
-                        decoration: BoxDecoration(
-                          color: theme.colorScheme.secondaryContainer,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(
-                          '兜底闭合',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            fontSize: 9,
-                            color: theme.colorScheme.onSecondaryContainer,
-                          ),
-                        ),
-                      ),
-                    ],
+                  Text(
+                    uncategorized.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                   Text(
                     '${uncategorized.count} 笔',
@@ -2000,7 +1981,7 @@ class _UncategorizedRowWidget extends StatelessWidget {
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerRight,
                     child: Text(
-                      '头卡占比 ${uncategorized.ratioText}',
+                      '占比 ${uncategorized.ratioText}',
                       maxLines: 1,
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: theme.colorScheme.primary,
@@ -2023,209 +2004,136 @@ class _UncategorizedRowWidget extends StatelessWidget {
   }
 }
 
-/// Filter drawer supporting multi-dimensional selection.
-class _CategoryStatsFilterDrawer extends ConsumerStatefulWidget {
-  const _CategoryStatsFilterDrawer();
+/// Adaptive filter modal supporting multi-dimensional selection.
+class _CategoryStatsFilterSheet extends ConsumerWidget {
+  const _CategoryStatsFilterSheet();
 
   @override
-  ConsumerState<_CategoryStatsFilterDrawer> createState() =>
-      _CategoryStatsFilterDrawerState();
-}
-
-class _CategoryStatsFilterDrawerState
-    extends ConsumerState<_CategoryStatsFilterDrawer> {
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+  Widget build(BuildContext context, WidgetRef ref) {
     final config = ref.watch(categoryStatsFilterConfigProvider);
     final booksAsync = ref.watch(booksProvider);
     final assetsAsync = ref.watch(assetsProvider);
     final tagsAsync = ref.watch(activeTagsProvider);
 
-    return Drawer(
-      child: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text('多维筛选', style: theme.textTheme.titleLarge),
-                  TextButton(
-                    onPressed: () {
-                      ref
-                          .read(categoryStatsFilterConfigProvider.notifier)
-                          .reset();
-                    },
-                    child: const Text('重置'),
-                  ),
+    return TallyModalScaffold(
+      key: const Key('category-stats-filter-sheet'),
+      title: '多维筛选',
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TallySettingsCard(
+            children: [
+              TallySwitchRow(
+                switchKey: const Key('filter-include-exclude-budget-switch'),
+                title: '包含不计入预算账单',
+                subtitle: '包含标记“不计入收支”的账单',
+                value: config.includeExcludeBudget,
+                onChanged: (val) {
+                  ref
+                      .read(categoryStatsFilterConfigProvider.notifier)
+                      .update(config.copyWith(includeExcludeBudget: val));
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          booksAsync.when(
+            data: (books) => TallyMultiSelectField<int>(
+              key: const Key('category-stats-filter-books'),
+              label: '账本选择',
+              placeholder: '全部',
+              values: Set<int>.from(config.selectedBookIds ?? const <int>[]),
+              options: [
+                for (final b in books)
+                  TallySelectOption<int>(value: b.id, label: b.name),
+              ],
+              onChanged: (picked) {
+                ref
+                    .read(categoryStatsFilterConfigProvider.notifier)
+                    .update(
+                      config.copyWith(
+                        selectedBookIds: picked.isEmpty
+                            ? null
+                            : picked.toList(),
+                        clearBookIds: picked.isEmpty,
+                      ),
+                    );
+              },
+            ),
+            loading: () => const LinearProgressIndicator(),
+            error: (_, _) => const Text('加载账本失败'),
+          ),
+          const SizedBox(height: 10),
+          assetsAsync.when(
+            data: (assets) => TallyMultiSelectField<int>(
+              key: const Key('category-stats-filter-assets'),
+              label: '账户选择',
+              placeholder: '全部',
+              values: config.selectedAssetIds ?? const <int>{},
+              options: [
+                for (final a in assets)
+                  TallySelectOption<int>(value: a.id, label: a.name),
+              ],
+              onChanged: (picked) {
+                ref
+                    .read(categoryStatsFilterConfigProvider.notifier)
+                    .update(
+                      config.copyWith(
+                        selectedAssetIds: picked.isEmpty ? null : picked,
+                        clearAssetIds: picked.isEmpty,
+                      ),
+                    );
+              },
+            ),
+            loading: () => const LinearProgressIndicator(),
+            error: (_, _) => const Text('加载账户失败'),
+          ),
+          const SizedBox(height: 10),
+          tagsAsync.when(
+            data: (tags) {
+              final selectableTags = tags
+                  .where((t) => t.parent != 1 && !t.hidden)
+                  .toList(growable: false);
+              return TallyMultiSelectField<String>(
+                key: const Key('category-stats-filter-tags'),
+                label: '标签选择',
+                placeholder: '全部',
+                values: config.selectedTagIds ?? const <String>{},
+                options: [
+                  for (final t in selectableTags)
+                    TallySelectOption<String>(value: t.tagId, label: t.name),
                 ],
-              ),
-            ),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.all(16),
-                children: [
-                  // Include Exclude Budget switch
-                  SwitchListTile(
-                    key: const Key('filter-include-exclude-budget-switch'),
-                    contentPadding: DesktopAdaptive.isDesktop(context)
-                        ? EdgeInsets.zero
-                        : null,
-                    title: const Text('包含不计入预算账单'),
-                    subtitle: const Text('默认包含；取消则剔除已标记排除的账单'),
-                    value: config.includeExcludeBudget,
-                    onChanged: (val) {
-                      ref
-                          .read(categoryStatsFilterConfigProvider.notifier)
-                          .update(config.copyWith(includeExcludeBudget: val));
-                    },
-                  ),
-                  const SizedBox(height: 24),
-
-                  // Books filter
-                  Text('账本选择', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 8),
-                  booksAsync.when(
-                    data: (books) => Wrap(
-                      spacing: 8,
-                      children: [
-                        for (final b in books)
-                          FilterChip(
-                            label: Text(b.name),
-                            selected:
-                                config.selectedBookIds?.contains(b.id) ?? false,
-                            onSelected: (selected) {
-                              final current = List<int>.from(
-                                config.selectedBookIds ?? [],
-                              );
-                              if (selected) {
-                                current.add(b.id);
-                              } else {
-                                current.remove(b.id);
-                              }
-                              ref
-                                  .read(
-                                    categoryStatsFilterConfigProvider.notifier,
-                                  )
-                                  .update(
-                                    config.copyWith(
-                                      selectedBookIds: current.isEmpty
-                                          ? null
-                                          : current,
-                                      clearBookIds: current.isEmpty,
-                                    ),
-                                  );
-                            },
-                          ),
-                      ],
-                    ),
-                    loading: () => const LinearProgressIndicator(),
-                    error: (_, _) => const Text('加载账本失败'),
-                  ),
-                  const SizedBox(height: 24),
-
-                  // Assets filter
-                  Text('账户选择', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 8),
-                  assetsAsync.when(
-                    data: (assets) => Wrap(
-                      spacing: 8,
-                      children: [
-                        for (final a in assets)
-                          FilterChip(
-                            label: Text(a.name),
-                            selected:
-                                config.selectedAssetIds?.contains(a.id) ??
-                                false,
-                            onSelected: (selected) {
-                              final current = Set<int>.from(
-                                config.selectedAssetIds ?? {},
-                              );
-                              if (selected) {
-                                current.add(a.id);
-                              } else {
-                                current.remove(a.id);
-                              }
-                              ref
-                                  .read(
-                                    categoryStatsFilterConfigProvider.notifier,
-                                  )
-                                  .update(
-                                    config.copyWith(
-                                      selectedAssetIds: current.isEmpty
-                                          ? null
-                                          : current,
-                                      clearAssetIds: current.isEmpty,
-                                    ),
-                                  );
-                            },
-                          ),
-                      ],
-                    ),
-                    loading: () => const LinearProgressIndicator(),
-                    error: (_, _) => const Text('加载账户失败'),
-                  ),
-                  const SizedBox(height: 24),
-
-                  // Tags filter
-                  Text('标签选择', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 8),
-                  tagsAsync.when(
-                    data: (tags) => Wrap(
-                      spacing: 8,
-                      children: [
-                        for (final t in tags)
-                          FilterChip(
-                            label: Text(t.name),
-                            selected:
-                                config.selectedTagIds?.contains(t.tagId) ??
-                                false,
-                            onSelected: (selected) {
-                              final current = Set<String>.from(
-                                config.selectedTagIds ?? {},
-                              );
-                              if (selected) {
-                                current.add(t.tagId);
-                              } else {
-                                current.remove(t.tagId);
-                              }
-                              ref
-                                  .read(
-                                    categoryStatsFilterConfigProvider.notifier,
-                                  )
-                                  .update(
-                                    config.copyWith(
-                                      selectedTagIds: current.isEmpty
-                                          ? null
-                                          : current,
-                                      clearTagIds: current.isEmpty,
-                                    ),
-                                  );
-                            },
-                          ),
-                      ],
-                    ),
-                    loading: () => const LinearProgressIndicator(),
-                    error: (_, _) => const Text('加载标签失败'),
-                  ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('完成筛选'),
-                ),
-              ),
-            ),
-          ],
-        ),
+                onChanged: (picked) {
+                  ref
+                      .read(categoryStatsFilterConfigProvider.notifier)
+                      .update(
+                        config.copyWith(
+                          selectedTagIds: picked.isEmpty ? null : picked,
+                          clearTagIds: picked.isEmpty,
+                        ),
+                      );
+                },
+              );
+            },
+            loading: () => const LinearProgressIndicator(),
+            error: (_, _) => const Text('加载标签失败'),
+          ),
+        ],
       ),
+      actions: [
+        TallySoftButton(
+          key: const Key('category-stats-filter-reset'),
+          onPressed: () {
+            ref.read(categoryStatsFilterConfigProvider.notifier).reset();
+          },
+          child: const Text('重置'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('完成筛选'),
+        ),
+      ],
     );
   }
 }

@@ -10,6 +10,7 @@ import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart' show normalizeCurrency;
 import '../../domain/rules/currency_rates.dart' show baseCurrency;
 import '../../domain/rules/template_card_rules.dart';
+import '../common/catalog_icons.dart';
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import 'remarks_page.dart';
@@ -46,7 +47,6 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
   int _type = RecordType.expense;
   int? _bookId;
   int? _categoryId;
-  int? _parentCatId;
   int _assetId = noRef;
   int _fromAssetId = noRef;
   int _toAssetId = noRef;
@@ -227,7 +227,8 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
               (effectiveBookId == _initialCategoriesBookId
                   ? _initialCategories
                   : const <RecordCategory>[]));
-    final assets = (ref.watch(assetsProvider).value ?? _initialAssets)
+    final allAssets = ref.watch(assetsProvider).value ?? _initialAssets;
+    final assets = allAssets
         .where(
           (a) => a.status != AssetStatus.settled && a.type != AssetType.debt,
         )
@@ -294,33 +295,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                           title: '基本设置',
                           spacing: 12,
                           children: [
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: [
-                                for (final (value, label)
-                                    in const <(int, String)>[
-                                      (RecordType.expense, '支出'),
-                                      (RecordType.income, '收入'),
-                                      (RecordType.transfer, '转账'),
-                                      (RecordType.reimbursable, '报销'),
-                                      (RecordType.advanceExpense, '预支'),
-                                      (RecordType.advanceIncome, '预收'),
-                                    ])
-                                  ChoiceChip(
-                                    key: Key('template_type_$value'),
-                                    label: Text(label),
-                                    selected: _type == value,
-                                    onSelected: _busy
-                                        ? null
-                                        : (_) => setState(() {
-                                            _type = value;
-                                            _categoryId = null;
-                                            _parentCatId = null;
-                                          }),
-                                  ),
-                              ],
-                            ),
+                            _buildTypeGrid(context),
                             TextField(
                               key: const Key('template_name_input'),
                               controller: _nameController,
@@ -347,7 +322,6 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                                   setState(() {
                                     _bookId = v;
                                     _categoryId = null;
-                                    _parentCatId = null;
                                   });
                                 },
                               ),
@@ -410,10 +384,11 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                               : '分类与账户',
                           children: [
                             if (_type == RecordType.transfer)
-                              ..._buildTransferFields(assets)
+                              ..._buildTransferFields(allAssets, assets)
                             else
                               ..._buildCategoryAndAssetFields(
                                 categories,
+                                allAssets,
                                 assets,
                               ),
                           ],
@@ -472,33 +447,23 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                             ],
                             if (tags.isNotEmpty) ...[
                               const SizedBox(height: 8),
-                              Text(
-                                '标签',
-                                style: Theme.of(context).textTheme.labelLarge,
-                              ),
-                              const SizedBox(height: 8),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
+                              TallyMultiSelectField<String>(
+                                key: const Key('template_tags_picker'),
+                                label: '标签',
+                                placeholder: '不选标签',
+                                enabled: !_busy,
+                                values: _selectedTagIds,
+                                options: [
                                   for (final t in tags)
-                                    FilterChip(
-                                      key: Key('template_tag_${t.tagId}'),
-                                      label: Text(t.name),
-                                      selected: _selectedTagIds.contains(
-                                        t.tagId,
-                                      ),
-                                      onSelected: _busy
-                                          ? null
-                                          : (sel) => setState(() {
-                                              if (sel) {
-                                                _selectedTagIds.add(t.tagId);
-                                              } else {
-                                                _selectedTagIds.remove(t.tagId);
-                                              }
-                                            }),
+                                    TallySelectOption<String>(
+                                      value: t.tagId,
+                                      label: '#${t.name}',
+                                      searchKeywords: t.name,
+                                      optionKey: Key('template_tag_${t.tagId}'),
                                     ),
                                 ],
+                                onChanged: (next) =>
+                                    setState(() => _selectedTagIds = next),
                               ),
                             ],
                           ],
@@ -523,129 +488,231 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
     );
   }
 
+  Widget _buildTypeGrid(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    const rows = <List<(int, String)>>[
+      [
+        (RecordType.expense, '支出'),
+        (RecordType.income, '收入'),
+        (RecordType.transfer, '转账'),
+      ],
+      [
+        (RecordType.reimbursable, '报销'),
+        (RecordType.advanceExpense, '预支'),
+        (RecordType.advanceIncome, '预收'),
+      ],
+    ];
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var r = 0; r < rows.length; r++) ...[
+          if (r > 0) const SizedBox(height: 6),
+          Row(
+            children: [
+              for (var c = 0; c < rows[r].length; c++) ...[
+                if (c > 0) const SizedBox(width: 6),
+                Expanded(
+                  child: () {
+                    final (value, label) = rows[r][c];
+                    final selected = _type == value;
+                    return Material(
+                      color: selected
+                          ? tallySoftButtonFillColor(scheme)
+                          : tallyNestedSurfaceColor(scheme),
+                      borderRadius: BorderRadius.circular(10),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        key: Key('template_type_$value'),
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: _busy
+                            ? null
+                            : () => setState(() {
+                                _type = value;
+                                _categoryId = null;
+                              }),
+                        child: SizedBox(
+                          height: 38,
+                          child: Center(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                ),
+                                child: Text(
+                                  label,
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    fontWeight: selected
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                    color: selected
+                                        ? scheme.onPrimaryContainer
+                                        : scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }(),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  List<Asset> _pickerAssetsFor(
+    int selectedId,
+    List<Asset> allAssets,
+    List<Asset> activeAssets,
+  ) {
+    if (selectedId == noRef || activeAssets.any((a) => a.id == selectedId)) {
+      return activeAssets;
+    }
+    final inactive = allAssets.where((a) => a.id == selectedId).firstOrNull;
+    if (inactive == null) {
+      return activeAssets;
+    }
+    return <Asset>[
+      ...activeAssets,
+      inactive.copyWith(name: '${inactive.name} (已停用)'),
+    ];
+  }
+
   List<Widget> _buildCategoryAndAssetFields(
     List<RecordCategory> all,
-    List<Asset> assets,
+    List<Asset> allAssets,
+    List<Asset> activeAssets,
   ) {
     final wantType = templateCategoryTypeFor(_type) ?? RecordType.expense;
-    if (_categoryId != null && _parentCatId == null) {
-      final chosen = all.where((c) => c.id == _categoryId).firstOrNull;
-      if (chosen != null && !chosen.isHide && chosen.type == wantType) {
-        _parentCatId = chosen.parentCatId == noRef
-            ? chosen.id
-            : chosen.parentCatId;
-      } else {
-        _categoryId = null;
-      }
-    }
-    final topCats = all
-        .where((c) => c.type == wantType && !c.isHide && c.parentCatId == noRef)
-        .toList();
-    final subCats = _parentCatId == null
-        ? const <RecordCategory>[]
-        : all.where((c) => c.parentCatId == _parentCatId && !c.isHide).toList();
+    final typedCats = all.where((c) => c.type == wantType).toList();
+    final visibleOptions = buildNullableCategorySelectOptions(
+      typedCats,
+      noneLabel: '不指定分类',
+    );
+    final hasSelected =
+        _categoryId == null ||
+        visibleOptions.any((o) => o.value == _categoryId);
+    final fallbackCat = (_categoryId != null && !hasSelected)
+        ? all
+              .where((c) => c.id == _categoryId && c.type == wantType)
+              .firstOrNull
+        : null;
+    final effectiveCatId = (hasSelected || fallbackCat != null)
+        ? _categoryId
+        : null;
+    final categoryOptions = <TallySelectOption<int?>>[
+      for (final opt in visibleOptions)
+        TallySelectOption<int?>(
+          value: opt.value,
+          label: opt.label,
+          subtitle: opt.subtitle,
+          leading: opt.leading,
+          searchKeywords: opt.searchKeywords,
+          enabled: opt.enabled,
+          optionKey: opt.value == null
+              ? const Key('template_cat_none')
+              : Key('template_cat_${opt.label}'),
+        ),
+      if (fallbackCat != null)
+        TallySelectOption<int?>(
+          value: fallbackCat.id,
+          label: '${fallbackCat.name} (已隐藏)',
+          leading: CategoryIconAvatar(
+            iconKey: fallbackCat.icon,
+            colorHex: fallbackCat.colorFill,
+            name: fallbackCat.name,
+            type: fallbackCat.type,
+            size: 28,
+            selected: false,
+          ),
+        ),
+    ];
 
-    final controlledAsset = assets.any((a) => a.id == _assetId)
+    final pickerAssets = _pickerAssetsFor(_assetId, allAssets, activeAssets);
+    final effectiveAsset = pickerAssets.any((a) => a.id == _assetId)
         ? _assetId
-        : noRef;
+        : null;
 
     return [
-      Text('分类', style: Theme.of(context).textTheme.labelLarge),
-      const SizedBox(height: 8),
-      if (topCats.isEmpty)
-        const Text('当前账本暂无可用分类')
-      else
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (final c in topCats)
-              ChoiceChip(
-                key: Key('template_cat_${c.name}'),
-                label: Text(c.name),
-                selected: _parentCatId == c.id,
-                onSelected: _busy
-                    ? null
-                    : (_) => setState(() {
-                        _parentCatId = c.id;
-                        _categoryId = c.id;
-                      }),
-              ),
-          ],
-        ),
-      if (subCats.isNotEmpty) ...[
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            ChoiceChip(
-              key: const Key('template_subcat_all'),
-              label: const Text('全部'),
-              selected: _categoryId == _parentCatId,
-              onSelected: _busy
-                  ? null
-                  : (_) => setState(() => _categoryId = _parentCatId),
-            ),
-            for (final s in subCats)
-              ChoiceChip(
-                key: Key('template_cat_${s.name}'),
-                label: Text(s.name),
-                selected: _categoryId == s.id,
-                onSelected: _busy
-                    ? null
-                    : (_) => setState(() => _categoryId = s.id),
-              ),
-          ],
-        ),
-      ],
-      const SizedBox(height: 16),
-      TallySelectField<int>(
+      TallySelectField<int?>(
+        key: const Key('template_category_picker'),
+        label: '分类',
+        value: effectiveCatId,
+        enabled: !_busy,
+        searchable: true,
+        options: categoryOptions,
+        onChanged: (v) => setState(() => _categoryId = v),
+      ),
+      const SizedBox(height: 12),
+      TallyAccountSelectField(
         key: const Key('template_asset_dropdown'),
         label: '关联账户',
+        assets: pickerAssets,
+        value: effectiveAsset,
+        allowNone: true,
+        noneLabel: '不选账户',
         enabled: !_busy,
-        value: controlledAsset,
-        options: [
-          const TallySelectOption<int>(value: noRef, label: '不选账户'),
-          for (final a in assets)
-            TallySelectOption<int>(value: a.id, label: a.name),
-        ],
-        onChanged: (v) => setState(() => _assetId = v),
+        onChanged: (v) => setState(() => _assetId = v ?? noRef),
       ),
     ];
   }
 
-  List<Widget> _buildTransferFields(List<Asset> assets) {
-    final validFrom = assets.any((a) => a.id == _fromAssetId)
+  List<Widget> _buildTransferFields(
+    List<Asset> allAssets,
+    List<Asset> activeAssets,
+  ) {
+    final fromPickerAssets = _pickerAssetsFor(
+      _fromAssetId,
+      allAssets,
+      activeAssets,
+    );
+    final toPickerAssets = _pickerAssetsFor(
+      _toAssetId,
+      allAssets,
+      activeAssets,
+    );
+    final validFrom = fromPickerAssets.any((a) => a.id == _fromAssetId)
         ? _fromAssetId
-        : noRef;
-    final validTo = assets.any((a) => a.id == _toAssetId) ? _toAssetId : noRef;
+        : null;
+    final validTo = toPickerAssets.any((a) => a.id == _toAssetId)
+        ? _toAssetId
+        : null;
 
     return [
-      TallySelectField<int>(
+      TallyAccountSelectField(
         key: const Key('template_from_asset_dropdown'),
         label: '转出账户',
-        enabled: !_busy,
+        assets: fromPickerAssets,
         value: validFrom,
-        options: [
-          const TallySelectOption<int>(value: noRef, label: '请选择转出账户'),
-          for (final a in assets)
-            TallySelectOption<int>(value: a.id, label: a.name),
-        ],
-        onChanged: (v) => setState(() => _fromAssetId = v),
+        allowNone: false,
+        noneLabel: '请选择转出账户',
+        enabled: !_busy,
+        onChanged: (v) {
+          if (v != null) setState(() => _fromAssetId = v);
+        },
       ),
       const SizedBox(height: 12),
-      TallySelectField<int>(
+      TallyAccountSelectField(
         key: const Key('template_to_asset_dropdown'),
         label: '转入账户',
-        enabled: !_busy,
+        assets: toPickerAssets,
         value: validTo,
-        options: [
-          const TallySelectOption<int>(value: noRef, label: '请选择转入账户'),
-          for (final a in assets)
-            TallySelectOption<int>(value: a.id, label: a.name),
-        ],
-        onChanged: (v) => setState(() => _toAssetId = v),
+        allowNone: false,
+        noneLabel: '请选择转入账户',
+        enabled: !_busy,
+        onChanged: (v) {
+          if (v != null) setState(() => _toAssetId = v);
+        },
       ),
       const SizedBox(height: 12),
       TextField(

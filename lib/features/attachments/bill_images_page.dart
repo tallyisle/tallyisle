@@ -255,47 +255,34 @@ class _BillAttachmentStripState extends ConsumerState<BillAttachmentStrip> {
 }
 
 Future<void> _showImagePreviewDialog(BuildContext context, String fileName) =>
-    showDialog<void>(
+    showTallyAdaptiveSheetOrDialog<void>(
       context: context,
+      maxDialogWidth: 720,
+      maxDialogHeight: 620,
       builder: (ctx) {
         final isDesktop = DesktopAdaptive.isDesktop(ctx);
         final mq = MediaQuery.sizeOf(ctx);
-        final boxW = (mq.width - 112).clamp(260.0, 680.0);
-        final boxH = (mq.height - 200).clamp(200.0, 500.0);
-        return AlertDialog(
-          title: Text(fileName, maxLines: 1, overflow: TextOverflow.ellipsis),
-          content: isDesktop
-              ? ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    maxWidth: 720,
-                    maxHeight: 560,
-                  ),
-                  child: SizedBox(
-                    width: boxW,
-                    height: boxH,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: InteractiveViewer(
-                        minScale: 0.5,
-                        maxScale: 4.0,
-                        child: _AttachmentImageBox(
-                          fileName: fileName,
-                          fit: BoxFit.contain,
-                        ),
-                      ),
-                    ),
-                  ),
-                )
-              : SizedBox(
-                  width: 300,
-                  height: 300,
-                  child: _AttachmentImageBox(
-                    fileName: fileName,
-                    fit: BoxFit.contain,
-                  ),
+        final boxW = (mq.width - 112).clamp(260.0, 660.0);
+        final boxH = (mq.height - 240).clamp(200.0, 460.0);
+        return TallyModalScaffold(
+          title: '账单附件预览',
+          body: SizedBox(
+            width: isDesktop ? boxW : double.infinity,
+            height: isDesktop ? boxH : 280,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: InteractiveViewer(
+                minScale: 0.5,
+                maxScale: 4.0,
+                child: _AttachmentImageBox(
+                  fileName: fileName,
+                  fit: BoxFit.contain,
                 ),
+              ),
+            ),
+          ),
           actions: [
-            TextButton(
+            FilledButton(
               onPressed: () => Navigator.pop(ctx),
               child: const Text('关闭'),
             ),
@@ -608,8 +595,15 @@ class _BillImagesPageState extends ConsumerState<BillImagesPage> {
         scanAsync.when(
           data: (scan) => Card(
             margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+            elevation: 0,
+            surfaceTintColor: Colors.transparent,
+            color: tallyCardColor(context),
+            clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(kTallyCardRadius),
+            ),
             child: Padding(
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               child: Row(
                 children: [
                   const Icon(Icons.photo_library_outlined),
@@ -618,22 +612,22 @@ class _BillImagesPageState extends ConsumerState<BillImagesPage> {
                     child: Text(
                       '有效关联图片 ${scan.referencedCount} 张'
                       '${scan.missingCount > 0 ? ' · 缺失原图 ${scan.missingCount} 张' : ''}'
-                      ' · 无用缓存 ${scan.orphanCount} 个（${_formatByteSize(scan.orphanTotalBytes)}）',
+                      '${scan.orphanCount > 0 ? ' · 无用缓存 ${scan.orphanCount} 个（${_formatByteSize(scan.orphanTotalBytes)}）' : ''}',
                       key: const Key('bill-images-scan-summary'),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  TextButton(
-                    key: const Key('bill-images-cleanup-btn'),
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                  if (scan.orphanCount > 0) ...[
+                    const SizedBox(width: 8),
+                    TextButton(
+                      key: const Key('bill-images-cleanup-btn'),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      onPressed: _busy ? null : () => _runOrphanCleanup(scan),
+                      child: const Text('清理无用缓存'),
                     ),
-                    onPressed: _busy || scan.orphanCount == 0
-                        ? null
-                        : () => _runOrphanCleanup(scan),
-                    child: const Text('清理无用缓存'),
-                  ),
+                  ],
                 ],
               ),
             ),
