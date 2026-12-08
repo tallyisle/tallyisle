@@ -1825,11 +1825,10 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
                     onChanged: (v) => setState(() => assetId = v),
                   ),
                   const SizedBox(height: 12),
-                  TallyFormTile(
-                    tileKey: const Key('link-datetime-tile'),
-                    leading: const Icon(Icons.schedule_rounded, size: 20),
-                    title: '日期时间',
-                    trailing: Text(formatDateTime(selectedTime)),
+                  TallyDateFormField(
+                    key: const Key('link-datetime-tile'),
+                    label: '日期时间',
+                    valueText: formatDateTime(selectedTime),
                     onTap: _enterTimePicker,
                   ),
                   const SizedBox(height: 12),
@@ -2063,11 +2062,10 @@ class _SettleAdvanceDialogState extends ConsumerState<_SettleAdvanceDialog> {
                     onChanged: (v) => setState(() => assetId = v),
                   ),
                   const SizedBox(height: 12),
-                  TallyFormTile(
-                    tileKey: const Key('settle-datetime-tile'),
-                    leading: const Icon(Icons.schedule_rounded, size: 20),
-                    title: '结算时间',
-                    trailing: Text(formatDateTime(selectedTime)),
+                  TallyDateFormField(
+                    key: const Key('settle-datetime-tile'),
+                    label: '结算时间',
+                    valueText: formatDateTime(selectedTime),
                     onTap: _enterTimePicker,
                   ),
                   const SizedBox(height: 12),

@@ -11,6 +11,8 @@ import 'package:tallyisle/data/deposit/fixed_deposit_service.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/fixed_deposit.dart';
+import 'package:tallyisle/features/common/catalog_icons.dart';
+import 'package:tallyisle/features/common/tally_account_picker.dart';
 import 'package:tallyisle/features/common/tally_form_fields.dart';
 import 'package:tallyisle/features/deposit/fixed_deposit_editor_page.dart';
 import 'package:tallyisle/features/deposit/fixed_deposit_page.dart';
@@ -91,6 +93,36 @@ void main() {
         find.byKey(const Key('fixed_deposit_editor_page')),
         findsOneWidget,
       );
+      // Explicit initialAssetId preselects host asset with AssetIconAvatar, while dates start empty
+      final hostFieldFinder = find.byKey(
+        const Key('deposit_host_asset_dropdown'),
+      );
+      expect(
+        tester.widget<TallyAccountSelectField>(hostFieldFinder).value,
+        cardA,
+      );
+      expect(
+        find.descendant(
+          of: hostFieldFinder,
+          matching: find.byType(AssetIconAvatar),
+        ),
+        findsOneWidget,
+      );
+      final depositDateFinder = find.byKey(const Key('deposit_date_tile'));
+      final dueDateFinder = find.byKey(const Key('deposit_due_date_tile'));
+      expect(
+        tester.widget<TallyDateFormField>(depositDateFinder).valueText,
+        isNull,
+      );
+      expect(
+        tester.widget<TallyDateFormField>(dueDateFinder).valueText,
+        isNull,
+      );
+      expect(find.text('请选择存入日期'), findsOneWidget);
+      expect(find.text('选择存入日期后自动推算'), findsOneWidget);
+      expect(find.byIcon(Icons.event), findsNothing);
+      expect(find.byIcon(Icons.event_available), findsNothing);
+
       await tester.enterText(
         find.byKey(const Key('deposit_principal_input')),
         '10000.00',
@@ -112,6 +144,32 @@ void main() {
         find.byKey(const Key('deposit_expected_income_input')),
       );
       expect(expectedField.controller!.text, '120.00');
+
+      // Saving before picking deposit date validates '请选择存入日期'
+      await tester.tap(find.byKey(const Key('deposit_save_button')));
+      await settle(tester);
+      await tester.ensureVisible(find.byKey(const Key('deposit_editor_error')));
+      await settle(tester);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('deposit_editor_error'))).data,
+        '请选择存入日期',
+      );
+
+      // Picking deposit date (2026-06-01) auto-derives 6-month due date (2026-12-01)
+      await tester.ensureVisible(depositDateFinder);
+      await settle(tester);
+      await tester.tap(depositDateFinder);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await settle(tester);
+      expect(
+        tester.widget<TallyDateFormField>(depositDateFinder).valueText,
+        '2026-06-01',
+      );
+      expect(
+        tester.widget<TallyDateFormField>(dueDateFinder).valueText,
+        '2026-12-01',
+      );
 
       await tester.ensureVisible(find.byKey(const Key('deposit_remark_input')));
       await tester.enterText(
@@ -358,6 +416,47 @@ void main() {
         );
       });
 
+      // 0. Global create (no initialAssetId) leaves host & from accounts unselected with zero icons
+      await tester.pumpWidget(buildApp(const FixedDepositEditorPage(), db));
+      await settle(tester);
+      final globalHostFinder = find.byKey(
+        const Key('deposit_host_asset_dropdown'),
+      );
+      final globalFromFinder = find.byKey(
+        const Key('deposit_from_asset_dropdown'),
+      );
+      expect(
+        tester.widget<TallyAccountSelectField>(globalHostFinder).value,
+        isNull,
+      );
+      expect(find.text('请选择定存宿主账户'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: globalHostFinder,
+          matching: find.byType(AssetIconAvatar),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: globalHostFinder,
+          matching: find.byIcon(Icons.account_balance_wallet_outlined),
+        ),
+        findsNothing,
+      );
+      expect(
+        tester.widget<TallyAccountSelectField>(globalFromFinder).value,
+        isNull,
+      );
+      await tester.tap(find.byKey(const Key('deposit_save_button')));
+      await settle(tester);
+      await tester.ensureVisible(find.byKey(const Key('deposit_editor_error')));
+      await settle(tester);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('deposit_editor_error'))).data,
+        '请选择定存宿主账户',
+      );
+
       await tester.pumpWidget(
         buildApp(FixedDepositPage(initialAssetId: cardA), db),
       );
@@ -371,21 +470,25 @@ void main() {
       await tester.ensureVisible(fromFinder);
       await tester.tap(fromFinder);
       await settle(tester);
-      await tester.tap(find.text('建设银行卡B（CNY）').last);
+      await tester.tap(find.text('建设银行卡B').last);
       await settle(tester);
       expect(tester.takeException(), isNull);
-      expect(tester.widget<TallySelectField<int>>(fromFinder).value, cardB);
+      expect(tester.widget<TallyAccountSelectField>(fromFinder).value, cardB);
+      expect(
+        find.descendant(of: fromFinder, matching: find.byType(AssetIconAvatar)),
+        findsOneWidget,
+      );
 
-      // 2. Switch hostAsset to cardB -> fromAsset must cleanly reset to noRef without assertion crash!
+      // 2. Switch hostAsset to cardB -> fromAsset must cleanly reset to null without assertion crash!
       final hostFinder = find.byKey(const Key('deposit_host_asset_dropdown'));
       await tester.ensureVisible(hostFinder);
       await tester.tap(hostFinder);
       await settle(tester);
-      await tester.tap(find.text('建设银行卡B（CNY）').last);
+      await tester.tap(find.text('建设银行卡B').last);
       await settle(tester);
       expect(tester.takeException(), isNull);
-      expect(tester.widget<TallySelectField<int>>(hostFinder).value, cardB);
-      expect(tester.widget<TallySelectField<int>>(fromFinder).value, noRef);
+      expect(tester.widget<TallyAccountSelectField>(hostFinder).value, cardB);
+      expect(tester.widget<TallyAccountSelectField>(fromFinder).value, isNull);
 
       // Pop back to FixedDepositPage(initialAssetId: cardA)
       await tester.tap(find.byType(BackButton));

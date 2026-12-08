@@ -10,6 +10,9 @@ import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/data/savings/savings_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/savings_plan.dart';
+import 'package:tallyisle/features/common/catalog_icons.dart';
+import 'package:tallyisle/features/common/tally_account_picker.dart';
+import 'package:tallyisle/features/common/tally_form_fields.dart';
 import 'package:tallyisle/features/savings/savings_editor_page.dart';
 import 'package:tallyisle/features/savings/savings_page.dart';
 
@@ -107,13 +110,136 @@ void main() {
       await settle(tester);
 
       expect(find.byKey(const Key('savings_editor_page')), findsOneWidget);
+
+      // Initial create state: empty dates (TallyDateFormField, zero icons) & unselected accounts
+      final startBtnFinder = find.byKey(const Key('pick_start_date_button'));
+      final endBtnFinder = find.byKey(const Key('pick_end_date_button'));
+      expect(
+        tester.widget<TallyDateFormField>(startBtnFinder).valueText,
+        isNull,
+      );
+      expect(tester.widget<TallyDateFormField>(endBtnFinder).valueText, isNull);
+      expect(find.byIcon(Icons.event), findsNothing);
+      expect(find.byIcon(Icons.event_available), findsNothing);
+      expect(find.text('选择起止日期后自动计算'), findsOneWidget);
+
+      // Validation: missing start date / end date prompts clearly
+      await tester.enterText(
+        find.byKey(const Key('savings_name_input')),
+        '自选存钱',
+      );
+      await tester.tap(find.byKey(const Key('save_savings_plan_button')));
+      await settle(tester);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('savings_editor_error'))).data,
+        '请选择开始日期',
+      );
+
+      await tester.ensureVisible(startBtnFinder);
+      await settle(tester);
+      await tester.tap(startBtnFinder);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await settle(tester);
+      expect(
+        tester.widget<TallyDateFormField>(startBtnFinder).valueText,
+        isNotNull,
+      );
+
+      await tester.tap(find.byKey(const Key('save_savings_plan_button')));
+      await settle(tester);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('savings_editor_error')),
+        -200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('savings_editor_error'))).data,
+        '请选择结束日期',
+      );
+
+      // Quick templates populate start/end dates and target totals
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('template_365_days')),
+        -200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
       await tester.tap(find.byKey(const Key('template_365_days')));
       await tester.pump();
+      await tester.scrollUntilVisible(
+        startBtnFinder,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
+      expect(
+        tester.widget<TallyDateFormField>(startBtnFinder).valueText,
+        isNotNull,
+      );
+      expect(
+        tester.widget<TallyDateFormField>(endBtnFinder).valueText,
+        isNotNull,
+      );
       expect(find.textContaining('66795.00'), findsWidgets);
 
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('template_52_weeks')),
+        -200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
       await tester.tap(find.byKey(const Key('template_52_weeks')));
       await tester.pump();
       expect(find.textContaining('13780.00'), findsWidgets);
+
+      // Accounts start unselected with zero icon, and show AssetIconAvatar once selected
+      final fromDropdownFinder = find.byKey(
+        const Key('savings_from_asset_dropdown'),
+      );
+      final toDropdownFinder = find.byKey(
+        const Key('savings_to_asset_dropdown'),
+      );
+      await tester.scrollUntilVisible(
+        toDropdownFinder,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
+      expect(
+        tester.widget<TallyAccountSelectField>(fromDropdownFinder).value,
+        isNull,
+      );
+      expect(
+        tester.widget<TallyAccountSelectField>(toDropdownFinder).value,
+        isNull,
+      );
+      expect(
+        find.descendant(
+          of: fromDropdownFinder,
+          matching: find.byType(AssetIconAvatar),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: fromDropdownFinder,
+          matching: find.byIcon(Icons.account_balance_wallet_outlined),
+        ),
+        findsNothing,
+      );
+      await tester.tap(fromDropdownFinder);
+      await settle(tester);
+      await tester.tap(find.text('工资卡').last);
+      await settle(tester);
+      expect(
+        find.descendant(
+          of: fromDropdownFinder,
+          matching: find.byType(AssetIconAvatar),
+        ),
+        findsOneWidget,
+      );
 
       // Back to SavingsPage
       await tester.tap(find.byType(BackButton));
@@ -411,7 +537,7 @@ void main() {
       );
       await settle(tester);
       expect(find.byKey(const Key('savings_editor_page')), findsOneWidget);
-      expect(find.text('主卡 (CNY) (已停用)'), findsOneWidget);
+      expect(find.text('主卡 (已停用)'), findsOneWidget);
       expect(find.textContaining('EUR'), findsWidgets);
 
       await closeCleanly();

@@ -65,8 +65,9 @@ class _FixedDepositEditorPageState
   bool _createBalanceAdjustRecord = true;
   int _periodUnit = DepositPeriodUnit.year;
   String _currency = '';
-  int _depositDateMs = 0;
-  int _dueDateMs = 0;
+  int? _depositDateMs;
+  int? _dueDateMs;
+  int _loadedNowMs = DateTime.now().millisecondsSinceEpoch;
 
   List<Asset> _loadedEligibleAssets = const <Asset>[];
   List<Currency> _loadedCurrencies = const <Currency>[];
@@ -109,6 +110,7 @@ class _FixedDepositEditorPageState
 
       _loadedEligibleAssets = eligible;
       _loadedCurrencies = loadedCurrencies;
+      _loadedNowMs = now;
 
       _suppressAutoCalc = true;
       if (_editing) {
@@ -150,16 +152,10 @@ class _FixedDepositEditorPageState
             widget.initialAssetId != null &&
                 eligible.any((a) => a.id == widget.initialAssetId)
             ? widget.initialAssetId!
-            : (eligible.isNotEmpty ? eligible.first.id : noRef);
+            : noRef;
         _hostAssetId = preselected;
-        final today = DateTime.fromMillisecondsSinceEpoch(now);
-        _depositDateMs = DateTime(
-          today.year,
-          today.month,
-          today.day,
-          today.hour,
-          today.minute,
-        ).millisecondsSinceEpoch;
+        _depositDateMs = null;
+        _dueDateMs = null;
         _recalculateDerived();
       }
     } catch (e) {
@@ -179,11 +175,16 @@ class _FixedDepositEditorPageState
   /// period count, period unit, or deposit date changes (`docs/modules/fixed-deposit.md` §1.2 & R2).
   void _recalculateDerived() {
     final count = int.tryParse(_periodCountCtrl.text.trim()) ?? 1;
-    _dueDateMs = calculateDueDate(
-      depositDateMs: _depositDateMs,
-      periodUnit: _periodUnit,
-      periodCount: count < 1 ? 1 : count,
-    );
+    final depositDateMs = _depositDateMs;
+    if (depositDateMs != null) {
+      _dueDateMs = calculateDueDate(
+        depositDateMs: depositDateMs,
+        periodUnit: _periodUnit,
+        periodCount: count < 1 ? 1 : count,
+      );
+    } else {
+      _dueDateMs = null;
+    }
 
     try {
       final principal = parseAmount(_principalCtrl.text);
@@ -211,7 +212,9 @@ class _FixedDepositEditorPageState
 
   Future<void> _pickDepositDate() async {
     if (_busy || _isSettled) return;
-    final current = DateTime.fromMillisecondsSinceEpoch(_depositDateMs);
+    final current = DateTime.fromMillisecondsSinceEpoch(
+      _depositDateMs ?? _loadedNowMs,
+    );
     final picked = await showTallyDatePickerSheetOrDialog(
       context: context,
       initialDate: current,
@@ -235,7 +238,9 @@ class _FixedDepositEditorPageState
 
   Future<void> _pickDueDate() async {
     if (_busy || _isSettled) return;
-    final current = DateTime.fromMillisecondsSinceEpoch(_dueDateMs);
+    final current = DateTime.fromMillisecondsSinceEpoch(
+      _dueDateMs ?? _depositDateMs ?? _loadedNowMs,
+    );
     final picked = await showTallyDatePickerSheetOrDialog(
       context: context,
       initialDate: current,
@@ -243,7 +248,9 @@ class _FixedDepositEditorPageState
       lastDate: DateTime(2150),
     );
     if (picked == null || !mounted) return;
-    final baseTime = DateTime.fromMillisecondsSinceEpoch(_depositDateMs);
+    final baseTime = DateTime.fromMillisecondsSinceEpoch(
+      _depositDateMs ?? _loadedNowMs,
+    );
     setState(() {
       _dueDateMs = DateTime(
         picked.year,
@@ -294,6 +301,10 @@ class _FixedDepositEditorPageState
       if (periodCount == null || periodCount < 1) {
         throw const Failure(FailureCode.validation, '存期须为正整数');
       }
+      final depositDateMs = _depositDateMs;
+      if (depositDateMs == null) {
+        throw const Failure(FailureCode.validation, '请选择存入日期');
+      }
       final expectedMoney = parseAmount(_expectedIncomeCtrl.text);
       if (expectedMoney.isNegative) {
         throw const Failure(FailureCode.validation, '预期收益不能为负数');
@@ -309,7 +320,7 @@ class _FixedDepositEditorPageState
         annualRate: annualRate,
         periodUnit: _periodUnit,
         periodCount: periodCount,
-        depositDate: _depositDateMs,
+        depositDate: depositDateMs,
         dueDateOverride: _dueDateMs,
         expectedIncomeMinorOverride: expectedMoney.storageMinor,
         currency: _currency.isEmpty ? null : _currency,
@@ -359,18 +370,6 @@ class _FixedDepositEditorPageState
     final validHostAssetId = eligibleAssets.any((a) => a.id == _hostAssetId)
         ? _hostAssetId
         : noRef;
-    final hostOptions = <TallySelectOption<int>>[
-      if (validHostAssetId == noRef)
-        TallySelectOption(
-          value: noRef,
-          label: eligibleAssets.isEmpty ? '暂无可用普通账户' : '请选择定存宿主账户',
-        ),
-      for (final a in eligibleAssets)
-        TallySelectOption(
-          value: a.id,
-          label: '${a.name}（${normalizeCurrency(a.currency) ?? baseCurrency}）',
-        ),
-    ];
 
     final seenCurrencyCodes = <String>{'', baseCurrency};
     final currencyOptions = <TallySelectOption<String>>[
@@ -404,23 +403,17 @@ class _FixedDepositEditorPageState
         sourceCandidates.any((a) => a.id == _fromAssetId) || hasHistoricalFrom
         ? _fromAssetId
         : noRef;
-    final fromOptions = <TallySelectOption<int>>[
-      const TallySelectOption(value: noRef, label: '不选择（无转出账户）'),
-      for (final a in sourceCandidates)
-        TallySelectOption(
-          value: a.id,
-          label: '${a.name}（${normalizeCurrency(a.currency) ?? baseCurrency}）',
-        ),
-      if (hasHistoricalFrom)
-        TallySelectOption(
-          value: _fromAssetId,
-          label:
-              _historicalFromAsset != null &&
-                  _historicalFromAsset!.id == _fromAssetId
-              ? '${_historicalFromAsset!.name}（${normalizeCurrency(_historicalFromAsset!.currency) ?? baseCurrency}）'
-              : '账户#$_fromAssetId',
-        ),
+    final fromPickerAssets = <Asset>[
+      ...sourceCandidates,
+      if (hasHistoricalFrom &&
+          _historicalFromAsset != null &&
+          _historicalFromAsset!.id == _fromAssetId)
+        _historicalFromAsset!,
     ];
+    final isDeletedHistoricalFrom =
+        hasHistoricalFrom &&
+        (_historicalFromAsset == null ||
+            _historicalFromAsset!.id != _fromAssetId);
 
     final editableFinancials = !_busy && !_isSettled;
     final isDesktop = DesktopAdaptive.isDesktop(context);
@@ -480,13 +473,23 @@ class _FixedDepositEditorPageState
                             title: '存单信息',
                             spacing: 12,
                             children: [
-                              TallySelectField<int>(
+                              TallyAccountSelectField(
                                 key: const Key('deposit_host_asset_dropdown'),
                                 label: '定存宿主账户',
-                                value: validHostAssetId,
-                                options: hostOptions,
-                                enabled: editableFinancials && !_editing,
+                                assets: eligibleAssets,
+                                value: validHostAssetId == noRef
+                                    ? null
+                                    : validHostAssetId,
+                                allowNone: false,
+                                noneLabel: eligibleAssets.isEmpty
+                                    ? '暂无可用普通账户'
+                                    : '请选择定存宿主账户',
+                                enabled:
+                                    editableFinancials &&
+                                    !_editing &&
+                                    eligibleAssets.isNotEmpty,
                                 onChanged: (v) {
+                                  if (v == null) return;
                                   setState(() {
                                     _hostAssetId = v;
                                     if (_fromAssetId == v) _fromAssetId = noRef;
@@ -591,32 +594,34 @@ class _FixedDepositEditorPageState
                             title: '期限与预期收益',
                             spacing: 12,
                             children: [
-                              TallyFormTile(
-                                tileKey: const Key('deposit_date_tile'),
-                                leading: const Icon(Icons.event),
-                                title: '存入日期',
-                                trailing: Text(
-                                  formatDate(
-                                    DateTime.fromMillisecondsSinceEpoch(
-                                      _depositDateMs,
-                                    ),
-                                  ),
-                                ),
+                              TallyDateFormField(
+                                key: const Key('deposit_date_tile'),
+                                label: '存入日期',
+                                valueText: _depositDateMs == null
+                                    ? null
+                                    : formatDate(
+                                        DateTime.fromMillisecondsSinceEpoch(
+                                          _depositDateMs!,
+                                        ),
+                                      ),
+                                placeholder: '请选择存入日期',
                                 enabled: editableFinancials,
                                 onTap: _pickDepositDate,
                               ),
-                              TallyFormTile(
-                                tileKey: const Key('deposit_due_date_tile'),
-                                leading: const Icon(Icons.event_available),
-                                title: '到期日期',
-                                subtitle: '自动推算',
-                                trailing: Text(
-                                  formatDate(
-                                    DateTime.fromMillisecondsSinceEpoch(
-                                      _dueDateMs,
-                                    ),
-                                  ),
-                                ),
+                              TallyDateFormField(
+                                key: const Key('deposit_due_date_tile'),
+                                label: '到期日期',
+                                valueText: _dueDateMs == null
+                                    ? null
+                                    : formatDate(
+                                        DateTime.fromMillisecondsSinceEpoch(
+                                          _dueDateMs!,
+                                        ),
+                                      ),
+                                placeholder: '选择存入日期后自动推算',
+                                helperText: _dueDateMs != null
+                                    ? '已按存期自动推算，可点击修改'
+                                    : null,
                                 enabled: editableFinancials,
                                 onTap: _pickDueDate,
                               ),
@@ -641,19 +646,52 @@ class _FixedDepositEditorPageState
                             title: '资金来源与备注',
                             spacing: 12,
                             children: [
-                              TallySelectField<int>(
-                                key: const Key('deposit_from_asset_dropdown'),
-                                label: '本金转出账户（可选）',
-                                value: validFromAsset,
-                                options: fromOptions,
-                                enabled: editableFinancials,
-                                onChanged: (v) => setState(() {
-                                  _fromAssetId = v;
-                                  if (_fromAssetId != noRef) {
-                                    _updateAssetBalance = false;
-                                  }
-                                }),
-                              ),
+                              if (isDeletedHistoricalFrom)
+                                TallySelectField<int>(
+                                  key: const Key('deposit_from_asset_dropdown'),
+                                  label: '本金转出账户（可选）',
+                                  value: validFromAsset,
+                                  options: [
+                                    const TallySelectOption(
+                                      value: noRef,
+                                      label: '不选择（无转出账户）',
+                                    ),
+                                    for (final a in sourceCandidates)
+                                      TallySelectOption(
+                                        value: a.id,
+                                        label: a.name,
+                                      ),
+                                    TallySelectOption(
+                                      value: _fromAssetId,
+                                      label: '账户#$_fromAssetId',
+                                    ),
+                                  ],
+                                  enabled: editableFinancials,
+                                  onChanged: (v) => setState(() {
+                                    _fromAssetId = v;
+                                    if (_fromAssetId != noRef) {
+                                      _updateAssetBalance = false;
+                                    }
+                                  }),
+                                )
+                              else
+                                TallyAccountSelectField(
+                                  key: const Key('deposit_from_asset_dropdown'),
+                                  label: '本金转出账户（可选）',
+                                  assets: fromPickerAssets,
+                                  value: validFromAsset == noRef
+                                      ? null
+                                      : validFromAsset,
+                                  allowNone: true,
+                                  noneLabel: '不选择（无转出账户）',
+                                  enabled: editableFinancials,
+                                  onChanged: (v) => setState(() {
+                                    _fromAssetId = v ?? noRef;
+                                    if (_fromAssetId != noRef) {
+                                      _updateAssetBalance = false;
+                                    }
+                                  }),
+                                ),
                               if (validFromAsset == noRef) ...[
                                 SwitchListTile(
                                   key: const Key(

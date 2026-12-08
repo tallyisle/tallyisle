@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/adaptive.dart';
 import '../../app/providers.dart';
+import '../../core/failure.dart';
 import '../../data/db/database.dart';
 import '../../data/installment/installment_service.dart';
 import '../../domain/model/codes.dart';
@@ -12,6 +13,7 @@ import '../../domain/rules/currency_rates.dart' show baseCurrency;
 import '../../domain/rules/installment_rules.dart';
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
+import '../common/catalog_icons.dart';
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import '../records/record_editor_page.dart'
@@ -41,12 +43,11 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
   bool _bookInitialized = false;
   int _catId = noRef;
   int _assetId = noRef;
-  bool _assetInitialized = false;
 
   int _chargeWay = InstallmentChargeWay.perPeriod;
   int _calWay = InstallmentCalWay.halfUp2;
   int _remainderIn = InstallmentRemainderIn.firstPeriod;
-  DateTime _startDate = _todayLocal();
+  DateTime? _startDate;
   bool _catchUpDueNow = false;
 
   bool _principalCounted = true;
@@ -94,10 +95,6 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
       final categories = await ledgerQ.getCategories(bookId);
       final allTags = await catalogQ.getTags();
       if (!mounted) return;
-      final usable = [
-        for (final a in allAssets)
-          if (a.status == AssetStatus.active && a.type != AssetType.debt) a,
-      ];
       setState(() {
         _initialBooks = books;
         _initialAssets = allAssets;
@@ -106,13 +103,6 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
         _initialTags = allTags;
         _bookId = bookId;
         _bookInitialized = true;
-        if (usable.isNotEmpty) {
-          final creditFirst = usable
-              .where((a) => a.type == AssetType.credit)
-              .firstOrNull;
-          _assetId = (creditFirst ?? usable.first).id;
-          _assetInitialized = true;
-        }
         _loadingEdit = false;
       });
     } catch (e) {
@@ -156,7 +146,6 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
         _bookInitialized = true;
         _catId = row.catId;
         _assetId = row.assetId;
-        _assetInitialized = true;
         _principalCounted = extra.principalCounted;
         _interestCounted = extra.interestCounted;
         _excludeBudget = row.excludeBudget;
@@ -185,7 +174,7 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
   Future<void> _pickStartDate() async {
     final picked = await showTallyDatePickerSheetOrDialog(
       context: context,
-      initialDate: _startDate,
+      initialDate: _startDate ?? _todayLocal(),
       firstDate: DateTime(2000),
       lastDate: DateTime(2100, 12, 31),
     );
@@ -230,6 +219,13 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
         await syncDesktopWidgetsBestEffort(ref);
         if (mounted) Navigator.of(context).pop(widget.installmentId);
       } else {
+        if (_assetId == noRef) {
+          throw const Failure(FailureCode.validation, '请选择扣款账户');
+        }
+        final startDate = _startDate;
+        if (startDate == null) {
+          throw const Failure(FailureCode.validation, '请选择首期入账日期');
+        }
         final principal = parseAmount(_principalCtrl.text);
         final charge = parseAmount(_chargeCtrl.text);
         final periods = int.tryParse(_periodsCtrl.text.trim()) ?? 0;
@@ -242,7 +238,7 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
           chargeWay: _chargeWay,
           calWay: _calWay,
           remainderIn: _remainderIn,
-          startDateMs: _startDate.millisecondsSinceEpoch,
+          startDateMs: startDate.millisecondsSinceEpoch,
           assetId: _assetId,
           bookId: _bookId,
           excludeBudget: _excludeBudget,
@@ -271,7 +267,8 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
   }
 
   List<InstallmentPeriodItem>? _tryBuildPreview() {
-    if (_isEditing) return null;
+    final startDate = _startDate;
+    if (_isEditing || startDate == null) return null;
     try {
       final principal = parseAmount(_principalCtrl.text);
       if (principal.storageMinor <= BigInt.zero) return null;
@@ -287,7 +284,7 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
         chargeWay: _chargeWay,
         calWay: _calWay,
         remainderIn: _remainderIn,
-        startDateMs: _startDate.millisecondsSinceEpoch,
+        startDateMs: startDate.millisecondsSinceEpoch,
       );
     } on Object {
       return null;
@@ -309,14 +306,6 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
         if (a.status == AssetStatus.active && a.type != AssetType.debt) a,
     ];
 
-    if (!_isEditing && !_assetInitialized && usableAssets.isNotEmpty) {
-      final creditFirst = usableAssets
-          .where((a) => a.type == AssetType.credit)
-          .firstOrNull;
-      _assetId = (creditFirst ?? usableAssets.first).id;
-      _assetInitialized = true;
-    }
-
     final allCategories =
         ref.watch(categoriesProvider(_bookId)).value ??
         (_bookId == _initialCategoriesBookId
@@ -328,6 +317,43 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
     ];
     final validCatIds = <int>{noRef, for (final c in expenseCategories) c.id};
     final effectiveCatId = validCatIds.contains(_catId) ? _catId : noRef;
+    final selectedCatId = effectiveCatId == noRef ? null : effectiveCatId;
+    final baseCategoryOptions = buildNullableCategorySelectOptions(
+      expenseCategories,
+      noneLabel: '不选分类（账单分期）',
+    );
+    final hasSelectedCat =
+        selectedCatId == null ||
+        baseCategoryOptions.any((o) => o.value == selectedCatId);
+    final fallbackCat = !hasSelectedCat
+        ? allCategories.where((c) => c.id == selectedCatId).firstOrNull
+        : null;
+    final fallbackParent = (fallbackCat != null && fallbackCat.parentCatId > 0)
+        ? allCategories
+              .where((c) => c.id == fallbackCat.parentCatId)
+              .firstOrNull
+        : null;
+    final categoryOptions = <TallySelectOption<int?>>[
+      ...baseCategoryOptions,
+      if (fallbackCat != null)
+        TallySelectOption<int?>(
+          value: fallbackCat.id,
+          label: categoryName(allCategories, fallbackCat.id),
+          leading: CategoryIconAvatar(
+            iconKey: fallbackCat.icon,
+            parentIconKey: fallbackParent?.icon,
+            colorHex:
+                (fallbackCat.colorFill != null &&
+                    fallbackCat.colorFill!.trim().isNotEmpty)
+                ? fallbackCat.colorFill
+                : fallbackParent?.colorFill,
+            name: fallbackCat.name,
+            type: fallbackCat.type,
+            size: 28,
+            selected: false,
+          ),
+        ),
+    ];
 
     final selectedAsset = allAssets.where((a) => a.id == _assetId).firstOrNull;
     final selectedCurrCode =
@@ -581,17 +607,18 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
                                   }
                                 },
                               ),
-                              TallyFormTile(
-                                tileKey: const Key(
-                                  'installment_start_date_tile',
-                                ),
-                                leading: const Icon(Icons.event),
-                                title: '首期入账日期',
-                                subtitle: formatDate(_startDate),
+                              TallyDateFormField(
+                                key: const Key('installment_start_date_tile'),
+                                label: '首期入账日期',
+                                valueText: _startDate == null
+                                    ? null
+                                    : formatDate(_startDate!),
+                                placeholder: '请选择首期入账日期',
                                 enabled: !_busy,
                                 onTap: _pickStartDate,
                               ),
-                              if (!_startDate.isAfter(_todayLocal()))
+                              if (_startDate != null &&
+                                  !_startDate!.isAfter(_todayLocal()))
                                 SwitchListTile(
                                   key: const Key(
                                     'installment_catchup_now_switch',
@@ -637,23 +664,15 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
                                   }
                                 },
                               ),
-                            TallySelectField<int>(
+                            TallySelectField<int?>(
                               key: const Key('installment_category_dropdown'),
                               label: '支出分类',
-                              value: effectiveCatId,
+                              value: selectedCatId,
                               enabled: !_busy,
-                              options: [
-                                const TallySelectOption(
-                                  value: noRef,
-                                  label: '不选分类（账单分期）',
-                                ),
-                                for (final c in expenseCategories)
-                                  TallySelectOption(
-                                    value: c.id,
-                                    label: categoryName(allCategories, c.id),
-                                  ),
-                              ],
-                              onChanged: (v) => setState(() => _catId = v),
+                              searchable: true,
+                              options: categoryOptions,
+                              onChanged: (v) =>
+                                  setState(() => _catId = v ?? noRef),
                             ),
                           ],
                         ),

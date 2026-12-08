@@ -101,7 +101,6 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView>
   final CommandIds _commandIds = CommandIds();
   int _nonce = 0;
   bool _busy = false;
-  bool _revealToken = false;
   McpClientConfigFormat _clientFormat = McpClientConfigFormat.http;
   String? _selectedLanIp;
   String? _error;
@@ -264,6 +263,18 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView>
     );
   }
 
+  Future<void> _openTokenSheet() async {
+    if (_busy) return;
+    await showTallyAdaptiveSheetOrDialog<void>(
+      context: context,
+      maxDialogWidth: 440,
+      builder: (_) => _McpTokenSheet(
+        onCopy: (token) => _copyText(token, ' 访问令牌'),
+        onRegenerate: _confirmRegenerateToken,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
@@ -417,105 +428,6 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView>
                       ),
                     ),
                   ),
-                  if (config.effectiveRequireAuth)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '访问令牌',
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            key: const Key('mcp_token_value_text'),
-                            _revealToken
-                                ? config.authToken
-                                : maskMcpToken(config.authToken),
-                            style: monoStyle,
-                          ),
-                          const SizedBox(height: 6),
-                          Builder(
-                            builder: (context) {
-                              final tokenActionStyle = TextButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                minimumSize: const Size(0, 34),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 6,
-                                ),
-                              );
-                              return FittedBox(
-                                fit: BoxFit.scaleDown,
-                                alignment: Alignment.centerLeft,
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    TextButton.icon(
-                                      key: const Key(
-                                        'mcp_token_visibility_button',
-                                      ),
-                                      style: tokenActionStyle,
-                                      onPressed: () => setState(
-                                        () => _revealToken = !_revealToken,
-                                      ),
-                                      icon: Icon(
-                                        _revealToken
-                                            ? Icons.visibility_off_outlined
-                                            : Icons.visibility_outlined,
-                                        size: 16,
-                                      ),
-                                      label: Text(
-                                        _revealToken ? '隐藏令牌' : '显示令牌',
-                                        maxLines: 1,
-                                        softWrap: false,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    TextButton.icon(
-                                      key: const Key('mcp_token_copy_button'),
-                                      style: tokenActionStyle,
-                                      onPressed: () =>
-                                          _copyText(config.authToken, ' 访问令牌'),
-                                      icon: const Icon(
-                                        Icons.copy_outlined,
-                                        size: 16,
-                                      ),
-                                      label: const Text(
-                                        '复制令牌',
-                                        maxLines: 1,
-                                        softWrap: false,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    TextButton.icon(
-                                      key: const Key(
-                                        'mcp_token_regenerate_button',
-                                      ),
-                                      style: tokenActionStyle,
-                                      onPressed: _busy
-                                          ? null
-                                          : _confirmRegenerateToken,
-                                      icon: const Icon(Icons.refresh, size: 16),
-                                      label: const Text(
-                                        '重置令牌',
-                                        maxLines: 1,
-                                        softWrap: false,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
                 ],
               ),
               TallySettingsCard(
@@ -559,6 +471,14 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView>
                       onTap: () =>
                           unawaited(_runMutation((svc) => svc.refreshLanIps())),
                     ),
+                  if (config.effectiveRequireAuth)
+                    TallyValueNavRow(
+                      rowKey: const Key('mcp_token_tile'),
+                      title: '访问令牌',
+                      value: maskMcpToken(config.authToken),
+                      enabled: !_busy,
+                      onTap: _openTokenSheet,
+                    ),
                 ],
               ),
             ],
@@ -594,15 +514,13 @@ class _McpSettingsBodyViewState extends ConsumerState<McpSettingsBodyView>
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      _revealToken
-                          ? clientConfigJson
-                          : buildMcpClientConfigJson(
-                              endpointUrl: preferredEndpointUrl,
-                              bearerToken: config.effectiveRequireAuth
-                                  ? maskMcpToken(config.authToken)
-                                  : null,
-                              format: _clientFormat,
-                            ),
+                      buildMcpClientConfigJson(
+                        endpointUrl: preferredEndpointUrl,
+                        bearerToken: config.effectiveRequireAuth
+                            ? maskMcpToken(config.authToken)
+                            : null,
+                        format: _clientFormat,
+                      ),
                       style: monoStyle,
                     ),
                     const SizedBox(height: 12),
@@ -1025,6 +943,115 @@ class _McpPortSheetState extends State<_McpPortSheet> {
           key: const Key('mcp_port_save_button'),
           onPressed: _submit,
           child: const Text('保存'),
+        ),
+      ],
+    );
+  }
+}
+
+class _McpTokenSheet extends ConsumerStatefulWidget {
+  const _McpTokenSheet({required this.onCopy, required this.onRegenerate});
+
+  final Future<void> Function(String token) onCopy;
+  final Future<void> Function() onRegenerate;
+
+  @override
+  ConsumerState<_McpTokenSheet> createState() => _McpTokenSheetState();
+}
+
+class _McpTokenSheetState extends ConsumerState<_McpTokenSheet> {
+  bool _reveal = false;
+  bool _busy = false;
+
+  Future<void> _handleRegenerate() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await widget.onRegenerate();
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final config = ref.watch(mcpServerConfigProvider).value;
+    final authToken = config?.authToken ?? '';
+    final monoStyle = theme.textTheme.bodySmall?.copyWith(
+      fontFamily: _platformMonoFontFamily(context),
+      fontFamilyFallback: _monoFontFallbackChain,
+    );
+
+    return TallyModalScaffold(
+      key: const Key('mcp_token_dialog'),
+      title: '访问令牌',
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+            decoration: BoxDecoration(
+              color: tallyNestedSurfaceColor(scheme),
+              borderRadius: BorderRadius.circular(kTallyNestedRadius),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    key: const Key('mcp_token_value_text'),
+                    _reveal ? authToken : maskMcpToken(authToken),
+                    style: monoStyle,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                IconButton(
+                  key: const Key('mcp_token_visibility_button'),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: _reveal ? '隐藏令牌' : '显示令牌',
+                  onPressed: () => setState(() => _reveal = !_reveal),
+                  icon: Icon(
+                    _reveal
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                    size: 18,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '客户端请求头需携带 Bearer 访问令牌；重置后原令牌立即失效。',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+              height: 1.4,
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TallySoftButton.icon(
+          key: const Key('mcp_token_regenerate_button'),
+          onPressed: _busy ? null : _handleRegenerate,
+          icon: const Icon(Icons.refresh, size: 18),
+          label: const FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text('重置令牌', maxLines: 1, softWrap: false),
+          ),
+        ),
+        FilledButton.icon(
+          key: const Key('mcp_token_copy_button'),
+          onPressed: authToken.isEmpty ? null : () => widget.onCopy(authToken),
+          icon: const Icon(Icons.copy_outlined, size: 18),
+          label: const FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text('复制令牌', maxLines: 1, softWrap: false),
+          ),
         ),
       ],
     );

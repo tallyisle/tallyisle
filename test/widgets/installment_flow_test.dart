@@ -12,7 +12,10 @@ import 'package:tallyisle/domain/ledger/asset_json.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/asset_overview.dart';
 import 'package:tallyisle/domain/rules/installment_rules.dart';
+import 'package:tallyisle/features/common/catalog_icons.dart';
+import 'package:tallyisle/features/common/tally_account_picker.dart';
 import 'package:tallyisle/features/common/tally_card.dart';
+import 'package:tallyisle/features/common/tally_form_fields.dart';
 import 'package:tallyisle/features/installment/installment_detail_page.dart';
 import 'package:tallyisle/features/installment/installment_editor_page.dart';
 import 'package:tallyisle/features/installment/installment_page.dart';
@@ -126,6 +129,142 @@ void main() {
             matching: find.byType(Scrollable),
           )
           .first;
+
+      // Initial create state: account, start date & category start unselected with zero icons
+      final assetDropdownFinder = find.byKey(
+        const Key('installment_asset_dropdown'),
+      );
+      final startDateFinder = find.byKey(
+        const Key('installment_start_date_tile'),
+      );
+      final categoryDropdownFinder = find.byKey(
+        const Key('installment_category_dropdown'),
+      );
+      await tester.scrollUntilVisible(
+        startDateFinder,
+        220,
+        scrollable: editorScrollable,
+      );
+      await settle(tester);
+      expect(
+        tester.widget<TallyAccountSelectField>(assetDropdownFinder).value,
+        isNull,
+      );
+      expect(find.text('请选择扣款账户'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: assetDropdownFinder,
+          matching: find.byType(AssetIconAvatar),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: assetDropdownFinder,
+          matching: find.byIcon(Icons.account_balance_wallet_outlined),
+        ),
+        findsNothing,
+      );
+      expect(
+        tester.widget<TallyDateFormField>(startDateFinder).valueText,
+        isNull,
+      );
+      expect(find.text('请选择首期入账日期'), findsOneWidget);
+      expect(find.byIcon(Icons.event), findsNothing);
+      expect(
+        find.byKey(const Key('installment_catchup_now_switch')),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('installment_preview_card')), findsNothing);
+
+      // Validation: saving without account prompts '请选择扣款账户'
+      await tester.tap(find.byKey(const Key('save_installment_button')));
+      await settle(tester);
+      expect(find.text('请选择扣款账户'), findsWidgets);
+
+      // Select credit card -> AssetIconAvatar appears inside closed field
+      await tester.ensureVisible(assetDropdownFinder);
+      await settle(tester);
+      await tester.tap(assetDropdownFinder);
+      await settle(tester);
+      await tester.tap(find.text('招商信用卡').last);
+      await settle(tester);
+      expect(
+        find.descendant(
+          of: assetDropdownFinder,
+          matching: find.byType(AssetIconAvatar),
+        ),
+        findsOneWidget,
+      );
+
+      // Validation: saving without start date prompts '请选择首期入账日期'
+      await tester.tap(find.byKey(const Key('save_installment_button')));
+      await settle(tester);
+      expect(find.text('请选择首期入账日期'), findsWidgets);
+
+      // Pick start date -> catchup switch & schedule preview activate
+      await tester.scrollUntilVisible(
+        startDateFinder,
+        220,
+        scrollable: editorScrollable,
+      );
+      await settle(tester);
+      await tester.tap(startDateFinder);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await settle(tester);
+      expect(
+        tester.widget<TallyDateFormField>(startDateFinder).valueText,
+        isNotNull,
+      );
+      expect(
+        find.byKey(const Key('installment_catchup_now_switch')),
+        findsOneWidget,
+      );
+
+      // Category field: unselected shows zero icon; selected shows CategoryIconAvatar
+      await tester.scrollUntilVisible(
+        categoryDropdownFinder,
+        220,
+        scrollable: editorScrollable,
+      );
+      await settle(tester);
+      expect(
+        find.descendant(
+          of: categoryDropdownFinder,
+          matching: find.byType(CategoryIconAvatar),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: categoryDropdownFinder,
+          matching: find.byIcon(Icons.remove_circle_outline_rounded),
+        ),
+        findsNothing,
+      );
+      await tester.tap(categoryDropdownFinder);
+      await settle(tester);
+      await tester.tap(find.text('餐饮').last);
+      await settle(tester);
+      expect(
+        find.descendant(
+          of: categoryDropdownFinder,
+          matching: find.byType(CategoryIconAvatar),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(categoryDropdownFinder);
+      await settle(tester);
+      await tester.tap(find.text('不选分类（账单分期）').last);
+      await settle(tester);
+      expect(
+        find.descendant(
+          of: categoryDropdownFinder,
+          matching: find.byType(CategoryIconAvatar),
+        ),
+        findsNothing,
+      );
 
       // Enable uncredited fee counting on credit card (`ci = true`)
       await tester.scrollUntilVisible(

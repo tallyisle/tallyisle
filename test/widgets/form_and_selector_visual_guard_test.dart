@@ -20,6 +20,8 @@ import 'package:tallyisle/domain/rules/template_card_rules.dart'
     show BankCardType;
 import 'package:tallyisle/features/assets/asset_editor_page.dart';
 import 'package:tallyisle/features/bank_cards/bank_cards_page.dart';
+import 'package:tallyisle/features/common/catalog_icons.dart';
+import 'package:tallyisle/features/common/tally_account_picker.dart';
 import 'package:tallyisle/features/common/tally_button.dart';
 import 'package:tallyisle/features/common/tally_card.dart';
 import 'package:tallyisle/features/common/tally_form_fields.dart';
@@ -798,6 +800,174 @@ void main() {
         }
 
         await disposeDb();
+      },
+    );
+
+    testWidgets(
+      'TallyAccountSelectField, buildNullableCategorySelectOptions, and TallyDateFormField enforce unselected zero-icon rule and height parity',
+      (tester) async {
+        final sampleAsset = Asset(
+          id: 10,
+          name: '招商银行卡',
+          icon: 'builtin:bank.cmb',
+          type: AssetType.normal,
+          subType: noRef,
+          balanceMinor: BigInt.from(100000),
+          initMoneyMinor: BigInt.from(100000),
+          currency: 'CNY',
+          sort: 0,
+          status: AssetStatus.active,
+          isDefault: false,
+          isEffectiveAsset: 1,
+          usedTimes: 0,
+          createDate: 1000,
+        );
+        const sampleCategory = RecordCategory(
+          id: 20,
+          name: '餐饮',
+          icon: 'food',
+          type: RecordType.expense,
+          sort: 0,
+          parentCatId: noRef,
+          platformId: noRef,
+          accountBookId: 1,
+          isHide: false,
+        );
+
+        int? selectedAssetId;
+        int? selectedCategoryId;
+        String? selectedDate;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            child: StatefulBuilder(
+              builder: (context, setState) => MaterialApp(
+                theme: _guardTheme(Brightness.light, isDesktop: false),
+                home: Scaffold(
+                  body: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      children: [
+                        TallyAccountSelectField(
+                          key: const Key('guard_account_field'),
+                          label: '扣款账户',
+                          assets: [sampleAsset],
+                          value: selectedAssetId,
+                          allowNone: false,
+                          noneLabel: '请选择扣款账户',
+                          onChanged: (v) => setState(() => selectedAssetId = v),
+                        ),
+                        const SizedBox(height: 12),
+                        TallySelectField<int?>(
+                          key: const Key('guard_category_field'),
+                          label: '支出分类',
+                          value: selectedCategoryId,
+                          options: buildNullableCategorySelectOptions(const [
+                            sampleCategory,
+                          ], noneLabel: '不选分类'),
+                          onChanged: (v) =>
+                              setState(() => selectedCategoryId = v),
+                        ),
+                        const SizedBox(height: 12),
+                        TallyDateFormField(
+                          key: const Key('guard_date_field'),
+                          label: '开始日期',
+                          valueText: selectedDate,
+                          placeholder: '请选择开始日期',
+                          clearButtonKey: const Key('guard_date_clear'),
+                          onTap: () =>
+                              setState(() => selectedDate = '2026-06-01'),
+                          onClear: selectedDate == null
+                              ? null
+                              : () => setState(() => selectedDate = null),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final accountField = find.byKey(const Key('guard_account_field'));
+        final categoryField = find.byKey(const Key('guard_category_field'));
+        final dateField = find.byKey(const Key('guard_date_field'));
+
+        // Unselected closed fields have zero placeholder/decorative icons
+        expect(find.text('请选择扣款账户'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: accountField,
+            matching: find.byType(AssetIconAvatar),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: accountField,
+            matching: find.byIcon(Icons.account_balance_wallet_outlined),
+          ),
+          findsNothing,
+        );
+        expect(find.text('不选分类'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: categoryField,
+            matching: find.byType(CategoryIconAvatar),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: categoryField,
+            matching: find.byIcon(Icons.remove_circle_outline_rounded),
+          ),
+          findsNothing,
+        );
+        expect(find.text('请选择开始日期'), findsOneWidget);
+        expect(find.byKey(const Key('guard_date_clear')), findsNothing);
+
+        // Height parity between TallySelectField and TallyDateFormField
+        final selectHeight = tester.getSize(categoryField).height;
+        final dateHeight = tester.getSize(dateField).height;
+        expect((selectHeight - dateHeight).abs(), lessThanOrEqualTo(1.0));
+
+        // Selecting account & category shows entity avatars
+        await tester.tap(accountField);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('招商银行卡').last);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: accountField,
+            matching: find.byType(AssetIconAvatar),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(categoryField);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('餐饮').last);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: categoryField,
+            matching: find.byType(CategoryIconAvatar),
+          ),
+          findsOneWidget,
+        );
+
+        // Selecting and clearing date works cleanly
+        await tester.tap(dateField);
+        await tester.pump();
+        expect(find.text('2026-06-01'), findsOneWidget);
+        expect(find.byKey(const Key('guard_date_clear')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('guard_date_clear')));
+        await tester.pump();
+        expect(find.text('请选择开始日期'), findsOneWidget);
+        expect(find.byKey(const Key('guard_date_clear')), findsNothing);
       },
     );
   });

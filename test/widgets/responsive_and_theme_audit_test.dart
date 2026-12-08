@@ -775,7 +775,7 @@ void main() {
   );
 
   testWidgets(
-    'DesktopWidgetsPage: zero overflow & full-width "添加到桌面" buttons across 360x640, 390x844, 960x800 in Light & Dark @ 1.2x',
+    'DesktopWidgetsPage: zero overflow, full-width symmetric preview stages & top-right compact "添加到桌面" buttons across 360x640, 390x844, 960x800 in Light & Dark @ 1.2x',
     (tester) async {
       final harness = await _AuditHarness.create(tester);
       try {
@@ -793,29 +793,74 @@ void main() {
               final sectionFinder = find.byKey(
                 Key('widget_section_${kind.wireKey}'),
               );
+              final stageFinder = find.byKey(
+                Key('widget_stage_${kind.wireKey}'),
+              );
               final pinFinder = find.byKey(Key('widget_pin_${kind.wireKey}'));
               if (sectionFinder.evaluate().isEmpty ||
+                  stageFinder.evaluate().isEmpty ||
                   pinFinder.evaluate().isEmpty) {
                 continue;
               }
               seenPinKeys.add(kind.wireKey);
               final cardRect = tester.getRect(sectionFinder);
+              final stageRect = tester.getRect(stageFinder);
               final pinRect = tester.getRect(pinFinder);
+
               // Global CardThemeData margin is EdgeInsets.zero, so only the 16dp inner Padding per side remains (32dp total).
               final expectedContentWidth = cardRect.width - 32.0;
               expect(
-                (pinRect.width - expectedContentWidth).abs(),
+                (stageRect.width - expectedContentWidth).abs(),
                 lessThanOrEqualTo(2.0),
                 reason:
-                    '"添加到桌面" button (${kind.wireKey}) must span full card content width ($expectedContentWidth), got ${pinRect.width} ($ctx)',
+                    'Preview stage (${kind.wireKey}) must span full card content width ($expectedContentWidth), got ${stageRect.width} ($ctx)',
               );
-              final leftInset = pinRect.left - cardRect.left;
-              final rightInset = cardRect.right - pinRect.right;
+              final stageLeftInset = stageRect.left - cardRect.left;
+              final stageRightInset = cardRect.right - stageRect.right;
               expect(
-                (leftInset - rightInset).abs(),
+                (stageLeftInset - 16.0).abs(),
                 lessThanOrEqualTo(1.5),
                 reason:
-                    '"添加到桌面" button (${kind.wireKey}) must not dangle right-aligned (left=$leftInset, right=$rightInset) ($ctx)',
+                    'Preview stage (${kind.wireKey}) left inset must be ~16dp, got $stageLeftInset ($ctx)',
+              );
+              expect(
+                (stageRightInset - 16.0).abs(),
+                lessThanOrEqualTo(1.5),
+                reason:
+                    'Preview stage (${kind.wireKey}) right inset must be ~16dp, got $stageRightInset ($ctx)',
+              );
+              expect(
+                (stageLeftInset - stageRightInset).abs(),
+                lessThanOrEqualTo(1.5),
+                reason:
+                    'Preview stage (${kind.wireKey}) must have symmetric horizontal insets (left=$stageLeftInset, right=$stageRightInset) ($ctx)',
+              );
+
+              final previewFinder = find.byKey(
+                Key('widget_preview_${kind.wireKey}'),
+              );
+              if (previewFinder.evaluate().isNotEmpty) {
+                final previewRect = tester.getRect(previewFinder);
+                expect(
+                  (previewRect.center.dx - stageRect.center.dx).abs(),
+                  lessThanOrEqualTo(2.0),
+                  reason:
+                      'Preview widget (${kind.wireKey}) must be centered inside stage ($ctx)',
+                );
+              }
+
+              final pinRightInset = cardRect.right - pinRect.right;
+              expect(
+                (pinRightInset - 16.0).abs(),
+                lessThanOrEqualTo(1.5),
+                reason:
+                    '"添加到桌面" compact button (${kind.wireKey}) must align to top-right 16dp inset, got $pinRightInset ($ctx)',
+              );
+              expect(
+                pinRect.bottom,
+                lessThanOrEqualTo(stageRect.top),
+                reason:
+                    '"添加到桌面" button (${kind.wireKey}) must stay in card header above preview stage ($ctx)',
               );
             }
             if (!ctx.contains('[scroll=')) {

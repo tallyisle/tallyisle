@@ -282,59 +282,100 @@ class _WidgetPreviewSection extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Expanded(
-                  child: Text(
-                    '${kind.title}（${kind.gridLabel}）',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
+                  child: Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      Text(
+                        kind.title,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: tallyNestedSurfaceColor(scheme),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          kind.gridLabel,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (activeCount > 0)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: tallySoftButtonFillColor(scheme),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            '已添加 $activeCount',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.brightness == Brightness.dark
+                                  ? scheme.onPrimaryContainer
+                                  : scheme.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                TallySoftButton.icon(
+                  key: Key('widget_pin_${kind.wireKey}'),
+                  compact: true,
+                  onPressed: onPin,
+                  icon: Icon(
+                    onPin != null
+                        ? Icons.add_to_home_screen_rounded
+                        : Icons.block_outlined,
+                    size: 16,
+                  ),
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      onPin != null ? '添加到桌面' : '当前平台不支持',
+                      maxLines: 1,
+                      softWrap: false,
                     ),
                   ),
                 ),
-                if (activeCount > 0) ...[
-                  const SizedBox(width: 8),
-                  Text(
-                    '已添加 $activeCount 个',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: scheme.primary,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
               ],
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 6),
             Text(
               description,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
             ),
-            const SizedBox(height: 12),
-            Align(alignment: Alignment.centerLeft, child: preview),
-            const SizedBox(height: 12),
-            SizedBox(
+            const SizedBox(height: 14),
+            Container(
+              key: Key('widget_stage_${kind.wireKey}'),
               width: double.infinity,
-              child: TallySoftButton.icon(
-                key: Key('widget_pin_${kind.wireKey}'),
-                onPressed: onPin,
-                icon: Icon(
-                  onPin != null
-                      ? Icons.add_to_home_screen
-                      : Icons.block_outlined,
-                  size: 18,
-                ),
-                label: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    onPin != null ? '添加到桌面' : '仅支持 Android 与 HarmonyOS 桌面',
-                    maxLines: 1,
-                    softWrap: false,
-                  ),
-                ),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+              decoration: BoxDecoration(
+                color: tallyNestedSurfaceColor(scheme),
+                borderRadius: BorderRadius.circular(kTallyNestedRadius),
               ),
+              alignment: Alignment.center,
+              child: preview,
             ),
           ],
         ),
@@ -345,7 +386,8 @@ class _WidgetPreviewSection extends StatelessWidget {
 
 class _WidgetPreviewPalette {
   const _WidgetPreviewPalette._({
-    required this.cardColor,
+    required this.widgetSurfaceColor,
+    required this.widgetBorderColor,
     required this.accentColor,
     required this.primaryTextColor,
     required this.bodyTextColor,
@@ -355,8 +397,12 @@ class _WidgetPreviewPalette {
 
   factory _WidgetPreviewPalette.of(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final isDark = scheme.brightness == Brightness.dark;
     return _WidgetPreviewPalette._(
-      cardColor: tallyNestedSurfaceColor(scheme),
+      widgetSurfaceColor: isDark ? scheme.surfaceContainerHigh : scheme.surface,
+      widgetBorderColor: scheme.outlineVariant.withValues(
+        alpha: isDark ? 0.32 : 0.45,
+      ),
       accentColor: scheme.primary,
       primaryTextColor: scheme.onSurface,
       bodyTextColor: scheme.onSurfaceVariant,
@@ -365,7 +411,8 @@ class _WidgetPreviewPalette {
     );
   }
 
-  final Color cardColor;
+  final Color widgetSurfaceColor;
+  final Color widgetBorderColor;
   final Color accentColor;
   final Color primaryTextColor;
   final Color bodyTextColor;
@@ -381,28 +428,34 @@ class _QuickAddPreviewCard extends StatelessWidget {
     final palette = _WidgetPreviewPalette.of(context);
     return Container(
       key: const Key('widget_preview_quick_add'),
-      width: 80,
-      height: 80,
-      padding: const EdgeInsets.all(8),
+      width: 88,
+      height: 88,
+      padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: palette.cardColor,
-        borderRadius: BorderRadius.circular(kTallyNestedRadius),
+        color: palette.widgetSurfaceColor,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: palette.widgetBorderColor),
       ),
       child: FittedBox(
         fit: BoxFit.scaleDown,
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Text(
-              '+',
-              style: TextStyle(
-                fontSize: 28,
-                height: 1.0,
-                fontWeight: FontWeight.bold,
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: palette.pillBgColor,
+                shape: BoxShape.circle,
+              ),
+              alignment: Alignment.center,
+              child: Icon(
+                Icons.add_rounded,
+                size: 22,
                 color: palette.accentColor,
               ),
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 6),
             Text(
               '记一笔',
               maxLines: 1,
@@ -439,71 +492,91 @@ class _MonthSummaryPreviewCard extends StatelessWidget {
         ? '预算剩余 ${_formatWidgetMoney(sym, snapshot.budgetRemainingFormatted!)}'
         : '结余 ${_formatWidgetMoney(sym, snapshot.balanceFormatted)}';
 
-    return Container(
-      key: const Key('widget_preview_month_summary'),
-      width: double.infinity,
-      constraints: const BoxConstraints(maxWidth: 260),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: palette.cardColor,
-        borderRadius: BorderRadius.circular(kTallyNestedRadius),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '${snapshot.bookName} · ${snapshot.periodLabel}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: palette.secondaryTextColor,
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 272),
+      child: Container(
+        key: const Key('widget_preview_month_summary'),
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: palette.widgetSurfaceColor,
+          borderRadius: BorderRadius.circular(kTallyCardRadius),
+          border: Border.all(color: palette.widgetBorderColor),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${snapshot.bookName} · ${snapshot.periodLabel}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: palette.secondaryTextColor,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                '+ 记一笔',
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: palette.pillBgColor,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    '+ 记一笔',
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: palette.accentColor,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              '本期支出',
+              style: TextStyle(fontSize: 11, color: palette.secondaryTextColor),
+            ),
+            const SizedBox(height: 2),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                _formatWidgetMoney(sym, snapshot.expenseFormatted),
                 maxLines: 1,
                 softWrap: false,
                 style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
-                  color: palette.accentColor,
+                  fontSize: 22,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                  color: palette.primaryTextColor,
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '本期支出',
-            style: TextStyle(fontSize: 11, color: palette.secondaryTextColor),
-          ),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(
-              _formatWidgetMoney(sym, snapshot.expenseFormatted),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '收入 ${_formatWidgetMoney(sym, snapshot.incomeFormatted)} · $secondaryText',
               maxLines: 1,
-              softWrap: false,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-                color: palette.primaryTextColor,
+                fontSize: 12,
+                fontFeatures: const [FontFeature.tabularFigures()],
+                color: palette.bodyTextColor,
               ),
             ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            '收入 ${_formatWidgetMoney(sym, snapshot.incomeFormatted)} · $secondaryText',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12, color: palette.bodyTextColor),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -541,8 +614,9 @@ class _MonthBarPreviewCard extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: palette.cardColor,
-        borderRadius: BorderRadius.circular(kTallyNestedRadius),
+        color: palette.widgetSurfaceColor,
+        borderRadius: BorderRadius.circular(kTallyCardRadius),
+        border: Border.all(color: palette.widgetBorderColor),
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -559,6 +633,7 @@ class _MonthBarPreviewCard extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 12,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                           color: palette.secondaryTextColor,
                         ),
                       ),
@@ -651,8 +726,9 @@ class _SmartQuickPreviewCard extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: palette.cardColor,
-        borderRadius: BorderRadius.circular(kTallyNestedRadius),
+        color: palette.widgetSurfaceColor,
+        borderRadius: BorderRadius.circular(kTallyCardRadius),
+        border: Border.all(color: palette.widgetBorderColor),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -679,6 +755,7 @@ class _SmartQuickPreviewCard extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                   color: palette.accentColor,
                 ),
               ),
@@ -768,6 +845,7 @@ class _BarMetric extends StatelessWidget {
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.bold,
+            fontFeatures: const [FontFeature.tabularFigures()],
             color: palette.primaryTextColor,
           ),
         ),

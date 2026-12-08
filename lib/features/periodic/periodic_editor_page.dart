@@ -75,9 +75,10 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
   Set<String> _monthlyDays = {'1'};
   List<String> _yearlyDates = ['01-01'];
 
-  CalendarDate _startDate = CalendarDate.fromDateTime(DateTime.now());
+  CalendarDate _todayDate = CalendarDate.fromDateTime(DateTime.now());
+  CalendarDate? _startDate;
   PeriodEndMode _endMode = PeriodEndMode.never;
-  CalendarDate _endDate = CalendarDate.fromDateTime(DateTime.now());
+  CalendarDate? _endDate;
 
   bool _recordTimeEnabled = false;
   int _rtHour = 9;
@@ -111,8 +112,7 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
       final catalogQ = await ref.read(catalogQueriesProvider.future);
       if (!mounted) return;
       final today = CalendarDate.fromEpochMs(db.nowMs());
-      _startDate = today;
-      _endDate = today.plusDays(30);
+      _todayDate = today;
       _weeklyDays = {'${today.weekday}'};
       _monthlyDays = {'${today.day}'};
       _yearlyDates = ['${two(today.month)}-${two(today.day)}'];
@@ -229,7 +229,7 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
     _ => const [],
   };
 
-  int _resolveEndDateValue() {
+  int _resolveEndDateValue(CalendarDate startDate) {
     switch (_endMode) {
       case PeriodEndMode.never:
         return periodEndNever;
@@ -240,10 +240,14 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
         }
         return count;
       case PeriodEndMode.date:
-        if (_endDate.isBefore(_startDate)) {
+        final endDate = _endDate;
+        if (endDate == null) {
+          throw const Failure(FailureCode.validation, '请选择截止日期');
+        }
+        if (endDate.isBefore(startDate)) {
           throw const Failure(FailureCode.validation, '截止日期不能早于开始日期');
         }
-        return _endDate.startOfDayMs;
+        return endDate.startOfDayMs;
     }
   }
 
@@ -271,7 +275,12 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
         throw const Failure(FailureCode.validation, '重复间隔步长须为大于等于 1 的整数');
       }
 
-      final endValue = _resolveEndDateValue();
+      final startDate = _startDate;
+      if (startDate == null) {
+        throw const Failure(FailureCode.validation, '请选择开始日期');
+      }
+
+      final endValue = _resolveEndDateValue(startDate);
       final rtString = _recordTimeEnabled
           ? formatHourMinute(_rtHour, _rtMinute)
           : null;
@@ -289,7 +298,7 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
         periodType: _periodType,
         periodTypeDates: _currentPeriodDates(),
         frequency: rawFreq,
-        periodStartDate: _startDate.startOfDayMs,
+        periodStartDate: startDate.startOfDayMs,
         periodEndDate: endValue,
         excludeBudget: _excludeBudget,
         excludeExIn: _excludeExIn,
@@ -324,28 +333,35 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
   }
 
   Future<void> _pickStartDate() async {
+    final initial = _startDate ?? _todayDate;
     final picked = await showTallyDatePickerSheetOrDialog(
       context: context,
-      initialDate: DateTime(_startDate.year, _startDate.month, _startDate.day),
+      initialDate: DateTime(initial.year, initial.month, initial.day),
       firstDate: DateTime(2000),
       lastDate: DateTime(2100),
     );
     if (picked != null && mounted) {
       setState(() {
-        _startDate = CalendarDate.fromDateTime(picked);
-        if (_endDate.isBefore(_startDate)) {
-          _endDate = _startDate;
+        final next = CalendarDate.fromDateTime(picked);
+        _startDate = next;
+        if (_endDate != null && _endDate!.isBefore(next)) {
+          _endDate = next;
         }
       });
     }
   }
 
   Future<void> _pickEndDate() async {
-    final initial = _endDate.isBefore(_startDate) ? _startDate : _endDate;
+    final anchor = _startDate ?? _todayDate;
+    final initial = (_endDate != null && !_endDate!.isBefore(anchor))
+        ? _endDate!
+        : anchor;
     final picked = await showTallyDatePickerSheetOrDialog(
       context: context,
       initialDate: DateTime(initial.year, initial.month, initial.day),
-      firstDate: DateTime(_startDate.year, _startDate.month, _startDate.day),
+      firstDate: _startDate != null
+          ? DateTime(_startDate!.year, _startDate!.month, _startDate!.day)
+          : DateTime(2000),
       lastDate: DateTime(2100),
     );
     if (picked != null && mounted) {
@@ -999,11 +1015,11 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
 
   List<Widget> _buildScheduleBoundsSection() {
     return [
-      TallyFormTile(
-        tileKey: const Key('periodic_start_date_tile'),
-        leading: const Icon(Icons.play_circle_outline),
-        title: '开始日期',
-        trailing: Text(_startDate.formatIso()),
+      TallyDateFormField(
+        key: const Key('periodic_start_date_tile'),
+        label: '开始日期',
+        valueText: _startDate?.formatIso(),
+        placeholder: '请选择开始日期',
         enabled: !_busy,
         onTap: _pickStartDate,
       ),
@@ -1072,11 +1088,11 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
           decoration: const InputDecoration(labelText: '累计执行次数上限（1–366）'),
         )
       else if (_endMode == PeriodEndMode.date)
-        TallyFormTile(
-          tileKey: const Key('periodic_end_date_tile'),
-          leading: const Icon(Icons.event_busy_outlined),
-          title: '截止日期',
-          trailing: Text(_endDate.formatIso()),
+        TallyDateFormField(
+          key: const Key('periodic_end_date_tile'),
+          label: '截止日期',
+          valueText: _endDate?.formatIso(),
+          placeholder: '请选择截止日期',
           enabled: !_busy,
           onTap: _pickEndDate,
         ),
@@ -1089,11 +1105,10 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
         onChanged: _busy ? null : (v) => setState(() => _recordTimeEnabled = v),
       ),
       if (_recordTimeEnabled)
-        TallyFormTile(
-          tileKey: const Key('periodic_rt_tile'),
-          leading: const Icon(Icons.access_time),
-          title: '记账时间',
-          trailing: Text(formatHourMinute(_rtHour, _rtMinute)),
+        TallyDateFormField(
+          key: const Key('periodic_rt_tile'),
+          label: '记账时间',
+          valueText: formatHourMinute(_rtHour, _rtMinute),
           enabled: !_busy,
           onTap: _pickRecordTime,
         ),

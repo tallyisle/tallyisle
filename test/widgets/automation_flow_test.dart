@@ -250,11 +250,18 @@ void main() {
       );
       await settle(tester);
 
+      expect(find.byKey(const Key('widget_stage_quick_add')), findsOneWidget);
       expect(find.byKey(const Key('widget_preview_quick_add')), findsOneWidget);
+      expect(
+        find.byKey(const Key('widget_stage_month_summary')),
+        findsOneWidget,
+      );
       expect(
         find.byKey(const Key('widget_preview_month_summary')),
         findsOneWidget,
       );
+      expect(find.text('1×1'), findsOneWidget);
+      expect(find.text('2×2'), findsOneWidget);
       expect(find.textContaining('¥66.50'), findsWidgets);
       expect(find.textContaining('¥200.00'), findsWidgets);
 
@@ -262,6 +269,7 @@ void main() {
       await settle(tester);
       expect(widgetBridge.pinRequests, [DesktopWidgetKind.quickAdd]);
       expect(widgetBridge.lastSnapshot?.expenseMinor, BigInt.from(6650));
+      expect(find.text('已添加 1'), findsOneWidget);
 
       final scrollable = find.byType(Scrollable).first;
       await tester.scrollUntilVisible(
@@ -269,6 +277,7 @@ void main() {
         200,
         scrollable: scrollable,
       );
+      expect(find.byKey(const Key('widget_stage_month_bar')), findsOneWidget);
       expect(find.byKey(const Key('widget_preview_month_bar')), findsOneWidget);
 
       await tester.scrollUntilVisible(
@@ -276,6 +285,7 @@ void main() {
         200,
         scrollable: scrollable,
       );
+      expect(find.byKey(const Key('widget_stage_smart_quick')), findsOneWidget);
       expect(
         find.byKey(const Key('widget_preview_smart_quick')),
         findsOneWidget,
@@ -289,6 +299,63 @@ void main() {
       expect(widgetBridge.pinRequests.last, DesktopWidgetKind.smartQuick);
       expect(find.byKey(const Key('widget_add_guide_card')), findsNothing);
       expect(find.byKey(const Key('widget_ohos_guide_card')), findsNothing);
+
+      await tearDownWidgetDb(
+        tester,
+        db,
+        autoBridge: autoBridge,
+        widgetBridge: widgetBridge,
+      );
+    },
+  );
+
+  testWidgets(
+    'DesktopWidgetsPage: zero overflow at 320x640 when platform is unsupported',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final autoBridge = InMemoryAutoBillBridge();
+      final widgetBridge = InMemoryAppWidgetBridge(
+        capability: const Capability(
+          CapabilityState.unsupported,
+          '当前系统不支持桌面小组件。',
+        ),
+        pinSupported: false,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            autoBillBridgeProvider.overrideWithValue(autoBridge),
+            appWidgetBridgeProvider.overrideWithValue(widgetBridge),
+          ],
+          child: const MaterialApp(home: DesktopWidgetsPage()),
+        ),
+      );
+      await settle(tester);
+
+      expect(find.byKey(const Key('widget_capability_banner')), findsOneWidget);
+      expect(find.text('当前平台不支持'), findsAtLeastNWidgets(1));
+      expect(find.textContaining('仅支持 Android'), findsNothing);
+
+      final scrollable = find.byType(Scrollable).first;
+      for (final kind in DesktopWidgetKind.values) {
+        await tester.scrollUntilVisible(
+          find.byKey(Key('widget_stage_${kind.wireKey}')),
+          180,
+          scrollable: scrollable,
+        );
+        expect(
+          find.byKey(Key('widget_preview_${kind.wireKey}')),
+          findsOneWidget,
+        );
+      }
 
       await tearDownWidgetDb(
         tester,

@@ -59,7 +59,7 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
   String? _currency;
   int _fundingAssetId = noRef;
   Set<int> _selectedBookIds = {};
-  late DateTime _startDate;
+  DateTime? _startDate;
   DateTime? _endDate;
   bool _countedInNetWorth = true;
   List<AccountBook> _initialBooks = const [];
@@ -74,8 +74,6 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
   @override
   void initState() {
     super.initState();
-    final now = DateTime.now();
-    _startDate = DateTime(now.year, now.month, now.day);
     if (widget.initialSubType == AssetType.debtBorrow ||
         widget.initialSubType == AssetType.debtLend) {
       _subType = widget.initialSubType!;
@@ -146,27 +144,33 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
   }
 
   Future<void> _pickStartDate() async {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
     final picked = await showTallyDatePickerSheetOrDialog(
       context: context,
-      initialDate: _startDate,
+      initialDate: _startDate ?? today,
       firstDate: DateTime(2000),
       lastDate: DateTime(2100),
     );
     if (picked != null && mounted) {
       setState(() {
-        _startDate = DateTime(picked.year, picked.month, picked.day);
-        if (_endDate != null && _endDate!.isBefore(_startDate)) {
-          _endDate = _startDate;
+        final next = DateTime(picked.year, picked.month, picked.day);
+        _startDate = next;
+        if (_endDate != null && _endDate!.isBefore(next)) {
+          _endDate = next;
         }
       });
     }
   }
 
   Future<void> _pickEndDate() async {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final anchor = _startDate ?? today;
     final picked = await showTallyDatePickerSheetOrDialog(
       context: context,
-      initialDate: _endDate ?? _startDate,
-      firstDate: _startDate,
+      initialDate: _endDate ?? anchor,
+      firstDate: _startDate ?? DateTime(2000),
       lastDate: DateTime(2100),
     );
     if (picked != null && mounted) {
@@ -186,8 +190,12 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
       if (_selectedBookIds.isEmpty) {
         throw const Failure(FailureCode.validation, '请至少选择一个关联账本');
       }
+      final startDate = _startDate;
+      if (startDate == null) {
+        throw const Failure(FailureCode.validation, '请选择借款日期');
+      }
       final orderedBooks = _selectedBookIds.toList()..sort();
-      final startMs = _startDate.millisecondsSinceEpoch;
+      final startMs = startDate.millisecondsSinceEpoch;
       final endMs = _endDate == null ? noRef : _endDate!.millisecondsSinceEpoch;
       final debtCurr = normalizeCurrency(_currency) ?? baseCurrency;
       final service = await ref.read(debtServiceProvider.future);
@@ -456,36 +464,24 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
                                   onChanged: (v) =>
                                       setState(() => _currency = v),
                                 ),
-                              TallySelectField<int>(
+                              TallyAccountSelectField(
                                 key: const Key('debt_funding_selector'),
                                 label: _subType == AssetType.debtBorrow
                                     ? '收款资金账户（可选）'
                                     : '付款资金账户（可选）',
-                                value: _fundingAssetId,
+                                assets: fundingAccounts,
+                                value:
+                                    fundingAccounts.any(
+                                      (a) => a.id == _fundingAssetId,
+                                    )
+                                    ? _fundingAssetId
+                                    : null,
+                                allowNone: true,
+                                noneLabel: '不关联资金账户',
                                 enabled: !_busy,
-                                options: [
-                                  const TallySelectOption<int>(
-                                    value: noRef,
-                                    label: '不关联资金账户',
-                                  ),
-                                  if (_fundingAssetId != noRef &&
-                                      !fundingAccounts.any(
-                                        (a) => a.id == _fundingAssetId,
-                                      ))
-                                    TallySelectOption<int>(
-                                      value: _fundingAssetId,
-                                      label: '账户#$_fundingAssetId',
-                                    ),
-                                  for (final a in fundingAccounts)
-                                    TallySelectOption<int>(
-                                      value: a.id,
-                                      label: a.currency == null
-                                          ? a.name
-                                          : '${a.name} (${a.currency})',
-                                    ),
-                                ],
-                                onChanged: (v) =>
-                                    setState(() => _fundingAssetId = v),
+                                onChanged: (v) => setState(
+                                  () => _fundingAssetId = v ?? noRef,
+                                ),
                               ),
                               if (crossCurrency)
                                 TextField(
@@ -529,41 +525,30 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
                                 setState(() => _selectedBookIds = next);
                               },
                             ),
-                            TallyFormTile(
-                              tileKey: const Key('debt_start_date_tile'),
-                              leading: const Icon(Icons.event),
-                              title: '借款日期',
-                              trailing: Text(formatDate(_startDate)),
+                            TallyDateFormField(
+                              key: const Key('debt_start_date_tile'),
+                              label: '借款日期',
+                              valueText: _startDate == null
+                                  ? null
+                                  : formatDate(_startDate!),
+                              placeholder: '请选择借款日期',
                               enabled: !_busy,
                               onTap: _pickStartDate,
                             ),
-                            TallyFormTile(
-                              tileKey: const Key('debt_end_date_tile'),
-                              leading: const Icon(Icons.event_available),
-                              title: '到期日期（可选）',
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    _endDate == null
-                                        ? '未设置'
-                                        : formatDate(_endDate!),
-                                  ),
-                                  if (_endDate != null)
-                                    IconButton(
-                                      key: const Key('clear_debt_end_date'),
-                                      tooltip: '清除到期日期',
-                                      visualDensity: VisualDensity.compact,
-                                      icon: const Icon(Icons.clear, size: 18),
-                                      onPressed: _busy
-                                          ? null
-                                          : () =>
-                                                setState(() => _endDate = null),
-                                    ),
-                                ],
-                              ),
+                            TallyDateFormField(
+                              key: const Key('debt_end_date_tile'),
+                              label: '到期日期（可选）',
+                              valueText: _endDate == null
+                                  ? null
+                                  : formatDate(_endDate!),
+                              placeholder: '未设置',
                               enabled: !_busy,
                               onTap: _pickEndDate,
+                              clearButtonKey: const Key('clear_debt_end_date'),
+                              clearTooltip: '清除到期日期',
+                              onClear: _endDate == null
+                                  ? null
+                                  : () => setState(() => _endDate = null),
                             ),
                           ],
                         ),

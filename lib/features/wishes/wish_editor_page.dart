@@ -332,67 +332,19 @@ class _WishEditorPageState extends ConsumerState<WishEditorPage> {
               subtitle: _selectedIconLabel(),
               onTap: _pickIcon,
             ),
-            Material(
-              color: tallyNestedSurfaceColor(theme.colorScheme),
-              elevation: 0,
-              surfaceTintColor: Colors.transparent,
-              borderRadius: BorderRadius.circular(kTallyNestedRadius),
-              clipBehavior: Clip.antiAlias,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.event_outlined,
-                      size: 20,
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '目标日期（可选）',
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            _targetDate == null
-                                ? '未设置'
-                                : formatDate(_targetDate!),
-                            key: const Key('wish_target_date_text'),
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (_targetDate != null)
-                      IconButton(
-                        key: const Key('wish_clear_target_date'),
-                        visualDensity: VisualDensity.compact,
-                        tooltip: '清除目标日期',
-                        onPressed: () => setState(() => _targetDate = null),
-                        icon: const Icon(Icons.clear, size: 18),
-                      ),
-                    const SizedBox(width: 4),
-                    TallySoftButton(
-                      key: const Key('wish_pick_target_date'),
-                      compact: true,
-                      onPressed: _pickTargetDate,
-                      child: Text(_targetDate == null ? '选择日期' : '修改'),
-                    ),
-                  ],
-                ),
-              ),
+            TallyDateFormField(
+              key: const Key('wish_pick_target_date'),
+              label: '目标日期（可选）',
+              valueText: _targetDate == null ? null : formatDate(_targetDate!),
+              valueTextKey: const Key('wish_target_date_text'),
+              placeholder: '未设置',
+              enabled: !_busy,
+              onTap: _pickTargetDate,
+              clearButtonKey: const Key('wish_clear_target_date'),
+              clearTooltip: '清除目标日期',
+              onClear: _targetDate == null
+                  ? null
+                  : () => setState(() => _targetDate = null),
             ),
           ],
         ),

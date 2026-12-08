@@ -571,6 +571,22 @@ void main() {
         find.byKey(const Key('debt_principal_input')),
         '1200.00',
       );
+      final debtStartDateTile = find.byKey(const Key('debt_start_date_tile'));
+      await tester.scrollUntilVisible(
+        debtStartDateTile,
+        200,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const Key('debt_editor_page')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await _settle(tester);
+      await tester.tap(debtStartDateTile);
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await _settle(tester);
       await tester.tap(find.byKey(const Key('save_debt_button')));
       await _settle(tester);
       expect(tester.takeException(), isNull);

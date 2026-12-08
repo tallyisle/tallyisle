@@ -1460,6 +1460,19 @@ void main() {
       await settle(tester);
       await tester.tap(find.byKey(const Key('periodic_cat_餐饮')));
       await settle(tester);
+      final periodicStartDate = find.byKey(
+        const Key('periodic_start_date_tile'),
+      );
+      await tester.scrollUntilVisible(
+        periodicStartDate,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
+      await tester.tap(periodicStartDate);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await settle(tester);
       await tester.tap(find.byKey(const Key('save_periodic_button')));
       await settle(tester);
       expect(
@@ -1849,6 +1862,7 @@ void main() {
       await tester.tap(find.byKey(const Key('add-refund')));
       await settle(tester);
       expect(find.byKey(const Key('link-datetime-tile')), findsOneWidget);
+      expect(find.byIcon(Icons.schedule_rounded), findsNothing);
       expect(find.byKey(const Key('link-remark')), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('link-datetime-tile')));
@@ -1885,6 +1899,7 @@ void main() {
       await tester.tap(find.byKey(const Key('settle-advance')));
       await settle(tester);
       expect(find.byKey(const Key('settle-datetime-tile')), findsOneWidget);
+      expect(find.byIcon(Icons.schedule_rounded), findsNothing);
       expect(find.byKey(const Key('settle-remark')), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('settle-datetime-tile')));

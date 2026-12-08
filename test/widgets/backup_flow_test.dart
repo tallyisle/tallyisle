@@ -281,6 +281,9 @@ void main() {
       await tester.tap(find.byKey(const Key('cloud_sync_go_configure_button')));
       await settle(tester);
       expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
+      expect(find.text('云同步配置'), findsOneWidget);
+      expect(find.text('云端自动同步'), findsOneWidget);
+      expect(find.byKey(const Key('auto_cloud_sync_switch')), findsNothing);
       expect(
         find.byKey(const Key('cloud_sync_single_device_notice')),
         findsNothing,

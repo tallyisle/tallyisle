@@ -985,10 +985,9 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
             ),
           ],
           const SizedBox(height: 12),
-          TallyFormTile(
-            leading: const Icon(Icons.event),
-            title: '操作日期',
-            trailing: Text(formatDate(_operateDate)),
+          TallyDateFormField(
+            label: '操作日期',
+            valueText: formatDate(_operateDate),
             enabled: !_submitting,
             onTap: () => setState(() => _pickingDate = true),
           ),
@@ -1207,10 +1206,9 @@ class _AddPrincipalDialogState extends ConsumerState<_AddPrincipalDialog> {
             ),
           ],
           const SizedBox(height: 12),
-          TallyFormTile(
-            leading: const Icon(Icons.event),
-            title: '操作日期',
-            trailing: Text(formatDate(_operateDate)),
+          TallyDateFormField(
+            label: '操作日期',
+            valueText: formatDate(_operateDate),
             enabled: !_submitting,
             onTap: () => setState(() => _pickingDate = true),
           ),

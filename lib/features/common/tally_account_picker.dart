@@ -550,6 +550,8 @@ class _AccountPickerBodyState extends State<_AccountPickerBody> {
   }
 }
 
+const String _defaultAccountNoneLabel = '不指定账户';
+
 /// Account selector field backed by [TallySelectField] and
 /// [showTallyAccountPickerSheetOrDialog], displaying the selected account's
 /// [AssetIconAvatar] and opening the full account picker sheet/dialog.
@@ -562,7 +564,7 @@ class TallyAccountSelectField extends ConsumerStatefulWidget {
     required this.value,
     required this.onChanged,
     this.allowNone = true,
-    this.noneLabel = '不指定账户',
+    this.noneLabel = _defaultAccountNoneLabel,
     this.defaultAccountId = noRef,
     this.sheetTitle,
     this.enabled = true,
@@ -624,7 +626,6 @@ class _TallyAccountSelectFieldState
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final selectedAsset = _findSelectedAsset();
     final leading = selectedAsset != null
         ? AssetIconAvatar(
@@ -636,28 +637,21 @@ class _TallyAccountSelectFieldState
             size: 26,
             selected: false,
           )
-        : Container(
-            width: 26,
-            height: 26,
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerHighest,
-              shape: BoxShape.circle,
-            ),
-            alignment: Alignment.center,
-            child: Icon(
-              Icons.account_balance_wallet_outlined,
-              size: 15,
-              color: scheme.onSurfaceVariant,
-            ),
-          );
+        : null;
+    final emptyPlaceholder =
+        !widget.allowNone && widget.noneLabel == _defaultAccountNoneLabel
+        ? '请选择账户'
+        : widget.noneLabel;
 
     return TallySelectField<int?>(
       label: widget.label,
       helperText: widget.helperText,
       leading: leading,
       displayText:
-          selectedAsset?.name ??
-          (widget.allowNone ? widget.noneLabel : '请选择账户'),
+          selectedAsset?.name ?? (widget.allowNone ? widget.noneLabel : null),
+      hintText: selectedAsset == null && !widget.allowNone
+          ? emptyPlaceholder
+          : null,
       enabled: widget.enabled,
       isDense: widget.isDense,
       onCustomTap: widget.enabled ? () => unawaited(_openPicker()) : null,
@@ -763,6 +757,7 @@ List<TallySelectOption<int?>> buildNullableCategorySelectOptions(
       value: null,
       label: noneLabel,
       leading: const _NoneCategoryIcon(),
+      showLeadingInField: false,
     ),
     for (final opt in base)
       TallySelectOption<int?>(

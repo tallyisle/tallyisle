@@ -117,7 +117,10 @@ void main() {
       expect(find.textContaining('建议单设备主力记账'), findsNothing);
       expect(find.textContaining('conflict_*.tally'), findsNothing);
       expect(find.textContaining('22 张业务表'), findsNothing);
+      expect(find.text('云同步配置'), findsOneWidget);
+      expect(find.text('云端自动同步'), findsOneWidget);
       expect(find.text('云端自动备份'), findsOneWidget);
+      expect(find.byKey(const Key('auto_cloud_sync_switch')), findsNothing);
       expect(
         find.byKey(const Key('cloud_backup_keep_count_selector')),
         findsOneWidget,
@@ -343,22 +346,40 @@ void main() {
         );
         expect(find.byKey(const Key('open_s3_config_button')), findsNothing);
 
-        // Unconfigured cloud state disables cloud switches and shows caption, while device rename stays active
+        // Unconfigured cloud state disables all 4 flat 云端自动同步 triggers & 云端自动备份 switch and shows caption, while device rename stays active
+        expect(find.text('云同步配置'), findsOneWidget);
+        expect(find.text('云端自动同步'), findsOneWidget);
+        expect(find.byKey(const Key('auto_cloud_sync_switch')), findsNothing);
         expect(find.text('配置并启用 WebDAV 或 S3 后可开启自动云同步'), findsOneWidget);
-        final autoSyncSwitch = tester.widget<Switch>(
-          find.byKey(const Key('auto_cloud_sync_switch')),
-        );
-        expect(autoSyncSwitch.value, isFalse);
-        expect(autoSyncSwitch.onChanged, isNull);
-        final autoBackupSwitch = tester.widget<Switch>(
-          find.byKey(const Key('auto_backup_switch')),
-        );
-        expect(autoBackupSwitch.value, isFalse);
-        expect(autoBackupSwitch.onChanged, isNull);
-        expect(
-          find.byKey(const Key('cloud_sync_trigger_startup')),
-          findsNothing,
-        );
+        for (final keyName in <String>[
+          'cloud_sync_trigger_startup',
+          'cloud_sync_trigger_exit',
+          'auto_backup_switch',
+        ]) {
+          final sw = tester.widget<Switch>(find.byKey(Key(keyName)));
+          expect(
+            sw.value,
+            isFalse,
+            reason: '$keyName must be false when unconfigured',
+          );
+          expect(
+            sw.onChanged,
+            isNull,
+            reason: '$keyName must be disabled when unconfigured',
+          );
+        }
+        for (final keyName in <String>[
+          'cloud_sync_idle_minutes_selector',
+          'cloud_sync_schedule_interval_selector',
+        ]) {
+          final rowFinder = find.byKey(Key(keyName));
+          expect(rowFinder, findsOneWidget);
+          expect(
+            find.descendant(of: rowFinder, matching: find.text('已关闭')),
+            findsOneWidget,
+          );
+          expect(tester.widget<InkWell>(rowFinder).onTap, isNull);
+        }
 
         // Device rename row remains active and pushes inline without stacking sheets
         final renameRow = find.byKey(const Key('edit_sync_device_name_button'));

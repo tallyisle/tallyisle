@@ -9,7 +9,10 @@ import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/debt/debt_service.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/features/common/catalog_icons.dart';
+import 'package:tallyisle/features/common/tally_account_picker.dart';
 import 'package:tallyisle/features/common/tally_card.dart';
+import 'package:tallyisle/features/common/tally_form_fields.dart';
 import 'package:tallyisle/features/debt/debt_detail_page.dart';
 import 'package:tallyisle/features/debt/debt_page.dart';
 import 'package:tallyisle/features/debt/debt_providers.dart';
@@ -59,15 +62,87 @@ void main() {
       await settle(tester);
 
       expect(find.byKey(const Key('debt_editor_page')), findsOneWidget);
+      final fundingFinder = find.byKey(const Key('debt_funding_selector'));
+      expect(
+        tester.widget<TallyAccountSelectField>(fundingFinder).value,
+        isNull,
+      );
+      expect(
+        find.descendant(
+          of: fundingFinder,
+          matching: find.byType(AssetIconAvatar),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: fundingFinder,
+          matching: find.byIcon(Icons.account_balance_wallet_outlined),
+        ),
+        findsNothing,
+      );
+      expect(find.byIcon(Icons.event), findsNothing);
+      expect(find.byIcon(Icons.event_available), findsNothing);
+
       await tester.enterText(find.byKey(const Key('debt_name_input')), '张三');
       await tester.enterText(
         find.byKey(const Key('debt_principal_input')),
         '300.00',
       );
-      await tester.tap(find.byKey(const Key('debt_funding_selector')));
+      await tester.tap(fundingFinder);
       await settle(tester);
       await tester.tap(find.text('招行现金').last);
       await settle(tester);
+      expect(
+        find.descendant(
+          of: fundingFinder,
+          matching: find.byType(AssetIconAvatar),
+        ),
+        findsOneWidget,
+      );
+
+      // Start date starts empty; saving validates '请选择借款日期'
+      final debtStartDateFinder = find.byKey(const Key('debt_start_date_tile'));
+      await tester.scrollUntilVisible(
+        debtStartDateFinder,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
+      expect(
+        tester.widget<TallyDateFormField>(debtStartDateFinder).valueText,
+        isNull,
+      );
+      expect(find.text('请选择借款日期'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('save_debt_button')));
+      await settle(tester);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('debt_editor_error')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('debt_editor_error'))).data,
+        '请选择借款日期',
+      );
+
+      // Pick start date and save
+      await tester.scrollUntilVisible(
+        debtStartDateFinder,
+        -200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
+      await tester.tap(debtStartDateFinder);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await settle(tester);
+      expect(
+        tester.widget<TallyDateFormField>(debtStartDateFinder).valueText,
+        isNotNull,
+      );
 
       await tester.tap(find.byKey(const Key('save_debt_button')));
       await settle(tester);
@@ -110,6 +185,7 @@ void main() {
       // 3. Record collection of 100.00 + 15.00 interest -> 33.3% progress (CE-DM-07)
       await tester.tap(find.byKey(const Key('debt_action_repay')));
       await settle(tester);
+      expect(find.byIcon(Icons.event), findsNothing);
 
       await tester.enterText(
         find.byKey(const Key('repay_principal_input')),

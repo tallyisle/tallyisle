@@ -7,6 +7,7 @@ import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/tools/wish_service.dart';
+import 'package:tallyisle/features/common/tally_form_fields.dart';
 import 'package:tallyisle/features/notes/notes_page.dart';
 import 'package:tallyisle/features/wishes/wishes_page.dart';
 
@@ -96,6 +97,25 @@ void main() {
       // Add a new wish via editor
       await tester.tap(find.byKey(const Key('add_wish_fab')));
       await settle(tester);
+
+      // Wish icon picker preserves its avatar while target date uses iconless TallyDateFormField
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('wish_icon_picker_trigger')),
+          matching: find.byType(Icon),
+        ),
+        findsWidgets,
+      );
+      expect(find.byKey(const Key('wish_pick_target_date')), findsOneWidget);
+      expect(
+        tester
+            .widget<TallyDateFormField>(
+              find.byKey(const Key('wish_pick_target_date')),
+            )
+            .valueText,
+        isNull,
+      );
+      expect(find.byIcon(Icons.event_outlined), findsNothing);
 
       // Empty content shows validation error inline
       await tester.tap(find.byKey(const Key('save_wish_button')));

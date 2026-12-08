@@ -263,11 +263,12 @@ void main() {
       );
       expect(find.byKey(const Key('mcp_full_access_warning')), findsOneWidget);
 
-      // 4b. Toggle requireAuth OFF (while LAN is off) -> completely hides token text & all 3 buttons!
+      // 4b. Token lives as TallyValueNavRow (`mcp_token_tile`) inside the port parameters card (zero inline token text/buttons in switch card).
+      // Toggling requireAuth OFF (while LAN is off) hides `mcp_token_tile`; toggling back ON restores it.
+      final initialToken = (await tester.runAsync(
+        service.getConfig,
+      ))!.authToken;
       await scrollToKey(tester, const Key('mcp_require_auth_switch'));
-      expect(find.byKey(const Key('mcp_token_value_text')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('mcp_require_auth_switch')));
-      await settle(tester);
       expect(find.byKey(const Key('mcp_token_value_text')), findsNothing);
       expect(
         find.byKey(const Key('mcp_token_visibility_button')),
@@ -278,22 +279,45 @@ void main() {
         find.byKey(const Key('mcp_token_regenerate_button')),
         findsNothing,
       );
+      await scrollToKey(tester, const Key('mcp_token_tile'));
+      expect(find.byKey(const Key('mcp_token_tile')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('mcp_token_tile')),
+          matching: find.text(maskMcpToken(initialToken)),
+        ),
+        findsOneWidget,
+      );
+      // Verify `mcp_token_tile` shares the exact same TallySettingsCard as `mcp_port_tile`
+      final portCard = find.ancestor(
+        of: find.byKey(const Key('mcp_port_tile')),
+        matching: find.byType(TallySettingsCard),
+      );
+      expect(
+        find.descendant(
+          of: portCard,
+          matching: find.byKey(const Key('mcp_token_tile')),
+        ),
+        findsOneWidget,
+      );
+      final authSwitchCard = find.ancestor(
+        of: find.byKey(const Key('mcp_require_auth_switch')),
+        matching: find.byType(TallySettingsCard),
+      );
+      expect(
+        find.descendant(of: authSwitchCard, matching: find.byType(TextButton)),
+        findsNothing,
+      );
 
-      // Toggle requireAuth back ON -> token text & 3 single-line uniform TextButtons reappear!
+      await scrollToKey(tester, const Key('mcp_require_auth_switch'));
       await tester.tap(find.byKey(const Key('mcp_require_auth_switch')));
       await settle(tester);
-      expect(find.byKey(const Key('mcp_token_value_text')), findsOneWidget);
-      final visRect = tester.getRect(
-        find.byKey(const Key('mcp_token_visibility_button')),
-      );
-      final copyRect = tester.getRect(
-        find.byKey(const Key('mcp_token_copy_button')),
-      );
-      final regenRect = tester.getRect(
-        find.byKey(const Key('mcp_token_regenerate_button')),
-      );
-      expect((visRect.center.dy - copyRect.center.dy).abs(), lessThan(1.0));
-      expect((copyRect.center.dy - regenRect.center.dy).abs(), lessThan(1.0));
+      expect(find.byKey(const Key('mcp_token_tile')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('mcp_require_auth_switch')));
+      await settle(tester);
+      await scrollToKey(tester, const Key('mcp_token_tile'));
+      expect(find.byKey(const Key('mcp_token_tile')), findsOneWidget);
 
       // 5. Enable LAN -> forces requireAuth switch locked ON and shows LAN IP selector
       await scrollToKey(tester, const Key('mcp_bind_lan_switch'));
@@ -334,22 +358,59 @@ void main() {
       expect((await tester.runAsync(service.getConfig))!.port, 45120);
       expect(service.currentStatus.port, 45120);
 
-      // 7. Reveal & regenerate token
+      // 7. Open `_McpTokenSheet` via `mcp_token_tile` -> reveal, copy, and confirm regenerate token live
       final oldToken = (await tester.runAsync(service.getConfig))!.authToken;
-      await scrollToKey(tester, const Key('mcp_token_visibility_button'));
+      await scrollToKey(tester, const Key('mcp_token_tile'));
+      await tester.tap(find.byKey(const Key('mcp_token_tile')));
+      await settle(tester);
+      expect(find.byKey(const Key('mcp_token_dialog')), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('mcp_token_value_text'))).data,
+        maskMcpToken(oldToken),
+      );
+      expect(find.text('客户端请求头需携带 Bearer 访问令牌；重置后原令牌立即失效。'), findsOneWidget);
+
       await tester.tap(find.byKey(const Key('mcp_token_visibility_button')));
       await settle(tester);
-      expect(find.text(oldToken), findsAtLeastNWidgets(1));
+      expect(
+        tester.widget<Text>(find.byKey(const Key('mcp_token_value_text'))).data,
+        oldToken,
+      );
 
-      await scrollToKey(tester, const Key('mcp_token_regenerate_button'));
+      await tester.tap(find.byKey(const Key('mcp_token_copy_button')));
+      await settle(tester);
+      expect(copiedText, oldToken);
+      expect(find.text('已复制 访问令牌'), findsOneWidget);
+
       await tester.tap(find.byKey(const Key('mcp_token_regenerate_button')));
       await settle(tester);
+      expect(
+        find.byKey(const Key('mcp_token_regenerate_dialog')),
+        findsOneWidget,
+      );
       await tester.tap(
         find.byKey(const Key('mcp_token_regenerate_confirm_button')),
       );
       await settle(tester);
       final newToken = (await tester.runAsync(service.getConfig))!.authToken;
       expect(newToken, isNot(equals(oldToken)));
+      expect(
+        tester.widget<Text>(find.byKey(const Key('mcp_token_value_text'))).data,
+        newToken,
+      );
+
+      Navigator.of(
+        tester.element(find.byKey(const Key('mcp_token_dialog'))),
+      ).pop();
+      await settle(tester);
+      expect(find.byKey(const Key('mcp_token_dialog')), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('mcp_token_tile')),
+          matching: find.text(maskMcpToken(newToken)),
+        ),
+        findsOneWidget,
+      );
 
       // 8. Copy default client config JSON ('http' + selected NIC '10.0.1.25')
       await scrollToKey(tester, const Key('mcp_copy_client_config_button'));
@@ -451,18 +512,26 @@ void main() {
           expect(tester.takeException(), isNull);
 
           final listFinder = find.byKey(const Key('mcp_settings_list'));
-          await scrollToKey(tester, const Key('mcp_token_visibility_button'));
-          final vis360 = tester.getRect(
+          await scrollToKey(tester, const Key('mcp_token_tile'));
+          expect(find.byKey(const Key('mcp_token_tile')), findsOneWidget);
+          expect(find.byKey(const Key('mcp_token_value_text')), findsNothing);
+
+          // Open adaptive `_McpTokenSheet` and verify zero overflow (masked + revealed) at 360x640 & 960x800
+          await tester.tap(find.byKey(const Key('mcp_token_tile')));
+          await settle(tester);
+          expect(tester.takeException(), isNull);
+          expect(find.byKey(const Key('mcp_token_dialog')), findsOneWidget);
+          await tester.tap(
             find.byKey(const Key('mcp_token_visibility_button')),
           );
-          final copy360 = tester.getRect(
-            find.byKey(const Key('mcp_token_copy_button')),
-          );
-          final regen360 = tester.getRect(
-            find.byKey(const Key('mcp_token_regenerate_button')),
-          );
-          expect((vis360.center.dy - copy360.center.dy).abs(), lessThan(1.0));
-          expect((copy360.center.dy - regen360.center.dy).abs(), lessThan(1.0));
+          await settle(tester);
+          expect(tester.takeException(), isNull);
+          Navigator.of(
+            tester.element(find.byKey(const Key('mcp_token_dialog'))),
+          ).pop();
+          await settle(tester);
+          expect(find.byKey(const Key('mcp_token_dialog')), findsNothing);
+
           for (var step = 0; step < 7; step++) {
             await tester.drag(listFinder, const Offset(0, -260));
             await tester.pump(const Duration(milliseconds: 50));
@@ -574,6 +643,22 @@ void main() {
       await navKey.currentState!.maybePop();
       await settle(tester);
       expect(find.byKey(const Key('mcp_port_input')), findsNothing);
+      expect(find.byKey(const Key('mcp_settings_page')), findsOneWidget);
+      expect(navKey.currentState!.canPop(), isTrue);
+
+      // Open token sheet at 320px @ 1.8x -> reveal & system back pops sheet without closing McpSettingsPage
+      await scrollToKey(tester, const Key('mcp_token_tile'));
+      await tester.tap(find.byKey(const Key('mcp_token_tile')));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('mcp_token_dialog')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('mcp_token_visibility_button')));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      await navKey.currentState!.maybePop();
+      await settle(tester);
+      expect(find.byKey(const Key('mcp_token_dialog')), findsNothing);
       expect(find.byKey(const Key('mcp_settings_page')), findsOneWidget);
       expect(navKey.currentState!.canPop(), isTrue);
 

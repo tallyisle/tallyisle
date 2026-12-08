@@ -203,6 +203,7 @@ class TallySelectOption<T> {
     required this.label,
     this.subtitle,
     this.leading,
+    this.showLeadingInField = true,
     this.searchKeywords,
     this.enabled = true,
     this.optionKey,
@@ -212,6 +213,7 @@ class TallySelectOption<T> {
   final String label;
   final String? subtitle;
   final Widget? leading;
+  final bool showLeadingInField;
   final String? searchKeywords;
   final bool enabled;
   final Key? optionKey;
@@ -297,7 +299,11 @@ class TallySelectField<T> extends StatelessWidget {
     final hasHelper =
         !hasError && helperText != null && helperText!.trim().isNotEmpty;
     final interactive = enabled && (onChanged != null || onCustomTap != null);
-    final effectiveLeading = leading ?? selectedOption?.leading;
+    final effectiveLeading =
+        leading ??
+        ((selectedOption != null && selectedOption.showLeadingInField)
+            ? selectedOption.leading
+            : null);
 
     final densityDy = theme.visualDensity.baseSizeAdjustment.dy;
     final minHeight = hasLabel
@@ -399,6 +405,205 @@ class TallySelectField<T> extends StatelessWidget {
                     ],
                   ),
                 ),
+                const SizedBox(width: 4),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 20,
+                  color: chevronColor,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (!hasError && !hasHelper) {
+      return fieldBox;
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        fieldBox,
+        Padding(
+          padding: const EdgeInsets.only(left: 14, right: 14, top: 6),
+          child: Text(
+            hasError ? errorText! : helperText!,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: hasError ? scheme.error : scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Borderless 12dp tonal date/time selector field matching [TallySelectField]
+/// height, padding, and typography, with zero decorative leading icon and an
+/// optional inline clear action.
+class TallyDateFormField extends StatelessWidget {
+  const TallyDateFormField({
+    super.key,
+    required this.label,
+    this.valueText,
+    this.valueTextKey,
+    this.placeholder = '请选择',
+    this.onTap,
+    this.onClear,
+    this.clearButtonKey,
+    this.clearTooltip = '清除',
+    this.helperText,
+    this.errorText,
+    this.enabled = true,
+    this.isDense = false,
+  });
+
+  final String label;
+  final String? valueText;
+  final Key? valueTextKey;
+  final String placeholder;
+  final VoidCallback? onTap;
+  final VoidCallback? onClear;
+  final Key? clearButtonKey;
+  final String clearTooltip;
+  final String? helperText;
+  final String? errorText;
+  final bool enabled;
+  final bool isDense;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDesktop = DesktopAdaptive.isDesktop(context);
+    final hasLabel = label.trim().isNotEmpty;
+    final hasValue = valueText != null && valueText!.isNotEmpty;
+    final resolvedText = hasValue ? valueText! : placeholder;
+    final isPlaceholder = !hasValue;
+    final hasError = errorText != null && errorText!.trim().isNotEmpty;
+    final hasHelper =
+        !hasError && helperText != null && helperText!.trim().isNotEmpty;
+    final interactive = enabled && onTap != null;
+    final showClear = enabled && hasValue && onClear != null;
+
+    final densityDy = theme.visualDensity.baseSizeAdjustment.dy;
+    final minHeight = hasLabel
+        ? (isDense
+              ? (isDesktop ? 42.0 : 40.0)
+              : math.max(44.0, (isDesktop ? 56.0 : 54.0) + densityDy))
+        : (isDense
+              ? (isDesktop ? 38.0 : 36.0)
+              : math.max(36.0, (isDesktop ? 40.0 : 38.0) + densityDy));
+
+    final fillColor = enabled
+        ? tallyNestedSurfaceColor(scheme)
+        : scheme.onSurface.withValues(alpha: 0.05);
+
+    final labelColor = !enabled
+        ? scheme.onSurface.withValues(alpha: 0.38)
+        : (hasError ? scheme.error : scheme.onSurfaceVariant);
+
+    final valueColor = !enabled
+        ? scheme.onSurface.withValues(alpha: 0.38)
+        : (isPlaceholder ? scheme.onSurfaceVariant : scheme.onSurface);
+
+    final chevronColor = !enabled
+        ? scheme.onSurface.withValues(alpha: 0.38)
+        : scheme.onSurfaceVariant;
+
+    const hPad = 12.0;
+    final vPad = hasLabel
+        ? (isDense
+              ? 4.0
+              : math.max(4.0, (isDesktop ? 8.0 : 7.0) + densityDy / 2.0))
+        : (isDense
+              ? 6.0
+              : math.max(5.0, (isDesktop ? 8.0 : 7.0) + densityDy / 2.0));
+
+    final fieldBox = Material(
+      color: fillColor,
+      elevation: 0,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
+        side: hasError
+            ? BorderSide(color: scheme.error, width: 1.2)
+            : BorderSide.none,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
+        onTap: interactive
+            ? () {
+                FocusManager.instance.primaryFocus?.unfocus();
+                onTap!();
+              }
+            : null,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: minHeight),
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: hPad, vertical: vPad),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (hasLabel) ...[
+                        Text(
+                          label,
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            height: 1.15,
+                            color: labelColor,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                      ],
+                      Text(
+                        resolvedText,
+                        key: valueTextKey,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style:
+                            (isDense
+                                    ? theme.textTheme.bodyMedium
+                                    : theme.textTheme.bodyLarge)
+                                ?.copyWith(height: 1.25, color: valueColor),
+                      ),
+                    ],
+                  ),
+                ),
+                if (showClear) ...[
+                  const SizedBox(width: 2),
+                  IconButton(
+                    key: clearButtonKey,
+                    tooltip: clearTooltip,
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 28,
+                      minHeight: 28,
+                    ),
+                    style: const ButtonStyle(
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    icon: Icon(
+                      Icons.clear_rounded,
+                      size: 18,
+                      color: chevronColor,
+                    ),
+                    onPressed: onClear,
+                  ),
+                ],
                 const SizedBox(width: 4),
                 Icon(
                   Icons.keyboard_arrow_down_rounded,

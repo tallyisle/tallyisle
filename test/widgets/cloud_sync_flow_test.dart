@@ -374,11 +374,15 @@ void main() {
         findsOneWidget,
       );
 
-      // 3. Toggle 自动多端同步 inside strategy sheet, close sheet, and tap 立即同步 -> pushes r1 to S3 AND auto-archives initial 24h .tally backup
-      final autoSwitch = find.byKey(const Key('auto_cloud_sync_switch'));
-      await tester.ensureVisible(autoSwitch);
+      // 3. Enable startup cloud auto-sync inside strategy sheet (flat 云端自动同步 section, no legacy master switch),
+      // close sheet, and tap 立即同步 -> pushes r1 to S3 AND auto-archives initial 24h .tally backup
+      expect(find.text('云同步配置'), findsOneWidget);
+      expect(find.text('云端自动同步'), findsOneWidget);
+      expect(find.byKey(const Key('auto_cloud_sync_switch')), findsNothing);
+      final startupSwitch = find.byKey(const Key('cloud_sync_trigger_startup'));
+      await tester.ensureVisible(startupSwitch);
       await settle(tester);
-      await tester.tap(autoSwitch);
+      await tester.tap(startupSwitch);
       await settle(tester);
       Navigator.of(
         tester.element(find.byKey(const Key('backup_strategy_sheet'))),
@@ -739,44 +743,65 @@ void main() {
       await settle(tester);
       expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
 
-      // 1. Verify master auto_cloud_sync_switch defaults to false and hides cloud sub-triggers; local triggers default to off
-      expect(
-        tester
-            .widget<Switch>(find.byKey(const Key('auto_cloud_sync_switch')))
-            .value,
-        isFalse,
+      // 1. Verify 云同步配置 (3 pure nav rows) + flat symmetrical 云端自动同步 (all 4 triggers visible, enabled, and default off; no legacy master switch); local triggers default to off
+      expect(find.text('云同步配置'), findsOneWidget);
+      expect(find.text('云端自动同步'), findsOneWidget);
+      expect(find.text('云端自动备份'), findsOneWidget);
+      expect(find.text('本地自动备份'), findsOneWidget);
+      expect(find.byKey(const Key('auto_cloud_sync_switch')), findsNothing);
+
+      final cloudConfigCard = find.ancestor(
+        of: find.byKey(const Key('cloud_backend_selector')),
+        matching: find.byType(Card),
       );
-      expect(find.byKey(const Key('cloud_sync_trigger_startup')), findsNothing);
-      expect(find.byKey(const Key('cloud_sync_trigger_exit')), findsNothing);
       expect(
-        find.byKey(const Key('cloud_sync_idle_minutes_selector')),
+        find.descendant(
+          of: cloudConfigCard,
+          matching: find.byKey(const Key('open_s3_config_button')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: cloudConfigCard,
+          matching: find.byKey(const Key('edit_sync_device_name_button')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: cloudConfigCard, matching: find.byType(Switch)),
         findsNothing,
       );
-      expect(
-        find.byKey(const Key('cloud_sync_schedule_interval_selector')),
-        findsNothing,
-      );
+
       for (final keyName in <String>[
+        'cloud_sync_trigger_startup',
+        'cloud_sync_trigger_exit',
         'local_backup_trigger_startup',
         'local_backup_trigger_exit',
       ]) {
         final sw = tester.widget<Switch>(find.byKey(Key(keyName)));
         expect(sw.value, isFalse, reason: '$keyName must default to false');
+        expect(
+          sw.onChanged,
+          isNotNull,
+          reason: '$keyName must be enabled when S3 is configured',
+        );
       }
-      expect(
-        find.descendant(
-          of: find.byKey(const Key('local_backup_idle_minutes_selector')),
-          matching: find.text('已关闭'),
-        ),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(
-          of: find.byKey(const Key('local_backup_schedule_interval_selector')),
-          matching: find.text('已关闭'),
-        ),
-        findsOneWidget,
-      );
+      for (final keyName in <String>[
+        'cloud_sync_idle_minutes_selector',
+        'cloud_sync_schedule_interval_selector',
+        'local_backup_idle_minutes_selector',
+        'local_backup_schedule_interval_selector',
+      ]) {
+        expect(
+          find.descendant(
+            of: find.byKey(Key(keyName)),
+            matching: find.text('已关闭'),
+          ),
+          findsOneWidget,
+          reason: '$keyName must default to 已关闭',
+        );
+      }
 
       Future<void> scrollAndTap(Key key) async {
         final finder = find.byKey(key);
@@ -796,23 +821,9 @@ void main() {
         await settle(tester);
       }
 
-      // 2. Enable master auto_cloud_sync_switch -> reveals cloud sub-triggers, then configure all 4 cloud sync triggers (10 分钟 + 6 小时)
-      await scrollAndTap(const Key('auto_cloud_sync_switch'));
-      expect(
-        find.byKey(const Key('cloud_sync_trigger_startup')),
-        findsOneWidget,
-      );
-      expect(find.byKey(const Key('cloud_sync_trigger_exit')), findsOneWidget);
-      if (!tester
-          .widget<Switch>(find.byKey(const Key('cloud_sync_trigger_startup')))
-          .value) {
-        await scrollAndTap(const Key('cloud_sync_trigger_startup'));
-      }
-      if (!tester
-          .widget<Switch>(find.byKey(const Key('cloud_sync_trigger_exit')))
-          .value) {
-        await scrollAndTap(const Key('cloud_sync_trigger_exit'));
-      }
+      // 2. Directly configure all 4 cloud sync triggers (startup, exit, 10 分钟, 6 小时) in flat 云端自动同步 section
+      await scrollAndTap(const Key('cloud_sync_trigger_startup'));
+      await scrollAndTap(const Key('cloud_sync_trigger_exit'));
       await selectInlineOption(
         const Key('cloud_sync_idle_minutes_selector'),
         '10 分钟',
@@ -868,25 +879,50 @@ void main() {
       expect(savedLocal.scheduleIntervalMinutes, 720);
       expect(savedLocal.hasAnyTrigger, isTrue);
 
-      // 4. Master auto_cloud_sync_switch turns off all 4 cloud sync triggers cleanly and hides sub-triggers while leaving local policy intact
-      await scrollAndTap(const Key('auto_cloud_sync_switch'));
-      final afterMasterOff = (await tester.runAsync(
+      // 4. Turn off all 4 cloud sync triggers directly -> derived autoSyncEnabled becomes false while rows stay visible and local policy stays intact
+      await scrollAndTap(const Key('cloud_sync_trigger_startup'));
+      await scrollAndTap(const Key('cloud_sync_trigger_exit'));
+      await selectInlineOption(
+        const Key('cloud_sync_idle_minutes_selector'),
+        '已关闭',
+      );
+      await selectInlineOption(
+        const Key('cloud_sync_schedule_interval_selector'),
+        '已关闭',
+      );
+      final afterAllOff = (await tester.runAsync(
         service.getCloudSyncSettings,
       ))!;
-      expect(afterMasterOff.autoSyncEnabled, isFalse);
-      expect(afterMasterOff.syncOnStartup, isFalse);
-      expect(afterMasterOff.syncOnExit, isFalse);
-      expect(afterMasterOff.syncOnIdle, isFalse);
-      expect(afterMasterOff.syncOnSchedule, isFalse);
-      expect(find.byKey(const Key('cloud_sync_trigger_startup')), findsNothing);
-      expect(find.byKey(const Key('cloud_sync_trigger_exit')), findsNothing);
+      expect(afterAllOff.autoSyncEnabled, isFalse);
+      expect(afterAllOff.syncOnStartup, isFalse);
+      expect(afterAllOff.syncOnExit, isFalse);
+      expect(afterAllOff.syncOnIdle, isFalse);
+      expect(afterAllOff.syncOnSchedule, isFalse);
       expect(
-        find.byKey(const Key('cloud_sync_idle_minutes_selector')),
-        findsNothing,
+        tester
+            .widget<Switch>(find.byKey(const Key('cloud_sync_trigger_startup')))
+            .value,
+        isFalse,
       );
       expect(
-        find.byKey(const Key('cloud_sync_schedule_interval_selector')),
-        findsNothing,
+        tester
+            .widget<Switch>(find.byKey(const Key('cloud_sync_trigger_exit')))
+            .value,
+        isFalse,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('cloud_sync_idle_minutes_selector')),
+          matching: find.text('已关闭'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('cloud_sync_schedule_interval_selector')),
+          matching: find.text('已关闭'),
+        ),
+        findsOneWidget,
       );
 
       final localStillOn = (await tester.runAsync(

@@ -518,12 +518,15 @@ void main() {
       await tester.tap(saveBtnB);
       await _settle(tester);
 
-      // Enable automatic multi-device cloud sync on Device B (`auto_cloud_sync_switch`) right on strategy root.
+      // Enable startup/window-focus auto-sync on Device B (`cloud_sync_trigger_startup`) right on strategy root.
       expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
-      final autoSyncSwitchB = find.byKey(const Key('auto_cloud_sync_switch'));
-      await tester.ensureVisible(autoSyncSwitchB);
+      expect(find.byKey(const Key('auto_cloud_sync_switch')), findsNothing);
+      final startupSyncSwitchB = find.byKey(
+        const Key('cloud_sync_trigger_startup'),
+      );
+      await tester.ensureVisible(startupSyncSwitchB);
       await _settle(tester);
-      await tester.tap(autoSyncSwitchB);
+      await tester.tap(startupSyncSwitchB);
       await _settle(tester);
       expect(
         find.byKey(const Key('backup_strategy_sheet_done_button')),

@@ -447,16 +447,6 @@ class _BackupPageState extends ConsumerState<BackupPage>
     }
   }
 
-  Future<void> _toggleAutoSync(bool value) async {
-    try {
-      final service = await ref.read(tallyBackupServiceProvider.future);
-      await service.setAutoSyncEnabled(value);
-      ref.invalidate(cloudSyncSettingsProvider);
-    } catch (e) {
-      _showMessage(safeMessage(e));
-    }
-  }
-
   Future<void> _updateCloudSyncTriggers({
     bool? syncOnStartup,
     bool? syncOnExit,
@@ -1331,7 +1321,6 @@ class _BackupPageState extends ConsumerState<BackupPage>
         onToggleIncludeAttachments: _toggleIncludeAttachments,
         onUpdateQuickEntryVisibility: _updateQuickEntryVisibility,
         onSaveSyncDeviceName: _saveSyncDeviceName,
-        onToggleAutoSync: _toggleAutoSync,
         onUpdateCloudSyncTriggers: _updateCloudSyncTriggers,
         onUpdateLocalAutoBackupPolicy: _updateLocalAutoBackupPolicy,
         onToggleAutoBackup: _toggleAutoBackup,
@@ -2407,7 +2396,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
     required this.onToggleIncludeAttachments,
     required this.onUpdateQuickEntryVisibility,
     required this.onSaveSyncDeviceName,
-    required this.onToggleAutoSync,
     required this.onUpdateCloudSyncTriggers,
     required this.onUpdateLocalAutoBackupPolicy,
     required this.onToggleAutoBackup,
@@ -2424,7 +2412,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
   final Future<void> Function({bool? showHome, bool? showMe})
   onUpdateQuickEntryVisibility;
   final Future<bool> Function(String nextName) onSaveSyncDeviceName;
-  final Future<void> Function(bool value) onToggleAutoSync;
   final Future<void> Function({
     bool? syncOnStartup,
     bool? syncOnExit,
@@ -2501,8 +2488,6 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
     final activeCloudKeepCount = rawCloudKeepCount > 0
         ? rawCloudKeepCount
         : defaultWebDavKeepCount;
-    final showCloudSubTriggers =
-        isActiveCloudReady && syncSettings.autoSyncEnabled;
 
     return TallyInlineStackModal(
       key: const Key('backup_strategy_sheet'),
@@ -2546,21 +2531,181 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
           ),
           const SizedBox(height: 16),
 
-          // 2. 云同步
+          // 2. 云同步配置
+          TallySettingsSection(
+            title: '云同步配置',
+            children: [
+              TallyValueNavRow(
+                rowKey: const Key('cloud_backend_selector'),
+                title: '云存储服务',
+                value: activeBackend.displayLabel,
+                enabled: !effectiveBusy,
+                subPageBuilder: (_) => TallyInlineSubPage(
+                  id: 'cloud-backend',
+                  title: '云存储服务',
+                  builder: (_) => Consumer(
+                    builder: (context, ref, _) {
+                      final liveDav = ref
+                          .watch(webDavConfigProvider)
+                          .maybeWhen(
+                            data: (c) => c,
+                            orElse: WebDavConfig.unconfigured,
+                          );
+                      final liveSync = _readSyncSettings(ref, liveDav);
+                      return TallyOptionListPage<CloudBackendType>(
+                        selectedValue: liveSync.backend,
+                        options: [
+                          for (final backend in CloudBackendType.values)
+                            TallyOptionItem<CloudBackendType>(
+                              key: Key(
+                                'cloud_backend_option_${backend.wireValue}',
+                              ),
+                              value: backend,
+                              label: backend.displayLabel,
+                            ),
+                        ],
+                        onSelected: onSelectCloudBackend,
+                      );
+                    },
+                  ),
+                ),
+              ),
+              if (activeBackend == CloudBackendType.webdav)
+                TallyValueNavRow(
+                  rowKey: const Key('open_webdav_config_button'),
+                  title: 'WebDAV 服务器配置',
+                  value: davConfig.isConfigured ? '已配置' : '待配置',
+                  valueTone: davConfig.isConfigured
+                      ? TallyValueTone.primary
+                      : TallyValueTone.warning,
+                  enabled: !effectiveBusy,
+                  subPageBuilder: (_) {
+                    final formKey = GlobalKey<WebDavConfigFormBodyState>();
+                    return TallyInlineSubPage(
+                      id: 'webdav-config',
+                      title: 'WebDAV 服务器配置',
+                      actions: [
+                        if (davConfig.isConfigured)
+                          TextButton(
+                            key: const Key('webdav_clear_config_button'),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                              ),
+                            ),
+                            onPressed: () =>
+                                formKey.currentState?.handleClear(),
+                            child: const Text('清除配置'),
+                          ),
+                      ],
+                      builder: (_) => WebDavConfigFormBody(
+                        key: formKey,
+                        initialConfig: davConfig,
+                        embeddedInModal: true,
+                        onConfigChanged: onCloudConfigChanged,
+                      ),
+                    );
+                  },
+                ),
+              if (activeBackend == CloudBackendType.s3)
+                TallyValueNavRow(
+                  rowKey: const Key('open_s3_config_button'),
+                  title: 'S3 对象存储配置',
+                  value: s3Config.isConfigured ? '已配置' : '待配置',
+                  valueTone: s3Config.isConfigured
+                      ? TallyValueTone.primary
+                      : TallyValueTone.warning,
+                  enabled: !effectiveBusy,
+                  subPageBuilder: (_) {
+                    final formKey = GlobalKey<S3ConfigFormBodyState>();
+                    return TallyInlineSubPage(
+                      id: 's3-config',
+                      title: 'S3 对象存储配置',
+                      actions: [
+                        if (s3Config.isConfigured)
+                          TextButton(
+                            key: const Key('s3_clear_config_button'),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                              ),
+                            ),
+                            onPressed: () =>
+                                formKey.currentState?.handleClear(),
+                            child: const Text('清除配置'),
+                          ),
+                      ],
+                      builder: (_) => S3ConfigFormBody(
+                        key: formKey,
+                        initialConfig: s3Config,
+                        embeddedInModal: true,
+                        onConfigChanged: onCloudConfigChanged,
+                      ),
+                    );
+                  },
+                ),
+              KeyedSubtree(
+                key: const Key('cloud_sync_device_name_row'),
+                child: TallyValueNavRow(
+                  rowKey: const Key('edit_sync_device_name_button'),
+                  title: '本机设备标识',
+                  value: syncSettings.deviceName,
+                  enabled: !effectiveBusy,
+                  subPageBuilder: (_) => TallyInlineSubPage(
+                    id: 'rename-device',
+                    title: '修改本机设备标识',
+                    builder: (_) => _RenameSyncDeviceSubPage(
+                      initialName: syncSettings.deviceName,
+                      onSave: onSaveSyncDeviceName,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+
+          // 3. 云端自动同步
           TallySettingsSection.cards(
-            title: '云同步',
+            title: '云端自动同步',
             caption: !isActiveCloudReady ? '配置并启用 WebDAV 或 S3 后可开启自动云同步' : null,
             cards: [
               TallySettingsCard(
                 children: [
+                  TallySwitchRow(
+                    switchKey: const Key('cloud_sync_trigger_startup'),
+                    title: '启动 / 窗口激活时自动同步',
+                    value: isActiveCloudReady && syncSettings.syncOnStartup,
+                    enabled: !effectiveBusy && isActiveCloudReady,
+                    onChanged: !effectiveBusy && isActiveCloudReady
+                        ? (v) => onUpdateCloudSyncTriggers(syncOnStartup: v)
+                        : null,
+                  ),
+                  TallySwitchRow(
+                    switchKey: const Key('cloud_sync_trigger_exit'),
+                    title: '退出 / 切入后台时自动同步',
+                    value: isActiveCloudReady && syncSettings.syncOnExit,
+                    enabled: !effectiveBusy && isActiveCloudReady,
+                    onChanged: !effectiveBusy && isActiveCloudReady
+                        ? (v) => onUpdateCloudSyncTriggers(syncOnExit: v)
+                        : null,
+                  ),
+                ],
+              ),
+              TallySettingsCard(
+                children: [
                   TallyValueNavRow(
-                    rowKey: const Key('cloud_backend_selector'),
-                    title: '云存储服务',
-                    value: activeBackend.displayLabel,
-                    enabled: !effectiveBusy,
+                    rowKey: const Key('cloud_sync_idle_minutes_selector'),
+                    title: '记账变更静置后自动同步',
+                    value: (isActiveCloudReady && syncSettings.syncOnIdle)
+                        ? '${syncSettings.idleMinutes} 分钟'
+                        : '已关闭',
+                    enabled: !effectiveBusy && isActiveCloudReady,
                     subPageBuilder: (_) => TallyInlineSubPage(
-                      id: 'cloud-backend',
-                      title: '云存储服务',
+                      id: 'cloud-sync-idle',
+                      title: '记账变更静置后自动同步',
                       builder: (_) => Consumer(
                         builder: (context, ref, _) {
                           final liveDav = ref
@@ -2570,271 +2715,101 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
                                 orElse: WebDavConfig.unconfigured,
                               );
                           final liveSync = _readSyncSettings(ref, liveDav);
-                          return TallyOptionListPage<CloudBackendType>(
-                            selectedValue: liveSync.backend,
+                          final options = <int>{
+                            ...autoIdleMinutesChoices,
+                            liveSync.idleMinutes,
+                          }.toList()..sort();
+                          return TallyOptionListPage<int?>(
+                            selectedValue: liveSync.syncOnIdle
+                                ? liveSync.idleMinutes
+                                : null,
                             options: [
-                              for (final backend in CloudBackendType.values)
-                                TallyOptionItem<CloudBackendType>(
-                                  key: Key(
-                                    'cloud_backend_option_${backend.wireValue}',
-                                  ),
-                                  value: backend,
-                                  label: backend.displayLabel,
-                                ),
+                              const TallyOptionItem<int?>(
+                                value: null,
+                                label: '已关闭',
+                              ),
+                              for (final m in options)
+                                TallyOptionItem<int?>(value: m, label: '$m 分钟'),
                             ],
-                            onSelected: onSelectCloudBackend,
+                            onSelected: (val) {
+                              if (val == null) {
+                                onUpdateCloudSyncTriggers(syncOnIdle: false);
+                              } else {
+                                onUpdateCloudSyncTriggers(
+                                  syncOnIdle: true,
+                                  idleMinutes: val,
+                                );
+                              }
+                            },
                           );
                         },
                       ),
                     ),
                   ),
-                  if (activeBackend == CloudBackendType.webdav)
-                    TallyValueNavRow(
-                      rowKey: const Key('open_webdav_config_button'),
-                      title: 'WebDAV 服务器配置',
-                      value: davConfig.isConfigured ? '已配置' : '待配置',
-                      valueTone: davConfig.isConfigured
-                          ? TallyValueTone.primary
-                          : TallyValueTone.warning,
-                      enabled: !effectiveBusy,
-                      subPageBuilder: (_) {
-                        final formKey = GlobalKey<WebDavConfigFormBodyState>();
-                        return TallyInlineSubPage(
-                          id: 'webdav-config',
-                          title: 'WebDAV 服务器配置',
-                          actions: [
-                            if (davConfig.isConfigured)
-                              TextButton(
-                                key: const Key('webdav_clear_config_button'),
-                                style: TextButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                  ),
-                                ),
-                                onPressed: () =>
-                                    formKey.currentState?.handleClear(),
-                                child: const Text('清除配置'),
-                              ),
-                          ],
-                          builder: (_) => WebDavConfigFormBody(
-                            key: formKey,
-                            initialConfig: davConfig,
-                            embeddedInModal: true,
-                            onConfigChanged: onCloudConfigChanged,
-                          ),
-                        );
-                      },
-                    ),
-                  if (activeBackend == CloudBackendType.s3)
-                    TallyValueNavRow(
-                      rowKey: const Key('open_s3_config_button'),
-                      title: 'S3 对象存储配置',
-                      value: s3Config.isConfigured ? '已配置' : '待配置',
-                      valueTone: s3Config.isConfigured
-                          ? TallyValueTone.primary
-                          : TallyValueTone.warning,
-                      enabled: !effectiveBusy,
-                      subPageBuilder: (_) {
-                        final formKey = GlobalKey<S3ConfigFormBodyState>();
-                        return TallyInlineSubPage(
-                          id: 's3-config',
-                          title: 'S3 对象存储配置',
-                          actions: [
-                            if (s3Config.isConfigured)
-                              TextButton(
-                                key: const Key('s3_clear_config_button'),
-                                style: TextButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                  ),
-                                ),
-                                onPressed: () =>
-                                    formKey.currentState?.handleClear(),
-                                child: const Text('清除配置'),
-                              ),
-                          ],
-                          builder: (_) => S3ConfigFormBody(
-                            key: formKey,
-                            initialConfig: s3Config,
-                            embeddedInModal: true,
-                            onConfigChanged: onCloudConfigChanged,
-                          ),
-                        );
-                      },
-                    ),
-                  if (showCloudSubTriggers) ...[
-                    TallyValueNavRow(
-                      rowKey: const Key('cloud_sync_idle_minutes_selector'),
-                      title: '记账变更静置后自动同步',
-                      value: syncSettings.syncOnIdle
-                          ? '${syncSettings.idleMinutes} 分钟'
-                          : '已关闭',
-                      enabled: !effectiveBusy && isActiveCloudReady,
-                      subPageBuilder: (_) => TallyInlineSubPage(
-                        id: 'cloud-sync-idle',
-                        title: '记账变更静置后自动同步',
-                        builder: (_) => Consumer(
-                          builder: (context, ref, _) {
-                            final liveDav = ref
-                                .watch(webDavConfigProvider)
-                                .maybeWhen(
-                                  data: (c) => c,
-                                  orElse: WebDavConfig.unconfigured,
-                                );
-                            final liveSync = _readSyncSettings(ref, liveDav);
-                            final options = <int>{
-                              ...autoIdleMinutesChoices,
-                              liveSync.idleMinutes,
-                            }.toList()..sort();
-                            return TallyOptionListPage<int?>(
-                              selectedValue: liveSync.syncOnIdle
-                                  ? liveSync.idleMinutes
-                                  : null,
-                              options: [
-                                const TallyOptionItem<int?>(
-                                  value: null,
-                                  label: '已关闭',
-                                ),
-                                for (final m in options)
-                                  TallyOptionItem<int?>(
-                                    value: m,
-                                    label: '$m 分钟',
-                                  ),
-                              ],
-                              onSelected: (val) {
-                                if (val == null) {
-                                  onUpdateCloudSyncTriggers(syncOnIdle: false);
-                                } else {
-                                  onUpdateCloudSyncTriggers(
-                                    syncOnIdle: true,
-                                    idleMinutes: val,
-                                  );
-                                }
-                              },
-                            );
-                          },
-                        ),
-                      ),
-                    ),
-                    TallyValueNavRow(
-                      rowKey: const Key(
-                        'cloud_sync_schedule_interval_selector',
-                      ),
-                      title: '定时周期自动同步',
-                      value: syncSettings.syncOnSchedule
-                          ? _formatIntervalMinutes(
-                              syncSettings.scheduleIntervalMinutes,
-                            )
-                          : '已关闭',
-                      enabled: !effectiveBusy && isActiveCloudReady,
-                      subPageBuilder: (_) => TallyInlineSubPage(
-                        id: 'cloud-sync-schedule',
-                        title: '定时周期自动同步',
-                        builder: (_) => Consumer(
-                          builder: (context, ref, _) {
-                            final liveDav = ref
-                                .watch(webDavConfigProvider)
-                                .maybeWhen(
-                                  data: (c) => c,
-                                  orElse: WebDavConfig.unconfigured,
-                                );
-                            final liveSync = _readSyncSettings(ref, liveDav);
-                            final options = <int>{
-                              ...cloudScheduleIntervalMinutesChoices,
-                              liveSync.scheduleIntervalMinutes,
-                            }.toList()..sort();
-                            return TallyOptionListPage<int?>(
-                              selectedValue: liveSync.syncOnSchedule
-                                  ? liveSync.scheduleIntervalMinutes
-                                  : null,
-                              options: [
-                                const TallyOptionItem<int?>(
-                                  value: null,
-                                  label: '已关闭',
-                                ),
-                                for (final m in options)
-                                  TallyOptionItem<int?>(
-                                    value: m,
-                                    label: _formatIntervalMinutes(m),
-                                  ),
-                              ],
-                              onSelected: (val) {
-                                if (val == null) {
-                                  onUpdateCloudSyncTriggers(
-                                    syncOnSchedule: false,
-                                  );
-                                } else {
-                                  onUpdateCloudSyncTriggers(
-                                    syncOnSchedule: true,
-                                    scheduleIntervalMinutes: val,
-                                  );
-                                }
-                              },
-                            );
-                          },
-                        ),
-                      ),
-                    ),
-                  ],
-                  KeyedSubtree(
-                    key: const Key('cloud_sync_device_name_row'),
-                    child: TallyValueNavRow(
-                      rowKey: const Key('edit_sync_device_name_button'),
-                      title: '本机设备标识',
-                      value: syncSettings.deviceName,
-                      enabled: !effectiveBusy,
-                      subPageBuilder: (_) => TallyInlineSubPage(
-                        id: 'rename-device',
-                        title: '修改本机设备标识',
-                        builder: (_) => _RenameSyncDeviceSubPage(
-                          initialName: syncSettings.deviceName,
-                          onSave: onSaveSyncDeviceName,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              TallySettingsCard(
-                children: [
-                  TallySwitchRow(
-                    switchKey: const Key('auto_cloud_sync_switch'),
-                    title: '自动多端同步策略',
-                    value: showCloudSubTriggers,
+                  TallyValueNavRow(
+                    rowKey: const Key('cloud_sync_schedule_interval_selector'),
+                    title: '定时周期自动同步',
+                    value: (isActiveCloudReady && syncSettings.syncOnSchedule)
+                        ? _formatIntervalMinutes(
+                            syncSettings.scheduleIntervalMinutes,
+                          )
+                        : '已关闭',
                     enabled: !effectiveBusy && isActiveCloudReady,
-                    onChanged: !effectiveBusy && isActiveCloudReady
-                        ? onToggleAutoSync
-                        : null,
+                    subPageBuilder: (_) => TallyInlineSubPage(
+                      id: 'cloud-sync-schedule',
+                      title: '定时周期自动同步',
+                      builder: (_) => Consumer(
+                        builder: (context, ref, _) {
+                          final liveDav = ref
+                              .watch(webDavConfigProvider)
+                              .maybeWhen(
+                                data: (c) => c,
+                                orElse: WebDavConfig.unconfigured,
+                              );
+                          final liveSync = _readSyncSettings(ref, liveDav);
+                          final options = <int>{
+                            ...cloudScheduleIntervalMinutesChoices,
+                            liveSync.scheduleIntervalMinutes,
+                          }.toList()..sort();
+                          return TallyOptionListPage<int?>(
+                            selectedValue: liveSync.syncOnSchedule
+                                ? liveSync.scheduleIntervalMinutes
+                                : null,
+                            options: [
+                              const TallyOptionItem<int?>(
+                                value: null,
+                                label: '已关闭',
+                              ),
+                              for (final m in options)
+                                TallyOptionItem<int?>(
+                                  value: m,
+                                  label: _formatIntervalMinutes(m),
+                                ),
+                            ],
+                            onSelected: (val) {
+                              if (val == null) {
+                                onUpdateCloudSyncTriggers(
+                                  syncOnSchedule: false,
+                                );
+                              } else {
+                                onUpdateCloudSyncTriggers(
+                                  syncOnSchedule: true,
+                                  scheduleIntervalMinutes: val,
+                                );
+                              }
+                            },
+                          );
+                        },
+                      ),
+                    ),
                   ),
-                  if (showCloudSubTriggers) ...[
-                    TallySwitchRow(
-                      switchKey: const Key('cloud_sync_trigger_startup'),
-                      title: '启动 / 窗口激活时自动同步',
-                      value: syncSettings.syncOnStartup,
-                      enabled: !effectiveBusy && isActiveCloudReady,
-                      onChanged: !effectiveBusy && isActiveCloudReady
-                          ? (v) => onUpdateCloudSyncTriggers(syncOnStartup: v)
-                          : null,
-                    ),
-                    TallySwitchRow(
-                      switchKey: const Key('cloud_sync_trigger_exit'),
-                      title: '退出 / 切入后台时自动同步',
-                      value: syncSettings.syncOnExit,
-                      enabled: !effectiveBusy && isActiveCloudReady,
-                      onChanged: !effectiveBusy && isActiveCloudReady
-                          ? (v) => onUpdateCloudSyncTriggers(syncOnExit: v)
-                          : null,
-                    ),
-                  ],
                 ],
               ),
             ],
           ),
           const SizedBox(height: 16),
 
-          // 3. 云端自动备份
+          // 4. 云端自动备份
           TallySettingsSection.cards(
             title: '云端自动备份',
             caption: !isActiveCloudReady
@@ -2909,7 +2884,7 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
           ),
           const SizedBox(height: 16),
 
-          // 4. 本地自动备份
+          // 5. 本地自动备份
           TallySettingsSection.cards(
             title: '本地自动备份',
             cards: [

@@ -11,6 +11,7 @@ import 'package:tallyisle/data/periodic/periodic_service.dart';
 import 'package:tallyisle/data/repo/periodic_queries.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/periodic_records.dart';
+import 'package:tallyisle/features/common/catalog_icons.dart';
 import 'package:tallyisle/features/common/tally_account_picker.dart';
 import 'package:tallyisle/features/common/tally_form_fields.dart';
 import 'package:tallyisle/features/periodic/periodic_editor_page.dart';
@@ -67,19 +68,58 @@ void main() {
 
       expect(find.byKey(const Key('periodic_editor_page')), findsOneWidget);
 
+      // Initial create state: unselected category/account/startDate show zero icons
+      final catPickerFinder = find.byKey(const Key('periodic_category_picker'));
+      final assetPickerFinder = find.byKey(const Key('periodic_asset_picker'));
+      expect(
+        find.descendant(
+          of: catPickerFinder,
+          matching: find.byType(CategoryIconAvatar),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: assetPickerFinder,
+          matching: find.byType(AssetIconAvatar),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: assetPickerFinder,
+          matching: find.byIcon(Icons.account_balance_wallet_outlined),
+        ),
+        findsNothing,
+      );
+
       await tester.enterText(
         find.byKey(const Key('periodic_amount_input')),
         '35.00',
       );
-      await tester.tap(find.byKey(const Key('periodic_category_picker')));
+      await tester.tap(catPickerFinder);
       await settle(tester);
       await tester.tap(find.byKey(const Key('periodic_cat_餐饮')));
       await settle(tester);
+      expect(
+        find.descendant(
+          of: catPickerFinder,
+          matching: find.byType(CategoryIconAvatar),
+        ),
+        findsOneWidget,
+      );
 
-      await tester.tap(find.byKey(const Key('periodic_asset_picker')));
+      await tester.tap(assetPickerFinder);
       await settle(tester);
       await tester.tap(find.text('招商卡').last);
       await settle(tester);
+      expect(
+        find.descendant(
+          of: assetPickerFinder,
+          matching: find.byType(AssetIconAvatar),
+        ),
+        findsOneWidget,
+      );
 
       // Monthly default shows 7-column TallyMonthDayGrid (1..31 + 月末)
       expect(find.byType(TallyMonthDayGrid), findsOneWidget);
@@ -89,6 +129,89 @@ void main() {
       await tester.ensureVisible(find.byKey(const Key('period_type_0')));
       await tester.pump();
       await tester.tap(find.byKey(const Key('period_type_0')));
+      await settle(tester);
+
+      // Start date starts empty without decorative icon; saving validates it
+      final startDateFinder = find.byKey(const Key('periodic_start_date_tile'));
+      await tester.scrollUntilVisible(
+        startDateFinder,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
+      expect(
+        tester.widget<TallyDateFormField>(startDateFinder).valueText,
+        isNull,
+      );
+      expect(find.text('请选择开始日期'), findsOneWidget);
+      expect(find.byIcon(Icons.play_circle_outline), findsNothing);
+
+      await tester.tap(find.byKey(const Key('save_periodic_button')));
+      await settle(tester);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('periodic_form_error')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('periodic_form_error')), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('periodic_form_error'))).data,
+        '请选择开始日期',
+      );
+
+      // Pick start date (defaults picker to DB clock 2026-03-05)
+      await tester.scrollUntilVisible(
+        startDateFinder,
+        -200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
+      await tester.tap(startDateFinder);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await settle(tester);
+      expect(
+        tester.widget<TallyDateFormField>(startDateFinder).valueText,
+        '2026-03-05',
+      );
+
+      // Switch to end-by-date mode -> empty end date validates cleanly
+      final endModeDateFinder = find.byKey(const Key('periodic_end_mode_2'));
+      await tester.ensureVisible(endModeDateFinder);
+      await settle(tester);
+      await tester.tap(endModeDateFinder);
+      await settle(tester);
+      final endDateFinder = find.byKey(const Key('periodic_end_date_tile'));
+      await tester.ensureVisible(endDateFinder);
+      await settle(tester);
+      expect(
+        tester.widget<TallyDateFormField>(endDateFinder).valueText,
+        isNull,
+      );
+      expect(find.byIcon(Icons.event_busy_outlined), findsNothing);
+
+      await tester.tap(find.byKey(const Key('save_periodic_button')));
+      await settle(tester);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('periodic_form_error')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('periodic_form_error'))).data,
+        '请选择截止日期',
+      );
+
+      // Switch back to never-end mode and save
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('periodic_end_mode_0')),
+        -200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('periodic_end_mode_0')));
       await settle(tester);
 
       await tester.tap(find.byKey(const Key('save_periodic_button')));
