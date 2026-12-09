@@ -2141,7 +2141,7 @@ AssetIconSpec? _matchAssetByKeyword(
   int assetType,
   int? subType,
 ) {
-  final name = rawName.trim();
+  final name = normalizeInstitutionMatchInput(rawName);
   if (name.isEmpty) return null;
   final lower = name.toLowerCase();
 
@@ -2159,9 +2159,12 @@ AssetIconSpec? _matchAssetByKeyword(
     if (subType == AssetType.debtBorrow ||
         name.contains('借入') ||
         name.contains('借款') ||
+        name.contains('借钱') ||
+        name.contains('借条') ||
         name.contains('欠')) {
       return _assetSpecByKey['borrow'];
     }
+    return _fallbackAssetSpecForType(assetType, subType);
   }
 
   // Credit-brand keywords checked BEFORE generic Alipay/JD/bank keywords so
@@ -2176,20 +2179,46 @@ AssetIconSpec? _matchAssetByKeyword(
     return _assetSpecByKey['virtual_credit'];
   }
   if (name.contains('月付') ||
+      name.contains('分付') ||
       name.contains('分期') ||
       name.contains('消费贷') ||
+      name.contains('消费金融') ||
+      name.contains('好期贷') ||
+      name.contains('放心借') ||
+      name.contains('借条') ||
+      name.contains('借钱') ||
+      name.contains('借去花') ||
+      name.contains('拿去花') ||
+      name.contains('任性付') ||
+      name.contains('任性贷') ||
+      name.contains('有钱花') ||
+      name.contains('安逸花') ||
+      name.contains('滴水贷') ||
+      name.contains('度小满') ||
+      name.contains('招联') ||
+      name.contains('平安普惠') ||
       name.contains('借呗') ||
       name.contains('微粒贷') ||
       name.contains('金条')) {
     return _assetSpecByKey['credit_line'];
   }
-  if (name.contains('微信') || name.contains('零钱通') || lower.contains('wechat')) {
-    return _assetSpecByKey['wechat_pay'];
-  }
-  if (name.contains('朝朝宝') || name.contains('理财')) {
+  if (name.contains('朝朝宝') ||
+      name.contains('朝朝盈') ||
+      name.contains('余利宝') ||
+      name.contains('理财通') ||
+      name.contains('信托') ||
+      name.contains('理财')) {
     return _assetSpecByKey['wealth'];
   }
-  if (name.contains('支付宝') || lower.contains('alipay')) {
+  if (name.contains('微信') ||
+      name.contains('零钱通') ||
+      name.contains('财付通') ||
+      lower.contains('wechat')) {
+    return _assetSpecByKey['wechat_pay'];
+  }
+  if (name.contains('支付宝') ||
+      name.contains('小荷包') ||
+      lower.contains('alipay')) {
     return _assetSpecByKey['alipay'];
   }
   if (name.contains('银联') || lower.contains('unionpay')) {
@@ -2205,18 +2234,69 @@ AssetIconSpec? _matchAssetByKeyword(
     return _assetSpecByKey['fund'];
   }
   if (name.contains('股票') ||
+      name.contains('股东卡') ||
       name.contains('基金') ||
       name.contains('证券') ||
+      name.contains('券商') ||
+      name.contains('期货') ||
+      name.contains('中信建投') ||
+      name.contains('中信里昂') ||
+      name.contains('中银国际') ||
+      name.contains('招银国际') ||
+      name.contains('交银国际') ||
+      name.contains('建银国际') ||
+      name.contains('工银国际') ||
+      name.contains('农银国际') ||
+      name.contains('浦银国际') ||
+      name.contains('民银国际') ||
+      name.contains('汇丰晋信') ||
+      name.contains('汇丰前海') ||
+      name.contains('兴业全球') ||
+      name.contains('兴证全球') ||
+      name.contains('恒生前海') ||
+      name.contains('东亚前海') ||
+      name.contains('国联民生') ||
+      name.contains('国投瑞银') ||
+      name.contains('美银美林') ||
+      name.contains('工银瑞信') ||
+      name.contains('交银施罗德') ||
+      name.contains('农银汇理') ||
+      name.contains('浦银安盛') ||
+      name.contains('民生加银') ||
+      name.contains('光大保德信') ||
+      name.contains('A股') ||
+      name.contains('港股') ||
+      name.contains('美股') ||
       lower.contains('etf')) {
     return _assetSpecByKey['stock'];
   }
   if (name.contains('小金库') || name.contains('存钱罐') || name.contains('保险箱')) {
     return _assetSpecByKey['safe_box'];
   }
-  if (name.contains('保单') || name.contains('保险') || name.contains('年金')) {
+  if (name.contains('保单') ||
+      name.contains('保险') ||
+      name.contains('人寿') ||
+      name.contains('财险') ||
+      name.contains('产险') ||
+      name.contains('车险') ||
+      name.contains('寿险') ||
+      name.contains('重疾险') ||
+      name.contains('医疗险') ||
+      name.contains('意外险') ||
+      name.contains('健康险') ||
+      name.contains('养老险') ||
+      name.contains('年金') ||
+      name.contains('招商信诺') ||
+      name.contains('招商仁和') ||
+      name.contains('交银康联') ||
+      name.contains('中信保诚') ||
+      name.contains('光大永明') ||
+      name.contains('工银安盛') ||
+      name.contains('中银三星') ||
+      name.contains('中德安联')) {
     return _assetSpecByKey['insurance'];
   }
-  if (name.contains('医保卡') || name.contains('健康户')) {
+  if (name.contains('医保卡') || name.contains('健康户') || name.contains('健康卡')) {
     return _assetSpecByKey['medical_card'];
   }
   if (name.contains('公积金') || name.contains('社保') || name.contains('医保')) {
@@ -2224,6 +2304,7 @@ AssetIconSpec? _matchAssetByKeyword(
   }
   if (name.contains('饭卡') ||
       name.contains('校园卡') ||
+      name.contains('学生卡') ||
       name.contains('餐卡') ||
       name.contains('食堂')) {
     return _assetSpecByKey['meal_card'];
@@ -2232,12 +2313,27 @@ AssetIconSpec? _matchAssetByKeyword(
       name.contains('礼品卡') ||
       lower.contains('京东e卡') ||
       RegExp(r'京东\s*e\s*卡', caseSensitive: false).hasMatch(name) ||
-      name.contains('超市卡')) {
+      name.contains('超市卡') ||
+      name.contains('星礼卡') ||
+      name.contains('商通卡')) {
     return _assetSpecByKey['gift_card'];
   }
   if (name.contains('公交') ||
       name.contains('交通卡') ||
       name.contains('地铁卡') ||
+      name.contains('一卡通') ||
+      name.contains('市民卡') ||
+      name.contains('羊城通') ||
+      name.contains('深圳通') ||
+      name.contains('岭南通') ||
+      name.contains('天府通') ||
+      name.contains('武汉通') ||
+      name.contains('长安通') ||
+      name.contains('金陵通') ||
+      name.contains('琴岛通') ||
+      name.contains('八达通') ||
+      name.contains('储值') ||
+      name.contains('加油卡') ||
       name.contains('校园') ||
       name.contains('会员') ||
       name.contains('充值')) {
@@ -2303,6 +2399,10 @@ AssetIconSpec? _matchAssetByKeyword(
     '平安',
     '广发',
     '华夏',
+    '农商',
+    '农信',
+    '信用社',
+    '村镇银行',
     '银行',
     '储蓄',
     '借记卡',
@@ -2858,8 +2958,21 @@ Future<({String icon, String colorHex})?> showBankCardVisualPicker(
   final resolvedPreviewName = previewName.trim().isEmpty
       ? (cardType == BankCardType.credit ? '信用卡预览' : '储蓄卡预览')
       : previewName.trim();
-  final hasExplicitColor =
+  final defaultColorForCurrentIcon = resolveAssetVisual(
+    iconKey: current.visual.iconKey,
+    colorHex: null,
+    name: previewName,
+    assetType: mappedAssetType,
+  ).colorHex;
+  final hasNonEmptyInitialColor =
       initialColor != null && initialColor.trim().isNotEmpty;
+  final hasManualInitialIcon =
+      initialIcon != null && initialIcon.trim().isNotEmpty;
+  final hasExplicitColor =
+      hasNonEmptyInitialColor &&
+      (!hasManualInitialIcon ||
+          current.visual.colorHex.toUpperCase() !=
+              defaultColorForCurrentIcon.toUpperCase());
 
   if (isDesktop) {
     return showDialog<({String icon, String colorHex})>(
@@ -2943,8 +3056,18 @@ Future<({String icon, String colorHex})?> showAssetVisualPicker(
   final resolvedPreviewName = previewName.trim().isEmpty
       ? (assetType == AssetType.credit ? '信用账户预览' : '账户预览')
       : previewName.trim();
+  final defaultColorForInitialIcon = resolveAssetVisual(
+    iconKey: initialVisual.iconKey,
+    colorHex: null,
+    name: previewName,
+    assetType: assetType,
+    subType: subType,
+  ).colorHex;
   final hasExplicitColor =
-      initialColor != null && initialColor.trim().isNotEmpty;
+      initialColor != null &&
+      initialColor.trim().isNotEmpty &&
+      initialVisual.colorHex.toUpperCase() !=
+          defaultColorForInitialIcon.toUpperCase();
 
   if (isDesktop) {
     return showDialog<({String icon, String colorHex})>(
@@ -3004,7 +3127,7 @@ final class _PickerTileSpec {
   final List<String> searchTokens;
 
   bool matchesQuery(String rawQuery) {
-    final q = rawQuery.trim().toLowerCase();
+    final q = normalizeInstitutionMatchInput(rawQuery).toLowerCase();
     if (q.isEmpty) return true;
     if (label.toLowerCase().contains(q)) return true;
     if (iconKey.toLowerCase().contains(q)) return true;

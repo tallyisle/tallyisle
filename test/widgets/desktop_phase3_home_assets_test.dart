@@ -579,6 +579,9 @@ void main() {
           name: '招行储蓄卡',
           initial: Money.minor(BigInt.from(100000)),
         );
+        final seedNow = DateTime.now();
+        final isMonthEnd =
+            seedNow.day == DateTime(seedNow.year, seedNow.month + 1, 0).day;
         final creditId = await ledger.createAsset(
           commandId: 'seed-credit',
           name: '招行信用卡',
@@ -586,8 +589,9 @@ void main() {
           initial: Money.zero(),
           limit: Money.minor(BigInt.from(1000000)),
           creditInfo: CreditInfo({
-            'bill_day': 10,
-            'repayment_day': 28,
+            'bill_day': isMonthEnd ? 15 : -2,
+            'repayment_day': 20,
+            'bill_day_count': !isMonthEnd,
           }).encode(),
         );
         await debtSvc.createDebt(

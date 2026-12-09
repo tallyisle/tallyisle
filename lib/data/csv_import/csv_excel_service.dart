@@ -598,11 +598,12 @@ final class CsvExcelService {
               name,
               assetType: assetType,
             );
+            final foldedName = normalizeInstitutionMatchInput(name);
             final iconKey =
                 instMatch?.iconKey ??
                 (assetType == AssetType.credit
                     ? 'builtin:type.credit_card'
-                    : (name.contains('现金')
+                    : (foldedName.contains('现金')
                           ? 'builtin:type.cash'
                           : 'builtin:type.other_account'));
             final colorHex =
@@ -1896,7 +1897,8 @@ final class CsvExcelService {
   static bool _isCategorylessType(int type) =>
       type == RecordType.transfer || _isDebtRecordType(type);
 
-  static int _inferAutoCreatedFundingType(String name) {
+  static int _inferAutoCreatedFundingType(String rawName) {
+    final name = normalizeInstitutionMatchInput(rawName);
     final lower = name.toLowerCase();
     if (name.contains('信用卡') ||
         name.contains('贷记卡') ||

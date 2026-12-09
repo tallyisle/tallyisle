@@ -1122,7 +1122,7 @@ void main() {
         final info = CreditInfo()
           ..billDay = 10
           ..repaymentDay = 25
-          ..billDayCounted = true;
+          ..billDayCounted = false;
         creditId = await ledger.createAsset(
           commandId: 'v102-crd-main',
           name: '招行经典白金卡',

@@ -13,7 +13,9 @@
       "relatedEntityCode": null,
       "displayName": "中国人民银行",
       "aliases": [
-        "pbc"
+        "pbc",
+        "央行",
+        "人民银行"
       ],
       "assetPath": "assets/icons/banks/library/pbc.svg",
       "sourceFile": "logos/pbc-rect.svg",
@@ -25,7 +27,11 @@
       "displayName": "中国银行",
       "aliases": [
         "中行",
-        "BOC"
+        "BOC",
+        "中银",
+        "中银香港",
+        "香港中银",
+        "BOCHK"
       ],
       "assetPath": "assets/icons/banks/boc.svg",
       "sourceFile": "logos/boc-rect.svg",
@@ -38,7 +44,12 @@
       "aliases": [
         "工商银行",
         "工行",
-        "ICBC"
+        "ICBC",
+        "工银",
+        "工银e生活",
+        "宇宙行",
+        "牡丹卡",
+        "牡丹灵通卡"
       ],
       "assetPath": "assets/icons/banks/icbc.svg",
       "sourceFile": "logos/icbc-rect.svg",
@@ -51,7 +62,9 @@
       "aliases": [
         "农业银行",
         "农行",
-        "ABC"
+        "ABC",
+        "农银",
+        "金穗卡"
       ],
       "assetPath": "assets/icons/banks/abc.svg",
       "sourceFile": "logos/abchina-rect.svg",
@@ -64,7 +77,11 @@
       "aliases": [
         "建设银行",
         "建行",
-        "CCB"
+        "CCB",
+        "建银",
+        "龙卡",
+        "建行生活",
+        "龙支付"
       ],
       "assetPath": "assets/icons/banks/ccb.svg",
       "sourceFile": "logos/ccb-rect.svg",
@@ -76,7 +93,10 @@
       "displayName": "交通银行",
       "aliases": [
         "交行",
-        "BOCOM"
+        "BOCOM",
+        "交银",
+        "买单吧",
+        "BANKCOMM"
       ],
       "assetPath": "assets/icons/banks/bocom.svg",
       "sourceFile": "logos/bankcomm-rect.svg",
@@ -87,7 +107,9 @@
       "relatedEntityCode": null,
       "displayName": "上海银行",
       "aliases": [
-        "bosc"
+        "bosc",
+        "上银",
+        "上银美好生活"
       ],
       "assetPath": "assets/icons/banks/library/bosc.svg",
       "sourceFile": "logos/bosc-rect.svg",
@@ -98,7 +120,8 @@
       "relatedEntityCode": null,
       "displayName": "国家开发银行",
       "aliases": [
-        "cdb"
+        "cdb",
+        "国开行"
       ],
       "assetPath": "assets/icons/banks/library/cdb.svg",
       "sourceFile": "logos/cdb-rect.svg",
@@ -110,7 +133,11 @@
       "displayName": "中信银行",
       "aliases": [
         "中信",
-        "CITIC"
+        "CITIC",
+        "信银",
+        "信银国际",
+        "动卡空间",
+        "CNCB"
       ],
       "assetPath": "assets/icons/banks/citic.svg",
       "sourceFile": "logos/citicbank-rect.svg",
@@ -122,7 +149,10 @@
       "displayName": "招商银行",
       "aliases": [
         "招行",
-        "CMB"
+        "CMB",
+        "招银",
+        "招商",
+        "掌上生活"
       ],
       "assetPath": "assets/icons/banks/cmb.svg",
       "sourceFile": "logos/cmbchina-rect.svg",
@@ -133,7 +163,8 @@
       "relatedEntityCode": null,
       "displayName": "江苏银行",
       "aliases": [
-        "jsbchina"
+        "jsbchina",
+        "苏银"
       ],
       "assetPath": "assets/icons/banks/library/jsbchina.svg",
       "sourceFile": "logos/jsbchina-rect.svg",
@@ -146,7 +177,12 @@
       "aliases": [
         "邮储银行",
         "邮储",
-        "PSBC"
+        "PSBC",
+        "邮政储蓄",
+        "邮政银行",
+        "中邮银行",
+        "邮银",
+        "中邮储"
       ],
       "assetPath": "assets/icons/banks/psbc.svg",
       "sourceFile": "logos/psbc-rect.svg",
@@ -157,7 +193,10 @@
       "relatedEntityCode": null,
       "displayName": "北京银行",
       "aliases": [
-        "bankofbeijing"
+        "bankofbeijing",
+        "北银",
+        "掌上京彩",
+        "北京市商业银行"
       ],
       "assetPath": "assets/icons/banks/library/bankofbeijing.svg",
       "sourceFile": "logos/bankofbeijing-rect.svg",
@@ -169,7 +208,10 @@
       "displayName": "广发银行",
       "aliases": [
         "广发",
-        "CGB"
+        "CGB",
+        "广东发展银行",
+        "发现精彩",
+        "GDB"
       ],
       "assetPath": "assets/icons/banks/cgb.svg",
       "sourceFile": "logos/cgbchina-rect.svg",
@@ -182,7 +224,9 @@
       "aliases": [
         "光大银行",
         "光大",
-        "CEB"
+        "CEB",
+        "光银",
+        "阳光惠生活"
       ],
       "assetPath": "assets/icons/banks/ceb.svg",
       "sourceFile": "logos/cebbank-rect.svg",
@@ -193,7 +237,10 @@
       "relatedEntityCode": null,
       "displayName": "中国进出口银行",
       "aliases": [
-        "eximbank"
+        "eximbank",
+        "进出口银行",
+        "进出口行",
+        "口行"
       ],
       "assetPath": "assets/icons/banks/library/eximbank.svg",
       "sourceFile": "logos/eximbank-rect.svg",
@@ -206,7 +253,9 @@
       "aliases": [
         "民生银行",
         "民生",
-        "CMBC"
+        "CMBC",
+        "民银",
+        "全民生活"
       ],
       "assetPath": "assets/icons/banks/cmbc.svg",
       "sourceFile": "logos/cmbc-rect.svg",
@@ -218,7 +267,11 @@
       "displayName": "平安银行",
       "aliases": [
         "平安",
-        "PAB"
+        "PAB",
+        "平银",
+        "平安口袋",
+        "深发展",
+        "深圳发展银行"
       ],
       "assetPath": "assets/icons/banks/pingan.svg",
       "sourceFile": "logos/pingan-rect.svg",
@@ -230,7 +283,8 @@
       "displayName": "华夏银行",
       "aliases": [
         "华夏",
-        "HXB"
+        "HXB",
+        "华彩生活"
       ],
       "assetPath": "assets/icons/banks/hxb.svg",
       "sourceFile": "logos/hxb-rect.svg",
@@ -243,7 +297,11 @@
       "aliases": [
         "浦发银行",
         "浦发",
-        "SPDB"
+        "SPDB",
+        "浦东发展银行",
+        "浦东银行",
+        "浦银",
+        "浦大喜奔"
       ],
       "assetPath": "assets/icons/banks/spdb.svg",
       "sourceFile": "logos/spdb-rect.svg",
@@ -255,7 +313,11 @@
       "displayName": "兴业银行",
       "aliases": [
         "兴业",
-        "CIB"
+        "CIB",
+        "兴银",
+        "兴业生活",
+        "好兴动",
+        "寰宇人生"
       ],
       "assetPath": "assets/icons/banks/cib.svg",
       "sourceFile": "logos/cib-rect.svg",
@@ -267,7 +329,8 @@
       "displayName": "渤海银行",
       "aliases": [
         "渤海",
-        "CBHB"
+        "CBHB",
+        "渤银"
       ],
       "assetPath": "assets/icons/banks/bohai.svg",
       "sourceFile": "logos/cbhb-rect.svg",
@@ -279,7 +342,8 @@
       "displayName": "恒丰银行",
       "aliases": [
         "恒丰",
-        "HFBANK"
+        "HFBANK",
+        "EGBANK"
       ],
       "assetPath": "assets/icons/banks/hengfeng.svg",
       "sourceFile": "logos/hfbank-rect.svg",
@@ -290,7 +354,9 @@
       "relatedEntityCode": null,
       "displayName": "南京银行",
       "aliases": [
-        "njcb"
+        "njcb",
+        "南银",
+        "你好银行"
       ],
       "assetPath": "assets/icons/banks/library/njcb.svg",
       "sourceFile": "logos/njcb-rect.svg",
@@ -312,7 +378,9 @@
       "relatedEntityCode": null,
       "displayName": "武汉众邦银行",
       "aliases": [
-        "z-bank"
+        "z-bank",
+        "众邦银行",
+        "众邦"
       ],
       "assetPath": "assets/icons/banks/library/z-bank.svg",
       "sourceFile": "logos/z-bank-rect.svg",
@@ -324,7 +392,8 @@
       "displayName": "浙商银行",
       "aliases": [
         "浙商",
-        "CZBANK"
+        "CZBANK",
+        "浙银"
       ],
       "assetPath": "assets/icons/banks/czbank.svg",
       "sourceFile": "logos/czbank-rect.svg",
@@ -381,7 +450,9 @@
       "relatedEntityCode": null,
       "displayName": "安徽舒城农村商业银行",
       "aliases": [
-        "scnhh"
+        "scnhh",
+        "舒城农商",
+        "舒城农商银行"
       ],
       "assetPath": "assets/icons/banks/library/scnhh.svg",
       "sourceFile": "logos/scnhh-rect.svg",
@@ -414,7 +485,9 @@
       "relatedEntityCode": null,
       "displayName": "珠海农商银行",
       "aliases": [
-        "zhnsb"
+        "zhnsb",
+        "珠海农商",
+        "珠海农村商业银行"
       ],
       "assetPath": "assets/icons/banks/library/zhnsb.svg",
       "sourceFile": "logos/zhnsb-rect.svg",
@@ -436,7 +509,9 @@
       "relatedEntityCode": null,
       "displayName": "中山农商",
       "aliases": [
-        "zsebank"
+        "zsebank",
+        "中山农商银行",
+        "中山农村商业银行"
       ],
       "assetPath": "assets/icons/banks/library/zsebank.svg",
       "sourceFile": "logos/zsebank-rect.svg",
@@ -447,7 +522,8 @@
       "relatedEntityCode": null,
       "displayName": "中国银行业协会",
       "aliases": [
-        "china-cba"
+        "china-cba",
+        "银行业协会"
       ],
       "assetPath": "assets/icons/banks/library/china-cba.svg",
       "sourceFile": "logos/china-cba-rect.svg",
@@ -458,7 +534,8 @@
       "relatedEntityCode": null,
       "displayName": "兵器财务",
       "aliases": [
-        "norincogroup"
+        "norincogroup",
+        "兵器工业财务"
       ],
       "assetPath": "assets/icons/banks/library/norincogroup.svg",
       "sourceFile": "logos/norincogroup-rect.svg",
@@ -469,7 +546,8 @@
       "relatedEntityCode": null,
       "displayName": "中德住房储蓄银行",
       "aliases": [
-        "sgb"
+        "sgb",
+        "中德银行"
       ],
       "assetPath": "assets/icons/banks/library/sgb.svg",
       "sourceFile": "logos/sgb-rect.svg",
@@ -480,7 +558,8 @@
       "relatedEntityCode": null,
       "displayName": "郑州银行",
       "aliases": [
-        "zzbank"
+        "zzbank",
+        "郑银"
       ],
       "assetPath": "assets/icons/banks/library/zzbank.svg",
       "sourceFile": "logos/zzbank-rect.svg",
@@ -491,7 +570,8 @@
       "relatedEntityCode": null,
       "displayName": "长沙银行",
       "aliases": [
-        "cscb"
+        "cscb",
+        "快乐e行"
       ],
       "assetPath": "assets/icons/banks/library/cscb.svg",
       "sourceFile": "logos/cscb-rect.svg",
@@ -502,7 +582,9 @@
       "relatedEntityCode": null,
       "displayName": "兆丰国际商业银行",
       "aliases": [
-        "megabank"
+        "megabank",
+        "兆丰银行",
+        "兆丰商银"
       ],
       "assetPath": "assets/icons/banks/library/megabank.svg",
       "sourceFile": "logos/megabank-rect.svg",
@@ -513,7 +595,9 @@
       "relatedEntityCode": null,
       "displayName": "浙江稠州商业银行",
       "aliases": [
-        "czcb"
+        "czcb",
+        "稠州银行",
+        "稠州商业银行"
       ],
       "assetPath": "assets/icons/banks/library/czcb.svg",
       "sourceFile": "logos/czcb-rect.svg",
@@ -524,7 +608,10 @@
       "relatedEntityCode": null,
       "displayName": "浙江民泰商行",
       "aliases": [
-        "mintaibank"
+        "mintaibank",
+        "浙江民泰商业银行",
+        "民泰银行",
+        "民泰商业银行"
       ],
       "assetPath": "assets/icons/banks/library/mintaibank.svg",
       "sourceFile": "logos/mintaibank-rect.svg",
@@ -535,7 +622,14 @@
       "relatedEntityCode": null,
       "displayName": "浙江农村信用社联合社",
       "aliases": [
-        "zj96596"
+        "zj96596",
+        "浙江农商联合银行",
+        "浙江农村商业联合银行",
+        "浙江农信",
+        "浙农信",
+        "浙农商",
+        "丰收互联",
+        "丰收卡"
       ],
       "assetPath": "assets/icons/banks/library/zj96596.svg",
       "sourceFile": "logos/zj96596-rect.svg",
@@ -546,7 +640,9 @@
       "relatedEntityCode": null,
       "displayName": "厦门银行",
       "aliases": [
-        "xmbankonline"
+        "xmbankonline",
+        "厦行",
+        "厦银"
       ],
       "assetPath": "assets/icons/banks/library/xmbankonline.svg",
       "sourceFile": "logos/xmbankonline-rect.svg",
@@ -557,7 +653,10 @@
       "relatedEntityCode": null,
       "displayName": "天津农商",
       "aliases": [
-        "trcbank"
+        "trcbank",
+        "天津农商银行",
+        "天津农村商业银行",
+        "津农商"
       ],
       "assetPath": "assets/icons/banks/library/trcbank.svg",
       "sourceFile": "logos/trcbank-rect.svg",
@@ -568,7 +667,8 @@
       "relatedEntityCode": null,
       "displayName": "天津银行",
       "aliases": [
-        "bankoftianjin"
+        "bankoftianjin",
+        "TCCB"
       ],
       "assetPath": "assets/icons/banks/library/bankoftianjin.svg",
       "sourceFile": "logos/bankoftianjin-rect.svg",
@@ -601,7 +701,11 @@
       "relatedEntityCode": null,
       "displayName": "无锡农商",
       "aliases": [
-        "wrcb"
+        "wrcb",
+        "无锡农商银行",
+        "无锡农村商业银行",
+        "无锡银行",
+        "锡农商"
       ],
       "assetPath": "assets/icons/banks/library/wrcb.svg",
       "sourceFile": "logos/wrcb-rect.svg",
@@ -612,7 +716,8 @@
       "relatedEntityCode": null,
       "displayName": "江西银行",
       "aliases": [
-        "jx-bank"
+        "jx-bank",
+        "南昌银行"
       ],
       "assetPath": "assets/icons/banks/library/jx-bank.svg",
       "sourceFile": "logos/jx-bank-rect.svg",
@@ -656,7 +761,8 @@
       "relatedEntityCode": null,
       "displayName": "莱商银行",
       "aliases": [
-        "lsbankchina"
+        "lsbankchina",
+        "莱芜市商业银行"
       ],
       "assetPath": "assets/icons/banks/library/lsbankchina.svg",
       "sourceFile": "logos/lsbankchina-rect.svg",
@@ -667,7 +773,9 @@
       "relatedEntityCode": null,
       "displayName": "乐山市商业银行",
       "aliases": [
-        "lsccb"
+        "lsccb",
+        "乐山银行",
+        "乐山商行"
       ],
       "assetPath": "assets/icons/banks/library/lsccb.svg",
       "sourceFile": "logos/lsccb-rect.svg",
@@ -689,7 +797,9 @@
       "relatedEntityCode": null,
       "displayName": "昆山农商",
       "aliases": [
-        "ksrcb"
+        "ksrcb",
+        "昆山农商银行",
+        "昆山农村商业银行"
       ],
       "assetPath": "assets/icons/banks/library/ksrcb.svg",
       "sourceFile": "logos/ksrcb-rect.svg",
@@ -711,7 +821,9 @@
       "relatedEntityCode": null,
       "displayName": "宁波银行",
       "aliases": [
-        "nbcb"
+        "nbcb",
+        "宁银",
+        "甬行"
       ],
       "assetPath": "assets/icons/banks/library/nbcb.svg",
       "sourceFile": "logos/nbcb-rect.svg",
@@ -766,7 +878,11 @@
       "relatedEntityCode": null,
       "displayName": "北京农商银行",
       "aliases": [
-        "bjrcb"
+        "bjrcb",
+        "北京农商",
+        "北京农商行",
+        "北京农村商业银行",
+        "京农商"
       ],
       "assetPath": "assets/icons/banks/library/bjrcb.svg",
       "sourceFile": "logos/bjrcb-rect.svg",
@@ -788,7 +904,11 @@
       "relatedEntityCode": null,
       "displayName": "重庆农商",
       "aliases": [
-        "cqrcb"
+        "cqrcb",
+        "重庆农商银行",
+        "重庆农村商业银行",
+        "渝农商",
+        "渝农商行"
       ],
       "assetPath": "assets/icons/banks/library/cqrcb.svg",
       "sourceFile": "logos/cqrcb-rect.svg",
@@ -799,7 +919,11 @@
       "relatedEntityCode": null,
       "displayName": "常熟农商",
       "aliases": [
-        "csrcbank"
+        "csrcbank",
+        "常熟农商银行",
+        "常熟农村商业银行",
+        "常熟银行",
+        "常农商"
       ],
       "assetPath": "assets/icons/banks/library/csrcbank.svg",
       "sourceFile": "logos/csrcbank-rect.svg",
@@ -832,7 +956,8 @@
       "relatedEntityCode": null,
       "displayName": "重庆银行",
       "aliases": [
-        "cqcbank"
+        "cqcbank",
+        "重银"
       ],
       "assetPath": "assets/icons/banks/library/cqcbank.svg",
       "sourceFile": "logos/cqcbank-rect.svg",
@@ -843,7 +968,9 @@
       "relatedEntityCode": null,
       "displayName": "青岛银行",
       "aliases": [
-        "qdccb"
+        "qdccb",
+        "青银",
+        "BQD"
       ],
       "assetPath": "assets/icons/banks/library/qdccb.svg",
       "sourceFile": "logos/qdccb-rect.svg",
@@ -865,7 +992,9 @@
       "relatedEntityCode": null,
       "displayName": "乌鲁木齐商业银行",
       "aliases": [
-        "uccb"
+        "uccb",
+        "乌鲁木齐银行",
+        "乌鲁木齐市商业银行"
       ],
       "assetPath": "assets/icons/banks/library/uccb.svg",
       "sourceFile": "logos/uccb-rect.svg",
@@ -887,7 +1016,9 @@
       "relatedEntityCode": null,
       "displayName": "武汉农商",
       "aliases": [
-        "whrcbank"
+        "whrcbank",
+        "武汉农商银行",
+        "武汉农村商业银行"
       ],
       "assetPath": "assets/icons/banks/library/whrcbank.svg",
       "sourceFile": "logos/whrcbank-rect.svg",
@@ -909,7 +1040,8 @@
       "relatedEntityCode": null,
       "displayName": "宁波通商银行",
       "aliases": [
-        "ncbank"
+        "ncbank",
+        "通商银行"
       ],
       "assetPath": "assets/icons/banks/library/ncbank.svg",
       "sourceFile": "logos/ncbank-rect.svg",
@@ -920,7 +1052,10 @@
       "relatedEntityCode": null,
       "displayName": "南洋商业银行",
       "aliases": [
-        "ncbchina"
+        "ncbchina",
+        "南商银行",
+        "南洋商行",
+        "南商中国"
       ],
       "assetPath": "assets/icons/banks/library/ncbchina.svg",
       "sourceFile": "logos/ncbchina-rect.svg",
@@ -975,7 +1110,9 @@
       "relatedEntityCode": null,
       "displayName": "大华银行",
       "aliases": [
-        "uobchina"
+        "uobchina",
+        "大华中国",
+        "UOB"
       ],
       "assetPath": "assets/icons/banks/library/uobchina.svg",
       "sourceFile": "logos/uobchina-rect.svg",
@@ -1041,7 +1178,10 @@
       "relatedEntityCode": null,
       "displayName": "东亚银行",
       "aliases": [
-        "hkbea"
+        "hkbea",
+        "东亚",
+        "东亚中国",
+        "BEA"
       ],
       "assetPath": "assets/icons/banks/library/hkbea.svg",
       "sourceFile": "logos/hkbea-rect.svg",
@@ -1063,7 +1203,10 @@
       "relatedEntityCode": null,
       "displayName": "东莞农商",
       "aliases": [
-        "drcbank"
+        "drcbank",
+        "东莞农商银行",
+        "东莞农村商业银行",
+        "莞农商"
       ],
       "assetPath": "assets/icons/banks/library/drcbank.svg",
       "sourceFile": "logos/drcbank-rect.svg",
@@ -1107,7 +1250,8 @@
       "relatedEntityCode": null,
       "displayName": "汉口银行",
       "aliases": [
-        "hkbchina"
+        "hkbchina",
+        "武汉市商业银行"
       ],
       "assetPath": "assets/icons/banks/library/hkbchina.svg",
       "sourceFile": "logos/hkbchina-rect.svg",
@@ -1140,7 +1284,8 @@
       "relatedEntityCode": null,
       "displayName": "杭州银行",
       "aliases": [
-        "hzbank"
+        "hzbank",
+        "杭银"
       ],
       "assetPath": "assets/icons/banks/library/hzbank.svg",
       "sourceFile": "logos/hzbank-rect.svg",
@@ -1173,7 +1318,9 @@
       "relatedEntityCode": null,
       "displayName": "恒生银行",
       "aliases": [
-        "hangseng"
+        "hangseng",
+        "恒生",
+        "恒生中国"
       ],
       "assetPath": "assets/icons/banks/library/hangseng.svg",
       "sourceFile": "logos/hangseng-rect.svg",
@@ -1184,7 +1331,10 @@
       "relatedEntityCode": null,
       "displayName": "汇丰银行",
       "aliases": [
-        "hsbc"
+        "hsbc",
+        "汇丰",
+        "汇丰中国",
+        "香港汇丰"
       ],
       "assetPath": "assets/icons/banks/library/hsbc.svg",
       "sourceFile": "logos/hsbc-rect.svg",
@@ -1195,7 +1345,9 @@
       "relatedEntityCode": null,
       "displayName": "华侨银行",
       "aliases": [
-        "ocbc"
+        "ocbc",
+        "华侨永亨",
+        "华侨永亨银行"
       ],
       "assetPath": "assets/icons/banks/library/ocbc.svg",
       "sourceFile": "logos/ocbc-rect.svg",
@@ -1217,7 +1369,8 @@
       "relatedEntityCode": null,
       "displayName": "济宁银行",
       "aliases": [
-        "jn-bank"
+        "jn-bank",
+        "济宁市商业银行"
       ],
       "assetPath": "assets/icons/banks/library/jn-bank.svg",
       "sourceFile": "logos/jn-bank-rect.svg",
@@ -1228,7 +1381,9 @@
       "relatedEntityCode": null,
       "displayName": "江门农商",
       "aliases": [
-        "jmrcb"
+        "jmrcb",
+        "江门农商银行",
+        "江门农村商业银行"
       ],
       "assetPath": "assets/icons/banks/library/jmrcb.svg",
       "sourceFile": "logos/jmrcb-rect.svg",
@@ -1239,7 +1394,9 @@
       "relatedEntityCode": null,
       "displayName": "徽商银行",
       "aliases": [
-        "hsbank"
+        "hsbank",
+        "徽行",
+        "徽银"
       ],
       "assetPath": "assets/icons/banks/library/hsbank.svg",
       "sourceFile": "logos/hsbank-rect.svg",
@@ -1250,7 +1407,8 @@
       "relatedEntityCode": null,
       "displayName": "汇和银行",
       "aliases": [
-        "bohuihe"
+        "bohuihe",
+        "新疆汇和银行"
       ],
       "assetPath": "assets/icons/banks/library/bohuihe.svg",
       "sourceFile": "logos/bohuihe-rect.svg",
@@ -1261,7 +1419,10 @@
       "relatedEntityCode": null,
       "displayName": "江阴农商",
       "aliases": [
-        "jybank"
+        "jybank",
+        "江阴农商银行",
+        "江阴农村商业银行",
+        "江阴银行"
       ],
       "assetPath": "assets/icons/banks/library/jybank.svg",
       "sourceFile": "logos/jybank-rect.svg",
@@ -1283,7 +1444,9 @@
       "relatedEntityCode": null,
       "displayName": "黄河农商",
       "aliases": [
-        "bankyellowriver"
+        "bankyellowriver",
+        "黄河农商银行",
+        "宁夏黄河农商"
       ],
       "assetPath": "assets/icons/banks/library/bankyellowriver.svg",
       "sourceFile": "logos/bankyellowriver-rect.svg",
@@ -1294,7 +1457,8 @@
       "relatedEntityCode": null,
       "displayName": "华润银行",
       "aliases": [
-        "crbank"
+        "crbank",
+        "珠海华润银行"
       ],
       "assetPath": "assets/icons/banks/library/crbank.svg",
       "sourceFile": "logos/crbank-rect.svg",
@@ -1305,7 +1469,10 @@
       "relatedEntityCode": null,
       "displayName": "花旗银行",
       "aliases": [
-        "citibank"
+        "citibank",
+        "花旗",
+        "花旗中国",
+        "Citi"
       ],
       "assetPath": "assets/icons/banks/library/citibank.svg",
       "sourceFile": "logos/citibank-rect.svg",
@@ -1327,7 +1494,11 @@
       "relatedEntityCode": null,
       "displayName": "广东农商",
       "aliases": [
-        "grcbank"
+        "grcbank",
+        "广东农商银行",
+        "广州农商",
+        "广州农商银行",
+        "广州农村商业银行"
       ],
       "assetPath": "assets/icons/banks/library/grcbank.svg",
       "sourceFile": "logos/grcbank-rect.svg",
@@ -1349,7 +1520,9 @@
       "relatedEntityCode": null,
       "displayName": "佛山农商",
       "aliases": [
-        "foshanbank"
+        "foshanbank",
+        "佛山农商银行",
+        "佛山农村商业银行"
       ],
       "assetPath": "assets/icons/banks/library/foshanbank.svg",
       "sourceFile": "logos/foshanbank-rect.svg",
@@ -1360,7 +1533,8 @@
       "relatedEntityCode": null,
       "displayName": "重庆三峡银行",
       "aliases": [
-        "ccqtgb"
+        "ccqtgb",
+        "三峡银行"
       ],
       "assetPath": "assets/icons/banks/library/ccqtgb.svg",
       "sourceFile": "logos/ccqtgb-rect.svg",
@@ -1371,7 +1545,9 @@
       "relatedEntityCode": null,
       "displayName": "杭州联合银行",
       "aliases": [
-        "urcb"
+        "urcb",
+        "杭州联合农村商业银行",
+        "杭联银行"
       ],
       "assetPath": "assets/icons/banks/library/urcb.svg",
       "sourceFile": "logos/urcb-rect.svg",
@@ -1382,7 +1558,9 @@
       "relatedEntityCode": null,
       "displayName": "惠州农商",
       "aliases": [
-        "hznsyh"
+        "hznsyh",
+        "惠州农商银行",
+        "惠州农村商业银行"
       ],
       "assetPath": "assets/icons/banks/library/hznsyh.svg",
       "sourceFile": "logos/hznsyh-rect.svg",
@@ -1415,7 +1593,9 @@
       "relatedEntityCode": null,
       "displayName": "华融湘江银行",
       "aliases": [
-        "hrxjbank"
+        "hrxjbank",
+        "华融湘江",
+        "湘江银行"
       ],
       "assetPath": "assets/icons/banks/library/hrxjbank.svg",
       "sourceFile": "logos/hrxjbank-rect.svg",
@@ -1437,7 +1617,9 @@
       "relatedEntityCode": null,
       "displayName": "江苏射阳农商银行",
       "aliases": [
-        "syrcb"
+        "syrcb",
+        "射阳农商",
+        "射阳农商银行"
       ],
       "assetPath": "assets/icons/banks/library/syrcb.svg",
       "sourceFile": "logos/syrcb-rect.svg",
@@ -1459,7 +1641,8 @@
       "relatedEntityCode": null,
       "displayName": "广东华兴银行",
       "aliases": [
-        "ghbank"
+        "ghbank",
+        "华兴银行"
       ],
       "assetPath": "assets/icons/banks/library/ghbank.svg",
       "sourceFile": "logos/ghbank-rect.svg",
@@ -1470,7 +1653,8 @@
       "relatedEntityCode": null,
       "displayName": "广西北部湾银行",
       "aliases": [
-        "bankofbbg"
+        "bankofbbg",
+        "北部湾银行"
       ],
       "assetPath": "assets/icons/banks/library/bankofbbg.svg",
       "sourceFile": "logos/bankofbbg-rect.svg",
@@ -1481,7 +1665,8 @@
       "relatedEntityCode": null,
       "displayName": "广东南粤银行",
       "aliases": [
-        "gdnybank"
+        "gdnybank",
+        "南粤银行"
       ],
       "assetPath": "assets/icons/banks/library/gdnybank.svg",
       "sourceFile": "logos/gdnybank-rect.svg",
@@ -1492,7 +1677,10 @@
       "relatedEntityCode": null,
       "displayName": "富邦华一银行",
       "aliases": [
-        "fubonchina"
+        "fubonchina",
+        "富邦华一",
+        "富邦银行",
+        "Fubon"
       ],
       "assetPath": "assets/icons/banks/library/fubonchina.svg",
       "sourceFile": "logos/fubonchina-rect.svg",
@@ -1503,7 +1691,9 @@
       "relatedEntityCode": null,
       "displayName": "法兴银行",
       "aliases": [
-        "societegenerale"
+        "societegenerale",
+        "法国兴业银行",
+        "法兴"
       ],
       "assetPath": "assets/icons/banks/library/societegenerale.svg",
       "sourceFile": "logos/societegenerale-rect.svg",
@@ -1514,7 +1704,9 @@
       "relatedEntityCode": null,
       "displayName": "第一银行",
       "aliases": [
-        "firstbank"
+        "firstbank",
+        "第一商业银行",
+        "台湾第一银行"
       ],
       "assetPath": "assets/icons/banks/library/firstbank.svg",
       "sourceFile": "logos/firstbank-rect.svg",
@@ -1525,7 +1717,8 @@
       "relatedEntityCode": null,
       "displayName": "福建海峡银行",
       "aliases": [
-        "fjhxbank"
+        "fjhxbank",
+        "海峡银行"
       ],
       "assetPath": "assets/icons/banks/library/fjhxbank.svg",
       "sourceFile": "logos/fjhxbank-rect.svg",
@@ -1536,7 +1729,9 @@
       "relatedEntityCode": null,
       "displayName": "德意志银行",
       "aliases": [
-        "chinadb"
+        "chinadb",
+        "Deutsche Bank",
+        "德银"
       ],
       "assetPath": "assets/icons/banks/library/chinadb.svg",
       "sourceFile": "logos/chinadb-rect.svg",
@@ -1547,7 +1742,9 @@
       "relatedEntityCode": null,
       "displayName": "建湖农商",
       "aliases": [
-        "jhrcbank"
+        "jhrcbank",
+        "建湖农商银行",
+        "江苏建湖农商"
       ],
       "assetPath": "assets/icons/banks/library/jhrcbank.svg",
       "sourceFile": "logos/jhrcbank-rect.svg",
@@ -1558,7 +1755,8 @@
       "relatedEntityCode": null,
       "displayName": "加拿大丰业银行",
       "aliases": [
-        "scotiabank"
+        "scotiabank",
+        "丰业银行"
       ],
       "assetPath": "assets/icons/banks/library/scotiabank.svg",
       "sourceFile": "logos/scotiabank-rect.svg",
@@ -1569,7 +1767,13 @@
       "relatedEntityCode": null,
       "displayName": "湖南省农村信用社",
       "aliases": [
-        "hnnxs"
+        "hnnxs",
+        "湖南农村商业联合银行",
+        "湖南农商联合银行",
+        "湖南农信",
+        "湘农信",
+        "湘农商",
+        "湖南农商"
       ],
       "assetPath": "assets/icons/banks/library/hnnxs.svg",
       "sourceFile": "logos/hnnxs-rect.svg",
@@ -1580,7 +1784,9 @@
       "relatedEntityCode": null,
       "displayName": "合作金库银行",
       "aliases": [
-        "tcb-bank"
+        "tcb-bank",
+        "合库银行",
+        "合作金库商业银行"
       ],
       "assetPath": "assets/icons/banks/library/tcb-bank.svg",
       "sourceFile": "logos/tcb-bank-rect.svg",
@@ -1591,7 +1797,8 @@
       "relatedEntityCode": null,
       "displayName": "国泰世华银行",
       "aliases": [
-        "cathaybk"
+        "cathaybk",
+        "国泰世华"
       ],
       "assetPath": "assets/icons/banks/library/cathaybk.svg",
       "sourceFile": "logos/cathaybk-rect.svg",
@@ -1602,7 +1809,10 @@
       "relatedEntityCode": null,
       "displayName": "美国银行",
       "aliases": [
-        "bankofamerica"
+        "bankofamerica",
+        "Bank of America",
+        "美银",
+        "BOA"
       ],
       "assetPath": "assets/icons/banks/library/bankofamerica.svg",
       "sourceFile": "logos/bankofamerica-rect.svg",
@@ -1613,7 +1823,8 @@
       "relatedEntityCode": null,
       "displayName": "蒙特利尔银行",
       "aliases": [
-        "bmo"
+        "bmo",
+        "满地可银行"
       ],
       "assetPath": "assets/icons/banks/library/bmo.svg",
       "sourceFile": "logos/bmo-rect.svg",
@@ -1646,7 +1857,8 @@
       "relatedEntityCode": null,
       "displayName": "齐商银行",
       "aliases": [
-        "qsbank"
+        "qsbank",
+        "淄博市商业银行"
       ],
       "assetPath": "assets/icons/banks/library/qsbank.svg",
       "sourceFile": "logos/qsbank-rect.svg",
@@ -1657,7 +1869,9 @@
       "relatedEntityCode": null,
       "displayName": "清远农商",
       "aliases": [
-        "qingbank"
+        "qingbank",
+        "清远农商银行",
+        "清远农村商业银行"
       ],
       "assetPath": "assets/icons/banks/library/qingbank.svg",
       "sourceFile": "logos/qingbank-rect.svg",
@@ -1668,7 +1882,10 @@
       "relatedEntityCode": null,
       "displayName": "南海农商",
       "aliases": [
-        "nanhaibank"
+        "nanhaibank",
+        "南海农商银行",
+        "南海农村商业银行",
+        "佛山南海农商"
       ],
       "assetPath": "assets/icons/banks/library/nanhaibank.svg",
       "sourceFile": "logos/nanhaibank-rect.svg",
@@ -1679,7 +1896,10 @@
       "relatedEntityCode": null,
       "displayName": "摩根大通银行",
       "aliases": [
-        "jpmorganchina"
+        "jpmorganchina",
+        "摩根大通",
+        "JPMorgan",
+        "JP Morgan"
       ],
       "assetPath": "assets/icons/banks/library/jpmorganchina.svg",
       "sourceFile": "logos/jpmorganchina-rect.svg",
@@ -1690,7 +1910,8 @@
       "relatedEntityCode": null,
       "displayName": "临商银行",
       "aliases": [
-        "lsbchina"
+        "lsbchina",
+        "临沂市商业银行"
       ],
       "assetPath": "assets/icons/banks/library/lsbchina.svg",
       "sourceFile": "logos/lsbchina-rect.svg",
@@ -1701,7 +1922,8 @@
       "relatedEntityCode": null,
       "displayName": "王道银行",
       "aliases": [
-        "o-bank"
+        "o-bank",
+        "王道商业银行"
       ],
       "assetPath": "assets/icons/banks/library/o-bank.svg",
       "sourceFile": "logos/o-bank-rect.svg",
@@ -1712,7 +1934,10 @@
       "relatedEntityCode": null,
       "displayName": "天津滨海农商",
       "aliases": [
-        "tjbhb"
+        "tjbhb",
+        "天津滨海农商银行",
+        "滨海农商",
+        "滨海农商银行"
       ],
       "assetPath": "assets/icons/banks/library/tjbhb.svg",
       "sourceFile": "logos/tjbhb-rect.svg",
@@ -1745,7 +1970,9 @@
       "relatedEntityCode": null,
       "displayName": "泰隆银行",
       "aliases": [
-        "zjtlcb"
+        "zjtlcb",
+        "浙江泰隆商业银行",
+        "泰隆商业银行"
       ],
       "assetPath": "assets/icons/banks/library/zjtlcb.svg",
       "sourceFile": "logos/zjtlcb-rect.svg",
@@ -1767,7 +1994,9 @@
       "relatedEntityCode": null,
       "displayName": "新沂农商",
       "aliases": [
-        "xynsh"
+        "xynsh",
+        "新沂农商银行",
+        "江苏新沂农商"
       ],
       "assetPath": "assets/icons/banks/library/xynsh.svg",
       "sourceFile": "logos/xynsh-rect.svg",
@@ -1778,7 +2007,9 @@
       "relatedEntityCode": null,
       "displayName": "星展银行",
       "aliases": [
-        "dbs"
+        "dbs",
+        "星展",
+        "星展中国"
       ],
       "assetPath": "assets/icons/banks/library/dbs.svg",
       "sourceFile": "logos/dbs-rect.svg",
@@ -1800,7 +2031,14 @@
       "relatedEntityCode": null,
       "displayName": "广西农村信用社",
       "aliases": [
-        "gx966888"
+        "gx966888",
+        "广西农村商业联合银行",
+        "广西农商联合银行",
+        "广西农信",
+        "桂农信",
+        "桂农商",
+        "广西农商",
+        "桂盛卡"
       ],
       "assetPath": "assets/icons/banks/library/gx966888.svg",
       "sourceFile": "logos/gx966888-rect.svg",
@@ -1822,7 +2060,9 @@
       "relatedEntityCode": null,
       "displayName": "哈尔滨银行",
       "aliases": [
-        "hrbb"
+        "hrbb",
+        "哈银",
+        "哈行"
       ],
       "assetPath": "assets/icons/banks/library/hrbb.svg",
       "sourceFile": "logos/hrbb-rect.svg",
@@ -1844,7 +2084,8 @@
       "relatedEntityCode": null,
       "displayName": "韩国国民银行",
       "aliases": [
-        "kbstarchina"
+        "kbstarchina",
+        "KB国民银行"
       ],
       "assetPath": "assets/icons/banks/library/kbstarchina.svg",
       "sourceFile": "logos/kbstarchina-rect.svg",
@@ -1866,7 +2107,10 @@
       "relatedEntityCode": null,
       "displayName": "合肥科技农商",
       "aliases": [
-        "hfrcbc"
+        "hfrcbc",
+        "合肥科技农商银行",
+        "合肥农商",
+        "合肥农商银行"
       ],
       "assetPath": "assets/icons/banks/library/hfrcbc.svg",
       "sourceFile": "logos/hfrcbc-rect.svg",
@@ -1875,9 +2119,14 @@
     {
       "ref": "builtin:bank-icon.jnbank",
       "relatedEntityCode": null,
-      "displayName": "济宁银行",
+      "displayName": "江南农商银行",
       "aliases": [
-        "jnbank"
+        "jnbank",
+        "江南农商",
+        "江南农村商业银行",
+        "江苏江南农商",
+        "江苏江南农村商业银行",
+        "江南银行"
       ],
       "assetPath": "assets/icons/banks/library/jnbank.svg",
       "sourceFile": "logos/jnbank-rect.svg",
@@ -1888,7 +2137,9 @@
       "relatedEntityCode": null,
       "displayName": "江苏靖江农商",
       "aliases": [
-        "jjbank"
+        "jjbank",
+        "靖江农商",
+        "靖江农商银行"
       ],
       "assetPath": "assets/icons/banks/library/jjbank.svg",
       "sourceFile": "logos/jjbank-rect.svg",
@@ -1899,7 +2150,9 @@
       "relatedEntityCode": null,
       "displayName": "江苏句容农商",
       "aliases": [
-        "jrnsh"
+        "jrnsh",
+        "句容农商",
+        "句容农商银行"
       ],
       "assetPath": "assets/icons/banks/library/jrnsh.svg",
       "sourceFile": "logos/jrnsh-rect.svg",
@@ -1910,7 +2163,9 @@
       "relatedEntityCode": null,
       "displayName": "江苏宜兴农商",
       "aliases": [
-        "jsyxrcb"
+        "jsyxrcb",
+        "宜兴农商",
+        "宜兴农商银行"
       ],
       "assetPath": "assets/icons/banks/library/jsyxrcb.svg",
       "sourceFile": "logos/jsyxrcb-rect.svg",
@@ -1921,7 +2176,9 @@
       "relatedEntityCode": null,
       "displayName": "江苏长江商业银行",
       "aliases": [
-        "cjccb"
+        "cjccb",
+        "长江商业银行",
+        "长江银行"
       ],
       "assetPath": "assets/icons/banks/library/cjccb.svg",
       "sourceFile": "logos/cjccb-rect.svg",
@@ -1954,7 +2211,10 @@
       "relatedEntityCode": null,
       "displayName": "路桥农村合作银行",
       "aliases": [
-        "lqrcb"
+        "lqrcb",
+        "路桥农商",
+        "路桥农商银行",
+        "台州路桥农商"
       ],
       "assetPath": "assets/icons/banks/library/lqrcb.svg",
       "sourceFile": "logos/lqrcb-rect.svg",
@@ -1965,7 +2225,8 @@
       "relatedEntityCode": null,
       "displayName": "齐鲁银行",
       "aliases": [
-        "qlbchina"
+        "qlbchina",
+        "济南市商业银行"
       ],
       "assetPath": "assets/icons/banks/library/qlbchina.svg",
       "sourceFile": "logos/qlbchina-rect.svg",
@@ -1976,7 +2237,9 @@
       "relatedEntityCode": null,
       "displayName": "曲靖市商业银行",
       "aliases": [
-        "qjccb"
+        "qjccb",
+        "曲靖银行",
+        "曲靖商行"
       ],
       "assetPath": "assets/icons/banks/library/qjccb.svg",
       "sourceFile": "logos/qjccb-rect.svg",
@@ -2009,7 +2272,9 @@
       "relatedEntityCode": null,
       "displayName": "瑞士银行",
       "aliases": [
-        "ubs"
+        "ubs",
+        "瑞银",
+        "瑞士联合银行"
       ],
       "assetPath": "assets/icons/banks/library/ubs.svg",
       "sourceFile": "logos/ubs-rect.svg",
@@ -2020,7 +2285,9 @@
       "relatedEntityCode": null,
       "displayName": "四川天府银行",
       "aliases": [
-        "tf"
+        "tf",
+        "天府银行",
+        "南充市商业银行"
       ],
       "assetPath": "assets/icons/banks/library/tf.svg",
       "sourceFile": "logos/tf-rect.svg",
@@ -2031,7 +2298,11 @@
       "relatedEntityCode": null,
       "displayName": "上海农商",
       "aliases": [
-        "srcb"
+        "srcb",
+        "上海农商银行",
+        "上海农村商业银行",
+        "沪农商",
+        "沪农商行"
       ],
       "assetPath": "assets/icons/banks/library/srcb.svg",
       "sourceFile": "logos/srcb-rect.svg",
@@ -2042,7 +2313,8 @@
       "relatedEntityCode": null,
       "displayName": "三湘银行",
       "aliases": [
-        "csxbank"
+        "csxbank",
+        "湖南三湘银行"
       ],
       "assetPath": "assets/icons/banks/library/csxbank.svg",
       "sourceFile": "logos/csxbank-rect.svg",
@@ -2053,7 +2325,8 @@
       "relatedEntityCode": null,
       "displayName": "厦门国际银行",
       "aliases": [
-        "xib"
+        "xib",
+        "厦国银"
       ],
       "assetPath": "assets/icons/banks/library/xib.svg",
       "sourceFile": "logos/xib-rect.svg",
@@ -2064,7 +2337,13 @@
       "relatedEntityCode": null,
       "displayName": "山东省农村信用社",
       "aliases": [
-        "sdnxs"
+        "sdnxs",
+        "山东农村商业联合银行",
+        "山东农商联合银行",
+        "山东农信",
+        "鲁农信",
+        "鲁农商",
+        "山东农商"
       ],
       "assetPath": "assets/icons/banks/library/sdnxs.svg",
       "sourceFile": "logos/sdnxs-rect.svg",
@@ -2097,7 +2376,10 @@
       "relatedEntityCode": null,
       "displayName": "顺德农商",
       "aliases": [
-        "sdebank"
+        "sdebank",
+        "顺德农商银行",
+        "顺德农村商业银行",
+        "佛山顺德农商"
       ],
       "assetPath": "assets/icons/banks/library/sdebank.svg",
       "sourceFile": "logos/sdebank-rect.svg",
@@ -2119,7 +2401,8 @@
       "relatedEntityCode": null,
       "displayName": "盛京银行",
       "aliases": [
-        "shengjingbank"
+        "shengjingbank",
+        "沈阳市商业银行"
       ],
       "assetPath": "assets/icons/banks/library/shengjingbank.svg",
       "sourceFile": "logos/shengjingbank-rect.svg",
@@ -2130,7 +2413,9 @@
       "relatedEntityCode": null,
       "displayName": "苏州银行",
       "aliases": [
-        "suzhoubank"
+        "suzhoubank",
+        "东吴农商",
+        "东吴农村商业银行"
       ],
       "assetPath": "assets/icons/banks/library/suzhoubank.svg",
       "sourceFile": "logos/suzhoubank-rect.svg",
@@ -2174,7 +2459,8 @@
       "relatedEntityCode": null,
       "displayName": "证监会",
       "aliases": [
-        "csrc"
+        "csrc",
+        "中国证监会"
       ],
       "assetPath": "assets/icons/banks/library/csrc.svg",
       "sourceFile": "logos/csrc-rect.svg",
@@ -2198,7 +2484,8 @@
       "aliases": [
         "sc",
         "渣打",
-        "Standard Chartered"
+        "Standard Chartered",
+        "渣打中国"
       ],
       "assetPath": "assets/icons/banks/library/sc.svg",
       "sourceFile": "logos/sc-rect.svg",
@@ -2231,7 +2518,10 @@
       "relatedEntityCode": null,
       "displayName": "连云港东方农商",
       "aliases": [
-        "lygdfrcb"
+        "lygdfrcb",
+        "连云港东方农商银行",
+        "东方农商",
+        "东方农商银行"
       ],
       "assetPath": "assets/icons/banks/library/lygdfrcb.svg",
       "sourceFile": "logos/lygdfrcb-rect.svg",
@@ -2264,7 +2554,8 @@
       "relatedEntityCode": null,
       "displayName": "加拿大皇家银行",
       "aliases": [
-        "rbcroyalbank"
+        "rbcroyalbank",
+        "RBC"
       ],
       "assetPath": "assets/icons/banks/library/rbcroyalbank.svg",
       "sourceFile": "logos/rbcroyalbank-rect.svg",
@@ -2275,7 +2566,8 @@
       "relatedEntityCode": null,
       "displayName": "荷兰银行",
       "aliases": [
-        "abnamro"
+        "abnamro",
+        "ABN AMRO"
       ],
       "assetPath": "assets/icons/banks/library/abnamro.svg",
       "sourceFile": "logos/abnamro-rect.svg",
@@ -2286,7 +2578,8 @@
       "relatedEntityCode": null,
       "displayName": "巴克莱银行",
       "aliases": [
-        "barclays"
+        "barclays",
+        "巴克莱"
       ],
       "assetPath": "assets/icons/banks/library/barclays.svg",
       "sourceFile": "logos/barclays-rect.svg",
@@ -2319,7 +2612,8 @@
       "relatedEntityCode": null,
       "displayName": "库尔勒市商业银行",
       "aliases": [
-        "xjkccb"
+        "xjkccb",
+        "库尔勒银行"
       ],
       "assetPath": "assets/icons/banks/library/xjkccb.svg",
       "sourceFile": "logos/xjkccb-rect.svg",
@@ -2330,7 +2624,9 @@
       "relatedEntityCode": null,
       "displayName": "九台农商",
       "aliases": [
-        "jtnsh"
+        "jtnsh",
+        "九台农商银行",
+        "吉林九台农商"
       ],
       "assetPath": "assets/icons/banks/library/jtnsh.svg",
       "sourceFile": "logos/jtnsh-rect.svg",
@@ -2352,7 +2648,9 @@
       "relatedEntityCode": null,
       "displayName": "绵阳商业银行",
       "aliases": [
-        "mycc"
+        "mycc",
+        "绵阳银行",
+        "绵阳市商业银行"
       ],
       "assetPath": "assets/icons/banks/library/mycc.svg",
       "sourceFile": "logos/mycc-rect.svg",
@@ -2363,7 +2661,8 @@
       "relatedEntityCode": null,
       "displayName": "马鞍山农商",
       "aliases": [
-        "masrcb"
+        "masrcb",
+        "马鞍山农商银行"
       ],
       "assetPath": "assets/icons/banks/library/masrcb.svg",
       "sourceFile": "logos/masrcb-rect.svg",
@@ -2374,7 +2673,10 @@
       "relatedEntityCode": null,
       "displayName": "东京三菱银行",
       "aliases": [
-        "mufg"
+        "mufg",
+        "三菱日联银行",
+        "三菱东京日联银行",
+        "三菱银行"
       ],
       "assetPath": "assets/icons/banks/library/mufg.svg",
       "sourceFile": "logos/mufg-rect.svg",

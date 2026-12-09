@@ -64,24 +64,73 @@ List<_Rule> _parseInstitutionRules() {
   final src = File(_bankSrc).readAsStringSync();
   final rules = <_Rule>[];
 
-  final cjk = _block(
-    src,
-    '_reviewedBankCjkKeywords',
-    'const List<(String, String)> _contextualBankCjkStems',
-  );
-  final entry = RegExp(r"'(builtin:bank\.[a-z0-9_]+)',\s*<String>\[([^\]]*)\]");
-  for (final m in entry.allMatches(cjk)) {
-    for (final kw in _quoted.allMatches(m.group(2)!)) {
+  for (final kw in const <String>['数字人民币', '数币', 'e-cny']) {
+    rules.add(
+      _Rule(
+        layer: 'A 机构矢量图标 · 支付/卡组织/社交',
+        keyword: kw,
+        sample: kw,
+        assetType: AssetType.normal,
+        targetKey: 'builtin:pay.ecny',
+        note: kw == 'e-cny'
+            ? '整词匹配，不区分大小写；含发卡行名时仍优先显示数字人民币图标'
+            : '含发卡行名时仍优先显示数字人民币图标',
+      ),
+    );
+  }
+
+  for (final (ref, keywords) in calibratedBankCjkKeywords) {
+    for (final kw in keywords) {
       rules.add(
         _Rule(
           layer: 'A 机构矢量图标 · 银行全称/简称',
-          keyword: kw.group(1)!,
-          sample: kw.group(1)!,
+          keyword: kw,
+          sample: kw,
           assetType: AssetType.normal,
-          targetKey: m.group(1)!,
+          targetKey: ref,
         ),
       );
     }
+  }
+
+  final yinBlock = _block(
+    src,
+    '_guardedBankYinPatterns =',
+    '_guardedBankHangPatterns =',
+  );
+  for (final m in RegExp(
+    r"\('(builtin:bank(?:-icon)?\.[a-z0-9_-]+)',\s*'([^']+)'\)",
+  ).allMatches(yinBlock)) {
+    rules.add(
+      _Rule(
+        layer: 'A 机构矢量图标 · *银简称（边界消歧）',
+        keyword: m.group(2)!,
+        sample: '${m.group(2)}储蓄卡',
+        assetType: AssetType.normal,
+        targetKey: m.group(1)!,
+        note: '支持无空格中文前缀，且排除「…银行 / …银联 / 农信银 / 青银高速 / 手工银饰」等复合词',
+      ),
+    );
+  }
+
+  final hangBlock = _block(
+    src,
+    '_guardedBankHangPatterns =',
+    'const List<(String, String)> _contextualBankCjkStems',
+  );
+  for (final m in RegExp(
+    r"\('(builtin:bank(?:-icon)?\.[a-z0-9_-]+)',\s*'([^']+)'\)",
+  ).allMatches(hangBlock)) {
+    rules.add(
+      _Rule(
+        layer: 'A 机构矢量图标 · *行简称（边界消歧）',
+        keyword: m.group(2)!,
+        sample: '${m.group(2)}储蓄卡',
+        assetType: AssetType.normal,
+        targetKey: m.group(1)!,
+        note: '支持无空格中文前缀，且排除「…行程 / …行政 / …行业 / 海口行 / 蛇口行 / 窗口行」等同形词',
+      ),
+    );
   }
 
   final stems = _block(
@@ -95,25 +144,40 @@ List<_Rule> _parseInstitutionRules() {
     ))
       m.group(1)!,
   ];
+  final strictCtxWords = [
+    for (final m in _quoted.allMatches(
+      _block(src, '_strictBankingContextWords =', '];'),
+    ))
+      m.group(1)!,
+  ];
+  final strictRefs = <String>{
+    for (final m in _quoted.allMatches(
+      _block(src, '_strictContextStemRefs =', '};'),
+    ))
+      m.group(1)!,
+  };
   for (final m in RegExp(
-    r"\('(builtin:bank\.[a-z0-9_]+)',\s*'([^']+)'\)",
+    r"\('(builtin:bank(?:-icon)?\.[a-z0-9_-]+)',\s*'([^']+)'\)",
   ).allMatches(stems)) {
+    final ref = m.group(1)!;
+    final requiredWords = strictRefs.contains(ref) ? strictCtxWords : ctxWords;
     rules.add(
       _Rule(
         layer: 'A 机构矢量图标 · 简称词干（需上下文）',
         keyword: m.group(2)!,
         sample: '${m.group(2)}储蓄卡',
         assetType: AssetType.normal,
-        targetKey: m.group(1)!,
-        note: '名称还需包含：${ctxWords.join(' / ')} 之一',
+        targetKey: ref,
+        note: '名称还需包含：${requiredWords.join(' / ')} 之一',
       ),
     );
   }
 
   final ascii = _block(src, '_reviewedBankAsciiPatterns =', '];\n');
   for (final m in RegExp(
-    r"\('(builtin:bank\.[a-z0-9_]+)',\s*'([A-Za-z ]+)',\s*(true|false)\)",
+    r"\('(builtin:bank(?:-icon)?\.[a-z0-9_-]+)',\s*'([A-Za-z0-9 -]+)',\s*(true|false)\)",
   ).allMatches(ascii)) {
+    final ref = m.group(1)!;
     final strict = m.group(3) == 'true';
     rules.add(
       _Rule(
@@ -121,7 +185,7 @@ List<_Rule> _parseInstitutionRules() {
         keyword: m.group(2)!,
         sample: m.group(2)!,
         assetType: AssetType.normal,
-        targetKey: m.group(1)!,
+        targetKey: ref,
         note: strict ? '整词匹配；须大写或含银行/卡等字样（防止误配普通英文）' : '整词匹配，不区分大小写',
       ),
     );
@@ -131,22 +195,26 @@ List<_Rule> _parseInstitutionRules() {
     '_huabeiAsciiPattern': ['huabei'],
     '_baitiaoAsciiPattern': ['baitiao'],
     '_yuebaoAsciiPattern': ['yuebao'],
-    '_wechatAsciiPattern': ['wechat'],
+    '_wechatAsciiPattern': ['wechat', 'wxpay', 'tenpay'],
     '_alipayAsciiPattern': ['alipay'],
-    '_ecnyAsciiPattern': ['e-cny'],
     '_yunshanfuAsciiPattern': ['yunshanfu'],
     '_unionpayAsciiPattern': ['unionpay'],
     '_paypalAsciiPattern': ['paypal'],
     '_jdAsciiPattern': ['jd'],
     '_meituanAsciiPattern': ['meituan'],
+    '_visaWeishiPattern': ['威士'],
     '_visaAsciiPattern': ['visa'],
-    '_mastercardAsciiPattern': ['mastercard'],
+    '_mastercardAsciiPattern': ['mastercard', 'maestro'],
     '_douyinAsciiPattern': ['douyin', 'tiktok'],
     '_xhsAsciiPattern': ['xiaohongshu'],
+    '_githubAsciiPattern': ['github'],
+    '_telegramAsciiPattern': ['telegram'],
   };
   const extraRuleNotes = <String, String>{
-    'builtin:pay.jd': '不含「京东白条 / 京东金条 / 京东e卡」',
-    'builtin:pay.meituan': '不含「美团月付」',
+    'builtin:pay.jd': '不含「京东白条 / 京东金条 / 京东借钱 / 京东e卡」',
+    'builtin:pay.meituan': '不含「美团月付 / 美团借钱」',
+    'builtin:social.douyin': '不含「抖音月付 / 抖音借钱 / 放心借」',
+    'wechat_pay': '不含「微信分付 / 微粒贷 / 微信理财通」',
     'unionpay': '同含具体银行名时优先显示银行行标',
     'builtin:pay.visa': '同含具体银行名时优先显示银行行标',
     'builtin:pay.mastercard': '同含具体银行名时优先显示银行行标',
@@ -157,7 +225,7 @@ List<_Rule> _parseInstitutionRules() {
     'builtin:pay.visa',
     'builtin:pay.mastercard',
   };
-  final pay = _block(src, '// 4. Payment', 'return null;\n}');
+  final pay = _block(src, '// 5. Payment tools', '  } else {');
   final pending = <String>[];
   for (final line in const LineSplitter().convert(pay)) {
     for (final m in RegExp(r"name\.contains\('([^']+)'\)").allMatches(line)) {
@@ -412,6 +480,11 @@ void main() {
       });
     for (var i = 0; i < banks.length; i++) {
       final b = banks[i];
+      const nonBankRefs = <String>{
+        'builtin:bank-icon.pbc',
+        'builtin:bank-icon.china-cba',
+        'builtin:bank-icon.csrc',
+      };
       bankRows.add({
         'no': i + 1,
         'png': await render(
@@ -422,7 +495,11 @@ void main() {
         'name': b.displayName,
         'aliases': b.aliases.join('、'),
         'key': b.reference,
-        'kind': b.isReviewed ? '已审校 · 自动关联' : '扩展库 · 仅手动搜索选择',
+        'kind': b.isReviewed
+            ? '全国/主要银行 · 自动关联'
+            : (nonBankRefs.contains(b.reference)
+                  ? '监管/协会 · 仅手动搜索选择'
+                  : '扩展城商/农商/外资行 · 自动关联'),
         'color': b.defaultColorHex,
       });
     }

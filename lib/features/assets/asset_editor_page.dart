@@ -244,21 +244,28 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
     super.dispose();
   }
 
+  bool _wasOriginalAutoVisual(Asset orig) {
+    final origDefault = resolveAssetVisual(
+      name: orig.name,
+      assetType: orig.type,
+      subType: orig.subType,
+    );
+    return (orig.icon.isEmpty || orig.icon == origDefault.iconKey) &&
+        (orig.color == null ||
+            orig.color!.trim().isEmpty ||
+            orig.color!.trim().toUpperCase() ==
+                origDefault.colorHex.toUpperCase());
+  }
+
+  bool get _hasPersistedManualVisual =>
+      _userPickedVisual ||
+      (editing && original != null && !_wasOriginalAutoVisual(original!));
+
   AssetVisual _currentVisual() {
     var effectiveIcon = selectedIcon;
     var effectiveColor = selectedColor;
     if (editing && !_userPickedVisual && original != null) {
-      final origDefault = resolveAssetVisual(
-        name: original!.name,
-        assetType: original!.type,
-        subType: original!.subType,
-      );
-      final wasAutoVisual =
-          (original!.icon.isEmpty || original!.icon == origDefault.iconKey) &&
-          (original!.color == null ||
-              original!.color!.trim().isEmpty ||
-              original!.color!.trim().toUpperCase() ==
-                  origDefault.colorHex.toUpperCase());
+      final wasAutoVisual = _wasOriginalAutoVisual(original!);
       final nameChanged = name.text.trim() != original!.name;
       if (nameChanged && wasAutoVisual) {
         effectiveIcon = null;
@@ -652,15 +659,18 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
                           ),
                           Builder(
                             builder: (_) {
+                              final hasManualVisual = _hasPersistedManualVisual;
+                              final autoMatch = hasManualVisual
+                                  ? null
+                                  : matchReviewedInstitution(
+                                      name.text.trim(),
+                                      assetType: type,
+                                    );
                               final isAutoInstitution =
-                                  !_userPickedVisual &&
-                                  matchReviewedInstitution(
-                                        name.text.trim(),
-                                        assetType: type,
-                                      ) !=
-                                      null;
+                                  autoMatch != null &&
+                                  visual.iconKey == autoMatch.iconKey;
                               final isGenericDefault =
-                                  !_userPickedVisual &&
+                                  !hasManualVisual &&
                                   !isAutoInstitution &&
                                   (visual.label == '银行卡' ||
                                       visual.label == '信用卡');
