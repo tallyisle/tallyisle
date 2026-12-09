@@ -46,7 +46,7 @@ void main() {
   group('Calendar Golden Vectors (calendar.md §4)', () {
     final march = CalendarMonth(2026, 3);
 
-    test('GV1: 报销三态日历支出与名单 (DR-CAL-04 / 03zf / 02zv)', () {
+    test('GV1: 报销三态日历支出与名单 (docs/modules/calendar.md R4)', () {
       // 1. 未报销: 日历支出 0.00 元，名单包含
       final unlinked = _TestBill(
         time: DateTime(2026, 3, 10, 10).millisecondsSinceEpoch,
@@ -108,7 +108,7 @@ void main() {
       expect(s3[10]!.records, hasLength(1));
     });
 
-    test('GV2: 收支排除标志日历表现 (02zs / 02zv / R3)', () {
+    test('GV2: 收支排除标志日历表现 (docs/modules/calendar.md R3)', () {
       // 普通支出 120 元，exclude_budget = 0, exclude_ex_in = 1
       // 日历收支计 0.00 元；当日底部流水列表正常显示
       final bill = _TestBill(
@@ -131,7 +131,7 @@ void main() {
       expect(s[5]!.records, hasLength(1));
     });
 
-    test('GV3: 预算排除标志日历表现 (02zs / 02zv / R3)', () {
+    test('GV3: 预算排除标志日历表现 (docs/modules/calendar.md R3)', () {
       // 普通支出 120 元，exclude_budget = 1, exclude_ex_in = 0
       // 日历支出计 120.00 元；当日底部流水列表正常显示
       final bill = _TestBill(
@@ -153,7 +153,7 @@ void main() {
       expect(s[5]!.records, hasLength(1));
     });
 
-    test('GV4: 独立负额支出渲染 (02zs CAL-09 / R4)', () {
+    test('GV4: 独立负额支出渲染 (docs/modules/calendar.md R4)', () {
       // 支出 -25.00 元，无关联原单: 日历支出 -25.00 元（冲减支出）
       final bill = _TestBill(
         time: DateTime(2026, 3, 8, 9).millisecondsSinceEpoch,
@@ -173,7 +173,7 @@ void main() {
       expect(s[8]!.records, hasLength(1));
     });
 
-    test('GV5: 退款回溯冲减与超额退款 (02zr R06 / R07 / R4)', () {
+    test('GV5: 退款回溯冲减与超额退款 (docs/modules/calendar.md R4)', () {
       // 普通全额退款: 原单 80 元，关联退款 80 元 -> 支出 0 元
       final fullRefund = _TestBill(
         time: DateTime(2026, 3, 12, 10).millisecondsSinceEpoch,
@@ -216,7 +216,7 @@ void main() {
       expect(s2[15]!.incomeExpense.income, y(30));
     });
 
-    test('GV6: 转账类型在日历中计 0 元但列表正常可见 (R5 / CE-HM-04)', () {
+    test('GV6: 转账类型在日历中计 0 元但列表正常可见 (docs/modules/calendar.md R4, R5)', () {
       final transfer = _TestBill(
         time: DateTime(2026, 3, 20, 14).millisecondsSinceEpoch,
         entry: StatEntry(
@@ -256,7 +256,7 @@ void main() {
       expect(s[21]!.records, isEmpty);
     });
 
-    test('GV8: 信用卡还款日夹逼 (R7 / ASYM-CD-01c)', () {
+    test('GV8: 信用卡还款日夹逼 (docs/modules/calendar.md R5)', () {
       // 平年 2 月 (28 天)，还款日 31 日 clamp 到 28 日
       expect(clampRepaymentDay(31, 2026, 2), 28);
       // 闰年 2 月 (29 天)，还款日 31 日 clamp 到 29 日

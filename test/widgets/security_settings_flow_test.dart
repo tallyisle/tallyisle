@@ -76,7 +76,7 @@ void main() {
   }
 
   testWidgets(
-    'AppLockGate hides ledger UI on cold start, enforces 5-failure 30s cooldown, unlocks via PIN & biometrics, and re-locks after background timeout (F-024)',
+    'AppLockGate hides ledger UI on cold start, enforces 5-failure 30s cooldown, unlocks via PIN & biometrics, and re-locks after background timeout (docs/modules/app-lock.md R1, R4, R5)',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(800, 1100));
       addTearDown(() => tester.binding.setSurfaceSize(null));

@@ -91,7 +91,7 @@ void main() {
     db.records,
   )..where((t) => t.recordId.equals(id))).getSingleOrNull();
 
-  group('CategoryTransferService (F-031)', () {
+  group('CategoryTransferService (docs/modules/category-transfer.md R1..R4)', () {
     test(
       'export, share, pick, and duplicate-safe import via FileAccess',
       () async {
@@ -485,7 +485,7 @@ void main() {
     );
   });
 
-  group('BatchRecordService (F-025)', () {
+  group('BatchRecordService (docs/modules/batch-and-receipt.md R1..R4)', () {
     test(
       'batchEdit updates category, funding account (netEffects exact conservation), tags, flags, and date',
       () async {
@@ -968,203 +968,209 @@ void main() {
     );
   });
 
-  group('BillAttachmentService & DIY / Location / .tally Backup (F-022 & F-036)', () {
-    test(
-      'saves attachments in <support>/attachments, packs into .tally backup, and cleans orphans safely',
-      () async {
-        final cats = await queries.watchCategories(defaultBookId).first;
-        final catFood = cats.firstWhere((c) => c.type == 0 && c.name == '餐饮');
+  group(
+    'BillAttachmentService & DIY / Location / .tally Backup (docs/modules/batch-and-receipt.md R5, R6)',
+    () {
+      test(
+        'saves attachments in <support>/attachments, packs into .tally backup, and cleans orphans safely',
+        () async {
+          final cats = await queries.watchCategories(defaultBookId).first;
+          final catFood = cats.firstWhere((c) => c.type == 0 && c.name == '餐饮');
 
-        final recId = await ledger.saveRecord(
-          commandId: cmd(),
-          draft: RecordDraft(
-            type: RecordType.expense,
-            money: m('42.00'),
-            recordTime: 1730000000000,
-            bookId: defaultBookId,
-            categoryId: catFood.id,
-          ),
-        );
-
-        final savedBillImg = await attService.saveImageBytes(
-          bytes: _samplePngBytes,
-          originalName: 'receipt.png',
-        );
-        expect(savedBillImg, endsWith('.png'));
-
-        // Save a second image referenced ONLY by `record_period`, and a third unreferenced orphan image
-        final periodImgBytes = Uint8List.fromList([..._samplePngBytes, 0x01]);
-        final orphanImgBytes = Uint8List.fromList([..._samplePngBytes, 0x02]);
-        final periodImg = await attService.saveImageBytes(
-          bytes: periodImgBytes,
-        );
-        final orphanImg = await attService.saveImageBytes(
-          bytes: orphanImgBytes,
-        );
-
-        await db
-            .into(db.recordPeriods)
-            .insert(
-              RecordPeriodsCompanion.insert(
-                recordType: RecordType.expense,
-                moneyMinor: BigInt.from(1000),
-                catId: Value(catFood.id),
-                bookId: defaultBookId,
-                images: Value(periodImg),
-                periodType: 2,
-                periodTypeDate: '1',
-                periodStartDate: 1730000000000,
-                periodEndDate: -1,
-                createTime: 1730000000000,
-              ),
-            );
-
-        // Bind savedBillImg to recId
-        final setRes = await attService.setRecordImages(
-          commandId: cmd(),
-          recordId: recId,
-          imageNames: [savedBillImg],
-        );
-        expect(setRes, [savedBillImg]);
-
-        // Reject path traversal & >9 images in setRecordImages
-        expect(
-          () => attService.setRecordImages(
+          final recId = await ledger.saveRecord(
             commandId: cmd(),
-            recordId: recId,
-            imageNames: ['../hack.png'],
-          ),
-          _fails(FailureCode.validation),
-        );
-        expect(
-          () => attService.setRecordImages(
-            commandId: cmd(),
-            recordId: recId,
-            imageNames: [for (var i = 0; i < 10; i++) 'img_$i.png'],
-          ),
-          _fails(FailureCode.validation),
-        );
-
-        // Verify .tally backup includes our `<support>/attachments/` files under `attachments/<name>`!
-        final scheduler = InMemoryReminderScheduler();
-        addTearDown(scheduler.dispose);
-        final reminderSvc = ReminderService(db, scheduler: scheduler);
-        final backupSvc = TallyBackupService(
-          db,
-          reminderService: reminderSvc,
-          localBackupsDirectoryProvider: () async => backupDir,
-          attachmentsDirectoryProvider: () async => attDir,
-        );
-        final packed = await backupSvc.createBackupBytes(
-          includeAttachments: true,
-        );
-        final zip = ZipArchive.decode(packed.bytes);
-        final attEntry = zip['attachments/$savedBillImg'];
-        expect(attEntry, isNotNull);
-        expect(attEntry!.bytes, _samplePngBytes);
-
-        // Scan & clean orphans: periodImg and savedBillImg MUST stay; ONLY orphanImg is deleted!
-        final scanBefore = await attService.scanOrphanAttachments();
-        expect(scanBefore.referencedCount, 2);
-        expect(scanBefore.orphanFileNames, [orphanImg]);
-
-        final cleanCmd = cmd();
-        final cleaned = await attService.cleanupOrphanAttachments(
-          commandId: cleanCmd,
-        );
-        expect(cleaned.deletedFileNames, [orphanImg]);
-        expect(cleaned.freedBytes, orphanImgBytes.length);
-        expect(
-          await attService.readAttachmentBytes(savedBillImg),
-          _samplePngBytes,
-        );
-        expect(await attService.readAttachmentBytes(periodImg), periodImgBytes);
-        expect(await attService.readAttachmentBytes(orphanImg), isNull);
-
-        // Idempotent retry returns identical cleanup result
-        final retryClean = await attService.cleanupOrphanAttachments(
-          commandId: cleanCmd,
-        );
-        expect(retryClean.deletedFileNames, [orphanImg]);
-      },
-    );
-
-    test(
-      'persists DiyToolbarConfig in ti_preference and updates record.extra_info.loc safely',
-      () async {
-        // Default DIY toolbar config emitted initially (frequentRemarks defaults OFF)
-        final initial = await attService.getDiyToolbarConfig();
-        expect(initial.isEnabled(DiyToolbarAction.frequentRemarks), isFalse);
-        expect(
-          initial.visibleActions,
-          DiyToolbarAction.values.where((a) => a.defaultEnabled).toList(),
-        );
-
-        final custom = initial
-            .setEnabled(DiyToolbarAction.currency, false)
-            .moveItem(3, 0);
-        final saveCmd = cmd();
-        final saved = await attService.saveDiyToolbarConfig(
-          commandId: saveCmd,
-          config: custom,
-        );
-        expect(saved.items.first.action, DiyToolbarAction.location);
-        expect(saved.isEnabled(DiyToolbarAction.currency), isFalse);
-
-        final streamed = await attService.watchDiyToolbarConfig().first;
-        expect(streamed.items, custom.items);
-
-        // Location write preserves `curr` on multi-currency record
-        final cats = await queries.watchCategories(defaultBookId).first;
-        final catFood = cats.firstWhere((c) => c.type == 0 && c.name == '餐饮');
-        final fxExtra = RecordExtra()
-          ..currency = CurrencySnapshot(
-            sourceCode: 'JPY',
-            sourceGross: BigInt.from(150000),
-            assetCode: 'CNY',
+            draft: RecordDraft(
+              type: RecordType.expense,
+              money: m('42.00'),
+              recordTime: 1730000000000,
+              bookId: defaultBookId,
+              categoryId: catFood.id,
+            ),
           );
-        final recId = await ledger.saveRecord(
-          commandId: cmd(),
-          draft: RecordDraft(
-            type: RecordType.expense,
-            money: m('72.00'),
-            recordTime: 1730000000000,
-            bookId: defaultBookId,
-            categoryId: catFood.id,
-            extra: fxExtra,
-          ),
-        );
 
-        final loc = BillLocationInfo(
-          simpleName: '东京站',
-          name: 'Chiyoda, Tokyo',
-          latitude: 35.6812,
-          longitude: 139.7671,
-        );
-        await attService.setRecordLocation(
-          commandId: cmd(),
-          recordId: recId,
-          location: loc,
-        );
+          final savedBillImg = await attService.saveImageBytes(
+            bytes: _samplePngBytes,
+            originalName: 'receipt.png',
+          );
+          expect(savedBillImg, endsWith('.png'));
 
-        final afterSet = RecordExtra.parse(
-          (await loadRecord(recId))!.extraInfo,
-        );
-        expect(afterSet.location, loc);
-        expect(afterSet.currency?.sourceCode, 'JPY');
+          // Save a second image referenced ONLY by `record_period`, and a third unreferenced orphan image
+          final periodImgBytes = Uint8List.fromList([..._samplePngBytes, 0x01]);
+          final orphanImgBytes = Uint8List.fromList([..._samplePngBytes, 0x02]);
+          final periodImg = await attService.saveImageBytes(
+            bytes: periodImgBytes,
+          );
+          final orphanImg = await attService.saveImageBytes(
+            bytes: orphanImgBytes,
+          );
 
-        // Clear location
-        await attService.setRecordLocation(
-          commandId: cmd(),
-          recordId: recId,
-          location: null,
-        );
-        final afterClear = RecordExtra.parse(
-          (await loadRecord(recId))!.extraInfo,
-        );
-        expect(afterClear.location, isNull);
-        expect(afterClear.currency?.sourceCode, 'JPY');
-      },
-    );
-  });
+          await db
+              .into(db.recordPeriods)
+              .insert(
+                RecordPeriodsCompanion.insert(
+                  recordType: RecordType.expense,
+                  moneyMinor: BigInt.from(1000),
+                  catId: Value(catFood.id),
+                  bookId: defaultBookId,
+                  images: Value(periodImg),
+                  periodType: 2,
+                  periodTypeDate: '1',
+                  periodStartDate: 1730000000000,
+                  periodEndDate: -1,
+                  createTime: 1730000000000,
+                ),
+              );
+
+          // Bind savedBillImg to recId
+          final setRes = await attService.setRecordImages(
+            commandId: cmd(),
+            recordId: recId,
+            imageNames: [savedBillImg],
+          );
+          expect(setRes, [savedBillImg]);
+
+          // Reject path traversal & >9 images in setRecordImages
+          expect(
+            () => attService.setRecordImages(
+              commandId: cmd(),
+              recordId: recId,
+              imageNames: ['../hack.png'],
+            ),
+            _fails(FailureCode.validation),
+          );
+          expect(
+            () => attService.setRecordImages(
+              commandId: cmd(),
+              recordId: recId,
+              imageNames: [for (var i = 0; i < 10; i++) 'img_$i.png'],
+            ),
+            _fails(FailureCode.validation),
+          );
+
+          // Verify .tally backup includes our `<support>/attachments/` files under `attachments/<name>`!
+          final scheduler = InMemoryReminderScheduler();
+          addTearDown(scheduler.dispose);
+          final reminderSvc = ReminderService(db, scheduler: scheduler);
+          final backupSvc = TallyBackupService(
+            db,
+            reminderService: reminderSvc,
+            localBackupsDirectoryProvider: () async => backupDir,
+            attachmentsDirectoryProvider: () async => attDir,
+          );
+          final packed = await backupSvc.createBackupBytes(
+            includeAttachments: true,
+          );
+          final zip = ZipArchive.decode(packed.bytes);
+          final attEntry = zip['attachments/$savedBillImg'];
+          expect(attEntry, isNotNull);
+          expect(attEntry!.bytes, _samplePngBytes);
+
+          // Scan & clean orphans: periodImg and savedBillImg MUST stay; ONLY orphanImg is deleted!
+          final scanBefore = await attService.scanOrphanAttachments();
+          expect(scanBefore.referencedCount, 2);
+          expect(scanBefore.orphanFileNames, [orphanImg]);
+
+          final cleanCmd = cmd();
+          final cleaned = await attService.cleanupOrphanAttachments(
+            commandId: cleanCmd,
+          );
+          expect(cleaned.deletedFileNames, [orphanImg]);
+          expect(cleaned.freedBytes, orphanImgBytes.length);
+          expect(
+            await attService.readAttachmentBytes(savedBillImg),
+            _samplePngBytes,
+          );
+          expect(
+            await attService.readAttachmentBytes(periodImg),
+            periodImgBytes,
+          );
+          expect(await attService.readAttachmentBytes(orphanImg), isNull);
+
+          // Idempotent retry returns identical cleanup result
+          final retryClean = await attService.cleanupOrphanAttachments(
+            commandId: cleanCmd,
+          );
+          expect(retryClean.deletedFileNames, [orphanImg]);
+        },
+      );
+
+      test(
+        'persists DiyToolbarConfig in ti_preference and updates record.extra_info.loc safely',
+        () async {
+          // Default DIY toolbar config emitted initially (frequentRemarks defaults OFF)
+          final initial = await attService.getDiyToolbarConfig();
+          expect(initial.isEnabled(DiyToolbarAction.frequentRemarks), isFalse);
+          expect(
+            initial.visibleActions,
+            DiyToolbarAction.values.where((a) => a.defaultEnabled).toList(),
+          );
+
+          final custom = initial
+              .setEnabled(DiyToolbarAction.currency, false)
+              .moveItem(3, 0);
+          final saveCmd = cmd();
+          final saved = await attService.saveDiyToolbarConfig(
+            commandId: saveCmd,
+            config: custom,
+          );
+          expect(saved.items.first.action, DiyToolbarAction.location);
+          expect(saved.isEnabled(DiyToolbarAction.currency), isFalse);
+
+          final streamed = await attService.watchDiyToolbarConfig().first;
+          expect(streamed.items, custom.items);
+
+          // Location write preserves `curr` on multi-currency record
+          final cats = await queries.watchCategories(defaultBookId).first;
+          final catFood = cats.firstWhere((c) => c.type == 0 && c.name == '餐饮');
+          final fxExtra = RecordExtra()
+            ..currency = CurrencySnapshot(
+              sourceCode: 'JPY',
+              sourceGross: BigInt.from(150000),
+              assetCode: 'CNY',
+            );
+          final recId = await ledger.saveRecord(
+            commandId: cmd(),
+            draft: RecordDraft(
+              type: RecordType.expense,
+              money: m('72.00'),
+              recordTime: 1730000000000,
+              bookId: defaultBookId,
+              categoryId: catFood.id,
+              extra: fxExtra,
+            ),
+          );
+
+          final loc = BillLocationInfo(
+            simpleName: '东京站',
+            name: 'Chiyoda, Tokyo',
+            latitude: 35.6812,
+            longitude: 139.7671,
+          );
+          await attService.setRecordLocation(
+            commandId: cmd(),
+            recordId: recId,
+            location: loc,
+          );
+
+          final afterSet = RecordExtra.parse(
+            (await loadRecord(recId))!.extraInfo,
+          );
+          expect(afterSet.location, loc);
+          expect(afterSet.currency?.sourceCode, 'JPY');
+
+          // Clear location
+          await attService.setRecordLocation(
+            commandId: cmd(),
+            recordId: recId,
+            location: null,
+          );
+          final afterClear = RecordExtra.parse(
+            (await loadRecord(recId))!.extraInfo,
+          );
+          expect(afterClear.location, isNull);
+          expect(afterClear.currency?.sourceCode, 'JPY');
+        },
+      );
+    },
+  );
 }

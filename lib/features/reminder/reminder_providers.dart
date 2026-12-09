@@ -69,7 +69,7 @@ final dueReminderCountsProvider = StreamProvider<DueReminderCounts>((
   }
 });
 
-/// Optional bootstrap provider for cold-start idempotent alarm synchronization (`CE-RE-04`).
+/// Optional bootstrap provider for cold-start idempotent alarm synchronization (`docs/modules/reminder.md` R3).
 final reminderColdStartSyncProvider = FutureProvider<void>((ref) async {
   final service = await ref.watch(reminderServiceProvider.future);
   await service.resyncAll();

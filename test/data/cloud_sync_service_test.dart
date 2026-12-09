@@ -971,7 +971,7 @@ void main() {
     );
 
     test(
-      'B-01/B-04/B-05: WebDAV never pre-DELETEs live targets on MOVE 409, surfaces conflict on missing head.json with existing latest_db.tally, always re-reads head.json on push (even uploadedCount == 0), and enforces per-chunk stream idle timeouts',
+      'docs/modules/cloud-sync-and-s3.md R4, R5: WebDAV never pre-DELETEs live targets on MOVE 409, surfaces conflict on missing head.json with existing latest_db.tally, always re-reads head.json on push (even uploadedCount == 0), and enforces per-chunk stream idle timeouts',
       () async {
         final davServer = await _LoopbackSyncWebDavServer.start()
           ..rejectMoveOverwriteWith409 = true
@@ -1061,7 +1061,7 @@ void main() {
           initial: Money.parse('300.00'),
         );
 
-        // 1. B-01 defense-in-depth: Fresh empty Device (`isLocalFreshEmpty == true`)
+        // 1. docs/modules/cloud-sync-and-s3.md R5 defense-in-depth: Fresh empty Device (`isLocalFreshEmpty == true`)
         // MUST NOT overwrite orphan `sync/latest_db.tally` when `head.json` is missing!
         final emptyConflict = await serviceEmpty.syncNow();
         expect(emptyConflict.status, CloudSyncStatus.conflict);
@@ -1343,7 +1343,7 @@ void main() {
         expect(restoredValidDiy.defaultAccountId, walletId);
         expect(restoredValidDiy.autoSelectDefaultAccount, isTrue);
 
-        // 3. B-04: Concurrent push race WITHOUT `beforePushCommitForTest` and
+        // 3. docs/modules/cloud-sync-and-s3.md R5: Concurrent push race WITHOUT `beforePushCommitForTest` and
         // with `uploadedCount == 0`! Re-sync B to r1 first, then mutate remote
         // `head.json` on the 2nd GET during A's push!
         final alignA = await serviceA.syncNow(
@@ -1393,7 +1393,7 @@ void main() {
         expect(b04Outcome.isConflict, isTrue);
         expect(b04Outcome.revision, alignA.revision + 1);
 
-        // 4. B-05: Active multi-chunk download exceeding single `transferTimeout`
+        // 4. docs/modules/cloud-sync-and-s3.md R4: Active multi-chunk download exceeding single `transferTimeout`
         // wall-clock duration succeeds, while stalled socket times out cleanly!
         final slowStreamServer = await HttpServer.bind(
           InternetAddress.loopbackIPv4,

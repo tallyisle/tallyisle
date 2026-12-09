@@ -60,7 +60,7 @@ Uint8List _encodeJsonUtf8Bounded(Object? payload, int maxBytes) {
   return syncSink.takeBytes();
 }
 
-/// Live runtime telemetry of the embedded Streamable HTTP MCP listener (`F-039`).
+/// Live runtime telemetry of the embedded Streamable HTTP MCP listener (`docs/modules/mcp-server.md` R1..R3).
 final class McpRuntimeStatus {
   const McpRuntimeStatus({
     this.isRunning = false,
@@ -117,7 +117,7 @@ final class McpRuntimeStatus {
 
 /// Manages `McpServerConfig` in `ti_preference`, binds/rebinds/closes the
 /// embedded Streamable HTTP listener, enforces App Lock, Host/Origin/Content-Type
-/// CSRF & DNS-Rebinding defenses, Bearer auth, and payload limits (`F-039`).
+/// CSRF & DNS-Rebinding defenses, Bearer auth, and payload limits (`docs/modules/mcp-server.md` R1..R3).
 final class McpServerService {
   McpServerService(
     this.db, {

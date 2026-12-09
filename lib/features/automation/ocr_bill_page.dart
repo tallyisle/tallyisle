@@ -22,7 +22,7 @@ import 'automation_providers.dart';
 import 'ocr_ai_settings_page.dart';
 import 'smart_quick_sheet.dart' show MultiCandidateCard;
 
-/// Standalone bill screenshot OCR & text parsing review page (`F-021`, `ADR-017`),
+/// Standalone bill screenshot OCR & text parsing review page (`docs/modules/auto-bill-ocr.md` R3, R4, `ADR-017`),
 /// sharing [OcrProviderStatusCard], [OcrAiSettingsPage], [MultiCandidateCard],
 /// and [showCandidateEditSheetOrDialog] with the unified Smart-Bill hub.
 class OcrBillPage extends ConsumerStatefulWidget {

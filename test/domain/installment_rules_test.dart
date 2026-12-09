@@ -198,53 +198,56 @@ void main() {
       },
     );
 
-    test('AL-29 & AL-30 tiny-amount negative remainder golden vectors', () {
-      final startMs = DateTime(2026, 5, 1).millisecondsSinceEpoch;
-      // AL-29: principal 0.03 over 6 periods, HALF_UP2, remainder in last period
-      final al29 = buildInstallmentSchedule(
-        installmentId: 29,
-        principalMinor: m(3),
-        periods: 6,
-        chargeMinor: m(0),
-        chargeWay: InstallmentChargeWay.perPeriod,
-        calWay: InstallmentCalWay.halfUp2,
-        remainderIn: InstallmentRemainderIn.lastPeriod,
-        startDateMs: startMs,
-      );
-      expect(al29.map((e) => e.principalMinor).toList(), [
-        m(1),
-        m(1),
-        m(1),
-        m(1),
-        m(1),
-        m(-2),
-      ]);
-      expect(
-        al29.fold<BigInt>(BigInt.zero, (s, e) => s + e.principalMinor),
-        m(3),
-      );
+    test(
+      'docs/modules/installment.md R1 tiny-amount negative remainder golden vectors',
+      () {
+        final startMs = DateTime(2026, 5, 1).millisecondsSinceEpoch;
+        // docs/modules/installment.md R1: principal 0.03 over 6 periods, HALF_UP2, remainder in last period
+        final al29 = buildInstallmentSchedule(
+          installmentId: 29,
+          principalMinor: m(3),
+          periods: 6,
+          chargeMinor: m(0),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+        );
+        expect(al29.map((e) => e.principalMinor).toList(), [
+          m(1),
+          m(1),
+          m(1),
+          m(1),
+          m(1),
+          m(-2),
+        ]);
+        expect(
+          al29.fold<BigInt>(BigInt.zero, (s, e) => s + e.principalMinor),
+          m(3),
+        );
 
-      // AL-30: principal 6.00, fee 0.03 over 6 periods, HALF_UP2, remainder in first period
-      final al30 = buildInstallmentSchedule(
-        installmentId: 30,
-        principalMinor: m(600),
-        periods: 6,
-        chargeMinor: m(3),
-        chargeWay: InstallmentChargeWay.perPeriod,
-        calWay: InstallmentCalWay.halfUp2,
-        remainderIn: InstallmentRemainderIn.firstPeriod,
-        startDateMs: startMs,
-      );
-      expect(al30.map((e) => e.feeMinor).toList(), [
-        m(-2),
-        m(1),
-        m(1),
-        m(1),
-        m(1),
-        m(1),
-      ]);
-      expect(al30.fold<BigInt>(BigInt.zero, (s, e) => s + e.feeMinor), m(3));
-    });
+        // docs/modules/installment.md R1: principal 6.00, fee 0.03 over 6 periods, HALF_UP2, remainder in first period
+        final al30 = buildInstallmentSchedule(
+          installmentId: 30,
+          principalMinor: m(600),
+          periods: 6,
+          chargeMinor: m(3),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.firstPeriod,
+          startDateMs: startMs,
+        );
+        expect(al30.map((e) => e.feeMinor).toList(), [
+          m(-2),
+          m(1),
+          m(1),
+          m(1),
+          m(1),
+          m(1),
+        ]);
+        expect(al30.fold<BigInt>(BigInt.zero, (s, e) => s + e.feeMinor), m(3));
+      },
+    );
 
     test(
       'exhaustive conservation across calWay, chargeWay, remainderIn, periods, and large BigInt',
@@ -363,7 +366,7 @@ void main() {
     });
 
     test(
-      'ASYM-INST-04 deduplicates and bounds-filters dirty credited JSON',
+      'docs/modules/installment.md R2 deduplicates and bounds-filters dirty credited JSON',
       () {
         final cleaned = parseCreditedPeriods(
           '[-1, 0, 3, 1, 3, 99, "2"]',

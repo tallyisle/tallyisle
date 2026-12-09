@@ -6,120 +6,123 @@ import 'package:tallyisle/core/failure.dart';
 import 'package:tallyisle/domain/rules/mcp_rules.dart';
 
 void main() {
-  group('McpPermissionTier & McpServerConfig (F-039)', () {
-    test('exposes canonical preference key and permission tier matrix', () {
-      expect(prefKeyMcpServerConfig, 'mcp_server_config');
-      expect(McpPermissionTier.readOnly.wireName, 'read_only');
-      expect(McpPermissionTier.readOnly.label, '仅只读');
-      expect(McpPermissionTier.readAppend.wireName, 'read_append');
-      expect(McpPermissionTier.readAppend.label, '查询 + 新增');
-      expect(McpPermissionTier.fullAccess.wireName, 'full_access');
-      expect(McpPermissionTier.fullAccess.label, '完整读写');
+  group(
+    'McpPermissionTier & McpServerConfig (docs/modules/mcp-server.md R1..R3)',
+    () {
+      test('exposes canonical preference key and permission tier matrix', () {
+        expect(prefKeyMcpServerConfig, 'mcp_server_config');
+        expect(McpPermissionTier.readOnly.wireName, 'read_only');
+        expect(McpPermissionTier.readOnly.label, '仅只读');
+        expect(McpPermissionTier.readAppend.wireName, 'read_append');
+        expect(McpPermissionTier.readAppend.label, '查询 + 新增');
+        expect(McpPermissionTier.fullAccess.wireName, 'full_access');
+        expect(McpPermissionTier.fullAccess.label, '完整读写');
 
-      expect(McpPermissionTier.readOnly.allows(McpToolTier.read), isTrue);
-      expect(McpPermissionTier.readOnly.allows(McpToolTier.append), isFalse);
-      expect(McpPermissionTier.readOnly.allows(McpToolTier.full), isFalse);
+        expect(McpPermissionTier.readOnly.allows(McpToolTier.read), isTrue);
+        expect(McpPermissionTier.readOnly.allows(McpToolTier.append), isFalse);
+        expect(McpPermissionTier.readOnly.allows(McpToolTier.full), isFalse);
 
-      expect(McpPermissionTier.readAppend.allows(McpToolTier.read), isTrue);
-      expect(McpPermissionTier.readAppend.allows(McpToolTier.append), isTrue);
-      expect(McpPermissionTier.readAppend.allows(McpToolTier.full), isFalse);
+        expect(McpPermissionTier.readAppend.allows(McpToolTier.read), isTrue);
+        expect(McpPermissionTier.readAppend.allows(McpToolTier.append), isTrue);
+        expect(McpPermissionTier.readAppend.allows(McpToolTier.full), isFalse);
 
-      expect(McpPermissionTier.fullAccess.allows(McpToolTier.read), isTrue);
-      expect(McpPermissionTier.fullAccess.allows(McpToolTier.append), isTrue);
-      expect(McpPermissionTier.fullAccess.allows(McpToolTier.full), isTrue);
+        expect(McpPermissionTier.fullAccess.allows(McpToolTier.read), isTrue);
+        expect(McpPermissionTier.fullAccess.allows(McpToolTier.append), isTrue);
+        expect(McpPermissionTier.fullAccess.allows(McpToolTier.full), isTrue);
 
-      expect(
-        McpPermissionTier.fromWire('unknown_value'),
-        McpPermissionTier.readAppend,
-      );
-      expect(
-        McpPermissionTier.fromWire('FULL_ACCESS'),
-        McpPermissionTier.fullAccess,
-      );
-    });
-
-    test(
-      'default config is disabled, loopback-only, auth-enabled, 64-hex token',
-      () {
-        final cfg = McpServerConfig();
-        expect(cfg.enabled, isFalse);
-        expect(cfg.port, 39179);
-        expect(cfg.bindLan, isFalse);
-        expect(cfg.bindAddress, '127.0.0.1');
-        expect(cfg.requireAuth, isTrue);
-        expect(cfg.effectiveRequireAuth, isTrue);
-        expect(cfg.permissionTier, McpPermissionTier.readAppend);
-        expect(RegExp(r'^[0-9a-f]{64}$').hasMatch(cfg.authToken), isTrue);
-      },
-    );
-
-    test('enforces requireAuth == true whenever bindLan == true', () {
-      final direct = McpServerConfig(bindLan: true, requireAuth: false);
-      expect(direct.bindAddress, '0.0.0.0');
-      expect(direct.requireAuth, isTrue);
-      expect(direct.effectiveRequireAuth, isTrue);
-
-      final copied = McpServerConfig(
-        bindLan: false,
-        requireAuth: false,
-      ).copyWith(bindLan: true);
-      expect(copied.requireAuth, isTrue);
-
-      final fromJson = McpServerConfig.fromJson(const <String, Object?>{
-        'bind_lan': true,
-        'require_auth': false,
-        'port': 40123,
-      });
-      expect(fromJson.bindLan, isTrue);
-      expect(fromJson.requireAuth, isTrue);
-      expect(fromJson.port, 40123);
-    });
-
-    test('validates TCP port boundaries (1024..65535)', () {
-      expect(isValidMcpPort(1023), isFalse);
-      expect(isValidMcpPort(1024), isTrue);
-      expect(isValidMcpPort(39179), isTrue);
-      expect(isValidMcpPort(65535), isTrue);
-      expect(isValidMcpPort(65536), isFalse);
-
-      expect(() => validateMcpPort(80), throwsA(isA<Failure>()));
-      expect(() => parseAndValidateMcpPort('abc'), throwsA(isA<Failure>()));
-      expect(parseAndValidateMcpPort(' 39179 '), 39179);
-    });
-
-    test(
-      'JSON round-trip and decodeWithPersistenceCheck preserve token stability',
-      () {
-        final deterministicToken = generateMcpAuthToken(Random(42));
-        expect(deterministicToken, hasLength(64));
-
-        final (
-          fresh,
-          needsPersistFresh,
-        ) = McpServerConfig.decodeWithPersistenceCheck(
-          null,
-          tokenGenerator: () => deterministicToken,
+        expect(
+          McpPermissionTier.fromWire('unknown_value'),
+          McpPermissionTier.readAppend,
         );
-        expect(needsPersistFresh, isTrue);
-        expect(fresh.authToken, deterministicToken);
+        expect(
+          McpPermissionTier.fromWire('FULL_ACCESS'),
+          McpPermissionTier.fullAccess,
+        );
+      });
 
-        final encoded = fresh
-            .copyWith(
-              enabled: true,
-              port: 45000,
-              permissionTier: McpPermissionTier.readOnly,
-            )
-            .encode();
-        final (reloaded, needsPersistReloaded) =
-            McpServerConfig.decodeWithPersistenceCheck(encoded);
-        expect(needsPersistReloaded, isFalse);
-        expect(reloaded.enabled, isTrue);
-        expect(reloaded.port, 45000);
-        expect(reloaded.authToken, deterministicToken);
-        expect(reloaded.permissionTier, McpPermissionTier.readOnly);
-      },
-    );
-  });
+      test(
+        'default config is disabled, loopback-only, auth-enabled, 64-hex token',
+        () {
+          final cfg = McpServerConfig();
+          expect(cfg.enabled, isFalse);
+          expect(cfg.port, 39179);
+          expect(cfg.bindLan, isFalse);
+          expect(cfg.bindAddress, '127.0.0.1');
+          expect(cfg.requireAuth, isTrue);
+          expect(cfg.effectiveRequireAuth, isTrue);
+          expect(cfg.permissionTier, McpPermissionTier.readAppend);
+          expect(RegExp(r'^[0-9a-f]{64}$').hasMatch(cfg.authToken), isTrue);
+        },
+      );
+
+      test('enforces requireAuth == true whenever bindLan == true', () {
+        final direct = McpServerConfig(bindLan: true, requireAuth: false);
+        expect(direct.bindAddress, '0.0.0.0');
+        expect(direct.requireAuth, isTrue);
+        expect(direct.effectiveRequireAuth, isTrue);
+
+        final copied = McpServerConfig(
+          bindLan: false,
+          requireAuth: false,
+        ).copyWith(bindLan: true);
+        expect(copied.requireAuth, isTrue);
+
+        final fromJson = McpServerConfig.fromJson(const <String, Object?>{
+          'bind_lan': true,
+          'require_auth': false,
+          'port': 40123,
+        });
+        expect(fromJson.bindLan, isTrue);
+        expect(fromJson.requireAuth, isTrue);
+        expect(fromJson.port, 40123);
+      });
+
+      test('validates TCP port boundaries (1024..65535)', () {
+        expect(isValidMcpPort(1023), isFalse);
+        expect(isValidMcpPort(1024), isTrue);
+        expect(isValidMcpPort(39179), isTrue);
+        expect(isValidMcpPort(65535), isTrue);
+        expect(isValidMcpPort(65536), isFalse);
+
+        expect(() => validateMcpPort(80), throwsA(isA<Failure>()));
+        expect(() => parseAndValidateMcpPort('abc'), throwsA(isA<Failure>()));
+        expect(parseAndValidateMcpPort(' 39179 '), 39179);
+      });
+
+      test(
+        'JSON round-trip and decodeWithPersistenceCheck preserve token stability',
+        () {
+          final deterministicToken = generateMcpAuthToken(Random(42));
+          expect(deterministicToken, hasLength(64));
+
+          final (
+            fresh,
+            needsPersistFresh,
+          ) = McpServerConfig.decodeWithPersistenceCheck(
+            null,
+            tokenGenerator: () => deterministicToken,
+          );
+          expect(needsPersistFresh, isTrue);
+          expect(fresh.authToken, deterministicToken);
+
+          final encoded = fresh
+              .copyWith(
+                enabled: true,
+                port: 45000,
+                permissionTier: McpPermissionTier.readOnly,
+              )
+              .encode();
+          final (reloaded, needsPersistReloaded) =
+              McpServerConfig.decodeWithPersistenceCheck(encoded);
+          expect(needsPersistReloaded, isFalse);
+          expect(reloaded.enabled, isTrue);
+          expect(reloaded.port, 45000);
+          expect(reloaded.authToken, deterministicToken);
+          expect(reloaded.permissionTier, McpPermissionTier.readOnly);
+        },
+      );
+    },
+  );
 
   group('Token Security, Multi-Client Config Formats & NIC Ranking', () {
     test(

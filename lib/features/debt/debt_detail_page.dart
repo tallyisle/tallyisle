@@ -23,7 +23,7 @@ const _uuid = Uuid();
 
 enum _DetailMenuAction { edit, recalibrate, settle, reopen, delete }
 
-/// Detail page for one lending/borrowing project (`F-011`).
+/// Detail page for one lending/borrowing project (`docs/modules/debt.md` R1..R5).
 class DebtDetailPage extends ConsumerStatefulWidget {
   const DebtDetailPage({super.key, required this.debtId});
 

@@ -7,7 +7,7 @@ import '../model/codes.dart';
 import 'category_lexicon_rules.dart' show inferCategoryCandidatesFromLexicon;
 import 'template_card_rules.dart' show BankCardType, stripCardSeparators;
 
-/// User-selectable payment capture & parsing strictness (`F-020`).
+/// User-selectable payment capture & parsing strictness (`docs/modules/auto-bill-ocr.md` R1, R2).
 enum AutoBillCaptureStrictness {
   /// Only recognizes notifications with explicit transaction actions and blocks
   /// promos, unpaid states, verification codes, periodic summaries, and bill reminders.
@@ -44,10 +44,10 @@ enum AutoBillCaptureStrictness {
   }
 }
 
-/// Reserved `auto_map.key` sentinel for draft inbox rows (`F-020`).
+/// Reserved `auto_map.key` sentinel for draft inbox rows (`docs/modules/auto-bill-ocr.md` R1, R2).
 const String autoMapDraftKey = 'KEY_DRAFT';
 
-/// Reserved `auto_map.key` sentinel for cloud accessibility node config (`F-020`).
+/// Reserved `auto_map.key` sentinel for cloud accessibility node config (`docs/modules/auto-bill-ocr.md` R1, R2).
 const String autoMapConfigKey = 'KEY_CONFIG';
 
 /// Returns true when [key] represents a user mapping rule row in `auto_map`.
@@ -58,7 +58,7 @@ bool isAutoMapRuleKey(String key) {
       normalized != autoMapConfigKey;
 }
 
-/// Validates and trims a user-defined `auto_map` rule keyword (`F-020` R2).
+/// Validates and trims a user-defined `auto_map` rule keyword (`docs/modules/auto-bill-ocr.md` R2).
 String validateAutoMapRuleKey(String rawKey) {
   final trimmed = rawKey.trim();
   if (trimmed.isEmpty || trimmed.length > 100) {
@@ -156,7 +156,7 @@ BigInt _decimalOrScientificToMinor(String rawText) {
   ).unitsAt(Money.ledgerScale, rounding: RoundingMode.halfUp);
 }
 
-/// Typed representation of `auto_map.map_info` JSON (`F-020`).
+/// Typed representation of `auto_map.map_info` JSON (`docs/modules/auto-bill-ocr.md` R1, R2).
 ///
 /// Preserves original Room/Gson keys `mapAssetId` and `mapCategoryId` so `.penny`
 /// imported rows round-trip seamlessly.
@@ -382,7 +382,7 @@ final class AutoMapMatchResult {
   }
 }
 
-/// Sorts rules longest-keyword-first (ties broken by ascending `id`) per `F-020` R2.
+/// Sorts rules longest-keyword-first (ties broken by ascending `id`) per `docs/modules/auto-bill-ocr.md` R2.
 List<AutoMapRule> sortAutoMapRulesForMatching(Iterable<AutoMapRule> rules) {
   final list = rules.where((r) => isAutoMapRuleKey(r.key)).toList();
   list.sort((a, b) {
@@ -1098,7 +1098,7 @@ final class AutoBillDraft {
   }
 }
 
-/// Structured result of parsing a payment notification, SMS, or screen text (`F-020` R3).
+/// Structured result of parsing a payment notification, SMS, or screen text (`docs/modules/auto-bill-ocr.md` R3).
 final class ParsedPaymentNotification {
   const ParsedPaymentNotification({
     required this.recordType,
@@ -3182,7 +3182,7 @@ bool isExplicitlyRejectedPaymentNoise(
 }
 
 /// Parses WeChat Pay, Alipay, UnionPay, and bank SMS payment texts into a
-/// structured draft candidate (`F-020` R3). Returns `null` when filtered by
+/// structured draft candidate (`docs/modules/auto-bill-ocr.md` R3). Returns `null` when filtered by
 /// [strictness], [excludedKeywords], or when no valid positive payment amount is
 /// present.
 ParsedPaymentNotification? parsePaymentText(

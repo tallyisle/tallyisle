@@ -4,7 +4,7 @@ import '../../core/failure.dart';
 import '../../core/money.dart';
 import '../model/codes.dart';
 
-/// Bill types supported by `RecordTemplates` (`F-016`).
+/// Bill types supported by `RecordTemplates` (`docs/modules/templates-and-cards.md` R1..R4, R6).
 const List<int> supportedTemplateTypes = <int>[
   RecordType.expense,
   RecordType.income,
@@ -163,7 +163,7 @@ final class TemplateExtra {
   set feeFromTarget(bool value) => raw['fee_from'] = value ? 1 : 0;
 
   /// True when a previously bound funding/transfer account was physically
-  /// deleted (`SAFE-TM-01` + `P3-1`), cleared once the template is re-saved.
+  /// deleted (`docs/modules/templates-and-cards.md` R3 + `P3-1`), cleared once the template is re-saved.
   bool get unboundAsset =>
       raw['unbound_asset'] == 1 || raw['unbound_asset'] == true;
 
@@ -284,7 +284,7 @@ final class TemplateAssetRef {
       type != AssetType.debt && status != AssetStatus.settled;
 }
 
-/// Resolved prefill payload for `RecordEditorPage` (`F-016` R3).
+/// Resolved prefill payload for `RecordEditorPage` (`docs/modules/templates-and-cards.md` R3).
 final class TemplatePrefill {
   const TemplatePrefill({
     required this.templateId,
@@ -393,7 +393,7 @@ final class TemplatePrefill {
 
 /// Resolves a stored [TemplateSnapshot] against live books, categories, assets,
 /// and active tag IDs, gracefully falling back to empty selections when
-/// referenced entities were deleted or closed (`F-016` R3 / `SAFE-TM-01`).
+/// referenced entities were deleted or closed (`docs/modules/templates-and-cards.md` R3).
 TemplatePrefill resolveTemplatePrefill({
   required TemplateSnapshot template,
   required bool bookExists,
@@ -517,7 +517,7 @@ TemplatePrefill resolveTemplatePrefill({
   );
 }
 
-// ---- Frequent Remarks Rules (F-016 R4) ----
+// ---- Frequent Remarks Rules (docs/modules/templates-and-cards.md R4) ----
 
 /// Validates and trims remark content.
 String normalizeRemarkContent(String raw, {bool allowEmpty = false}) {
@@ -533,7 +533,7 @@ String normalizeRemarkContent(String raw, {bool allowEmpty = false}) {
 }
 
 /// Filters remarks matching `recordCatId == categoryId` or `-1` (`noRef`),
-/// sorted strictly by `usedTimes DESC, id DESC` (`F-016` R4).
+/// sorted strictly by `usedTimes DESC, id DESC` (`docs/modules/templates-and-cards.md` R4).
 List<T> filterAndSortRemarksForCategory<T>(
   Iterable<T> remarks, {
   required int categoryId,
@@ -554,7 +554,7 @@ List<T> filterAndSortRemarksForCategory<T>(
   return matched;
 }
 
-// ---- Bank Card Memo Folder Rules (F-023 R5) ----
+// ---- Bank Card Memo Folder Rules (docs/modules/templates-and-cards.md R5) ----
 
 /// `bank_card.card_type` codes (`0` 储蓄卡, `1` 信用卡).
 abstract final class BankCardType {

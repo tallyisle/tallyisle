@@ -19,7 +19,7 @@ String escapeSqlLike(String input) {
       .replaceAll('_', r'\_');
 }
 
-/// Filter criteria for bill search (F-002).
+/// Filter criteria for bill search (docs/modules/stats-overview-and-search.md R3, R4).
 final class SearchFilter {
   const SearchFilter({
     required this.bookId,
@@ -163,7 +163,7 @@ final class SearchFilter {
   }
 }
 
-/// Search and filter queries for ledger records (F-002).
+/// Search and filter queries for ledger records (docs/modules/stats-overview-and-search.md R3, R4).
 final class SearchQueries {
   SearchQueries(this.db);
   final AppDatabase db;
@@ -189,7 +189,7 @@ final class SearchQueries {
         predicate = predicate & t.type.equals(filter.type!);
       }
       if (filter.categoryIds != null && filter.categoryIds!.isNotEmpty) {
-        // P-08.1: Match selected categories AND any of their subcategories.
+        // docs/modules/stats-overview-and-search.md R3: Match selected categories AND any of their subcategories.
         predicate =
             predicate &
             (t.recordCatId.isIn(filter.categoryIds!) |

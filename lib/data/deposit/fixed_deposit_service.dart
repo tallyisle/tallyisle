@@ -35,7 +35,7 @@ final class _AsyncMutex {
   }
 }
 
-/// Input payload for creating or editing a fixed deposit (F-027).
+/// Input payload for creating or editing a fixed deposit (docs/modules/fixed-deposit.md R1..R6).
 final class FixedDepositDraft {
   FixedDepositDraft({
     required this.targetAssetId,
@@ -66,7 +66,7 @@ final class FixedDepositDraft {
   final int fromAssetId;
   final bool updateAssetBalance;
 
-  /// Mode B1 reconciliation safety (`ASYM-FD-08` / §6.2):
+  /// Mode B1 reconciliation safety (`docs/modules/fixed-deposit.md` R3, §6.2):
   /// when `fromAssetId == -1 && updateAssetBalance == true`, writes a
   /// `RecordType.balanceAdjust` row by default so reconciliation has no gap.
   final bool createBalanceAdjustRecord;
@@ -91,7 +91,7 @@ final class FixedDepositDraft {
   ];
 }
 
-/// Write service and lazy maturity settlement engine for fixed deposits (F-027).
+/// Write service and lazy maturity settlement engine for fixed deposits (docs/modules/fixed-deposit.md R1..R6).
 final class FixedDepositService {
   FixedDepositService(this.db);
   final AppDatabase db;
@@ -194,7 +194,7 @@ final class FixedDepositService {
   );
 
   /// Updates `remark` of a deposit (primarily settled deposits) and syncs
-  /// linked transfer / adjustment / income records (`ASYM-FD-03`).
+  /// linked transfer / adjustment / income records (`docs/modules/fixed-deposit.md` R4, R6).
   Future<void> updateDepositRemark({
     required String commandId,
     required int assetId,
@@ -224,7 +224,7 @@ final class FixedDepositService {
   );
 
   /// Deletes a deposit at `(assetId, index)`, checking live `record` existence
-  /// before reversing `netEffects` to prevent double deduction (`ASYM-FD-04`).
+  /// before reversing `netEffects` to prevent double deduction (`docs/modules/fixed-deposit.md` R6).
   Future<void> deleteDeposit({
     required String commandId,
     required int assetId,
@@ -236,7 +236,7 @@ final class FixedDepositService {
 
   /// Scans eligible active accounts (`status == 0 && type != 4 && type != 6`)
   /// and settles all due deposits (`status == 0 && incomeRecordId == null && dueDate <= nowMs`)
-  /// inside an async mutex + DB transaction (R4, `ASYM-FD-02`, `ASYM-FD-06`, `FD-F04`).
+  /// inside an async mutex + DB transaction (`docs/modules/fixed-deposit.md` R1, R4, R5).
   ///
   /// Returns the count of deposits settled during this call.
   Future<int> settleDueDeposits({
@@ -347,7 +347,7 @@ final class FixedDepositService {
             );
 
             rowsToInsert.add(row);
-            // FD-F04: when settled interest == 0, skip balance & usedTimes increment!
+            // docs/modules/fixed-deposit.md R4, R5: when settled interest == 0, skip balance & usedTimes increment!
             if (assetInterestMinor > BigInt.zero) {
               afterFacts.add(_factsOfCompanion(row));
               usedTimesDelta += 1;
@@ -543,7 +543,7 @@ final class FixedDepositService {
       await _touchAssets([p.draft.fromAssetId, p.targetAssetId]);
       await db.into(db.records).insert(row);
     } else if (p.draft.updateAssetBalance) {
-      // Mode B1: host balance increases; write `RecordType.balanceAdjust` by default (ASYM-FD-08).
+      // Mode B1: host balance increases; write `RecordType.balanceAdjust` by default (docs/modules/fixed-deposit.md R3).
       effectiveUpdateBalance = true;
       if (p.draft.createBalanceAdjustRecord) {
         final id = _uuid.v4();
@@ -632,7 +632,7 @@ final class FixedDepositService {
     }
     final item = items[index];
 
-    // 1. Reverse principal effect safely (ASYM-FD-04: check live record existence first!)
+    // 1. Reverse principal effect safely (docs/modules/fixed-deposit.md R6: check live record existence first!)
     if (item.transferRecordId != null && item.transferRecordId!.isNotEmpty) {
       final liveTransfer = await _liveRecordOrNull(item.transferRecordId!);
       if (liveTransfer != null) {
@@ -648,7 +648,7 @@ final class FixedDepositService {
       await _applyNet({assetId: -item.resolvedAssetMoneyMinor});
     }
 
-    // 2. Reverse settled interest effect safely (ASYM-FD-04: check live record existence first!)
+    // 2. Reverse settled interest effect safely (docs/modules/fixed-deposit.md R6: check live record existence first!)
     if (item.incomeRecordId != null && item.incomeRecordId!.isNotEmpty) {
       final liveIncome = await _liveRecordOrNull(item.incomeRecordId!);
       if (liveIncome != null) {
@@ -676,7 +676,7 @@ final class FixedDepositService {
       AssetsCompanion(fixedDepositInfo: Value(encodeFixedDepositList(updated))),
     );
 
-    // ASYM-FD-03: sync remark to live linked bills!
+    // docs/modules/fixed-deposit.md R4, R6: sync remark to live linked bills!
     if (old.transferRecordId != null && old.transferRecordId!.isNotEmpty) {
       final live = await _liveRecordOrNull(old.transferRecordId!);
       if (live != null) {
@@ -798,7 +798,7 @@ final class FixedDepositService {
     ]);
   }
 
-  /// Resolves target `account_book_id` without ever hardcoding `1` (`ASYM-FD-07`):
+  /// Resolves target `account_book_id` without ever hardcoding `1` (`docs/modules/fixed-deposit.md` R3, R4):
   /// 1. Explicit `explicitBookId` (verified to exist in `account_book`);
   /// 2. Host asset's bound book(s) in `asset_book` (preferring `current_book_id` if bound to multiple);
   /// 3. Active `current_book_id` preference in `ti_preference`;

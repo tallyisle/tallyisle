@@ -19,7 +19,7 @@ import '../db/failures.dart';
 
 export '../../domain/rules/category_transfer_rules.dart';
 
-/// Result of importing a category JSON pack or copying categories across books (F-031).
+/// Result of importing a category JSON pack or copying categories across books (docs/modules/category-transfer.md R1..R4).
 final class CategoryMergeResult {
   const CategoryMergeResult({
     required this.addedTopCount,
@@ -47,7 +47,7 @@ final class CategoryMergeResult {
       );
 }
 
-/// Result of migrating all category references within the same book (F-031, R4).
+/// Result of migrating all category references within the same book (docs/modules/category-transfer.md R1..R4).
 final class CategoryMigrationResult {
   const CategoryMigrationResult({
     required this.migratedRecordCount,
@@ -98,7 +98,7 @@ final class CategoryMigrationResult {
       );
 }
 
-/// Write & export/import service for category transfer & migration (F-031, ADR-009).
+/// Write & export/import service for category transfer & migration (docs/modules/category-transfer.md R1..R4, ADR-009).
 final class CategoryTransferService {
   CategoryTransferService(this.db);
   final AppDatabase db;

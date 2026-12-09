@@ -23,7 +23,7 @@ import 'periodic_providers.dart';
 
 const _uuid = Uuid();
 
-/// Management page for periodic bookkeeping rules across 3 state tabs (F-009, R-042).
+/// Management page for periodic bookkeeping rules across 3 state tabs (docs/modules/periodic-records.md R1..R5).
 class PeriodicPage extends ConsumerStatefulWidget {
   const PeriodicPage({super.key, this.onRecordTap});
 

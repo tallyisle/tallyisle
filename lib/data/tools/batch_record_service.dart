@@ -76,7 +76,7 @@ final class BatchDeleteResult {
       );
 }
 
-/// Atomic multi-select batch edit and batch delete service (F-025, ADR-009, ADR-012).
+/// Atomic multi-select batch edit and batch delete service (docs/modules/batch-and-receipt.md R1..R4, ADR-009, ADR-012).
 final class BatchRecordService {
   BatchRecordService(this.db);
   final AppDatabase db;

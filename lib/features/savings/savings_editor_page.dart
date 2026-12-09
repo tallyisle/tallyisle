@@ -17,7 +17,7 @@ import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import 'savings_providers.dart';
 
-/// Create / edit page for a Savings Plan (F-012, `MoneySaveAddEditActivity`).
+/// Create / edit page for a Savings Plan (docs/modules/savings-plan.md R1..R7, `MoneySaveAddEditActivity`).
 class SavingsEditorPage extends ConsumerStatefulWidget {
   const SavingsEditorPage({this.planId, super.key});
 

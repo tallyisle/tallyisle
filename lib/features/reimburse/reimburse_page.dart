@@ -79,7 +79,7 @@ int _composeRecordTimeMs(DateTime selectedDate, DateTime now) {
   ).millisecondsSinceEpoch;
 }
 
-/// Dedicated Reimbursement Management Center (`报销管理`, `F-013`).
+/// Dedicated Reimbursement Management Center (`报销管理`, `docs/modules/reimburse-center.md` R1..R4).
 class ReimbursePage extends ConsumerStatefulWidget {
   const ReimbursePage({super.key, this.onRecordTap});
 

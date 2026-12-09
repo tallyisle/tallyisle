@@ -25,8 +25,8 @@ const _corruptDeposit = Failure(FailureCode.corruptData, '定期存款数据格�
 bool isFixedDepositEligibleType(int assetType) =>
     assetType != AssetType.credit && assetType != AssetType.debt;
 
-/// Uniform account eligibility gate (R1 + ASYM-FD-06): active and eligible type.
-/// Note: `isEffectiveAsset == 0` active accounts remain eligible (SQL-FD-01).
+/// Uniform account eligibility gate (docs/modules/fixed-deposit.md R1, R4): active and eligible type.
+/// Note: `isEffectiveAsset == 0` active accounts remain eligible (R1).
 bool isFixedDepositEligibleAccount({required int type, required int status}) =>
     status == AssetStatus.active && isFixedDepositEligibleType(type);
 
@@ -184,7 +184,7 @@ int calculateDueDate({
   ).millisecondsSinceEpoch;
 }
 
-/// Fixed-precision `mul6(a, b)` operator (R2 / FD-F01):
+/// Fixed-precision `mul6(a, b)` operator (docs/modules/fixed-deposit.md R2):
 /// rounds both operands to 6 decimal places `HALF_UP` before multiplying,
 /// and rounds the product to 6 decimal places `HALF_UP`.
 DecimalValue mul6(DecimalValue a, DecimalValue b) {
@@ -194,7 +194,7 @@ DecimalValue mul6(DecimalValue a, DecimalValue b) {
   return DecimalValue(prod6, 6);
 }
 
-/// Pure single-interest formula (R2 / FD-F01):
+/// Pure single-interest formula (docs/modules/fixed-deposit.md R2):
 /// - Monthly (`periodUnit == 1`): `mul6(mul6(money, annualRate), periodCount) / 12`
 ///   rounded to 2 decimals `HALF_UP`.
 /// - Yearly (`periodUnit == 2`): `mul6(mul6(money, annualRate), periodCount)`
@@ -239,14 +239,14 @@ BigInt calculateExpectedIncomeMinor({
   ),
 );
 
-/// Standard maturity bill remark (R4 / ASYM-FD-03):
+/// Standard maturity bill remark (docs/modules/fixed-deposit.md R4, R6):
 /// `'定期存款收益'` when blank, `'定期存款收益：$trimmed'` when non-blank.
 String depositIncomeRemark(String remark) {
   final trimmed = remark.trim();
   return trimmed.isEmpty ? '定期存款收益' : '定期存款收益：$trimmed';
 }
 
-/// Standard Mode B1 balance-adjustment bill remark (ASYM-FD-08).
+/// Standard Mode B1 balance-adjustment bill remark (docs/modules/fixed-deposit.md R3).
 String depositAdjustRemark(String remark) {
   final trimmed = remark.trim();
   return trimmed.isEmpty ? '定期存款本金入账' : '定期存款本金入账：$trimmed';
@@ -299,7 +299,7 @@ BigInt? tryConvertMinor(
 }
 
 /// Converts [minor] from [from] to [rates.base] for header display, falling back
-/// `1:1` if the live rate is missing or non-positive (matching 02zz §5.1 / 708#0).
+/// `1:1` if the live rate is missing or non-positive (docs/modules/fixed-deposit.md R5).
 BigInt headerConvertMinorToBase(BigInt minor, String? from, RateTable rates) {
   final src = normalizeCurrency(from) ?? rates.base;
   if (src == rates.base || minor == BigInt.zero) return minor;
@@ -307,7 +307,7 @@ BigInt headerConvertMinorToBase(BigInt minor, String? from, RateTable rates) {
   return rates.convert(minor, src, rates.base);
 }
 
-/// Computed Mode A transfer record amounts & currency snapshot (`FD-F02`).
+/// Computed Mode A transfer record amounts & currency snapshot (`docs/modules/fixed-deposit.md` R3).
 final class ModeATransferPlan {
   const ModeATransferPlan({
     required this.depositCurrency,
@@ -330,7 +330,7 @@ final class ModeATransferPlan {
   final CurrencySnapshot? snapshot;
 }
 
-/// Builds the Mode A transfer amounts and `BillCurrencyExtra` (`FD-F02`):
+/// Builds the Mode A transfer amounts and `BillCurrencyExtra` (`docs/modules/fixed-deposit.md` R3):
 /// - Empty `depositCurrency` falls back to `targetAssetCurrency` (NOT `fromAssetCurrency`).
 /// - `record.money` is in `sourceCurrency` (`fromAssetCurrency`).
 /// - `curr` records `sc/sm` (source), `ac/am` (target), `bc/bm` (base).
@@ -423,14 +423,14 @@ final class FixedDepositItem {
   final String? incomeRecordId;
   final int status;
 
-  /// Optional Mode B1 `RecordType.balanceAdjust` ID (`ASYM-FD-08`).
+  /// Optional Mode B1 `RecordType.balanceAdjust` ID (`docs/modules/fixed-deposit.md` R3).
   /// Omitted from JSON when null so standard entries emit exact 18 keys.
   final String? adjustRecordId;
 
   bool get isRunning => status == FixedDepositStatus.running;
   bool get isSettled => status == FixedDepositStatus.settled;
 
-  /// `am > 0 ? am : money` (`02zz` §2.2 `resolvedAssetMoney()`).
+  /// `am > 0 ? am : money` (`docs/modules/fixed-deposit.md` R3).
   BigInt get resolvedAssetMoneyMinor =>
       assetMoneyMinor > BigInt.zero ? assetMoneyMinor : moneyMinor;
 
@@ -726,12 +726,12 @@ final class FixedDepositHeaderSummary {
   final String baseCurrencyCode;
 }
 
-/// Computes the 3 header metrics with per-item 2-decimal `HALF_UP` rounding (`FD-F04`)
-/// and `ASYM-FD-05` priority on actual settled `Record` base amounts.
+/// Computes the 3 header metrics with per-item 2-decimal `HALF_UP` rounding (`docs/modules/fixed-deposit.md` R4, R5)
+/// and priority on actual settled `Record` base amounts (R5).
 ///
 /// - [items]: deposits belonging to eligible active accounts (`status == 0`).
 /// - [settledRecordBaseMinors]: optional map `incomeRecordId -> actual settled base minor`
-///   from live `record` rows (`ASYM-FD-05`). When absent for an entry, falls back to
+///   from live `record` rows (R5). When absent for an entry, falls back to
 ///   historical `bm/money` ratio or live [rates].
 FixedDepositHeaderSummary computeDepositHeaderSummary(
   Iterable<FixedDepositItem> items,

@@ -3,7 +3,7 @@ import 'dart:math';
 
 import '../../core/failure.dart';
 
-/// `ti_preference` key storing serialized [McpServerConfig] JSON (`F-039`).
+/// `ti_preference` key storing serialized [McpServerConfig] JSON (`docs/modules/mcp-server.md` R1..R3).
 const String prefKeyMcpServerConfig = 'mcp_server_config';
 
 /// Default localhost port for TallyIsle's embedded Streamable HTTP MCP server.
@@ -58,7 +58,7 @@ enum McpToolTier {
   full,
 }
 
-/// User-selectable permission boundary for external AI Agents (`F-039`).
+/// User-selectable permission boundary for external AI Agents (`docs/modules/mcp-server.md` R1..R3).
 enum McpPermissionTier {
   readOnly('read_only', '仅只读'),
   readAppend('read_append', '查询 + 新增'),
@@ -154,7 +154,7 @@ bool _isValidStoredToken(String? raw) {
   return true;
 }
 
-/// Persistent configuration for TallyIsle's embedded MCP server (`F-039`).
+/// Persistent configuration for TallyIsle's embedded MCP server (`docs/modules/mcp-server.md` R1..R3).
 ///
 /// Stored exclusively as JSON in `ti_preference` (`key = 'mcp_server_config'`)
 /// with ZERO database DDL changes.

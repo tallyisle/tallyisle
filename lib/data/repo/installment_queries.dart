@@ -155,8 +155,8 @@ final class InstallmentDetailView {
       recordsByPeriod[period] ?? const <LedgerRecord>[];
 }
 
-/// Read-only queries for installments (F-010, ADR-014).
-/// Strictly side-effect free (fixes original `02zb` query-time deletion hazard).
+/// Read-only queries for installments (docs/modules/installment.md R1..R6, ADR-014).
+/// Strictly side-effect free (R3).
 final class InstallmentQueries {
   InstallmentQueries(this.db);
   final AppDatabase db;

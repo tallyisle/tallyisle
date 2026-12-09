@@ -634,11 +634,11 @@ void main() {
   );
 
   testWidgets(
-    'B-17 FAB heroTags, B-19 pipe-character preview guard + save validation, and B-20 icon+color picker preservation',
+    'docs/modules/templates-and-cards.md §1 FAB heroTags & R5 pipe-character preview guard, save validation, and icon+color picker preservation',
     (tester) async {
       final (db, closeCleanly) = openTestDb(tester);
 
-      // B-17: Unique mobile FAB heroTag on TemplatesPage (both tabs), standalone RemarksPage, BankCardsPage
+      // docs/modules/templates-and-cards.md §1: Unique mobile FAB heroTag on TemplatesPage (both tabs), standalone RemarksPage, BankCardsPage
       await tester.pumpWidget(buildApp(db, const TemplatesPage()));
       await settle(tester);
       expect(
@@ -694,7 +694,7 @@ void main() {
         'fab-bank-cards',
       );
 
-      // B-19 Part 1: Direct state containing '|' in _manualIconKey must NEVER
+      // docs/modules/templates-and-cards.md R5 Part 1: Direct state containing '|' in _manualIconKey must NEVER
       // throw synchronously inside BankCardEditorPage.build() (or when reopening
       // the picker), and must validate cleanly in _submit() via bank_card_form_error!
       await tester.pumpWidget(
@@ -737,7 +737,7 @@ void main() {
       await settle(tester);
       expect(tester.takeException(), isNull);
 
-      // B-19 Part 2: Entering '|' in monogram UI is sanitized safely without crashing
+      // docs/modules/templates-and-cards.md R5 Part 2: Entering '|' in monogram UI is sanitized safely without crashing
       await tester.tap(find.byKey(const Key('asset-picker-mode-text')));
       await settle(tester);
       await tester.enterText(
@@ -747,7 +747,7 @@ void main() {
       await tester.pump();
       expect(tester.takeException(), isNull);
 
-      // B-20: Pick BOTH an icon ('builtin:bank.cmb') AND palette color ('#7E57C2')
+      // docs/modules/templates-and-cards.md R5: Pick BOTH an icon ('builtin:bank.cmb') AND palette color ('#7E57C2')
       // and verify both are preserved upon confirm & save!
       await tester.tap(find.byKey(const Key('asset-picker-mode-preset')));
       await settle(tester);

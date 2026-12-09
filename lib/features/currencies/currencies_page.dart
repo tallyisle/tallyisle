@@ -20,7 +20,7 @@ import '../common/desktop_modal_page.dart';
 import 'currency_rate_providers.dart';
 
 /// Currencies, manual exchange rates, and optional privacy-first online rate
-/// sync (`/currencies`, `F-029`, `ADR-017`).
+/// sync (`/currencies`, `docs/modules/online-exchange-rates.md` R1..R6, `ADR-017`).
 class CurrenciesPage extends ConsumerStatefulWidget {
   const CurrenciesPage({super.key});
   @override

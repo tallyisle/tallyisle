@@ -594,7 +594,7 @@ String shortDeviceId(String deviceId) {
 /// Formats a zero-data-loss conflict snapshot filename:
 /// `conflict_<deviceIdShort>_<YYYYMMDD_HHMMSS>.tally`, appending a
 /// collision-safe `_2` / `_3` suffix when [existingFileNames] already has a
-/// conflict file from the same second (`S-08`).
+/// conflict file from the same second (`docs/modules/cloud-sync-and-s3.md` R1, R4, R6).
 String formatConflictBackupFileName({
   required String deviceId,
   required DateTime when,
@@ -613,7 +613,7 @@ String formatConflictBackupFileName({
 }
 
 /// Builds immutable versioned sync snapshot path:
-/// `sync/revisions/db_r<rev>_<sha16>.tally` (`S-01`).
+/// `sync/revisions/db_r<rev>_<sha16>.tally` (`docs/modules/cloud-sync-and-s3.md` R5).
 String buildCloudSyncRevisionPath({
   required int revision,
   required String dataSha256,
@@ -629,7 +629,7 @@ String buildCloudSyncRevisionPath({
 }
 
 /// Validates that [rawPath] is a safe relative snapshot path directly under
-/// `sync/revisions/` without path traversal, backslashes, or `.tmp` suffix (`S-01`).
+/// `sync/revisions/` without path traversal, backslashes, or `.tmp` suffix (`docs/modules/cloud-sync-and-s3.md` R5).
 String validateCloudSyncDatabasePath(String rawPath) {
   final trimmed = rawPath.trim();
   if (trimmed.isEmpty) {
@@ -791,7 +791,7 @@ List<String> selectStaleFutureOrphanRevisionFileNames(
 }
 
 /// Returns `true` when decoded `head.json` is an incompatible legacy format
-/// (`format < 2`) that must route into conflict protection (`S-01`).
+/// (`format < 2`) that must route into conflict protection (`docs/modules/cloud-sync-and-s3.md` R5).
 bool isLegacyCloudSyncHeadJson(Map<String, Object?> json) {
   final format = json['format'];
   return format is int && format >= 1 && format < currentCloudSyncHeadFormat;
@@ -829,7 +829,7 @@ String _truncateUtf8ByRunes(String input, int maxBytes) {
 
 /// Sanitizes an attachment archive path's basename for `sync/attachments/<sha256>__<basename>`,
 /// truncating UTF-8 byte length safely to `<= 120` bytes while preserving the
-/// file extension (`S-08`).
+/// file extension (`docs/modules/cloud-sync-and-s3.md` R1, R4, R6).
 String sanitizeAttachmentBasename(String archiveOrRelPath) {
   final normalized = archiveOrRelPath.replaceAll(r'\', '/').trim();
   final idx = normalized.lastIndexOf('/');
@@ -974,7 +974,7 @@ const List<String> _defaultSeedIncomeCategoryNames = <String>[
 
 /// Returns `true` when [tables] + [attachmentCount] represent a brand-new
 /// freshly seeded local database with zero user-entered records/assets/notes
-/// AND uncustomized default `account_book` #1 and `record_category` rows (`S-09`).
+/// AND uncustomized default `account_book` #1 and `record_category` rows (`docs/modules/cloud-sync-and-s3.md` R5).
 bool isFreshSeedSnapshot(
   Map<String, List<Map<String, Object?>>> tables, {
   required int attachmentCount,
@@ -1145,7 +1145,7 @@ List<SyncRevisionHistoryEntry> appendSyncRevisionHistory(
   return sorted.sublist(sorted.length - maxEntries);
 }
 
-/// Parsed remote `sync/head.json` pointer (`format: 2`, `S-01`).
+/// Parsed remote `sync/head.json` pointer (`format: 2`, `docs/modules/cloud-sync-and-s3.md` R5).
 final class CloudSyncHead {
   CloudSyncHead({
     this.format = currentCloudSyncHeadFormat,
@@ -1554,7 +1554,7 @@ final class SyncDecision {
   final int? nextRevision;
 }
 
-/// Pure deterministic state machine evaluating what [syncNow] must do (`R5`, `S-01`).
+/// Pure deterministic state machine evaluating what [syncNow] must do (`docs/modules/cloud-sync-and-s3.md` R5).
 SyncDecision decideSyncAction({
   required LocalSyncCursor cursor,
   required String localDataSha256,

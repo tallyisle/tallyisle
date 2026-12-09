@@ -381,7 +381,7 @@ void main() {
   });
 
   group(
-    'S-01 & S-02: Immutable format: 2 revisions, mid-push safety, legacy conflict & atomic attachment swap',
+    'docs/modules/cloud-sync-and-s3.md R4, R5: Immutable format: 2 revisions, mid-push safety, legacy conflict & atomic attachment swap',
     () {
       test(
         'writes immutable db_r<rev>_<sha16>.tally, prunes r1 keeping r3+r2, keeps r3 pullable on mid-push failure, and protects legacy format: 1',
@@ -532,7 +532,7 @@ void main() {
       );
 
       test(
-        'S-02: stages attachments in sibling .staging_<opId>, rolls back .bak on failure, and persists cursor ONLY after swap succeeds',
+        'docs/modules/cloud-sync-and-s3.md R4, R5: stages attachments in sibling .staging_<opId>, rolls back .bak on failure, and persists cursor ONLY after swap succeeds',
         () async {
           final s3 = await _AuditS3Server.start();
           addTearDown(s3.close);
@@ -666,10 +666,10 @@ void main() {
   );
 
   group(
-    'S-03, S-04, S-06, S-07, S-08 & S-09: Protocol, Guard, Mutex & Validation Hardening',
+    'docs/modules/cloud-sync-and-s3.md R1, R4..R8: Protocol, Guard, Mutex & Validation Hardening',
     () {
       test(
-        'S-03: switching S3 accessKeyId on same endpoint scopes cursor and prevents silent overwrite',
+        'docs/modules/cloud-sync-and-s3.md R5: switching S3 accessKeyId on same endpoint scopes cursor and prevents silent overwrite',
         () async {
           final s3 = await _AuditS3Server.start();
           addTearDown(s3.close);
@@ -736,7 +736,7 @@ void main() {
       );
 
       test(
-        'S-04: WebDavClient and S3Client send Accept-Encoding: identity and handle transparent gzip decompression',
+        'docs/modules/cloud-sync-and-s3.md R4, R5: WebDavClient and S3Client send Accept-Encoding: identity and handle transparent gzip decompression',
         () async {
           final payload = Uint8List.fromList(
             utf8.encode('gzip-reverse-proxy-payload-' * 120),
@@ -814,7 +814,7 @@ void main() {
       );
 
       test(
-        'S-06: runSilentAutoBackupIfNeeded returns null immediately on CloudBackendType.none and triggers via BackupSyncScheduler on resume',
+        'docs/modules/cloud-sync-and-s3.md R5..R7: runSilentAutoBackupIfNeeded returns null immediately on CloudBackendType.none and triggers via BackupSyncScheduler on resume',
         () async {
           final s3 = await _AuditS3Server.start();
           addTearDown(s3.close);
@@ -882,7 +882,7 @@ void main() {
       );
 
       test(
-        'S-07: serializes concurrent syncNow, createLocalBackup, uploadToActiveCloudBackup & restoreFromBytes in strict FIFO order',
+        'docs/modules/cloud-sync-and-s3.md R5, R8: serializes concurrent syncNow, createLocalBackup, uploadToActiveCloudBackup & restoreFromBytes in strict FIFO order',
         () async {
           final s3 = await _AuditS3Server.start();
           addTearDown(s3.close);
@@ -962,7 +962,7 @@ void main() {
       );
 
       test(
-        'S-08: rejects WebDAV MKCOL 301, sends S3 delimiter=/, supports IPv6 [::1] loopback S3, and avoids same-second cloud overwrites',
+        'docs/modules/cloud-sync-and-s3.md R1, R4, R6: rejects WebDAV MKCOL 301, sends S3 delimiter=/, supports IPv6 [::1] loopback S3, and avoids same-second cloud overwrites',
         () async {
           // 1. WebDAV MKCOL 301 must fail rather than succeed
           final mkcol301Http = await HttpServer.bind(
@@ -1046,7 +1046,7 @@ void main() {
       );
 
       test(
-        'S-09: setIncludeAttachments updates both WebDAV & unconfigured S3, and Stage-2 restore rejects empty account_book or missing CNY',
+        'docs/modules/cloud-sync-and-s3.md R5: setIncludeAttachments updates both WebDAV & unconfigured S3, and Stage-2 restore rejects empty account_book or missing CNY',
         () async {
           final db = AppDatabase(NativeDatabase.memory());
           addTearDown(db.close);
@@ -1137,10 +1137,10 @@ void main() {
   );
 
   group(
-    'S-05 & S-10: Lifecycle Ordering, Persistent Conflict Card, Lightweight ZIP Manifest Read & Post-Restore Refresh',
+    'docs/modules/cloud-sync-and-s3.md R5, R7: Lifecycle Ordering, Persistent Conflict Card, Lightweight ZIP Manifest Read & Post-Restore Refresh',
     () {
       test(
-        'S-10: ZipArchive.readSingleEntryFromFile reads manifest.json via EOCD without reading or inflating attachment entries',
+        'docs/modules/cloud-sync-and-s3.md R5: ZipArchive.readSingleEntryFromFile reads manifest.json via EOCD without reading or inflating attachment entries',
         () async {
           final tempDir = await Directory.systemTemp.createTemp(
             'audit_s10_zip_',
@@ -1239,7 +1239,7 @@ void main() {
       );
 
       test(
-        'S-10: invalidateAllAfterDatabaseReplace clears imageCache and refreshes StreamProvider categories, budget hints, data health & DIY config',
+        'docs/modules/cloud-sync-and-s3.md R5: invalidateAllAfterDatabaseReplace clears imageCache and refreshes StreamProvider categories, budget hints, data health & DIY config',
         () async {
           final db = AppDatabase(NativeDatabase.memory());
           addTearDown(db.close);
@@ -1319,7 +1319,7 @@ void main() {
       );
 
       testWidgets(
-        'S-05: TallyIsleApp runs startup cloud sync BEFORE periodic catch-up, and BackupPage conflict card persists across navigation then clears on restore',
+        'docs/modules/cloud-sync-and-s3.md R5, R7: TallyIsleApp runs startup cloud sync BEFORE periodic catch-up, and BackupPage conflict card persists across navigation then clears on restore',
         timeout: const Timeout(Duration(seconds: 90)),
         (tester) async {
           final s3 = (await tester.runAsync(_AuditS3Server.start))!;

@@ -13,7 +13,7 @@ import 'wish_providers.dart';
 
 const _uuid = Uuid();
 
-/// Standalone Wish List page (`F-014`).
+/// Standalone Wish List page (`docs/modules/wish-and-note.md` R1..R4).
 ///
 /// Embedded inside `NotesWishesHubPage` via [WishesBodyView]; also kept
 /// directly mountable for standalone widget tests.

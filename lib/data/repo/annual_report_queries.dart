@@ -6,7 +6,7 @@ import '../../domain/rules/annual_report.dart';
 import '../../domain/rules/billing_period.dart';
 import '../db/database.dart';
 
-/// Read-side queries for annual billing and reports (F-030).
+/// Read-side queries for annual billing and reports (docs/modules/annual-report.md R1).
 final class AnnualReportQueries {
   AnnualReportQueries(this.db);
   final AppDatabase db;

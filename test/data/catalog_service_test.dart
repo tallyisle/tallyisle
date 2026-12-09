@@ -28,7 +28,7 @@ void main() {
 
   tearDown(() => db.close());
 
-  group('Books (F-003)', () {
+  group('Books (docs/modules/books-categories-tags.md R1, R2)', () {
     test('initial seed creates book 1 with 16 preset categories', () async {
       final books = await queries.watchBooks().first;
       expect(books, hasLength(1));
@@ -176,7 +176,7 @@ void main() {
     );
   });
 
-  group('Categories (F-005)', () {
+  group('Categories (docs/modules/books-categories-tags.md R3, R4, R6)', () {
     test('create top-level and secondary categories', () async {
       final parentId = await catalog.createCategory(
         commandId: cmd(),
@@ -379,7 +379,7 @@ void main() {
     );
   });
 
-  group('Tags (F-018)', () {
+  group('Tags (docs/modules/books-categories-tags.md R5, R8)', () {
     test('create tag group, child tag, and standalone tag', () async {
       final grpId = await catalog.createTag(
         commandId: cmd(),

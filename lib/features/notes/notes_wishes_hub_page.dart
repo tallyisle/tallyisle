@@ -9,7 +9,7 @@ import 'note_providers.dart';
 import 'notes_page.dart';
 
 /// Multi-tab hub consolidating Notes (`便签`) and Wish List (`心愿单`)
-/// (`F-014`, `F-015`).
+/// (`docs/modules/wish-and-note.md` R1..R6).
 class NotesWishesHubPage extends ConsumerStatefulWidget {
   const NotesWishesHubPage({
     super.key,

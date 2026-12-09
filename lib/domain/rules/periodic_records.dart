@@ -38,7 +38,7 @@ const monthEndToken = '-12';
 const periodEndNever = -1;
 
 /// Maximum execution count encoded directly in `period_end_date` (`1..366`).
-/// Values `> 366` represent an end date in epoch milliseconds (DR-PB-03).
+/// Values `> 366` represent an end date in epoch milliseconds (docs/modules/periodic-records.md R2, R3).
 const periodMaxEndCount = 366;
 
 /// Sentinel for `last_add_date` when no occurrence has been generated yet.
@@ -47,7 +47,7 @@ const noLastAddDate = -1;
 /// Safety bound per catch-up pass against corrupt historical timestamps.
 const maxCatchUpOccurrencesPerRun = 5000;
 
-/// Three-state interpretation of `record_period.period_end_date` (DR-PB-03).
+/// Three-state interpretation of `record_period.period_end_date` (docs/modules/periodic-records.md R2, R3).
 enum PeriodEndMode { never, count, date }
 
 PeriodEndMode classifyPeriodEndDate(int periodEndDate) {
@@ -59,7 +59,7 @@ PeriodEndMode classifyPeriodEndDate(int periodEndDate) {
   throw const Failure(FailureCode.validation, '周期结束条件无效');
 }
 
-/// Clamps repetition step `frequency` per golden vector PB-11:
+/// Clamps repetition step `frequency` per docs/modules/periodic-records.md R2:
 /// - daily (`0`): `1..100` (`120 -> 100`)
 /// - weekly (`1`): `1..3` (`5 -> 3`)
 /// - monthly (`2`): `1..10` (`15 -> 10`)
@@ -228,7 +228,7 @@ String? tryNormalizeYearlyToken(String raw) {
 /// - daily (`0`): `[]`
 /// - weekly (`1`): `["1".."7"]` sorted ascending
 /// - monthly (`2`): `["1".."31"]` sorted ascending by integer value, with `"-12"` at the end
-/// - yearly (`3`): `["MM-dd"]` zero-padded BEFORE sorting ascending (fixes ASYM-PB-03 / CE-PB-03)
+/// - yearly (`3`): `["MM-dd"]` zero-padded BEFORE sorting ascending (docs/modules/periodic-records.md R2)
 List<String> normalizePeriodTypeDates(
   int periodType,
   Iterable<String> rawTokens, {
@@ -399,9 +399,9 @@ final class PeriodScheduleSpec {
 ///   `>` on subsequent runs), else `+clampedFrequency` weeks at `dows.first`.
 /// - Monthly: `["1".."31", "-12"]`; resolves each target against the candidate
 ///   month's length while anchoring to `period_type_date` (so `31` clamps to
-///   Feb 28/29 and restores to Mar 31, fixing CE-PB-02).
+///   Feb 28/29 and restores to Mar 31 per R2).
 /// - Yearly: zero-padded sorted `["MM-dd"]`; `"02-29"` clamps to Feb 28 in
-///   non-leap years without skipping the year (fixing ASYM-PB-02/03 & CE-PB-03).
+///   non-leap years without skipping the year (R2).
 CalendarDate? computeNextDueDate(PeriodScheduleSpec spec) {
   final freq = clampFrequency(spec.periodType, spec.frequency);
   final start = CalendarDate.fromEpochMs(spec.periodStartDateMs);
@@ -515,7 +515,7 @@ bool isDueEligible(
 }
 
 /// Evaluates whether `[spec]` should transition to `PeriodState.ended (1)`
-/// given its latest `lastAddDateMs` and `periodAddTimes` (DR-PB-03, ASYM-PB-04).
+/// given its latest `lastAddDateMs` and `periodAddTimes` (docs/modules/periodic-records.md R2, R3).
 bool shouldRuleEnd(PeriodScheduleSpec spec) {
   switch (classifyPeriodEndDate(spec.periodEndDate)) {
     case PeriodEndMode.never:
@@ -623,7 +623,7 @@ PeriodScheduleSpec fastForwardMissedDates(
 }
 
 /// Computes deterministic `record_time` (epoch ms) for a generated periodic bill
-/// (P-02 / ASYM-PB-06):
+/// (P-02 / docs/modules/periodic-records.md R4):
 /// - If `extra.recordTimeEnabled == true` and a valid `"HH:mm"` exists in
 ///   `extra.recordTime` (or `[fallbackTime]`): `dueDate` at `HH:mm:00.000` local time.
 /// - Otherwise: if `dueDate == today` -> `[nowMs]`; if `dueDate < today` ->

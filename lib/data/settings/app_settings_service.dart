@@ -7,7 +7,7 @@ import '../../domain/rules/app_settings_rules.dart';
 import '../db/database.dart';
 import '../db/failures.dart';
 
-/// Persistence service for System & Home Settings (`F-038`, `ADR-009`).
+/// Persistence service for System & Home Settings (`docs/modules/settings-and-health.md` R1..R6, `ADR-009`).
 final class AppSettingsService {
   AppSettingsService(this.db);
   final AppDatabase db;

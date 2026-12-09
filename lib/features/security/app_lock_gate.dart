@@ -10,7 +10,7 @@ import '../../domain/rules/app_lock_rules.dart';
 import '../common/common.dart';
 import 'app_lock_providers.dart';
 
-/// Full-screen security shield wrapping the application UI (`F-024`, `R4`, `R5`).
+/// Full-screen security shield wrapping the application UI (`docs/modules/app-lock.md` R1, R4, R5).
 ///
 /// While locked (or before initial lock configuration has resolved on cold
 /// start), [child] is kept mounted with `Visibility(visible: false, maintainState: true)`

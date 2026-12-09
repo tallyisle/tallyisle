@@ -100,7 +100,7 @@ void main() {
           'assets/icons/banks/library/bosc.svg',
         );
 
-        // B-21: Verify corrected displayNames & search aliases for the 5 mislabeled banks:
+        // docs/modules/asset-overview.md R7: Verify corrected displayNames & search aliases for the 5 mislabeled banks:
         final sc = BankIconCatalog.bundled.descriptorFor(
           'builtin:bank-icon.sc',
         )!;
@@ -422,7 +422,7 @@ void main() {
         expect(navyCount, greaterThan(400));
         expect(goldCount, greaterThan(30));
 
-        // B-22: Verify ceb.svg & pingan.svg are ~1:1 centered square emblems (not horizontal wordmarks):
+        // docs/modules/asset-overview.md R7: Verify ceb.svg & pingan.svg are ~1:1 centered square emblems (not horizontal wordmarks):
         for (final emblemPath in const <String>[
           'assets/icons/banks/ceb.svg',
           'assets/icons/banks/pingan.svg',
@@ -1766,7 +1766,7 @@ void main() {
         expect(parsed.colorHex, '#E50113');
         expect(parsed.iconKey, 'builtin:bank-icon.bosc');
 
-        // B-19: Preview encoding strips `|` safely without throwing!
+        // docs/modules/templates-and-cards.md R5: Preview encoding strips `|` safely without throwing!
         expect(
           encodeBankCardVisualMeta(colorHex: '#1565c0', iconKey: 'text:招|行'),
           '#1565C0|icon:text:招行',

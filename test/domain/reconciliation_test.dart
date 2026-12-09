@@ -12,104 +12,107 @@ void main() {
   const accountB = 2;
 
   group('Golden Vectors (reconciliation.md §4)', () {
-    test('R01–R09: standard 51-row test suite anchor walk (02zw / 03zj)', () {
-      final records = [
-        // R01: 最新支出 50.00 元
-        ReconRecord(
-          id: 'R01',
-          type: RecordType.expense,
-          moneyMinor: y(50),
-          assetId: accountA,
-          recordTime: 10009,
-        ),
-        // R02: 收入 100.00 元
-        ReconRecord(
-          id: 'R02',
-          type: RecordType.income,
-          moneyMinor: y(100),
-          assetId: accountA,
-          recordTime: 10008,
-        ),
-        // R03: 转账转出 200.00 元
-        ReconRecord(
-          id: 'R03',
-          type: RecordType.transfer,
-          moneyMinor: y(200),
-          fromAssetId: accountA,
-          toAssetId: accountB,
-          recordTime: 10007,
-        ),
-        // R04: 转账手续费 2.00 元
-        ReconRecord(
-          id: 'R04',
-          type: RecordType.fee,
-          moneyMinor: y(2),
-          assetId: accountA,
-          recordTime: 10006,
-        ),
-        // R05: 平账增加 +30.00 元
-        ReconRecord(
-          id: 'R05',
-          type: RecordType.balanceAdjust,
-          moneyMinor: y(30),
-          fromAssetId: accountA,
-          recordTime: 10005,
-        ),
-        // R06: 报销入账 80.00 元
-        ReconRecord(
-          id: 'R06',
-          type: RecordType.reimburseReceipt,
-          moneyMinor: y(80),
-          assetId: accountA,
-          recordTime: 10004,
-        ),
-        // R07: 定存收益 60.00 元
-        ReconRecord(
-          id: 'R07',
-          type: RecordType.depositInterest,
-          moneyMinor: y(60),
-          assetId: accountA,
-          recordTime: 10003,
-        ),
-        // R08: 信用还款单 500.00 元 (type=11, sub=1)
-        ReconRecord(
-          id: 'R08',
-          type: RecordType.reimburseDiff,
-          subType: RecordDirection.income,
-          moneyMinor: y(500),
-          assetId: accountA,
-          recordTime: 10002,
-        ),
-        // R09: 代付收款 20.00 元 (type=9)
-        ReconRecord(
-          id: 'R09',
-          type: RecordType.advanceIncome,
-          moneyMinor: y(20),
-          assetId: accountA,
-          recordTime: 10001,
-        ),
-      ];
+    test(
+      'R01–R09: standard 51-row test suite anchor walk (docs/modules/reconciliation.md §4)',
+      () {
+        final records = [
+          // R01: 最新支出 50.00 元
+          ReconRecord(
+            id: 'R01',
+            type: RecordType.expense,
+            moneyMinor: y(50),
+            assetId: accountA,
+            recordTime: 10009,
+          ),
+          // R02: 收入 100.00 元
+          ReconRecord(
+            id: 'R02',
+            type: RecordType.income,
+            moneyMinor: y(100),
+            assetId: accountA,
+            recordTime: 10008,
+          ),
+          // R03: 转账转出 200.00 元
+          ReconRecord(
+            id: 'R03',
+            type: RecordType.transfer,
+            moneyMinor: y(200),
+            fromAssetId: accountA,
+            toAssetId: accountB,
+            recordTime: 10007,
+          ),
+          // R04: 转账手续费 2.00 元
+          ReconRecord(
+            id: 'R04',
+            type: RecordType.fee,
+            moneyMinor: y(2),
+            assetId: accountA,
+            recordTime: 10006,
+          ),
+          // R05: 平账增加 +30.00 元
+          ReconRecord(
+            id: 'R05',
+            type: RecordType.balanceAdjust,
+            moneyMinor: y(30),
+            fromAssetId: accountA,
+            recordTime: 10005,
+          ),
+          // R06: 报销入账 80.00 元
+          ReconRecord(
+            id: 'R06',
+            type: RecordType.reimburseReceipt,
+            moneyMinor: y(80),
+            assetId: accountA,
+            recordTime: 10004,
+          ),
+          // R07: 定存收益 60.00 元
+          ReconRecord(
+            id: 'R07',
+            type: RecordType.depositInterest,
+            moneyMinor: y(60),
+            assetId: accountA,
+            recordTime: 10003,
+          ),
+          // R08: 信用还款单 500.00 元 (type=11, sub=1)
+          ReconRecord(
+            id: 'R08',
+            type: RecordType.reimburseDiff,
+            subType: RecordDirection.income,
+            moneyMinor: y(500),
+            assetId: accountA,
+            recordTime: 10002,
+          ),
+          // R09: 代付收款 20.00 元 (type=9)
+          ReconRecord(
+            id: 'R09',
+            type: RecordType.advanceIncome,
+            moneyMinor: y(20),
+            assetId: accountA,
+            recordTime: 10001,
+          ),
+        ];
 
-      final balances = computeReconciliationBalances(
-        currentBalance: y(2000),
-        accountId: accountA,
-        accountCurrency: 'CNY',
-        records: records,
-      );
+        final balances = computeReconciliationBalances(
+          currentBalance: y(2000),
+          accountId: accountA,
+          accountCurrency: 'CNY',
+          records: records,
+        );
 
-      expect(balances['R01'], y(2000), reason: 'R01 after-balance');
-      expect(balances['R02'], y(2050), reason: 'R02 after-balance');
-      expect(balances['R03'], y(1950), reason: 'R03 after-balance');
-      expect(balances['R04'], y(2150), reason: 'R04 after-balance');
-      expect(balances['R05'], y(2152), reason: 'R05 after-balance');
-      expect(balances['R06'], y(2122), reason: 'R06 after-balance');
-      expect(balances['R07'], y(2042), reason: 'R07 after-balance');
-      expect(balances['R08'], y(1982), reason: 'R08 after-balance');
-      expect(balances['R09'], y(1482), reason: 'R09 after-balance');
-    });
+        expect(balances['R01'], y(2000), reason: 'R01 after-balance');
+        expect(balances['R02'], y(2050), reason: 'R02 after-balance');
+        expect(balances['R03'], y(1950), reason: 'R03 after-balance');
+        expect(balances['R04'], y(2150), reason: 'R04 after-balance');
+        expect(balances['R05'], y(2152), reason: 'R05 after-balance');
+        expect(balances['R06'], y(2122), reason: 'R06 after-balance');
+        expect(balances['R07'], y(2042), reason: 'R07 after-balance');
+        expect(balances['R08'], y(1982), reason: 'R08 after-balance');
+        expect(balances['R09'], y(1482), reason: 'R09 after-balance');
+      },
+    );
 
     test(
-      'credit display formats correctly without double negative (R4, ASYM-REC-07)',
+      'credit display formats correctly without double negative (docs/modules/reconciliation.md R4)',
       () {
         expect(creditBalanceLabel(-y(320)), '欠款 320.00');
         expect(creditBalanceLabel(y(50)), '溢存款 50.00');
@@ -118,7 +121,7 @@ void main() {
     );
 
     test(
-      'dirty record (ASYM-REC-01b: from/to both other accounts) keeps balance',
+      'dirty record (docs/modules/reconciliation.md R2: from/to both other accounts) keeps balance',
       () {
         final dirtyRecord = ReconRecord(
           id: 'dirty-1',
@@ -143,27 +146,30 @@ void main() {
       },
     );
 
-    test('type 11 unknown sub_type keeps balance (ASYM-REC-05)', () {
-      final record = ReconRecord(
-        id: 'unknown-sub',
-        type: RecordType.reimburseDiff,
-        subType: 99,
-        moneyMinor: y(100),
-        assetId: accountA,
-      );
+    test(
+      'type 11 unknown sub_type keeps balance (docs/modules/reconciliation.md R2)',
+      () {
+        final record = ReconRecord(
+          id: 'unknown-sub',
+          type: RecordType.reimburseDiff,
+          subType: 99,
+          moneyMinor: y(100),
+          assetId: accountA,
+        );
 
-      final balances = computeReconciliationBalances(
-        currentBalance: y(500),
-        accountId: accountA,
-        records: [record],
-      );
+        final balances = computeReconciliationBalances(
+          currentBalance: y(500),
+          accountId: accountA,
+          records: [record],
+        );
 
-      expect(balances['unknown-sub'], y(500));
-      expect(
-        recordForwardDelta(record: record, accountId: accountA),
-        BigInt.zero,
-      );
-    });
+        expect(balances['unknown-sub'], y(500));
+        expect(
+          recordForwardDelta(record: record, accountId: accountA),
+          BigInt.zero,
+        );
+      },
+    );
 
     test('type 4 negative adjustment (balance decrease)', () {
       final record = ReconRecord(

@@ -181,234 +181,238 @@ void main() {
     );
   });
 
-  group('R5 Transfer linkage, SP-23 back-calc, FX snapshot & CE-SP-08', () {
-    test(
-      'manual check-in inserts transfer record in target book, updates balances, and SP-23 back-calc works',
-      () async {
-        // Create Book 2 (旅行账本) to verify CE-SP-01 global visibility + target book routing
-        await db
-            .into(db.accountBooks)
-            .insert(
-              AccountBooksCompanion.insert(
-                id: const Value(2),
-                name: '旅行账本',
-                createDate: 1700000000000,
-              ),
-            );
-
-        final fromId = await createAccount('招行储蓄卡', 5000);
-        final toId = await createAccount('心愿存钱罐', 1000);
-
-        final planId = await savingsService.savePlan(
-          commandId: cmd(),
-          draft: SavingsPlanDraft(
-            name: '海岛游',
-            planType: SavingsPlanType.free,
-            startDateMs: const LocalCalendarDate(2026, 3, 1).startOfDayMs,
-            customPlanMoneyMinor: yuan(500),
-            fromAssetId: fromId,
-            toAssetId: toId,
-            bookId: 2,
-          ),
-        );
-
-        // Step 1: Direct deposit of 300.00
-        final rec1Id = await savingsService.checkIn(
-          commandId: cmd(),
-          planId: planId,
-          amountMinor: yuan(300),
-          recordDateMs: DateTime(2026, 3, 1, 10, 0).millisecondsSinceEpoch,
-          remark: '首笔存入',
-        );
-        expect(rec1Id, 1);
-        expect(await balanceOf(fromId), yuan(4700));
-        expect(await balanceOf(toId), yuan(1300));
-
-        // Step 2: Golden vector SP-23 cumulative target 500.00 -> back-calculates 200.00
-        // and auto-archives because saved (500) >= target (500)!
-        final rec2Id = await savingsService.checkIn(
-          commandId: cmd(),
-          planId: planId,
-          targetCumulativeMinor: yuan(500),
-          recordDateMs: DateTime(2026, 3, 2, 11, 0).millisecondsSinceEpoch,
-        );
-        expect(rec2Id, 2);
-        expect(await balanceOf(fromId), yuan(4500));
-        expect(await balanceOf(toId), yuan(1500));
-
-        final updatedPlan = await savingsQueries.getPlan(planId);
-        expect(updatedPlan!.savedMoneyMinor, yuan(500));
-        expect(updatedPlan.status, SavingsPlanStatus.archived);
-
-        // Verify both generated Record(type=2) rows landed in Book 2 with remark '存钱 - 海岛游'
-        final transfers = await (db.select(
-          db.records,
-        )..where((t) => t.type.equals(RecordType.transfer))).get();
-        expect(transfers, hasLength(2));
-        for (final tr in transfers) {
-          expect(tr.accountBookId, 2);
-          expect(tr.remark, '存钱 - 海岛游');
-        }
-      },
-    );
-
-    test(
-      'degrades cleanly to plan-only record (recordId = null) when account is inactive or unbound (CE-SP-04)',
-      () async {
-        final fromId = await createAccount('工资卡', 2000);
-        final toId = await createAccount('定存罐', 500);
-
-        final planId = await savingsService.savePlan(
-          commandId: cmd(),
-          draft: SavingsPlanDraft(
-            name: '零钱罐',
-            planType: SavingsPlanType.fixed,
-            cycleType: SavingsCycleType.daily,
-            startDateMs: const LocalCalendarDate(2026, 3, 1).startOfDayMs,
-            endDateMs: const LocalCalendarDate(2026, 3, 2).startOfDayMs,
-            startMoneyMinor: yuan(50),
-            fromAssetId: fromId,
-            toAssetId: toId,
-          ),
-        );
-
-        // Hide `toAsset` (status = 1) before check-in
-        await ledgerService.setAssetStatus(
-          commandId: cmd(),
-          assetId: toId,
-          status: AssetStatus.hidden,
-        );
-
-        await savingsService.checkIn(
-          commandId: cmd(),
-          planId: planId,
-          amountMinor: yuan(50),
-          recordDateMs: DateTime(2026, 3, 1, 9, 0).millisecondsSinceEpoch,
-        );
-
-        final records = await savingsQueries.getPlanRecords(planId);
-        expect(records, hasLength(1));
-        expect(records.first.recordId, isNull);
-        expect(records.first.fromAssetId, noRef);
-        expect(records.first.toAssetId, noRef);
-
-        // Account balances stay untouched
-        expect(await balanceOf(fromId), yuan(2000));
-        expect(await balanceOf(toId), yuan(500));
-      },
-    );
-
-    test(
-      'SP-502 & CE-SP-08: multi-currency transfer updates exact balances & halts when rate <= 0',
-      () async {
-        await db
-            .into(db.currencies)
-            .insert(
-              CurrenciesCompanion.insert(
-                code: 'USD',
-                name: '美元',
-                symbol: r'$',
-                rateToAnchor: '0.125', // 1 USD = 8.00 CNY
-                anchorCode: 'CNY',
-              ),
-            );
-        await db
-            .into(db.currencies)
-            .insert(
-              CurrenciesCompanion.insert(
-                code: 'JPY',
-                name: '日元',
-                symbol: '¥',
-                rateToAnchor: '0', // invalid rate <= 0
-                anchorCode: 'CNY',
-              ),
-            );
-
-        final cnyFrom = await createAccount('招行CNY', 5000);
-        final usdTo = await createAccount('美元定存户', 200, currency: 'USD');
-        final jpyTo = await createAccount('日元信封', 1000, currency: 'JPY');
-
-        final usdPlanId = await savingsService.savePlan(
-          commandId: cmd(),
-          draft: SavingsPlanDraft(
-            name: '每周100刀',
-            planType: SavingsPlanType.fixed,
-            cycleType: SavingsCycleType.weekly,
-            startDateMs: const LocalCalendarDate(2026, 3, 3).startOfDayMs,
-            endDateMs: const LocalCalendarDate(2026, 3, 10).startOfDayMs,
-            startMoneyMinor: yuan(100),
-            autoPlan: true,
-            fromAssetId: cnyFrom,
-            toAssetId: usdTo,
-          ),
-        );
-
-        final jpyPlanId = await savingsService.savePlan(
-          commandId: cmd(),
-          draft: SavingsPlanDraft(
-            name: '日元储蓄',
-            planType: SavingsPlanType.fixed,
-            cycleType: SavingsCycleType.daily,
-            startDateMs: const LocalCalendarDate(2026, 3, 3).startOfDayMs,
-            endDateMs: const LocalCalendarDate(2026, 3, 4).startOfDayMs,
-            startMoneyMinor: yuan(500),
-            autoPlan: true,
-            fromAssetId: cnyFrom,
-            toAssetId: jpyTo,
-          ),
-        );
-
-        // Manual check-in on JPY plan with 0 rate throws clean validation Failure
-        await expectLater(
-          savingsService.checkIn(
-            commandId: cmd(),
-            planId: jpyPlanId,
-            amountMinor: yuan(500),
-            recordDateMs: DateTime(2026, 3, 3, 10, 0).millisecondsSinceEpoch,
-          ),
-          throwsA(isA<Failure>()),
-        );
-
-        // runAutoSave on 2026-03-03 executes USD plan (A101 -800 CNY, A103 +100 USD)
-        // and cleanly halts JPY plan without writing corrupt records!
-        final result = await savingsService.runAutoSave(
-          DateTime(2026, 3, 3, 15, 0).millisecondsSinceEpoch,
-        );
-        expect(result.createdRecordCount, 1);
-        expect(result.haltedPlanIds, [jpyPlanId]);
-
-        expect(await balanceOf(cnyFrom), yuan(4200));
-        expect(await balanceOf(usdTo), yuan(300));
-        expect(await balanceOf(jpyTo), yuan(1000));
-
-        final usdRecords = await savingsQueries.getPlanRecords(usdPlanId);
-        expect(usdRecords, hasLength(1));
-        final tr =
-            await (db.select(db.records)
-                  ..where((t) => t.recordId.equals(usdRecords.first.recordId!)))
-                .getSingle();
-        expect(tr.moneyMinor, yuan(800));
-        final snap = RecordExtra.parse(tr.extraInfo).currency!;
-        expect(snap.sourceCode, 'CNY');
-        expect(snap.sourceGross, yuan(800));
-        expect(snap.assetCode, 'USD');
-        expect(snap.assetNet, yuan(100));
-
-        final updatedUsdPlan = await savingsQueries.getPlan(usdPlanId);
-        expect(
-          updatedUsdPlan!.nextSaveDate,
-          const LocalCalendarDate(2026, 3, 10).startOfDayMs,
-        );
-        expect(await savingsQueries.getPlanRecords(jpyPlanId), isEmpty);
-      },
-    );
-  });
-
   group(
-    'R3 Natural-day idempotency, mutex serialization & DR-SP-05 cancel/unarchive',
+    'docs/modules/savings-plan.md R1, R5: Transfer linkage, cumulative back-calc & FX snapshot',
     () {
       test(
-        'CE-SP-02: manual wall-clock check-in + re-enabling autoPlan never double-deducts same day, even under concurrent runAutoSave',
+        'manual check-in inserts transfer record in target book, updates balances, and docs/modules/savings-plan.md R1 back-calc works',
+        () async {
+          // Create Book 2 (旅行账本) to verify docs/modules/savings-plan.md §2, R5 global visibility + target book routing
+          await db
+              .into(db.accountBooks)
+              .insert(
+                AccountBooksCompanion.insert(
+                  id: const Value(2),
+                  name: '旅行账本',
+                  createDate: 1700000000000,
+                ),
+              );
+
+          final fromId = await createAccount('招行储蓄卡', 5000);
+          final toId = await createAccount('心愿存钱罐', 1000);
+
+          final planId = await savingsService.savePlan(
+            commandId: cmd(),
+            draft: SavingsPlanDraft(
+              name: '海岛游',
+              planType: SavingsPlanType.free,
+              startDateMs: const LocalCalendarDate(2026, 3, 1).startOfDayMs,
+              customPlanMoneyMinor: yuan(500),
+              fromAssetId: fromId,
+              toAssetId: toId,
+              bookId: 2,
+            ),
+          );
+
+          // Step 1: Direct deposit of 300.00
+          final rec1Id = await savingsService.checkIn(
+            commandId: cmd(),
+            planId: planId,
+            amountMinor: yuan(300),
+            recordDateMs: DateTime(2026, 3, 1, 10, 0).millisecondsSinceEpoch,
+            remark: '首笔存入',
+          );
+          expect(rec1Id, 1);
+          expect(await balanceOf(fromId), yuan(4700));
+          expect(await balanceOf(toId), yuan(1300));
+
+          // Step 2: docs/modules/savings-plan.md R1 golden vector cumulative target 500.00 -> back-calculates 200.00
+          // and auto-archives because saved (500) >= target (500)!
+          final rec2Id = await savingsService.checkIn(
+            commandId: cmd(),
+            planId: planId,
+            targetCumulativeMinor: yuan(500),
+            recordDateMs: DateTime(2026, 3, 2, 11, 0).millisecondsSinceEpoch,
+          );
+          expect(rec2Id, 2);
+          expect(await balanceOf(fromId), yuan(4500));
+          expect(await balanceOf(toId), yuan(1500));
+
+          final updatedPlan = await savingsQueries.getPlan(planId);
+          expect(updatedPlan!.savedMoneyMinor, yuan(500));
+          expect(updatedPlan.status, SavingsPlanStatus.archived);
+
+          // Verify both generated Record(type=2) rows landed in Book 2 with remark '存钱 - 海岛游'
+          final transfers = await (db.select(
+            db.records,
+          )..where((t) => t.type.equals(RecordType.transfer))).get();
+          expect(transfers, hasLength(2));
+          for (final tr in transfers) {
+            expect(tr.accountBookId, 2);
+            expect(tr.remark, '存钱 - 海岛游');
+          }
+        },
+      );
+
+      test(
+        'degrades cleanly to plan-only record (recordId = null) when account is inactive or unbound (docs/modules/savings-plan.md R5)',
+        () async {
+          final fromId = await createAccount('工资卡', 2000);
+          final toId = await createAccount('定存罐', 500);
+
+          final planId = await savingsService.savePlan(
+            commandId: cmd(),
+            draft: SavingsPlanDraft(
+              name: '零钱罐',
+              planType: SavingsPlanType.fixed,
+              cycleType: SavingsCycleType.daily,
+              startDateMs: const LocalCalendarDate(2026, 3, 1).startOfDayMs,
+              endDateMs: const LocalCalendarDate(2026, 3, 2).startOfDayMs,
+              startMoneyMinor: yuan(50),
+              fromAssetId: fromId,
+              toAssetId: toId,
+            ),
+          );
+
+          // Hide `toAsset` (status = 1) before check-in
+          await ledgerService.setAssetStatus(
+            commandId: cmd(),
+            assetId: toId,
+            status: AssetStatus.hidden,
+          );
+
+          await savingsService.checkIn(
+            commandId: cmd(),
+            planId: planId,
+            amountMinor: yuan(50),
+            recordDateMs: DateTime(2026, 3, 1, 9, 0).millisecondsSinceEpoch,
+          );
+
+          final records = await savingsQueries.getPlanRecords(planId);
+          expect(records, hasLength(1));
+          expect(records.first.recordId, isNull);
+          expect(records.first.fromAssetId, noRef);
+          expect(records.first.toAssetId, noRef);
+
+          // Account balances stay untouched
+          expect(await balanceOf(fromId), yuan(2000));
+          expect(await balanceOf(toId), yuan(500));
+        },
+      );
+
+      test(
+        'docs/modules/savings-plan.md R5: multi-currency transfer updates exact balances & halts when rate <= 0',
+        () async {
+          await db
+              .into(db.currencies)
+              .insert(
+                CurrenciesCompanion.insert(
+                  code: 'USD',
+                  name: '美元',
+                  symbol: r'$',
+                  rateToAnchor: '0.125', // 1 USD = 8.00 CNY
+                  anchorCode: 'CNY',
+                ),
+              );
+          await db
+              .into(db.currencies)
+              .insert(
+                CurrenciesCompanion.insert(
+                  code: 'JPY',
+                  name: '日元',
+                  symbol: '¥',
+                  rateToAnchor: '0', // invalid rate <= 0
+                  anchorCode: 'CNY',
+                ),
+              );
+
+          final cnyFrom = await createAccount('招行CNY', 5000);
+          final usdTo = await createAccount('美元定存户', 200, currency: 'USD');
+          final jpyTo = await createAccount('日元信封', 1000, currency: 'JPY');
+
+          final usdPlanId = await savingsService.savePlan(
+            commandId: cmd(),
+            draft: SavingsPlanDraft(
+              name: '每周100刀',
+              planType: SavingsPlanType.fixed,
+              cycleType: SavingsCycleType.weekly,
+              startDateMs: const LocalCalendarDate(2026, 3, 3).startOfDayMs,
+              endDateMs: const LocalCalendarDate(2026, 3, 10).startOfDayMs,
+              startMoneyMinor: yuan(100),
+              autoPlan: true,
+              fromAssetId: cnyFrom,
+              toAssetId: usdTo,
+            ),
+          );
+
+          final jpyPlanId = await savingsService.savePlan(
+            commandId: cmd(),
+            draft: SavingsPlanDraft(
+              name: '日元储蓄',
+              planType: SavingsPlanType.fixed,
+              cycleType: SavingsCycleType.daily,
+              startDateMs: const LocalCalendarDate(2026, 3, 3).startOfDayMs,
+              endDateMs: const LocalCalendarDate(2026, 3, 4).startOfDayMs,
+              startMoneyMinor: yuan(500),
+              autoPlan: true,
+              fromAssetId: cnyFrom,
+              toAssetId: jpyTo,
+            ),
+          );
+
+          // Manual check-in on JPY plan with 0 rate throws clean validation Failure
+          await expectLater(
+            savingsService.checkIn(
+              commandId: cmd(),
+              planId: jpyPlanId,
+              amountMinor: yuan(500),
+              recordDateMs: DateTime(2026, 3, 3, 10, 0).millisecondsSinceEpoch,
+            ),
+            throwsA(isA<Failure>()),
+          );
+
+          // runAutoSave on 2026-03-03 executes USD plan (A101 -800 CNY, A103 +100 USD)
+          // and cleanly halts JPY plan without writing corrupt records!
+          final result = await savingsService.runAutoSave(
+            DateTime(2026, 3, 3, 15, 0).millisecondsSinceEpoch,
+          );
+          expect(result.createdRecordCount, 1);
+          expect(result.haltedPlanIds, [jpyPlanId]);
+
+          expect(await balanceOf(cnyFrom), yuan(4200));
+          expect(await balanceOf(usdTo), yuan(300));
+          expect(await balanceOf(jpyTo), yuan(1000));
+
+          final usdRecords = await savingsQueries.getPlanRecords(usdPlanId);
+          expect(usdRecords, hasLength(1));
+          final tr =
+              await (db.select(db.records)..where(
+                    (t) => t.recordId.equals(usdRecords.first.recordId!),
+                  ))
+                  .getSingle();
+          expect(tr.moneyMinor, yuan(800));
+          final snap = RecordExtra.parse(tr.extraInfo).currency!;
+          expect(snap.sourceCode, 'CNY');
+          expect(snap.sourceGross, yuan(800));
+          expect(snap.assetCode, 'USD');
+          expect(snap.assetNet, yuan(100));
+
+          final updatedUsdPlan = await savingsQueries.getPlan(usdPlanId);
+          expect(
+            updatedUsdPlan!.nextSaveDate,
+            const LocalCalendarDate(2026, 3, 10).startOfDayMs,
+          );
+          expect(await savingsQueries.getPlanRecords(jpyPlanId), isEmpty);
+        },
+      );
+    },
+  );
+
+  group(
+    'R3 Natural-day idempotency, mutex serialization & docs/modules/savings-plan.md R6 cancel/unarchive',
+    () {
+      test(
+        'docs/modules/savings-plan.md R3: manual wall-clock check-in + re-enabling autoPlan never double-deducts same day, even under concurrent runAutoSave',
         () async {
           final fromId = await createAccount('活期卡', 1000);
           final toId = await createAccount('存钱罐', 0);
@@ -485,7 +489,7 @@ void main() {
       );
 
       test(
-        'Golden vector DR-SP-05: cancelDeposit reverses transfer balances and auto-unarchives status 1 -> 0',
+        'docs/modules/savings-plan.md R6 golden vector: cancelDeposit reverses transfer balances and auto-unarchives status 1 -> 0',
         () async {
           final fromId = await createAccount('转出户', 2000);
           final toId = await createAccount('转入户', 0);
@@ -542,7 +546,7 @@ void main() {
       );
 
       test(
-        'NP-SP-03, healSavedMoney, setPlanArchived, and deletePlan live-transfer check',
+        'docs/modules/savings-plan.md R6, R7, healSavedMoney, setPlanArchived, and deletePlan live-transfer check',
         () async {
           final fromId = await createAccount('钱包A', 1000);
           final toId = await createAccount('钱包B', 0);

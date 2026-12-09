@@ -41,7 +41,7 @@ final class _AsyncMutex {
   }
 }
 
-/// Input draft for creating or editing a periodic bookkeeping rule (F-009).
+/// Input draft for creating or editing a periodic bookkeeping rule (docs/modules/periodic-records.md R1..R5).
 final class PeriodicDraft {
   PeriodicDraft({
     required this.recordType,
@@ -111,7 +111,7 @@ final class PeriodicDraft {
   ];
 }
 
-/// Details of an active periodic rule skipped during `runCatchUp` (ASYM-PB-01).
+/// Details of an active periodic rule skipped during `runCatchUp` (docs/modules/periodic-records.md R4).
 final class SkippedPeriodRule {
   const SkippedPeriodRule({required this.periodId, required this.reason});
 
@@ -170,7 +170,7 @@ PeriodScheduleSpec scheduleSpecOf(RecordPeriod row) => PeriodScheduleSpec(
   state: row.state,
 );
 
-/// Write service and catch-up engine for periodic bookkeeping (F-009).
+/// Write service and catch-up engine for periodic bookkeeping (docs/modules/periodic-records.md R1..R5).
 final class PeriodicService {
   PeriodicService(this.db);
   final AppDatabase db;
@@ -403,10 +403,10 @@ final class PeriodicService {
     return '$periodId';
   }, (_) {});
 
-  /// Serialized catch-up engine: scans all active rules (`state = 0`), skips rules
-  /// with missing/inactive accounts or invalid rates (ASYM-PB-01), generates due
-  /// bills with deterministic timestamps (ASYM-PB-06) and fee child `periodId`
-  /// links (ASYM-PB-05), and updates balances atomically via `netEffects`.
+  /// Serialized catch-up engine (`docs/modules/periodic-records.md` R4): scans all active rules (`state = 0`),
+  /// skips rules with missing/inactive accounts or invalid rates, generates due
+  /// bills with deterministic timestamps and fee child `periodId`
+  /// links, and updates balances atomically via `netEffects`.
   Future<CatchUpResult> runCatchUp({
     bool force = true,
     int? nowMs,

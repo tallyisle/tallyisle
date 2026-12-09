@@ -25,7 +25,7 @@ import 'installment_editor_page.dart';
 import 'installment_page.dart' show InstallmentIntProgressBar;
 import 'installment_providers.dart';
 
-/// Installment detail & repayment schedule page (F-010).
+/// Installment detail & repayment schedule page (docs/modules/installment.md R1..R6).
 class InstallmentDetailPage extends ConsumerStatefulWidget {
   const InstallmentDetailPage({
     super.key,

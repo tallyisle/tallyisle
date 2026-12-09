@@ -65,7 +65,7 @@ enum AutoBillPromptMode {
   }
 }
 
-/// Trigger mode when pressing and holding the navigation `+` button (`F-020`).
+/// Trigger mode when pressing and holding the navigation `+` button (`docs/modules/auto-bill-ocr.md` R1, R2).
 enum VoiceLongPressMode {
   /// Press and hold `+` to start recording immediately; slide up to cancel,
   /// release to stop recording and parse.

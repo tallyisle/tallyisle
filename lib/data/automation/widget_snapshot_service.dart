@@ -17,7 +17,7 @@ import '../db/failures.dart';
 import '../repo/ledger_queries.dart' show statEntryOf;
 
 /// Computes exact `BigInt` period/today/budget snapshots and synchronizes them to
-/// Android home-screen `AppWidgetProvider`s (`F-034`, `ADR-008`, `ADR-011`).
+/// Android home-screen `AppWidgetProvider`s (`docs/modules/url-scheme-widgets.md` R4, R5, `ADR-008`, `ADR-011`).
 final class WidgetSnapshotService {
   WidgetSnapshotService(
     this.db, {

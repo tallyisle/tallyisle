@@ -33,7 +33,7 @@ final class BillingPeriod {
     );
   }
 
-  /// Annual billing period for [year] starting on Jan [startDay] (02zr §2.2).
+  /// Annual billing period for [year] starting on Jan [startDay] (docs/modules/home-and-period.md R2).
   factory BillingPeriod.year(int year, int startDay) {
     final day = normalizeStartDay(startDay);
     final start = DateTime(year, 1, day);

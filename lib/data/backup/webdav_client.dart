@@ -1634,7 +1634,7 @@ final class WebDavClient {
   }
 
   /// Parses WebDAV `207 Multi-Status` XML responses namespace-agnostically,
-  /// extracting properties strictly from `2xx` `<d:propstat>` blocks (`S-08`).
+  /// extracting properties strictly from `2xx` `<d:propstat>` blocks (`docs/modules/cloud-sync-and-s3.md` R1, R4, R6).
   static List<BackupFileMetadata> parsePropfindBackups(
     String xml, {
     required String collectionPath,

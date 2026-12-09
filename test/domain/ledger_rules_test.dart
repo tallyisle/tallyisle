@@ -32,20 +32,23 @@ void main() {
       expect(balanceEffects(EntryFacts(type: 0, moneyMinor: y(5))), isEmpty);
     });
 
-    test('cross-currency expense uses curr.am (VEC-FX-01)', () {
-      final facts = EntryFacts(
-        type: 0,
-        moneyMinor: y(615.6),
-        assetId: 1,
-        currency: CurrencySnapshot(
-          sourceCode: 'USD',
-          sourceGross: y(100),
-          assetCode: 'CNY',
-          assetNet: y(615.6),
-        ),
-      );
-      expect(balanceEffects(facts), [AssetDelta(1, -y(615.6))]);
-    });
+    test(
+      'cross-currency expense uses curr.am (docs/modules/core-ledger-flow.md R2, R3)',
+      () {
+        final facts = EntryFacts(
+          type: 0,
+          moneyMinor: y(615.6),
+          assetId: 1,
+          currency: CurrencySnapshot(
+            sourceCode: 'USD',
+            sourceGross: y(100),
+            assetCode: 'CNY',
+            assetNet: y(615.6),
+          ),
+        );
+        expect(balanceEffects(facts), [AssetDelta(1, -y(615.6))]);
+      },
+    );
 
     test('transfer: source pays money, target receives am ?? money', () {
       expect(
@@ -306,7 +309,7 @@ void main() {
     });
   });
 
-  group('BillingPeriod (02zi vectors)', () {
+  group('BillingPeriod (docs/modules/home-and-period.md §4 vectors)', () {
     test('start_day 15, March 2026', () {
       final p = BillingPeriod.starting(2026, 3, 15);
       expect(p.start, DateTime(2026, 3, 15));

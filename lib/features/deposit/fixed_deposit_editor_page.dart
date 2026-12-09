@@ -27,7 +27,7 @@ final _intInputFormatters = <TextInputFormatter>[
   FilteringTextInputFormatter.digitsOnly,
 ];
 
-/// Create / edit screen for a fixed deposit (`FixedDepositAddEditActivity`, F-027).
+/// Create / edit screen for a fixed deposit (`FixedDepositAddEditActivity`, docs/modules/fixed-deposit.md R1..R6).
 class FixedDepositEditorPage extends ConsumerStatefulWidget {
   const FixedDepositEditorPage({
     super.key,
@@ -172,7 +172,7 @@ class _FixedDepositEditorPageState
   }
 
   /// Recalculates due date and expected income whenever principal, annual rate,
-  /// period count, period unit, or deposit date changes (`docs/modules/fixed-deposit.md` §1.2 & R2).
+  /// period count, period unit, or deposit date changes (`docs/modules/fixed-deposit.md` R2, §1.2).
   void _recalculateDerived() {
     final count = int.tryParse(_periodCountCtrl.text.trim()) ?? 1;
     final depositDateMs = _depositDateMs;

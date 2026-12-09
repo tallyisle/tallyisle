@@ -46,13 +46,13 @@ final class FixedDepositOverview {
   final List<Asset> eligibleAssets;
 }
 
-/// Read queries for fixed deposits (F-027, ADR-014).
+/// Read queries for fixed deposits (docs/modules/fixed-deposit.md R1..R6, ADR-014).
 final class FixedDepositQueries {
   FixedDepositQueries(this.db);
   final AppDatabase db;
 
   /// Eligible active accounts (`status == 0 && type != 6 && type != 4`),
-  /// including `isEffectiveAsset == 0` accounts (`SQL-FD-01` + `ASYM-FD-06`).
+  /// including `isEffectiveAsset == 0` accounts (`docs/modules/fixed-deposit.md` R1, R4).
   Stream<List<Asset>> watchEligibleAssets() =>
       (db.select(db.assets)
             ..where(
@@ -81,14 +81,14 @@ final class FixedDepositQueries {
             ]))
           .get();
 
-  /// Cross-book live record lookup (`SQL-FD-04`).
+  /// Cross-book live record lookup (`docs/modules/fixed-deposit.md` R5, R6).
   Future<LedgerRecord?> getLiveRecord(String recordId) => (db.select(
     db.records,
   )..where((t) => t.recordId.equals(recordId))).getSingleOrNull();
 
   /// Reactive stream of sorted fixed deposits and top 3-metric header summary.
   /// If [assetId] is provided, filters to that account while still enforcing
-  /// the uniform active eligibility gate (`ASYM-FD-06`).
+  /// the uniform active eligibility gate (`docs/modules/fixed-deposit.md` R1, R4).
   Stream<FixedDepositOverview> watchOverview({int? assetId}) => db
       .customSelect(
         'SELECT 1',
@@ -202,7 +202,7 @@ final class FixedDepositQueries {
   }
 
   /// Resolves the actual base-currency minor amount of a settled income record
-  /// (`ASYM-FD-05`).
+  /// (`docs/modules/fixed-deposit.md` R5).
   BigInt _recordBaseMinor(
     LedgerRecord record,
     Asset hostAsset,

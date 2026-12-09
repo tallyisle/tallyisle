@@ -24,7 +24,7 @@ import 'periodic_records.dart'
         parseHourMinute,
         shouldRuleEnd;
 
-/// Neutral default notification copy when custom tip is blank (BRAND-001, DR-RE-06).
+/// Neutral default notification copy when custom tip is blank (BRAND-001, docs/modules/reminder.md R1).
 const String defaultReminderTip = '是时候来记账啦！';
 
 /// Android notification channel metadata (docs/modules/reminder.md §6).
@@ -57,7 +57,7 @@ const int _dueReminderIdSpan = 1900000000;
 const int applePendingNotificationQuota = 64;
 const int ohosPendingReminderQuota = 30;
 
-/// Daily wall-clock reminder time decoupled from any epoch base date (R1 / CE-RE-01).
+/// Daily wall-clock reminder time decoupled from any epoch base date (docs/modules/reminder.md R1).
 final class ReminderTime implements Comparable<ReminderTime> {
   factory ReminderTime(int hour, int minute) {
     if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
@@ -75,7 +75,7 @@ final class ReminderTime implements Comparable<ReminderTime> {
     return ReminderTime._(minuteOfDay ~/ 60, minuteOfDay % 60);
   }
 
-  /// Normalizes a stored `reminder_event.reminder_time` integer (`CE-RE-01`).
+  /// Normalizes a stored `reminder_event.reminder_time` integer (`docs/modules/reminder.md` R1).
   ///
   /// Values in `0..1439` are already `minuteOfDay`. Legacy imported values
   /// `>= 1440` (such as `2020-12-19 HH:mm:00.000` epoch ms or any other base
@@ -122,7 +122,7 @@ int normalizeReminderMinuteOfDay(int rawReminderTime) =>
     ReminderTime.normalizeStored(rawReminderTime).minuteOfDay;
 
 /// Preserves blank/null `reminder_tip` as empty `''` for DB storage and edit
-/// dialogs so blank tips are never overwritten by default copy (`CE-RE-05`).
+/// dialogs so blank tips are never overwritten by default copy (`docs/modules/reminder.md` R1..R3).
 String normalizeReminderTip(String? rawTip) {
   if (rawTip == null) return '';
   final trimmed = rawTip.trim();
@@ -130,13 +130,13 @@ String normalizeReminderTip(String? rawTip) {
 }
 
 /// Resolves the user-visible / notification copy, falling back to
-/// [defaultReminderTip] when [rawTip] is null or blank (`DR-RE-06`, `BRAND-001`).
+/// [defaultReminderTip] when [rawTip] is null or blank (`docs/modules/reminder.md` R1, `BRAND-001`).
 String effectiveReminderTip(String? rawTip) {
   final clean = normalizeReminderTip(rawTip);
   return clean.isEmpty ? defaultReminderTip : clean;
 }
 
-/// Domain entity for a daily bookkeeping reminder (F-032).
+/// Domain entity for a daily bookkeeping reminder (docs/modules/reminder.md R1..R3).
 final class ReminderItem {
   ReminderItem({required this.id, required this.time, String? customTip})
     : customTip = normalizeReminderTip(customTip);
@@ -154,18 +154,18 @@ final class ReminderItem {
   final int id;
   final ReminderTime time;
 
-  /// User's custom tip, or `''` when left blank (`CE-RE-05`).
+  /// User's custom tip, or `''` when left blank (`docs/modules/reminder.md` R1..R3).
   final String customTip;
 
   int get minuteOfDay => time.minuteOfDay;
 
-  /// `"每天 HH:mm"` (`DR-RE-06`).
+  /// `"每天 HH:mm"` (`docs/modules/reminder.md` R1).
   String get displayTime => time.dailyLabel;
 
-  /// Custom tip when non-empty, otherwise `'是时候来记账啦！'` (`DR-RE-06`).
+  /// Custom tip when non-empty, otherwise `'是时候来记账啦！'` (`docs/modules/reminder.md` R1).
   String get displayTip => effectiveReminderTip(customTip);
 
-  /// Notification title when fired (`DR-RE-06`).
+  /// Notification title when fired (`docs/modules/reminder.md` R1).
   String get notificationTitle => effectiveReminderTip(customTip);
 
   /// Secondary notification text when fired.
@@ -183,10 +183,10 @@ final class ReminderItem {
   int get hashCode => Object.hash(id, time, customTip);
 }
 
-/// Rejects duplicate `(hour, minute)` across existing reminders (`RE-08`).
+/// Rejects duplicate `(hour, minute)` across existing reminders (`docs/modules/reminder.md` R1).
 ///
 /// When updating an existing reminder, pass [excludingId] so editing only the
-/// tip of the same reminder never collides with itself (`CE-RE-01`).
+/// tip of the same reminder never collides with itself (`docs/modules/reminder.md` R1).
 void validateNoDuplicateReminderTime(
   Iterable<ReminderItem> existing,
   ReminderTime candidate, {
@@ -200,7 +200,7 @@ void validateNoDuplicateReminderTime(
   }
 }
 
-/// Sorts reminders ascending by `minuteOfDay` (`08:00 -> 12:30 -> 22:15`, `RE-06`),
+/// Sorts reminders ascending by `minuteOfDay` (`08:00 -> 12:30 -> 22:15`, `docs/modules/reminder.md` R1),
 /// breaking any ties deterministically by `id`.
 List<ReminderItem> sortReminderItems(Iterable<ReminderItem> items) {
   final list = List<ReminderItem>.of(items);
@@ -213,7 +213,7 @@ List<ReminderItem> sortReminderItems(Iterable<ReminderItem> items) {
 }
 
 /// Computes the next local calendar fire [DateTime] strictly after [now]
-/// without fixed-millisecond drift or cross-midnight day skipping (`CE-RE-06`).
+/// without fixed-millisecond drift or cross-midnight day skipping (`docs/modules/reminder.md` R3).
 DateTime computeNextReminderFireTime(ReminderTime time, DateTime now) {
   final todayCandidate = DateTime(
     now.year,
@@ -243,7 +243,7 @@ enum ScheduledReminderKind {
       : ScheduledReminderKind.daily;
 }
 
-/// Platform payload for a daily repeating or one-shot calendar reminder (`ADR-008`, `F-032`).
+/// Platform payload for a daily repeating or one-shot calendar reminder (`ADR-008`, `docs/modules/reminder.md` R1..R3).
 final class ScheduledReminder {
   const ScheduledReminder({
     required this.id,

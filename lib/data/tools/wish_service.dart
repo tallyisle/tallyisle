@@ -12,7 +12,7 @@ import '../db/failures.dart';
 
 const _uuid = Uuid();
 
-/// Data access & idempotent write boundary for Wish List (`F-014`, ADR-009).
+/// Data access & idempotent write boundary for Wish List (`docs/modules/wish-and-note.md` R1..R4, ADR-009).
 final class WishService {
   WishService(this.db);
   final AppDatabase db;

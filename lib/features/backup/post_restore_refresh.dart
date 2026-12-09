@@ -43,7 +43,7 @@ final class _DatabaseReplaceRefreshMemo {
 final _databaseReplaceRefreshMemoProvider =
     Provider<_DatabaseReplaceRefreshMemo>((_) => _DatabaseReplaceRefreshMemo());
 
-/// Unified post-restore & post-sync-pull cache refresh (`S-10`, `P1-10`, `P2-05`):
+/// Unified post-restore & post-sync-pull cache refresh (`docs/modules/cloud-sync-and-s3.md` R5, `P1-10`, `P2-05`):
 /// 1. Clears Flutter's decoded & live image caches so replaced receipt photos
 ///    with identical filenames reload immediately from disk;
 /// 2. Resets period offsets, custom ranges, card-number reveal overrides, and

@@ -58,7 +58,7 @@ String sha256Hex(List<int> bytes) => sha256.convert(bytes).toString();
 
 /// Resolves a collision-free `.tally` filename against [existingFileNames]
 /// (`foo.tally` -> `foo_2.tally` -> `foo_3.tally` ...) when multiple backups
-/// or conflict snapshots are created within the same second (`S-08`).
+/// or conflict snapshots are created within the same second (`docs/modules/cloud-sync-and-s3.md` R1, R4, R6).
 String resolveCollisionSafeBackupFileName(
   String baseFileName,
   Iterable<String> existingFileNames,
@@ -90,7 +90,7 @@ String resolveCollisionSafeBackupFileName(
 
 /// Formats a canonical `.tally` backup filename (`backup_YYYYMMDD_HHMMSS.tally`),
 /// appending a collision-safe `_2` / `_3` suffix if [existingFileNames] already
-/// contains an entry for the same second (`S-08`).
+/// contains an entry for the same second (`docs/modules/cloud-sync-and-s3.md` R1, R4, R6).
 String formatTallyBackupFileName(
   DateTime when, {
   Iterable<String> existingFileNames = const <String>[],

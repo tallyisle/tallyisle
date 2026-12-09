@@ -40,7 +40,7 @@ final class BankCardDraft {
   ];
 }
 
-/// Service and query access for the Bank Card Memo Folder (`F-023`, ADR-009).
+/// Service and query access for the Bank Card Memo Folder (`docs/modules/templates-and-cards.md` R5, R6, ADR-009).
 final class BankCardService {
   BankCardService(this.db);
   final AppDatabase db;

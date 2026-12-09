@@ -63,7 +63,7 @@ void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
 
   testWidgets(
-    'B-11, B-14, B-24b & SettingsPage: DesktopGlobalShortcuts dispatches across pushed routes, yields to branch popups, prevents duplicate /search, and resets Stats budget offset on active re-select',
+    'docs/modules/settings-and-health.md R6; docs/modules/stats-overview-and-search.md R1 & SettingsPage: DesktopGlobalShortcuts dispatches across pushed routes, yields to branch popups, prevents duplicate /search, and resets Stats budget offset on active re-select',
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
     (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
@@ -162,7 +162,7 @@ void main() {
       );
       await _settle(tester);
 
-      // 1. B-14 & B-13: Right-click bill row inside Home shell branch opens PopupMenu;
+      // 1. docs/modules/settings-and-health.md R6 & docs/modules/home-and-period.md §1: Right-click bill row inside Home shell branch opens PopupMenu;
       // while branch popup is active, `[` and `Ctrl+2` must yield!
       final billRow = find.byKey(Key('record-$billId'));
       expect(billRow, findsOneWidget);
@@ -170,7 +170,7 @@ void main() {
       await tester.tapAt(clickCenter, buttons: kSecondaryMouseButton);
       await _settle(tester);
       expect(find.text('复制再记一笔'), findsOneWidget);
-      // B-13: PopupMenu X position should align near clickCenter (not shifted +208px right).
+      // docs/modules/home-and-period.md §1: PopupMenu X position should align near clickCenter (not shifted +208px right).
       final menuItemRect = tester.getRect(find.text('复制再记一笔'));
       expect(menuItemRect.left, lessThan(clickCenter.dx + 80));
 
@@ -183,7 +183,7 @@ void main() {
       await _settle(tester);
       expect(find.text('复制再记一笔'), findsNothing);
 
-      // 2. B-11: Ctrl+F pushes /search; pressing Ctrl+F and Ctrl+K again must NOT push duplicates!
+      // 2. docs/modules/settings-and-health.md R6: Ctrl+F pushes /search; pressing Ctrl+F and Ctrl+K again must NOT push duplicates!
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
@@ -201,7 +201,7 @@ void main() {
       await _settle(tester);
       expect(find.byKey(const Key('search-keyword-field')), findsNothing);
 
-      // 3. B-11: Period shortcuts on `/calendar`, plus `Ctrl+1` returns from `/calendar` to `'/'`!
+      // 3. docs/modules/settings-and-health.md R6: Period shortcuts on `/calendar`, plus `Ctrl+1` returns from `/calendar` to `'/'`!
       await tester.tap(find.byKey(const Key('desktop-nav-calendar')));
       await _settle(tester);
       expect(find.text('日历视图'), findsOneWidget);
@@ -233,7 +233,7 @@ void main() {
       expect(find.text('日历视图'), findsNothing);
       expect(find.byKey(const Key('home-desktop-overview')), findsOneWidget);
 
-      // 4. B-11: Open `/budget` from Home budget card -> period shortcuts `[` / `T`, plus `Ctrl+2` returns to `/stats`!
+      // 4. docs/modules/settings-and-health.md R6: Open `/budget` from Home budget card -> period shortcuts `[` / `T`, plus `Ctrl+2` returns to `/stats`!
       await tester.tap(find.byKey(const Key('budget_summary_card')));
       await _settle(tester);
       expect(find.byKey(const Key('budget_page')), findsOneWidget);
@@ -252,7 +252,7 @@ void main() {
       expect(find.byKey(const Key('budget_page')), findsNothing);
       expect(find.byKey(const Key('stats-hub-page')), findsOneWidget);
 
-      // 5. B-11: Period shortcuts on `/stats`, `/stats/category`, `/stats/tags`, `/stats/tag/:id`, `/stats/annual`
+      // 5. docs/modules/settings-and-health.md R6: Period shortcuts on `/stats`, `/stats/category`, `/stats/tags`, `/stats/tag/:id`, `/stats/annual`
       await tester.sendKeyEvent(LogicalKeyboardKey.bracketLeft);
       await _settle(tester);
       expect(container.read(statsHubOffsetProvider), -1);
@@ -336,7 +336,7 @@ void main() {
   );
 
   testWidgets(
-    'B-07b & AboutHelpPage shortcuts card: desktop sidebar scopes cloudSyncCursor to active targetFingerprint',
+    'docs/modules/cloud-sync-and-s3.md R5 & AboutHelpPage shortcuts card: desktop sidebar scopes cloudSyncCursor to active targetFingerprint',
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
     (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
@@ -492,7 +492,7 @@ void main() {
   );
 
   testWidgets(
-    'HomePage: 回本月 button (mobile 360dp @ 1.2x & desktop), horizontal period swipe & trackpad debounce, and B-15 stale detail pane clear',
+    'HomePage: 回本月 button (mobile 360dp @ 1.2x & desktop), horizontal period swipe & trackpad debounce, and docs/modules/home-and-period.md §1 stale detail pane clear',
     (tester) async {
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -619,7 +619,7 @@ void main() {
       await _settle(tester);
       expect(container.read(periodOffsetProvider), 0);
 
-      // 2. Desktop 1280x800: trackpad horizontal scroll cooldown + B-15 detail pane clear
+      // 2. Desktop 1280x800: trackpad horizontal scroll cooldown + docs/modules/home-and-period.md §1 detail pane clear
       tester.platformDispatcher.clearTextScaleFactorTestValue();
       tester.view.physicalSize = const Size(1280, 800);
       setMode(() => forceDesktop = true);
@@ -638,7 +638,7 @@ void main() {
       _sendTrackpadHorizontalScroll(tester, listCenter, -40);
       await _settle(tester);
       expect(container.read(periodOffsetProvider), -1);
-      // B-15: Period change immediately cleared _selectedRecordId and closed detail pane!
+      // docs/modules/home-and-period.md §1: Period change immediately cleared _selectedRecordId and closed detail pane!
       expect(find.byKey(const Key('home-record-detail-pane')), findsNothing);
       expect(find.byKey(const Key('home-reset-period-btn')), findsOneWidget);
 
@@ -648,7 +648,7 @@ void main() {
       await _settle(tester);
       expect(container.read(periodOffsetProvider), 0);
 
-      // Re-open bill in right detail pane, then delete externally via LedgerService -> B-15 auto-closes pane!
+      // Re-open bill in right detail pane, then delete externally via LedgerService -> docs/modules/home-and-period.md §1 auto-closes pane!
       await tester.tap(find.byKey(Key('record-$billId')));
       await _settle(tester);
       expect(find.byKey(const Key('home-record-detail-pane')), findsOneWidget);
@@ -877,7 +877,7 @@ void main() {
   );
 
   testWidgets(
-    'BudgetPage, CategoryStatsPage (with _TrendChartCard scrub isolation & drawerEdgeDragWidth=0), TagStatsPages, AnnualReportPage 2-tab PageView, B-16, and B-24',
+    'BudgetPage, CategoryStatsPage (with _TrendChartCard scrub isolation & drawerEdgeDragWidth=0), TagStatsPages, AnnualReportPage 2-tab PageView, and docs/modules/stats-overview-and-search.md R1',
     (tester) async {
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -1065,7 +1065,7 @@ void main() {
         findsNothing,
       );
 
-      // 3. TagRankingsPage & TagDetailStatsPage: horizontal swipe & trackpad scroll cancelled + B-16 popup modal check
+      // 3. TagRankingsPage & TagDetailStatsPage: horizontal swipe & trackpad scroll cancelled + docs/modules/stats-overview-and-search.md R1 popup modal check
       await tester.pumpWidget(
         ProviderScope(
           retry: (_, _) => null,
@@ -1109,7 +1109,7 @@ void main() {
       expect(container.read(tagStatsOffsetProvider), 0);
       expect(find.byKey(const Key('tag-stats-period-reset')), findsNothing);
 
-      // B-16: On empty month (-1 has 0 tag bills), open TagRankingsPage inside a desktop PopupRoute and tap `tag-rankings-manage-tags-btn` -> pops cleanly!
+      // docs/modules/stats-overview-and-search.md R1: On empty month (-1 has 0 tag bills), open TagRankingsPage inside a desktop PopupRoute and tap `tag-rankings-manage-tags-btn` -> pops cleanly!
       tester.view.physicalSize = const Size(1280, 800);
       await tester.pumpWidget(
         ProviderScope(
@@ -1219,7 +1219,7 @@ void main() {
       );
       expect(segAfterRight.selected, <int>{0});
 
-      // 5. B-24: StatsPage expense isolation & TickerMode child-push preservation
+      // 5. docs/modules/stats-overview-and-search.md R1: StatsPage expense isolation & TickerMode child-push preservation
       await tester.pumpWidget(
         ProviderScope(
           retry: (_, _) => null,

@@ -108,7 +108,7 @@ final class CsvExportResult {
 }
 
 /// Transactional service for CSV / Excel / ZIP bill import, batch undo/visibility,
-/// and RFC 4180 CSV export (`F-019`, `F-022`, `ADR-009`, `ADR-012`).
+/// and RFC 4180 CSV export (`docs/modules/csv-excel.md` R1, R5, R7, R8; `docs/modules/batch-and-receipt.md` R5, `ADR-009`, `ADR-012`).
 final class CsvExcelService {
   CsvExcelService(
     this.db, {
@@ -1128,7 +1128,7 @@ final class CsvExcelService {
   }
 
   /// Undoes an import batch atomically (R7):
-  /// - Selects ONLY live existing records for [batchId] (`ASYM-01`) + linked children (`type=12`, `type=15`, refund)
+  /// - Selects ONLY live existing records for [batchId] (`docs/modules/csv-excel.md` R7) + linked children (`type=12`, `type=15`, refund)
   /// - Reverses balances symmetrically via `netEffects(before: ...)`
   /// - Physically deletes `tag_record`, `record`, and `import_platform` in one transaction
   /// - Recomputes `LoanInfo` / `balanceMinor` / `status` for any affected debt projects

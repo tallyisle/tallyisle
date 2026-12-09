@@ -168,7 +168,7 @@ void main() {
   }
 
   testWidgets(
-    'McpSettingsPage (F-039): toggles listener, permission tiers, LAN IP switcher, client format selector (http/streamableHttp/streamable-http), port rollback & disconnect retry',
+    'McpSettingsPage (docs/modules/mcp-server.md R1..R3): toggles listener, permission tiers, LAN IP switcher, client format selector (http/streamableHttp/streamable-http), port rollback & disconnect retry',
     (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;

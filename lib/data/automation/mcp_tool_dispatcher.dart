@@ -60,7 +60,7 @@ final class _AnonymousWriteEntry {
   final Map<String, Object?> result;
 }
 
-/// Metadata & JSON Schema definition for a single MCP tool (`F-039`).
+/// Metadata & JSON Schema definition for a single MCP tool (`docs/modules/mcp-server.md` R1..R3).
 final class McpToolSpec {
   const McpToolSpec({
     required this.name,
@@ -96,7 +96,7 @@ final class McpToolSpec {
   };
 }
 
-/// Canonical catalog of all 20 MCP tools exposed by TallyIsle (`F-039`).
+/// Canonical catalog of all 20 MCP tools exposed by TallyIsle (`docs/modules/mcp-server.md` R1..R3).
 const List<McpToolSpec> mcpToolCatalog = <McpToolSpec>[
   // ---- Read tools (7) ----
   McpToolSpec(
@@ -845,7 +845,7 @@ List<McpToolSpec> mcpToolsForPermissionTier(McpPermissionTier tier) =>
         if (tier.allows(spec.tier)) spec,
     ];
 
-/// Stateless MCP Streamable HTTP JSON-RPC 2.0 dispatcher over [AppDatabase] (`F-039`).
+/// Stateless MCP Streamable HTTP JSON-RPC 2.0 dispatcher over [AppDatabase] (`docs/modules/mcp-server.md` R1..R3).
 final class McpToolDispatcher {
   McpToolDispatcher(
     this.db, {
@@ -3266,7 +3266,7 @@ final class McpToolDispatcher {
         ? const <RecordPeriod>[]
         : allPeriodicRules.skip(offset).take(limit).toList(growable: false);
 
-    // 5. Savings plans (`NP-SP-02`: global across all books; exclude hidden accounts
+    // 5. Savings plans (`docs/modules/savings-plan.md` §2: global across all books; exclude hidden accounts
     // and check historical check-in accounts for masking!)
     final allSavingsCheckInRows = await db
         .select(db.moneySavePlanRecords)

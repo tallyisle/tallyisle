@@ -17,7 +17,7 @@ import '../records/record_detail_page.dart';
 import 'fixed_deposit_editor_page.dart';
 import 'fixed_deposit_providers.dart';
 
-/// Standalone Fixed Deposit Management screen (`FixedDepositManageActivity`, F-027).
+/// Standalone Fixed Deposit Management screen (`FixedDepositManageActivity`, docs/modules/fixed-deposit.md R1..R6).
 ///
 /// Embedded inside `SavingsDepositHubPage` via [FixedDepositBodyView]; also kept
 /// directly mountable for standalone widget tests.

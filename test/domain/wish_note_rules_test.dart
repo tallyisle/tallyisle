@@ -4,7 +4,7 @@ import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/domain/rules/wish_note_rules.dart';
 
 void main() {
-  group('Wish domain rules (F-014)', () {
+  group('Wish domain rules (docs/modules/wish-and-note.md R1..R4)', () {
     test(
       'parseWishAmount and validateWishInput enforce exact Money/BigInt bounds (R1)',
       () {
@@ -294,7 +294,7 @@ void main() {
     });
   });
 
-  group('Note domain rules (F-015)', () {
+  group('Note domain rules (docs/modules/wish-and-note.md R5, R6)', () {
     test(
       'validateNoteInput, snippet surrogate safety, search, and sorting (R5, R6)',
       () {

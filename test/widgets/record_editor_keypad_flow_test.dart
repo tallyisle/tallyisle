@@ -80,7 +80,7 @@ void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
 
   group(
-    'RecordEditorPage Unified Bottom Slot, Persistent Pill Toolbar & Auto-Return Keyboard Handoff (SCR-002)',
+    'RecordEditorPage Unified Bottom Slot, Persistent Pill Toolbar & Auto-Return Keyboard Handoff (docs/modules/record-entry.md R1, R2)',
     () {
       testWidgets(
         'opens with 4x4 custom keypad, keeps pill toolbar persistent with zero jump on remark focus, auto-returns on Android IME hide, and edits discount via clean dialog',

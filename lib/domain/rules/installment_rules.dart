@@ -5,7 +5,7 @@ import '../../core/money.dart';
 import '../ledger/asset_json.dart';
 import '../model/codes.dart';
 
-/// Rounding / base-amount mode (`installment.cal_way`, DR-009 / 02w).
+/// Rounding / base-amount mode (`installment.cal_way`, docs/modules/installment.md R1, R3 / 02w).
 abstract final class InstallmentCalWay {
   /// Keep 2 decimals, floor (`FLOOR2`).
   static const floor2 = 0;
@@ -30,7 +30,7 @@ abstract final class InstallmentCalWay {
   };
 }
 
-/// Total fee allocation mode (`installment.charge_way`, DR-009 / 02w).
+/// Total fee allocation mode (`installment.charge_way`, docs/modules/installment.md R1, R3 / 02w).
 abstract final class InstallmentChargeWay {
   /// Full total fee charged in period 1.
   static const firstPeriod = 0;
@@ -51,7 +51,7 @@ abstract final class InstallmentChargeWay {
   };
 }
 
-/// Target period for division remainder (`installment.remainder_in`, DR-009 / 02w).
+/// Target period for division remainder (`installment.remainder_in`, docs/modules/installment.md R1, R3 / 02w).
 abstract final class InstallmentRemainderIn {
   static const firstPeriod = 0;
   static const lastPeriod = 1;
@@ -65,7 +65,7 @@ abstract final class InstallmentRemainderIn {
   };
 }
 
-/// Per-period posting state (`M-INST-16`, 02w).
+/// Per-period posting state (`docs/modules/installment.md` R2, 02w).
 abstract final class InstallmentPeriodState {
   static const credited = 0;
   static const pending = 1;
@@ -207,7 +207,7 @@ final class InstallmentExtra {
   }
 }
 
-/// Formats `record.installment` string `"<installmentId>-<period>"` (DR-009).
+/// Formats `record.installment` string `"<installmentId>-<period>"` (docs/modules/installment.md R1, R3).
 String formatInstallmentRecordKey(int installmentId, int period) =>
     '$installmentId-$period';
 
@@ -223,7 +223,7 @@ String formatInstallmentRecordKey(int installmentId, int period) =>
 }
 
 /// Parses `installment.credited` JSON (`List<int>`) with deduplication,
-/// ascending sort, and optional `[1..maxPeriod]` bounds filtering (ASYM-INST-04).
+/// ascending sort, and optional `[1..maxPeriod]` bounds filtering (docs/modules/installment.md R2).
 List<int> parseCreditedPeriods(String? creditedJson, {int? maxPeriod}) {
   if (creditedJson == null || creditedJson.trim().isEmpty) return const [];
   final Object? decoded;
@@ -331,7 +331,7 @@ void validateInstallmentInput({
   }
 }
 
-/// Computes the base per-period amount in minor units (`M-INST-06`, R1).
+/// Computes the base per-period amount in minor units (`docs/modules/installment.md` R1).
 ///
 /// Pure `BigInt` integer math:
 /// - `floor2` (0): floor to 1 minor unit (0.01)
@@ -363,9 +363,9 @@ BigInt computeBasePerPeriod(BigInt totalMinor, int periods, int calWay) {
   };
 }
 
-/// Allocates [totalMinor] across [periods] with exact conservation (`M-INST-04/05`).
+/// Allocates [totalMinor] across [periods] with exact conservation (`docs/modules/installment.md` R1).
 ///
-/// Remainder `totalMinor - base * periods` (which may be negative, e.g. AL-29/30)
+/// Remainder `totalMinor - base * periods` (which may be negative, e.g. docs/modules/installment.md R1)
 /// is added to period 1 (`remainderIn == 0`) or period `periods` (`remainderIn == 1`).
 ({BigInt baseMinor, BigInt remainderMinor, List<BigInt> amountsMinor})
 allocateAcrossPeriods({
@@ -394,7 +394,7 @@ allocateAcrossPeriods({
 }
 
 /// Planned local calendar date for 1-based [period] (`1..periods + 1`),
-/// anchored to [startLocalDate] with month-end clamping (`M-INST-17`, R2).
+/// anchored to [startLocalDate] with month-end clamping (`docs/modules/installment.md` R2).
 DateTime installmentPeriodLocalDate(DateTime startLocalDate, int period) {
   if (period < 1) {
     throw const Failure(FailureCode.validation, '期号须从第 1 期开始');
@@ -445,7 +445,7 @@ bool isPeriodDueOnOrBefore({required int plannedDateMs, required int nowMs}) {
   return !pDay.isAfter(nDay);
 }
 
-/// One period row in an installment repayment schedule (`M-INST-16`).
+/// One period row in an installment repayment schedule (`docs/modules/installment.md` R2).
 final class InstallmentPeriodItem {
   const InstallmentPeriodItem({
     required this.installmentId,
@@ -534,7 +534,7 @@ List<InstallmentPeriodItem> buildInstallmentSchedule({
   ]);
 }
 
-/// Advances `next_period` along the contiguous credited range (`M-INST-17`).
+/// Advances `next_period` along the contiguous credited range (`docs/modules/installment.md` R2).
 ({int nextPeriod, int nextPeriodDateMs, bool isFinished}) advanceNextPeriod({
   required int currentNextPeriod,
   required int periods,
@@ -557,7 +557,7 @@ List<InstallmentPeriodItem> buildInstallmentSchedule({
   );
 }
 
-/// Computed progress and remaining balances of an installment (`M-INST-17/18`).
+/// Computed progress and remaining balances of an installment (`docs/modules/installment.md` R2).
 final class InstallmentProgress {
   const InstallmentProgress({
     required this.periods,
@@ -586,7 +586,7 @@ final class InstallmentProgress {
   bool get isFinished => nextPeriod > periods;
 }
 
-/// Computes remaining principal/fee and next cursor from [schedule] (`M-INST-18`).
+/// Computes remaining principal/fee and next cursor from [schedule] (`docs/modules/installment.md` R2).
 InstallmentProgress computeInstallmentProgress({
   required List<InstallmentPeriodItem> schedule,
   required BigInt principalMinor,
@@ -627,7 +627,7 @@ InstallmentProgress computeInstallmentProgress({
 }
 
 /// Synchronizes a credit card's `credit_info.inst` (`UncreditedInstallment`)
-/// entry for [installmentId] (R5 / DR-AST-05).
+/// entry for [installmentId] (docs/modules/installment.md R5).
 ///
 /// - Preserves all other keys in `CreditInfo` and all other installment IDs.
 /// - Removes `[installmentId]` when [remove] or [isFinished] is true (leaving

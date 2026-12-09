@@ -17,7 +17,7 @@ import 'savings_detail_page.dart';
 import 'savings_editor_page.dart';
 import 'savings_providers.dart';
 
-/// Standalone Savings Plan management page (F-012).
+/// Standalone Savings Plan management page (docs/modules/savings-plan.md R1..R7).
 ///
 /// Embedded inside [SavingsDepositHubPage] via [SavingsBodyView]; also kept
 /// directly mountable for standalone widget tests.

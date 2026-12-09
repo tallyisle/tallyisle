@@ -18,7 +18,7 @@ export '../../domain/rules/receipt_diy_rules.dart';
 
 const int maxSingleAttachmentBytes = 20 * 1024 * 1024;
 
-/// Summary of scanning `<support>/attachments/` against DB references (F-022).
+/// Summary of scanning `<support>/attachments/` against DB references (docs/modules/batch-and-receipt.md R5).
 final class OrphanAttachmentScan {
   const OrphanAttachmentScan({
     required this.orphanFileNames,
@@ -36,7 +36,7 @@ final class OrphanAttachmentScan {
   int get missingCount => missingOnDiskNames.length;
 }
 
-/// Result of cleaning up unreferenced files in `<support>/attachments/` (F-022).
+/// Result of cleaning up unreferenced files in `<support>/attachments/` (docs/modules/batch-and-receipt.md R5).
 final class OrphanCleanupResult {
   const OrphanCleanupResult({
     required this.deletedFileNames,
@@ -65,7 +65,7 @@ final class OrphanCleanupResult {
 }
 
 /// Local bill image attachment store (`<support>/attachments/`, compatible with
-/// `.tally` backups) + DIY toolbar & bill location write boundary (F-022, F-036).
+/// `.tally` backups) + DIY toolbar & bill location write boundary (docs/modules/batch-and-receipt.md R5, R6).
 final class BillAttachmentService {
   BillAttachmentService(
     this.db, {
@@ -129,7 +129,7 @@ final class BillAttachmentService {
   }
 
   // ---------------------------------------------------------------------------
-  // F-022: Attachment File Storage & `record.images`
+  // docs/modules/batch-and-receipt.md R5: Attachment File Storage & `record.images`
   // ---------------------------------------------------------------------------
 
   static final Map<String, int> _pinnedDraftRefCounts = <String, int>{};
@@ -495,7 +495,7 @@ final class BillAttachmentService {
   );
 
   // ---------------------------------------------------------------------------
-  // F-036: DIY Toolbar (`ti_preference`) & Bill Location (`extra_info.loc`)
+  // docs/modules/batch-and-receipt.md R6: DIY Toolbar (`ti_preference`) & Bill Location (`extra_info.loc`)
   // ---------------------------------------------------------------------------
 
   /// Reactive stream of [DiyToolbarConfig] from `ti_preference` (`record_diy_toolbar`).

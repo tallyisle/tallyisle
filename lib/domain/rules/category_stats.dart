@@ -185,7 +185,7 @@ final class CategoryRowItem {
   }
 }
 
-/// Fallback closing item for uncategorized records (ASYM-CAT-01).
+/// Fallback closing item for uncategorized records (docs/modules/category-stats.md R4).
 final class UncategorizedRowItem {
   const UncategorizedRowItem({
     this.name = '未分类 / 其他',
@@ -259,13 +259,13 @@ final class CategoryStatsResult {
   /// First-level rolled up category ranking list.
   final List<CategoryRowItem> firstLevelRows;
 
-  /// Second-level flattened category ranking list (F01).
+  /// Second-level flattened category ranking list (docs/modules/category-stats.md R5).
   final List<CategoryRowItem> flattenRows;
 
-  /// The sum of all retained flatten category rows (F01 denominator).
+  /// The sum of all retained flatten category rows (docs/modules/category-stats.md R5 denominator).
   final BigInt flattenDenominatorMinor;
 
-  /// Uncategorized closing row (ASYM-CAT-01).
+  /// Uncategorized closing row (docs/modules/category-stats.md R4).
   final UncategorizedRowItem? uncategorizedRow;
 
   /// Trend buckets for chart rendering.
@@ -574,7 +574,7 @@ List<TrendBucket> applyTukeySmoothing(
           startDate: b.startDate,
           endDate: b.endDate,
           actualMinor: b.actualMinor,
-          displayMinor: overallMedian, // Truncate display to median (DR-CAT-09)
+          displayMinor: overallMedian, // docs/modules/category-stats.md R6
           isOutlier: true,
           upperFenceMinor: upperFence,
           medianMinor: overallMedian,
@@ -843,7 +843,7 @@ CategoryStatsResult aggregateCategoryStats({
     }
   }
 
-  // Uncategorized closing row (ASYM-CAT-01).
+  // Uncategorized closing row (docs/modules/category-stats.md R4).
   final UncategorizedRowItem? uncategorizedRow;
   if (uncategorizedBills.isNotEmpty) {
     final uncatRatioBp = _categoryShareBp(
@@ -1021,7 +1021,7 @@ CategoryStatsResult aggregateCategoryStats({
   // Sort first level categories by amount descending
   firstLevelRows.sort((a, b) => b.moneyMinor.compareTo(a.moneyMinor));
 
-  // 5. Second-Level Flatten (二级平铺, F01 核准规则).
+  // 5. Second-Level Flatten (二级平铺, docs/modules/category-stats.md R5).
   // Expand retained first-level rows.
   final flattenCandidates = <CategoryRowItem>[];
   for (final parent in firstLevelRows) {
@@ -1038,7 +1038,7 @@ CategoryStatsResult aggregateCategoryStats({
   if (flattenCandidates.isEmpty) {
     flattenDenominatorMinor = BigInt.zero;
   } else {
-    // F01: flatten denominator = sum of all retained flatten row amounts!
+    // docs/modules/category-stats.md R5: flatten denominator = sum of all retained flatten row amounts!
     flattenDenominatorMinor = flattenCandidates.fold(
       BigInt.zero,
       (sum, r) => sum + r.moneyMinor,
@@ -1059,7 +1059,7 @@ CategoryStatsResult aggregateCategoryStats({
     flattenRows.sort((a, b) => b.moneyMinor.compareTo(a.moneyMinor));
   }
 
-  // 6. Trend buckets with optional Tukey IQR outlier smoothing (R7).
+  // 6. Trend buckets with optional Tukey IQR outlier smoothing (R6).
   final trendBuckets = generateTrendBuckets(
     period: period,
     bills: dimensionBills,
@@ -1067,7 +1067,7 @@ CategoryStatsResult aggregateCategoryStats({
     smoothing: outlierSmoothing,
   );
 
-  // 7. Period-over-period comparison (fixing ASYM-CAT-04).
+  // 7. Period-over-period comparison (docs/modules/category-stats.md R3).
   BigInt? lastPeriodTotal;
   int? growthBp;
 

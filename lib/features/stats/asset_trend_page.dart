@@ -33,7 +33,7 @@ import '../common/desktop_modal_page.dart'
 import '../common/tally_sheet_or_dialog.dart';
 import 'asset_trend_providers.dart';
 
-/// Asset trend analysis page (F-030 / docs/modules/asset-trend.md).
+/// Asset trend analysis page (docs/modules/asset-trend.md R1).
 class AssetTrendPage extends ConsumerStatefulWidget {
   const AssetTrendPage({super.key, this.initialAssetId});
 

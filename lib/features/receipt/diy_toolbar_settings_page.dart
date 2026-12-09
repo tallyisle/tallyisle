@@ -15,7 +15,7 @@ import 'receipt_diy_providers.dart';
 
 enum _BudgetHintChoice { off, auto, monthly, yearly }
 
-/// Recording preferences & toolbar customization page ("记账偏好", `F-036` / `F-038`).
+/// Recording preferences & toolbar customization page ("记账偏好", `docs/modules/batch-and-receipt.md` R6; `docs/modules/settings-and-health.md` R1..R6).
 class DiyToolbarSettingsPage extends ConsumerStatefulWidget {
   const DiyToolbarSettingsPage({super.key});
 

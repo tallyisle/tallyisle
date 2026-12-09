@@ -31,7 +31,7 @@ String defaultBiometricUnsupportedReason([Locale? locale]) =>
     ? '当前平台暂不支持系统生物识别，请使用数字密码解锁'
     : 'Biometric authentication is not supported on this platform; please unlock with PIN';
 
-/// Availability status of OS biometric authentication (`F-024`, `ADR-008`).
+/// Availability status of OS biometric authentication (`docs/modules/app-lock.md` R1, R4, R5, `ADR-008`).
 enum BiometricAvailabilityStatus {
   available,
   notEnrolled,
@@ -98,7 +98,7 @@ final class BiometricAuthResult {
 
 const String biometricChannelName = 'com.tallyisle/biometrics';
 
-/// Platform boundary for OS biometric authentication (`ADR-008`, `F-024`).
+/// Platform boundary for OS biometric authentication (`ADR-008`, `docs/modules/app-lock.md` R1, R4, R5).
 ///
 /// Native hosts delegate to `MethodChannel('com.tallyisle/biometrics')`:
 /// - Android: `BiometricBridge.kt` (`android.hardware.biometrics.BiometricPrompt`)

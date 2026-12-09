@@ -8,7 +8,7 @@ import '../common/common.dart';
 import 'automation_providers.dart';
 
 /// Standalone live previews, snapshot refresh, and pin/add guide for Android
-/// AppWidgets and HarmonyOS NEXT Form Kit service cards (`F-034`).
+/// AppWidgets and HarmonyOS NEXT Form Kit service cards (`docs/modules/url-scheme-widgets.md` R4, R5).
 ///
 /// Embedded inside `ExternalIntegrationHubPage` via [DesktopWidgetsBodyView];
 /// also kept directly mountable for standalone widget tests.

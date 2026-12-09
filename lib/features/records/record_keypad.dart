@@ -721,7 +721,7 @@ class RecordCustomKeypad extends StatelessWidget {
   }
 }
 
-/// 5-column responsive visual category grid (`SCR-002` Zone 2).
+/// 5-column responsive visual category grid (`docs/modules/record-entry.md` R1, R2 Zone 2).
 class RecordCategorySliverGrid extends StatelessWidget {
   const RecordCategorySliverGrid({
     super.key,
@@ -825,7 +825,7 @@ class RecordCategorySliverGrid extends StatelessWidget {
   }
 }
 
-/// Sleek soft-tinted inline secondary category strip (`SCR-002` Zone 2).
+/// Sleek soft-tinted inline secondary category strip (`docs/modules/record-entry.md` R1, R2 Zone 2).
 class RecordSubcategoryStrip extends StatelessWidget {
   const RecordSubcategoryStrip({
     super.key,

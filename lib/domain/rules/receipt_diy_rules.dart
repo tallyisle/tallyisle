@@ -7,7 +7,7 @@ import '../ledger/record_relations.dart';
 import '../model/codes.dart';
 
 // ---------------------------------------------------------------------------
-// F-022: Bill Image Attachment Path & CSV/JSON Rules
+// docs/modules/batch-and-receipt.md R5: Bill Image Attachment Path & CSV/JSON Rules
 // ---------------------------------------------------------------------------
 
 const int maxBillImages = 9;
@@ -158,7 +158,7 @@ List<String> computeOrphanAttachmentNames({
 }
 
 // ---------------------------------------------------------------------------
-// F-036: BillLocationInfo (`RecordExtra.raw['loc']`)
+// docs/modules/batch-and-receipt.md R6: BillLocationInfo (`RecordExtra.raw['loc']`)
 // ---------------------------------------------------------------------------
 
 const _corruptLocation = Failure(FailureCode.corruptData, '账单位置信息格式损坏');
@@ -188,7 +188,7 @@ double? _parseOptionalCoord(
   return val;
 }
 
-/// Geographic / place annotation stored in `record.extra_info.loc` (F-036, R6).
+/// Geographic / place annotation stored in `record.extra_info.loc` (docs/modules/batch-and-receipt.md R6).
 final class BillLocationInfo {
   BillLocationInfo({
     String name = '',
@@ -295,7 +295,7 @@ final class BillLocationInfo {
   int get hashCode => Object.hash(name, simpleName, latitude, longitude);
 }
 
-/// Typed `loc` accessor on [RecordExtra] without mutating unknown keys (F-036).
+/// Typed `loc` accessor on [RecordExtra] without mutating unknown keys (docs/modules/batch-and-receipt.md R6).
 extension RecordExtraLocation on RecordExtra {
   BillLocationInfo? get location => BillLocationInfo.fromJson(raw['loc']);
 
@@ -309,7 +309,7 @@ extension RecordExtraLocation on RecordExtra {
 }
 
 // ---------------------------------------------------------------------------
-// F-036: DiyToolbarConfig (`ti_preference` key `record_diy_toolbar`)
+// docs/modules/batch-and-receipt.md R6: DiyToolbarConfig (`ti_preference` key `record_diy_toolbar`)
 // ---------------------------------------------------------------------------
 
 const String prefKeyRecordDiyToolbar = 'record_diy_toolbar';
@@ -422,7 +422,7 @@ final class DiyToolbarItem {
   int get hashCode => Object.hash(action, enabled);
 }
 
-/// Customizable order & visibility of record-editor toolbar buttons (F-036, R6).
+/// Customizable order & visibility of record-editor toolbar buttons (docs/modules/batch-and-receipt.md R6).
 final class DiyToolbarConfig {
   DiyToolbarConfig._(
     List<DiyToolbarItem> items, {
@@ -747,7 +747,7 @@ int resolveEffectiveDefaultAccountId({
 }
 
 // ---------------------------------------------------------------------------
-// F-036: Paper Receipt Pure Formatting Model (`RecordReceiptDialog`)
+// docs/modules/batch-and-receipt.md R6: Paper Receipt Pure Formatting Model (`RecordReceiptDialog`)
 // ---------------------------------------------------------------------------
 
 final class ReceiptLineItem {

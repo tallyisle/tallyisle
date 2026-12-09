@@ -8,7 +8,7 @@ import '../deposit/fixed_deposit_page.dart';
 import 'savings_page.dart';
 
 /// Multi-tab hub consolidating Savings Plans (`存钱计划`) and Fixed Deposits
-/// (`定期存款`) (`F-012`, `F-027`).
+/// (`定期存款`) (`docs/modules/savings-plan.md` R1..R7; `docs/modules/fixed-deposit.md` R1..R6).
 class SavingsDepositHubPage extends ConsumerStatefulWidget {
   const SavingsDepositHubPage({
     super.key,

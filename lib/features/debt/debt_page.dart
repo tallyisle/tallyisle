@@ -12,7 +12,7 @@ import 'debt_detail_page.dart';
 import 'debt_editor_page.dart';
 import 'debt_providers.dart';
 
-/// Main Debt Management page (`F-011` / original `DebtManageActivity`).
+/// Main Debt Management page (`docs/modules/debt.md` R1..R5 / original `DebtManageActivity`).
 class DebtPage extends ConsumerStatefulWidget {
   const DebtPage({super.key});
 

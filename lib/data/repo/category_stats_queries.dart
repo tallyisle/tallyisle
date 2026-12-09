@@ -8,7 +8,7 @@ import '../db/database.dart';
 /// Selection mode for filtering category IDs.
 enum CategoryFilterMode { includeSelected, excludeSelected }
 
-/// Filter criteria for category statistics (F-008 / F-030).
+/// Filter criteria for category statistics (docs/modules/category-stats.md R1, R2, R5).
 final class AnalyzeFilter {
   const AnalyzeFilter({
     required this.bookIds,

@@ -40,69 +40,72 @@ void main() {
   );
 
   group('Golden Vectors (docs/modules/asset-trend.md §4)', () {
-    test('CE-AT-02: Total asset vs net worth perspective口径 (ASYM-AT-01)', () {
-      // 2026-03 Book 1 test accounts:
-      final accounts = [
-        acc(101, '招行储蓄卡', 1000), // +1000
-        acc(102, '共享现金', 300), // +300
-        acc(103, '美元储蓄', 100, currency: 'USD'), // +714.29
-        acc(
-          104,
-          '招行信用卡',
-          -200,
-          type: AssetType.credit,
-          credit: {
-            'inst': [
-              {'b': '20000', 'i': '1500', 'cb': true, 'ci': true},
-              {'b': '7500', 'i': '1000', 'cb': false, 'ci': false},
-            ],
-          },
-        ), // -200 bal, 300 uncredited inst
-        acc(
-          105,
-          '朋友借入',
-          400,
-          type: AssetType.debt,
-          sub: 100,
-          eff: 0,
-        ), // 400 debt
-      ];
+    test(
+      'docs/modules/asset-trend.md R2: Total asset vs net worth perspective口径',
+      () {
+        // 2026-03 Book 1 test accounts:
+        final accounts = [
+          acc(101, '招行储蓄卡', 1000), // +1000
+          acc(102, '共享现金', 300), // +300
+          acc(103, '美元储蓄', 100, currency: 'USD'), // +714.29
+          acc(
+            104,
+            '招行信用卡',
+            -200,
+            type: AssetType.credit,
+            credit: {
+              'inst': [
+                {'b': '20000', 'i': '1500', 'cb': true, 'ci': true},
+                {'b': '7500', 'i': '1000', 'cb': false, 'ci': false},
+              ],
+            },
+          ), // -200 bal, 300 uncredited inst
+          acc(
+            105,
+            '朋友借入',
+            400,
+            type: AssetType.debt,
+            sub: 100,
+            eff: 0,
+          ), // 400 debt
+        ];
 
-      // Total gross assets = 1000 + 300 + 714.29 = 2014.29
-      final grossAnchor = computeTrendAnchor(
-        accounts: accounts,
-        rates: rates,
-        filter: const AssetTrendFilter.allEffective(),
-        perspective: AssetTrendPerspective.totalAsset,
-      );
-      expect(grossAnchor, y(2014.29));
+        // Total gross assets = 1000 + 300 + 714.29 = 2014.29
+        final grossAnchor = computeTrendAnchor(
+          accounts: accounts,
+          rates: rates,
+          filter: const AssetTrendFilter.allEffective(),
+          perspective: AssetTrendPerspective.totalAsset,
+        );
+        expect(grossAnchor, y(2014.29));
 
-      // Net worth with uncredited installment: 2014.29 - (200 + 400 + 300) = 1114.29
-      final netWithInst = computeTrendAnchor(
-        accounts: accounts,
-        rates: rates,
-        filter: const AssetTrendFilter.allEffective(),
-        perspective: AssetTrendPerspective.netWorth,
-        includeInstallment: true,
-      );
-      expect(netWithInst, y(1114.29));
+        // Net worth with uncredited installment: 2014.29 - (200 + 400 + 300) = 1114.29
+        final netWithInst = computeTrendAnchor(
+          accounts: accounts,
+          rates: rates,
+          filter: const AssetTrendFilter.allEffective(),
+          perspective: AssetTrendPerspective.netWorth,
+          includeInstallment: true,
+        );
+        expect(netWithInst, y(1114.29));
 
-      // Trend backward engine under net worth perspective with anchor 1114.29:
-      final trend = computeAssetTrend(
-        accounts: accounts,
-        records: const [],
-        rates: rates,
-        filter: const AssetTrendFilter.allEffective(),
-        perspective: AssetTrendPerspective.netWorth,
-        explicitAnchorMinor: y(1114.29),
-        selectedYear: 2026,
-      );
-      expect(trend.anchorMinor, y(1114.29));
-      expect(trend.chartPoints.last.balanceMinor, y(1114.29));
-    });
+        // Trend backward engine under net worth perspective with anchor 1114.29:
+        final trend = computeAssetTrend(
+          accounts: accounts,
+          records: const [],
+          rates: rates,
+          filter: const AssetTrendFilter.allEffective(),
+          perspective: AssetTrendPerspective.netWorth,
+          explicitAnchorMinor: y(1114.29),
+          selectedYear: 2026,
+        );
+        expect(trend.anchorMinor, y(1114.29));
+        expect(trend.chartPoints.last.balanceMinor, y(1114.29));
+      },
+    );
 
     test(
-      'CE-AT-06: Cross-boundary transfer & interest backward walk (ASYM-AT-06 / 07b)',
+      'docs/modules/asset-trend.md R4: Cross-boundary transfer & interest backward walk',
       () {
         final accounts = [
           acc(101, '储蓄卡', 1000),
@@ -220,7 +223,7 @@ void main() {
     );
 
     test(
-      'CE-AT-01: Deposit interest type=17 backward deduction (ASYM-AT-07a)',
+      'docs/modules/asset-trend.md R4: Deposit interest type=17 backward deduction',
       () {
         final accounts = [acc(101, '定存账户', 1000)];
 
@@ -266,7 +269,7 @@ void main() {
     );
 
     test(
-      'CE-AT-05: Credit card arrears without double negative (ASYM-AT-04b)',
+      'docs/modules/asset-trend.md R6: Credit card arrears without double negative',
       () {
         final accounts = [acc(104, '招行信用卡', -200, type: AssetType.credit)];
 
@@ -294,7 +297,7 @@ void main() {
     );
 
     test(
-      'CE-AT-08: Foreign currency single account symbol and value consistency (ASYM-AT-05)',
+      'docs/modules/asset-trend.md R5: Foreign currency single account symbol and value consistency',
       () {
         final accounts = [acc(103, '美元储蓄', 100, currency: 'USD')];
 
@@ -340,38 +343,41 @@ void main() {
       },
     );
 
-    test('Historical year selection: generates full 12 months (CE-AT-09)', () {
-      final accounts = [acc(101, '储蓄卡', 500)];
-      final records = [
-        // One record in 2025-12
-        TrendRecord(
-          id: 'R2025',
-          type: RecordType.income,
-          moneyMinor: y(100),
-          recordTime: DateTime(2025, 12, 10).millisecondsSinceEpoch,
-          assetId: 101,
-        ),
-      ];
+    test(
+      'Historical year selection: generates full 12 months (docs/modules/asset-trend.md R4, R6)',
+      () {
+        final accounts = [acc(101, '储蓄卡', 500)];
+        final records = [
+          // One record in 2025-12
+          TrendRecord(
+            id: 'R2025',
+            type: RecordType.income,
+            moneyMinor: y(100),
+            recordTime: DateTime(2025, 12, 10).millisecondsSinceEpoch,
+            assetId: 101,
+          ),
+        ];
 
-      final trend = computeAssetTrend(
-        accounts: accounts,
-        records: records,
-        rates: rates,
-        filter: const AssetTrendFilter.singleAsset(101),
-        explicitAnchorMinor: y(500),
-        selectedYear: 2025,
-      );
+        final trend = computeAssetTrend(
+          accounts: accounts,
+          records: records,
+          rates: rates,
+          filter: const AssetTrendFilter.singleAsset(101),
+          explicitAnchorMinor: y(500),
+          selectedYear: 2025,
+        );
 
-      expect(trend.chartPoints.length, 12);
-      expect(trend.chartPoints.first.yearMonth, '2025-01');
-      expect(trend.chartPoints.last.yearMonth, '2025-12');
-      // Before first record (2025-01..11), balance is 0
-      expect(trend.chartPoints.first.balanceMinor, BigInt.zero);
-      expect(trend.chartPoints[10].balanceMinor, BigInt.zero); // 2025-11
-      expect(trend.chartPoints[11].balanceMinor, y(500)); // 2025-12
-      expect(trend.tableRows.length, 12);
-      expect(trend.tableRows.first.yearMonth, '2025-12'); // descending
-    });
+        expect(trend.chartPoints.length, 12);
+        expect(trend.chartPoints.first.yearMonth, '2025-01');
+        expect(trend.chartPoints.last.yearMonth, '2025-12');
+        // Before first record (2025-01..11), balance is 0
+        expect(trend.chartPoints.first.balanceMinor, BigInt.zero);
+        expect(trend.chartPoints[10].balanceMinor, BigInt.zero); // 2025-11
+        expect(trend.chartPoints[11].balanceMinor, y(500)); // 2025-12
+        expect(trend.tableRows.length, 12);
+        expect(trend.tableRows.first.yearMonth, '2025-12'); // descending
+      },
+    );
 
     test(
       '< 3 months in all-time mode: future extension padding in chartPoints and stripped in tableRows',
@@ -413,7 +419,7 @@ void main() {
     );
 
     test(
-      'Card 1: computeAssetDistribution excludes isEffectiveAsset=0 and hidden/archived accounts (ASYM-AT-02)',
+      'Card 1: computeAssetDistribution excludes isEffectiveAsset=0 and hidden/archived accounts (docs/modules/asset-trend.md R3)',
       () {
         final accounts = [
           acc(101, '招行储蓄卡', 1000), // active, counted -> positive 1000
@@ -486,7 +492,7 @@ void main() {
     );
 
     test(
-      'Filter scope: built-in category & custom group filter active only, singleAsset includes hidden (ASYM-AT-03 / R3)',
+      'Filter scope: built-in category & custom group filter active only, singleAsset includes hidden (docs/modules/asset-trend.md R3)',
       () {
         final accounts = [
           acc(101, '活期卡', 1000, groupName: '常用'),
@@ -612,7 +618,7 @@ void main() {
     );
 
     test(
-      'L-02: Non-FX discounted expense is NOT double-discounted in backward walk',
+      'docs/modules/asset-trend.md R4: Non-FX discounted expense is NOT double-discounted in backward walk',
       () {
         // Account started at 1000.00, spent 100.00 gross with 20.00 discount ->
         // net booked moneyMinor = 80.00, current balance = 920.00.
@@ -652,7 +658,7 @@ void main() {
     );
 
     test(
-      'L-02: Foreign-currency discounted expense matches effects in both original and base currency',
+      'docs/modules/asset-trend.md R4: Foreign-currency discounted expense matches effects in both original and base currency',
       () {
         // USD card started at $200.00, spent $100 gross with $20 discount ->
         // net $80.00 booked (bm = $80 / 0.14 = ¥571.43), current balance = $120.00.

@@ -263,7 +263,7 @@ void main() {
   );
 
   testWidgets(
-    'CategoriesPage desktop: grab-cursor drag handles reorder top & sub categories without row click conflict, and B-12 navigates cleanly in MePage dual-pane & PopupRoute modal',
+    'CategoriesPage desktop: grab-cursor drag handles reorder top & sub categories without row click conflict, and docs/modules/books-categories-tags.md §1 navigates cleanly in MePage dual-pane & PopupRoute modal',
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
     (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
@@ -393,7 +393,7 @@ void main() {
       expect(topOrder!.first, shopCat.id);
       expect(topOrder[1], foodCat.id);
 
-      // B-12 Case 1: Inside MePage dual-pane on desktop, clicking categories-transfer-action
+      // docs/modules/books-categories-tags.md §1 Case 1: Inside MePage dual-pane on desktop, clicking categories-transfer-action
       // opens CategoryTransferPage in a desktop modal Dialog (with CloseButton) without mutating MePage's right stage!
       await tester.tap(find.byKey(const Key('categories-transfer-action')));
       await _settle(tester);
@@ -428,7 +428,7 @@ void main() {
       await _settle(tester);
       expect(find.byType(Dialog), findsNothing);
 
-      // B-12 Case 2: Switch MePage right stage to /books, then open CategoriesPage
+      // docs/modules/books-categories-tags.md §1 Case 2: Switch MePage right stage to /books, then open CategoriesPage
       // inside a desktop PopupRoute modal WHILE underlying GoRouter path is STILL '/me'!
       await tester.tap(find.byKey(const Key('me-books')));
       await _settle(tester);

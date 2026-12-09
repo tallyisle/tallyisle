@@ -21,7 +21,7 @@ String _formatByteSize(int bytes) {
   return '$mbWhole.$mbTenths MB';
 }
 
-/// Reusable horizontal attachment strip for bill editors and detail views (F-022).
+/// Reusable horizontal attachment strip for bill editors and detail views (docs/modules/batch-and-receipt.md R5).
 ///
 /// Can operate either:
 /// - In **controlled mode** ([imageNames] + [onChanged]) for unsaved drafts; or
@@ -441,7 +441,7 @@ final class _GalleryEntry {
   final String fileName;
 }
 
-/// Monthly gallery & orphan attachment cleanup page (`F-022`, `/bkp/BIMA`).
+/// Monthly gallery & orphan attachment cleanup page (`docs/modules/batch-and-receipt.md` R5, `/bkp/BIMA`).
 class BillImagesPage extends ConsumerStatefulWidget {
   const BillImagesPage({super.key});
 

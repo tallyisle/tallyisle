@@ -9,7 +9,7 @@ import '../db/database.dart';
 import '../db/failures.dart';
 
 /// Persistence, verification, and biometric-coordination service for App Lock
-/// (`F-024`, `ADR-008`, `ADR-009`).
+/// (`docs/modules/app-lock.md` R1, R4, R5, `ADR-008`, `ADR-009`).
 final class AppLockService {
   AppLockService(this.db, {BiometricAuthenticator? authenticator})
     : authenticator = authenticator ?? createBiometricAuthenticator();
@@ -135,7 +135,7 @@ final class AppLockService {
   }
 
   /// Evaluates [candidatePin] against the stored hash, atomically persisting
-  /// `failedAttempts` and `cooldownUntilMs` into `ti_preference` (`R3`, `SEC-LK-02`).
+  /// `failedAttempts` and `cooldownUntilMs` into `ti_preference` (`docs/modules/app-lock.md` R3).
   Future<PinAttemptEvaluation> verifyPin(String candidatePin) => guardDatabase(
     () => db.transaction(() async {
       final current = await _loadRawConfig();

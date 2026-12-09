@@ -12,7 +12,7 @@ import 'package:tallyisle/domain/rules/data_health_rules.dart';
 import 'package:tallyisle/domain/rules/debt_rules.dart';
 
 void main() {
-  group('App Lock domain rules (F-024)', () {
+  group('App Lock domain rules (docs/modules/app-lock.md R1, R4, R5)', () {
     test(
       'validates 4/6-digit numeric PINs and allowed lock timeouts',
       () async {
@@ -42,7 +42,7 @@ void main() {
     );
 
     test(
-      'PBKDF2-HMAC-SHA256 (>=10,000 rounds) is deterministic per salt, unique across salts, and never stores plaintext PIN (SEC-LK-01)',
+      'PBKDF2-HMAC-SHA256 (>=10,000 rounds) is deterministic per salt, unique across salts, and never stores plaintext PIN (docs/modules/app-lock.md R1)',
       () {
         final saltA = Uint8List.fromList(List<int>.generate(16, (i) => i + 1));
         final saltB = Uint8List.fromList(List<int>.generate(16, (i) => i + 21));
@@ -112,7 +112,7 @@ void main() {
     );
 
     test(
-      'enforces 5-failure 30-second cooldown lockout and blocks even valid PIN during cooldown (SEC-LK-02)',
+      'enforces 5-failure 30-second cooldown lockout and blocks even valid PIN during cooldown (docs/modules/app-lock.md R3)',
       () {
         final salt = Uint8List.fromList(List<int>.generate(16, (i) => 7 + i));
         var cfg = createConfiguredAppLock(
@@ -166,7 +166,7 @@ void main() {
     );
 
     test(
-      'shouldLockAfterBackground respects 0/30/60/300s thresholds and fails closed on clock rollback (SEC-LK-03)',
+      'shouldLockAfterBackground respects 0/30/60/300s thresholds and fails closed on clock rollback (docs/modules/app-lock.md R4)',
       () {
         final salt = Uint8List.fromList(List<int>.filled(16, 42));
         final cfg60 = createConfiguredAppLock(
@@ -231,7 +231,7 @@ void main() {
     const tags = <HealthTagRow>[HealthTagRow(tagId: 'tag-1', name: '出差')];
 
     test(
-      'detects ordinary & debt drift while NEVER adding credit card init_money into credit card balance (DR-CD-01)',
+      'detects ordinary & debt drift while NEVER adding credit card init_money into credit card balance (docs/modules/settings-and-health.md R3)',
       () {
         final assets = <HealthAssetRow>[
           // 1. Ordinary cash account: init 100.00 - expense 25.50 - lent 500 + collected 500 = 74.50, cached 99.00 (DRIFT!)
@@ -568,7 +568,7 @@ void main() {
     );
   });
 
-  group('AppSettings domain rules (F-038)', () {
+  group('AppSettings domain rules (docs/modules/settings-and-health.md R1..R6)', () {
     test('normalizes theme hex, validates record types, and round-trips JSON', () {
       expect(normalizeThemeSeedHex('#138eaa'), '138EAA');
       expect(normalizeThemeSeedHex(' 2e7d32 '), '2E7D32');

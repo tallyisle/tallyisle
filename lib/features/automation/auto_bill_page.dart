@@ -49,7 +49,7 @@ String _currencySymbolForDraftCode(String? code) => switch (code) {
   _ => '$code ',
 };
 
-/// Unified Smart-Bill, OCR & Auto-Bookkeeping 3-Tab Hub (`F-020`, `F-021`):
+/// Unified Smart-Bill, OCR & Auto-Bookkeeping 3-Tab Hub (`docs/modules/auto-bill-ocr.md` R1..R4):
 /// - Tab 0 (`智能识账`): pluggable OCR/AI status header + colloquial/SMS/image
 ///   recognition (`SmartQuickContent`)
 /// - Tab 1 (`自动记账` / `待确认账单`): adaptive 3-OS capture status & guide card, Android

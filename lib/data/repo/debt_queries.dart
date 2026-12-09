@@ -4,12 +4,12 @@ import '../../domain/model/codes.dart';
 import '../db/database.dart';
 import '../db/seed.dart';
 
-/// Read-only queries for F-011 Debt Management (`ADR-014`).
+/// Read-only queries for docs/modules/debt.md R1..R5 Debt Management (`ADR-014`).
 final class DebtQueries {
   DebtQueries(this.db);
   final AppDatabase db;
 
-  /// Watches debt accounts (`asset.type == 4`) scoped by [bookId] (`CE-DM-06`):
+  /// Watches debt accounts (`asset.type == 4`) scoped by [bookId] (`docs/modules/debt.md` R1):
   /// - `bookId == null` (all-books view): returns all debts.
   /// - `bookId == defaultBookId`: returns debts bound to `defaultBookId` plus
   ///   any legacy unbound debts (no `asset_book` rows).
@@ -75,7 +75,7 @@ final class DebtQueries {
           .map((rows) => [for (final r in rows) r.bookId]);
 
   /// Watches all debt records (`type IN (5, 6, 7, 8, 10)`) associated with
-  /// [debtId] across all books (`SQL-DM-03`), newest first (`+2ms` interest
+  /// [debtId] across all books (`docs/modules/debt.md` R2), newest first (`+2ms` interest
   /// strictly precedes `+1ms` principal of the same operation).
   Stream<List<LedgerRecord>> watchDebtRecords(int debtId) => db
       .customSelect(

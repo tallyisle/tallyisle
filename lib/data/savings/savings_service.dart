@@ -101,11 +101,11 @@ final class AutoSaveResult {
   final List<int> archivedPlanIds;
 
   /// Plans halted mid-cycle due to missing or non-positive foreign exchange rates
-  /// (R5 / CE-SP-08).
+  /// (docs/modules/savings-plan.md R5).
   final List<int> haltedPlanIds;
 }
 
-/// Mutating write service for Savings Plans (F-012, ADR-009, ADR-012).
+/// Mutating write service for Savings Plans (docs/modules/savings-plan.md R1..R7, ADR-009, ADR-012).
 final class SavingsService {
   SavingsService(this.db);
   final AppDatabase db;
@@ -261,7 +261,7 @@ final class SavingsService {
         }
       }
 
-      // Currency locking (DR-SP-01 / SP-04 / SP-13):
+      // Currency locking (docs/modules/savings-plan.md R1, R5):
       // Existing plans keep their locked currency; `toAsset` must match it.
       final String planCurrency;
       if (existing != null) {
@@ -435,7 +435,7 @@ final class SavingsService {
           // P-05.2: Preserve cursor when editing an already-running auto plan,
           // and skip slots during a previously paused window (`paused_at_ms`)
           // while still starting at `normalizedStartMs` when enabling `autoPlan`
-          // for the first time on a never-paused plan (`CE-SP-02`).
+          // for the first time on a never-paused plan (`docs/modules/savings-plan.md` R3).
           int cursorFloorMs = normalizedStartMs;
           if (existing.autoPlan && existing.nextSaveDate > cursorFloorMs) {
             cursorFloorMs = existing.nextSaveDate;
@@ -512,7 +512,7 @@ final class SavingsService {
     int.parse,
   );
 
-  /// Manual check-in on either a scheduled slot or a free plan (R1, R5, SP-23).
+  /// Manual check-in on either a scheduled slot or a free plan (docs/modules/savings-plan.md R1, R5).
   ///
   /// For free plans (`planType == 3`), callers may supply either direct
   /// [amountMinor] or [targetCumulativeMinor] (back-calculating `target - saved`).
@@ -670,7 +670,7 @@ final class SavingsService {
   );
 
   /// Executes automatic due-slot check-ins serialized by an async mutex
-  /// (R2, R3 / CE-SP-02, R5 / CE-SP-08).
+  /// (docs/modules/savings-plan.md R2, R3, R5).
   ///
   /// Idempotency is checked strictly by natural calendar day / slot index rather
   /// than exact `00:00:00.000` milliseconds, preventing duplicate same-day
@@ -786,7 +786,7 @@ final class SavingsService {
               nextFutureSlotMs = slot.date.startOfDayMs;
               break;
             }
-            // R3 / CE-SP-02: Natural-day / slot idempotency check!
+            // docs/modules/savings-plan.md R3: Natural-day / slot idempotency check!
             if (savedDates.contains(slot.date)) {
               continue;
             }
@@ -802,7 +802,7 @@ final class SavingsService {
                 recordTimeMs: slot.date.startOfDayMs,
               );
             } on Failure {
-              // CE-SP-08: Missing or invalid foreign exchange rate halts this
+              // docs/modules/savings-plan.md R5: Missing or invalid foreign exchange rate halts this
               // plan's loop cleanly without corrupting balances or skipping slot.
               haltedOnFx = true;
               haltedIds.add(plan.id);
@@ -897,7 +897,7 @@ final class SavingsService {
 
   /// Cancels a deposit check-in, deleting any live linked transfer bill and reversing
   /// account balances, decrementing `savedMoneyMinor`, and auto-unarchiving if
-  /// `status == 1 && savedMoneyMinor < planMoneyMinor` (R6 / golden vector DR-SP-05).
+  /// `status == 1 && savedMoneyMinor < planMoneyMinor` (docs/modules/savings-plan.md R6).
   Future<void> cancelDeposit({
     required String commandId,
     required int planRecordId,
@@ -1011,7 +1011,7 @@ final class SavingsService {
   );
 
   /// Self-heals `saved_money_minor` from `SUM(record_money_minor)` without altering
-  /// `plan.status` when opening the detail page (DR-SP-04 / CE-SP-05).
+  /// `plan.status` when opening the detail page (docs/modules/savings-plan.md R1, R5, R7).
   Future<BigInt> healSavedMoney(int planId) => guardDatabase(
     () => db.transaction(() async {
       final plan = await (db.select(
@@ -1035,7 +1035,7 @@ final class SavingsService {
   );
 
   /// Manually archives (`archived == true` -> `status = 1`) or unarchives
-  /// (`archived == false` -> `status = 0`) a plan (SP-25).
+  /// (`archived == false` -> `status = 0`) a plan (docs/modules/savings-plan.md R6).
   Future<void> setPlanArchived({
     required String commandId,
     required int planId,
@@ -1239,7 +1239,7 @@ final class SavingsService {
       db.assets,
     )..where((t) => t.id.equals(toAssetId))).getSingleOrNull();
 
-    // R5 & L-05 & CE-SP-04: Only link transfer when BOTH accounts exist, are
+    // docs/modules/savings-plan.md R5: Only link transfer when BOTH accounts exist, are
     // active (`status == 0`), are non-debt funding accounts, and are visible in
     // `targetBookId`.
     final targetBookId = await _resolveTargetBookId(plan.bookId);

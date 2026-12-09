@@ -3,9 +3,9 @@ import 'package:drift/drift.dart';
 import '../../domain/rules/savings_plan.dart';
 import '../db/database.dart';
 
-/// Read-only reactive queries for Savings Plans (F-012, ADR-014).
+/// Read-only reactive queries for Savings Plans (docs/modules/savings-plan.md R1..R7, ADR-014).
 ///
-/// Per DR-SP-01 (`NP-SP-02`), savings plans are global across all account books;
+/// Per `docs/modules/savings-plan.md` §2, savings plans are global across all account books;
 /// `money_save_plan.book_id` only governs which book receives generated transfer bills.
 final class SavingsQueries {
   SavingsQueries(this.db);
@@ -34,7 +34,7 @@ final class SavingsQueries {
   Future<List<MoneySavePlan>> getPlans({int? status}) =>
       _plansSelect(status: status).get();
 
-  /// Top active plan ordered by `sort ASC` (`SQL-SP-02`).
+  /// Top active plan ordered by `sort ASC` (`docs/modules/savings-plan.md` §1).
   Stream<MoneySavePlan?> watchTopActivePlan() =>
       (db.select(db.moneySavePlans)
             ..where((t) => t.status.equals(SavingsPlanStatus.active))
@@ -46,7 +46,7 @@ final class SavingsQueries {
             ..limit(1))
           .watchSingleOrNull();
 
-  /// Watches a single plan by [planId] (`SQL-SP-03`).
+  /// Watches a single plan by [planId] (`docs/modules/savings-plan.md` R7).
   Stream<MoneySavePlan?> watchPlan(int planId) => (db.select(
     db.moneySavePlans,
   )..where((t) => t.id.equals(planId))).watchSingleOrNull();
@@ -64,7 +64,7 @@ final class SavingsQueries {
       (t) => OrderingTerm.desc(t.id),
     ]);
 
-  /// Watches deposit check-in records for [planId] ordered newest-first (`SQL-SP-04`).
+  /// Watches deposit check-in records for [planId] ordered newest-first (`docs/modules/savings-plan.md` R7).
   Stream<List<MoneySavePlanRecord>> watchPlanRecords(int planId) =>
       _recordsSelect(planId).watch();
 
@@ -73,7 +73,7 @@ final class SavingsQueries {
       _recordsSelect(planId).get();
 
   /// Watches which linked `record_id`s from [planId]'s deposit records still exist
-  /// as live rows in `record` (handling external bill deletion cleanly, NP-SP-03).
+  /// as live rows in `record` (handling external bill deletion cleanly, docs/modules/savings-plan.md R6, R7).
   Stream<Set<String>> watchLiveTransferIdsForPlan(int planId) {
     final sql = db.customSelect(
       'SELECT r.record_id AS rid '

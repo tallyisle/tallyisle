@@ -2621,7 +2621,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       }
 
       // Multi-currency (`ledger-catalog.md` §4 `curr`) via direct DB read.
-      // L-01: Keypad enters gross; discount applies to expense/income/transfer.
+      // docs/modules/record-entry.md R4: Keypad enters gross; discount applies to expense/income/transfer.
       final (sc, ac) = _currencies();
       var booked = netSourceMoney;
       final oldSnap = (old != null && old.type == type)

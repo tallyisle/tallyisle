@@ -11,7 +11,7 @@ import 'note_providers.dart';
 
 const _uuid = Uuid();
 
-/// Create / edit page for a Note (`F-015`).
+/// Create / edit page for a Note (`docs/modules/wish-and-note.md` R5, R6).
 class NoteEditorPage extends ConsumerStatefulWidget {
   const NoteEditorPage({this.noteId, super.key});
 

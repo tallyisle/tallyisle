@@ -52,40 +52,43 @@ void main() {
     expect(await queries.watchCurrentBookId().first, 1);
   });
 
-  test('SC-001: 1000.00 -> expense 85.50 -> edit 100.00 -> delete', () async {
-    final cash = await account('现金', '1000.00');
-    final food = await category('餐饮');
-    final id = await ledger.saveRecord(
-      commandId: cmd(),
-      draft: RecordDraft(
-        type: RecordType.expense,
-        money: m('85.50'),
-        bookId: 1,
-        recordTime: DateTime(2026, 11, 6, 12).millisecondsSinceEpoch,
-        categoryId: food,
-        assetId: cash,
-      ),
-    );
-    expect(await balance(cash), BigInt.from(91450));
+  test(
+    'docs/modules/core-ledger-flow.md R2, R3, R6: 1000.00 -> expense 85.50 -> edit 100.00 -> delete',
+    () async {
+      final cash = await account('现金', '1000.00');
+      final food = await category('餐饮');
+      final id = await ledger.saveRecord(
+        commandId: cmd(),
+        draft: RecordDraft(
+          type: RecordType.expense,
+          money: m('85.50'),
+          bookId: 1,
+          recordTime: DateTime(2026, 11, 6, 12).millisecondsSinceEpoch,
+          categoryId: food,
+          assetId: cash,
+        ),
+      );
+      expect(await balance(cash), BigInt.from(91450));
 
-    await ledger.saveRecord(
-      commandId: cmd(),
-      recordId: id,
-      draft: RecordDraft(
-        type: RecordType.expense,
-        money: m('100.00'),
-        bookId: 1,
-        recordTime: DateTime(2026, 11, 6, 12).millisecondsSinceEpoch,
-        categoryId: food,
-        assetId: cash,
-      ),
-    );
-    expect(await balance(cash), BigInt.from(90000));
+      await ledger.saveRecord(
+        commandId: cmd(),
+        recordId: id,
+        draft: RecordDraft(
+          type: RecordType.expense,
+          money: m('100.00'),
+          bookId: 1,
+          recordTime: DateTime(2026, 11, 6, 12).millisecondsSinceEpoch,
+          categoryId: food,
+          assetId: cash,
+        ),
+      );
+      expect(await balance(cash), BigInt.from(90000));
 
-    await ledger.deleteRecord(commandId: cmd(), recordId: id);
-    expect(await balance(cash), BigInt.from(100000));
-    expect(await db.select(db.records).get(), isEmpty);
-  });
+      await ledger.deleteRecord(commandId: cmd(), recordId: id);
+      expect(await balance(cash), BigInt.from(100000));
+      expect(await db.select(db.records).get(), isEmpty);
+    },
+  );
 
   test(
     'retrying the same command is idempotent; changed payload conflicts',
@@ -643,7 +646,7 @@ void main() {
 
   group('discounted transfer & credit card repayment (type 2)', () {
     test(
-      'same-currency partial discount, full-waiver coupon, edit/clear discount, cross-currency L-07, delete & DataHealth',
+      'same-currency partial discount, full-waiver coupon, edit/clear discount, cross-currency docs/modules/record-entry.md R4, delete & DataHealth',
       () async {
         await CurrencyService(db).saveCurrency(
           commandId: cmd(),
@@ -755,7 +758,7 @@ void main() {
         expect(row1Cleared.discountMinor, isNull);
         expect(RecordExtra.parse(row1Cleared.extraInfo).currency, isNull);
 
-        // 4) Cross-currency discounted transfer + L-07 historical bm preservation
+        // 4) Cross-currency discounted transfer + docs/modules/record-entry.md R4 historical bm preservation
         final usdWallet = await ledger.createAsset(
           commandId: cmd(),
           name: '美元钱包',

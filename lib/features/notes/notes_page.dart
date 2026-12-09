@@ -13,7 +13,7 @@ import 'note_trash_page.dart';
 
 const _uuid = Uuid();
 
-/// Standalone Notes management page (`F-015`).
+/// Standalone Notes management page (`docs/modules/wish-and-note.md` R5, R6).
 ///
 /// Embedded inside `NotesWishesHubPage` via [NotesBodyView]; also kept
 /// directly mountable for standalone widget tests.

@@ -22,7 +22,7 @@ import '../ledger/ledger_service.dart';
 import 'auto_bill_service.dart';
 import 'widget_snapshot_service.dart';
 
-/// Outcome of executing a `tallyisle://` URI (`F-033`).
+/// Outcome of executing a `tallyisle://` URI (`docs/modules/url-scheme-widgets.md` R1..R3).
 final class UrlSchemeExecutionResult {
   const UrlSchemeExecutionResult({
     required this.rawUri,
@@ -49,7 +49,7 @@ final class UrlSchemeExecutionResult {
   bool get wroteRecord => createdRecordId != null;
 }
 
-/// Resolves books/categories/assets/tags and executes URL Scheme commands (`F-033`, `ADR-009`).
+/// Resolves books/categories/assets/tags and executes URL Scheme commands (`docs/modules/url-scheme-widgets.md` R1..R3, `ADR-009`).
 final class UrlSchemeService {
   UrlSchemeService(
     this.db, {
@@ -108,7 +108,7 @@ final class UrlSchemeService {
     return executeUri(pending, commandId: effectiveCommandId);
   }
 
-  /// Parses and executes a `tallyisle://` URI (`F-033`).
+  /// Parses and executes a `tallyisle://` URI (`docs/modules/url-scheme-widgets.md` R1..R3).
   ///
   /// - Navigation & `showsheet` URIs return `targetRoute` (and switch `current_book_id`
   ///   when a valid `book` parameter is supplied).

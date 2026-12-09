@@ -18,7 +18,7 @@ import '../records/record_detail_page.dart';
 import '../budget/budget_widgets.dart' show tonalCardColor;
 import 'category_stats_providers.dart';
 
-/// Main category statistics page (F-008 / SCR-005).
+/// Main category statistics page (docs/modules/category-stats.md R1, R2, R5).
 class CategoryStatsPage extends ConsumerStatefulWidget {
   const CategoryStatsPage({super.key});
 
@@ -1439,7 +1439,7 @@ class _TrendChartPainter extends CustomPainter {
   }
 }
 
-/// Category rankings card supporting First-level Rollup & Second-level Flatten (F01).
+/// Category rankings card supporting First-level Rollup & Second-level Flatten (docs/modules/category-stats.md R5).
 class _CategoryRankingsCard extends ConsumerWidget {
   const _CategoryRankingsCard({required this.result, required this.isFlatten});
 
@@ -1552,7 +1552,7 @@ class _CategoryRankingsCard extends ConsumerWidget {
                   onTap: () => _openDrilldown(context, row, catById),
                 ),
 
-              // Uncategorized fallback closing row (ASYM-CAT-01)
+              // Uncategorized fallback closing row (docs/modules/category-stats.md R4)
               if (result.uncategorizedRow != null &&
                   result.uncategorizedRow!.count > 0) ...[
                 const SizedBox(height: 8),
@@ -1902,7 +1902,7 @@ class _CategoryRowWidgetState extends State<_CategoryRowWidget> {
   }
 }
 
-/// Fallback closing widget for uncategorized bills (ASYM-CAT-01).
+/// Fallback closing widget for uncategorized bills (docs/modules/category-stats.md R4).
 class _UncategorizedRowWidget extends StatelessWidget {
   const _UncategorizedRowWidget({
     required this.uncategorized,
@@ -2138,7 +2138,7 @@ class _CategoryStatsFilterSheet extends ConsumerWidget {
   }
 }
 
-/// Category Drilldown Page (F-030 / SCR-017).
+/// Category Drilldown Page (docs/modules/category-stats.md R1, R5).
 class CategoryDrilldownPage extends StatefulWidget {
   const CategoryDrilldownPage({
     super.key,

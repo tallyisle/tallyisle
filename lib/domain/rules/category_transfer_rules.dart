@@ -59,7 +59,7 @@ String? _parseOptionalNullableString(Object? raw) {
   throw const Failure(FailureCode.validation, '分类扩展文本格式无效');
 }
 
-/// Pure 2-level category node for JSON export/import and cross-book copy (F-031).
+/// Pure 2-level category node for JSON export/import and cross-book copy (docs/modules/category-transfer.md R1..R4).
 final class CategoryNode {
   CategoryNode({
     required String name,
@@ -171,7 +171,7 @@ final class CategoryNode {
   }
 }
 
-/// Portable local JSON package for a book's 2-level category tree (F-031, P-03).
+/// Portable local JSON package for a book's 2-level category tree (docs/modules/category-transfer.md R1..R4, P-03).
 final class CategoryPack {
   CategoryPack({
     this.version = categoryPackVersion,

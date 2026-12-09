@@ -2,7 +2,7 @@ import '../../core/failure.dart';
 import '../../core/money.dart';
 
 /// Keypad upper bound: `88888888888.00` (`8888888888800` minor units,
-/// `docs/reference/ledger-catalog.md` §5, DR-003).
+/// `docs/reference/ledger-catalog.md` docs/modules/record-entry.md R2..R4, §5).
 final BigInt maxKeypadAmountMinor = BigInt.parse('8888888888800');
 final Money maxKeypadAmount = Money.minor(maxKeypadAmountMinor);
 
@@ -295,7 +295,7 @@ String applyKeypadKey(
 
 /// Evaluates [rawExpr] sequentially **left-to-right** (`10 + 2 × 3 = 36`)
 /// using exact [BigRational] arithmetic and `HALF_UP` rounding to 2 decimals
-/// (`docs/reference/ledger-catalog.md` §5, DR-002/003).
+/// (`docs/reference/ledger-catalog.md` docs/modules/record-entry.md R2..R4, §5).
 KeypadEvalResult evaluateKeypadExpression(String rawExpr) {
   var expr = sanitizeKeypadExpression(rawExpr);
   if (expr.isEmpty) return KeypadEvalResult.zero;

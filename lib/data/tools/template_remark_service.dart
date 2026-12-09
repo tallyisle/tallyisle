@@ -76,7 +76,7 @@ final class TemplateDraft {
   ];
 }
 
-/// Service and query access for Bill Templates & Frequent Remarks (`F-016`, ADR-009).
+/// Service and query access for Bill Templates & Frequent Remarks (`docs/modules/templates-and-cards.md` R1..R4, R6, ADR-009).
 final class TemplateRemarkService {
   TemplateRemarkService(this.db);
   final AppDatabase db;
@@ -386,7 +386,7 @@ final class TemplateRemarkService {
 
   /// Directly books a bill from `[templateId]` via `LedgerService(db).saveRecord`,
   /// strictly validating that the linked book, category, and account(s) exist
-  /// and are active (`R3` / `SAFE-TM-01`).
+  /// and are active (`docs/modules/templates-and-cards.md` R3).
   Future<String> applyTemplateInstant({
     required String commandId,
     required int templateId,
@@ -518,7 +518,7 @@ final class TemplateRemarkService {
     (recordId) => recordId,
   );
 
-  // ---- Frequent Remarks Queries & Commands (F-016 R4) ----
+  // ---- Frequent Remarks Queries & Commands (docs/modules/templates-and-cards.md R4) ----
 
   /// Watches remarks matching `recordCatId == catId` or `-1` (`noRef`),
   /// ordered by `usedTimes DESC, id DESC`.

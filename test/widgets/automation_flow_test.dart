@@ -83,7 +83,7 @@ void main() {
   }
 
   testWidgets(
-    'UrlSchemePage (F-033): executes live tallyisle://addbill, smartbill draft, rejects yyjz://, and renders zero yyjz copy',
+    'UrlSchemePage (docs/modules/url-scheme-widgets.md R1..R3): executes live tallyisle://addbill, smartbill draft, rejects yyjz://, and renders zero yyjz copy',
     (tester) async {
       final db = AppDatabase(NativeDatabase.memory());
       final autoBridge = InMemoryAutoBillBridge();
@@ -195,7 +195,7 @@ void main() {
   );
 
   testWidgets(
-    'DesktopWidgetsPage (F-034): renders all 4 live previews including smartQuick with pending draft badge and pins widget',
+    'DesktopWidgetsPage (docs/modules/url-scheme-widgets.md R4, R5): renders all 4 live previews including smartQuick with pending draft badge and pins widget',
     (tester) async {
       final db = AppDatabase(NativeDatabase.memory());
       final ledger = LedgerService(db);
@@ -367,7 +367,7 @@ void main() {
   );
 
   testWidgets(
-    'AutoBillPage (F-020): dual-channel badges, prompt mode & auto-confirm settings, rule creation, learn-rule confirm, and batch confirm',
+    'AutoBillPage (docs/modules/auto-bill-ocr.md R1, R2): dual-channel badges, prompt mode & auto-confirm settings, rule creation, learn-rule confirm, and batch confirm',
     (tester) async {
       tester.view.physicalSize = const Size(800, 1200);
       tester.view.devicePixelRatio = 1.0;
@@ -910,7 +910,7 @@ void main() {
   );
 
   testWidgets(
-    'OcrBillPage (F-021, ADR-017): mobile defaults to native offline OCR ready; desktop unconfigured shows explicit 未配置',
+    'OcrBillPage (docs/modules/auto-bill-ocr.md R3, R4, ADR-017): mobile defaults to native offline OCR ready; desktop unconfigured shows explicit 未配置',
     (tester) async {
       tester.view.physicalSize = const Size(800, 1200);
       tester.view.devicePixelRatio = 1.0;

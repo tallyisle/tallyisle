@@ -169,7 +169,7 @@ class TallyRootAutoBillLifecycleScope extends InheritedWidget {
   bool updateShouldNotify(TallyRootAutoBillLifecycleScope oldWidget) => false;
 }
 
-/// Live widget snapshot reactive to current book, period records, drafts & privacy settings (`F-034`, `F-11`).
+/// Live widget snapshot reactive to current book, period records, drafts & privacy settings (`docs/modules/url-scheme-widgets.md` R4, R5, `F-11`).
 final widgetSnapshotProvider = FutureProvider<WidgetSnapshotPayload>((
   ref,
 ) async {

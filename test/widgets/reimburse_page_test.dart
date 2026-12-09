@@ -665,7 +665,7 @@ void main() {
   );
 
   testWidgets(
-    'L-04: deducts refunds, converts foreign totals to CNY, blocks mixed-currency batch and settles same-currency USD',
+    'docs/modules/reimburse-center.md R1, R4: deducts refunds, converts foreign totals to CNY, blocks mixed-currency batch and settles same-currency USD',
     (tester) async {
       final db = AppDatabase(NativeDatabase.memory());
       addTearDown(db.close);

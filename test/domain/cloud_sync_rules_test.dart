@@ -79,81 +79,47 @@ Map<String, List<Map<String, Object?>>> _buildDefaultSeedTables() {
 }
 
 void main() {
-  group('S-01: CloudSyncHead format: 2, databasePath validation & revision pruning', () {
-    test(
-      'serializes format: 2 with immutable databasePath and rejects unsafe/legacy heads',
-      () {
-        const sha =
-            '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
-        expect(currentCloudSyncHeadFormat, 2);
-        expect(
-          buildCloudSyncRevisionPath(revision: 7, dataSha256: sha),
-          'sync/revisions/db_r7_0123456789abcdef.tally',
-        );
-
-        final head = CloudSyncHead(
-          revision: 7,
-          dataSha256: sha,
-          updatedAtMs: 1795000000000,
-          deviceId: 'dev-a',
-          deviceName: 'Pixel 9',
-          recordCount: 42,
-          attachmentFiles: const <String>[],
-        );
-        final json = head.toJson();
-        expect(json['format'], 2);
-        expect(
-          json['databasePath'],
-          'sync/revisions/db_r7_0123456789abcdef.tally',
-        );
-
-        final decoded = CloudSyncHead.fromJson(json);
-        expect(decoded.format, 2);
-        expect(decoded.databasePath, head.databasePath);
-
-        // Legacy format: 1 is detected as legacy and rejected by CloudSyncHead.fromJson
-        final legacyJson = Map<String, Object?>.of(json)
-          ..['format'] = 1
-          ..remove('databasePath');
-        expect(isLegacyCloudSyncHeadJson(legacyJson), isTrue);
-        expect(
-          () => CloudSyncHead.fromJson(legacyJson),
-          throwsA(
-            isA<Failure>().having(
-              (f) => f.code,
-              'code',
-              FailureCode.corruptData,
-            ),
-          ),
-        );
-
-        // Future format > 2 throws upgradeRequired
-        final futureJson = Map<String, Object?>.of(json)..['format'] = 3;
-        expect(isLegacyCloudSyncHeadJson(futureJson), isFalse);
-        expect(
-          () => CloudSyncHead.fromJson(futureJson),
-          throwsA(
-            isA<Failure>().having(
-              (f) => f.code,
-              'code',
-              FailureCode.upgradeRequired,
-            ),
-          ),
-        );
-
-        // Path traversal / legacy pointer in databasePath rejected
-        for (final badPath in <String>[
-          '',
-          'sync/latest_db.tally',
-          'sync/revisions/../latest_db.tally',
-          '../db_r7_0123456789abcdef.tally',
-          'sync/revisions/sub/db_r7_0123456789abcdef.tally',
-          'sync/revisions/evil.zip',
-        ]) {
-          final badJson = Map<String, Object?>.of(json)
-            ..['databasePath'] = badPath;
+  group(
+    'docs/modules/cloud-sync-and-s3.md R5: CloudSyncHead format: 2, databasePath validation & revision pruning',
+    () {
+      test(
+        'serializes format: 2 with immutable databasePath and rejects unsafe/legacy heads',
+        () {
+          const sha =
+              '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+          expect(currentCloudSyncHeadFormat, 2);
           expect(
-            () => CloudSyncHead.fromJson(badJson),
+            buildCloudSyncRevisionPath(revision: 7, dataSha256: sha),
+            'sync/revisions/db_r7_0123456789abcdef.tally',
+          );
+
+          final head = CloudSyncHead(
+            revision: 7,
+            dataSha256: sha,
+            updatedAtMs: 1795000000000,
+            deviceId: 'dev-a',
+            deviceName: 'Pixel 9',
+            recordCount: 42,
+            attachmentFiles: const <String>[],
+          );
+          final json = head.toJson();
+          expect(json['format'], 2);
+          expect(
+            json['databasePath'],
+            'sync/revisions/db_r7_0123456789abcdef.tally',
+          );
+
+          final decoded = CloudSyncHead.fromJson(json);
+          expect(decoded.format, 2);
+          expect(decoded.databasePath, head.databasePath);
+
+          // Legacy format: 1 is detected as legacy and rejected by CloudSyncHead.fromJson
+          final legacyJson = Map<String, Object?>.of(json)
+            ..['format'] = 1
+            ..remove('databasePath');
+          expect(isLegacyCloudSyncHeadJson(legacyJson), isTrue);
+          expect(
+            () => CloudSyncHead.fromJson(legacyJson),
             throwsA(
               isA<Failure>().having(
                 (f) => f.code,
@@ -161,67 +127,104 @@ void main() {
                 FailureCode.corruptData,
               ),
             ),
-            reason: 'Must reject unsafe databasePath: $badPath',
           );
-        }
-      },
-    );
 
-    test(
-      'decideSyncAction routes legacy format: 1 remote head into conflict protection',
-      () {
-        const localSha =
-            'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
-        final conflictOnEmpty = decideSyncAction(
-          cursor: const LocalSyncCursor.initial(),
-          localDataSha256: localSha,
-          isLocalFreshEmpty: true,
-          remoteHead: null,
-          hasLegacyIncompatibleRemoteHead: true,
-          legacyRemoteRevision: 5,
-        );
-        expect(conflictOnEmpty.action, SyncActionType.conflict);
-        expect(conflictOnEmpty.nextRevision, 5);
+          // Future format > 2 throws upgradeRequired
+          final futureJson = Map<String, Object?>.of(json)..['format'] = 3;
+          expect(isLegacyCloudSyncHeadJson(futureJson), isFalse);
+          expect(
+            () => CloudSyncHead.fromJson(futureJson),
+            throwsA(
+              isA<Failure>().having(
+                (f) => f.code,
+                'code',
+                FailureCode.upgradeRequired,
+              ),
+            ),
+          );
 
-        final useLocal = decideSyncAction(
-          cursor: const LocalSyncCursor.initial(),
-          localDataSha256: localSha,
-          isLocalFreshEmpty: false,
-          remoteHead: null,
-          hasLegacyIncompatibleRemoteHead: true,
-          legacyRemoteRevision: 5,
-          resolution: SyncConflictResolution.useLocal,
-        );
-        expect(useLocal.action, SyncActionType.pushLocal);
-        expect(useLocal.nextRevision, 6);
-      },
-    );
+          // Path traversal / legacy pointer in databasePath rejected
+          for (final badPath in <String>[
+            '',
+            'sync/latest_db.tally',
+            'sync/revisions/../latest_db.tally',
+            '../db_r7_0123456789abcdef.tally',
+            'sync/revisions/sub/db_r7_0123456789abcdef.tally',
+            'sync/revisions/evil.zip',
+          ]) {
+            final badJson = Map<String, Object?>.of(json)
+              ..['databasePath'] = badPath;
+            expect(
+              () => CloudSyncHead.fromJson(badJson),
+              throwsA(
+                isA<Failure>().having(
+                  (f) => f.code,
+                  'code',
+                  FailureCode.corruptData,
+                ),
+              ),
+              reason: 'Must reject unsafe databasePath: $badPath',
+            );
+          }
+        },
+      );
 
-    test(
-      'selectSupersededSyncRevisionFileNames retains Top-5 (current + 4 prior < currentRevision), never touches >= currentRevision, and prunes older ancestors',
-      () {
-        final remoteFiles = <String>[
-          'db_r1_1111111111111111.tally',
-          'db_r2_2222222222222222.tally',
-          'db_r3_3333333333333333.tally',
-          'db_r4_4444444444444444.tally',
-          'db_r5_5555555555555555.tally',
-          'db_r6_6666666666666666.tally',
-          'db_r7_7777777777777777.tally', // concurrent future upload -> NEVER touch!
-          'notes.txt',
-        ];
-        final toDelete = selectSupersededSyncRevisionFileNames(
-          remoteFiles,
-          currentRevision: 6,
-          currentDatabasePath: 'sync/revisions/db_r6_6666666666666666.tally',
-        );
-        expect(toDelete, <String>['db_r1_1111111111111111.tally']);
-      },
-    );
-  });
+      test(
+        'decideSyncAction routes legacy format: 1 remote head into conflict protection',
+        () {
+          const localSha =
+              'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+          final conflictOnEmpty = decideSyncAction(
+            cursor: const LocalSyncCursor.initial(),
+            localDataSha256: localSha,
+            isLocalFreshEmpty: true,
+            remoteHead: null,
+            hasLegacyIncompatibleRemoteHead: true,
+            legacyRemoteRevision: 5,
+          );
+          expect(conflictOnEmpty.action, SyncActionType.conflict);
+          expect(conflictOnEmpty.nextRevision, 5);
+
+          final useLocal = decideSyncAction(
+            cursor: const LocalSyncCursor.initial(),
+            localDataSha256: localSha,
+            isLocalFreshEmpty: false,
+            remoteHead: null,
+            hasLegacyIncompatibleRemoteHead: true,
+            legacyRemoteRevision: 5,
+            resolution: SyncConflictResolution.useLocal,
+          );
+          expect(useLocal.action, SyncActionType.pushLocal);
+          expect(useLocal.nextRevision, 6);
+        },
+      );
+
+      test(
+        'selectSupersededSyncRevisionFileNames retains Top-5 (current + 4 prior < currentRevision), never touches >= currentRevision, and prunes older ancestors',
+        () {
+          final remoteFiles = <String>[
+            'db_r1_1111111111111111.tally',
+            'db_r2_2222222222222222.tally',
+            'db_r3_3333333333333333.tally',
+            'db_r4_4444444444444444.tally',
+            'db_r5_5555555555555555.tally',
+            'db_r6_6666666666666666.tally',
+            'db_r7_7777777777777777.tally', // concurrent future upload -> NEVER touch!
+            'notes.txt',
+          ];
+          final toDelete = selectSupersededSyncRevisionFileNames(
+            remoteFiles,
+            currentRevision: 6,
+            currentDatabasePath: 'sync/revisions/db_r6_6666666666666666.tally',
+          );
+          expect(toDelete, <String>['db_r1_1111111111111111.tally']);
+        },
+      );
+    },
+  );
 
   group(
-    'S-03 & S-08: Account-scoped targetFingerprint, UTF-8 byte cap, IPv6 SigV4 & WebDAV XML',
+    'docs/modules/cloud-sync-and-s3.md R1, R4..R6: Account-scoped targetFingerprint, UTF-8 byte cap, IPv6 SigV4 & WebDAV XML',
     () {
       test(
         'targetFingerprint distinguishes WebDAV username and S3 accessKeyId',
@@ -419,7 +422,7 @@ void main() {
   );
 
   group(
-    'S-09: isFreshSeedSnapshot detects customized book #1 and preset categories',
+    'docs/modules/cloud-sync-and-s3.md R5: isFreshSeedSnapshot detects customized book #1 and preset categories',
     () {
       test(
         'accepts untouched seed tables and rejects book or category customizations',

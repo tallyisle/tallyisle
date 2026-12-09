@@ -3,7 +3,7 @@ import 'package:drift/drift.dart';
 import '../../domain/model/codes.dart';
 import '../db/database.dart';
 
-/// Read queries for credit card accounts, statements, and shared groups (F-028).
+/// Read queries for credit card accounts, statements, and shared groups (docs/modules/credit-account.md R1, R3, R4, R6, R7).
 final class CreditQueries {
   CreditQueries(this.db);
   final AppDatabase db;

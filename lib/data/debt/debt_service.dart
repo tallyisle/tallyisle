@@ -20,7 +20,7 @@ import '../ledger/ledger_service.dart'
 const _uuid = Uuid();
 final _maxAmountMinor = BigInt.parse('8888888888800');
 
-/// Write boundary for F-011 Debt Management (Lending & Borrowing).
+/// Write boundary for docs/modules/debt.md R1..R5 Debt Management (Lending & Borrowing).
 ///
 /// Every command runs inside a single idempotent transaction (`ADR-009`),
 /// updates funding account balances via `netEffects` (`ADR-012`), and
@@ -69,10 +69,10 @@ final class DebtService {
   }
 
   /// Creates a lending (`subType = 99`) or borrowing (`subType = 100`) project,
-  /// binds `asset_book` (`CE-DM-06`), writes the initial `{5|6}` principal
+  /// binds `asset_book` (`docs/modules/debt.md` R1), writes the initial `{5|6}` principal
   /// record (`startDate + 1ms`), updates the optional funding account, and
   /// stores `is_effective_asset = 0` when [countedInNetWorth] is `true`
-  /// (`CE-DM-01`).
+  /// (`docs/modules/debt.md` R1).
   Future<int> createDebt({
     required String commandId,
     required int subType,
@@ -671,7 +671,7 @@ final class DebtService {
   );
 
   /// Deletes a single debt record (`{5, 6, 7, 8, 10}`), reversing its funding
-  /// account effect via `netEffects(before: ...)` (`ASYM-DM-02`) and
+  /// account effect via `netEffects(before: ...)` (`docs/modules/debt.md` R5) and
   /// recomputing debt principal when a principal record was deleted.
   Future<void> deleteDebtRecord({
     required String commandId,
@@ -695,7 +695,7 @@ final class DebtService {
   }, (_) {});
 
   /// Manually marks a debt project as settled (`status = 2, balanceMinor = 0,
-  /// loan_info.s = true`) without creating a synthetic record (`ASYM-DM-01`).
+  /// loan_info.s = true`) without creating a synthetic record (`docs/modules/debt.md` R3).
   Future<void> settleDebt({required String commandId, required int debtId}) =>
       _command(commandId, ['debt-manual-settle-v1', debtId], () async {
         final debt = await _requireDebt(debtId);
@@ -731,7 +731,7 @@ final class DebtService {
       }, (_) {});
 
   /// Recalibrates debt balance from live `{5, 6, 7, 8}` records while strictly
-  /// preserving manual-settlement lock (`ASYM-DM-01`).
+  /// preserving manual-settlement lock (`docs/modules/debt.md` R3).
   Future<void> recalibrateDebt({
     required String commandId,
     required int debtId,
@@ -743,7 +743,7 @@ final class DebtService {
 
   /// Deletes an entire debt project and all its associated records, reversing
   /// funding account balances strictly via `netEffects(before: ...)` (R5 /
-  /// `ASYM-DM-02`).
+  /// `docs/modules/debt.md` R5).
   Future<void> deleteDebt({required String commandId, required int debtId}) =>
       _command(commandId, ['debt-delete-project-v1', debtId], () async {
         await _requireDebt(debtId);

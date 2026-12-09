@@ -13,7 +13,7 @@ import '../repo/ledger_queries.dart' show statEntryOf;
 
 final BigInt _maxBudgetSqliteInt64 = BigInt.parse('9223372036854775807');
 
-/// Mutating write service for budgets (F-006, ADR-009).
+/// Mutating write service for budgets (docs/modules/budget.md R1, R4, R6..R8, ADR-009).
 final class BudgetService {
   BudgetService(this.db);
   final AppDatabase db;

@@ -88,7 +88,7 @@ enum OcrHttpPayloadFormat {
 
 final RegExp _safeFieldNamePattern = RegExp(r'^[A-Za-z0-9_.\-\[\]]{1,64}$');
 
-/// User-configurable OCR settings (`F-021`, `ADR-017`): route [mode] plus the
+/// User-configurable OCR settings (`docs/modules/auto-bill-ocr.md` R3, R4, `ADR-017`): route [mode] plus the
 /// optional custom HTTP endpoint, payload format, custom headers, and JSON path.
 final class OcrEndpointConfig {
   const OcrEndpointConfig({
@@ -1028,7 +1028,7 @@ String validateSpeechJsonEnvelope(Object? decoded) {
   );
 }
 
-/// Extracts recognized plain text from common HTTP OCR JSON payloads (`F-021`),
+/// Extracts recognized plain text from common HTTP OCR JSON payloads (`docs/modules/auto-bill-ocr.md` R3, R4),
 /// or via user-configured [responseTextPath] when non-empty.
 String extractTextFromOcrJsonResponse(
   String responseBody, {
@@ -1220,7 +1220,7 @@ final class OcrBillCandidate {
 }
 
 /// Parses OCR-extracted or pasted WeChat/Alipay bill list or single receipt text
-/// into reviewable [OcrBillCandidate] items (`F-021` R4).
+/// into reviewable [OcrBillCandidate] items (`docs/modules/auto-bill-ocr.md` R4).
 ///
 /// Uses `DecimalValue` / `Money` (`BigInt` minor units) exclusively — zero `double`.
 List<OcrBillCandidate> parseOcrBillCandidates(

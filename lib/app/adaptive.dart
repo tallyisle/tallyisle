@@ -91,12 +91,12 @@ bool isMobileTabletViewport({
 bool isOhosTargetPlatform(TargetPlatform platform) => platform.name == 'ohos';
 
 /// Returns `true` when [platform] supports native Android `AppWidget` home
-/// screen widgets (`F-034`).
+/// screen widgets (`docs/modules/url-scheme-widgets.md` R4, R5).
 bool isAndroidAppWidgetSupportedPlatform(TargetPlatform platform) =>
     platform == TargetPlatform.android;
 
 /// Returns `true` when [platform] supports native mobile home-screen widgets:
-/// Android `AppWidget` or HarmonyOS Form Kit service cards (`F-034`).
+/// Android `AppWidget` or HarmonyOS Form Kit service cards (`docs/modules/url-scheme-widgets.md` R4, R5).
 bool isMobileHomeWidgetSupportedPlatform(TargetPlatform platform) =>
     platform == TargetPlatform.android || isOhosTargetPlatform(platform);
 
@@ -108,7 +108,7 @@ bool isNativeOfflineOcrSupportedPlatform(TargetPlatform platform) =>
     isOhosTargetPlatform(platform);
 
 /// Returns `true` when [platform] supports Android `AccessibilityService`
-/// payment notification/window capture (`F-020`).
+/// payment notification/window capture (`docs/modules/auto-bill-ocr.md` R1, R2).
 bool isAndroidAccessibilitySupportedPlatform(TargetPlatform platform) =>
     platform == TargetPlatform.android;
 

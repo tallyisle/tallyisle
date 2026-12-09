@@ -3,11 +3,11 @@ import 'package:tallyisle/core/failure.dart';
 import 'package:tallyisle/domain/rules/periodic_records.dart';
 
 void main() {
-  group('Frequency clamping (PB-11)', () {
+  group('Frequency clamping (docs/modules/periodic-records.md R2)', () {
     test(
       'clamps daily to 1..100, weekly to 1..3, monthly to 1..10, yearly >= 1',
       () {
-        // Golden vector PB-11 (docs/modules/periodic-records.md §4)
+        // Golden vector R2 (docs/modules/periodic-records.md §4)
         expect(clampFrequency(PeriodType.daily, 120), 100);
         expect(clampFrequency(PeriodType.weekly, 5), 3);
         expect(clampFrequency(PeriodType.monthly, 15), 10);
@@ -45,7 +45,7 @@ void main() {
     });
 
     test(
-      'weekly sorts multi-select weekdays ascending and advances +frequency weeks across week boundary (CE-PB-01)',
+      'weekly sorts multi-select weekdays ascending and advances +frequency weeks across week boundary (docs/modules/periodic-records.md R2)',
       () {
         // 2026-02-06 is Friday (weekday = 5). Targets ["4", "1"] -> [1, 4], freq 5 -> 3.
         final startMs = const CalendarDate(2026, 2, 6).startOfDayMs;
@@ -72,7 +72,7 @@ void main() {
     );
 
     test(
-      'monthly anchors initial 31st day across short months without chained clamping drift (CE-PB-02)',
+      'monthly anchors initial 31st day across short months without chained clamping drift (docs/modules/periodic-records.md R2)',
       () {
         // Non-leap year 2026: Jan 31 -> Feb 28 -> Mar 31 -> Apr 30 -> May 31
         final spec2026 = PeriodScheduleSpec(
@@ -140,7 +140,7 @@ void main() {
     );
 
     test(
-      'yearly zero-pads before sorting and falls back 02-29 to Feb 28 in non-leap years (ASYM-PB-02/03, CE-PB-03)',
+      'yearly zero-pads before sorting and falls back 02-29 to Feb 28 in non-leap years (docs/modules/periodic-records.md R2)',
       () {
         expect(
           normalizePeriodTypeDates(PeriodType.yearly, ['10-5', '2-15', '2-29']),
@@ -180,7 +180,7 @@ void main() {
           CalendarDate(2028, 2, 29),
         ]);
 
-        // Start after Feb in non-leap year still hits 06-15 in the same year (fixes ASYM-PB-02)
+        // Start after Feb in non-leap year still hits 06-15 in the same year (docs/modules/periodic-records.md R2)
         final multiYearly = PeriodScheduleSpec(
           periodType: PeriodType.yearly,
           periodTypeDateJson: '["2-29","6-15"]',
@@ -196,196 +196,214 @@ void main() {
     );
   });
 
-  group('End conditions & state transitions (R3, DR-PB-03, ASYM-PB-04)', () {
-    test(
-      'count limit 1..366 transitions to state=1 immediately when count hits limit',
-      () {
-        // Golden vector: max 3, already generated 2, due once today -> state=1
-        final spec = PeriodScheduleSpec(
-          periodType: PeriodType.daily,
-          periodTypeDateJson: '[]',
-          frequency: 1,
-          periodStartDateMs: const CalendarDate(2026, 11, 1).startOfDayMs,
-          periodEndDate: 3,
-          lastAddDateMs: const CalendarDate(2026, 11, 2).startOfDayMs,
-          periodAddTimes: 2,
-        );
+  group(
+    'End conditions & state transitions (docs/modules/periodic-records.md R2, R3)',
+    () {
+      test(
+        'count limit 1..366 transitions to state=1 immediately when count hits limit',
+        () {
+          // Golden vector: max 3, already generated 2, due once today -> state=1
+          final spec = PeriodScheduleSpec(
+            periodType: PeriodType.daily,
+            periodTypeDateJson: '[]',
+            frequency: 1,
+            periodStartDateMs: const CalendarDate(2026, 11, 1).startOfDayMs,
+            periodEndDate: 3,
+            lastAddDateMs: const CalendarDate(2026, 11, 2).startOfDayMs,
+            periodAddTimes: 2,
+          );
 
-        final plan = computeCatchUpPlan(spec, const CalendarDate(2026, 11, 5));
-        expect(plan.dueDates, const [CalendarDate(2026, 11, 3)]);
-        expect(plan.nextAddTimes, 3);
-        expect(plan.nextState, PeriodState.ended);
-      },
-    );
-
-    test(
-      'end date >366 transitions to state=1 immediately when nextDue > endDate (ASYM-PB-04)',
-      () {
-        // Golden vector: end date 2026-11-05, after posting 11-05 nextDue is 11-06 > 11-05 -> state=1
-        final dailySpec = PeriodScheduleSpec(
-          periodType: PeriodType.daily,
-          periodTypeDateJson: '[]',
-          frequency: 1,
-          periodStartDateMs: const CalendarDate(2026, 11, 4).startOfDayMs,
-          periodEndDate: const CalendarDate(2026, 11, 5).startOfDayMs,
-        );
-        final dailyPlan = computeCatchUpPlan(
-          dailySpec,
-          const CalendarDate(2026, 11, 5),
-        );
-        expect(dailyPlan.dueDates, const [
-          CalendarDate(2026, 11, 4),
-          CalendarDate(2026, 11, 5),
-        ]);
-        expect(dailyPlan.nextState, PeriodState.ended);
-
-        // PR-3 / CE-PB-04: monthly month-end with endDate = 2026-03-20 evaluated on today = 2026-03-05
-        final monthlySpec = PeriodScheduleSpec(
-          periodType: PeriodType.monthly,
-          periodTypeDateJson: '["-12"]',
-          frequency: 1,
-          periodStartDateMs: const CalendarDate(2026, 1, 31).startOfDayMs,
-          periodEndDate: const CalendarDate(2026, 3, 20).startOfDayMs,
-        );
-        final monthlyPlan = computeCatchUpPlan(
-          monthlySpec,
-          const CalendarDate(2026, 3, 5),
-        );
-        expect(monthlyPlan.dueDates, const [
-          CalendarDate(2026, 1, 31),
-          CalendarDate(2026, 2, 28),
-        ]);
-        expect(monthlyPlan.nextState, PeriodState.ended);
-      },
-    );
-  });
-
-  group('Resume fast-forward & deterministic timestamps (R5, ASYM-PB-06)', () {
-    test(
-      'fastForwardMissedDates skips strictly past dates without incrementing periodAddTimes',
-      () {
-        // PR-8: paused rule with lastAddDate = 2026-03-01, resumed on 2026-03-05
-        final pausedSpec = PeriodScheduleSpec(
-          periodType: PeriodType.daily,
-          periodTypeDateJson: '[]',
-          frequency: 1,
-          periodStartDateMs: const CalendarDate(2026, 3, 1).startOfDayMs,
-          periodEndDate: 5,
-          lastAddDateMs: const CalendarDate(2026, 3, 1).startOfDayMs,
-          periodAddTimes: 1,
-          state: PeriodState.paused,
-        );
-
-        final resumed = fastForwardMissedDates(
-          pausedSpec,
-          const CalendarDate(2026, 3, 5),
-        );
-        expect(resumed.state, PeriodState.active);
-        expect(
-          resumed.lastAddDateMs,
-          const CalendarDate(2026, 3, 4).startOfDayMs,
-        );
-        expect(resumed.periodAddTimes, 1);
-        expect(computeNextDueDate(resumed), const CalendarDate(2026, 3, 5));
-      },
-    );
-
-    test(
-      'computePeriodicRecordTime follows rte/rt and today vs past 12:00 rule',
-      () {
-        final now = DateTime(
-          2026,
-          3,
-          5,
-          16,
-          42,
-          19,
-          321,
-        ).millisecondsSinceEpoch;
-        const pastDue = CalendarDate(2026, 3, 3);
-        const todayDue = CalendarDate(2026, 3, 5);
-
-        // rte == false: past -> 12:00:00.000, today -> nowMs
-        final disabledExtra = PeriodExtra()
-          ..recordTimeEnabled = false
-          ..recordTime = '08:30';
-        expect(
-          computePeriodicRecordTime(
-            dueDate: pastDue,
-            nowMs: now,
-            extra: disabledExtra,
-          ),
-          DateTime(2026, 3, 3, 12).millisecondsSinceEpoch,
-        );
-        expect(
-          computePeriodicRecordTime(
-            dueDate: todayDue,
-            nowMs: now,
-            extra: disabledExtra,
-          ),
-          now,
-        );
-
-        // rte == true: uses dueDate + rt HH:mm:00.000 for both past and today
-        final enabledExtra = PeriodExtra()
-          ..recordTimeEnabled = true
-          ..recordTime = '08:30';
-        expect(
-          computePeriodicRecordTime(
-            dueDate: pastDue,
-            nowMs: now,
-            extra: enabledExtra,
-          ),
-          DateTime(2026, 3, 3, 8, 30).millisecondsSinceEpoch,
-        );
-        expect(
-          computePeriodicRecordTime(
-            dueDate: todayDue,
-            nowMs: now,
-            extra: enabledExtra,
-          ),
-          DateTime(2026, 3, 5, 8, 30).millisecondsSinceEpoch,
-        );
-      },
-    );
-
-    test(
-      'computeTransferWithFeeTimestamps shifts parent by -1ms at 23:59:59.999',
-      () {
-        final normal = DateTime(2026, 3, 5, 23, 59).millisecondsSinceEpoch;
-        expect(computeTransferWithFeeTimestamps(normal), (normal, normal + 1));
-
-        final endOfDay = DateTime(
-          2026,
-          3,
-          5,
-          23,
-          59,
-          59,
-          999,
-        ).millisecondsSinceEpoch;
-        expect(computeTransferWithFeeTimestamps(endOfDay), (
-          endOfDay - 1,
-          endOfDay,
-        ));
-      },
-    );
-
-    test('PeriodExtra preserves unknown keys and rejects corrupt JSON', () {
-      final extra = PeriodExtra.parse('{"rt":"09:05","rte":true,"custom":42}');
-      expect(extra.recordTimeEnabled, isTrue);
-      expect(extra.recordTime, '09:05');
-      extra.feeFromTarget = true;
-      final roundTrip = PeriodExtra.parse(extra.encode());
-      expect(roundTrip.feeFromTarget, isTrue);
-      expect(roundTrip.raw['custom'], 42);
-
-      expect(
-        () => PeriodExtra.parse('not-json'),
-        throwsA(
-          isA<Failure>().having((f) => f.code, 'code', FailureCode.corruptData),
-        ),
+          final plan = computeCatchUpPlan(
+            spec,
+            const CalendarDate(2026, 11, 5),
+          );
+          expect(plan.dueDates, const [CalendarDate(2026, 11, 3)]);
+          expect(plan.nextAddTimes, 3);
+          expect(plan.nextState, PeriodState.ended);
+        },
       );
-    });
-  });
+
+      test(
+        'end date >366 transitions to state=1 immediately when nextDue > endDate (docs/modules/periodic-records.md R3)',
+        () {
+          // Golden vector: end date 2026-11-05, after posting 11-05 nextDue is 11-06 > 11-05 -> state=1
+          final dailySpec = PeriodScheduleSpec(
+            periodType: PeriodType.daily,
+            periodTypeDateJson: '[]',
+            frequency: 1,
+            periodStartDateMs: const CalendarDate(2026, 11, 4).startOfDayMs,
+            periodEndDate: const CalendarDate(2026, 11, 5).startOfDayMs,
+          );
+          final dailyPlan = computeCatchUpPlan(
+            dailySpec,
+            const CalendarDate(2026, 11, 5),
+          );
+          expect(dailyPlan.dueDates, const [
+            CalendarDate(2026, 11, 4),
+            CalendarDate(2026, 11, 5),
+          ]);
+          expect(dailyPlan.nextState, PeriodState.ended);
+
+          // docs/modules/periodic-records.md R3, R4: monthly month-end with endDate = 2026-03-20 evaluated on today = 2026-03-05
+          final monthlySpec = PeriodScheduleSpec(
+            periodType: PeriodType.monthly,
+            periodTypeDateJson: '["-12"]',
+            frequency: 1,
+            periodStartDateMs: const CalendarDate(2026, 1, 31).startOfDayMs,
+            periodEndDate: const CalendarDate(2026, 3, 20).startOfDayMs,
+          );
+          final monthlyPlan = computeCatchUpPlan(
+            monthlySpec,
+            const CalendarDate(2026, 3, 5),
+          );
+          expect(monthlyPlan.dueDates, const [
+            CalendarDate(2026, 1, 31),
+            CalendarDate(2026, 2, 28),
+          ]);
+          expect(monthlyPlan.nextState, PeriodState.ended);
+        },
+      );
+    },
+  );
+
+  group(
+    'Resume fast-forward & deterministic timestamps (docs/modules/periodic-records.md R4, R5)',
+    () {
+      test(
+        'fastForwardMissedDates skips strictly past dates without incrementing periodAddTimes',
+        () {
+          // docs/modules/periodic-records.md R5: paused rule with lastAddDate = 2026-03-01, resumed on 2026-03-05
+          final pausedSpec = PeriodScheduleSpec(
+            periodType: PeriodType.daily,
+            periodTypeDateJson: '[]',
+            frequency: 1,
+            periodStartDateMs: const CalendarDate(2026, 3, 1).startOfDayMs,
+            periodEndDate: 5,
+            lastAddDateMs: const CalendarDate(2026, 3, 1).startOfDayMs,
+            periodAddTimes: 1,
+            state: PeriodState.paused,
+          );
+
+          final resumed = fastForwardMissedDates(
+            pausedSpec,
+            const CalendarDate(2026, 3, 5),
+          );
+          expect(resumed.state, PeriodState.active);
+          expect(
+            resumed.lastAddDateMs,
+            const CalendarDate(2026, 3, 4).startOfDayMs,
+          );
+          expect(resumed.periodAddTimes, 1);
+          expect(computeNextDueDate(resumed), const CalendarDate(2026, 3, 5));
+        },
+      );
+
+      test(
+        'computePeriodicRecordTime follows rte/rt and today vs past 12:00 rule',
+        () {
+          final now = DateTime(
+            2026,
+            3,
+            5,
+            16,
+            42,
+            19,
+            321,
+          ).millisecondsSinceEpoch;
+          const pastDue = CalendarDate(2026, 3, 3);
+          const todayDue = CalendarDate(2026, 3, 5);
+
+          // rte == false: past -> 12:00:00.000, today -> nowMs
+          final disabledExtra = PeriodExtra()
+            ..recordTimeEnabled = false
+            ..recordTime = '08:30';
+          expect(
+            computePeriodicRecordTime(
+              dueDate: pastDue,
+              nowMs: now,
+              extra: disabledExtra,
+            ),
+            DateTime(2026, 3, 3, 12).millisecondsSinceEpoch,
+          );
+          expect(
+            computePeriodicRecordTime(
+              dueDate: todayDue,
+              nowMs: now,
+              extra: disabledExtra,
+            ),
+            now,
+          );
+
+          // rte == true: uses dueDate + rt HH:mm:00.000 for both past and today
+          final enabledExtra = PeriodExtra()
+            ..recordTimeEnabled = true
+            ..recordTime = '08:30';
+          expect(
+            computePeriodicRecordTime(
+              dueDate: pastDue,
+              nowMs: now,
+              extra: enabledExtra,
+            ),
+            DateTime(2026, 3, 3, 8, 30).millisecondsSinceEpoch,
+          );
+          expect(
+            computePeriodicRecordTime(
+              dueDate: todayDue,
+              nowMs: now,
+              extra: enabledExtra,
+            ),
+            DateTime(2026, 3, 5, 8, 30).millisecondsSinceEpoch,
+          );
+        },
+      );
+
+      test(
+        'computeTransferWithFeeTimestamps shifts parent by -1ms at 23:59:59.999',
+        () {
+          final normal = DateTime(2026, 3, 5, 23, 59).millisecondsSinceEpoch;
+          expect(computeTransferWithFeeTimestamps(normal), (
+            normal,
+            normal + 1,
+          ));
+
+          final endOfDay = DateTime(
+            2026,
+            3,
+            5,
+            23,
+            59,
+            59,
+            999,
+          ).millisecondsSinceEpoch;
+          expect(computeTransferWithFeeTimestamps(endOfDay), (
+            endOfDay - 1,
+            endOfDay,
+          ));
+        },
+      );
+
+      test('PeriodExtra preserves unknown keys and rejects corrupt JSON', () {
+        final extra = PeriodExtra.parse(
+          '{"rt":"09:05","rte":true,"custom":42}',
+        );
+        expect(extra.recordTimeEnabled, isTrue);
+        expect(extra.recordTime, '09:05');
+        extra.feeFromTarget = true;
+        final roundTrip = PeriodExtra.parse(extra.encode());
+        expect(roundTrip.feeFromTarget, isTrue);
+        expect(roundTrip.raw['custom'], 42);
+
+        expect(
+          () => PeriodExtra.parse('not-json'),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.corruptData,
+            ),
+          ),
+        );
+      });
+    },
+  );
 }

@@ -57,7 +57,7 @@ abstract class BoundMcpHttpServer {
 }
 
 /// Conditional abstraction over `dart:io` `HttpServer` & `NetworkInterface` so
-/// Web builds compile cleanly without `dart:io` (`F-039`, ADR-008).
+/// Web builds compile cleanly without `dart:io` (`docs/modules/mcp-server.md` R1..R3, ADR-008).
 abstract interface class McpHttpBinding {
   bool get isSupported;
 

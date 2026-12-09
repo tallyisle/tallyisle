@@ -42,9 +42,9 @@ void main() {
     await db.close();
   });
 
-  group('ReminderService & ReminderQueries (F-032)', () {
+  group('ReminderService & ReminderQueries (docs/modules/reminder.md R1..R3)', () {
     test(
-      'creates, sorts ascending (RE-06), preserves blank tip in DB (CE-RE-05), and syncs independent notification IDs',
+      'creates, sorts ascending, preserves blank tip in DB, and syncs independent notification IDs (docs/modules/reminder.md R1..R3)',
       () async {
         final id2215 = await service.createReminder(
           commandId: cmd(),
@@ -93,7 +93,7 @@ void main() {
     );
 
     test(
-      'normalizes legacy imported epoch-ms timestamps for sorting, duplicate check, editing, and resyncAll (CE-RE-01, CE-RE-04, RE-08)',
+      'normalizes legacy imported epoch-ms timestamps for sorting, duplicate check, editing, and resyncAll (docs/modules/reminder.md R1, R3)',
       () async {
         final legacyEveningId = await db
             .into(db.reminderEvents)
@@ -163,7 +163,7 @@ void main() {
     );
 
     test(
-      'supports ADR-009 command idempotency, conflict rejection, and deletion alarm cleanup (CE-RE-03)',
+      'supports ADR-009 command idempotency, conflict rejection, and deletion alarm cleanup (docs/modules/reminder.md R1, R3)',
       () async {
         final createCmd = cmd();
         final id1 = await service.createReminder(

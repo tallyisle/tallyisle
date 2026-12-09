@@ -60,7 +60,7 @@ Widget _mcpCard({
 );
 
 /// Standalone Embedded Streamable HTTP MCP Server configuration & telemetry
-/// page (`F-039`).
+/// page (`docs/modules/mcp-server.md` R1..R3).
 ///
 /// Embedded inside `ExternalIntegrationHubPage` via [McpSettingsBodyView]; also
 /// kept directly mountable for standalone widget tests.

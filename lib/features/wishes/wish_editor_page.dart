@@ -11,7 +11,7 @@ import 'wish_providers.dart';
 
 const _uuid = Uuid();
 
-/// Create / edit page for a Wish (`F-014`).
+/// Create / edit page for a Wish (`docs/modules/wish-and-note.md` R1..R4).
 class WishEditorPage extends ConsumerStatefulWidget {
   const WishEditorPage({this.wishId, super.key});
 

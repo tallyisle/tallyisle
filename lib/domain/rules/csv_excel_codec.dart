@@ -169,13 +169,13 @@ bool _hasOle2Magic(Uint8List bytes) =>
     bytes[7] == 0xE1;
 
 // ---------------------------------------------------------------------------
-// Smart Text Encoding Probe (R1 / DR-IMP-01) & Pure-Dart Full GBK Codec
+// Smart Text Encoding Probe (docs/modules/csv-excel.md R1) & Pure-Dart Full GBK Codec
 // ---------------------------------------------------------------------------
 
 /// Probes encoding in strict order:
 /// 1. UTF-8 with BOM (`EF BB BF`)
-/// 2. Strict UTF-8 (without BOM — fixing `DR-IMP-01` where BOM-less Chinese UTF-8
-///    headers were misdecoded as GBK mojibake)
+/// 2. Strict UTF-8 (without BOM — per `docs/modules/csv-excel.md` R1, preventing BOM-less Chinese UTF-8
+///    headers from being misdecoded as GBK mojibake)
 /// 3. Strict GBK (full CP936/GBK 21,791-character table)
 /// 4. UTF-16LE (with or without `FF FE` BOM)
 DecodedCsvText decodeSmartText(Uint8List bytes) {
@@ -476,7 +476,7 @@ List<List<String>> parseDelimitedTable(String text, {String? delimiter}) {
   return rows;
 }
 
-/// Escapes a single CSV field strictly per RFC 4180 (R8 / `DR-IMP-08`).
+/// Escapes a single CSV field strictly per RFC 4180 (`docs/modules/csv-excel.md` R8).
 String escapeCsvField(String value) {
   if (value.contains(',') ||
       value.contains('"') ||
@@ -517,7 +517,7 @@ Uint8List encodeCsvBytes(List<List<String>> rows, {bool utf8WithBom = true}) {
 }
 
 // ---------------------------------------------------------------------------
-// Self-Contained Pure-Dart .xlsx Reader (ZIP + OOXML XML, EX-07 cell trim)
+// Self-Contained Pure-Dart .xlsx Reader (ZIP + OOXML XML, docs/modules/csv-excel.md R2 cell trim)
 // ---------------------------------------------------------------------------
 
 const int _maxUncompressedExcelBytes = maxUncompressedArchiveBytes;
@@ -1375,7 +1375,7 @@ List<List<String>> _parseWorksheetXml(
         }
       }
 
-      // Unified cell trim (R2 / EX-07 / DR-IMP-07).
+      // Unified cell trim (docs/modules/csv-excel.md R2).
       cellsByCol[colIdx] = value.trim();
     }
 

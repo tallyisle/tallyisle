@@ -429,7 +429,7 @@ void main() {
 
       // Deleting the partial repayment while manualSettled == true must reverse
       // bank balance (1700 -> 1500) WITHOUT reopening the manually settled debt
-      // (ASYM-DM-01)!
+      // (docs/modules/debt.md R3)!
       await ledger.deleteRecord(
         commandId: 'ledger-del-partial-under-lock',
         recordId: partialRepayId,

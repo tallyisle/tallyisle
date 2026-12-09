@@ -31,7 +31,7 @@ Color? parseCardColorOrNull(String? hex) {
   return null;
 }
 
-/// Add / edit page for `BankCard` (`F-023`).
+/// Add / edit page for `BankCard` (`docs/modules/templates-and-cards.md` R5, R6).
 class BankCardEditorPage extends ConsumerStatefulWidget {
   const BankCardEditorPage({
     super.key,

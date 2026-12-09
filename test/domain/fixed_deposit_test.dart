@@ -10,11 +10,11 @@ import 'package:tallyisle/domain/rules/fixed_deposit.dart';
 
 BigInt y(String amount) => Money.parse(amount).storageMinor;
 
-/// Golden vectors: `docs/modules/fixed-deposit.md` §4 (`02zz` + `03zl` FD-F01..04, ASYM-FD-01..08).
+/// Golden vectors: `docs/modules/fixed-deposit.md` §4 (R1..R6).
 void main() {
-  group('R2 & FD-F01: mul6 single-interest golden vectors', () {
+  group('docs/modules/fixed-deposit.md R2: mul6 single-interest golden vectors', () {
     test(
-      'FD-1: 3333.33 @ 3.3335% for 3 years -> 333.349668 (6 decimals) -> 333.35',
+      'docs/modules/fixed-deposit.md R2: 3333.33 @ 3.3335% for 3 years -> 333.349668 (6 decimals) -> 333.35',
       () {
         final principal = Money.parse('3333.33');
         final rate = percentToAnnualRate('3.3335'); // 0.033335
@@ -33,21 +33,24 @@ void main() {
       },
     );
 
-    test('FD-2: 10000.00 @ 2.4% for 6 months -> 120.00', () {
-      final principal = Money.parse('10000.00');
-      final rate = percentToAnnualRate('2.4'); // 0.024
-      final income = calculateExpectedIncome(
-        principal: principal,
-        annualRate: rate,
-        periodUnit: DepositPeriodUnit.month,
-        periodCount: 6,
-      );
-      expect(formatDecimalValue(income), '120.00');
-      expect(expectedIncomeToMinor(income), BigInt.from(12000));
-    });
+    test(
+      'docs/modules/fixed-deposit.md R2: 10000.00 @ 2.4% for 6 months -> 120.00',
+      () {
+        final principal = Money.parse('10000.00');
+        final rate = percentToAnnualRate('2.4'); // 0.024
+        final income = calculateExpectedIncome(
+          principal: principal,
+          annualRate: rate,
+          periodUnit: DepositPeriodUnit.month,
+          periodCount: 6,
+        );
+        expect(formatDecimalValue(income), '120.00');
+        expect(expectedIncomeToMinor(income), BigInt.from(12000));
+      },
+    );
 
     test(
-      'FD-3: 100000.00 @ 0.00000049 for 12 months -> 0.00 (operand 6-decimal rounding)',
+      'docs/modules/fixed-deposit.md R2: 100000.00 @ 0.00000049 for 12 months -> 0.00 (operand 6-decimal rounding)',
       () {
         final principal = Money.parse('100000.00');
         final rate = DecimalValue.parse('0.00000049');
@@ -62,19 +65,22 @@ void main() {
       },
     );
 
-    test('FD-JAVA-04: 1000.33 @ 1.755% for 7 months -> 10.24', () {
-      final income = calculateExpectedIncome(
-        principal: Money.parse('1000.33'),
-        annualRate: percentToAnnualRate('1.755'),
-        periodUnit: DepositPeriodUnit.month,
-        periodCount: 7,
-      );
-      expect(formatDecimalValue(income), '10.24');
-      expect(expectedIncomeToMinor(income), BigInt.from(1024));
-    });
+    test(
+      'docs/modules/fixed-deposit.md R2: 1000.33 @ 1.755% for 7 months -> 10.24',
+      () {
+        final income = calculateExpectedIncome(
+          principal: Money.parse('1000.33'),
+          annualRate: percentToAnnualRate('1.755'),
+          periodUnit: DepositPeriodUnit.month,
+          periodCount: 7,
+        );
+        expect(formatDecimalValue(income), '10.24');
+        expect(expectedIncomeToMinor(income), BigInt.from(1024));
+      },
+    );
 
     test(
-      'FD-F01 entity signed domain: -100.00 @ 3% for 1 year -> -3.000000',
+      'docs/modules/fixed-deposit.md R2 entity signed domain: -100.00 @ 3% for 1 year -> -3.000000',
       () {
         final income = calculateExpectedIncome(
           principal: Money.parse('-100.00'),
@@ -154,11 +160,11 @@ void main() {
     });
   });
 
-  group('R3 & FD-F02: Mode A cross-currency transfer plan', () {
+  group('docs/modules/fixed-deposit.md R3: Mode A cross-currency transfer plan', () {
     final rates = RateTable({'CNY': '1', 'USD': '0.13'});
 
     test(
-      'FD-F02 golden vector: 100 USD deposit from CNY -> USD @ 0.13 => 769.23 CNY',
+      'docs/modules/fixed-deposit.md R3 golden vector: 100 USD deposit from CNY -> USD @ 0.13 => 769.23 CNY',
       () {
         final plan = buildModeATransferPlan(
           principalMinor: y('100.00'),
@@ -183,7 +189,7 @@ void main() {
     );
 
     test(
-      'FD-F02 empty currency fallback: empty c falls back to target CNY, source USD = 13.00',
+      'docs/modules/fixed-deposit.md R3 empty currency fallback: empty c falls back to target CNY, source USD = 13.00',
       () {
         final plan = buildModeATransferPlan(
           principalMinor: y('100.00'),
@@ -266,9 +272,9 @@ void main() {
     });
   });
 
-  group('R5, FD-4 & ASYM-FD-05: Header summary golden vectors', () {
+  group('docs/modules/fixed-deposit.md R5: Header summary golden vectors', () {
     test(
-      'FD-4: two 0.01 USD expected incomes @ 0.13 -> per-item HALF_UP 0.08 + 0.08 = 0.16 CNY',
+      'docs/modules/fixed-deposit.md R5: two 0.01 USD expected incomes @ 0.13 -> per-item HALF_UP 0.08 + 0.08 = 0.16 CNY',
       () {
         final rates = RateTable({'CNY': '1', 'USD': '0.13'});
         FixedDepositItem oneCentUsd(int due) => FixedDepositItem(
@@ -294,9 +300,9 @@ void main() {
     );
 
     test(
-      'Standard 7-deposit fixture header before & after settlement (02zz / 03zl + ASYM-FD-05)',
+      'Standard 7-deposit fixture header before & after settlement (docs/modules/fixed-deposit.md §4 & R5)',
       () {
-        // Rates per 02zz §6: CNY=1, USD=0.125 (1 USD = 8.00 CNY), JPY=20, GBP=0 (invalid)
+        // Rates per docs/modules/fixed-deposit.md §4: CNY=1, USD=0.125 (1 USD = 8.00 CNY), JPY=20, GBP=0 (invalid)
         final rates = RateTable({
           'CNY': '1',
           'USD': '0.125',
@@ -441,7 +447,7 @@ void main() {
         expect(fallbackPostHeader.pendingIncomeMinor, y('47.00'));
         expect(fallbackPostHeader.settledIncomeMinor, y('564.00'));
 
-        // Vector 6b: ASYM-FD-05 P-02 fix (reads actual settled Record.bm = 360.00 CNY @ 8.00) -> 600.00
+        // Vector 6b: docs/modules/fixed-deposit.md R5 P-02 fix (reads actual settled Record.bm = 360.00 CNY @ 8.00) -> 600.00
         final actualPostHeader = computeDepositHeaderSummary(
           postItems,
           rates,
@@ -554,7 +560,7 @@ void main() {
     );
 
     test(
-      'R1 & ASYM-FD-06: eligibility excludes credit (6), debt (4), and non-active',
+      'docs/modules/fixed-deposit.md R1, R4: eligibility excludes credit (6), debt (4), and non-active',
       () {
         expect(
           isFixedDepositEligibleAccount(

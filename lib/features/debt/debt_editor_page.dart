@@ -37,7 +37,7 @@ Money parseDebtAmount(String text, {String currency = 'CNY'}) {
   return money;
 }
 
-/// Creates ([debtId] == null) or edits a lending/borrowing project (`F-011`).
+/// Creates ([debtId] == null) or edits a lending/borrowing project (`docs/modules/debt.md` R1..R5).
 class DebtEditorPage extends ConsumerStatefulWidget {
   const DebtEditorPage({super.key, this.debtId, this.initialSubType});
 

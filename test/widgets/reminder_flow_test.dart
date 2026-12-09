@@ -156,7 +156,7 @@ void main() {
   );
 
   testWidgets(
-    'ReminderPage flow: unified TallyFormCards, zero mobile FAB, compact tap-to-create empty state, create, sort (RE-06), reject duplicate (RE-08), edit blank tip safely (CE-RE-05), and confirm before delete (R5)',
+    'ReminderPage flow: unified TallyFormCards, zero mobile FAB, compact tap-to-create empty state, create, sort, reject duplicate, edit blank tip safely, and confirm before delete (docs/modules/reminder.md §1, R1..R3)',
     (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
@@ -292,7 +292,7 @@ void main() {
       expect(find.text('早安记一笔'), findsOneWidget);
       expect(find.textContaining('一羽记账'), findsNothing);
 
-      // 4. Duplicate 12:30 is rejected with '不能重复创建提醒时间' (RE-08)
+      // 4. Duplicate 12:30 is rejected with '不能重复创建提醒时间' (docs/modules/reminder.md R1)
       await tester.tap(find.byKey(const Key('add_reminder_fab')));
       await settle(tester);
       await pickInlineTimeViaWheel(
@@ -308,7 +308,7 @@ void main() {
       await tester.tap(find.byKey(const Key('cancel_reminder_button')));
       await settle(tester);
 
-      // 5. Edit 12:30 (blank tip): tip input must be empty, NOT prefilled with default copy (CE-RE-05)
+      // 5. Edit 12:30 (blank tip): tip input must be empty, NOT prefilled with default copy (docs/modules/reminder.md R1..R3)
       await tester.tap(find.text('每天 12:30'));
       await settle(tester);
       final tipField = tester.widget<TextField>(

@@ -1584,7 +1584,7 @@ void main() {
 
         // 3. Mixed partial refund + partial reimbursement on FX parent bill:
         //    editing net down to exact 100% sum succeeds & re-anchors children to exact 0 net base,
-        //    while editing below sum is rejected by L-08.
+        //    while editing below sum is rejected by docs/modules/core-ledger-flow.md R3..R6.
         final reimbId = await ledger.saveRecord(
           commandId: cmd(),
           draft: RecordDraft(
@@ -1613,7 +1613,7 @@ void main() {
           recordTime: fixedNowMs + 3000,
           remark: '部分报销',
         );
-        // Below sum (79 < 30 + 50 = 80) must be rejected by L-08.
+        // Below sum (79 < 30 + 50 = 80) must be rejected by docs/modules/core-ledger-flow.md R3..R6.
         await expectLater(
           ledger.saveRecord(
             commandId: cmd(),

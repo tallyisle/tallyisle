@@ -9,7 +9,7 @@ import 'package:tallyisle/domain/rules/periodic_records.dart';
 import 'package:tallyisle/domain/rules/reminder_rules.dart';
 
 void main() {
-  group('ReminderTime & CE-RE-01 normalization', () {
+  group('ReminderTime & docs/modules/reminder.md R1 normalization', () {
     test('validates hour and minute boundaries', () {
       expect(ReminderTime(0, 0).minuteOfDay, 0);
       expect(ReminderTime(0, 0).dailyLabel, '每天 00:00');
@@ -29,7 +29,7 @@ void main() {
     });
 
     test(
-      'normalizes minuteOfDay (0..1439) and legacy epoch-ms timestamps across arbitrary base dates (CE-RE-01)',
+      'normalizes minuteOfDay (0..1439) and legacy epoch-ms timestamps across arbitrary base dates (docs/modules/reminder.md R1)',
       () {
         expect(ReminderTime.normalizeStored(480), ReminderTime(8, 0));
         expect(normalizeReminderMinuteOfDay(1200), 1200);
@@ -59,7 +59,7 @@ void main() {
 
   group('Golden vectors: duplicate check, sorting, and neutral copy', () {
     test(
-      'RE-08 (02aae): rejects duplicate (hour, minute) and allows editing tip of same ID',
+      'docs/modules/reminder.md R1: rejects duplicate (hour, minute) and allows editing tip of same ID',
       () {
         final legacy2000 = DateTime(2020, 12, 19, 20, 0).millisecondsSinceEpoch;
         final existing = [
@@ -103,7 +103,7 @@ void main() {
     );
 
     test(
-      'RE-06 (02aae): sorts 22:15, 08:00, 12:30 ascending to 08:00 -> 12:30 -> 22:15 even with mixed legacy timestamps',
+      'docs/modules/reminder.md R1: sorts 22:15, 08:00, 12:30 ascending to 08:00 -> 12:30 -> 22:15 even with mixed legacy timestamps',
       () {
         final items = [
           ReminderItem.fromStored(
@@ -134,7 +134,7 @@ void main() {
     );
 
     test(
-      'DR-RE-06, CE-RE-05 & BRAND-001: preserves blank tip as empty and displays neutral copy without original brand',
+      'docs/modules/reminder.md R1..R3 & BRAND-001: preserves blank tip as empty and displays neutral copy without original brand',
       () {
         final nullTipItem = ReminderItem.fromStored(
           id: 1,
@@ -169,7 +169,7 @@ void main() {
     );
   });
 
-  group('CE-RE-06 daily fire calculation', () {
+  group('docs/modules/reminder.md R3 daily fire calculation', () {
     test('schedules later today when before target time, else tomorrow', () {
       final target = ReminderTime(20, 0);
 

@@ -15,7 +15,7 @@ import '../../platform/files.dart';
 import '../common/common.dart';
 import 'receipt_diy_providers.dart';
 
-/// Opens the paper-style receipt share/save dialog for [recordId] (`F-036`).
+/// Opens the paper-style receipt share/save dialog for [recordId] (`docs/modules/batch-and-receipt.md` R6).
 Future<void> showRecordReceiptDialog(
   BuildContext context, {
   required String recordId,
@@ -27,7 +27,7 @@ Future<void> showRecordReceiptDialog(
 );
 
 /// Paper-style thermal receipt dialog rendered inside a [RepaintBoundary] and
-/// exported as PNG via [FileAccess.saveBytes] / [FileAccess.shareBytes] (`F-036`).
+/// exported as PNG via [FileAccess.saveBytes] / [FileAccess.shareBytes] (`docs/modules/batch-and-receipt.md` R6).
 class RecordReceiptDialog extends ConsumerStatefulWidget {
   const RecordReceiptDialog({
     super.key,
@@ -663,7 +663,7 @@ Future<BillLocationInfo?> showBillLocationEditorSheetOrDialog(
 );
 
 /// Reusable modal body for manually entering or clearing [BillLocationInfo]
-/// (`F-036`). Designed for use inside [showTallyAdaptiveSheetOrDialog] (via
+/// (`docs/modules/batch-and-receipt.md` R6). Designed for use inside [showTallyAdaptiveSheetOrDialog] (via
 /// [showBillLocationEditorSheetOrDialog]).
 class BillLocationEditorDialog extends StatefulWidget {
   const BillLocationEditorDialog({super.key, this.initial});

@@ -3,20 +3,20 @@ import 'package:drift/drift.dart';
 import '../../domain/rules/reminder_rules.dart';
 import '../db/database.dart';
 
-/// Maps a raw `reminder_event` row to normalized domain [ReminderItem] (`CE-RE-01`, `CE-RE-05`).
+/// Maps a raw `reminder_event` row to normalized domain [ReminderItem] (`docs/modules/reminder.md` R1..R3).
 ReminderItem reminderItemFromRow(ReminderEvent row) => ReminderItem.fromStored(
   id: row.id,
   rawReminderTime: row.reminderTime,
   rawReminderTip: row.reminderTip,
 );
 
-/// Read-only queries for daily bookkeeping reminders (F-032, ADR-014).
+/// Read-only queries for daily bookkeeping reminders (docs/modules/reminder.md R1..R3, ADR-014).
 final class ReminderQueries {
   ReminderQueries(this.db);
   final AppDatabase db;
 
   /// Watches all reminders normalized to `(hour, minute)` and sorted ascending
-  /// by `minuteOfDay` (`08:00 -> 12:30 -> 22:15`, `RE-06` & `CE-RE-01`).
+  /// by `minuteOfDay` (`08:00 -> 12:30 -> 22:15`, `docs/modules/reminder.md` R1).
   Stream<List<ReminderItem>> watchReminders() {
     return db
         .select(db.reminderEvents)

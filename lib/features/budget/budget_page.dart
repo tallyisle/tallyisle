@@ -20,7 +20,7 @@ import 'budget_widgets.dart';
 
 const _uuid = Uuid();
 
-/// Budget management page (F-006, docs/modules/budget.md).
+/// Budget management page (docs/modules/budget.md R1, R4, R6..R8).
 class BudgetPage extends ConsumerStatefulWidget {
   const BudgetPage({super.key, this.initialOffset});
 
@@ -1241,7 +1241,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
   }
 }
 
-/// Drilldown list of bills contributing to a budget (docs/modules/budget.md ASYM-BG-01).
+/// Drilldown list of bills contributing to a budget (docs/modules/budget.md R3).
 class BudgetDrilldownPage extends ConsumerWidget {
   const BudgetDrilldownPage({
     super.key,

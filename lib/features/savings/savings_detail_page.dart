@@ -22,7 +22,7 @@ import 'savings_providers.dart';
 
 const _uuid = Uuid();
 
-/// Detail page for a Savings Plan (F-012).
+/// Detail page for a Savings Plan (docs/modules/savings-plan.md R1..R7).
 class SavingsDetailPage extends ConsumerStatefulWidget {
   const SavingsDetailPage({required this.planId, super.key});
 

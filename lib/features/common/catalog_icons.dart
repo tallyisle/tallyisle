@@ -2807,7 +2807,7 @@ class AssetIconAvatar extends StatelessWidget {
   }
 }
 
-/// Resolved visual metadata for a `BankCard` memo entry (`F-023`).
+/// Resolved visual metadata for a `BankCard` memo entry (`docs/modules/templates-and-cards.md` R5, R6).
 final class BankCardVisual {
   const BankCardVisual({
     required this.visual,

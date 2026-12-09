@@ -10,7 +10,7 @@ final BigInt maxUrlSchemeAmountMinor = BigInt.parse('8888888888800');
 /// Supported URL scheme (`BRAND-001`).
 const Set<String> supportedUrlSchemes = {'tallyisle'};
 
-/// Semantic actions resolved from an incoming deep-link URI (`F-033`).
+/// Semantic actions resolved from an incoming deep-link URI (`docs/modules/url-scheme-widgets.md` R1..R3).
 enum UrlSchemeAction {
   home,
   calendar,
@@ -93,7 +93,7 @@ final class UrlSmartBillParams {
       : mode;
 }
 
-/// Validated parameters for a direct `addbill` execution (`F-033` R2/R3).
+/// Validated parameters for a direct `addbill` execution (`docs/modules/url-scheme-widgets.md` R2, R3).
 final class UrlAddBillParams {
   const UrlAddBillParams({
     required this.type,
@@ -152,7 +152,7 @@ final class UrlAddBillParams {
   }
 }
 
-/// Result of parsing a `tallyisle://` URI (`F-033` R1).
+/// Result of parsing a `tallyisle://` URI (`docs/modules/url-scheme-widgets.md` R1).
 final class ParsedUrlSchemeCommand {
   const ParsedUrlSchemeCommand({
     required this.rawUri,
@@ -572,7 +572,7 @@ String? sanitizeExternalLaunchRoute(String? rawRoute) {
   return null;
 }
 
-/// Parses and validates a `tallyisle://` URI (`F-033`).
+/// Parses and validates a `tallyisle://` URI (`docs/modules/url-scheme-widgets.md` R1..R3).
 ParsedUrlSchemeCommand parseUrlScheme(String rawUri) {
   final trimmed = rawUri.trim();
   if (trimmed.isEmpty) {

@@ -80,7 +80,7 @@ final categoryStatsCustomRangeProvider =
       CategoryStatsCustomRangeNotifier.new,
     );
 
-/// View mode notifier: false = 一级汇总, true = 二级平铺 (F01).
+/// View mode notifier: false = 一级汇总, true = 二级平铺 (docs/modules/category-stats.md R5).
 final class CategoryStatsFlattenNotifier extends Notifier<bool> {
   @override
   bool build() => false;

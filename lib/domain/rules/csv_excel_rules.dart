@@ -1249,7 +1249,7 @@ _ResolvedSheetBinding? _matchSheetConverter(List<List<String>> rows) {
     );
   }
 
-  // Official Template v1 (7 cols) — note: does NOT support 消费 or 还款 (`02zp` §3.2)
+  // Official Template v1 (7 cols) — note: does NOT support 消费 or 还款 (docs/modules/csv-excel.md §2)
   const tplV1 = ['日期', '类型', '分类', '金额', '账户', '账户2', '备注'];
   if (_startsWithColumns(topCols, tplV1) ||
       topJoined.startsWith('日期,类型,分类,金额,账户,账户2,备注')) {
@@ -1448,7 +1448,7 @@ String truncateRunes(String text, int maxRunes) {
 }
 
 // ---------------------------------------------------------------------------
-// RFC 4180 CSV Export Row Builder (R8 / DR-IMP-08)
+// RFC 4180 CSV Export Row Builder (docs/modules/csv-excel.md R8)
 // ---------------------------------------------------------------------------
 
 final class CsvExportRowInput {

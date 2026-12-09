@@ -42,7 +42,7 @@ String _platformMonoFontFamily(BuildContext context) {
 }
 
 /// Standalone documentation, copyable templates, and live in-app URL Scheme
-/// tester (`F-033`).
+/// tester (`docs/modules/url-scheme-widgets.md` R1..R3).
 ///
 /// Embedded inside `ExternalIntegrationHubPage` via [UrlSchemeBodyView]; also
 /// kept directly mountable for standalone widget tests.

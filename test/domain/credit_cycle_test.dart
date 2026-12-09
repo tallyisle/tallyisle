@@ -24,64 +24,67 @@ void main() {
       expect(anchorDay(2026, 4, 15), 15);
     });
 
-    test('Safe due date computation with clamping (R2, ASYM-CD-01)', () {
-      // Fixed day > statement day: stays in statement month
-      final d1 = computeDueDate(
-        statementDate: DateTime(2026, 4, 10),
-        repaymentDay: 28,
-        repaymentAfterBillDay: false,
-      );
-      expect(d1, DateTime(2026, 4, 28));
+    test(
+      'Safe due date computation with clamping (docs/modules/credit-account.md R1, R2)',
+      () {
+        // Fixed day > statement day: stays in statement month
+        final d1 = computeDueDate(
+          statementDate: DateTime(2026, 4, 10),
+          repaymentDay: 28,
+          repaymentAfterBillDay: false,
+        );
+        expect(d1, DateTime(2026, 4, 28));
 
-      // Fixed day <= statement day: advances to next month
-      final d2 = computeDueDate(
-        statementDate: DateTime(2026, 4, 15),
-        repaymentDay: 5,
-        repaymentAfterBillDay: false,
-      );
-      expect(d2, DateTime(2026, 5, 5));
+        // Fixed day <= statement day: advances to next month
+        final d2 = computeDueDate(
+          statementDate: DateTime(2026, 4, 15),
+          repaymentDay: 5,
+          repaymentAfterBillDay: false,
+        );
+        expect(d2, DateTime(2026, 5, 5));
 
-      // Fixed day equal to statement day: advances to next month
-      final d3 = computeDueDate(
-        statementDate: DateTime(2026, 4, 10),
-        repaymentDay: 10,
-        repaymentAfterBillDay: false,
-      );
-      expect(d3, DateTime(2026, 5, 10));
+        // Fixed day equal to statement day: advances to next month
+        final d3 = computeDueDate(
+          statementDate: DateTime(2026, 4, 10),
+          repaymentDay: 10,
+          repaymentAfterBillDay: false,
+        );
+        expect(d3, DateTime(2026, 5, 10));
 
-      // End of month repayment when statement date is already end of month
-      // (must move to next month's end of month, never same-day due date)
-      final d4 = computeDueDate(
-        statementDate: DateTime(2026, 2, 28),
-        repaymentDay: -2,
-        repaymentAfterBillDay: false,
-      );
-      expect(d4, DateTime(2026, 3, 31));
+        // End of month repayment when statement date is already end of month
+        // (must move to next month's end of month, never same-day due date)
+        final d4 = computeDueDate(
+          statementDate: DateTime(2026, 2, 28),
+          repaymentDay: -2,
+          repaymentAfterBillDay: false,
+        );
+        expect(d4, DateTime(2026, 3, 31));
 
-      // End of month repayment when statement date is mid-month
-      final d5 = computeDueDate(
-        statementDate: DateTime(2026, 4, 10),
-        repaymentDay: -2,
-        repaymentAfterBillDay: false,
-      );
-      expect(d5, DateTime(2026, 4, 30));
+        // End of month repayment when statement date is mid-month
+        final d5 = computeDueDate(
+          statementDate: DateTime(2026, 4, 10),
+          repaymentDay: -2,
+          repaymentAfterBillDay: false,
+        );
+        expect(d5, DateTime(2026, 4, 30));
 
-      // Advancing to February with day 31 clamps safely to 28 (never throws)
-      final d6 = computeDueDate(
-        statementDate: DateTime(2026, 1, 31),
-        repaymentDay: 31,
-        repaymentAfterBillDay: false,
-      );
-      expect(d6, DateTime(2026, 2, 28));
+        // Advancing to February with day 31 clamps safely to 28 (never throws)
+        final d6 = computeDueDate(
+          statementDate: DateTime(2026, 1, 31),
+          repaymentDay: 31,
+          repaymentAfterBillDay: false,
+        );
+        expect(d6, DateTime(2026, 2, 28));
 
-      // December rollover to January next year
-      final d7 = computeDueDate(
-        statementDate: DateTime(2026, 12, 20),
-        repaymentDay: 5,
-        repaymentAfterBillDay: false,
-      );
-      expect(d7, DateTime(2027, 1, 5));
-    });
+        // December rollover to January next year
+        final d7 = computeDueDate(
+          statementDate: DateTime(2026, 12, 20),
+          repaymentDay: 5,
+          repaymentAfterBillDay: false,
+        );
+        expect(d7, DateTime(2027, 1, 5));
+      },
+    );
 
     test('Repayment after N days (repayment_day_after_bd = true)', () {
       final d = computeDueDate(
@@ -156,7 +159,7 @@ void main() {
   group('Golden Vectors (docs/modules/credit-account.md §4)', () {
     const cardId = 601;
 
-    // Build the C01 records according to 02zx / 03zk specifications
+    // Build the C01 records according to docs/modules/credit-account.md §4 specifications
     final c01Records = <CreditCardRecord>[
       // Period 2 (2026-01-11 .. 2026-02-10): R01 original expense 500, cross-period refunded 100 in Period 3
       CreditCardRecord(
@@ -506,13 +509,13 @@ void main() {
       expect(banner.remainingAmount, y(455.00));
       expect(banner.isOverdue, isTrue);
 
-      // In 02zx evaluation on 2026-04-15 with due date 2026-03-25, overdue is 21 days
+      // In docs/modules/credit-account.md R4 evaluation on 2026-04-15 with due date 2026-03-25, overdue is 21 days
       final banner02zx = findPendingRepaymentBanner(
         statementItems: statements,
         selectedYear: 2026,
         today: DateTime(2026, 4, 15),
       );
-      // P3 due date for C01 in 02zx (repayment day 25): 2026-03-25 to 2026-04-15 = 21 days
+      // P3 due date for C01 per docs/modules/credit-account.md R2 (repayment day 25): 2026-03-25 to 2026-04-15 = 21 days
       final p3DueDate25 = DateTime(2026, 3, 25);
       final daysDiff = DateTime(2026, 4, 15).difference(p3DueDate25).inDays;
       expect(daysDiff, 21);
@@ -631,7 +634,7 @@ void main() {
     });
 
     test(
-      'CD-F01 Rounding: 0.004 + 0.004 per-operand 2-dec HALF_UP yields 0.00',
+      'docs/modules/credit-account.md R3 Rounding: 0.004 + 0.004 per-operand 2-dec HALF_UP yields 0.00',
       () {
         // With exact integer minor units (BigInt cents), 0.004 is 0 cents.
         // 0 cents + 0 cents = 0 cents.
@@ -647,58 +650,60 @@ void main() {
       },
     );
 
-    test('CD-F02 Foreign currency refund child lookup', () {
-      const usdCardId = 701;
-      final usdRecords = [
-        CreditCardRecord(
-          id: 'EXP_USD',
-          recordTime: DateTime(2026, 4, 5, 10).millisecondsSinceEpoch,
-          type: RecordType.expense,
-          moneyMinor: y(100),
-          assetId: usdCardId,
-          excludeExIn: true,
-          relations: RecordRelations({
-            'lrefundi': {
-              'rfbinfo': [
-                {'lbid': 'REF_CHILD', 'lbm': '${y(20)}', 'am': '${y(99)}'},
-              ],
-            },
-          }),
-        ),
-        CreditCardRecord(
-          id: 'REF_CHILD',
-          recordTime: DateTime(2026, 4, 8, 10).millisecondsSinceEpoch,
-          type: RecordType.expense,
-          moneyMinor: -y(20),
-          assetId: usdCardId,
-          relations: RecordRelations({
-            'lrefundi': {'rfobid': 'EXP_USD'},
-          }),
-        ),
-      ];
+    test(
+      'docs/modules/credit-account.md R3 Foreign currency refund child lookup',
+      () {
+        const usdCardId = 701;
+        final usdRecords = [
+          CreditCardRecord(
+            id: 'EXP_USD',
+            recordTime: DateTime(2026, 4, 5, 10).millisecondsSinceEpoch,
+            type: RecordType.expense,
+            moneyMinor: y(100),
+            assetId: usdCardId,
+            excludeExIn: true,
+            relations: RecordRelations({
+              'lrefundi': {
+                'rfbinfo': [
+                  {'lbid': 'REF_CHILD', 'lbm': '${y(20)}', 'am': '${y(99)}'},
+                ],
+              },
+            }),
+          ),
+          CreditCardRecord(
+            id: 'REF_CHILD',
+            recordTime: DateTime(2026, 4, 8, 10).millisecondsSinceEpoch,
+            type: RecordType.expense,
+            moneyMinor: -y(20),
+            assetId: usdCardId,
+            relations: RecordRelations({
+              'lrefundi': {'rfobid': 'EXP_USD'},
+            }),
+          ),
+        ];
 
-      final p = computePeriod(
-        year: 2026,
-        month: 4,
-        billDay: 10,
-        repaymentDay: 28,
-        repaymentAfterBillDay: false,
-        billDayCounted: true,
-      );
+        final p = computePeriod(
+          year: 2026,
+          month: 4,
+          billDay: 10,
+          repaymentDay: 28,
+          repaymentAfterBillDay: false,
+          billDayCounted: true,
+        );
 
-      final res = calculatePeriodStatement(
-        period: p,
-        recordsInWindow: usdRecords,
-        recordsById: {for (final r in usdRecords) r.id: r},
-        cardId: usdCardId,
-      );
+        final res = calculatePeriodStatement(
+          period: p,
+          recordsInWindow: usdRecords,
+          recordsById: {for (final r in usdRecords) r.id: r},
+          cardId: usdCardId,
+        );
 
-      // Under CD-F02 + ASYM-CD-04:
-      // EXP_USD net is 100 - 20 = 80 in C_extra, + 20 E_parentRf - 20 F_childRf = 80.00
-      // If original ASYM-CD-04 gross: 100 + 20 - 20 = 100.00
-      // In both cases, the child record lookup used 20 (not 99 from am)!
-      expect(res.statementAmount, y(80.00));
-    });
+        // Under docs/modules/credit-account.md R3:
+        // EXP_USD net is 100 - 20 = 80 in C_extra, + 20 E_parentRf - 20 F_childRf = 80.00
+        // (child record lookup uses actual 20.00, not stale 99.00 from am).
+        expect(res.statementAmount, y(80.00));
+      },
+    );
 
     test('Interest-free days for swiping today (R7)', () {
       final info = CreditInfo({

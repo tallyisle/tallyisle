@@ -516,7 +516,7 @@ void main() {
         expect(normalizeAssetCustomText('👨‍👩‍👧🏦🎉'), '👨‍👩‍👧🏦');
         expect(normalizeAssetCustomText('🇨🇳🧧✨'), '🇨🇳🧧');
         expect(normalizeAssetCustomText('   '), '');
-        // B-19: `|` and whitespace/control characters are stripped safely:
+        // docs/modules/templates-and-cards.md R5: `|` and whitespace/control characters are stripped safely:
         expect(normalizeAssetCustomText('A|B'), 'AB');
         expect(normalizeAssetCustomText('||'), '');
         expect(normalizeAssetCustomText('招|行|卡'), '招行');

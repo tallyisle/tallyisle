@@ -294,7 +294,7 @@ void main() {
   );
 
   testWidgets(
-    'Single credit card mode:欠款趋势 and no double negative (ASYM-AT-04b)',
+    'Single credit card mode:欠款趋势 and no double negative (docs/modules/asset-trend.md R6)',
     (tester) async {
       await tester.pumpWidget(buildApp(initialAssetId: 104));
       await settle(tester);

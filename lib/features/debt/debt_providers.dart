@@ -20,7 +20,7 @@ final debtQueriesProvider = FutureProvider<DebtQueries>((ref) async {
   return DebtQueries(db);
 });
 
-/// `false` = current book (`CE-DM-06`), `true` = all books.
+/// `false` = current book (`docs/modules/debt.md` R1), `true` = all books.
 final class DebtAllBooksScopeNotifier extends Notifier<bool> {
   @override
   bool build() => false;
@@ -47,7 +47,7 @@ final debtStatusTabProvider = NotifierProvider<DebtStatusTabNotifier, int>(
   DebtStatusTabNotifier.new,
 );
 
-/// Debts visible under the active book scope (`CE-DM-06`).
+/// Debts visible under the active book scope (`docs/modules/debt.md` R1).
 final scopedDebtsProvider = StreamProvider<List<Asset>>((ref) async* {
   final q = await ref.watch(debtQueriesProvider.future);
   final allBooks = ref.watch(debtAllBooksScopeProvider);

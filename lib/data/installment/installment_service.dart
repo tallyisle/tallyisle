@@ -35,7 +35,7 @@ final class _AsyncMutex {
   }
 }
 
-/// Creation payload for a new installment plan (F-010).
+/// Creation payload for a new installment plan (docs/modules/installment.md R1..R6).
 final class InstallmentDraft {
   const InstallmentDraft({
     required this.name,
@@ -112,7 +112,7 @@ final class InstallmentCatchUpResult {
   final List<int> skippedInstallmentIds;
 }
 
-/// Write & scheduling service for installments (F-010, ADR-009, ADR-012).
+/// Write & scheduling service for installments (docs/modules/installment.md R1..R6, ADR-009, ADR-012).
 final class InstallmentService {
   InstallmentService(this.db);
   final AppDatabase db;
@@ -329,7 +329,7 @@ final class InstallmentService {
   /// out-of-order early single-period posting when [period] is specified).
   ///
   /// Also safely supports re-posting if a previously credited period's live
-  /// records were all externally deleted (ASYM-INST-03).
+  /// records were all externally deleted (docs/modules/installment.md R3).
   Future<List<String>> postPeriod({
     required String commandId,
     required int installmentId,

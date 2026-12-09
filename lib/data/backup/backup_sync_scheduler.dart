@@ -531,14 +531,14 @@ final class BackupSyncScheduler {
       await Future<void>.microtask(() {});
     }
 
-    // 3. Run 24h silent cloud auto-backup if enabled on active backend (`S-06`).
+    // 3. Run 24h silent cloud auto-backup if enabled on active backend (`docs/modules/cloud-sync-and-s3.md` R5..R7).
     if (!_disposed && _cloudSettings.backend != CloudBackendType.none) {
       await _triggerSilentCloudAutoBackup();
     }
   }
 
   /// Executes enabled exit backup/sync sequentially (local backup -> cloud sync,
-  /// `S-07`) on desktop window close, bounded by [timeout] (default 5s) so
+  /// `docs/modules/cloud-sync-and-s3.md` R5, R8) on desktop window close, bounded by [timeout] (default 5s) so
   /// offline or hung servers NEVER block window exit.
   Future<void> onDesktopExitRequested({
     Duration timeout = const Duration(seconds: 5),

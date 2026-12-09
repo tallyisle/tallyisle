@@ -17,7 +17,7 @@ const int debtInterestOffsetMs = 2;
 const _corruptLoanInfo = Failure(FailureCode.corruptData, '借贷附加信息格式损坏');
 
 /// Encodes domain `countedInNetWorth` to `asset.is_effective_asset` for
-/// `asset.type == 4` (CE-DM-01: `0` = counted in net worth, `1` = excluded,
+/// `asset.type == 4` (docs/modules/debt.md R1: `0` = counted in net worth, `1` = excluded,
 /// matching `OverviewAccount.counted` in `asset_overview.dart:72`).
 int debtEffectiveAssetFlag({required bool countedInNetWorth}) =>
     countedInNetWorth ? 0 : 1;
@@ -26,7 +26,7 @@ int debtEffectiveAssetFlag({required bool countedInNetWorth}) =>
 /// domain boolean `countedInNetWorth` (`0` -> `true`, non-zero -> `false`).
 bool isDebtCountedInNetWorth(int isEffectiveAsset) => isEffectiveAsset == 0;
 
-/// Book-isolation visibility predicate for debts (CE-DM-06):
+/// Book-isolation visibility predicate for debts (docs/modules/debt.md R1):
 /// - [queryBookId] == null (all-books view): all debts are visible.
 /// - Bound debts (`boundBookIds.isNotEmpty`): visible iff bound to [queryBookId].
 /// - Unbound legacy debts (`boundBookIds.isEmpty`): visible ONLY in
@@ -75,7 +75,7 @@ bool? _parseBoolField(Object? value) {
   throw _corruptLoanInfo;
 }
 
-/// Per-currency principal position stored in `loan_info.cp` (DR-DM-01).
+/// Per-currency principal position stored in `loan_info.cp` (docs/modules/debt.md R1, R3).
 final class LoanCurrencyPosition {
   const LoanCurrencyPosition({
     required this.currencyCode,
@@ -435,7 +435,7 @@ BigInt _entryAmountInCurrency(
 }
 
 /// Recomputes debt principal, currency positions, and settlement state from
-/// live `{5, 6, 7, 8}` records (R3 / ASYM-DM-01 / CE-DM-02).
+/// live `{5, 6, 7, 8}` records (docs/modules/debt.md R3).
 ///
 /// Pure interest records (`type == 10`) are ignored.
 /// If the debt was manually settled (`currentStatus == AssetStatus.settled` and
@@ -531,7 +531,7 @@ DebtRecomputeResult recomputeDebtPrincipal({
   } else if (netDiff > BigInt.zero) {
     rawRemaining = netDiff;
   } else {
-    // CE-DM-02: foreign-currency appreciation caused repaid target value to
+    // docs/modules/debt.md R3: foreign-currency appreciation caused repaid target value to
     // exceed historical principal cost while original-currency principal > 0.
     var proportional = BigInt.zero;
     for (final p in positions) {
@@ -613,7 +613,7 @@ DebtRecomputeResult recomputeDebtPrincipal({
 }
 
 /// Computes exact progress in permille (`0..1000`, corresponding to
-/// `0.0%..100.0%`) using pure `BigInt` HALF_UP rounding (R4 / CE-DM-07).
+/// `0.0%..100.0%`) using pure `BigInt` HALF_UP rounding (docs/modules/debt.md R4).
 int computeDebtProgressPermille({
   required int status,
   required BigInt totalPrincipalMinor,
@@ -634,7 +634,7 @@ int computeDebtProgressPermille({
   return permille.toInt();
 }
 
-/// Formats debt repayment/collection progress to 1 decimal place (R4 / CE-DM-07):
+/// Formats debt repayment/collection progress to 1 decimal place (docs/modules/debt.md R4):
 /// - `status == 2` -> `"100.0%"`
 /// - `100 / 300` -> `"33.3%"` (fixing the original `scale=2` `"33.0%"` truncation).
 String formatDebtProgress({
@@ -687,7 +687,7 @@ final class DebtSummaryInput {
   bool get countedInNetWorth => isDebtCountedInNetWorth(isEffectiveAsset);
 }
 
-/// Top summary card values for the debt management page (R1 / DM-02).
+/// Top summary card values for the debt management page (docs/modules/debt.md R1).
 final class DebtOverviewSummary {
   const DebtOverviewSummary({
     required this.totalReceivableMinor,
@@ -704,7 +704,7 @@ final class DebtOverviewSummary {
 }
 
 /// Aggregates active, counted debts into base-currency receivable and payable
-/// totals (R1 / CE-DM-01).
+/// totals (docs/modules/debt.md R1).
 DebtOverviewSummary computeDebtOverview(
   Iterable<DebtSummaryInput> debts,
   RateTable rates,

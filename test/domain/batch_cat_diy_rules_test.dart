@@ -14,7 +14,7 @@ Matcher _fails(FailureCode code) =>
     throwsA(isA<Failure>().having((f) => f.code, 'code', code));
 
 void main() {
-  group('CategoryTransferRules (F-031)', () {
+  group('CategoryTransferRules (docs/modules/category-transfer.md R1..R4)', () {
     test('CategoryPack 2-level nested JSON round-trip preserves hierarchy', () {
       final pack = CategoryPack(
         bookName: '日常账本',
@@ -380,7 +380,7 @@ void main() {
     );
   });
 
-  group('BatchEditRules (F-025)', () {
+  group('BatchEditRules (docs/modules/batch-and-receipt.md R1..R4)', () {
     test(
       'R1 guards reject linked children, transfer-fee children, and settled advances',
       () {
@@ -602,7 +602,7 @@ void main() {
     );
   });
 
-  group('ReceiptDiyRules (F-022 & F-036)', () {
+  group('ReceiptDiyRules (docs/modules/batch-and-receipt.md R5, R6)', () {
     test(
       'attachment filename validation and CSV/JSON parsing reject unsafe paths & >9 images',
       () {

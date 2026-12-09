@@ -847,7 +847,7 @@ DataHealthReport evaluateDataHealth({
     final curr = normalizeCurrency(asset.currency) ?? effectiveRates.base;
 
     if (asset.type == AssetType.credit) {
-      // REDLINE (ADR-012 / DR-CD-01): init_money_minor is fixed credit limit,
+      // REDLINE (ADR-012 / docs/modules/settings-and-health.md R3): init_money_minor is fixed credit limit,
       // NEVER initial balance! Never add initMoneyMinor into credit balance!
       if (asset.initMoneyMinor < BigInt.zero) {
         issues.add(

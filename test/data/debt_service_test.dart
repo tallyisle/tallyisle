@@ -54,7 +54,7 @@ void main() {
       );
 
   test(
-    'CE-DM-01: countedInNetWorth stores inverted is_effective_asset and integrates with AssetOverview',
+    'docs/modules/debt.md R1: countedInNetWorth stores inverted is_effective_asset and integrates with AssetOverview',
     () async {
       final lendCountedId = await debtService.createDebt(
         commandId: cmd(),
@@ -109,7 +109,7 @@ void main() {
   );
 
   test(
-    'CE-DM-06: asset_book binding isolates single-book queries while legacy unbound debts show only in book 1 / all-books',
+    'docs/modules/debt.md R1: asset_book binding isolates single-book queries while legacy unbound debts show only in book 1 / all-books',
     () async {
       final book2 = await catalog.createBook(commandId: cmd(), name: '生意账本');
 
@@ -160,7 +160,7 @@ void main() {
   );
 
   test(
-    'DM-L01 & DM-L12: borrowing lifecycle, +1ms/+2ms ordering, funding balance, and income/expense/budget stats',
+    'docs/modules/debt.md R1, R2, R5: borrowing lifecycle, +1ms/+2ms ordering, funding balance, and income/expense/budget stats',
     () async {
       final bank = await createCash('招行储蓄', '5000.00');
       const day1 = 1700000000000;
@@ -195,7 +195,7 @@ void main() {
       expect((await assetRow(bank)).balanceMinor, BigInt.from(557500));
       expect((await assetRow(debtId)).balanceMinor, BigInt.from(60000));
 
-      // Pure interest 15.00 excluded from budget (R2 / DM-L03)
+      // Pure interest 15.00 excluded from budget (docs/modules/debt.md R2)
       const day3 = day2 + 86400000;
       await debtService.recordRepayment(
         commandId: cmd(),
@@ -240,7 +240,7 @@ void main() {
   );
 
   test(
-    'ASYM-DM-01: manual settlement locks status=2 across recalibration and record edits until explicit reopen',
+    'docs/modules/debt.md R3: manual settlement locks status=2 across recalibration and record edits until explicit reopen',
     () async {
       final cash = await createCash('现金', '2000.00');
       final debtId = await debtService.createDebt(
@@ -299,7 +299,7 @@ void main() {
   );
 
   test(
-    'R5 / ASYM-DM-02 & ASYM-DM-03: single-record delete, whole-debt delete, cross-currency rollback, and funding deletion guard',
+    'docs/modules/debt.md R5: single-record delete, whole-debt delete, cross-currency rollback, and funding deletion guard',
     () async {
       await currencyService.saveCurrency(
         commandId: cmd(),
@@ -335,7 +335,7 @@ void main() {
       expect((await assetRow(usdWallet)).balanceMinor, BigInt.from(15000));
       expect((await assetRow(debtId)).balanceMinor, BigInt.from(60000));
 
-      // ASYM-DM-03: deleting funding account referenced by debt records is blocked
+      // docs/modules/debt.md R5: deleting funding account referenced by debt records is blocked
       await expectLater(
         ledger.deleteAsset(commandId: cmd(), assetId: usdWallet),
         throwsA(

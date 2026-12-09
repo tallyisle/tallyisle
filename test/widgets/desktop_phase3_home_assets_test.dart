@@ -723,7 +723,7 @@ void main() {
       );
 
       // Click '招行信用卡' in left tree -> right pane seamlessly switches to credit card flows
-      // & unified dual-metric header with zero vertical jump on sticky bar, resets _reconMode cleanly (B-15),
+      // & unified dual-metric header with zero vertical jump on sticky bar, resets _reconMode cleanly (docs/modules/asset-overview.md §1),
       // and shows '欠款 320.00' immediately on first screen once toggled on!
       final fundStickyTop = tester
           .getTopLeft(

@@ -433,7 +433,7 @@ void main() {
   );
 
   testWidgets(
-    '3) Dual-platform drag-and-drop reordering on AssetsPage (mobile long-press & desktop 1280x800 380px pane handle) + B-13 local context menu + B-15 ValueKey reset',
+    '3) Dual-platform drag-and-drop reordering on AssetsPage (mobile long-press & desktop 1280x800 380px pane handle) + docs/modules/asset-overview.md §1 local context menu & ValueKey reset',
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
     (tester) async {
       final (db, closeCleanly) = await _openTestDb(tester);
@@ -511,7 +511,7 @@ void main() {
         lessThan(tester.getCenter(mobileItemA1).dy),
       );
 
-      // Part B: Desktop 1280x800 (380px assets-master-pane @ 1.2x text scale) handle drag + B-15 ValueKey + B-13 offset Overlay!
+      // Part B: Desktop 1280x800 (380px assets-master-pane @ 1.2x text scale) handle drag + docs/modules/asset-overview.md §1 ValueKey & offset Overlay!
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       await tester.pumpWidget(
@@ -540,7 +540,7 @@ void main() {
         380.0,
       );
 
-      // B-15: Turn reconciliation switch ON for currently selected '工资储蓄卡' (a2), then click '现金袋' (a1) ->
+      // docs/modules/asset-overview.md §1: Turn reconciliation switch ON for currently selected '工资储蓄卡' (a2), then click '现金袋' (a1) ->
       // ValueKey('pane-asset-$effectiveSelectedAssetId') resets reconciliation switch to OFF for the new account!
       final detailPane = find.byKey(const Key('assets-detail-pane'));
       await tester.tap(
@@ -603,7 +603,7 @@ void main() {
         c1,
       ]);
 
-      // B-13: Mount AssetsPage inside an offset 300px padded Overlay and verify right-click menu positions near local coords!
+      // docs/modules/asset-overview.md §1: Mount AssetsPage inside an offset 300px padded Overlay and verify right-click menu positions near local coords!
       await tester.pumpWidget(
         ProviderScope(
           key: const ValueKey('offset-overlay-scope'),
@@ -644,7 +644,7 @@ void main() {
   );
 
   testWidgets(
-    '4) B-27 preserves manually chosen generic bank_card/credit_card on rename, and B-02/B-10 closes imperative AssetEditorPage modal without popping GoRouter underneath',
+    '4) docs/modules/asset-overview.md R7 preserves manually chosen generic bank_card/credit_card on rename, and R9 closes imperative AssetEditorPage modal without popping GoRouter underneath',
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 800));
@@ -735,11 +735,11 @@ void main() {
       await tester.tap(find.byKey(const Key('asset-save')));
       await _settle(tester);
 
-      // B-02/B-10: Modal closed AND '/pushed' GoRouter route underneath was NOT popped!
+      // docs/modules/asset-overview.md R9: Modal closed AND '/pushed' GoRouter route underneath was NOT popped!
       expect(find.byType(AssetEditorPage), findsNothing);
       expect(find.text('PUSHED_GOROUTER_PAGE'), findsOneWidget);
 
-      // B-27: Manually chosen 'bank_card' (#1565C0) was preserved!
+      // docs/modules/asset-overview.md R7: Manually chosen 'bank_card' (#1565C0) was preserved!
       final manualAfter = await tester.runAsync(
         () => (db.select(
           db.assets,
@@ -768,7 +768,7 @@ void main() {
   );
 
   testWidgets(
-    '5) DiyToolbarSettingsPage desktop drag reorder & B-09 loading disable, PeriodicPage 3-tab swipe, B-02 Savings/Installment maybePop, and B-17 unique FAB heroTags',
+    '5) DiyToolbarSettingsPage desktop drag reorder & docs/modules/batch-and-receipt.md R6 loading disable, PeriodicPage 3-tab swipe, docs/modules/savings-plan.md §1 & docs/modules/installment.md §1 safe maybePop, and docs/modules/templates-and-cards.md §1 unique FAB heroTags',
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
     (tester) async {
       final (db, closeCleanly) = await _openTestDb(tester);
@@ -824,7 +824,7 @@ void main() {
         );
       });
 
-      // 5a. B-09: While diyToolbarConfigProvider is still loading, diy-toolbar-reset-btn is disabled!
+      // 5a. docs/modules/batch-and-receipt.md R6: While diyToolbarConfigProvider is still loading, diy-toolbar-reset-btn is disabled!
       final neverConfig = Completer<DiyToolbarConfig>();
       await tester.pumpWidget(
         ProviderScope(
@@ -969,7 +969,7 @@ void main() {
       expect(perContainer.read(periodicTabProvider), PeriodState.paused);
       expect(find.textContaining('停用订阅'), findsOneWidget);
 
-      // 5d. B-02 safe maybePop when SavingsDetailPage & InstallmentDetailPage are deleted!
+      // 5d. docs/modules/savings-plan.md §1 & docs/modules/installment.md §1: safe maybePop when SavingsDetailPage & InstallmentDetailPage are deleted!
 
       await tester.pumpWidget(
         ProviderScope(
@@ -1030,7 +1030,7 @@ void main() {
       expect(find.byType(InstallmentDetailPage), findsNothing);
       expect(find.text('OPEN_INST'), findsOneWidget);
 
-      // 5e. B-17: Verify every one of the 7 mobile pages sets an explicit unique non-default heroTag on its FAB!
+      // 5e. docs/modules/templates-and-cards.md §1: Verify every one of the 7 mobile pages sets an explicit unique non-default heroTag on its FAB!
       final pagesToCheck = <(Widget, Key, String)>[
         (
           const PeriodicPage(),

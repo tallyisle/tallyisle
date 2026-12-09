@@ -16,7 +16,7 @@ final class PeriodStateCounts {
   final int paused;
 }
 
-/// Read-only queries for periodic bookkeeping rules and generated history (F-009, ADR-014).
+/// Read-only queries for periodic bookkeeping rules and generated history (docs/modules/periodic-records.md R1..R5, ADR-014).
 final class PeriodicQueries {
   PeriodicQueries(this.db);
   final AppDatabase db;
@@ -98,7 +98,7 @@ final class PeriodicQueries {
     ]);
 
   /// Watches all generated bills (`record.period_id == periodId`), including
-  /// transfer fee children (`type = 12`, ASYM-PB-05), newest first.
+  /// transfer fee children (`type = 12`, docs/modules/periodic-records.md R4), newest first.
   /// Remains intact even after the originating `record_period` row is deleted.
   Stream<List<LedgerRecord>> watchHistoryRecords(int periodId) =>
       _historyQuery(periodId).watch();

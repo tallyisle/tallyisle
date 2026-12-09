@@ -330,7 +330,7 @@ final class ExternalDirectoryBackupTarget implements BackupTarget {
 }
 
 /// Core backup, 3-stage atomic restore, and WebDAV orchestration service
-/// (`F-035`, `ADR-017`, `docs/modules/backup-webdav.md`).
+/// (`ADR-017`, `docs/modules/backup-webdav.md` R1, R4, R5).
 final class TallyBackupService {
   TallyBackupService(
     this.db, {
@@ -467,7 +467,7 @@ final class TallyBackupService {
 
   /// Single FIFO async mutex serializing [syncNow], manual/auto local backup,
   /// cloud backup upload, [runSilentAutoBackupIfNeeded], [restoreFromBytes],
-  /// and external MCP writes via [AppDatabase.runBackupOrExternalWriteExclusive] (`S-07`).
+  /// and external MCP writes via [AppDatabase.runBackupOrExternalWriteExclusive] (`docs/modules/cloud-sync-and-s3.md` R5, R8).
   Future<T> _runExclusive<T>(Future<T> Function() action) =>
       db.runBackupOrExternalWriteExclusive(action);
 
@@ -1773,7 +1773,7 @@ final class TallyBackupService {
   }
 
   /// Updates the full vs lightweight no-attachment export toggle across BOTH
-  /// WebDAV and S3 stored configurations regardless of `isConfigured` (`S-09`).
+  /// WebDAV and S3 stored configurations regardless of `isConfigured` (`docs/modules/cloud-sync-and-s3.md` R5).
   Future<void> setIncludeAttachments(bool includeAttachments) async {
     final currentDav = await getWebDavConfig();
     final currentS3 = await getS3Config();
@@ -2758,7 +2758,7 @@ final class TallyBackupService {
   /// Checks R7 silent auto-backup eligibility (`enabled && configured &&
   /// elapsed >= cooldown && localDataChanged`) and, if eligible, packs and
   /// uploads a backup to the configured cloud target. Returns `null` when
-  /// backend is `none`, throttled, disabled, or unchanged (`S-06`, `S-07`).
+  /// backend is `none`, throttled, disabled, or unchanged (`docs/modules/cloud-sync-and-s3.md` R5..R8).
   Future<BackupFileMetadata?> runSilentAutoBackupIfNeeded({
     BackupProgressCallback? onProgress,
   }) async {
@@ -2878,7 +2878,7 @@ final class TallyBackupService {
   );
 
   /// Evaluates [LocalAutoBackupPolicy] for [source] and generates a pruned
-  /// local `.tally` backup when eligible and local data changed (`S-07`).
+  /// local `.tally` backup when eligible and local data changed (`docs/modules/cloud-sync-and-s3.md` R5, R8).
   Future<BackupFileMetadata?> runLocalAutoBackupForTrigger(
     AutoTriggerSource source, {
     BackupProgressCallback? onProgress,
@@ -3042,7 +3042,7 @@ final class TallyBackupService {
   /// immutable `sync/revisions/db_r<rev>_<sha16>.tally` + deduplicated
   /// `sync/attachments/*`) with three-way accounting-conserving merge,
   /// same-filesystem atomic pull replacement, race-guarded push commits, and
-  /// conflict preservation (`R4`, `R5`, `R6`, `S-01`, `S-02`, `S-07`).
+  /// conflict preservation (`docs/modules/cloud-sync-and-s3.md` R4..R6, R8).
   Future<CloudSyncOutcome> syncNow({
     SyncConflictResolution? resolution,
     BackupProgressCallback? onProgress,
@@ -3381,7 +3381,7 @@ final class TallyBackupService {
                   triggerSource == AutoTriggerSource.exit) {
                 // Skip heavy 3-way merge AND skip packing/dual-uploading conflict
                 // archives during app exit / backgrounding so window close stays
-                // instant and next launch/focus merges cleanly (`S-07`).
+                // instant and next launch/focus merges cleanly (`docs/modules/cloud-sync-and-s3.md` R5, R8).
                 return CloudSyncOutcome(
                   status: CloudSyncStatus.alreadyUpToDate,
                   revision: cursor.lastSyncedRevision,
@@ -4173,7 +4173,7 @@ final class TallyBackupService {
           attachmentChecksums: pulledAttChecksums,
         );
 
-        // Persist sync cursor ONLY AFTER same-FS attachment swap succeeds (`S-02`).
+        // Persist sync cursor ONLY AFTER same-FS attachment swap succeeds (`docs/modules/cloud-sync-and-s3.md` R4, R5).
         await _saveSyncCursor(newCursor, ensureSettings: settings);
         await reminderService.resyncAll();
         db.notifyDatabaseReplaced(isFullReplace: true);
@@ -4278,7 +4278,7 @@ final class TallyBackupService {
     }
 
     // 2. Pack lightweight DB snapshot (offloaded to Isolate for >= 1000 rows)
-    // and re-read `sync/head.json` right before committing (`S-01`).
+    // and re-read `sync/head.json` right before committing (`docs/modules/cloud-sync-and-s3.md` R5).
     final now = _nowMs();
     final lightweightDb = await _packArchiveOffloaded(
       tables: localTables,
@@ -4324,7 +4324,7 @@ final class TallyBackupService {
     }
 
     // 3. Upload immutable `sync/revisions/db_r<rev>_<sha16>.tally` BEFORE
-    // updating `sync/head.json` (`S-01`).
+    // updating `sync/head.json` (`docs/modules/cloud-sync-and-s3.md` R5).
     final baseRevision =
         freshHead?.revision ??
         initialRemoteHead?.revision ??
@@ -6733,7 +6733,7 @@ final class TallyBackupService {
     }),
   );
 
-  /// Executes the 3-stage safe restore workflow (`R5`, `S-02`, `S-05`, `S-07`, `S-09`).
+  /// Executes the 3-stage safe restore workflow (`docs/modules/cloud-sync-and-s3.md` R4, R5, R7, R8).
   Future<TallyManifest> restoreFromBytes(
     Uint8List archiveBytes, {
     String? sourceFileName,
@@ -7064,7 +7064,7 @@ final class TallyBackupService {
             continue;
           }
 
-          // Same-filesystem atomic swap of verified attachments (`S-02`), OR
+          // Same-filesystem atomic swap of verified attachments (`docs/modules/cloud-sync-and-s3.md` R4, R5), OR
           // single-lock remote hydration / orphan cleanup on pure-data restore (`P0-04`, `P1-07`).
           if (attSwapDirs != null) {
             await _swapStagedAttachmentsAtomically(
@@ -7130,7 +7130,7 @@ final class TallyBackupService {
           _invalidateLocalTableDigestCache();
 
           // Mark `localFullReplaceSinceLastSync` so subsequent sync never
-          // misinterprets restored-away rows as incremental deletions (`S-05`, `P0-02`).
+          // misinterprets restored-away rows as incremental deletions (`docs/modules/cloud-sync-and-s3.md` R5, R7, `P0-02`).
           final existingCursor = await getSyncCursor();
           if (!existingCursor.isNeverSynced ||
               existingCursor.lastConflictFileName != null ||

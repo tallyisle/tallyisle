@@ -241,7 +241,7 @@ BigInt recordForwardDelta({
           return amt;
         }
       }
-      // Unknown sub_type keeps balance (ASYM-REC-05).
+      // Unknown sub_type keeps balance (docs/modules/reconciliation.md R2).
       return BigInt.zero;
 
     case RecordType.advanceIncome: // 9

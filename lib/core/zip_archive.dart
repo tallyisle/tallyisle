@@ -495,7 +495,7 @@ final class ZipArchive {
   /// Reads ONLY the ZIP End of Central Directory (EOCD) tail and Central
   /// Directory from [file], then seeks to and inflates ONLY [entryName] without
   /// reading or inflating any other entries (such as large attachment photos)
-  /// into RAM (`S-10`).
+  /// into RAM (`docs/modules/cloud-sync-and-s3.md` R5).
   ///
   /// Returns `null` if [entryName] is not present in the archive.
   static Future<ZipEntry?> readSingleEntryFromFile(

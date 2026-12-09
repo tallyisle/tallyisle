@@ -88,8 +88,8 @@ void main() {
 
   final activeCategories = [cat100, cat101, cat102, cat200, cat300, cat400];
 
-  group('Budget Golden Vectors (docs/modules/budget.md §4, 02zr)', () {
-    // 23 bills from 02zr Scenario A
+  group('Budget Golden Vectors (docs/modules/budget.md §4)', () {
+    // 23 bills from docs/modules/budget.md §4 Scenario A
     final r01 = bill('R01', 101, RecordType.expense, 100);
     final r02 = bill('R02', 101, RecordType.expense, 100, excludeBudget: true);
     final r03 = bill('R03', 101, RecordType.expense, 100, excludeExIn: true);
@@ -227,7 +227,7 @@ void main() {
     );
 
     test(
-      'Scenario A: office reimbursement cat 300 -> used 55, rem 445, 2 bills (ASYM-BG-01 fixed)',
+      'Scenario A: office reimbursement cat 300 -> used 55, rem 445, 2 bills (docs/modules/budget.md R3 fixed)',
       () {
         final usage = computeCategoryBudgetUsage(
           category: cat300,
@@ -267,7 +267,7 @@ void main() {
     );
 
     test(
-      '03zf correction: type 9 prepaid with subType=0 counts 70 towards expense budget',
+      'docs/modules/budget.md R3: type 9 prepaid with subType=0 counts 70 towards expense budget',
       () {
         final r15Active = bill(
           'R15',

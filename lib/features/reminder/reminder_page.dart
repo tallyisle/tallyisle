@@ -912,7 +912,7 @@ class _ReminderEditorDialogState extends ConsumerState<_ReminderEditorDialog> {
     super.initState();
     _hour = widget.existing?.time.hour ?? 20;
     _minute = widget.existing?.time.minute ?? 0;
-    // CE-RE-05: preserve blank customTip as '' in edit dialog rather than prefilling default copy.
+    // docs/modules/reminder.md R1..R3: preserve blank customTip as '' in edit dialog rather than prefilling default copy.
     _tipController = TextEditingController(
       text: widget.existing?.customTip ?? '',
     );

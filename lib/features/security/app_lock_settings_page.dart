@@ -11,7 +11,7 @@ import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import 'app_lock_providers.dart';
 
-/// Settings page for configuring App Lock (`F-024`):
+/// Settings page for configuring App Lock (`docs/modules/app-lock.md` R1, R4, R5):
 /// - Enable 4/6-digit salted hashed PIN
 /// - Change or disable PIN (requires verifying current PIN)
 /// - Toggle OS biometric unlock (`ADR-008`)

@@ -29,7 +29,7 @@ import 'url_scheme_service.dart'
 const String prefKeyAutoBillRecentCaptures = 'auto_bill_recent_captures';
 const String _recentCapturesPreferenceKey = prefKeyAutoBillRecentCaptures;
 
-/// Data & application service for `F-020` auto-bookkeeping keyword rules,
+/// Data & application service for `docs/modules/auto-bill-ocr.md` R1, R2 auto-bookkeeping keyword rules,
 /// payment notification text ingestion, tiered auto-confirmation, draft inbox,
 /// prompt actions and native capture bridges.
 final class AutoBillService {
@@ -186,7 +186,7 @@ final class AutoBillService {
     );
   }
 
-  /// Creates or updates a keyword mapping rule in `auto_map` (`F-020` R2).
+  /// Creates or updates a keyword mapping rule in `auto_map` (`docs/modules/auto-bill-ocr.md` R2).
   Future<int> saveRule({
     required String commandId,
     int? id,
@@ -2082,7 +2082,7 @@ final class AutoBillService {
       }, int.parse);
 
   /// Confirms a pending draft into `record` via `LedgerService.saveRecord`,
-  /// atomically deleting the `KEY_DRAFT` row and optionally learning a keyword rule (`F-020` R4).
+  /// atomically deleting the `KEY_DRAFT` row and optionally learning a keyword rule (`docs/modules/auto-bill-ocr.md` R4).
   Future<String> confirmDraft({
     required String commandId,
     required int draftId,

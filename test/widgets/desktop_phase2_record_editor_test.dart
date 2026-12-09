@@ -249,7 +249,7 @@ void main() {
   );
 
   testWidgets(
-    'Physical keyboard blind-typing arithmetic flow: two-stage Enter evaluates expression in-place (60.00 & DR-002 sequential 35+12.5*2 -> 95.00) before saving to DB, plus =, Backspace, and Delete',
+    'Physical keyboard blind-typing arithmetic flow: two-stage Enter evaluates expression in-place (60.00 & docs/modules/record-entry.md R2..R4 sequential 35+12.5*2 -> 95.00) before saving to DB, plus =, Backspace, and Delete',
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
     (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
@@ -367,7 +367,7 @@ void main() {
       expect(savedAfterFirst, hasLength(1));
       expect(savedAfterFirst!.single.moneyMinor, BigInt.from(6000));
 
-      // 2. Re-open dialog: test Delete (clear), Backspace, `=`, `/` -> `÷`, and `35+12.5*2` (DR-002 left-to-right -> 95.00)
+      // 2. Re-open dialog: test Delete (clear), Backspace, `=`, `/` -> `÷`, and `35+12.5*2` (docs/modules/record-entry.md R2..R4 left-to-right -> 95.00)
       await tester.tap(find.byKey(const Key('add-record')));
       await _settle(tester);
       await tester.tap(find.byKey(const Key('cat-餐饮')));

@@ -58,7 +58,7 @@ void main() {
   }
 
   testWidgets(
-    'Templates preview (365d=66795, 52w=13780), slot check-in -> auto-archive -> cancel deposit -> auto-unarchive (DR-SP-05)',
+    'Templates preview (365d=66795, 52w=13780), slot check-in -> auto-archive -> cancel deposit -> auto-unarchive (docs/modules/savings-plan.md R6)',
     (tester) async {
       final (db, closeCleanly) = openTestDb(tester);
       final ledger = LedgerService(db);
@@ -264,7 +264,7 @@ void main() {
 
       expect(find.text('已归档'), findsOneWidget);
 
-      // Cancel slot 1 deposit -> DR-SP-05 auto-unarchives back to 进行中!
+      // Cancel slot 1 deposit -> docs/modules/savings-plan.md R6 auto-unarchives back to 进行中!
       await tester.tap(find.byKey(const Key('cancel_slot_deposit_1')));
       await settle(tester);
       await tester.tap(find.byKey(const Key('confirm_cancel_deposit_button')));
@@ -289,12 +289,12 @@ void main() {
   );
 
   testWidgets(
-    'Free plan cumulative target back-calculation (SP-23) and out-of-schedule historical section (CE-SP-07)',
+    'Free plan cumulative target back-calculation and out-of-schedule historical section (docs/modules/savings-plan.md R1, R7)',
     (tester) async {
       final (db, closeCleanly) = openTestDb(tester);
       final service = SavingsService(db);
 
-      // 1. Free plan for SP-23 (target 1000)
+      // 1. Free plan for docs/modules/savings-plan.md R1 (target 1000)
       final freePlanId = await service.savePlan(
         commandId: 'free-p1',
         draft: SavingsPlanDraft(
@@ -305,7 +305,7 @@ void main() {
         ),
       );
 
-      // 2. Scheduled plan with an out-of-schedule historical deposit (CE-SP-07)
+      // 2. Scheduled plan with an out-of-schedule historical deposit (docs/modules/savings-plan.md R7)
       final schedPlanId = await service.savePlan(
         commandId: 'sched-p2',
         draft: SavingsPlanDraft(
@@ -341,7 +341,7 @@ void main() {
       await tester.pumpWidget(buildApp(const SavingsPage(), db));
       await settle(tester);
 
-      // Test SP-23 on Free Plan
+      // Test docs/modules/savings-plan.md R1 on Free Plan
       await tester.tap(find.byKey(Key('savings_plan_card_$freePlanId')));
       await settle(tester);
 
@@ -373,7 +373,7 @@ void main() {
 
       expect(find.text('¥500.00'), findsWidgets);
 
-      // Go back to SavingsPage and open schedPlanId to verify CE-SP-07 out-of-schedule section!
+      // Go back to SavingsPage and open schedPlanId to verify docs/modules/savings-plan.md R7 out-of-schedule section!
       await tester.tap(find.byType(BackButton));
       await settle(tester);
 
@@ -400,7 +400,7 @@ void main() {
   );
 
   testWidgets(
-    'Manual archive/unarchive, missing-rate warning banner (CE-SP-08), delete plan with rollback, and direct editor cold-stream safety',
+    'Manual archive/unarchive, missing-rate warning banner (docs/modules/savings-plan.md R5), delete plan with rollback, and direct editor cold-stream safety',
     (tester) async {
       final (db, closeCleanly) = openTestDb(tester);
       final ledger = LedgerService(db);
@@ -475,7 +475,7 @@ void main() {
       await tester.pumpWidget(buildApp(const SavingsPage(), db));
       await settle(tester);
 
-      // Verify CE-SP-08 missing rate banner & CNY-only total (¥200.00, NOT 280.00!)
+      // Verify docs/modules/savings-plan.md R5 missing rate banner & CNY-only total (¥200.00, NOT 280.00!)
       expect(
         find.byKey(const Key('savings_missing_rate_banner')),
         findsOneWidget,

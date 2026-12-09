@@ -106,7 +106,7 @@ Map<int, CalendarDailySummary<T>> summarizeCalendarMonth<T>(
   return result;
 }
 
-/// Clamps credit card repayment day to month length (R7 / ASYM-CD-01c).
+/// Clamps credit card repayment day to month length (docs/modules/calendar.md R5).
 /// -2 means end of month (月底).
 int clampRepaymentDay(int repaymentDay, int year, int month) {
   final lastDay = DateTime(year, month + 1, 0).day;
@@ -117,7 +117,7 @@ int clampRepaymentDay(int repaymentDay, int year, int month) {
 }
 
 /// Resolves all credit card repayment days falling in calendar `(year, month)`
-/// from `credit_info` or `extra_info` JSON (`R7` / `P-09`).
+/// from `credit_info` or `extra_info` JSON (`docs/modules/calendar.md` R5 / `P-09`).
 ///
 /// Supports fixed monthly repayment days (`1..30` or `-2` end-of-month, clamped
 /// to short months) and offset mode (`repayment_day_after_bd == true`,

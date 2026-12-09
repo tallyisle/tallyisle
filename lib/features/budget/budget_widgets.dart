@@ -617,7 +617,7 @@ class _BudgetSummaryCardState extends ConsumerState<BudgetSummaryCard> {
   }
 }
 
-/// Real-time budget hint displayed in the record editor above the keyboard (F-006 R2, R4, R6).
+/// Real-time budget hint displayed in the record editor above the keyboard (docs/modules/budget.md R2, R4, R6).
 class RecordBudgetHintBar extends ConsumerWidget {
   const RecordBudgetHintBar({
     super.key,

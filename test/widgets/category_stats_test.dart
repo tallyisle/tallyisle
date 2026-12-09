@@ -158,7 +158,7 @@ void main() {
       // 150.00 / 158.00 = 94.94%
       expect(find.text('¥150.00'), findsOneWidget);
 
-      // Verify Uncategorized fallback closing row (ASYM-CAT-01) without internal jargon
+      // Verify Uncategorized fallback closing row (docs/modules/category-stats.md R4) without internal jargon
       expect(
         find.byKey(const Key('category-row-uncategorized')),
         findsOneWidget,

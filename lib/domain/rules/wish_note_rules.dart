@@ -2,7 +2,7 @@ import '../../core/failure.dart';
 import '../../core/money.dart';
 
 // ============================================================================
-// F-014 心愿单 (Wish List) 领域规则
+// docs/modules/wish-and-note.md R1..R4 心愿单 (Wish List) 领域规则
 // ============================================================================
 
 const int maxWishContentLength = 100;
@@ -67,7 +67,7 @@ final class ValidatedWishInput {
   final int? sort;
 }
 
-/// Validates and normalizes wish input fields (R1, R3, CE-WN-01).
+/// Validates and normalizes wish input fields (docs/modules/wish-and-note.md R1, R3, R6).
 ValidatedWishInput validateWishInput({
   required String content,
   required Money value,
@@ -404,7 +404,7 @@ List<T> sortWishes<T>(
 }
 
 // ============================================================================
-// F-015 便签与回收站 (Notes & Recycle Bin) 领域规则
+// docs/modules/wish-and-note.md R5, R6 便签与回收站 (Notes & Recycle Bin) 领域规则
 // ============================================================================
 
 const int maxNoteTitleLength = 100;

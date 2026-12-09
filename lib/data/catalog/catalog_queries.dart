@@ -3,13 +3,13 @@ import 'package:drift/drift.dart';
 import '../../domain/model/codes.dart';
 import '../db/database.dart';
 
-/// Read side queries for account books, categories, and tags (F-003, F-005, F-018).
+/// Read side queries for account books, categories, and tags (docs/modules/books-categories-tags.md R1..R6, R8).
 final class CatalogQueries {
   CatalogQueries(this.db);
   final AppDatabase db;
 
   // ---------------------------------------------------------------------------
-  // Books (F-003)
+  // Books (docs/modules/books-categories-tags.md R1, R2)
   // ---------------------------------------------------------------------------
 
   Stream<int> watchCurrentBookId() =>
@@ -61,7 +61,7 @@ final class CatalogQueries {
   }
 
   // ---------------------------------------------------------------------------
-  // Categories (F-005)
+  // Categories (docs/modules/books-categories-tags.md R3, R4, R6)
   // ---------------------------------------------------------------------------
 
   Stream<List<RecordCategory>> watchCategories(int bookId) =>
@@ -180,7 +180,7 @@ final class CatalogQueries {
   }
 
   // ---------------------------------------------------------------------------
-  // Tags (F-018)
+  // Tags (docs/modules/books-categories-tags.md R5, R8)
   // ---------------------------------------------------------------------------
 
   Stream<List<Tag>> watchTags() =>

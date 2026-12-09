@@ -7,7 +7,7 @@ import '../../domain/rules/asset_overview.dart';
 import '../../domain/rules/asset_trend.dart';
 import '../db/database.dart';
 
-/// Data access queries for the asset trend module (F-030 / docs/modules/asset-trend.md).
+/// Data access queries for the asset trend module (docs/modules/asset-trend.md R1).
 final class AssetTrendQueries {
   AssetTrendQueries(this.db);
   final AppDatabase db;
@@ -44,7 +44,7 @@ final class AssetTrendQueries {
         ]),
       );
 
-  /// All records with positive timestamps across all books (SQL-AT-10).
+  /// All records with positive timestamps across all books (docs/modules/asset-trend.md R4).
   Stream<List<TrendRecord>> watchTrendRecords() {
     return (db.select(db.records)
           ..where((t) => t.recordTime.isBiggerThanValue(0))

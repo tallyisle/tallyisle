@@ -9,7 +9,7 @@ import 'url_scheme_page.dart';
 
 /// Multi-tab hub consolidating URL Scheme (`快捷链接`), MCP Server (`MCP 服务`),
 /// and on Android / HarmonyOS, Home-Screen Widgets (`桌面小组件`)
-/// (`F-033`, `F-034`, `F-039`).
+/// (`docs/modules/url-scheme-widgets.md` R1..R5; `docs/modules/mcp-server.md` R1..R3).
 class ExternalIntegrationHubPage extends ConsumerStatefulWidget {
   const ExternalIntegrationHubPage({
     super.key,

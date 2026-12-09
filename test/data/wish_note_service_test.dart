@@ -26,7 +26,7 @@ void main() {
     await db.close();
   });
 
-  group('WishService (F-014, ADR-009)', () {
+  group('WishService (docs/modules/wish-and-note.md R1..R4, ADR-009)', () {
     test(
       'creates UUID wishes, maintains realizedDate invariant (0 when unrealized), summarizes BigInt totals, and deletes physically',
       () async {
@@ -141,7 +141,7 @@ void main() {
     );
   });
 
-  group('NoteService (F-015, ADR-009)', () {
+  group('NoteService (docs/modules/wish-and-note.md R5, R6, ADR-009)', () {
     test(
       'CRUD, case-insensitive search, moveToTrash, restoreFromTrash, deletePermanently, and emptyTrash isolation',
       () async {
@@ -156,7 +156,7 @@ void main() {
           title: null,
           content: 'Weekly Grocery: Milk & Bread',
         );
-        // Simulate legacy imported active note with trashTime == -1 (CE-WN-01)
+        // Simulate legacy imported active note with trashTime == -1 (docs/modules/wish-and-note.md R3, R6)
         final legacyId = await db
             .into(db.notes)
             .insert(

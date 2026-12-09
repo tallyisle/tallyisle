@@ -162,7 +162,7 @@ void main() {
   );
 
   test(
-    'ASYM-01: manually deleting an imported bill before undoBatch never double-refunds balance',
+    'docs/modules/csv-excel.md R7: manually deleting an imported bill before undoBatch never double-refunds balance',
     () async {
       final (db, ledger, csvService, batchQueries) = await openTestEnv();
       final cashId = await ledger.createAsset(
@@ -216,7 +216,7 @@ void main() {
   );
 
   test(
-    'ASYM-02: 模板 v3 transfer fee child (type=12, parent+1ms) binds platformId and reverses symmetrically',
+    'docs/modules/csv-excel.md R5, R7: 模板 v3 transfer fee child (type=12, parent+1ms) binds platformId and reverses symmetrically',
     () async {
       final (db, ledger, csvService, _) = await openTestEnv();
       final cardId = await ledger.createAsset(
@@ -291,7 +291,7 @@ void main() {
   );
 
   test(
-    'ASYM-03: cross-currency transfer & foreign-currency bill undo symmetrically using stored CurrencySnapshot',
+    'docs/modules/csv-excel.md R6, R7: cross-currency transfer & foreign-currency bill undo symmetrically using stored CurrencySnapshot',
     () async {
       final (db, ledger, csvService, _) = await openTestEnv();
       await db

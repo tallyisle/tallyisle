@@ -282,8 +282,8 @@ final class LedgerService {
           ? draft.toAssetId
           : noRef;
 
-      // L-08: Guard edits to parent bills that already have linked refunds or
-      // reimbursements (type/currency lock + minimum net >= total settled).
+      // Guard edits to parent bills that already have linked refunds or
+      // reimbursements (docs/modules/core-ledger-flow.md R3..R6).
       final oldRel = old == null ? null : RecordRelations.parse(old.relInfo);
       final hasLinkedRefunds = oldRel?.refunds?.children.isNotEmpty == true;
       final hasLinkedReimbursements =
@@ -339,8 +339,8 @@ final class LedgerService {
         }
       }
 
-      // L-07: Preserve historical FX `bm` when editing non-amount fields, and
-      // ensure foreign-currency bills always carry a valid CurrencySnapshot.
+      // Preserve historical FX `bm` on non-amount edits and ensure foreign
+      // bills carry CurrencySnapshot (docs/modules/record-entry.md R4).
       final effectiveExtra = RecordExtra(draft.extra.raw);
       final primaryAssetId = draft.type == RecordType.transfer
           ? canonicalToAssetId
@@ -662,7 +662,7 @@ final class LedgerService {
             feeFromTarget: draft.feeFromTarget,
             parentId: id,
           );
-        // L-03: Attach FX snapshot when the fee-paying account is foreign.
+        // Foreign fee account FX (docs/modules/core-ledger-flow.md R4, R5).
         final payerCurrency = await _currencyOfAsset(payer);
         final feeExtra = RecordExtra();
         if (payerCurrency != baseCurrency) {
@@ -732,8 +732,8 @@ final class LedgerService {
               old.recordCatId != draft.categoryId ||
               old.excludeBudget != draft.excludeBudget ||
               old.excludeExIn != draft.excludeExIn)) {
-        // L-08: Cascade parent book/category/stat-exclusion flags to linked
-        // refund and reimbursement children.
+        // Cascade parent book/category/stat-exclusion flags to linked
+        // refund and reimbursement children (docs/modules/core-ledger-flow.md R3..R6).
         for (final childId in _childIds(relations)) {
           await (db.update(
             db.records,
@@ -1256,7 +1256,7 @@ final class LedgerService {
         }
       }
 
-      // L-03 & P1-4: Attach signed FX snapshot on foreign-currency refund child
+      // docs/modules/core-ledger-flow.md R4, R5 & P1-4: Attach signed FX snapshot on foreign-currency refund child
       // and populate LinkedBill foreign currency fields anchored to origin's
       // historical base rate with 100% tail cap.
       final originSnap = RecordExtra.parse(origin.extraInfo).currency;
@@ -1474,7 +1474,7 @@ final class LedgerService {
       }
     }
 
-    // L-03 & P1-4: Attach FX snapshot on foreign-currency reimbursement receipt
+    // docs/modules/core-ledger-flow.md R4, R5 & P1-4: Attach FX snapshot on foreign-currency reimbursement receipt
     // and populate LinkedBill foreign currency fields anchored to origin's
     // historical base rate with 100% tail cap.
     final originSnap = RecordExtra.parse(origin.extraInfo).currency;
@@ -1604,7 +1604,7 @@ final class LedgerService {
         }
       }
 
-      // L-03: Attach FX snapshot on foreign-currency settled bill and scale
+      // docs/modules/core-ledger-flow.md R4, R5: Attach FX snapshot on foreign-currency settled bill and scale
       // remaining FX snapshot on partial settlement.
       CurrencySnapshot? settledSnap;
       RateTable? rates;

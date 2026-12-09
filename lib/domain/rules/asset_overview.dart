@@ -18,7 +18,7 @@ final class RateTable {
   /// Builds a [RateTable] from `currency` table rows, accepting any currency
   /// (regardless of `enable`) that carries a valid decimal `rate_to_anchor`.
   /// Non-positive rates remain in the table so read-side [convert] honours
-  /// `DR-AST-04` (`0`), while write-side [hasValidPositiveRate],
+  /// `docs/modules/asset-overview.md` R3 (`0`), while write-side [hasValidPositiveRate],
   /// [requireValidRate], and [convertStrict] reject missing, corrupt, and
   /// `<= 0` rates explicitly.
   factory RateTable.usable(
@@ -108,7 +108,7 @@ final class RateTable {
 
   /// Converts [minor] from [from] to [to] with HALF_UP to 2 decimals.
   /// Same/blank currency or a missing rate falls back to 1:1 and is reported
-  /// through [missing]; a non-positive source rate yields 0 (DR-AST-04).
+  /// through [missing]; a non-positive source rate yields 0 (docs/modules/asset-overview.md R3).
   BigInt convert(
     BigInt minor,
     String? from,
@@ -135,7 +135,7 @@ final class RateTable {
   }
 }
 
-/// P-02 (AO-F01): currency codes are compared trimmed and upper-cased.
+/// P-02 (docs/modules/asset-overview.md R3): currency codes are compared trimmed and upper-cased.
 String? normalizeCurrency(String? code) {
   final c = code?.trim().toUpperCase();
   return c == null || c.isEmpty ? null : c;

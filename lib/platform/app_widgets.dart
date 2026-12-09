@@ -7,7 +7,7 @@ import 'files.dart';
 
 const String automationChannelName = 'com.tallyisle/automation';
 
-/// Supported Android home-screen widgets / HarmonyOS service cards (`F-034`).
+/// Supported Android home-screen widgets / HarmonyOS service cards (`docs/modules/url-scheme-widgets.md` R4, R5).
 enum DesktopWidgetKind {
   quickAdd('quick_add', '快捷记账', '1×1'),
   monthSummary('month_summary', '月度收支概览', '2×2'),
@@ -30,7 +30,7 @@ enum DesktopWidgetKind {
   }
 }
 
-/// Exact integer-minor snapshot rendered by Android desktop `AppWidgetProvider`s (`F-034`).
+/// Exact integer-minor snapshot rendered by Android desktop `AppWidgetProvider`s (`docs/modules/url-scheme-widgets.md` R4, R5).
 ///
 /// Uses `BigInt` minor units and `Money.minor(...).decimal` exclusively — zero `double` (`ADR-011`).
 final class WidgetSnapshotPayload {
@@ -171,7 +171,7 @@ final class WidgetSnapshotPayload {
   );
 }
 
-/// Platform boundary for Android home-screen `AppWidget` rendering & pinning (`ADR-008`, `F-034`).
+/// Platform boundary for Android home-screen `AppWidget` rendering & pinning (`ADR-008`, `docs/modules/url-scheme-widgets.md` R4, R5).
 abstract interface class AppWidgetBridge {
   Capability get capability;
 

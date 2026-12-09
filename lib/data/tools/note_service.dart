@@ -8,7 +8,7 @@ import '../../domain/rules/wish_note_rules.dart';
 import '../db/database.dart';
 import '../db/failures.dart';
 
-/// Data access & idempotent write boundary for Notes & Recycle Bin (`F-015`, ADR-009).
+/// Data access & idempotent write boundary for Notes & Recycle Bin (`docs/modules/wish-and-note.md` R5, R6, ADR-009).
 final class NoteService {
   NoteService(this.db);
   final AppDatabase db;

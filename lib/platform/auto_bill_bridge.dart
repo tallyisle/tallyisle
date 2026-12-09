@@ -19,7 +19,7 @@ const String notificationListenerDisabledLabel = '未开启';
 const String overlayGrantedLabel = '已授权';
 const String overlayDeniedLabel = '未授权';
 
-/// Honest Android `AccessibilityService` status snapshot (`ADR-008`, `F-020`).
+/// Honest Android `AccessibilityService` status snapshot (`ADR-008`, `docs/modules/auto-bill-ocr.md` R1, R2).
 final class AccessibilityBridgeStatus {
   const AccessibilityBridgeStatus({
     required this.supported,
@@ -139,7 +139,7 @@ const String captureChannelNotification = 'notification';
 const String captureChannelAccessibility = 'accessibility';
 const String captureChannelAppIntent = 'app_intent';
 
-/// Raw payment notification/window text captured natively (`F-020`).
+/// Raw payment notification/window text captured natively (`docs/modules/auto-bill-ocr.md` R1, R2).
 final class CapturedPaymentEvent {
   const CapturedPaymentEvent({
     required this.packageName,
@@ -541,8 +541,8 @@ final class OfflineOcrResult {
   final String text;
 }
 
-/// Platform boundary for external deep links (`F-033`), Android capture
-/// services (`F-020`), shares/shortcuts, prompt actions and offline OCR.
+/// Platform boundary for external deep links (`docs/modules/url-scheme-widgets.md` R1..R3), Android capture
+/// services (`docs/modules/auto-bill-ocr.md` R1, R2), shares/shortcuts, prompt actions and offline OCR.
 abstract interface class AutoBillBridge {
   Capability get capability;
 

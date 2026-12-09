@@ -97,7 +97,7 @@ final currentPeriodProvider = FutureProvider<BillingPeriod>((ref) async {
   return BillingPeriod.starting(now.year, now.month + offset, startDay);
 });
 
-/// Persistence service provider for System & Home Settings (`F-038`).
+/// Persistence service provider for System & Home Settings (`docs/modules/settings-and-health.md` R1..R6).
 final appSettingsServiceProvider = FutureProvider<AppSettingsService>((
   ref,
 ) async {
@@ -186,7 +186,7 @@ final rateTableProvider = FutureProvider<RateTable>((ref) async {
 
 /// Accounts visible in the current book: bound to it, or bound to no book
 /// for ordinary/credit accounts (`docs/modules/asset-overview.md` R1), and
-/// respecting `CE-DM-06` for debt accounts (`type == 4`).
+/// respecting `docs/modules/debt.md` R1 for debt accounts (`type == 4`).
 final bookAssetsProvider = FutureProvider<List<Asset>>((ref) async {
   final assets = await ref.watch(assetsProvider.future);
   final links = await ref.watch(assetBooksProvider.future);

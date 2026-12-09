@@ -6,7 +6,7 @@ import 'package:tallyisle/domain/rules/asset_overview.dart';
 
 BigInt y(num yuan) => BigInt.from((yuan * 100).round());
 
-/// Vectors: docs/modules/asset-overview.md §4 (02zu + 03zi) + R6 display prefs.
+/// Vectors: docs/modules/asset-overview.md §4 & R6 display prefs.
 void main() {
   final rates = RateTable({
     'CNY': '1',
@@ -101,7 +101,11 @@ void main() {
     expectDelta('A09', 0, 0);
     expectDelta('A10', 0, 0);
     expectDelta('A11', 0, 0);
-    expectDelta('A12', 800, 0); // AO-F01: " usd " normalised
+    expectDelta(
+      'A12',
+      800,
+      0,
+    ); // docs/modules/asset-overview.md R3: " usd " normalised
     expectDelta('A13', 0, 280);
     expectDelta('A14', 0, 400);
     expectDelta('A17', 1000, 0);

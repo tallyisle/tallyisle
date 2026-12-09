@@ -27,7 +27,7 @@ import '../db/seed.dart';
 
 const _uuid = Uuid();
 
-/// Write boundary for account books, categories, and tags (F-003, F-005, F-018).
+/// Write boundary for account books, categories, and tags (docs/modules/books-categories-tags.md R1..R6, R8).
 ///
 /// Every mutating command executes within an idempotent database transaction.
 final class CatalogService {
@@ -74,7 +74,7 @@ final class CatalogService {
   }
 
   // ---------------------------------------------------------------------------
-  // Books (F-003)
+  // Books (docs/modules/books-categories-tags.md R1, R2)
   // ---------------------------------------------------------------------------
 
   /// Creates a new book and copies the 16 preset categories into it.
@@ -393,7 +393,7 @@ final class CatalogService {
   }, (_) {});
 
   // ---------------------------------------------------------------------------
-  // Categories (F-005)
+  // Categories (docs/modules/books-categories-tags.md R3, R4, R6)
   // ---------------------------------------------------------------------------
 
   /// Creates a top-level (parentCatId = -1) or secondary category.
@@ -1068,7 +1068,7 @@ final class CatalogService {
   }
 
   // ---------------------------------------------------------------------------
-  // Tags (F-018)
+  // Tags (docs/modules/books-categories-tags.md R5, R8)
   // ---------------------------------------------------------------------------
 
   /// Creates a tag or tag group. Returns the generated tagId (UUID).

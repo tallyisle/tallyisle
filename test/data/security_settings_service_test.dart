@@ -33,271 +33,286 @@ void main() {
     await db.close();
   });
 
-  group('AppLockService & BiometricAuthenticator (F-024, ADR-008, ADR-009)', () {
-    test(
-      'stores salted PBKDF2 hash without plaintext PIN, enforces persistent 5-failure 30s cooldown, and supports ADR-009 idempotency',
-      () async {
-        final bio = InMemoryBiometricAuthenticator();
-        final svc = AppLockService(db, authenticator: bio);
+  group(
+    'AppLockService & BiometricAuthenticator (docs/modules/app-lock.md R1, R4, R5, ADR-008, ADR-009)',
+    () {
+      test(
+        'stores salted PBKDF2 hash without plaintext PIN, enforces persistent 5-failure 30s cooldown, and supports ADR-009 idempotency',
+        () async {
+          final bio = InMemoryBiometricAuthenticator();
+          final svc = AppLockService(db, authenticator: bio);
 
-        final enabledCmd = nextCmd();
-        final cfg = await svc.enableAppLock(
-          commandId: enabledCmd,
-          pin: '2580',
-          biometricEnabled: true,
-          timeoutSeconds: 30,
-        );
-        expect(cfg.isConfigured, isTrue);
-        expect(cfg.pinLength, 4);
-        expect(cfg.biometricEnabled, isTrue);
-        expect(cfg.timeoutSeconds, 30);
-
-        final replayCfg = await svc.enableAppLock(
-          commandId: enabledCmd,
-          pin: '2580',
-          biometricEnabled: true,
-          timeoutSeconds: 30,
-        );
-        expect(replayCfg, cfg);
-        await expectLater(
-          svc.enableAppLock(
+          final enabledCmd = nextCmd();
+          final cfg = await svc.enableAppLock(
             commandId: enabledCmd,
-            pin: '9999',
+            pin: '2580',
             biometricEnabled: true,
             timeoutSeconds: 30,
-          ),
-          throwsA(
-            isA<Failure>().having((f) => f.code, 'code', FailureCode.conflict),
-          ),
-        );
+          );
+          expect(cfg.isConfigured, isTrue);
+          expect(cfg.pinLength, 4);
+          expect(cfg.biometricEnabled, isTrue);
+          expect(cfg.timeoutSeconds, 30);
 
-        final rawPref = await (db.select(
-          db.preferences,
-        )..where((t) => t.key.equals(appLockPreferenceKey))).getSingle();
-        expect(rawPref.value.contains('2580'), isFalse);
-
-        // 5 failed attempts via changePin / verifyPin persist cooldown even when changePin throws!
-        for (var i = 0; i < 4; i++) {
+          final replayCfg = await svc.enableAppLock(
+            commandId: enabledCmd,
+            pin: '2580',
+            biometricEnabled: true,
+            timeoutSeconds: 30,
+          );
+          expect(replayCfg, cfg);
           await expectLater(
-            svc.changePin(
-              commandId: nextCmd(),
-              currentPin: '0000',
-              newPin: '123456',
+            svc.enableAppLock(
+              commandId: enabledCmd,
+              pin: '9999',
+              biometricEnabled: true,
+              timeoutSeconds: 30,
             ),
             throwsA(
               isA<Failure>().having(
                 (f) => f.code,
                 'code',
-                FailureCode.authRequired,
+                FailureCode.conflict,
               ),
             ),
           );
-        }
-        final fifth = await svc.verifyPin('1111');
-        expect(fifth.lockedOut, isTrue);
-        expect(fifth.remainingCooldownSeconds, 30);
 
-        final reloaded = await svc.getConfig();
-        expect(reloaded.isCoolingDownAt(fakeNowMs + 10000), isTrue);
+          final rawPref = await (db.select(
+            db.preferences,
+          )..where((t) => t.key.equals(appLockPreferenceKey))).getSingle();
+          expect(rawPref.value.contains('2580'), isFalse);
 
-        final blocked = await svc.verifyPin('2580');
-        expect(blocked.matched, isFalse);
-        expect(blocked.lockedOut, isTrue);
-
-        fakeNowMs += 31000;
-        final changed = await svc.changePin(
-          commandId: nextCmd(),
-          currentPin: '2580',
-          newPin: '654321',
-        );
-        expect(changed.pinLength, 6);
-        expect((await svc.verifyPin('654321')).matched, isTrue);
-
-        await svc.verifyPin('000000');
-        expect((await svc.getConfig()).failedAttempts, 1);
-        final bioRes = await svc.authenticateWithBiometrics();
-        expect(bioRes.isAuthenticated, isTrue);
-        expect((await svc.getConfig()).failedAttempts, 0);
-
-        await svc.disableAppLock(commandId: nextCmd(), currentPin: '654321');
-        expect((await svc.getConfig()).isConfigured, isFalse);
-      },
-    );
-
-    test(
-      'MethodChannelBiometricAuthenticator wire protocol & UnsupportedBiometricAuthenticator fallback (ADR-008)',
-      () async {
-        const channel = MethodChannel('com.tallyisle/biometrics_test');
-        final messenger =
-            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-
-        messenger.setMockMethodCallHandler(channel, (call) async {
-          if (call.method == 'checkAvailability') {
-            return <String, Object?>{
-              'status': 'available',
-              'reason': '已就绪',
-              'deviceSecure': true,
-            };
-          }
-          if (call.method == 'authenticate') {
-            final args = call.arguments as Map<Object?, Object?>;
-            expect(args['title'], isNotEmpty);
-            return <String, Object?>{
-              'outcome': 'authenticated',
-              'message': '验证通过',
-            };
-          }
-          return null;
-        });
-
-        final mcAuth = MethodChannelBiometricAuthenticator(channel: channel);
-        final avail = await mcAuth.checkAvailability();
-        expect(avail.canAuthenticate, isTrue);
-        expect(avail.deviceSecure, isTrue);
-        final res = await mcAuth.authenticate();
-        expect(res.isAuthenticated, isTrue);
-
-        const unsupported = UnsupportedBiometricAuthenticator();
-        expect(
-          (await unsupported.checkAvailability()).canAuthenticate,
-          isFalse,
-        );
-        expect(
-          (await unsupported.authenticate()).outcome,
-          BiometricAuthOutcome.unsupportedPlatform,
-        );
-      },
-    );
-
-    test(
-      'createBiometricAuthenticator wires Android, iOS, macOS, and HarmonyOS to MethodChannel while keeping Windows and Linux unsupported',
-      () async {
-        addTearDown(() => debugDefaultTargetPlatformOverride = null);
-
-        for (final (platform, expectedToken)
-            in const <(TargetPlatform, String)>[
-              (TargetPlatform.android, 'Android'),
-              (TargetPlatform.iOS, 'iOS'),
-              (TargetPlatform.macOS, 'macOS'),
-            ]) {
-          debugDefaultTargetPlatformOverride = platform;
-          final auth = createBiometricAuthenticator();
-          expect(auth, isA<MethodChannelBiometricAuthenticator>());
-          expect(auth.capability.state, CapabilityState.available);
-          expect(auth.capability.reason, contains(expectedToken));
-        }
-
-        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-        final ohosAuth = createBiometricAuthenticator(isOhosOverride: true);
-        expect(ohosAuth, isA<MethodChannelBiometricAuthenticator>());
-        expect(ohosAuth.capability.reason, contains('HarmonyOS'));
-
-        for (final desktopUnsupported in const <TargetPlatform>[
-          TargetPlatform.windows,
-          TargetPlatform.linux,
-          TargetPlatform.fuchsia,
-        ]) {
-          debugDefaultTargetPlatformOverride = desktopUnsupported;
-          final auth = createBiometricAuthenticator();
-          expect(auth, isA<UnsupportedBiometricAuthenticator>());
-          expect(auth.capability.state, CapabilityState.unsupported);
-          final avail = await auth.checkAvailability();
-          expect(avail.status, BiometricAvailabilityStatus.unsupportedPlatform);
-        }
-
-        // Verify exhaustive status/outcome mapping & exception resilience.
-        const edgeChannel = MethodChannel('com.tallyisle/biometrics_edge_test');
-        final messenger =
-            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-        addTearDown(
-          () => messenger.setMockMethodCallHandler(edgeChannel, null),
-        );
-
-        Object? nextReply;
-        PlatformException? nextError;
-        messenger.setMockMethodCallHandler(edgeChannel, (call) async {
-          if (nextError case final err?) {
-            throw err;
-          }
-          return nextReply;
-        });
-
-        final edgeAuth = MethodChannelBiometricAuthenticator(
-          channel: edgeChannel,
-        );
-
-        // MissingPluginException when handler not mounted
-        messenger.setMockMethodCallHandler(edgeChannel, null);
-        expect(
-          (await edgeAuth.checkAvailability()).status,
-          BiometricAvailabilityStatus.unsupportedPlatform,
-        );
-        expect(
-          (await edgeAuth.authenticate()).outcome,
-          BiometricAuthOutcome.unsupportedPlatform,
-        );
-        await edgeAuth.cancelAuthentication();
-
-        // Re-mount handler for status, outcome, null, and PlatformException paths
-        messenger.setMockMethodCallHandler(edgeChannel, (call) async {
-          if (nextError case final err?) {
-            throw err;
-          }
-          return nextReply;
-        });
-
-        for (final (wire, expected)
-            in const <(String, BiometricAvailabilityStatus)>[
-              ('available', BiometricAvailabilityStatus.available),
-              ('notEnrolled', BiometricAvailabilityStatus.notEnrolled),
-              ('noHardware', BiometricAvailabilityStatus.noHardware),
-              (
-                'temporarilyUnavailable',
-                BiometricAvailabilityStatus.temporarilyUnavailable,
+          // 5 failed attempts via changePin / verifyPin persist cooldown even when changePin throws!
+          for (var i = 0; i < 4; i++) {
+            await expectLater(
+              svc.changePin(
+                commandId: nextCmd(),
+                currentPin: '0000',
+                newPin: '123456',
               ),
-              ('unknown_code', BiometricAvailabilityStatus.unsupportedPlatform),
-            ]) {
-          nextReply = <String, Object?>{'status': wire, 'reason': 'r'};
-          expect((await edgeAuth.checkAvailability()).status, expected);
-        }
+              throwsA(
+                isA<Failure>().having(
+                  (f) => f.code,
+                  'code',
+                  FailureCode.authRequired,
+                ),
+              ),
+            );
+          }
+          final fifth = await svc.verifyPin('1111');
+          expect(fifth.lockedOut, isTrue);
+          expect(fifth.remainingCooldownSeconds, 30);
 
-        nextReply = null;
-        expect(
-          (await edgeAuth.checkAvailability()).status,
-          BiometricAvailabilityStatus.unsupportedPlatform,
-        );
-        expect(
-          (await edgeAuth.authenticate()).outcome,
-          BiometricAuthOutcome.failed,
-        );
+          final reloaded = await svc.getConfig();
+          expect(reloaded.isCoolingDownAt(fakeNowMs + 10000), isTrue);
 
-        for (final (wire, expected) in const <(String, BiometricAuthOutcome)>[
-          ('authenticated', BiometricAuthOutcome.authenticated),
-          ('cancelled', BiometricAuthOutcome.cancelled),
-          ('lockout', BiometricAuthOutcome.lockout),
-          ('unavailable', BiometricAuthOutcome.unavailable),
-          ('unsupported', BiometricAuthOutcome.unsupportedPlatform),
-          ('failed', BiometricAuthOutcome.failed),
-          ('unexpected', BiometricAuthOutcome.failed),
-        ]) {
-          nextReply = <String, Object?>{'outcome': wire, 'message': 'm'};
-          expect((await edgeAuth.authenticate()).outcome, expected);
-        }
+          final blocked = await svc.verifyPin('2580');
+          expect(blocked.matched, isFalse);
+          expect(blocked.lockedOut, isTrue);
 
-        nextError = PlatformException(code: 'ERR', message: '原生异常');
-        expect(
-          (await edgeAuth.checkAvailability()).status,
-          BiometricAvailabilityStatus.temporarilyUnavailable,
-        );
-        expect(
-          (await edgeAuth.authenticate()).outcome,
-          BiometricAuthOutcome.unavailable,
-        );
-        await edgeAuth.cancelAuthentication();
-      },
-    );
-  });
+          fakeNowMs += 31000;
+          final changed = await svc.changePin(
+            commandId: nextCmd(),
+            currentPin: '2580',
+            newPin: '654321',
+          );
+          expect(changed.pinLength, 6);
+          expect((await svc.verifyPin('654321')).matched, isTrue);
+
+          await svc.verifyPin('000000');
+          expect((await svc.getConfig()).failedAttempts, 1);
+          final bioRes = await svc.authenticateWithBiometrics();
+          expect(bioRes.isAuthenticated, isTrue);
+          expect((await svc.getConfig()).failedAttempts, 0);
+
+          await svc.disableAppLock(commandId: nextCmd(), currentPin: '654321');
+          expect((await svc.getConfig()).isConfigured, isFalse);
+        },
+      );
+
+      test(
+        'MethodChannelBiometricAuthenticator wire protocol & UnsupportedBiometricAuthenticator fallback (ADR-008)',
+        () async {
+          const channel = MethodChannel('com.tallyisle/biometrics_test');
+          final messenger =
+              TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+          addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+          messenger.setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'checkAvailability') {
+              return <String, Object?>{
+                'status': 'available',
+                'reason': '已就绪',
+                'deviceSecure': true,
+              };
+            }
+            if (call.method == 'authenticate') {
+              final args = call.arguments as Map<Object?, Object?>;
+              expect(args['title'], isNotEmpty);
+              return <String, Object?>{
+                'outcome': 'authenticated',
+                'message': '验证通过',
+              };
+            }
+            return null;
+          });
+
+          final mcAuth = MethodChannelBiometricAuthenticator(channel: channel);
+          final avail = await mcAuth.checkAvailability();
+          expect(avail.canAuthenticate, isTrue);
+          expect(avail.deviceSecure, isTrue);
+          final res = await mcAuth.authenticate();
+          expect(res.isAuthenticated, isTrue);
+
+          const unsupported = UnsupportedBiometricAuthenticator();
+          expect(
+            (await unsupported.checkAvailability()).canAuthenticate,
+            isFalse,
+          );
+          expect(
+            (await unsupported.authenticate()).outcome,
+            BiometricAuthOutcome.unsupportedPlatform,
+          );
+        },
+      );
+
+      test(
+        'createBiometricAuthenticator wires Android, iOS, macOS, and HarmonyOS to MethodChannel while keeping Windows and Linux unsupported',
+        () async {
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+          for (final (platform, expectedToken)
+              in const <(TargetPlatform, String)>[
+                (TargetPlatform.android, 'Android'),
+                (TargetPlatform.iOS, 'iOS'),
+                (TargetPlatform.macOS, 'macOS'),
+              ]) {
+            debugDefaultTargetPlatformOverride = platform;
+            final auth = createBiometricAuthenticator();
+            expect(auth, isA<MethodChannelBiometricAuthenticator>());
+            expect(auth.capability.state, CapabilityState.available);
+            expect(auth.capability.reason, contains(expectedToken));
+          }
+
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          final ohosAuth = createBiometricAuthenticator(isOhosOverride: true);
+          expect(ohosAuth, isA<MethodChannelBiometricAuthenticator>());
+          expect(ohosAuth.capability.reason, contains('HarmonyOS'));
+
+          for (final desktopUnsupported in const <TargetPlatform>[
+            TargetPlatform.windows,
+            TargetPlatform.linux,
+            TargetPlatform.fuchsia,
+          ]) {
+            debugDefaultTargetPlatformOverride = desktopUnsupported;
+            final auth = createBiometricAuthenticator();
+            expect(auth, isA<UnsupportedBiometricAuthenticator>());
+            expect(auth.capability.state, CapabilityState.unsupported);
+            final avail = await auth.checkAvailability();
+            expect(
+              avail.status,
+              BiometricAvailabilityStatus.unsupportedPlatform,
+            );
+          }
+
+          // Verify exhaustive status/outcome mapping & exception resilience.
+          const edgeChannel = MethodChannel(
+            'com.tallyisle/biometrics_edge_test',
+          );
+          final messenger =
+              TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+          addTearDown(
+            () => messenger.setMockMethodCallHandler(edgeChannel, null),
+          );
+
+          Object? nextReply;
+          PlatformException? nextError;
+          messenger.setMockMethodCallHandler(edgeChannel, (call) async {
+            if (nextError case final err?) {
+              throw err;
+            }
+            return nextReply;
+          });
+
+          final edgeAuth = MethodChannelBiometricAuthenticator(
+            channel: edgeChannel,
+          );
+
+          // MissingPluginException when handler not mounted
+          messenger.setMockMethodCallHandler(edgeChannel, null);
+          expect(
+            (await edgeAuth.checkAvailability()).status,
+            BiometricAvailabilityStatus.unsupportedPlatform,
+          );
+          expect(
+            (await edgeAuth.authenticate()).outcome,
+            BiometricAuthOutcome.unsupportedPlatform,
+          );
+          await edgeAuth.cancelAuthentication();
+
+          // Re-mount handler for status, outcome, null, and PlatformException paths
+          messenger.setMockMethodCallHandler(edgeChannel, (call) async {
+            if (nextError case final err?) {
+              throw err;
+            }
+            return nextReply;
+          });
+
+          for (final (wire, expected)
+              in const <(String, BiometricAvailabilityStatus)>[
+                ('available', BiometricAvailabilityStatus.available),
+                ('notEnrolled', BiometricAvailabilityStatus.notEnrolled),
+                ('noHardware', BiometricAvailabilityStatus.noHardware),
+                (
+                  'temporarilyUnavailable',
+                  BiometricAvailabilityStatus.temporarilyUnavailable,
+                ),
+                (
+                  'unknown_code',
+                  BiometricAvailabilityStatus.unsupportedPlatform,
+                ),
+              ]) {
+            nextReply = <String, Object?>{'status': wire, 'reason': 'r'};
+            expect((await edgeAuth.checkAvailability()).status, expected);
+          }
+
+          nextReply = null;
+          expect(
+            (await edgeAuth.checkAvailability()).status,
+            BiometricAvailabilityStatus.unsupportedPlatform,
+          );
+          expect(
+            (await edgeAuth.authenticate()).outcome,
+            BiometricAuthOutcome.failed,
+          );
+
+          for (final (wire, expected) in const <(String, BiometricAuthOutcome)>[
+            ('authenticated', BiometricAuthOutcome.authenticated),
+            ('cancelled', BiometricAuthOutcome.cancelled),
+            ('lockout', BiometricAuthOutcome.lockout),
+            ('unavailable', BiometricAuthOutcome.unavailable),
+            ('unsupported', BiometricAuthOutcome.unsupportedPlatform),
+            ('failed', BiometricAuthOutcome.failed),
+            ('unexpected', BiometricAuthOutcome.failed),
+          ]) {
+            nextReply = <String, Object?>{'outcome': wire, 'message': 'm'};
+            expect((await edgeAuth.authenticate()).outcome, expected);
+          }
+
+          nextError = PlatformException(code: 'ERR', message: '原生异常');
+          expect(
+            (await edgeAuth.checkAvailability()).status,
+            BiometricAvailabilityStatus.temporarilyUnavailable,
+          );
+          expect(
+            (await edgeAuth.authenticate()).outcome,
+            BiometricAuthOutcome.unavailable,
+          );
+          await edgeAuth.cancelAuthentication();
+        },
+      );
+    },
+  );
 
   group('DataHealthService atomic check & repair (ADR-012, ADR-009)', () {
     test(
@@ -462,30 +477,33 @@ void main() {
     );
   });
 
-  group('AppSettingsService (F-038, ADR-009)', () {
-    test('persists, watches, and resets AppSettings idempotently', () async {
-      final svc = AppSettingsService(db);
-      expect(await svc.getSettings(), AppSettings.defaults);
+  group(
+    'AppSettingsService (docs/modules/settings-and-health.md R1..R6, ADR-009)',
+    () {
+      test('persists, watches, and resets AppSettings idempotently', () async {
+        final svc = AppSettingsService(db);
+        expect(await svc.getSettings(), AppSettings.defaults);
 
-      const custom = AppSettings(
-        showBalanceChangeRecordOnHome: true,
-        showHomeAssetSummaryBanner: false,
-        showHomeBudgetCard: true,
-        defaultRecordType: RecordType.income,
-        themeMode: AppThemeModePreference.dark,
-        themeSeedHex: '1565C0',
-      );
-      final saveCmd = nextCmd();
-      await svc.saveSettings(commandId: saveCmd, settings: custom);
-      expect(await svc.getSettings(), custom);
+        const custom = AppSettings(
+          showBalanceChangeRecordOnHome: true,
+          showHomeAssetSummaryBanner: false,
+          showHomeBudgetCard: true,
+          defaultRecordType: RecordType.income,
+          themeMode: AppThemeModePreference.dark,
+          themeSeedHex: '1565C0',
+        );
+        final saveCmd = nextCmd();
+        await svc.saveSettings(commandId: saveCmd, settings: custom);
+        expect(await svc.getSettings(), custom);
 
-      expect(
-        await svc.saveSettings(commandId: saveCmd, settings: custom),
-        custom,
-      );
+        expect(
+          await svc.saveSettings(commandId: saveCmd, settings: custom),
+          custom,
+        );
 
-      await svc.resetSettings(commandId: nextCmd());
-      expect(await svc.getSettings(), AppSettings.defaults);
-    });
-  });
+        await svc.resetSettings(commandId: nextCmd());
+        expect(await svc.getSettings(), AppSettings.defaults);
+      });
+    },
+  );
 }

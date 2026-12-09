@@ -139,7 +139,7 @@ void main() {
       await tester.tap(find.text('按月'));
       await settle(tester);
 
-      // Verify auto-calculated expected income == 120.00 (FD-2)!
+      // Verify auto-calculated expected income == 120.00 (docs/modules/fixed-deposit.md R2)!
       final expectedField = tester.widget<TextField>(
         find.byKey(const Key('deposit_expected_income_input')),
       );
@@ -244,7 +244,7 @@ void main() {
         '¥300.00',
       );
 
-      // Edit settled deposit remark -> syncs to linked income record (ASYM-FD-03)
+      // Edit settled deposit remark -> syncs to linked income record (docs/modules/fixed-deposit.md R4, R6)
       await tester.tap(find.byKey(Key('deposit_edit_${hostId}_0')));
       await settle(tester);
       expect(find.text('编辑定存备注'), findsOneWidget);

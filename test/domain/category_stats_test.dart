@@ -7,7 +7,7 @@ import 'package:tallyisle/domain/rules/billing_period.dart';
 import 'package:tallyisle/domain/rules/category_stats.dart';
 
 void main() {
-  group('CategoryStats Golden Vectors (docs/modules/category-stats.md §4 & 02zy §2)', () {
+  group('CategoryStats Golden Vectors (docs/modules/category-stats.md §4)', () {
     final period = BillingPeriod.starting(2026, 3, 15);
     final diningCat = const CategoryMeta(id: 100, name: '餐饮', parentCatId: -1);
     final mealSubCat = const CategoryMeta(
@@ -193,122 +193,132 @@ void main() {
       expect(res.flattenRows.first.ratioBasisPoints, 10000);
     });
 
-    test('3. F01 平铺比例最小反例: 有效分类 100 元，无分类记录 100 元', () {
-      final validBill = CategoryStatEntry(
-        recordId: 'v1',
-        accountBookId: 1,
-        recordTime: period.startMs + 1000,
-        type: RecordType.expense,
-        moneyMinor: BigInt.from(10000),
-        recordCatId: 400, // 居住
-      );
-      final uncatBill = CategoryStatEntry(
-        recordId: 'u1',
-        accountBookId: 1,
-        recordTime: period.startMs + 2000,
-        type: RecordType.expense,
-        moneyMinor: BigInt.from(10000),
-        recordCatId: -1, // 无分类
-      );
+    test(
+      '3. docs/modules/category-stats.md R5 平铺比例最小反例: 有效分类 100 元，无分类记录 100 元',
+      () {
+        final validBill = CategoryStatEntry(
+          recordId: 'v1',
+          accountBookId: 1,
+          recordTime: period.startMs + 1000,
+          type: RecordType.expense,
+          moneyMinor: BigInt.from(10000),
+          recordCatId: 400, // 居住
+        );
+        final uncatBill = CategoryStatEntry(
+          recordId: 'u1',
+          accountBookId: 1,
+          recordTime: period.startMs + 2000,
+          type: RecordType.expense,
+          moneyMinor: BigInt.from(10000),
+          recordCatId: -1, // 无分类
+        );
 
-      final res = aggregateCategoryStats(
-        entries: [validBill, uncatBill],
-        categories: catMap,
-        period: period,
-        dimension: StatDimension.expense,
-      );
+        final res = aggregateCategoryStats(
+          entries: [validBill, uncatBill],
+          categories: catMap,
+          period: period,
+          dimension: StatDimension.expense,
+        );
 
-      // Header is 200.00 元
-      expect(res.headerTotalMinor, BigInt.from(20000));
-      expect(res.headerCount, 2);
+        // Header is 200.00 元
+        expect(res.headerTotalMinor, BigInt.from(20000));
+        expect(res.headerCount, 2);
 
-      // First level ratio: 100 / 200 = 50.00% (5000 bp)
-      expect(res.firstLevelRows.length, 1);
-      expect(res.firstLevelRows.first.moneyMinor, BigInt.from(10000));
-      expect(res.firstLevelRows.first.ratioBasisPoints, 5000);
-      expect(res.firstLevelRows.first.ratioText, '50.00%');
+        // First level ratio: 100 / 200 = 50.00% (5000 bp)
+        expect(res.firstLevelRows.length, 1);
+        expect(res.firstLevelRows.first.moneyMinor, BigInt.from(10000));
+        expect(res.firstLevelRows.first.ratioBasisPoints, 5000);
+        expect(res.firstLevelRows.first.ratioText, '50.00%');
 
-      // Flatten denominator is only the retained valid category: 100.00 元 (NOT 200.00!)
-      expect(res.flattenDenominatorMinor, BigInt.from(10000));
-      expect(res.flattenRows.length, 1);
-      // Flatten ratio: 100 / 100 = 100.00% (10000 bp)
-      expect(res.flattenRows.first.ratioBasisPoints, 10000);
-      expect(res.flattenRows.first.ratioText, '100.00%');
+        // Flatten denominator is only the retained valid category: 100.00 元 (NOT 200.00!)
+        expect(res.flattenDenominatorMinor, BigInt.from(10000));
+        expect(res.flattenRows.length, 1);
+        // Flatten ratio: 100 / 100 = 100.00% (10000 bp)
+        expect(res.flattenRows.first.ratioBasisPoints, 10000);
+        expect(res.flattenRows.first.ratioText, '100.00%');
 
-      // Uncategorized closing row is present for closing book
-      expect(res.uncategorizedRow, isNotNull);
-      expect(res.uncategorizedRow!.moneyMinor, BigInt.from(10000));
-      expect(res.uncategorizedRow!.ratioBasisPoints, 5000);
-    });
+        // Uncategorized closing row is present for closing book
+        expect(res.uncategorizedRow, isNotNull);
+        expect(res.uncategorizedRow!.moneyMinor, BigInt.from(10000));
+        expect(res.uncategorizedRow!.ratioBasisPoints, 5000);
+      },
+    );
 
-    test('4. F01 完整收入平铺分母与比例: 工资 1000 元，直属居住 10 元，另 25 元未成行', () {
-      final salaryBill = CategoryStatEntry(
-        recordId: 's1',
-        accountBookId: 1,
-        recordTime: period.startMs + 1000,
-        type: RecordType.income,
-        moneyMinor: BigInt.from(100000),
-        recordCatId: 801, // 基本工资 (child of 800)
-      );
-      final livingBill = CategoryStatEntry(
-        recordId: 's2',
-        accountBookId: 1,
-        recordTime: period.startMs + 2000,
-        type: RecordType.income,
-        moneyMinor: BigInt.from(1000),
-        recordCatId: 400, // 居住 (direct parent)
-      );
-      final uncatIncome = CategoryStatEntry(
-        recordId: 's3',
-        accountBookId: 1,
-        recordTime: period.startMs + 3000,
-        type: RecordType.income,
-        moneyMinor: BigInt.from(2500),
-        recordCatId: -1, // 未成行
-      );
+    test(
+      '4. docs/modules/category-stats.md R5 完整收入平铺分母与比例: 工资 1000 元，直属居住 10 元，另 25 元未成行',
+      () {
+        final salaryBill = CategoryStatEntry(
+          recordId: 's1',
+          accountBookId: 1,
+          recordTime: period.startMs + 1000,
+          type: RecordType.income,
+          moneyMinor: BigInt.from(100000),
+          recordCatId: 801, // 基本工资 (child of 800)
+        );
+        final livingBill = CategoryStatEntry(
+          recordId: 's2',
+          accountBookId: 1,
+          recordTime: period.startMs + 2000,
+          type: RecordType.income,
+          moneyMinor: BigInt.from(1000),
+          recordCatId: 400, // 居住 (direct parent)
+        );
+        final uncatIncome = CategoryStatEntry(
+          recordId: 's3',
+          accountBookId: 1,
+          recordTime: period.startMs + 3000,
+          type: RecordType.income,
+          moneyMinor: BigInt.from(2500),
+          recordCatId: -1, // 未成行
+        );
 
-      final res = aggregateCategoryStats(
-        entries: [salaryBill, livingBill, uncatIncome],
-        categories: catMap,
-        period: period,
-        dimension: StatDimension.income,
-      );
+        final res = aggregateCategoryStats(
+          entries: [salaryBill, livingBill, uncatIncome],
+          categories: catMap,
+          period: period,
+          dimension: StatDimension.income,
+        );
 
-      // Header total: 1035.00 元
-      expect(res.headerTotalMinor, BigInt.from(103500));
-      expect(res.headerCount, 3);
+        // Header total: 1035.00 元
+        expect(res.headerTotalMinor, BigInt.from(103500));
+        expect(res.headerCount, 3);
 
-      // First-level rows:
-      // 工资 (800): 1000 / 1035 = 96.62% (9662 bp)
-      // 居住 (400): 10 / 1035 = 0.97% (97 bp)
-      expect(res.firstLevelRows.length, 2);
-      final row800 = res.firstLevelRows.firstWhere((r) => r.categoryId == 800);
-      final row400 = res.firstLevelRows.firstWhere((r) => r.categoryId == 400);
+        // First-level rows:
+        // 工资 (800): 1000 / 1035 = 96.62% (9662 bp)
+        // 居住 (400): 10 / 1035 = 0.97% (97 bp)
+        expect(res.firstLevelRows.length, 2);
+        final row800 = res.firstLevelRows.firstWhere(
+          (r) => r.categoryId == 800,
+        );
+        final row400 = res.firstLevelRows.firstWhere(
+          (r) => r.categoryId == 400,
+        );
 
-      expect(row800.moneyMinor, BigInt.from(100000));
-      expect(row800.ratioBasisPoints, 9662);
-      expect(row800.ratioText, '96.62%');
+        expect(row800.moneyMinor, BigInt.from(100000));
+        expect(row800.ratioBasisPoints, 9662);
+        expect(row800.ratioText, '96.62%');
 
-      expect(row400.moneyMinor, BigInt.from(1000));
-      expect(row400.ratioBasisPoints, 97);
-      expect(row400.ratioText, '0.97%');
+        expect(row400.moneyMinor, BigInt.from(1000));
+        expect(row400.ratioBasisPoints, 97);
+        expect(row400.ratioText, '0.97%');
 
-      // Flatten denominator: 1000 + 10 = 1010.00 元
-      expect(res.flattenDenominatorMinor, BigInt.from(101000));
-      expect(res.flattenRows.length, 2);
+        // Flatten denominator: 1000 + 10 = 1010.00 元
+        expect(res.flattenDenominatorMinor, BigInt.from(101000));
+        expect(res.flattenRows.length, 2);
 
-      // Flatten ratios:
-      // 工资: 1000 / 1010 = 99.01% (9901 bp)
-      // 居住: 10 / 1010 = 0.99% (99 bp)
-      final flSalary = res.flattenRows.firstWhere((r) => r.categoryId == 801);
-      final flLiving = res.flattenRows.firstWhere((r) => r.categoryId == 400);
+        // Flatten ratios:
+        // 工资: 1000 / 1010 = 99.01% (9901 bp)
+        // 居住: 10 / 1010 = 0.99% (99 bp)
+        final flSalary = res.flattenRows.firstWhere((r) => r.categoryId == 801);
+        final flLiving = res.flattenRows.firstWhere((r) => r.categoryId == 400);
 
-      expect(flSalary.ratioBasisPoints, 9901);
-      expect(flSalary.ratioText, '99.01%');
+        expect(flSalary.ratioBasisPoints, 9901);
+        expect(flSalary.ratioText, '99.01%');
 
-      expect(flLiving.ratioBasisPoints, 99);
-      expect(flLiving.ratioText, '0.99%');
-    });
+        expect(flLiving.ratioBasisPoints, 99);
+        expect(flLiving.ratioText, '0.99%');
+      },
+    );
 
     test('5. 已知支出子集平铺分母 470 元与比例 (42.55/25.53/12.77/9.57/6.38/3.19/0%)', () {
       final entries = <CategoryStatEntry>[
@@ -574,54 +584,57 @@ void main() {
       expect(resFuture.dailyAverageMinor, BigInt.zero);
     });
 
-    test('9. R7 Tukey IQR 异常值平滑截顶 (02zt §6.2: 15,30,45,60,72,120,500)', () {
-      final amounts = [1500, 3000, 4500, 6000, 7200, 12000, 50000];
-      final buckets = <TrendBucket>[];
-      final baseDate = DateTime(2026, 3, 15);
+    test(
+      '9. R7 Tukey IQR 异常值平滑截顶 (docs/modules/category-stats.md R6: 15,30,45,60,72,120,500)',
+      () {
+        final amounts = [1500, 3000, 4500, 6000, 7200, 12000, 50000];
+        final buckets = <TrendBucket>[];
+        final baseDate = DateTime(2026, 3, 15);
 
-      for (var i = 0; i < amounts.length; i++) {
-        final d = baseDate.add(Duration(days: i));
-        buckets.add(
-          TrendBucket(
-            label: '${d.month}-${d.day}',
-            startDate: d,
-            endDate: d.add(const Duration(days: 1)),
-            actualMinor: BigInt.from(amounts[i]),
-            displayMinor: BigInt.from(amounts[i]),
-          ),
+        for (var i = 0; i < amounts.length; i++) {
+          final d = baseDate.add(Duration(days: i));
+          buckets.add(
+            TrendBucket(
+              label: '${d.month}-${d.day}',
+              startDate: d,
+              endDate: d.add(const Duration(days: 1)),
+              actualMinor: BigInt.from(amounts[i]),
+              displayMinor: BigInt.from(amounts[i]),
+            ),
+          );
+        }
+
+        // Test primary mode (k = 1.5): Q1 = 30, Q3 = 120, IQR = 90, median = 60
+        // upperFence = 120 + 1.5 * 90 = 255. Outlier 500 > 255 truncated to median 60
+        final smoothedPrimary = applyTukeySmoothing(
+          buckets,
+          OutlierSmoothing.primary,
         );
-      }
+        expect(smoothedPrimary.length, 7);
+        expect(smoothedPrimary.last.isOutlier, isTrue);
+        expect(smoothedPrimary.last.actualMinor, BigInt.from(50000));
+        expect(smoothedPrimary.last.displayMinor, BigInt.from(6000));
+        expect(smoothedPrimary.last.upperFenceMinor, BigInt.from(25500));
+        expect(smoothedPrimary.last.medianMinor, BigInt.from(6000));
 
-      // Test primary mode (k = 1.5): Q1 = 30, Q3 = 120, IQR = 90, median = 60
-      // upperFence = 120 + 1.5 * 90 = 255. Outlier 500 > 255 truncated to median 60
-      final smoothedPrimary = applyTukeySmoothing(
-        buckets,
-        OutlierSmoothing.primary,
-      );
-      expect(smoothedPrimary.length, 7);
-      expect(smoothedPrimary.last.isOutlier, isTrue);
-      expect(smoothedPrimary.last.actualMinor, BigInt.from(50000));
-      expect(smoothedPrimary.last.displayMinor, BigInt.from(6000));
-      expect(smoothedPrimary.last.upperFenceMinor, BigInt.from(25500));
-      expect(smoothedPrimary.last.medianMinor, BigInt.from(6000));
+        // Non-outliers keep actual display values
+        for (var i = 0; i < 6; i++) {
+          expect(smoothedPrimary[i].isOutlier, isFalse);
+          expect(smoothedPrimary[i].displayMinor, BigInt.from(amounts[i]));
+        }
 
-      // Non-outliers keep actual display values
-      for (var i = 0; i < 6; i++) {
-        expect(smoothedPrimary[i].isOutlier, isFalse);
-        expect(smoothedPrimary[i].displayMinor, BigInt.from(amounts[i]));
-      }
-
-      // Test secondary mode (k = 3.0): upperFence = 120 + 3 * 90 = 390
-      // 500 > 390 is still an outlier, display is still truncated to median 60
-      final smoothedSecondary = applyTukeySmoothing(
-        buckets,
-        OutlierSmoothing.secondary,
-      );
-      expect(smoothedSecondary.last.isOutlier, isTrue);
-      expect(smoothedSecondary.last.actualMinor, BigInt.from(50000));
-      expect(smoothedSecondary.last.displayMinor, BigInt.from(6000));
-      expect(smoothedSecondary.last.upperFenceMinor, BigInt.from(39000));
-    });
+        // Test secondary mode (k = 3.0): upperFence = 120 + 3 * 90 = 390
+        // 500 > 390 is still an outlier, display is still truncated to median 60
+        final smoothedSecondary = applyTukeySmoothing(
+          buckets,
+          OutlierSmoothing.secondary,
+        );
+        expect(smoothedSecondary.last.isOutlier, isTrue);
+        expect(smoothedSecondary.last.actualMinor, BigInt.from(50000));
+        expect(smoothedSecondary.last.displayMinor, BigInt.from(6000));
+        expect(smoothedSecondary.last.upperFenceMinor, BigInt.from(39000));
+      },
+    );
 
     test('10. R2 排除规则: excludeExIn 严格排除 & includeExcludeBudget 切换', () {
       final normalBill = CategoryStatEntry(
@@ -676,7 +689,7 @@ void main() {
       expect(resBudgetOff.headerCount, 1);
     });
 
-    test('11. 环比上期计算: 修复 ASYM-CAT-04，上下期均使用完整退报净额', () {
+    test('11. 环比上期计算: 修复 docs/modules/category-stats.md R3，上下期均使用完整退报净额', () {
       final currBill = CategoryStatEntry(
         recordId: 'curr1',
         accountBookId: 1,
@@ -686,7 +699,7 @@ void main() {
         recordCatId: 100,
       );
 
-      // 上期正餐 100 退 30 净 70 元 (修复 ASYM-CAT-04: 上期净额为 70 元，而不是未扣退款的 100 元)
+      // 上期正餐 100 退 30 净 70 元 (修复 docs/modules/category-stats.md R3: 上期净额为 70 元，而不是未扣退款的 100 元)
       final lastPeriod = period.previous(15);
       final lastBill = CategoryStatEntry(
         recordId: 'last1',

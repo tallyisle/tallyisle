@@ -1573,7 +1573,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
 
         try {
           _cloudAndFxStepInProgress = true;
-          // ① Startup / Resume Cloud Sync & 24h silent cloud backup (`S-05`, `P1-09`):
+          // ① Startup / Resume Cloud Sync & 24h silent cloud backup (`docs/modules/cloud-sync-and-s3.md` R5, R7, `P1-09`):
           // Runs FIRST (and awaits any in-flight sync settlement) so fresh installs
           // pull remote cleanly before external ingestion or local due catch-ups!
           await safeStep(() async {

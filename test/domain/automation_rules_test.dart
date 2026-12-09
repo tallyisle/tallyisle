@@ -12,7 +12,7 @@ import 'package:tallyisle/domain/rules/template_card_rules.dart'
 import 'package:tallyisle/domain/rules/url_scheme_rules.dart';
 
 void main() {
-  group('F-033 url_scheme_rules', () {
+  group('docs/modules/url-scheme-widgets.md R1..R3 url_scheme_rules', () {
     test('parses tallyisle:// navigation actions', () {
       final home = parseUrlScheme('tallyisle://home');
       expect(home.action, UrlSchemeAction.home);
@@ -167,7 +167,7 @@ void main() {
     );
   });
 
-  group('F-020 auto_map_rules', () {
+  group('docs/modules/auto-bill-ocr.md R1, R2 auto_map_rules', () {
     test(
       'AutoMapInfo preserves mapAssetId/mapCategoryId and unknown passthrough keys',
       () {
@@ -1102,7 +1102,7 @@ void main() {
     );
   });
 
-  group('F-021 ocr_bill_rules (ADR-017)', () {
+  group('docs/modules/auto-bill-ocr.md R3, R4 ocr_bill_rules (ADR-017)', () {
     test('OcrEndpointConfig reports explicit 未配置 when empty or non-HTTP', () {
       const emptyCfg = OcrEndpointConfig();
       expect(emptyCfg.isConfigured, isFalse);

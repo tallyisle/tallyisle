@@ -44,7 +44,7 @@ Money _parseMoney(String text, {bool allowZero = false}) {
   return money;
 }
 
-/// Create / edit page for periodic bookkeeping rules (F-009).
+/// Create / edit page for periodic bookkeeping rules (docs/modules/periodic-records.md R1..R5).
 class PeriodicEditorPage extends ConsumerStatefulWidget {
   const PeriodicEditorPage({super.key, this.periodId});
 

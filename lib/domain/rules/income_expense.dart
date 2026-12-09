@@ -68,7 +68,7 @@ BigInt amountIn(StatEntry e, String target) {
   return e.moneyMinor;
 }
 
-/// Discount of [e] expressed in [target] currency (`C-02` / `VEC-AR-06`).
+/// Discount of [e] expressed in [target] currency (`C-02` / `docs/modules/annual-report.md` R7).
 ///
 /// Never mixes foreign `discountMinor` 1:1 into another currency when snapshot
 /// fields (`dam` / `dbm`) are absent on legacy records.
@@ -132,7 +132,7 @@ final class StatScope {
 }
 
 /// Common income/expense aggregator used by home, calendar, category and
-/// budget pages (original `NwwVVNMNNWN`; docs/modules/home-and-period.md).
+/// budget pages (docs/modules/home-and-period.md R3).
 ///
 /// Differences from the original (P-02, recorded in the module doc):
 ///  * transfers (type 2) never count, whatever their sub_type;

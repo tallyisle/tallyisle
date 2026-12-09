@@ -264,298 +264,301 @@ void main() {
     );
   });
 
-  group('L-01, L-06, L-09 Editor & Detail UI audit fixes', () {
-    testWidgets(
-      'L-01: Discount + FX booking deducts discount cleanly and re-editing causes 0 cent drift',
-      (tester) async {
-        final db = AppDatabase(NativeDatabase.memory());
-        addTearDown(db.close);
-        await CurrencyService(db).saveCurrency(
-          commandId: 'c-usd',
-          code: 'USD',
-          name: '美元',
-          symbol: r'$',
-          price: '7.20',
-        );
-        // Ensure discount & currency pills are enabled in DIY config
-        final diy = DiyToolbarConfig.defaults()
-            .setEnabled(DiyToolbarAction.discount, true)
-            .setEnabled(DiyToolbarAction.currency, true);
-        await db
-            .into(db.preferences)
-            .insertOnConflictUpdate(
-              PreferencesCompanion.insert(
-                key: prefKeyRecordDiyToolbar,
-                value: diy.encode(),
-              ),
-            );
-
-        final ledger = LedgerService(db);
-        final usdCardId = await ledger.createAsset(
-          commandId: 'u-card',
-          name: '美元卡',
-          initial: Money.parse('500.00'),
-          currency: 'USD',
-        );
-        final cats = await LedgerQueries(db).getCategories(defaultBookId);
-        final expCatId = cats
-            .firstWhere((c) => c.type == RecordType.expense)
-            .id;
-
-        tester.view.physicalSize = const Size(420, 840);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(() {
-          tester.view.resetPhysicalSize();
-          tester.view.resetDevicePixelRatio();
-        });
-
-        await tester.pumpWidget(
-          ProviderScope(
-            retry: (_, _) => null,
-            overrides: [databaseProvider.overrideWith((ref) async => db)],
-            child: MaterialApp(
-              home: RecordEditorPage(
-                initialAsset: usdCardId,
-                initialCategory: expCatId,
-              ),
-            ),
-          ),
-        );
-        await _settle(tester, 12);
-
-        // Enter gross 100 on keypad
-        await tester.tap(find.byKey(const Key('keypad-1')));
-        await tester.tap(find.byKey(const Key('keypad-0')));
-        await tester.tap(find.byKey(const Key('keypad-0')));
-        await _settle(tester, 4);
-
-        // Set discount = 20 USD
-        await tester.tap(find.byKey(const Key('editor-discount-pill')));
-        await _settle(tester, 6);
-        await tester.enterText(find.byKey(const Key('discount')), '20');
-        await tester.tap(find.byKey(const Key('discount-confirm-btn')));
-        await _settle(tester, 6);
-
-        // Save record
-        await tester.tap(find.byKey(const Key('save')));
-        await _settle(tester, 10);
-
-        final saved = (await db.select(db.records).get()).single;
-        expect(saved.moneyMinor, BigInt.from(8000)); // net $80.00
-        expect(saved.discountMinor, BigInt.from(2000)); // $20.00 discount
-        final snap1 = RecordExtra.parse(saved.extraInfo).currency!;
-        expect(snap1.sourceGross, BigInt.from(10000));
-        expect(snap1.assetNet, BigInt.from(8000));
-        expect(snap1.baseAmount, BigInt.from(57600)); // $80 * 7.20 = ¥576.00
-
-        // Reopen existing bill in editor & tap Save without edits -> 0 cent drift!
-        await tester.pumpWidget(
-          ProviderScope(
-            retry: (_, _) => null,
-            overrides: [databaseProvider.overrideWith((ref) async => db)],
-            child: MaterialApp(
-              home: RecordEditorPage(recordId: saved.recordId),
-            ),
-          ),
-        );
-        await _settle(tester, 12);
-
-        final amountField = tester.widget<TextField>(
-          find.byKey(const Key('amount')),
-        );
-        expect(amountField.controller!.text, '100.00'); // gross restored!
-
-        await tester.tap(find.byKey(const Key('save')));
-        await _settle(tester, 10);
-
-        final resaved = (await db.select(db.records).get()).single;
-        expect(resaved.moneyMinor, BigInt.from(8000));
-        expect(resaved.discountMinor, BigInt.from(2000));
-        expect(
-          RecordExtra.parse(resaved.extraInfo).currency!.baseAmount,
-          BigInt.from(57600),
-        );
-
-        await tester.pumpWidget(const SizedBox());
-        await _settle(tester, 4);
-      },
-    );
-
-    testWidgets(
-      'L-06: RecordDetailPage allows two consecutive same-amount partial refunds without conflict',
-      (tester) async {
-        final db = AppDatabase(NativeDatabase.memory());
-        addTearDown(db.close);
-
-        final ledger = LedgerService(db);
-        final cashId = await ledger.createAsset(
-          commandId: 'r-cash',
-          name: '现金',
-          initial: Money.parse('500.00'),
-        );
-        final catId = (await LedgerQueries(db).getCategories(
-          defaultBookId,
-        )).firstWhere((c) => c.type == RecordType.expense).id;
-        final billId = await ledger.saveRecord(
-          commandId: 'r-bill',
-          draft: RecordDraft(
-            type: RecordType.expense,
-            money: Money.parse('100.00'),
-            bookId: defaultBookId,
-            recordTime: 1700000000000,
-            categoryId: catId,
-            assetId: cashId,
-          ),
-        );
-
-        await tester.pumpWidget(
-          ProviderScope(
-            retry: (_, _) => null,
-            overrides: [databaseProvider.overrideWith((ref) async => db)],
-            child: MaterialApp(home: RecordDetailPage(recordId: billId)),
-          ),
-        );
-        await _settle(tester, 10);
-
-        for (var i = 0; i < 2; i++) {
-          await tester.scrollUntilVisible(
-            find.byKey(const Key('add-refund')),
-            200,
+  group(
+    'docs/modules/record-entry.md R4; docs/modules/core-ledger-flow.md R1, R5, R7 Editor & Detail UI audit fixes',
+    () {
+      testWidgets(
+        'docs/modules/record-entry.md R4: Discount + FX booking deducts discount cleanly and re-editing causes 0 cent drift',
+        (tester) async {
+          final db = AppDatabase(NativeDatabase.memory());
+          addTearDown(db.close);
+          await CurrencyService(db).saveCurrency(
+            commandId: 'c-usd',
+            code: 'USD',
+            name: '美元',
+            symbol: r'$',
+            price: '7.20',
           );
-          await tester.tap(find.byKey(const Key('add-refund')));
-          await _settle(tester, 6);
-          await tester.enterText(find.byKey(const Key('link-amount')), '10');
-          await tester.tap(find.byKey(const Key('link-save')));
-          await _settle(tester, 8);
-        }
+          // Ensure discount & currency pills are enabled in DIY config
+          final diy = DiyToolbarConfig.defaults()
+              .setEnabled(DiyToolbarAction.discount, true)
+              .setEnabled(DiyToolbarAction.currency, true);
+          await db
+              .into(db.preferences)
+              .insertOnConflictUpdate(
+                PreferencesCompanion.insert(
+                  key: prefKeyRecordDiyToolbar,
+                  value: diy.encode(),
+                ),
+              );
 
-        expect(find.byKey(const Key('refunded')), findsOneWidget);
-        expect(
-          tester.widget<Text>(find.byKey(const Key('refunded'))).data,
-          '20.00',
-        );
+          final ledger = LedgerService(db);
+          final usdCardId = await ledger.createAsset(
+            commandId: 'u-card',
+            name: '美元卡',
+            initial: Money.parse('500.00'),
+            currency: 'USD',
+          );
+          final cats = await LedgerQueries(db).getCategories(defaultBookId);
+          final expCatId = cats
+              .firstWhere((c) => c.type == RecordType.expense)
+              .id;
 
-        await tester.pumpWidget(const SizedBox());
-        await _settle(tester, 4);
-      },
-    );
+          tester.view.physicalSize = const Size(420, 840);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(() {
+            tester.view.resetPhysicalSize();
+            tester.view.resetDevicePixelRatio();
+          });
 
-    testWidgets(
-      'L-09: 再记 (stayAndReset) clears tags, excludeBudget, excludeExIn, and sourceCurrency',
-      (tester) async {
-        final db = AppDatabase(NativeDatabase.memory());
-        addTearDown(db.close);
-        await CurrencyService(db).saveCurrency(
-          commandId: 'c-usd-l9',
-          code: 'USD',
-          name: '美元',
-          symbol: r'$',
-          price: '7.20',
-        );
-        final tagId = await CatalogService(
-          db,
-        ).createTag(commandId: 't-l9', name: '差旅标签');
-
-        final diy = DiyToolbarConfig.defaults()
-            .setEnabled(DiyToolbarAction.tags, true)
-            .setEnabled(DiyToolbarAction.excludeBudget, true)
-            .setEnabled(DiyToolbarAction.excludeExIn, true)
-            .setEnabled(DiyToolbarAction.currency, true);
-        await db
-            .into(db.preferences)
-            .insertOnConflictUpdate(
-              PreferencesCompanion.insert(
-                key: prefKeyRecordDiyToolbar,
-                value: diy.encode(),
-              ),
-            );
-
-        final ledger = LedgerService(db);
-        final cashId = await ledger.createAsset(
-          commandId: 'l9-cash',
-          name: '现金',
-          initial: Money.parse('500.00'),
-        );
-        final catId = (await LedgerQueries(db).getCategories(
-          defaultBookId,
-        )).firstWhere((c) => c.type == RecordType.expense).id;
-
-        tester.view.physicalSize = const Size(420, 840);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(() {
-          tester.view.resetPhysicalSize();
-          tester.view.resetDevicePixelRatio();
-        });
-
-        await tester.pumpWidget(
-          ProviderScope(
-            retry: (_, _) => null,
-            overrides: [databaseProvider.overrideWith((ref) async => db)],
-            child: MaterialApp(
-              home: RecordEditorPage(
-                initialAsset: cashId,
-                initialCategory: catId,
+          await tester.pumpWidget(
+            ProviderScope(
+              retry: (_, _) => null,
+              overrides: [databaseProvider.overrideWith((ref) async => db)],
+              child: MaterialApp(
+                home: RecordEditorPage(
+                  initialAsset: usdCardId,
+                  initialCategory: expCatId,
+                ),
               ),
             ),
-          ),
-        );
-        await _settle(tester, 12);
+          );
+          await _settle(tester, 12);
 
-        // Enter amount 50, select tag, toggle excludeBudget & excludeExIn
-        await tester.tap(find.byKey(const Key('keypad-5')));
-        await tester.tap(find.byKey(const Key('keypad-0')));
-        await tester.tap(find.byKey(const Key('editor-tags-pill')));
-        await _settle(tester, 6);
-        await tester.tap(find.text('差旅标签'));
-        await _settle(tester, 4);
-        await tester.tapAt(const Offset(10, 10)); // dismiss tag sheet
-        await _settle(tester, 6);
+          // Enter gross 100 on keypad
+          await tester.tap(find.byKey(const Key('keypad-1')));
+          await tester.tap(find.byKey(const Key('keypad-0')));
+          await tester.tap(find.byKey(const Key('keypad-0')));
+          await _settle(tester, 4);
 
-        await tester.ensureVisible(
-          find.byKey(const Key('editor-exclude-exin-pill')),
-        );
-        await tester.tap(find.byKey(const Key('editor-exclude-exin-pill')));
-        await tester.ensureVisible(
-          find.byKey(const Key('editor-exclude-budget-pill')),
-        );
-        await tester.tap(find.byKey(const Key('editor-exclude-budget-pill')));
-        await _settle(tester, 4);
+          // Set discount = 20 USD
+          await tester.tap(find.byKey(const Key('editor-discount-pill')));
+          await _settle(tester, 6);
+          await tester.enterText(find.byKey(const Key('discount')), '20');
+          await tester.tap(find.byKey(const Key('discount-confirm-btn')));
+          await _settle(tester, 6);
 
-        // Tap 再记 (save-and-new)
-        await tester.tap(find.byKey(const Key('save-and-new')));
-        await _settle(tester, 10);
+          // Save record
+          await tester.tap(find.byKey(const Key('save')));
+          await _settle(tester, 10);
 
-        // Enter second bill 25 and save
-        await tester.tap(find.byKey(const Key('keypad-2')));
-        await tester.tap(find.byKey(const Key('keypad-5')));
-        await tester.tap(find.byKey(const Key('save')));
-        await _settle(tester, 10);
+          final saved = (await db.select(db.records).get()).single;
+          expect(saved.moneyMinor, BigInt.from(8000)); // net $80.00
+          expect(saved.discountMinor, BigInt.from(2000)); // $20.00 discount
+          final snap1 = RecordExtra.parse(saved.extraInfo).currency!;
+          expect(snap1.sourceGross, BigInt.from(10000));
+          expect(snap1.assetNet, BigInt.from(8000));
+          expect(snap1.baseAmount, BigInt.from(57600)); // $80 * 7.20 = ¥576.00
 
-        final records = await db.select(db.records).get();
-        expect(records, hasLength(2));
-        final first = records.firstWhere(
-          (r) => r.moneyMinor == BigInt.from(5000),
-        );
-        final second = records.firstWhere(
-          (r) => r.moneyMinor == BigInt.from(2500),
-        );
-        expect(first.excludeBudget, isTrue);
-        expect(first.excludeExIn, isTrue);
-        expect(second.excludeBudget, isFalse);
-        expect(second.excludeExIn, isFalse);
+          // Reopen existing bill in editor & tap Save without edits -> 0 cent drift!
+          await tester.pumpWidget(
+            ProviderScope(
+              retry: (_, _) => null,
+              overrides: [databaseProvider.overrideWith((ref) async => db)],
+              child: MaterialApp(
+                home: RecordEditorPage(recordId: saved.recordId),
+              ),
+            ),
+          );
+          await _settle(tester, 12);
 
-        final secondTags = await (db.select(
-          db.tagRecords,
-        )..where((t) => t.recordId.equals(second.recordId))).get();
-        expect(secondTags, isEmpty);
-        final firstTags = await (db.select(
-          db.tagRecords,
-        )..where((t) => t.recordId.equals(first.recordId))).get();
-        expect(firstTags.map((t) => t.tagId), [tagId]);
+          final amountField = tester.widget<TextField>(
+            find.byKey(const Key('amount')),
+          );
+          expect(amountField.controller!.text, '100.00'); // gross restored!
 
-        await tester.pumpWidget(const SizedBox());
-        await _settle(tester, 4);
-      },
-    );
-  });
+          await tester.tap(find.byKey(const Key('save')));
+          await _settle(tester, 10);
+
+          final resaved = (await db.select(db.records).get()).single;
+          expect(resaved.moneyMinor, BigInt.from(8000));
+          expect(resaved.discountMinor, BigInt.from(2000));
+          expect(
+            RecordExtra.parse(resaved.extraInfo).currency!.baseAmount,
+            BigInt.from(57600),
+          );
+
+          await tester.pumpWidget(const SizedBox());
+          await _settle(tester, 4);
+        },
+      );
+
+      testWidgets(
+        'docs/modules/core-ledger-flow.md R1, R5, R7: RecordDetailPage allows two consecutive same-amount partial refunds without conflict',
+        (tester) async {
+          final db = AppDatabase(NativeDatabase.memory());
+          addTearDown(db.close);
+
+          final ledger = LedgerService(db);
+          final cashId = await ledger.createAsset(
+            commandId: 'r-cash',
+            name: '现金',
+            initial: Money.parse('500.00'),
+          );
+          final catId = (await LedgerQueries(db).getCategories(
+            defaultBookId,
+          )).firstWhere((c) => c.type == RecordType.expense).id;
+          final billId = await ledger.saveRecord(
+            commandId: 'r-bill',
+            draft: RecordDraft(
+              type: RecordType.expense,
+              money: Money.parse('100.00'),
+              bookId: defaultBookId,
+              recordTime: 1700000000000,
+              categoryId: catId,
+              assetId: cashId,
+            ),
+          );
+
+          await tester.pumpWidget(
+            ProviderScope(
+              retry: (_, _) => null,
+              overrides: [databaseProvider.overrideWith((ref) async => db)],
+              child: MaterialApp(home: RecordDetailPage(recordId: billId)),
+            ),
+          );
+          await _settle(tester, 10);
+
+          for (var i = 0; i < 2; i++) {
+            await tester.scrollUntilVisible(
+              find.byKey(const Key('add-refund')),
+              200,
+            );
+            await tester.tap(find.byKey(const Key('add-refund')));
+            await _settle(tester, 6);
+            await tester.enterText(find.byKey(const Key('link-amount')), '10');
+            await tester.tap(find.byKey(const Key('link-save')));
+            await _settle(tester, 8);
+          }
+
+          expect(find.byKey(const Key('refunded')), findsOneWidget);
+          expect(
+            tester.widget<Text>(find.byKey(const Key('refunded'))).data,
+            '20.00',
+          );
+
+          await tester.pumpWidget(const SizedBox());
+          await _settle(tester, 4);
+        },
+      );
+
+      testWidgets(
+        'docs/modules/record-entry.md R4: 再记 (stayAndReset) clears tags, excludeBudget, excludeExIn, and sourceCurrency',
+        (tester) async {
+          final db = AppDatabase(NativeDatabase.memory());
+          addTearDown(db.close);
+          await CurrencyService(db).saveCurrency(
+            commandId: 'c-usd-l9',
+            code: 'USD',
+            name: '美元',
+            symbol: r'$',
+            price: '7.20',
+          );
+          final tagId = await CatalogService(
+            db,
+          ).createTag(commandId: 't-l9', name: '差旅标签');
+
+          final diy = DiyToolbarConfig.defaults()
+              .setEnabled(DiyToolbarAction.tags, true)
+              .setEnabled(DiyToolbarAction.excludeBudget, true)
+              .setEnabled(DiyToolbarAction.excludeExIn, true)
+              .setEnabled(DiyToolbarAction.currency, true);
+          await db
+              .into(db.preferences)
+              .insertOnConflictUpdate(
+                PreferencesCompanion.insert(
+                  key: prefKeyRecordDiyToolbar,
+                  value: diy.encode(),
+                ),
+              );
+
+          final ledger = LedgerService(db);
+          final cashId = await ledger.createAsset(
+            commandId: 'l9-cash',
+            name: '现金',
+            initial: Money.parse('500.00'),
+          );
+          final catId = (await LedgerQueries(db).getCategories(
+            defaultBookId,
+          )).firstWhere((c) => c.type == RecordType.expense).id;
+
+          tester.view.physicalSize = const Size(420, 840);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(() {
+            tester.view.resetPhysicalSize();
+            tester.view.resetDevicePixelRatio();
+          });
+
+          await tester.pumpWidget(
+            ProviderScope(
+              retry: (_, _) => null,
+              overrides: [databaseProvider.overrideWith((ref) async => db)],
+              child: MaterialApp(
+                home: RecordEditorPage(
+                  initialAsset: cashId,
+                  initialCategory: catId,
+                ),
+              ),
+            ),
+          );
+          await _settle(tester, 12);
+
+          // Enter amount 50, select tag, toggle excludeBudget & excludeExIn
+          await tester.tap(find.byKey(const Key('keypad-5')));
+          await tester.tap(find.byKey(const Key('keypad-0')));
+          await tester.tap(find.byKey(const Key('editor-tags-pill')));
+          await _settle(tester, 6);
+          await tester.tap(find.text('差旅标签'));
+          await _settle(tester, 4);
+          await tester.tapAt(const Offset(10, 10)); // dismiss tag sheet
+          await _settle(tester, 6);
+
+          await tester.ensureVisible(
+            find.byKey(const Key('editor-exclude-exin-pill')),
+          );
+          await tester.tap(find.byKey(const Key('editor-exclude-exin-pill')));
+          await tester.ensureVisible(
+            find.byKey(const Key('editor-exclude-budget-pill')),
+          );
+          await tester.tap(find.byKey(const Key('editor-exclude-budget-pill')));
+          await _settle(tester, 4);
+
+          // Tap 再记 (save-and-new)
+          await tester.tap(find.byKey(const Key('save-and-new')));
+          await _settle(tester, 10);
+
+          // Enter second bill 25 and save
+          await tester.tap(find.byKey(const Key('keypad-2')));
+          await tester.tap(find.byKey(const Key('keypad-5')));
+          await tester.tap(find.byKey(const Key('save')));
+          await _settle(tester, 10);
+
+          final records = await db.select(db.records).get();
+          expect(records, hasLength(2));
+          final first = records.firstWhere(
+            (r) => r.moneyMinor == BigInt.from(5000),
+          );
+          final second = records.firstWhere(
+            (r) => r.moneyMinor == BigInt.from(2500),
+          );
+          expect(first.excludeBudget, isTrue);
+          expect(first.excludeExIn, isTrue);
+          expect(second.excludeBudget, isFalse);
+          expect(second.excludeExIn, isFalse);
+
+          final secondTags = await (db.select(
+            db.tagRecords,
+          )..where((t) => t.recordId.equals(second.recordId))).get();
+          expect(secondTags, isEmpty);
+          final firstTags = await (db.select(
+            db.tagRecords,
+          )..where((t) => t.recordId.equals(first.recordId))).get();
+          expect(firstTags.map((t) => t.tagId), [tagId]);
+
+          await tester.pumpWidget(const SizedBox());
+          await _settle(tester, 4);
+        },
+      );
+    },
+  );
 }

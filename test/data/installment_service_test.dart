@@ -44,7 +44,7 @@ void main() {
       );
 
   test(
-    'categorized vs uncategorized bills, fee record, tags, and AL-30 balance conservation',
+    'categorized vs uncategorized bills, fee record, tags, and docs/modules/installment.md R1 balance conservation',
     () async {
       var clockMs = DateTime(2026, 6, 10, 9, 30).millisecondsSinceEpoch;
       final db = AppDatabase(NativeDatabase.memory(), nowMs: () => clockMs);
@@ -129,7 +129,7 @@ void main() {
           periods: 6,
           charge: Money.parse(
             '0.03',
-          ), // AL-30: [-0.02, 0.01, 0.01, 0.01, 0.01, 0.01]
+          ), // docs/modules/installment.md R1: [-0.02, 0.01, 0.01, 0.01, 0.01, 0.01]
           chargeWay: InstallmentChargeWay.perPeriod,
           calWay: InstallmentCalWay.halfUp2,
           remainderIn: InstallmentRemainderIn.firstPeriod,
@@ -451,7 +451,7 @@ void main() {
         ),
       );
 
-      // Insert an installment bound to a hidden account directly to test ASYM-INST-02 skip
+      // Insert an installment bound to a hidden account directly to test docs/modules/installment.md R3 skip
       final hiddenInstId = await db
           .into(db.installments)
           .insert(
@@ -539,7 +539,7 @@ void main() {
   );
 
   test(
-    'safe delete (ASYM-INST-05): avoids double-refund on externally deleted bills & avoids 1 vs 10 ID prefix collision',
+    'safe delete (docs/modules/installment.md R6): avoids double-refund on externally deleted bills & avoids 1 vs 10 ID prefix collision',
     () async {
       final nowMs = DateTime(2026, 6, 1, 12).millisecondsSinceEpoch;
       final db = AppDatabase(NativeDatabase.memory(), nowMs: () => nowMs);

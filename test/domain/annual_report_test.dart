@@ -7,7 +7,7 @@ import 'package:tallyisle/domain/rules/annual_report.dart';
 void main() {
   group('Annual Report Domain Rules', () {
     test(
-      'VEC-AR-01: empty ledger returns clean zero values and 12 empty months',
+      'docs/modules/annual-report.md R1, R3: empty ledger returns clean zero values and 12 empty months',
       () {
         final res = computeAnnualReport(
           year: 2026,
@@ -50,198 +50,207 @@ void main() {
       },
     );
 
-    test('VEC-AR-02: standard 12-month income/expense pattern', () {
-      final records = <AnnualRecordItem>[];
+    test(
+      'docs/modules/annual-report.md R2, R3: standard 12-month income/expense pattern',
+      () {
+        final records = <AnnualRecordItem>[];
 
-      // Odd months: 1 expense of 100.00 CNY (10000 minor) on the 5th
-      for (var m = 1; m <= 11; m += 2) {
-        records.add(
-          AnnualRecordItem(
-            id: 'exp-$m',
-            type: RecordType.expense,
-            moneyMinor: BigInt.from(10000),
-            recordTime: DateTime(2026, m, 5, 12, 0).millisecondsSinceEpoch,
-            categoryId: 1,
-            categoryName: '餐饮',
-            assetName: '微信零钱',
-          ),
-        );
-      }
-
-      // Even months: 1 income of 200.00 CNY (20000 minor) on the 10th
-      for (var m = 2; m <= 12; m += 2) {
-        records.add(
-          AnnualRecordItem(
-            id: 'inc-$m',
-            type: RecordType.income,
-            moneyMinor: BigInt.from(20000),
-            recordTime: DateTime(2026, m, 10, 12, 0).millisecondsSinceEpoch,
-            categoryId: 2,
-            categoryName: '工资',
-            assetName: '招商银行',
-          ),
-        );
-      }
-
-      final res = computeAnnualReport(
-        year: 2026,
-        startDay: 1,
-        records: records,
-      );
-
-      // 6 expenses of 100.00 = 600.00 (60000)
-      expect(res.totalExpense, BigInt.from(60000));
-      expect(res.totalExpenseCount, 6);
-
-      // 6 incomes of 200.00 = 1200.00 (120000)
-      expect(res.totalIncome, BigInt.from(120000));
-      expect(res.totalIncomeCount, 6);
-
-      // Balance = 120000 - 60000 = 60000
-      expect(res.totalBalance, BigInt.from(60000));
-      expect(res.totalBillCount, 12);
-      expect(res.activeDays, 12);
-
-      // Monthly averages
-      expect(res.averageMonthExpense, BigInt.from(5000)); // 60000 ~/ 12
-      expect(res.averageMonthIncome, BigInt.from(10000)); // 120000 ~/ 12
-      expect(res.averageMonthSurplus, BigInt.from(5000));
-
-      // Savings rate = 60000 / 120000 = 0.5 (50%)
-      expect(res.savingsRate, closeTo(0.5, 0.0001));
-
-      // 12 monthly buckets check
-      expect(res.monthlySummaries.length, 12);
-      for (var m = 1; m <= 12; m++) {
-        final item = res.monthlySummaries[m - 1];
-        expect(item.month, m);
-        if (m.isOdd) {
-          expect(item.expense, BigInt.from(10000));
-          expect(item.income, BigInt.zero);
-          expect(item.balance, BigInt.from(-10000));
-        } else {
-          expect(item.expense, BigInt.zero);
-          expect(item.income, BigInt.from(20000));
-          expect(item.balance, BigInt.from(20000));
-        }
-      }
-    });
-
-    test('VEC-AR-03: custom startDay = 15 cross-year boundary attribution', () {
-      final records = [
-        // 2026-01-10: before Jan 15 -> belongs to 2025 period month 12
-        AnnualRecordItem(
-          id: 'early-jan',
-          type: RecordType.expense,
-          moneyMinor: BigInt.from(5000), // 50.00 CNY
-          recordTime: DateTime(2026, 1, 10, 10, 0).millisecondsSinceEpoch,
-          categoryName: '早点',
-        ),
-        // 2026-01-20: on or after Jan 15 -> belongs to 2026 period month 1
-        AnnualRecordItem(
-          id: 'late-jan',
-          type: RecordType.expense,
-          moneyMinor: BigInt.from(8000), // 80.00 CNY
-          recordTime: DateTime(2026, 1, 20, 10, 0).millisecondsSinceEpoch,
-          categoryName: '午餐',
-        ),
-        // 2027-01-10: belongs to 2026 period month 12
-        AnnualRecordItem(
-          id: 'next-year-jan',
-          type: RecordType.expense,
-          moneyMinor: BigInt.from(7000), // 70.00 CNY
-          recordTime: DateTime(2027, 1, 10, 10, 0).millisecondsSinceEpoch,
-          categoryName: '晚餐',
-        ),
-      ];
-
-      final res = computeAnnualReport(
-        year: 2026,
-        startDay: 15,
-        records: records,
-      );
-
-      // early-jan (50.00) is in 2025 period, so not in 2026 annual report
-      // late-jan (80.00) is in month 1
-      // next-year-jan (70.00) is in month 12
-      expect(res.totalExpense, BigInt.from(15000)); // 8000 + 7000
-      expect(res.monthlySummaries[0].month, 1);
-      expect(res.monthlySummaries[0].expense, BigInt.from(8000));
-      expect(res.monthlySummaries[11].month, 12);
-      expect(res.monthlySummaries[11].expense, BigInt.from(7000));
-    });
-
-    test('VEC-AR-04: refund deduction, reimbursement, and exclusions', () {
-      final relationsWithRefund = RecordRelations()
-        ..refunds = BillLinks(
-          children: [
-            LinkedBill(
-              billId: 'ref-1',
-              amount: BigInt.from(10000),
-              assetAmount: BigInt.from(10000),
+        // Odd months: 1 expense of 100.00 CNY (10000 minor) on the 5th
+        for (var m = 1; m <= 11; m += 2) {
+          records.add(
+            AnnualRecordItem(
+              id: 'exp-$m',
+              type: RecordType.expense,
+              moneyMinor: BigInt.from(10000),
+              recordTime: DateTime(2026, m, 5, 12, 0).millisecondsSinceEpoch,
+              categoryId: 1,
+              categoryName: '餐饮',
+              assetName: '微信零钱',
             ),
-          ],
+          );
+        }
+
+        // Even months: 1 income of 200.00 CNY (20000 minor) on the 10th
+        for (var m = 2; m <= 12; m += 2) {
+          records.add(
+            AnnualRecordItem(
+              id: 'inc-$m',
+              type: RecordType.income,
+              moneyMinor: BigInt.from(20000),
+              recordTime: DateTime(2026, m, 10, 12, 0).millisecondsSinceEpoch,
+              categoryId: 2,
+              categoryName: '工资',
+              assetName: '招商银行',
+            ),
+          );
+        }
+
+        final res = computeAnnualReport(
+          year: 2026,
+          startDay: 1,
+          records: records,
         );
 
-      final childRelations = RecordRelations()
-        ..refunds = const BillLinks(originId: 'main-exp', children: []);
+        // 6 expenses of 100.00 = 600.00 (60000)
+        expect(res.totalExpense, BigInt.from(60000));
+        expect(res.totalExpenseCount, 6);
 
-      final records = [
-        // 500.00 CNY expense with 100.00 refund link
-        AnnualRecordItem(
-          id: 'main-exp',
-          type: RecordType.expense,
-          moneyMinor: BigInt.from(50000),
-          recordTime: DateTime(2026, 3, 1).millisecondsSinceEpoch,
-          relations: relationsWithRefund,
-          categoryId: 10,
-          categoryName: '数码',
-        ),
-        // The negative refund child bill (originId set) - should not duplicate deduction
-        AnnualRecordItem(
-          id: 'ref-1',
-          type: RecordType.expense,
-          moneyMinor: BigInt.from(-10000),
-          recordTime: DateTime(2026, 3, 2).millisecondsSinceEpoch,
-          relations: childRelations,
-        ),
-        // Excluded from income/expense
-        AnnualRecordItem(
-          id: 'excluded-exp',
-          type: RecordType.expense,
-          moneyMinor: BigInt.from(30000),
-          excludeExIn: true,
-          recordTime: DateTime(2026, 3, 5).millisecondsSinceEpoch,
-        ),
-        // Type 15: reimburse receipt (excluded from expense/income)
-        AnnualRecordItem(
-          id: 'receipt-15',
-          type: RecordType.reimburseReceipt,
-          moneyMinor: BigInt.from(20000),
-          recordTime: DateTime(2026, 3, 10).millisecondsSinceEpoch,
-        ),
-      ];
+        // 6 incomes of 200.00 = 1200.00 (120000)
+        expect(res.totalIncome, BigInt.from(120000));
+        expect(res.totalIncomeCount, 6);
 
-      final res = computeAnnualReport(
-        year: 2026,
-        startDay: 1,
-        records: records,
-      );
+        // Balance = 120000 - 60000 = 60000
+        expect(res.totalBalance, BigInt.from(60000));
+        expect(res.totalBillCount, 12);
+        expect(res.activeDays, 12);
 
-      // Only main-exp nets 400.00 CNY (40000 minor)
-      expect(res.totalExpense, BigInt.from(40000));
-      expect(res.totalExpenseCount, 1);
-      expect(res.totalIncome, BigInt.zero);
+        // Monthly averages
+        expect(res.averageMonthExpense, BigInt.from(5000)); // 60000 ~/ 12
+        expect(res.averageMonthIncome, BigInt.from(10000)); // 120000 ~/ 12
+        expect(res.averageMonthSurplus, BigInt.from(5000));
 
-      // Category check
-      expect(res.topExpenseCategories.length, 1);
-      expect(res.topExpenseCategories.first.categoryName, '数码');
-      expect(res.topExpenseCategories.first.amount, BigInt.from(40000));
-      expect(res.topExpenseCategories.first.ratio, 1.0);
-    });
+        // Savings rate = 60000 / 120000 = 0.5 (50%)
+        expect(res.savingsRate, closeTo(0.5, 0.0001));
+
+        // 12 monthly buckets check
+        expect(res.monthlySummaries.length, 12);
+        for (var m = 1; m <= 12; m++) {
+          final item = res.monthlySummaries[m - 1];
+          expect(item.month, m);
+          if (m.isOdd) {
+            expect(item.expense, BigInt.from(10000));
+            expect(item.income, BigInt.zero);
+            expect(item.balance, BigInt.from(-10000));
+          } else {
+            expect(item.expense, BigInt.zero);
+            expect(item.income, BigInt.from(20000));
+            expect(item.balance, BigInt.from(20000));
+          }
+        }
+      },
+    );
 
     test(
-      'VEC-AR-05: max single record, peak months, most used asset, and discounts',
+      'docs/modules/annual-report.md R1: custom startDay = 15 cross-year boundary attribution',
+      () {
+        final records = [
+          // 2026-01-10: before Jan 15 -> belongs to 2025 period month 12
+          AnnualRecordItem(
+            id: 'early-jan',
+            type: RecordType.expense,
+            moneyMinor: BigInt.from(5000), // 50.00 CNY
+            recordTime: DateTime(2026, 1, 10, 10, 0).millisecondsSinceEpoch,
+            categoryName: '早点',
+          ),
+          // 2026-01-20: on or after Jan 15 -> belongs to 2026 period month 1
+          AnnualRecordItem(
+            id: 'late-jan',
+            type: RecordType.expense,
+            moneyMinor: BigInt.from(8000), // 80.00 CNY
+            recordTime: DateTime(2026, 1, 20, 10, 0).millisecondsSinceEpoch,
+            categoryName: '午餐',
+          ),
+          // 2027-01-10: belongs to 2026 period month 12
+          AnnualRecordItem(
+            id: 'next-year-jan',
+            type: RecordType.expense,
+            moneyMinor: BigInt.from(7000), // 70.00 CNY
+            recordTime: DateTime(2027, 1, 10, 10, 0).millisecondsSinceEpoch,
+            categoryName: '晚餐',
+          ),
+        ];
+
+        final res = computeAnnualReport(
+          year: 2026,
+          startDay: 15,
+          records: records,
+        );
+
+        // early-jan (50.00) is in 2025 period, so not in 2026 annual report
+        // late-jan (80.00) is in month 1
+        // next-year-jan (70.00) is in month 12
+        expect(res.totalExpense, BigInt.from(15000)); // 8000 + 7000
+        expect(res.monthlySummaries[0].month, 1);
+        expect(res.monthlySummaries[0].expense, BigInt.from(8000));
+        expect(res.monthlySummaries[11].month, 12);
+        expect(res.monthlySummaries[11].expense, BigInt.from(7000));
+      },
+    );
+
+    test(
+      'docs/modules/annual-report.md R2: refund deduction, reimbursement, and exclusions',
+      () {
+        final relationsWithRefund = RecordRelations()
+          ..refunds = BillLinks(
+            children: [
+              LinkedBill(
+                billId: 'ref-1',
+                amount: BigInt.from(10000),
+                assetAmount: BigInt.from(10000),
+              ),
+            ],
+          );
+
+        final childRelations = RecordRelations()
+          ..refunds = const BillLinks(originId: 'main-exp', children: []);
+
+        final records = [
+          // 500.00 CNY expense with 100.00 refund link
+          AnnualRecordItem(
+            id: 'main-exp',
+            type: RecordType.expense,
+            moneyMinor: BigInt.from(50000),
+            recordTime: DateTime(2026, 3, 1).millisecondsSinceEpoch,
+            relations: relationsWithRefund,
+            categoryId: 10,
+            categoryName: '数码',
+          ),
+          // The negative refund child bill (originId set) - should not duplicate deduction
+          AnnualRecordItem(
+            id: 'ref-1',
+            type: RecordType.expense,
+            moneyMinor: BigInt.from(-10000),
+            recordTime: DateTime(2026, 3, 2).millisecondsSinceEpoch,
+            relations: childRelations,
+          ),
+          // Excluded from income/expense
+          AnnualRecordItem(
+            id: 'excluded-exp',
+            type: RecordType.expense,
+            moneyMinor: BigInt.from(30000),
+            excludeExIn: true,
+            recordTime: DateTime(2026, 3, 5).millisecondsSinceEpoch,
+          ),
+          // Type 15: reimburse receipt (excluded from expense/income)
+          AnnualRecordItem(
+            id: 'receipt-15',
+            type: RecordType.reimburseReceipt,
+            moneyMinor: BigInt.from(20000),
+            recordTime: DateTime(2026, 3, 10).millisecondsSinceEpoch,
+          ),
+        ];
+
+        final res = computeAnnualReport(
+          year: 2026,
+          startDay: 1,
+          records: records,
+        );
+
+        // Only main-exp nets 400.00 CNY (40000 minor)
+        expect(res.totalExpense, BigInt.from(40000));
+        expect(res.totalExpenseCount, 1);
+        expect(res.totalIncome, BigInt.zero);
+
+        // Category check
+        expect(res.topExpenseCategories.length, 1);
+        expect(res.topExpenseCategories.first.categoryName, '数码');
+        expect(res.topExpenseCategories.first.amount, BigInt.from(40000));
+        expect(res.topExpenseCategories.first.ratio, 1.0);
+      },
+    );
+
+    test(
+      'docs/modules/annual-report.md R5, R7: max single record, peak months, most used asset, and discounts',
       () {
         final records = [
           // Month 5: single large expense 1000.00 CNY
@@ -357,7 +366,7 @@ void main() {
     });
 
     test(
-      'VEC-AR-06: foreign currency discounts use CurrencySnapshot.baseDiscount (curr.dbm) instead of raw discountMinor',
+      'docs/modules/annual-report.md R7: foreign currency discounts use CurrencySnapshot.baseDiscount (curr.dbm) instead of raw discountMinor',
       () {
         final records = [
           // Foreign USD expense: $10.00 discount (1000 minor USD) converted to ¥72.50 (7250 minor CNY in curr.dbm)

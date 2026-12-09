@@ -182,7 +182,7 @@ void main() {
         '0.0%',
       );
 
-      // 3. Record collection of 100.00 + 15.00 interest -> 33.3% progress (CE-DM-07)
+      // 3. Record collection of 100.00 + 15.00 interest -> 33.3% progress (docs/modules/debt.md R4)
       await tester.tap(find.byKey(const Key('debt_action_repay')));
       await settle(tester);
       expect(find.byIcon(Icons.event), findsNothing);
@@ -245,7 +245,7 @@ void main() {
         '35.00',
       );
 
-      // 5. Manual settle & recalibration lock (ASYM-DM-01)
+      // 5. Manual settle & recalibration lock (docs/modules/debt.md R3)
       await tester.tap(find.byKey(const Key('debt_detail_menu')));
       await settle(tester);
       await tester.tap(find.byKey(const Key('debt_menu_settle')));
@@ -577,7 +577,7 @@ void main() {
   );
 
   testWidgets(
-    'DebtPage PageView swipes two-way between 进行中 and 已结清, and standalone DebtDetailPage delete uses safe maybePop (B-02)',
+    'DebtPage PageView swipes two-way between 进行中 and 已结清, and standalone DebtDetailPage delete uses safe maybePop (docs/modules/debt.md §1)',
     (tester) async {
       final db = AppDatabase(NativeDatabase.memory());
       final debtService = DebtService(db);
@@ -641,7 +641,7 @@ void main() {
       expect(container.read(debtStatusTabProvider), AssetStatus.active);
       expect(find.text('进行中借款'), findsOneWidget);
 
-      // B-02: Mount DebtDetailPage as root route (canPop == false) and delete -> maybePop does not crash!
+      // docs/modules/debt.md §1: Mount DebtDetailPage as root route (canPop == false) and delete -> maybePop does not crash!
       await tester.pumpWidget(buildApp(DebtDetailPage(debtId: activeId), db));
       await settle(tester);
       await tester.tap(find.byKey(const Key('debt_detail_menu')));

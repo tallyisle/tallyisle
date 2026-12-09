@@ -16,7 +16,7 @@ import 'package:tallyisle/domain/rules/periodic_records.dart';
 
 void main() {
   test(
-    'savePeriod persists PB-11 clamped frequencies and enforces commandId idempotency',
+    'savePeriod persists docs/modules/periodic-records.md R2 clamped frequencies and enforces commandId idempotency',
     () async {
       final now = DateTime(2026, 3, 5, 10, 0).millisecondsSinceEpoch;
       final db = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
@@ -111,7 +111,7 @@ void main() {
   );
 
   test(
-    'ASYM-PB-05: transfer with fee sets periodId on BOTH parent and child, inherits exclusions, deduplicates tags, and updates balances atomically',
+    'docs/modules/periodic-records.md R4: transfer with fee sets periodId on BOTH parent and child, inherits exclusions, deduplicates tags, and updates balances atomically',
     () async {
       final now = DateTime(2026, 3, 5, 14, 30).millisecondsSinceEpoch;
       final db = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
@@ -219,7 +219,7 @@ void main() {
   );
 
   test(
-    'ASYM-PB-01: runCatchUp skips rules with hidden, settled, missing, or invalid-rate accounts without altering balances',
+    'docs/modules/periodic-records.md R4: runCatchUp skips rules with hidden, settled, missing, or invalid-rate accounts without altering balances',
     () async {
       final now = DateTime(2026, 3, 5, 10, 0).millisecondsSinceEpoch;
       final db = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
@@ -408,7 +408,7 @@ void main() {
   );
 
   test(
-    'ASYM-PB-06 & mutex: deterministic timestamps ignore existing DB maxTime and concurrent runCatchUp calls never duplicate records',
+    'docs/modules/periodic-records.md R4 & mutex: deterministic timestamps ignore existing DB maxTime and concurrent runCatchUp calls never duplicate records',
     () async {
       final nowMs = DateTime(
         2026,

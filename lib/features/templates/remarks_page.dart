@@ -14,7 +14,7 @@ import '../receipt/receipt_diy_providers.dart'
 import 'template_providers.dart';
 
 /// Reusable frequent-remark suggestion chips for `RecordEditorPage` and
-/// `TemplateEditorPage` (`F-016` R4).
+/// `TemplateEditorPage` (`docs/modules/templates-and-cards.md` R4).
 ///
 /// Watches remarks matching `recordCatId == categoryId` or `-1` (`noRef`),
 /// ordered by `usedTimes DESC, id DESC`, and hides itself when empty unless
@@ -90,7 +90,7 @@ class FrequentRemarkChips extends ConsumerWidget {
   }
 }
 
-/// Management page for frequent remarks (`F-016` R4): filter by category,
+/// Management page for frequent remarks (`docs/modules/templates-and-cards.md` R4): filter by category,
 /// search, create, edit, and delete.
 class RemarksPage extends StatefulWidget {
   const RemarksPage({super.key, this.initialCategoryId});
@@ -153,7 +153,7 @@ class _RemarksPageState extends State<RemarksPage> {
   }
 }
 
-/// Reusable body view for frequent remarks management (`F-016` R4), shared
+/// Reusable body view for frequent remarks management (`docs/modules/templates-and-cards.md` R4), shared
 /// between standalone [RemarksPage] and the 2-tab [TemplatesPage] hub.
 class RemarksBodyView extends ConsumerStatefulWidget {
   const RemarksBodyView({super.key, this.initialCategoryId});

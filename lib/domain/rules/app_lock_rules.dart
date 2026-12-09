@@ -6,7 +6,7 @@ import 'package:crypto/crypto.dart';
 
 import '../../core/failure.dart';
 
-/// `ti_preference` key storing serialized [AppLockConfig] JSON (`F-024`).
+/// `ti_preference` key storing serialized [AppLockConfig] JSON (`docs/modules/app-lock.md` R1, R4, R5).
 const String appLockPreferenceKey = 'app_lock_config';
 
 /// Allowed PIN lengths (4-digit or 6-digit numeric PIN).

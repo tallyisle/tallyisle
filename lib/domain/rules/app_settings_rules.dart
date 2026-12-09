@@ -3,7 +3,7 @@ import 'dart:convert';
 import '../../core/failure.dart';
 import '../model/codes.dart';
 
-/// `ti_preference` key storing serialized [AppSettings] JSON (`F-038`).
+/// `ti_preference` key storing serialized [AppSettings] JSON (`docs/modules/settings-and-health.md` R1..R6).
 const String appSettingsPreferenceKey = 'app_settings';
 
 /// Default brand seed hex matching `Color(0xff138eaa)` (`BRAND-001`).
@@ -18,7 +18,7 @@ const Set<int> allowedDefaultRecordTypes = <int>{
 
 const _corruptSettings = Failure(FailureCode.corruptData, '应用设置格式损坏');
 
-/// Pure Dart theme mode preference (`F-038`, `P-03`).
+/// Pure Dart theme mode preference (`docs/modules/settings-and-health.md` R1..R6, `P-03`).
 enum AppThemeModePreference {
   system('system', '跟随系统'),
   light('light', '浅色模式'),
@@ -36,7 +36,7 @@ enum AppThemeModePreference {
   };
 }
 
-/// Preferred budget period for the real-time record editor budget hint (`F-006`, `F-038`).
+/// Preferred budget period for the real-time record editor budget hint (`docs/modules/budget.md` R1, R4, R6..R8; `docs/modules/settings-and-health.md` R1..R6).
 enum RecordBudgetHintMode {
   auto('auto', '自动'),
   monthly('monthly', '月预算'),
@@ -94,7 +94,7 @@ void validateDefaultRecordType(int recordType) {
 }
 
 /// Catalog metadata for a module route that can be pinned to the desktop /
-/// tablet left navigation sidebar (`ADR-013`, `F-038`).
+/// tablet left navigation sidebar (`ADR-013`, `docs/modules/settings-and-health.md` R1..R6).
 final class SidebarPinnableItem {
   const SidebarPinnableItem({
     required this.route,
@@ -342,7 +342,7 @@ bool _stringListsEqual(List<String>? a, List<String>? b) {
   return true;
 }
 
-/// System & Home page configuration model (`F-038`).
+/// System & Home page configuration model (`docs/modules/settings-and-health.md` R1..R6).
 final class AppSettings {
   const AppSettings({
     this.showBalanceChangeRecordOnHome = false,
@@ -370,7 +370,7 @@ final class AppSettings {
   /// Whether Home shows the current-period budget progress card.
   final bool showHomeBudgetCard;
 
-  /// Whether the record editor shows the real-time budget hint bar (`F-006`).
+  /// Whether the record editor shows the real-time budget hint bar (`docs/modules/budget.md` R1, R4, R6..R8).
   final bool showRecordBudgetHint;
 
   /// Preferred budget period mode for the record editor budget hint (`auto` / `monthly` / `yearly`).

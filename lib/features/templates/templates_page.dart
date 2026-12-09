@@ -30,7 +30,7 @@ void _showTemplateSnack(BuildContext context, String text) {
     ..showSnackBar(SnackBar(content: Text(text)));
 }
 
-/// Reusable horizontal quick-template bar for `RecordEditorPage` (`F-016` R3).
+/// Reusable horizontal quick-template bar for `RecordEditorPage` (`docs/modules/templates-and-cards.md` R3).
 ///
 /// Tapping a template with `autoSave == true` immediately books a bill via
 /// `TemplateRemarkService.applyTemplateInstant` and notifies [onInstantSaved];
@@ -195,7 +195,7 @@ class _TemplateQuickBarState extends ConsumerState<TemplateQuickBar> {
   }
 }
 
-/// Management page for Bill Templates & Frequent Remarks (`F-016`).
+/// Management page for Bill Templates & Frequent Remarks (`docs/modules/templates-and-cards.md` R1..R4, R6).
 class TemplatesPage extends ConsumerStatefulWidget {
   const TemplatesPage({
     this.initialTab = 0, // 0: 账单模板, 1: 常用备注

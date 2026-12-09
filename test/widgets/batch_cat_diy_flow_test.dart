@@ -808,7 +808,7 @@ void main() {
         ),
         isFalse,
       );
-      // B-09: Resetting DIY toolbar items preserves BOTH date/time picker styles AND default account!
+      // docs/modules/batch-and-receipt.md R6: Resetting DIY toolbar items preserves BOTH date/time picker styles AND default account!
       expect(persistedAfterReset.datePickerStyle, RecordDatePickerStyle.wheel);
       expect(persistedAfterReset.timePickerStyle, RecordTimePickerStyle.dial);
       expect(persistedAfterReset.autoSelectDefaultAccount, isTrue);

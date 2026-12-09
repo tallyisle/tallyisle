@@ -226,7 +226,7 @@ Future<({Uint8List bytes, String mime})> prepareAiVisionImagePayload(
   return (bytes: imageBytes, mime: mime);
 }
 
-/// Pluggable OCR provider contract (`F-021`, `ADR-017`).
+/// Pluggable OCR provider contract (`docs/modules/auto-bill-ocr.md` R3, R4, `ADR-017`).
 ///
 /// Must explicitly surface `'未配置'` when unconfigured and NEVER fake image recognition.
 abstract interface class OcrProvider {
@@ -1244,7 +1244,7 @@ final class CustomHttpSpeechTranscriber {
 }
 
 /// Coordinates `OcrProvider` configuration in `ti_preference`, OCR image/text
-/// parsing, rule pre-matching, and atomic batch confirmation into `LedgerService` (`F-021`).
+/// parsing, rule pre-matching, and atomic batch confirmation into `LedgerService` (`docs/modules/auto-bill-ocr.md` R3, R4).
 final class OcrService {
   OcrService(
     this.db, {

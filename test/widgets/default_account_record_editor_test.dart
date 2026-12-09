@@ -438,7 +438,7 @@ void main() {
       expect(cfgAfterBank!.autoSelectDefaultAccount, isTrue);
       expect(cfgAfterBank.defaultAccountId, bankId);
 
-      // 2. DiyToolbarSettingsPage has no top section header or arrow buttons, and reset preserves both styles and default account (B-09).
+      // 2. DiyToolbarSettingsPage has no top section header or arrow buttons, and reset preserves both styles and default account (docs/modules/batch-and-receipt.md R6).
       await tester.runAsync(() async {
         final svc = BillAttachmentService(db);
         final cur = await svc.getDiyToolbarConfig();

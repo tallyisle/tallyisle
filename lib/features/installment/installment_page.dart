@@ -20,7 +20,7 @@ import 'installment_detail_page.dart';
 import 'installment_editor_page.dart';
 import 'installment_providers.dart';
 
-/// Installment management list page (F-010).
+/// Installment management list page (docs/modules/installment.md R1..R6).
 class InstallmentPage extends ConsumerStatefulWidget {
   const InstallmentPage({
     super.key,

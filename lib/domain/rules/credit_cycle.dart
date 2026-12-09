@@ -5,18 +5,18 @@ import '../model/codes.dart';
 import 'asset_overview.dart';
 import 'calendar.dart';
 
-/// Pure domain rules for credit account statement cycles (F-028 / docs/modules/credit-account.md).
+/// Pure domain rules for credit account statement cycles (docs/modules/credit-account.md R1..R7).
 ///
 /// Rules implemented:
 /// - R1: Statement period boundaries, end-of-month and short-month clamping,
 ///       and whole-natural-month special case.
-/// - R2: Statement date and safe due date calculation (ASYM-CD-01 unified clamping).
-/// - R3: 8-accumulator statement amount per period with P-02 fixes (ASYM-CD-03, ASYM-CD-04,
-///       CD-F01 per-operand cents precision, CD-F02 child-record refund lookup).
-/// - R4: Newest-first debt pool allocation across all constructed periods (CD-F03),
+/// - R2: Statement date and five-mode due date range calculation with unified clamping.
+/// - R3: 8-accumulator statement amount per period with P-02 guarantees (per-operand
+///       cents precision and live child-record refund/reimburse lookup).
+/// - R4: Newest-first debt pool allocation across all constructed periods,
 ///       filtered by selected year.
 /// - R5: Earliest issued unpaid period pending banner with overdue calculation.
-/// - R6: Uncredited installment dual view and shared credit limit group calculation (ASYM-CD-07).
+/// - R6: Uncredited installment dual view and shared credit limit group calculation.
 /// - R7: Interest-free days for today swiping.
 
 /// Plain Dart model of a record touching a credit account.
@@ -51,7 +51,7 @@ final class CreditCardRecord {
   final CurrencySnapshot? currencySnapshot;
   final RecordRelations? relations;
 
-  /// Converted minor units for this card (DR-CD-04 / 02zx §3.2).
+  /// Converted minor units for this card (docs/modules/credit-account.md R3).
   BigInt amountForCard(int cardId) {
     if (type == RecordType.transfer && fromAssetId == cardId) {
       return currencySnapshot?.sourceGross ?? moneyMinor;
@@ -73,7 +73,7 @@ int anchorDay(int year, int month, int billDay) {
   return billDay;
 }
 
-/// Calculates the safe repayment due date for a given [statementDate] (R2 / ASYM-CD-01).
+/// Calculates the safe repayment due date for a given [statementDate] (docs/modules/credit-account.md R1, R2).
 ///
 /// Rules:
 /// - If [repaymentAfterBillDay] is true: statementDate + max(0, repaymentDay) days.
@@ -394,7 +394,7 @@ CreditStatementPeriod currentCreditPeriodForToday({
   return base;
 }
 
-/// Helper to sum linked refund child amounts (CD-F02: prefers child record in query results).
+/// Helper to sum linked refund child amounts (docs/modules/credit-account.md R3: prefers child record in query results).
 BigInt _sumLinkedRefunds(
   CreditCardRecord r,
   Map<String, CreditCardRecord> recordsById,
@@ -436,7 +436,7 @@ BigInt _sumLinkedReimbursements(
 
 /// Computes the statement amount and breakdown for a single period (R3 / P-02).
 ///
-/// NOTE on CD-F01 (per-operand HALF_UP):
+/// NOTE on docs/modules/credit-account.md R3 (per-operand HALF_UP):
 /// Because all ledger amounts in TallyIsle are stored and calculated as exact integer cents
 /// (minor units, BigInt), every operand is inherently an exact cent value with 2 decimals.
 /// Thus the per-operand 2-decimal HALF_UP rule is automatically and mathematically satisfied.
@@ -509,7 +509,7 @@ calculatePeriodStatement({
     // Bill installment (type == 13).
     if (r.type == RecordType.billInstallment) {
       instTotal += amt.abs();
-      // P-02 (ASYM-CD-03): Recorded as installment breakdown without double-deducting.
+      // P-02 (docs/modules/credit-account.md R3): Recorded as installment breakdown without double-deducting.
       continue;
     }
 
@@ -668,7 +668,7 @@ calculatePeriodStatement({
       : BigInt.zero;
   final effectiveInst = instTotal > BigInt.zero ? instTotal : BigInt.zero;
 
-  // Under P-02 ASYM-CD-03: installment is properly broken out from statementAmount
+  // Under P-02 docs/modules/credit-account.md R3: installment is properly broken out from statementAmount
   // without double deduction: normal spending (585) + installment (60) = total statement (645).
   final normalAmount = statementAmount >= effectiveInst
       ? statementAmount - effectiveInst
@@ -709,7 +709,7 @@ final class CreditStatementItem {
 }
 
 /// Computes all credit statement items for [selectedYear] using the newest-first
-/// debt pool allocation (R4, CD-F03).
+/// debt pool allocation (docs/modules/credit-account.md R4).
 List<CreditStatementItem> calculateCreditStatements({
   required CreditInfo creditInfo,
   required BigInt cardBalanceMinor,
@@ -723,7 +723,7 @@ List<CreditStatementItem> calculateCreditStatements({
   final recordsList = records.toList();
   final recordsById = {for (final r in recordsList) r.id: r};
 
-  // Determine year range for period construction (CD-F03):
+  // Determine year range for period construction (docs/modules/credit-account.md R4):
   // from earliest record year to max(selectedYear, today.year) + 1.
   var minYear = selectedYear < today.year ? selectedYear : today.year;
   if (recordsList.isNotEmpty) {
@@ -766,7 +766,7 @@ List<CreditStatementItem> calculateCreditStatements({
       ),
   ];
 
-  // 3. Newest-first debt pool allocation (R4, CD-F03):
+  // 3. Newest-first debt pool allocation (docs/modules/credit-account.md R4):
   // pool = max(0, -balance). Sort all periods by statementDate DESC.
   var pool = cardBalanceMinor.isNegative ? -cardBalanceMinor : BigInt.zero;
   periodStatements.sort(
@@ -950,7 +950,7 @@ BigInt calculateTotalUncreditedInstallments(
   return total;
 }
 
-/// Shared credit limit group computation result (R6 / ASYM-CD-07).
+/// Shared credit limit group computation result (docs/modules/credit-account.md R6).
 final class SharedLimitResult {
   const SharedLimitResult({
     required this.effectiveTotalLimit,
@@ -988,7 +988,7 @@ final class SharedGroupCard {
   final AssetExtra? extraInfo;
 }
 
-/// Computes shared limit for [targetCard] across [allCards] (R6, ASYM-CD-07).
+/// Computes shared limit for [targetCard] across [allCards] (docs/modules/credit-account.md R6).
 SharedLimitResult calculateSharedLimit({
   required SharedGroupCard targetCard,
   required List<SharedGroupCard> allCards,
@@ -1054,7 +1054,7 @@ SharedLimitResult calculateSharedLimit({
     );
   }
 
-  // Find all group members: primary + secondary cards (including hidden cards ASYM-CD-07).
+  // Find all group members: primary + secondary cards (including hidden cards docs/modules/credit-account.md R6).
   final groupMembers = allCards
       .where(
         (c) =>

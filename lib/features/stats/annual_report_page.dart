@@ -31,7 +31,7 @@ final annualReportYearProvider =
       AnnualReportYearNotifier.new,
     );
 
-/// Full page for Annual Bill and Annual Report (F-030).
+/// Full page for Annual Bill and Annual Report (docs/modules/annual-report.md R1).
 class AnnualReportPage extends ConsumerStatefulWidget {
   const AnnualReportPage({
     super.key,

@@ -20,7 +20,7 @@ final appLockClockProvider = Provider<int Function()>((ref) {
   return () => dbAsync.value?.nowMs() ?? DateTime.now().millisecondsSinceEpoch;
 });
 
-/// Service provider for App Lock persistence and verification (`F-024`).
+/// Service provider for App Lock persistence and verification (`docs/modules/app-lock.md` R1, R4, R5).
 final appLockServiceProvider = FutureProvider<AppLockService>((ref) async {
   final db = await ref.watch(databaseProvider.future);
   final auth = ref.watch(biometricAuthenticatorProvider);
@@ -119,7 +119,7 @@ final class AppLockSessionState {
 }
 
 /// Manages lock/unlock session transitions across cold start, background/resume,
-/// manual locking, PIN verification, and biometric prompts (`F-024`).
+/// manual locking, PIN verification, and biometric prompts (`docs/modules/app-lock.md` R1, R4, R5).
 final class AppLockSessionController extends Notifier<AppLockSessionState> {
   final Set<void Function()> _onUnlockedListeners = <void Function()>{};
   int _biometricFlightGen = 0;

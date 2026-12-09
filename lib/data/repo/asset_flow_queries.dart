@@ -3,7 +3,7 @@ import 'package:drift/drift.dart';
 import '../db/database.dart';
 
 /// Data access queries for account bill list and reconciliation mode
-/// (F-026 / docs/modules/reconciliation.md).
+/// (docs/modules/reconciliation.md R1, R2).
 final class AssetFlowQueries {
   AssetFlowQueries(this.db);
   final AppDatabase db;

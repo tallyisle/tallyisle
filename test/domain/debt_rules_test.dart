@@ -9,7 +9,7 @@ import 'package:tallyisle/domain/rules/income_expense.dart';
 import 'package:tallyisle/domain/rules/reconciliation.dart';
 
 void main() {
-  group('CE-DM-01 polarity contract', () {
+  group('docs/modules/debt.md R1 polarity contract', () {
     test(
       'countedInNetWorth maps to inverted DB flag matching OverviewAccount',
       () {
@@ -41,7 +41,7 @@ void main() {
     );
   });
 
-  group('CE-DM-06 book isolation', () {
+  group('docs/modules/debt.md R1 book isolation', () {
     test('bound debts only show in bound books or all-books view', () {
       expect(isDebtVisibleInBook(boundBookIds: {1}, queryBookId: 1), isTrue);
       expect(isDebtVisibleInBook(boundBookIds: {1}, queryBookId: 2), isFalse);
@@ -230,9 +230,9 @@ void main() {
     );
   });
 
-  group('Golden vectors: DR-DM-04, CE-DM-07, DM-12, ASYM-DM-01, CE-DM-02', () {
+  group('Golden vectors: docs/modules/debt.md R2..R4', () {
     test(
-      'DR-DM-04: lending 1000 -> collect 300 (30.0%) -> collect 700 auto-settles (100.0%)',
+      'docs/modules/debt.md R3: lending 1000 -> collect 300 (30.0%) -> collect 700 auto-settles (100.0%)',
       () {
         final info0 = LoanInfo(startDate: 1000, endDate: -1);
         final step1 = recomputeDebtPrincipal(
@@ -332,7 +332,7 @@ void main() {
     );
 
     test(
-      'CE-DM-07: exact BigInt 1-decimal HALF_UP progress formatting (100/300 -> 33.3%)',
+      'docs/modules/debt.md R4: exact BigInt 1-decimal HALF_UP progress formatting (100/300 -> 33.3%)',
       () {
         expect(
           formatDebtProgress(
@@ -370,7 +370,7 @@ void main() {
     );
 
     test(
-      'DM-12: type=10 interest records do not affect principal recomputation and sum into totalInterest',
+      'docs/modules/debt.md R2: type=10 interest records do not affect principal recomputation and sum into totalInterest',
       () {
         final records = [
           DebtRecordEntry(
@@ -409,7 +409,7 @@ void main() {
     );
 
     test(
-      'ASYM-DM-01: manually settled debt stays status=2 on recalibration/edit until explicit reopen',
+      'docs/modules/debt.md R3: manually settled debt stays status=2 on recalibration/edit until explicit reopen',
       () {
         final manualLoanInfo = LoanInfo(
           schemaVersion: 2,
@@ -457,7 +457,7 @@ void main() {
     );
 
     test(
-      'CE-DM-02: FX appreciation with positive foreign position keeps proportional cost instead of settling',
+      'docs/modules/debt.md R3: FX appreciation with positive foreign position keeps proportional cost instead of settling',
       () {
         // Lend 100 USD @ 7.50 = 750.00 CNY; collect 95 USD @ 8.00 = 760.00 CNY.
         // Remaining 5 USD > 0 -> proportional cost 750 * (5 / 100) = 37.50 CNY.

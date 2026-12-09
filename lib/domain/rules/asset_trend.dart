@@ -5,7 +5,7 @@ import 'asset_overview.dart';
 import 'debt_rules.dart' show LoanInfo;
 import 'fixed_deposit.dart' show recordlessFixedDepositAnchors;
 
-/// Target account filter scope for asset trend (F-030 / R3, fixing ASYM-AT-02/03).
+/// Target account filter scope for asset trend (docs/modules/asset-trend.md R1, R3).
 sealed class AssetTrendFilter {
   const AssetTrendFilter();
 
@@ -92,7 +92,7 @@ final class AssetTrendFilterSingleAsset extends AssetTrendFilter {
   int get hashCode => assetId.hashCode;
 }
 
-/// Perspective switch for asset trend charts (R2, fixing ASYM-AT-01).
+/// Perspective switch for asset trend charts (docs/modules/asset-trend.md R2).
 enum AssetTrendPerspective { netWorth, totalAsset, totalLiability }
 
 /// Account entity needed by the asset trend engine.
@@ -221,7 +221,7 @@ final class AssetDistributionItem {
   final String currency;
 }
 
-/// Real-time asset distribution breakdown (Card 1, R1/R3, fixing ASYM-AT-02).
+/// Real-time asset distribution breakdown (Card 1, docs/modules/asset-trend.md R1, R3).
 final class AssetDistributionResult {
   const AssetDistributionResult({
     required this.positiveTotalMinor,
@@ -240,7 +240,7 @@ final class AssetDistributionResult {
 
 /// Computes the real-time asset and liability distribution for Card 1.
 ///
-/// Strictly filters `status == AssetStatus.active && counted` (fixing ASYM-AT-02).
+/// Strictly filters `status == AssetStatus.active && counted` (docs/modules/asset-trend.md R3).
 AssetDistributionResult computeAssetDistribution(
   Iterable<TrendAccount> accounts,
   RateTable rates,
@@ -316,7 +316,7 @@ AssetDistributionResult computeAssetDistribution(
 /// Computes the anchor benchmark `anchorMinor` for the target account set (R2).
 ///
 /// Historical monthly backward baseline does not deduct uncredited installment
-/// `inst` (fixing ASYM-AT-04a).
+/// `inst` (docs/modules/asset-trend.md R2).
 BigInt computeTrendAnchor({
   required List<TrendAccount> accounts,
   required RateTable rates,
@@ -389,7 +389,7 @@ String getPeriodKey(int recordTimeMs, int startDay) {
   return '${year.toString().padLeft(4, '0')}-${month.toString().padLeft(2, '0')}';
 }
 
-/// Formats balance or credit arrears label (fixing ASYM-AT-04b).
+/// Formats balance or credit arrears label (docs/modules/asset-trend.md R6).
 ///
 /// In credit mode:
 /// - positive value renders `'溢存款：¥xx.xx'`

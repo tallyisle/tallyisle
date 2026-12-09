@@ -20,7 +20,7 @@ final _decimalFormatters = <TextInputFormatter>[
   FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}')),
 ];
 
-/// Create / edit page for `RecordTemplate` (`F-016`).
+/// Create / edit page for `RecordTemplate` (`docs/modules/templates-and-cards.md` R1..R4, R6).
 class TemplateEditorPage extends ConsumerStatefulWidget {
   const TemplateEditorPage({
     super.key,

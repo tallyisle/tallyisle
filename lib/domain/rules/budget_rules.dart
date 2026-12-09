@@ -34,7 +34,7 @@ abstract final class BudgetTypeCode {
   static const special = 3;
 }
 
-/// Extra JSON info stored on `budget.extra_info` (docs/modules/budget.md §2, R6).
+/// Extra JSON info stored on `budget.extra_info` (docs/modules/budget.md R6, §2).
 final class BudgetExtra {
   const BudgetExtra({
     this.autoCopy = false,

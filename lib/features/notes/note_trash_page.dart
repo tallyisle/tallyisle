@@ -11,7 +11,7 @@ import 'note_providers.dart';
 
 const _uuid = Uuid();
 
-/// Recycle bin page for trashed notes (`F-015`).
+/// Recycle bin page for trashed notes (`docs/modules/wish-and-note.md` R5, R6).
 class NoteTrashPage extends ConsumerWidget {
   const NoteTrashPage({super.key});
 

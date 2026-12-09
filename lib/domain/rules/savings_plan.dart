@@ -28,7 +28,7 @@ abstract final class SavingsPlanType {
   };
 }
 
-/// Cycle codes stored in `money_save_plan.cycle_type` (savings-plan.md §2, DR-SP-02).
+/// Cycle codes stored in `money_save_plan.cycle_type` (docs/modules/savings-plan.md §2, R1, R4).
 /// Note: code `4` is unused in the schema.
 abstract final class SavingsCycleType {
   static const free = -1;
@@ -77,15 +77,15 @@ final class LocalCalendarDate implements Comparable<LocalCalendarDate> {
   static int daysInMonth(int year, int month) =>
       DateTime.utc(year, month + 1, 0).day;
 
-  /// Start of day `00:00:00.000` in local timezone (`mask = 7` in DR-SP-03).
+  /// Start of day `00:00:00.000` in local timezone (`mask = 7` in docs/modules/savings-plan.md R3, R5).
   int get startOfDayMs => DateTime(year, month, day).millisecondsSinceEpoch;
 
-  /// End of day `23:59:59.999` in local timezone (`mask = 5` in DR-SP-03).
+  /// End of day `23:59:59.999` in local timezone (`mask = 5` in docs/modules/savings-plan.md R3, R5).
   int get endOfDayMs =>
       DateTime(year, month, day, 23, 59, 59, 999).millisecondsSinceEpoch;
 
   /// Combines this calendar date with the wall-clock time of [wallClockMs]
-  /// (`mask = 3` in DR-SP-03).
+  /// (`mask = 3` in docs/modules/savings-plan.md R3, R5).
   int withWallClockMs(int wallClockMs) {
     final wall = DateTime.fromMillisecondsSinceEpoch(wallClockMs);
     return DateTime(
@@ -120,7 +120,7 @@ final class LocalCalendarDate implements Comparable<LocalCalendarDate> {
   }
 
   /// Standard `LocalDate.plusYears(years)` clamping leap day `02-29` -> `02-28`
-  /// in non-leap years (R4 / CE-SP-03).
+  /// in non-leap years (docs/modules/savings-plan.md R4).
   LocalCalendarDate plusYears(int years) {
     final targetYear = year + years;
     final maxDay = daysInMonth(targetYear, month);
@@ -170,7 +170,7 @@ final class LocalCalendarDate implements Comparable<LocalCalendarDate> {
   String toString() => dateKey;
 }
 
-/// Typed view of `money_save_plan.extra_info` (`{"curr":"USD"}`, DR-SP-01).
+/// Typed view of `money_save_plan.extra_info` (`{"curr":"USD"}`, docs/modules/savings-plan.md R5).
 final class SavingsPlanExtra {
   SavingsPlanExtra({String? currency, Map<String, Object?>? raw})
     : raw = {...?raw},
@@ -179,7 +179,7 @@ final class SavingsPlanExtra {
   final String currency;
   final Map<String, Object?> raw;
 
-  /// Parses `extra_info`; blank/null/corrupt JSON falls back to [base] (DR-SP-01).
+  /// Parses `extra_info`; blank/null/corrupt JSON falls back to [base] (docs/modules/savings-plan.md R5).
   static SavingsPlanExtra parse(String? text, {String base = baseCurrency}) {
     final fallback = normalizeCurrency(base) ?? baseCurrency;
     if (text == null || text.trim().isEmpty) {
@@ -206,7 +206,7 @@ final class SavingsPlanExtra {
   String encode() => jsonEncode({...raw, 'curr': currency});
 }
 
-/// Built-in classic savings plan preset templates (R1, SP-11).
+/// Built-in classic savings plan preset templates (docs/modules/savings-plan.md R1).
 final class SavingsPlanTemplate {
   const SavingsPlanTemplate({
     required this.name,
@@ -230,7 +230,7 @@ final class SavingsPlanTemplate {
   final BigInt incrementalMinor;
   final BigInt planMoneyMinor;
 
-  /// "365天存钱": N=365, start=1.00, inc=1.00 -> 66,795.00 (02aad SP-11).
+  /// "365天存钱": N=365, start=1.00, inc=1.00 -> 66,795.00 (docs/modules/savings-plan.md R1).
   factory SavingsPlanTemplate.days365(LocalCalendarDate startDate) {
     final endDate = startDate.plusDays(364);
     final startMinor = BigInt.from(100);
@@ -259,7 +259,7 @@ final class SavingsPlanTemplate {
     );
   }
 
-  /// "52周存钱": N=52, start=10.00, inc=10.00 -> 13,780.00 (02aad SP-11).
+  /// "52周存钱": N=52, start=10.00, inc=10.00 -> 13,780.00 (docs/modules/savings-plan.md R1).
   factory SavingsPlanTemplate.weeks52(LocalCalendarDate startDate) {
     final endDate = startDate.plusDays(51 * 7);
     final startMinor = BigInt.from(1000);
@@ -293,7 +293,7 @@ const int _maxScheduleSlots = 36600;
 
 /// Unified calendar progression used by BOTH form period counting and detail/auto-save
 /// slot generation so leap-day ranges (e.g. `2024-02-29`..`2025-02-28`) never diverge
-/// (R4 / CE-SP-03).
+/// (docs/modules/savings-plan.md R4).
 List<LocalCalendarDate> generateScheduleDates({
   required LocalCalendarDate start,
   required LocalCalendarDate end,
@@ -344,7 +344,7 @@ BigInt computeSlotAmountMinor({
   };
 }
 
-/// Exact `BigInt` target formula (R1, SP-11):
+/// Exact `BigInt` target formula (docs/modules/savings-plan.md R1):
 /// - Incremental (`1`): $N \times \text{start} + \frac{N(N-1)}{2} \times \text{incremental}$
 /// - Fixed (`2`): $N \times \text{start}$
 /// - Free (`3`): [customPlanMoneyMinor]
@@ -397,7 +397,7 @@ BigInt computePlanTargetMinor({
 }
 
 /// Back-calculates deposit delta from a cumulative target amount for a free plan
-/// (R1, golden vector SP-23: `500 - 300 = 200`).
+/// (docs/modules/savings-plan.md R1, golden vector: `500 - 300 = 200`).
 BigInt computeFreePlanDeltaMinor({
   required BigInt currentSavedMinor,
   required BigInt targetCumulativeMinor,
@@ -476,7 +476,7 @@ final class MergedSavingsSlot<T> {
   bool get isSaved => matchedRecord != null;
 }
 
-/// Free-plan deposit record row with running cumulative amount (DR-SP-04).
+/// Free-plan deposit record row with running cumulative amount (docs/modules/savings-plan.md R1, R5, R7).
 final class FreePlanRecordRow<T> {
   const FreePlanRecordRow({
     required this.record,
@@ -487,7 +487,7 @@ final class FreePlanRecordRow<T> {
   final BigInt runningCumulativeMinor;
 }
 
-/// Result of merging DB deposit records with a plan's schedule (R7 / CE-SP-07).
+/// Result of merging DB deposit records with a plan's schedule (docs/modules/savings-plan.md R7).
 final class MergedSavingsSchedule<T> {
   const MergedSavingsSchedule({
     required this.slots,
@@ -499,7 +499,7 @@ final class MergedSavingsSchedule<T> {
   final List<MergedSavingsSlot<T>> slots;
 
   /// Records falling outside current schedule slots (or duplicate same-day legacy
-  /// records), ordered newest-first so zero historical records are ever hidden (CE-SP-07).
+  /// records), ordered newest-first so zero historical records are ever hidden (docs/modules/savings-plan.md R7).
   final List<T> outOfScheduleRecords;
 
   /// Newest-first deposit rows with true running cumulative amounts (`planType` 3).
@@ -509,7 +509,7 @@ final class MergedSavingsSchedule<T> {
 /// Merges stored deposit records with the plan's current schedule.
 ///
 /// Guarantees `matchedSlots + outOfScheduleRecords == records` for scheduled plans,
-/// preserving every historical record after plan date/cycle edits (R7 / CE-SP-07).
+/// preserving every historical record after plan date/cycle edits (docs/modules/savings-plan.md R7).
 MergedSavingsSchedule<T> mergeSavingsSchedule<T>({
   required int planType,
   required int cycleType,
@@ -583,7 +583,7 @@ MergedSavingsSchedule<T> mergeSavingsSchedule<T>({
     incrementalMinor: incrementalMinor,
   );
 
-  // Oldest record on a scheduled calendar day claims that slot (matching DR-SP-04);
+  // Oldest record on a scheduled calendar day claims that slot (matching docs/modules/savings-plan.md R1, R5, R7);
   // any unmatched or extra historical record is surfaced in `outOfScheduleRecords`.
   final chronological = [...records]
     ..sort((a, b) {
@@ -621,7 +621,7 @@ MergedSavingsSchedule<T> mergeSavingsSchedule<T>({
   );
 }
 
-/// 5-branch days copy formula (`conductTip`, DR-SP-06 / SP-01b).
+/// 5-branch days copy formula (`conductTip`, docs/modules/savings-plan.md R5, R7).
 String formatConductTip({
   required int startDateMs,
   required int endDateMs,
@@ -731,7 +731,7 @@ final class SavingsActivePlanInput {
   final String? currency;
 }
 
-/// Summary of active (`status == 0`) savings plans in base currency (DR-SP-06, CE-SP-08).
+/// Summary of active (`status == 0`) savings plans in base currency (docs/modules/savings-plan.md R5, R7).
 final class SavingsActiveSummary {
   const SavingsActiveSummary({
     required this.totalSavedBaseMinor,
@@ -783,7 +783,7 @@ SavingsActiveSummary summarizeActiveSavingsPlans({
   );
 }
 
-/// Quoted transfer amounts and optional `extra_info.curr` snapshot for R5 / CE-SP-08.
+/// Quoted transfer amounts and optional `extra_info.curr` snapshot for docs/modules/savings-plan.md R5.
 final class SavingsTransferQuote {
   const SavingsTransferQuote({
     required this.fromCurrency,
@@ -802,7 +802,7 @@ final class SavingsTransferQuote {
 
 /// Computes exact source debit (`fromMinor`), target credit (`toMinor`), and
 /// `CurrencySnapshot` for a savings transfer, throwing `FailureCode.validation`
-/// if any required foreign exchange rate is missing or `<= 0` (R5 / CE-SP-08).
+/// if any required foreign exchange rate is missing or `<= 0` (docs/modules/savings-plan.md R5).
 SavingsTransferQuote quoteSavingsTransfer({
   required BigInt depositPlanMinor,
   required String? planCurrency,
@@ -831,7 +831,7 @@ SavingsTransferQuote quoteSavingsTransfer({
     );
   }
 
-  // Validate required exchange rates strictly (CE-SP-08: never fallback to 1:1).
+  // Validate required exchange rates strictly (docs/modules/savings-plan.md R5: never fallback to 1:1).
   final neededCurrencies = <String>{
     if (fCurr != pCurr) ...[pCurr, fCurr],
     if (tCurr != pCurr) ...[pCurr, tCurr],

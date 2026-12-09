@@ -5,7 +5,7 @@ import '../model/codes.dart';
 import 'asset_overview.dart' show normalizeCurrency;
 import 'currency_rates.dart' show baseCurrency;
 
-/// Atomic multi-bill modification specification (F-025).
+/// Atomic multi-bill modification specification (docs/modules/batch-and-receipt.md R1..R4).
 final class BatchEditPatch {
   BatchEditPatch({
     this.targetCategoryId,

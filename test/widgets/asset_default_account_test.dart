@@ -691,7 +691,7 @@ void main() {
   );
 
   testWidgets(
-    '5) B-06 atomic setAsDefaultAccount in LedgerService.createAsset & updateAsset rolls back cleanly on validation failure',
+    '5) docs/modules/asset-overview.md R8 atomic setAsDefaultAccount in LedgerService.createAsset & updateAsset rolls back cleanly on validation failure',
     (tester) async {
       final (db, closeCleanly) = await _openTestDb(tester);
       final ledger = LedgerService(db);

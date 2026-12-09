@@ -18,7 +18,7 @@ import '../db/failures.dart';
 import '../repo/reminder_queries.dart';
 
 /// Write & scheduler-synchronization service for daily bookkeeping reminders
-/// and one-shot financial due reminders (F-032, ADR-008, ADR-009).
+/// and one-shot financial due reminders (docs/modules/reminder.md R1..R3, ADR-008, ADR-009).
 final class ReminderService {
   ReminderService(
     this.db, {
@@ -77,7 +77,7 @@ final class ReminderService {
     );
   }
 
-  /// Creates a new daily reminder and synchronizes OS alarms (`RE-08`, `CE-RE-01..05`).
+  /// Creates a new daily reminder and synchronizes OS alarms (`docs/modules/reminder.md` R1..R3).
   Future<int> createReminder({
     required String commandId,
     required int hour,
@@ -112,10 +112,10 @@ final class ReminderService {
     return createdId;
   }
 
-  /// Updates an existing reminder's time and/or optional tip (`CE-RE-01`, `CE-RE-05`).
+  /// Updates an existing reminder's time and/or optional tip (`docs/modules/reminder.md` R1..R3).
   ///
   /// Blank/null [tip] is preserved as `''` in DB rather than being overwritten
-  /// by default copy (`CE-RE-05`). Legacy `reminder_time >= 1440` rows are
+  /// by default copy (`docs/modules/reminder.md` R1..R3). Legacy `reminder_time >= 1440` rows are
   /// cleanly upgraded to `minuteOfDay` upon edit.
   Future<void> updateReminder({
     required String commandId,
@@ -159,7 +159,7 @@ final class ReminderService {
   }
 
   /// Deletes a reminder row and synchronizes OS alarms so removed reminders
-  /// never fire again (`CE-RE-03`).
+  /// never fire again (`docs/modules/reminder.md` R1, R3).
   Future<void> deleteReminder({
     required String commandId,
     required int id,
@@ -233,7 +233,7 @@ final class ReminderService {
 
   /// Idempotently synchronizes the complete active reminder list (`daily` +
   /// quota-trimmed `once` financial due reminders) from SQLite to [scheduler]
-  /// (`CE-RE-02..06`).
+  /// (`docs/modules/reminder.md` R1..R3).
   ///
   /// Call on cold start, after backup/sync restore, on ledger/privacy mutations,
   /// and on system timezone/time changes, in addition to automatic calls after
