@@ -1,5 +1,6 @@
-import 'dart:async' show FutureOr;
+import 'dart:async' show FutureOr, unawaited;
 
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
@@ -37,13 +38,48 @@ final appLockConfigProvider = StreamProvider<AppLockConfig>((ref) {
   ).asyncExpand((service) => service.watchConfig());
 });
 
+/// Reactive controller for system biometric hardware/enrollment availability.
+///
+/// Supports zero-flicker in-place [refresh] across foreground resumes, manual
+/// locks, lockout/unavailable outcomes, and `AppLockSettingsPage` visits so
+/// mid-session Touch ID / Face ID enrollment, TCC permission changes, or
+/// MacBook clamshell lid transitions take effect without restarting the app.
+final class BiometricAvailabilityController
+    extends AsyncNotifier<BiometricAvailability> {
+  int _refreshGen = 0;
+  bool _disposed = false;
+
+  @override
+  Future<BiometricAvailability> build() {
+    _disposed = false;
+    _refreshGen++;
+    ref.onDispose(() {
+      _disposed = true;
+      _refreshGen++;
+    });
+    final auth = ref.watch(biometricAuthenticatorProvider);
+    return auth.checkAvailability();
+  }
+
+  /// Re-probes OS biometric capability while retaining the previous [AsyncData]
+  /// snapshot in flight so dependent widgets never flash or jump layout.
+  Future<BiometricAvailability> refresh() async {
+    final myGen = ++_refreshGen;
+    final auth = ref.read(biometricAuthenticatorProvider);
+    final next = await auth.checkAvailability();
+    if (!_disposed && myGen == _refreshGen) {
+      state = AsyncData<BiometricAvailability>(next);
+    }
+    return next;
+  }
+}
+
 /// Snapshot of system biometric hardware/enrollment availability.
-final biometricAvailabilityProvider = FutureProvider<BiometricAvailability>((
-  ref,
-) async {
-  final auth = ref.watch(biometricAuthenticatorProvider);
-  return auth.checkAvailability();
-});
+final biometricAvailabilityProvider =
+    AsyncNotifierProvider<
+      BiometricAvailabilityController,
+      BiometricAvailability
+    >(BiometricAvailabilityController.new);
 
 /// Ephemeral UI session state managed by [AppLockSessionController].
 final class AppLockSessionState {
@@ -86,6 +122,35 @@ final class AppLockSessionState {
 /// manual locking, PIN verification, and biometric prompts (`F-024`).
 final class AppLockSessionController extends Notifier<AppLockSessionState> {
   final Set<void Function()> _onUnlockedListeners = <void Function()>{};
+  int _biometricFlightGen = 0;
+  int? _pendingInFlightBackgroundAtMs;
+  ({AppLifecycleState? previous, AppLifecycleState current})?
+  _activeLifecycleBroadcast;
+
+  void _refreshBiometricAvailabilityIfSettled() {
+    final current = ref.read(biometricAvailabilityProvider);
+    if (current.isLoading && !current.hasValue) return;
+    unawaited(ref.read(biometricAvailabilityProvider.notifier).refresh());
+  }
+
+  void _cancelInFlightBiometricIfAny() {
+    _pendingInFlightBackgroundAtMs = null;
+    if (!state.biometricInFlight) return;
+    _biometricFlightGen++;
+    unawaited(ref.read(biometricAuthenticatorProvider).cancelAuthentication());
+  }
+
+  void _applyBackgroundedAt({
+    required AppLockConfig config,
+    required int timestampMs,
+  }) {
+    final immediateLock = config.timeoutSeconds <= 0;
+    state = state.copyWith(
+      isLocked: state.isLocked || immediateLock,
+      backgroundedAtMs: state.backgroundedAtMs ?? timestampMs,
+      clearFeedback: immediateLock ? true : false,
+    );
+  }
 
   /// Registers a plain Dart callback invoked asynchronously whenever [state]
   /// transitions from `isLocked == true` to `isLocked == false`, without
@@ -105,6 +170,9 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
 
   @override
   AppLockSessionState build() {
+    _biometricFlightGen = 0;
+    _pendingInFlightBackgroundAtMs = null;
+    _activeLifecycleBroadcast = null;
     ref.onDispose(_onUnlockedListeners.clear);
     ref.listen<AsyncValue<AppLockConfig>>(appLockConfigProvider, (prev, next) {
       if (next.hasError) {
@@ -130,6 +198,7 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
   }
 
   void _onConfigError() {
+    _cancelInFlightBiometricIfAny();
     state = state.copyWith(
       initializedColdStart: true,
       isLocked: true,
@@ -148,8 +217,10 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
       return;
     }
     if (!config.isConfigured && state.isLocked) {
+      _cancelInFlightBiometricIfAny();
       state = state.copyWith(
         isLocked: false,
+        biometricInFlight: false,
         clearBackgroundedAt: true,
         clearFeedback: true,
       );
@@ -167,7 +238,55 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
     }
     final config = configAsync.value;
     if (config == null || !config.isConfigured) return;
-    state = state.copyWith(isLocked: true, clearFeedback: true);
+    _cancelInFlightBiometricIfAny();
+    state = state.copyWith(
+      isLocked: true,
+      biometricInFlight: false,
+      clearFeedback: true,
+    );
+    _refreshBiometricAvailabilityIfSettled();
+  }
+
+  /// Processes an [AppLifecycleState] transition observed by `AppLockGate` or
+  /// `TallyIsleApp`, deduplicating same-broadcast notifications across multiple
+  /// observers, promoting expired background timeouts as soon as a hidden view
+  /// becomes visible again (`hidden` -> `inactive`), and distinguishing
+  /// downward backgrounding (`resumed`/`inactive` -> `hidden` and `*` ->
+  /// `paused`) from Flutter's upward `onRestart` transition
+  /// (`paused` -> `hidden` -> `inactive` -> `resumed`).
+  void onAppLifecycleTransition({
+    required AppLifecycleState? previous,
+    required AppLifecycleState current,
+  }) {
+    if (previous == current) return;
+    final token = (previous: previous, current: current);
+    if (_activeLifecycleBroadcast == token) {
+      return;
+    }
+    _activeLifecycleBroadcast = token;
+    Future<void>.microtask(() {
+      if (_activeLifecycleBroadcast == token) {
+        _activeLifecycleBroadcast = null;
+      }
+    });
+
+    switch (current) {
+      case AppLifecycleState.paused:
+        onAppBackgrounded();
+      case AppLifecycleState.hidden:
+        if (previous != AppLifecycleState.paused &&
+            previous != AppLifecycleState.detached) {
+          onAppBackgrounded();
+        }
+      case AppLifecycleState.inactive:
+        if (previous == AppLifecycleState.hidden && !state.biometricInFlight) {
+          evaluateEffectiveLocked();
+        }
+      case AppLifecycleState.resumed:
+        onAppResumed();
+      case AppLifecycleState.detached:
+        break;
+    }
   }
 
   /// Records timestamp when the app transitions to background (`paused`/`hidden`),
@@ -178,16 +297,14 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
       _onConfigError();
       return;
     }
-    if (state.biometricInFlight) return;
     final config = configAsync.value;
     if (config == null || !config.isConfigured) return;
     final now = ref.read(appLockClockProvider)();
-    final immediateLock = config.timeoutSeconds <= 0;
-    state = state.copyWith(
-      isLocked: state.isLocked || immediateLock,
-      backgroundedAtMs: state.backgroundedAtMs ?? now,
-      clearFeedback: immediateLock ? true : false,
-    );
+    if (state.biometricInFlight) {
+      _pendingInFlightBackgroundAtMs ??= now;
+      return;
+    }
+    _applyBackgroundedAt(config: config, timestampMs: now);
   }
 
   /// Synchronously evaluates whether the session is currently locked, promoting
@@ -296,7 +413,9 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
       _onConfigError();
       return;
     }
+    _pendingInFlightBackgroundAtMs = null;
     if (state.biometricInFlight) return;
+    _refreshBiometricAvailabilityIfSettled();
     final config = configAsync.value;
     if (config == null || !config.isConfigured) {
       if (state.backgroundedAtMs != null) {
@@ -323,9 +442,11 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
     final outcome = await service.verifyPin(candidatePin);
     if (outcome.matched) {
       final wasLocked = state.isLocked || !state.initializedColdStart;
+      _cancelInFlightBiometricIfAny();
       state = state.copyWith(
         initializedColdStart: true,
         isLocked: false,
+        biometricInFlight: false,
         clearBackgroundedAt: true,
         clearFeedback: true,
       );
@@ -342,12 +463,19 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
   /// `LocalAuthentication` / `UserAuth`).
   Future<BiometricAuthResult> unlockWithBiometrics() async {
     final service = await ref.read(appLockServiceProvider.future);
+    final myGen = ++_biometricFlightGen;
+    _pendingInFlightBackgroundAtMs = null;
     final wasLocked = state.isLocked || !state.initializedColdStart;
     state = state.copyWith(biometricInFlight: true, clearFeedback: true);
     try {
       final result = await service.authenticateWithBiometrics();
+      if (myGen != _biometricFlightGen) {
+        return result;
+      }
+      _pendingInFlightBackgroundAtMs = null;
       if (result.isAuthenticated) {
-        if (ref.read(appLockConfigProvider).hasError) {
+        final configAsync = ref.read(appLockConfigProvider);
+        if (configAsync.hasError) {
           _onConfigError();
           return const BiometricAuthResult(
             outcome: BiometricAuthOutcome.unavailable,
@@ -372,6 +500,10 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
           biometricInFlight: false,
           feedbackMessage: result.message,
         );
+        if (result.outcome == BiometricAuthOutcome.unavailable ||
+            result.outcome == BiometricAuthOutcome.lockout) {
+          _refreshBiometricAvailabilityIfSettled();
+        }
       }
       return result;
     } catch (_) {
@@ -379,11 +511,15 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
         outcome: BiometricAuthOutcome.unavailable,
         message: '生物识别暂不可用，请输入数字密码解锁',
       );
-      state = state.copyWith(
-        isLocked: true,
-        biometricInFlight: false,
-        feedbackMessage: fallback.message,
-      );
+      if (myGen == _biometricFlightGen) {
+        _pendingInFlightBackgroundAtMs = null;
+        state = state.copyWith(
+          isLocked: true,
+          biometricInFlight: false,
+          feedbackMessage: fallback.message,
+        );
+        _refreshBiometricAvailabilityIfSettled();
+      }
       return fallback;
     }
   }
@@ -392,28 +528,72 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
   /// unlocked (e.g. verifying Touch ID / Face ID before turning on the
   /// biometric switch in `AppLockSettingsPage`), setting [biometricInFlight]
   /// so transient OS prompt focus/occlusion transitions never trigger an
-  /// immediate background auto-lock.
+  /// immediate background auto-lock, while retroactively recording genuine
+  /// background excursions if the app remains in `paused` / `hidden` when a
+  /// cancelled/failed prompt finishes.
   Future<BiometricAuthResult> verifyBiometricsForSettings({
     String? title,
     String? subtitle,
     String? negativeButtonText,
   }) async {
     final service = await ref.read(appLockServiceProvider.future);
+    final myGen = ++_biometricFlightGen;
+    _pendingInFlightBackgroundAtMs = null;
     state = state.copyWith(biometricInFlight: true);
+    var authenticated = false;
     try {
-      return await service.authenticator.authenticate(
+      final result = await service.authenticator.authenticate(
         title: title,
         subtitle: subtitle,
         negativeButtonText: negativeButtonText,
       );
+      if (myGen != _biometricFlightGen) {
+        return const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.cancelled,
+          message: '已取消生物识别验证',
+        );
+      }
+      authenticated = result.isAuthenticated;
+      if (myGen == _biometricFlightGen &&
+          (result.outcome == BiometricAuthOutcome.unavailable ||
+              result.outcome == BiometricAuthOutcome.lockout)) {
+        _refreshBiometricAvailabilityIfSettled();
+      }
+      return result;
     } catch (_) {
+      if (myGen == _biometricFlightGen) {
+        _refreshBiometricAvailabilityIfSettled();
+      }
       return const BiometricAuthResult(
         outcome: BiometricAuthOutcome.unavailable,
         message: '生物识别暂不可用，请稍后重试',
       );
     } finally {
-      if (state.biometricInFlight) {
-        state = state.copyWith(biometricInFlight: false);
+      if (myGen == _biometricFlightGen) {
+        final deferredBgAtMs = _pendingInFlightBackgroundAtMs;
+        _pendingInFlightBackgroundAtMs = null;
+        if (authenticated && !state.isLocked) {
+          state = state.copyWith(
+            biometricInFlight: false,
+            clearBackgroundedAt: true,
+          );
+        } else if (state.biometricInFlight) {
+          state = state.copyWith(biometricInFlight: false);
+        }
+        final lifecycle = WidgetsBinding.instance.lifecycleState;
+        final stillInBackground =
+            lifecycle == AppLifecycleState.paused ||
+            lifecycle == AppLifecycleState.hidden;
+        if (!authenticated && stillInBackground) {
+          final configAsync = ref.read(appLockConfigProvider);
+          if (configAsync.hasError) {
+            _onConfigError();
+          } else if (configAsync.value case final config?
+              when config.isConfigured) {
+            final ts = deferredBgAtMs ?? ref.read(appLockClockProvider)();
+            _applyBackgroundedAt(config: config, timestampMs: ts);
+          }
+        }
       }
     }
   }

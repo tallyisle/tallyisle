@@ -32,16 +32,7 @@ final class BiometricBridge: NSObject {
       self.result = result
     }
 
-    @discardableResult
-    func complete(outcome: String, message: String) -> Bool {
-      lock.lock()
-      if finished {
-        lock.unlock()
-        return false
-      }
-      finished = true
-      lock.unlock()
-
+    private func deliverPayload(outcome: String, message: String) {
       let payload: [String: Any] = [
         "outcome": outcome,
         "message": message,
@@ -54,22 +45,38 @@ final class BiometricBridge: NSObject {
           callback(payload)
         }
       }
+    }
+
+    @discardableResult
+    func complete(outcome: String, message: String) -> Bool {
+      lock.lock()
+      if finished {
+        lock.unlock()
+        return false
+      }
+      finished = true
+      lock.unlock()
+
+      deliverPayload(outcome: outcome, message: message)
       return true
     }
 
     func cancel(reason: String) {
       lock.lock()
-      let alreadyFinished = finished
-      lock.unlock()
-      if alreadyFinished {
+      if finished {
+        lock.unlock()
         return
       }
+      finished = true
+      lock.unlock()
+
       context.invalidate()
-      _ = complete(outcome: BiometricBridge.outcomeCancelled, message: reason)
+      deliverPayload(outcome: BiometricBridge.outcomeCancelled, message: reason)
     }
   }
 
   private var channel: FlutterMethodChannel?
+  private weak var attachedMessenger: AnyObject?
   private var activeSession: AuthSession?
   private var backgroundObserver: NSObjectProtocol?
 
@@ -108,6 +115,7 @@ final class BiometricBridge: NSObject {
         self?.handleMethodCall(call, result: result)
       }
       self.channel = mc
+      self.attachedMessenger = messenger as AnyObject
     }
     if Thread.isMainThread {
       bind()
@@ -118,7 +126,7 @@ final class BiometricBridge: NSObject {
 
   func attachIfNeeded(messenger: FlutterBinaryMessenger) {
     let bindIfNeeded = {
-      if self.channel == nil {
+      if self.channel == nil || self.attachedMessenger !== (messenger as AnyObject) {
         self.attach(messenger: messenger)
       }
     }
@@ -133,6 +141,7 @@ final class BiometricBridge: NSObject {
     let unbind = {
       self.channel?.setMethodCallHandler(nil)
       self.channel = nil
+      self.attachedMessenger = nil
       let reason = Self.isChineseLocale()
         ? "已取消生物识别验证"
         : "Biometric verification cancelled"
@@ -194,9 +203,7 @@ final class BiometricBridge: NSObject {
         reason = isZh ? "可使用系统面容 ID 解锁" : "Face ID is ready to unlock TallyIsle"
       case .touchID:
         reason = isZh ? "可使用系统触控 ID 解锁" : "Touch ID is ready to unlock TallyIsle"
-      case .none:
-        reason = isZh ? "可使用系统生物识别解锁" : "Biometric authentication is ready"
-      @unknown default:
+      default:
         reason = isZh ? "可使用系统生物识别解锁" : "Biometric authentication is ready"
       }
       return [
@@ -224,7 +231,7 @@ final class BiometricBridge: NSObject {
           reason = isZh
             ? "系统尚未录入指纹或面容，请先在系统设置中录入"
             : "Biometrics is not enrolled; please set it up in iOS Settings"
-        @unknown default:
+        default:
           reason = isZh
             ? "系统尚未录入生物特征，请先在系统设置中录入"
             : "Biometrics is not enrolled; please set it up in iOS Settings"
@@ -276,7 +283,7 @@ final class BiometricBridge: NSObject {
               : "This device does not have Touch ID or Face ID hardware",
             "deviceSecure": deviceSecure,
           ]
-        @unknown default:
+        default:
           return [
             "status": Self.statusTemporarilyUnavailable,
             "reason": isZh

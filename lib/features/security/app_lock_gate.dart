@@ -30,6 +30,7 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
   final GlobalKey<NavigatorState> _shieldNavigatorKey =
       GlobalKey<NavigatorState>();
   final FocusNode _lockFocusNode = FocusNode(debugLabel: 'AppLockOverlayFocus');
+  AppLifecycleState? _lastLifecycleState;
   bool _hideLedgerActive = true;
   String _enteredPin = '';
   bool _verifying = false;
@@ -38,6 +39,7 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
   @override
   void initState() {
     super.initState();
+    _lastLifecycleState = WidgetsBinding.instance.lifecycleState;
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -62,17 +64,24 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final notifier = ref.read(appLockSessionProvider.notifier);
-    switch (state) {
-      case AppLifecycleState.paused:
-      case AppLifecycleState.hidden:
-        notifier.onAppBackgrounded();
-      case AppLifecycleState.resumed:
-        notifier.onAppResumed();
-      case AppLifecycleState.inactive:
-      case AppLifecycleState.detached:
-        break;
+    final previousState = _lastLifecycleState;
+    _lastLifecycleState = state;
+    final isDownwardBackground =
+        state == AppLifecycleState.paused ||
+        (state == AppLifecycleState.hidden &&
+            previousState != AppLifecycleState.paused &&
+            previousState != AppLifecycleState.detached);
+    if (isDownwardBackground &&
+        !ref.read(appLockSessionProvider).biometricInFlight &&
+        (_enteredPin.isNotEmpty || _localMessage != null)) {
+      setState(() {
+        _enteredPin = '';
+        _localMessage = null;
+      });
     }
+    ref
+        .read(appLockSessionProvider.notifier)
+        .onAppLifecycleTransition(previous: previousState, current: state);
   }
 
   Future<void> _onDigitPressed(String digit, AppLockConfig config) async {
@@ -192,6 +201,23 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<AppLockSessionState>(appLockSessionProvider, (prev, next) {
+      final shouldResetLocalInput =
+          !next.isLocked ||
+          (!(prev?.isLocked ?? false) && next.isLocked) ||
+          (prev != null &&
+              prev.feedbackMessage != null &&
+              next.feedbackMessage == null &&
+              !next.biometricInFlight);
+      if (shouldResetLocalInput &&
+          (_enteredPin.isNotEmpty || _localMessage != null)) {
+        setState(() {
+          _enteredPin = '';
+          _localMessage = null;
+        });
+      }
+    });
+
     final configAsync = ref.watch(appLockConfigProvider);
     final session = ref.watch(appLockSessionProvider);
     final bioAvailAsync = ref.watch(biometricAvailabilityProvider);
@@ -206,6 +232,10 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
         isResolvingConfig ||
         (config.isConfigured && session.isLocked);
     _hideLedgerActive = hideLedger;
+    if (!hideLedger && (_enteredPin.isNotEmpty || _localMessage != null)) {
+      _enteredPin = '';
+      _localMessage = null;
+    }
 
     return PopScope(
       canPop: !hideLedger,

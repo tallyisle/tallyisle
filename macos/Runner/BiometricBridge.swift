@@ -37,16 +37,7 @@ final class BiometricBridge: NSObject {
       self.result = result
     }
 
-    @discardableResult
-    func complete(outcome: String, message: String) -> Bool {
-      lock.lock()
-      if finished {
-        lock.unlock()
-        return false
-      }
-      finished = true
-      lock.unlock()
-
+    private func deliverPayload(outcome: String, message: String) {
       let payload: [String: Any] = [
         "outcome": outcome,
         "message": message,
@@ -59,34 +50,52 @@ final class BiometricBridge: NSObject {
           callback(payload)
         }
       }
+    }
+
+    @discardableResult
+    func complete(outcome: String, message: String) -> Bool {
+      lock.lock()
+      if finished {
+        lock.unlock()
+        return false
+      }
+      finished = true
+      lock.unlock()
+
+      deliverPayload(outcome: outcome, message: message)
       return true
     }
 
     func cancel(reason: String) {
       lock.lock()
-      let alreadyFinished = finished
-      lock.unlock()
-      if alreadyFinished {
+      if finished {
+        lock.unlock()
         return
       }
+      finished = true
+      lock.unlock()
+
       context.invalidate()
-      _ = complete(outcome: BiometricBridge.outcomeCancelled, message: reason)
+      deliverPayload(outcome: BiometricBridge.outcomeCancelled, message: reason)
     }
   }
 
   private var channel: FlutterMethodChannel?
   private var activeSession: AuthSession?
   private var workspaceObservers: [NSObjectProtocol] = []
+  private var appObservers: [NSObjectProtocol] = []
 
   private override init() {
     super.init()
     // Never cancel on `NSApplication.willResignActiveNotification` or
     // `didResignActiveNotification`: presenting the system `SecurityAgent`
     // Touch ID dialog temporarily takes key focus from `NSApp`.
-    // Only cancel when the Mac enters sleep or switches user session.
+    // Only cancel when the user explicitly hides/miniaturizes TallyIsle or
+    // when the Mac enters sleep / switches user session.
     let wsCenter = NSWorkspace.shared.notificationCenter
     let sessionEvents: [Notification.Name] = [
       NSWorkspace.willSleepNotification,
+      NSWorkspace.screensDidSleepNotification,
       NSWorkspace.sessionDidResignActiveNotification,
     ]
     for name in sessionEvents {
@@ -100,12 +109,44 @@ final class BiometricBridge: NSObject {
         }
       )
     }
+
+    let appCenter = NotificationCenter.default
+    appObservers.append(
+      appCenter.addObserver(
+        forName: NSApplication.didHideNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        guard let self = self else { return }
+        let reason = Self.isChineseLocale()
+          ? "应用已隐藏至后台，已取消触控 ID 验证"
+          : "App hidden to background; Touch ID verification cancelled"
+        self.cancelCurrentSession(reason: reason)
+      }
+    )
+    appObservers.append(
+      appCenter.addObserver(
+        forName: NSWindow.didMiniaturizeNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] notification in
+        guard let self = self, notification.object is MainFlutterWindow else { return }
+        let reason = Self.isChineseLocale()
+          ? "窗口已最小化至程序坞，已取消触控 ID 验证"
+          : "Window minimized to Dock; Touch ID verification cancelled"
+        self.cancelCurrentSession(reason: reason)
+      }
+    )
   }
 
   deinit {
     let wsCenter = NSWorkspace.shared.notificationCenter
     for token in workspaceObservers {
       wsCenter.removeObserver(token)
+    }
+    let appCenter = NotificationCenter.default
+    for token in appObservers {
+      appCenter.removeObserver(token)
     }
   }
 
@@ -264,9 +305,18 @@ final class BiometricBridge: NSObject {
           "deviceSecure": deviceSecure,
         ]
       case .biometryNotAvailable:
+        if biometryType == .none {
+          return [
+            "status": Self.statusNoHardware,
+            "reason": isZh ? "当前 Mac 未配备触控 ID 硬件" : "This Mac does not have Touch ID hardware",
+            "deviceSecure": deviceSecure,
+          ]
+        }
         return [
-          "status": Self.statusNoHardware,
-          "reason": isZh ? "当前 Mac 未配备触控 ID 硬件" : "This Mac does not have Touch ID hardware",
+          "status": Self.statusTemporarilyUnavailable,
+          "reason": isZh
+            ? "触控 ID 当前暂不可用（如合盖外接显示器或远程会话中），请使用数字密码"
+            : "Touch ID is temporarily unavailable (e.g. closed-display mode or remote session); please use PIN",
           "deviceSecure": deviceSecure,
         ]
       default:

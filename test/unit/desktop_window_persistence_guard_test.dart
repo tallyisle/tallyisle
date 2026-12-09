@@ -1035,7 +1035,21 @@ int main(int argc, char** argv) {
           iosBioStripped,
           contains('UIApplication.didEnterBackgroundNotification'),
         );
+        expect(
+          iosBioStripped.contains('@unknown default'),
+          isFalse,
+          reason:
+              'ios/Runner/BiometricBridge.swift must use plain default on LABiometryType switches to avoid Xcode 15.2+/16 .opticID non-exhaustive diagnostics',
+        );
+        expect(
+          iosBioStripped,
+          contains('self.attachedMessenger !== (messenger as AnyObject)'),
+        );
         expect(macBioStripped, contains('NSWorkspace.willSleepNotification'));
+        expect(
+          macBioStripped,
+          contains('NSWorkspace.screensDidSleepNotification'),
+        );
         expect(
           macBioStripped,
           contains('NSWorkspace.sessionDidResignActiveNotification'),
@@ -1043,6 +1057,20 @@ int main(int argc, char** argv) {
         expect(
           macBioStripped,
           contains('NSWorkspace.shared.notificationCenter'),
+        );
+        expect(macBioStripped, contains('NSApplication.didHideNotification'));
+        expect(macBioStripped, contains('NSWindow.didMiniaturizeNotification'));
+        expect(
+          macBioStripped,
+          contains('notification.object is MainFlutterWindow'),
+        );
+        expect(
+          RegExp(
+            r'case\s+\.biometryNotAvailable:\s+if\s+biometryType\s*==\s*\.none',
+          ).hasMatch(macBioStripped),
+          isTrue,
+          reason:
+              'macos/Runner/BiometricBridge.swift must distinguish MacBook closed-clamshell (.touchID -> temporarilyUnavailable) from Macs without Touch ID (.none -> noHardware)',
         );
 
         // 3. AppDelegate & SceneDelegate wiring + Xcode 4-section pbxproj registration & unique IDs.

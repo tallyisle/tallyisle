@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tallyisle/app/app.dart';
 import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/core/app_version.dart' show appVersionName;
 import 'package:tallyisle/core/failure.dart';
@@ -1302,6 +1303,768 @@ void main() {
       await closeCleanly();
     },
   );
+
+  testWidgets(
+    'Genuine swipe-to-background while settings biometric prompt is open retroactively enforces timeoutSeconds=0 and timed background locks',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        return tester.binding.setSurfaceSize(null);
+      });
+
+      final (db, closeCleanly) = openTestDb(tester);
+      var fakeClockMs = 100000;
+      final promptCompleter1 = Completer<BiometricAuthResult>();
+      final gatedBio = _QueueBiometricAuthenticator([promptCompleter1]);
+
+      await tester.runAsync(() async {
+        final svc = AppLockService(db, authenticator: gatedBio);
+        await svc.enableAppLock(
+          commandId: 'real-bg-guard-seed',
+          pin: '2468',
+          biometricEnabled: false,
+          timeoutSeconds: 0,
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            biometricAuthenticatorProvider.overrideWithValue(gatedBio),
+            appLockClockProvider.overrideWithValue(() => fakeClockMs),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(platform: TargetPlatform.iOS, useMaterial3: true),
+            home: const AppLockGate(child: AppLockSettingsPage()),
+          ),
+        ),
+      );
+      await settle(tester);
+
+      await tapPinDigits(tester, '2468');
+      expect(find.byKey(const Key('app_lock_overlay')), findsNothing);
+
+      // User taps biometric switch -> Face ID prompt opens.
+      await tester.tap(find.byKey(const Key('app_lock_biometric_switch')));
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // User swipes up to iOS Home screen while prompt is open (app enters paused).
+      fakeClockMs = 105000;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+
+      // Native UIApplication.didEnterBackgroundNotification cancels LAContext while app remains paused!
+      promptCompleter1.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.cancelled,
+          message: '应用已切入后台，已取消生物识别验证',
+        ),
+      );
+      await settle(tester);
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(AppLockGate)),
+      );
+      // With timeoutSeconds=0, session MUST lock immediately even while still paused!
+      expect(container.read(appLockSessionProvider).biometricInFlight, isFalse);
+      expect(container.read(appLockSessionProvider).isLocked, isTrue);
+      expect(
+        container
+            .read(appLockSessionProvider.notifier)
+            .evaluateEffectiveLocked(),
+        isTrue,
+      );
+
+      // Returning to foreground hours later MUST present AppLockGate!
+      fakeClockMs = 200000;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+      expect(find.byKey(const Key('app_lock_overlay')), findsOneWidget);
+
+      // Unlock and verify timeoutSeconds=30 records exact deferred backgroundedAtMs.
+      await tapPinDigits(tester, '2468');
+      expect(find.byKey(const Key('app_lock_overlay')), findsNothing);
+
+      await tester.runAsync(() async {
+        final svc = await container.read(appLockServiceProvider.future);
+        await svc.updateLockOptions(
+          commandId: 'real-bg-timeout-30',
+          timeoutSeconds: 30,
+        );
+      });
+      await settle(tester);
+
+      final promptCompleter2 = Completer<BiometricAuthResult>();
+      gatedBio.enqueue(promptCompleter2);
+      await tester.tap(find.byKey(const Key('app_lock_biometric_switch')));
+      await tester.pump(const Duration(milliseconds: 50));
+
+      fakeClockMs = 300000;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      promptCompleter2.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.cancelled,
+          message: '应用已切入后台，已取消生物识别验证',
+        ),
+      );
+      await settle(tester);
+
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+      expect(container.read(appLockSessionProvider).backgroundedAtMs, 300000);
+
+      // Resuming after 31s (>= 30s) MUST lock!
+      fakeClockMs = 331000;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+      expect(find.byKey(const Key('app_lock_overlay')), findsOneWidget);
+
+      await closeCleanly();
+    },
+  );
+
+  testWidgets(
+    'Mid-session macOS Touch ID availability refresh and lockNow supersede during settings verification work without restart or focus-guard clobber',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        return tester.binding.setSurfaceSize(null);
+      });
+
+      final (db, closeCleanly) = openTestDb(tester);
+      // Launch while MacBook lid is closed (temporarilyUnavailable) with biometrics already enabled.
+      final settingsPrompt = Completer<BiometricAuthResult>();
+      final unlockPrompt = Completer<BiometricAuthResult>();
+      final dynamicBio = _QueueBiometricAuthenticator(
+        [settingsPrompt, unlockPrompt],
+        availability: const BiometricAvailability(
+          status: BiometricAvailabilityStatus.temporarilyUnavailable,
+          reason: '触控 ID 当前暂不可用（如合盖外接显示器或远程会话中），请使用数字密码',
+          deviceSecure: true,
+        ),
+      );
+
+      await tester.runAsync(() async {
+        final svc = AppLockService(db, authenticator: dynamicBio);
+        await svc.enableAppLock(
+          commandId: 'mac-refresh-seed',
+          pin: '1357',
+          biometricEnabled: false,
+          timeoutSeconds: 0,
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            biometricAuthenticatorProvider.overrideWithValue(dynamicBio),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(
+              platform: TargetPlatform.macOS,
+              useMaterial3: true,
+            ),
+            home: const AppLockGate(child: AppLockSettingsPage()),
+          ),
+        ),
+      );
+      await settle(tester);
+
+      // Unlock initial gate with PIN 1357.
+      await tapPinDigits(tester, '1357');
+      expect(find.byKey(const Key('app_lock_settings_page')), findsOneWidget);
+
+      // Switch is visible on macOS (hardware exists, temporarilyUnavailable) but disabled!
+      final switchFinder = find.byKey(const Key('app_lock_biometric_switch'));
+      expect(switchFinder, findsOneWidget);
+      expect(tester.widget<Switch>(switchFinder).onChanged, isNull);
+      expect(find.text('触控 ID 当前暂不可用（如合盖外接显示器或远程会话中），请使用数字密码'), findsOneWidget);
+
+      // User opens MacBook lid / enrolls Touch ID and refocuses TallyIsle (resumed) -> live refresh!
+      dynamicBio.availability = const BiometricAvailability(
+        status: BiometricAvailabilityStatus.available,
+        reason: '可使用系统触控 ID 解锁',
+        deviceSecure: true,
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+
+      expect(tester.widget<Switch>(switchFinder).onChanged, isNotNull);
+
+      // Tap biometric switch -> settings verification prompt #1 opens.
+      await tester.tap(switchFinder);
+      await tester.pump(const Duration(milliseconds: 50));
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(AppLockGate)),
+      );
+      expect(container.read(appLockSessionProvider).biometricInFlight, isTrue);
+
+      // Programmatic/shortcut lockNow() fires while settings prompt #1 is open:
+      // must cancel native prompt #1, lock immediately, and prevent biometricEnabled write!
+      container.read(appLockSessionProvider.notifier).lockNow();
+      await settle(tester);
+      expect(dynamicBio.cancelCount, 1);
+      expect(container.read(appLockSessionProvider).isLocked, isTrue);
+      expect(container.read(appLockSessionProvider).biometricInFlight, isFalse);
+      expect(find.byKey(const Key('app_lock_overlay')), findsOneWidget);
+
+      // Enable biometricEnabled in DB to test superseded prompt #1 finishing AFTER lock-screen prompt #2 starts!
+      await tester.runAsync(() async {
+        final svc = await container.read(appLockServiceProvider.future);
+        await svc.updateLockOptions(
+          commandId: 'mac-enable-bio-direct',
+          biometricEnabled: true,
+        );
+      });
+      await settle(tester);
+
+      // Start lock-screen Touch ID prompt #2 (`unlockPrompt` in flight).
+      await tester.tap(find.byKey(const Key('app_lock_biometric_button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(container.read(appLockSessionProvider).biometricInFlight, isTrue);
+
+      // Late completion of superseded settings prompt #1 MUST NOT clobber prompt #2's biometricInFlight
+      // and MUST NOT unlock or mutate settings while locked!
+      settingsPrompt.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.authenticated,
+          message: '迟到的旧会话回调',
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(container.read(appLockSessionProvider).isLocked, isTrue);
+      expect(container.read(appLockSessionProvider).biometricInFlight, isTrue);
+
+      // Transient window focus shift during prompt #2 still stays protected!
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+
+      // Completing active prompt #2 unlocks cleanly!
+      unlockPrompt.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.authenticated,
+          message: '生物识别验证通过',
+        ),
+      );
+      await settle(tester);
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+      expect(container.read(appLockSessionProvider).biometricInFlight, isFalse);
+      expect(find.byKey(const Key('app_lock_overlay')), findsNothing);
+
+      await closeCleanly();
+    },
+  );
+
+  testWidgets(
+    'timeoutSeconds=0 keeps session unlocked when unlockWithBiometrics or verifyBiometricsForSettings resolves authenticated in paused/hidden and traverses full paused -> hidden -> inactive -> resumed recovery',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        return tester.binding.setSurfaceSize(null);
+      });
+
+      final (db, closeCleanly) = openTestDb(tester);
+      var fakeClockMs = 500000;
+      final unlockInPausedPrompt = Completer<BiometricAuthResult>();
+      final unlockInHiddenPrompt = Completer<BiometricAuthResult>();
+      final unlockThenPausePrompt = Completer<BiometricAuthResult>();
+      final settingsInPausedPrompt = Completer<BiometricAuthResult>();
+      final settingsInHiddenPrompt = Completer<BiometricAuthResult>();
+      final gatedBio = _QueueBiometricAuthenticator([
+        unlockInPausedPrompt,
+        unlockInHiddenPrompt,
+        unlockThenPausePrompt,
+        settingsInPausedPrompt,
+        settingsInHiddenPrompt,
+      ]);
+
+      await tester.runAsync(() async {
+        final svc = AppLockService(db, authenticator: gatedBio);
+        await svc.enableAppLock(
+          commandId: 'paused-auth-resume-seed',
+          pin: '2580',
+          biometricEnabled: true,
+          timeoutSeconds: 0,
+        );
+      });
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            biometricAuthenticatorProvider.overrideWithValue(gatedBio),
+            appLockClockProvider.overrideWithValue(() => fakeClockMs),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(platform: TargetPlatform.iOS, useMaterial3: true),
+            home: const AppLockGate(child: AppLockSettingsPage()),
+          ),
+        ),
+      );
+      await settle(tester);
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(AppLockGate)),
+      );
+      var unlockedCallbackCount = 0;
+      final removeUnlockListener = container
+          .read(appLockSessionProvider.notifier)
+          .addOnUnlockedListener(() => unlockedCallbackCount++);
+      addTearDown(removeUnlockListener);
+
+      // 1. Cold-start locked with timeoutSeconds=0: tap biometric unlock button,
+      //    system overlay pushes lifecycle to inactive -> hidden -> paused, and
+      //    native authentication succeeds BEFORE lifecycle leaves `paused`!
+      expect(find.byKey(const Key('app_lock_overlay')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('app_lock_biometric_button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(container.read(appLockSessionProvider).biometricInFlight, isTrue);
+
+      fakeClockMs += 1000;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      expect(tester.binding.lifecycleState, AppLifecycleState.paused);
+
+      unlockInPausedPrompt.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.authenticated,
+          message: '生物识别验证通过',
+        ),
+      );
+      await settle(tester);
+
+      // Must unlock immediately even while lifecycleState is still `paused`!
+      expect(tester.binding.lifecycleState, AppLifecycleState.paused);
+      expect(container.read(appLockSessionProvider).biometricInFlight, isFalse);
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+      expect(container.read(appLockSessionProvider).backgroundedAtMs, isNull);
+      expect(
+        container
+            .read(appLockSessionProvider.notifier)
+            .evaluateEffectiveLocked(),
+        isFalse,
+      );
+      expect(unlockedCallbackCount, 1);
+
+      // Traverse Flutter's full synthetic resume chain: paused -> hidden -> inactive -> resumed.
+      // Upward `paused -> hidden` (`onRestart`) MUST NOT trigger `onAppBackgrounded()`!
+      fakeClockMs += 500;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+      expect(container.read(appLockSessionProvider).backgroundedAtMs, isNull);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+      expect(find.byKey(const Key('app_lock_overlay')), findsNothing);
+      expect(find.byKey(const Key('app_lock_settings_page')), findsOneWidget);
+
+      // 2. Lock manually, then verify `unlockWithBiometrics()` completing in `hidden`
+      //    followed by `hidden -> inactive -> resumed` ALSO stays unlocked!
+      container.read(appLockSessionProvider.notifier).lockNow();
+      await settle(tester);
+      expect(find.byKey(const Key('app_lock_overlay')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('app_lock_biometric_button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+      expect(tester.binding.lifecycleState, AppLifecycleState.hidden);
+
+      unlockInHiddenPrompt.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.authenticated,
+          message: '生物识别验证通过',
+        ),
+      );
+      await settle(tester);
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+      expect(container.read(appLockSessionProvider).backgroundedAtMs, isNull);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+      expect(find.byKey(const Key('app_lock_overlay')), findsNothing);
+
+      // 3. Conversely, if `unlockWithBiometrics()` resolves in `hidden` and the app
+      //    then moves DOWNWARD `hidden -> paused` (genuine backgrounding), timeoutSeconds=0 MUST lock!
+      container.read(appLockSessionProvider.notifier).lockNow();
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('app_lock_biometric_button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+
+      unlockThenPausePrompt.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.authenticated,
+          message: '生物识别验证通过',
+        ),
+      );
+      await settle(tester);
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+
+      // Downward `hidden -> paused` locks immediately!
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      expect(container.read(appLockSessionProvider).isLocked, isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+      expect(find.byKey(const Key('app_lock_overlay')), findsOneWidget);
+
+      // Unlock with PIN to test `verifyBiometricsForSettings()` in `AppLockSettingsPage`.
+      await tapPinDigits(tester, '2580');
+      expect(find.byKey(const Key('app_lock_overlay')), findsNothing);
+
+      // 4. Turn biometric switch OFF, then toggle ON (`verifyBiometricsForSettings()`):
+      //    complete with `authenticated` while still in `paused`, then traverse
+      //    `paused -> hidden -> inactive -> resumed` -> stays unlocked & persists switch ON!
+      final switchFinder = find.byKey(const Key('app_lock_biometric_switch'));
+      expect(tester.widget<Switch>(switchFinder).value, isTrue);
+      await tester.tap(switchFinder);
+      await settle(tester);
+      expect(tester.widget<Switch>(switchFinder).value, isFalse);
+
+      await tester.tap(switchFinder);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(container.read(appLockSessionProvider).biometricInFlight, isTrue);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+
+      settingsInPausedPrompt.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.authenticated,
+          message: '验证通过',
+        ),
+      );
+      await settle(tester);
+      expect(tester.binding.lifecycleState, AppLifecycleState.paused);
+      expect(container.read(appLockSessionProvider).biometricInFlight, isFalse);
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+      expect(find.byKey(const Key('app_lock_overlay')), findsNothing);
+      expect(tester.widget<Switch>(switchFinder).value, isTrue);
+
+      // 5. Also verify `verifyBiometricsForSettings()` completing in `hidden`
+      //    followed by `hidden -> inactive -> resumed` keeps session unlocked & persists switch ON!
+      await tester.tap(switchFinder);
+      await settle(tester);
+      expect(tester.widget<Switch>(switchFinder).value, isFalse);
+
+      await tester.tap(switchFinder);
+      await tester.pump(const Duration(milliseconds: 50));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+
+      settingsInHiddenPrompt.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.authenticated,
+          message: '验证通过',
+        ),
+      );
+      await settle(tester);
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+      expect(find.byKey(const Key('app_lock_overlay')), findsNothing);
+      expect(tester.widget<Switch>(switchFinder).value, isTrue);
+
+      // 6. Genuine downward `resumed -> inactive -> hidden` after resume locks immediately!
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      expect(container.read(appLockSessionProvider).isLocked, isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+      expect(find.byKey(const Key('app_lock_overlay')), findsOneWidget);
+
+      await closeCleanly();
+    },
+  );
+
+  testWidgets(
+    'Full TallyIsleApp + AppLockGate dual observers deduplicate lifecycle broadcasts and keep timeoutSeconds=0 biometric unlock open across paused -> hidden -> inactive -> resumed',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        return tester.binding.setSurfaceSize(null);
+      });
+
+      final (db, closeCleanly) = openTestDb(tester);
+      final unlockPrompt = Completer<BiometricAuthResult>();
+      final gatedBio = _QueueBiometricAuthenticator([unlockPrompt]);
+
+      await tester.runAsync(() async {
+        final svc = AppLockService(db, authenticator: gatedBio);
+        await svc.enableAppLock(
+          commandId: 'full-app-dual-observer-seed',
+          pin: '2580',
+          biometricEnabled: true,
+          timeoutSeconds: 0,
+        );
+      });
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      late WidgetRef appRef;
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            biometricAuthenticatorProvider.overrideWithValue(gatedBio),
+          ],
+          child: Consumer(
+            builder: (context, ref, _) {
+              appRef = ref;
+              return const TallyIsleApp();
+            },
+          ),
+        ),
+      );
+      await settle(tester);
+
+      expect(find.byKey(const Key('app_lock_overlay')), findsOneWidget);
+      expect(appRef.read(appLockSessionProvider).isLocked, isTrue);
+
+      await tester.tap(find.byKey(const Key('app_lock_biometric_button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(appRef.read(appLockSessionProvider).biometricInFlight, isTrue);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+
+      unlockPrompt.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.authenticated,
+          message: '生物识别验证通过',
+        ),
+      );
+      await settle(tester);
+      expect(appRef.read(appLockSessionProvider).isLocked, isFalse);
+
+      final checksBeforeResume = gatedBio.checkCount;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      expect(appRef.read(appLockSessionProvider).isLocked, isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      expect(appRef.read(appLockSessionProvider).isLocked, isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+
+      // Neither TallyIsleApp nor AppLockGate re-locked on upward `paused -> hidden`,
+      // and `onAppResumed()` refreshed biometric availability exactly once!
+      expect(appRef.read(appLockSessionProvider).isLocked, isFalse);
+      expect(find.byKey(const Key('app_lock_overlay')), findsNothing);
+      expect(gatedBio.checkCount - checksBeforeResume, 1);
+
+      await closeCleanly();
+    },
+  );
+
+  testWidgets(
+    'Upward hidden -> inactive promotes expired timed lock before visible frame while AppLockGate resets partial PIN/message on unlock or background and preserves biometric-cancel message on inactive -> resumed',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        return tester.binding.setSurfaceSize(null);
+      });
+
+      final (db, closeCleanly) = openTestDb(tester);
+      var fakeClockMs = 100000;
+      final cancelPrompt = Completer<BiometricAuthResult>();
+      final gatedBio = _QueueBiometricAuthenticator([cancelPrompt]);
+
+      await tester.runAsync(() async {
+        final svc = AppLockService(db, authenticator: gatedBio);
+        await svc.enableAppLock(
+          commandId: 'hidden-to-inactive-and-clean-state-seed',
+          pin: '2580',
+          biometricEnabled: true,
+          timeoutSeconds: 30,
+        );
+      });
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            biometricAuthenticatorProvider.overrideWithValue(gatedBio),
+            appLockClockProvider.overrideWithValue(() => fakeClockMs),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(
+              platform: TargetPlatform.macOS,
+              useMaterial3: true,
+            ),
+            home: const AppLockGate(child: Scaffold(body: Text('受保护桌面私密账本'))),
+          ),
+        ),
+      );
+      await settle(tester);
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(AppLockGate)),
+      );
+
+      // 1. On lock screen: tap Touch ID button -> OS dialog opens (`resumed -> inactive`),
+      //    user cancels Touch ID BEFORE `inactive -> resumed` fires: cancel feedback
+      //    MUST remain visible after `inactive -> resumed`!
+      await tester.tap(find.byKey(const Key('app_lock_biometric_button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+
+      cancelPrompt.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.cancelled,
+          message: '已切换为数字密码验证',
+        ),
+      );
+      await settle(tester);
+      expect(find.text('已切换为数字密码验证'), findsOneWidget);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+      expect(find.text('已切换为数字密码验证'), findsOneWidget);
+
+      // 2. Enter partial PIN digits ('2', '5'), then unlock programmatically via controller
+      //    and re-lock via `lockNow()`: fresh lock screen must have 0 filled PIN dots and no stale message!
+      int countFilledDots() {
+        final dotsRow = tester.widget<Row>(
+          find.byKey(const Key('app_lock_pin_dots')),
+        );
+        final primary = Theme.of(
+          tester.element(find.byKey(const Key('app_lock_pin_dots'))),
+        ).colorScheme.primary;
+        return dotsRow.children
+            .whereType<Container>()
+            .where((c) => (c.decoration as BoxDecoration?)?.color == primary)
+            .length;
+      }
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit2);
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit5);
+      await tester.pump();
+      expect(countFilledDots(), 2);
+
+      final pinEval = await tester.runAsync(
+        () => container
+            .read(appLockSessionProvider.notifier)
+            .unlockWithPin('2580'),
+      );
+      expect(pinEval?.matched, isTrue);
+      await settle(tester);
+      expect(find.text('受保护桌面私密账本'), findsOneWidget);
+
+      container.read(appLockSessionProvider.notifier).lockNow();
+      await settle(tester);
+      expect(find.byKey(const Key('app_lock_overlay')), findsOneWidget);
+      expect(countFilledDots(), 0);
+      expect(find.byKey(const Key('app_lock_message')), findsNothing);
+
+      // Also verify downward backgrounding while locked clears partial PIN digits!
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit2);
+      await tester.pump();
+      expect(countFilledDots(), 1);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+      expect(countFilledDots(), 0);
+
+      // Unlock to test timed `hidden -> inactive` (`onShow`) promotion!
+      await tapPinDigits(tester, '2580');
+      expect(find.text('受保护桌面私密账本'), findsOneWidget);
+
+      // 3. Hide window (`resumed -> inactive -> hidden`) at t=100s; un-occlude after 10s (< 30s)
+      //    (`hidden -> inactive` without clicking window): stays unlocked!
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+
+      fakeClockMs = 110000; // +10s (< 30s)
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await settle(tester);
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+      expect(find.text('受保护桌面私密账本'), findsOneWidget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+
+      // 4. Hide window at t=200s; un-occlude after 35s (>= 30s) into `inactive` WITHOUT `resumed`
+      //    (e.g. macOS moving covering window aside while another app remains active):
+      //    MUST lock immediately on `hidden -> inactive` before any visible frame leaks ledger data!
+      fakeClockMs = 200000;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+
+      fakeClockMs = 235000; // +35s (>= 30s)
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      expect(container.read(appLockSessionProvider).isLocked, isTrue);
+      await settle(tester);
+      expect(find.byKey(const Key('app_lock_overlay')), findsOneWidget);
+      expect(find.text('受保护桌面私密账本').hitTestable(), findsNothing);
+
+      await closeCleanly();
+    },
+  );
 }
 
 final class _CompleterBiometricAuthenticator implements BiometricAuthenticator {
@@ -1330,4 +2093,56 @@ final class _CompleterBiometricAuthenticator implements BiometricAuthenticator {
 
   @override
   Future<void> cancelAuthentication() async {}
+}
+
+final class _QueueBiometricAuthenticator implements BiometricAuthenticator {
+  _QueueBiometricAuthenticator(
+    List<Completer<BiometricAuthResult>> queue, {
+    this.availability = const BiometricAvailability(
+      status: BiometricAvailabilityStatus.available,
+      reason: '测试模拟触控 ID 可用',
+      deviceSecure: true,
+    ),
+  }) : _queue = List<Completer<BiometricAuthResult>>.of(queue);
+
+  final List<Completer<BiometricAuthResult>> _queue;
+  BiometricAvailability availability;
+  int checkCount = 0;
+  int cancelCount = 0;
+
+  void enqueue(Completer<BiometricAuthResult> completer) {
+    _queue.add(completer);
+  }
+
+  @override
+  Capability get capability =>
+      Capability(CapabilityState.available, availability.reason);
+
+  @override
+  Future<BiometricAvailability> checkAvailability() async {
+    checkCount++;
+    return availability;
+  }
+
+  @override
+  Future<BiometricAuthResult> authenticate({
+    String? title,
+    String? subtitle,
+    String? negativeButtonText,
+  }) {
+    if (_queue.isEmpty) {
+      return Future<BiometricAuthResult>.value(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.unavailable,
+          message: '无排队测试结果',
+        ),
+      );
+    }
+    return _queue.removeAt(0).future;
+  }
+
+  @override
+  Future<void> cancelAuthentication() async {
+    cancelCount++;
+  }
 }

@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -25,6 +27,18 @@ class AppLockSettingsPage extends ConsumerStatefulWidget {
 class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
   final _commandIds = CommandIds();
   bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final current = ref.read(biometricAvailabilityProvider);
+      if (!current.isLoading || current.hasValue) {
+        unawaited(ref.read(biometricAvailabilityProvider.notifier).refresh());
+      }
+    });
+  }
 
   void _toast(String message) {
     if (!mounted) return;
@@ -130,6 +144,7 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
     try {
       final service = await ref.read(appLockServiceProvider.future);
       if (value) {
+        final wasLockedBeforeVerify = ref.read(appLockSessionProvider).isLocked;
         final verify = await ref
             .read(appLockSessionProvider.notifier)
             .verifyBiometricsForSettings(
@@ -139,6 +154,12 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
             );
         if (!verify.isAuthenticated) {
           _toast(verify.message);
+          return;
+        }
+        if (!mounted ||
+            (!wasLockedBeforeVerify &&
+                ref.read(appLockSessionProvider).isLocked) ||
+            !(ref.read(appLockConfigProvider).value?.isConfigured ?? false)) {
           return;
         }
       }

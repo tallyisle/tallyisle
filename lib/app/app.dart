@@ -558,6 +558,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (_disposed || !mounted) return;
+    final previousState = _lifecycleState;
     _lifecycleState = state;
     if (state != AppLifecycleState.resumed) {
       _backgroundLifecycleEpoch++;
@@ -566,18 +567,17 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
         autoBridge.notifyHostBackgrounded();
       }
     }
+    ref
+        .read(appLockSessionProvider.notifier)
+        .onAppLifecycleTransition(previous: previousState, current: state);
     if (state == AppLifecycleState.resumed) {
-      ref.read(appLockSessionProvider.notifier).onAppResumed();
       ref
         ..invalidate(accessibilityStatusProvider)
         ..invalidate(notificationListenerStatusProvider)
         ..invalidate(overlayPermissionStatusProvider);
       unawaited(_runLifecycleSync(isInitial: false));
     } else if (state == AppLifecycleState.paused) {
-      ref.read(appLockSessionProvider.notifier).onAppBackgrounded();
       unawaited(_runSchedulerOnPause());
-    } else if (state == AppLifecycleState.hidden) {
-      ref.read(appLockSessionProvider.notifier).onAppBackgrounded();
     }
   }
 
