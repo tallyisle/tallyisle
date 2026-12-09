@@ -612,13 +612,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
         : null;
     final categoryOptions = <TallySelectOption<int?>>[
       for (final opt in visibleOptions)
-        TallySelectOption<int?>(
-          value: opt.value,
-          label: opt.label,
-          subtitle: opt.subtitle,
-          leading: opt.leading,
-          searchKeywords: opt.searchKeywords,
-          enabled: opt.enabled,
+        opt.copyWith(
           optionKey: opt.value == null
               ? const Key('template_cat_none')
               : Key('template_cat_${opt.label}'),

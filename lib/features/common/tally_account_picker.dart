@@ -765,6 +765,7 @@ List<TallySelectOption<int?>> buildNullableCategorySelectOptions(
         label: opt.label,
         subtitle: opt.subtitle,
         leading: opt.leading,
+        showLeadingInField: opt.showLeadingInField,
         searchKeywords: opt.searchKeywords,
         enabled: opt.enabled,
         optionKey: opt.optionKey,

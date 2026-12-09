@@ -217,6 +217,29 @@ class TallySelectOption<T> {
   final String? searchKeywords;
   final bool enabled;
   final Key? optionKey;
+
+  /// Returns a copy of this option with the specified fields replaced.
+  TallySelectOption<T> copyWith({
+    T? value,
+    String? label,
+    String? subtitle,
+    Widget? leading,
+    bool? showLeadingInField,
+    String? searchKeywords,
+    bool? enabled,
+    Key? optionKey,
+  }) {
+    return TallySelectOption<T>(
+      value: value ?? this.value,
+      label: label ?? this.label,
+      subtitle: subtitle ?? this.subtitle,
+      leading: leading ?? this.leading,
+      showLeadingInField: showLeadingInField ?? this.showLeadingInField,
+      searchKeywords: searchKeywords ?? this.searchKeywords,
+      enabled: enabled ?? this.enabled,
+      optionKey: optionKey ?? this.optionKey,
+    );
+  }
 }
 
 /// Borderless 12dp tonal selector field replacing Material [DropdownButton] /

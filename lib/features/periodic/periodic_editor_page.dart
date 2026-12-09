@@ -776,6 +776,7 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
           label: opt.label,
           subtitle: opt.subtitle,
           leading: opt.leading,
+          showLeadingInField: opt.showLeadingInField,
           searchKeywords: opt.searchKeywords,
           enabled: opt.enabled,
           optionKey: Key('periodic_cat_${opt.label}'),

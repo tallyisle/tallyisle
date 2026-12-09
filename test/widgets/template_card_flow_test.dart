@@ -169,25 +169,86 @@ void main() {
         find.byKey(const Key('template_amount_input')),
         '25.50',
       );
+      final categoryPicker = find.byKey(const Key('template_category_picker'));
+      final assetDropdown = find.byKey(const Key('template_asset_dropdown'));
       await tester.scrollUntilVisible(
-        find.byKey(const Key('template_category_picker')),
+        categoryPicker,
         180,
         scrollable: find.byType(Scrollable).first,
       );
       await settle(tester);
-      await tester.tap(find.byKey(const Key('template_category_picker')));
+
+      // Unselected closed category field must show zero leading/placeholder icons.
+      expect(
+        find.descendant(
+          of: categoryPicker,
+          matching: find.byIcon(Icons.remove_circle_outline_rounded),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: categoryPicker,
+          matching: find.byType(CategoryIconAvatar),
+        ),
+        findsNothing,
+      );
+      final categoryIcons = find.descendant(
+        of: categoryPicker,
+        matching: find.byType(Icon),
+      );
+      expect(categoryIcons, findsOneWidget);
+      expect(
+        tester.widget<Icon>(categoryIcons).icon,
+        Icons.keyboard_arrow_down_rounded,
+      );
+
+      await tester.tap(categoryPicker);
       await settle(tester);
       await tester.tap(find.byKey(const Key('template_cat_餐饮')));
       await settle(tester);
+      expect(
+        find.descendant(
+          of: categoryPicker,
+          matching: find.byType(CategoryIconAvatar),
+        ),
+        findsOneWidget,
+      );
 
       // Select account from TallyAccountSelectField
       await tester.scrollUntilVisible(
-        find.byKey(const Key('template_asset_dropdown')),
+        assetDropdown,
         180,
         scrollable: find.byType(Scrollable).first,
       );
       await settle(tester);
-      await tester.tap(find.byKey(const Key('template_asset_dropdown')));
+
+      // Unselected closed asset field must show zero leading/placeholder icons.
+      expect(
+        find.descendant(
+          of: assetDropdown,
+          matching: find.byType(AssetIconAvatar),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: assetDropdown,
+          matching: find.byIcon(Icons.account_balance_wallet_outlined),
+        ),
+        findsNothing,
+      );
+      final assetIcons = find.descendant(
+        of: assetDropdown,
+        matching: find.byType(Icon),
+      );
+      expect(assetIcons, findsOneWidget);
+      expect(
+        tester.widget<Icon>(assetIcons).icon,
+        Icons.keyboard_arrow_down_rounded,
+      );
+
+      await tester.tap(assetDropdown);
       await settle(tester);
       await tester.tap(find.text('测试储蓄卡').last);
       await settle(tester);
