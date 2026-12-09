@@ -70,6 +70,20 @@ jobs:
       - name: Resolve dependencies
         run: flutter pub get --enforce-lockfile
 
+      - name: Cache sqlite3 native hook binaries
+        uses: actions/cache@v4
+        with:
+          path: .dart_tool/hooks_runner/shared/sqlite3/build
+          key: sqlite3-hooks-v1-ohos-verify-linux-x64-${{ hashFiles('tool/ohos/pubspec_ohos.lock') }}
+          restore-keys: |
+            sqlite3-hooks-v1-ohos-verify-linux-x64-
+            sqlite3-hooks-v1-linux-x64-
+
+      - name: Prefetch sqlite3 native hook binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dart tool/prefetch_sqlite3_hook.dart --prune-unlisted --targets linux-x64
+
       - name: Check formatting
         run: dart format --output=none --set-exit-if-changed lib test
 
@@ -208,6 +222,19 @@ jobs:
 
       - name: Resolve Dart & OHOS plugin dependencies
         run: flutter pub get --enforce-lockfile
+
+      - name: Cache sqlite3 native hook binaries
+        uses: actions/cache@v4
+        with:
+          path: .dart_tool/hooks_runner/shared/sqlite3/build
+          key: sqlite3-hooks-v1-ohos-host-${{ hashFiles('tool/ohos/pubspec_ohos.lock') }}
+          restore-keys: |
+            sqlite3-hooks-v1-ohos-host-
+
+      - name: Prefetch sqlite3 native hook binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dart tool/prefetch_sqlite3_hook.dart --prune-unlisted --targets "linux-arm64,linux-x64"
 
       - name: Precache OHOS engine & patch embedding HAR for SDK 21
         run: |

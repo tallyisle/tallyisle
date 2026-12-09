@@ -39,6 +39,19 @@ jobs:
       - name: Resolve dependencies
         run: flutter pub get --enforce-lockfile
 
+      - name: Cache sqlite3 native hook binaries
+        uses: actions/cache@v4
+        with:
+          path: .dart_tool/hooks_runner/shared/sqlite3/build
+          key: sqlite3-hooks-v1-linux-x64-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            sqlite3-hooks-v1-linux-x64-
+
+      - name: Prefetch sqlite3 native hook binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dart tool/prefetch_sqlite3_hook.dart --prune-unlisted --targets linux-x64
+
       - name: Check formatting
         run: dart format --output=none --set-exit-if-changed lib test
 
@@ -95,6 +108,19 @@ jobs:
 
       - name: Resolve dependencies
         run: flutter pub get --enforce-lockfile
+
+      - name: Cache sqlite3 native hook binaries
+        uses: actions/cache@v4
+        with:
+          path: .dart_tool/hooks_runner/shared/sqlite3/build
+          key: sqlite3-hooks-v1-android-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            sqlite3-hooks-v1-android-
+
+      - name: Prefetch sqlite3 native hook binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dart tool/prefetch_sqlite3_hook.dart --prune-unlisted --targets "android-arm64,android-x64"
 
       - name: Build Android arm64 Release APK
         run: |
@@ -216,6 +242,19 @@ jobs:
       - name: Resolve dependencies
         run: flutter pub get --enforce-lockfile
 
+      - name: Cache sqlite3 native hook binaries
+        uses: actions/cache@v4
+        with:
+          path: .dart_tool/hooks_runner/shared/sqlite3/build
+          key: sqlite3-hooks-v1-windows-${{ matrix.arch }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            sqlite3-hooks-v1-windows-${{ matrix.arch }}-
+
+      - name: Prefetch sqlite3 native hook binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dart tool/prefetch_sqlite3_hook.dart --prune-unlisted --targets windows-${{ matrix.arch }}
+
       - name: Build Windows Release
         run: flutter build windows --release
 
@@ -278,6 +317,19 @@ jobs:
       - name: Resolve dependencies
         run: flutter pub get --enforce-lockfile
 
+      - name: Cache sqlite3 native hook binaries
+        uses: actions/cache@v4
+        with:
+          path: .dart_tool/hooks_runner/shared/sqlite3/build
+          key: sqlite3-hooks-v1-linux-${{ matrix.arch }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            sqlite3-hooks-v1-linux-${{ matrix.arch }}-
+
+      - name: Prefetch sqlite3 native hook binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dart tool/prefetch_sqlite3_hook.dart --prune-unlisted --targets linux-${{ matrix.arch }}
+
       - name: Build Linux Release
         run: flutter build linux --release
 
@@ -316,6 +368,19 @@ jobs:
 
       - name: Resolve dependencies
         run: flutter pub get --enforce-lockfile
+
+      - name: Cache sqlite3 native hook binaries
+        uses: actions/cache@v4
+        with:
+          path: .dart_tool/hooks_runner/shared/sqlite3/build
+          key: sqlite3-hooks-v1-apple-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            sqlite3-hooks-v1-apple-
+
+      - name: Prefetch sqlite3 native hook binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dart tool/prefetch_sqlite3_hook.dart --prune-unlisted --targets "macos-arm64,macos-x64,ios-arm64"
 
       - name: Build macOS Release
         run: flutter build macos --release
