@@ -12,6 +12,7 @@ class SceneDelegate: FlutterSceneDelegate {
       AutomationBridge.shared.attachIfNeeded(messenger: controller.binaryMessenger)
       ReminderBridge.shared.attachIfNeeded(messenger: controller.binaryMessenger)
       SpeechBridge.shared.attachIfNeeded(messenger: controller.binaryMessenger)
+      BiometricBridge.shared.attachIfNeeded(messenger: controller.binaryMessenger)
     }
     if !connectionOptions.urlContexts.isEmpty {
       _ = AutomationBridge.shared.handleURLContexts(

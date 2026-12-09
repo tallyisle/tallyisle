@@ -4,6 +4,7 @@
 "SHORTCUT_SMART_BILL_TITLE" = "智慧識帳";
 "SHORTCUT_OCR_BILL_TITLE" = "識圖記帳";
 "SHORTCUT_DRAFTS_TITLE" = "待確認帳單";
+"NSFaceIDUsageDescription" = "帐屿僅在本機使用 Face ID 驗證您的身分以解鎖應用安全鎖。";
 "NSLocalNetworkUsageDescription" = "帳嶼用於在同一區域網路內連接您的 WebDAV / S3 私有備份服務或開啟區域網路 MCP 記帳介面，所有資料僅在您授權的裝置間傳輸。";
 "NSMicrophoneUsageDescription" = "帐屿僅在您按住或點擊說話進行語音記帳時使用麥克風。";
 "NSSpeechRecognitionUsageDescription" = "帐屿僅在您使用語音記帳時呼叫系統語音辨識將口述內容轉為文字。";

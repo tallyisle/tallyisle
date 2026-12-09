@@ -29,6 +29,7 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
     with WidgetsBindingObserver {
   final GlobalKey<NavigatorState> _shieldNavigatorKey =
       GlobalKey<NavigatorState>();
+  final FocusNode _lockFocusNode = FocusNode(debugLabel: 'AppLockOverlayFocus');
   bool _hideLedgerActive = true;
   String _enteredPin = '';
   bool _verifying = false;
@@ -43,6 +44,7 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _lockFocusNode.dispose();
     super.dispose();
   }
 
@@ -154,6 +156,11 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
     } finally {
       if (mounted) {
         setState(() => _verifying = false);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _hideLedgerActive && !_lockFocusNode.hasFocus) {
+            _lockFocusNode.requestFocus();
+          }
+        });
       }
     }
   }
@@ -251,6 +258,7 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
                       canPop: false,
                       child: Builder(
                         builder: (navContext) => _LockOverlayScreen(
+                          focusNode: _lockFocusNode,
                           config: config,
                           enteredLength: _enteredPin.length,
                           verifying: _verifying,
@@ -282,6 +290,7 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
 
 class _LockOverlayScreen extends StatelessWidget {
   const _LockOverlayScreen({
+    required this.focusNode,
     required this.config,
     required this.enteredLength,
     required this.verifying,
@@ -295,6 +304,7 @@ class _LockOverlayScreen extends StatelessWidget {
     required this.onForgotHelp,
   });
 
+  final FocusNode focusNode;
   final AppLockConfig config;
   final int enteredLength;
   final bool verifying;
@@ -370,6 +380,7 @@ class _LockOverlayScreen extends StatelessWidget {
         : message;
 
     return Focus(
+      focusNode: focusNode,
       autofocus: true,
       onKeyEvent: (_, event) => _handleKeyEvent(context, event),
       child: Material(
@@ -454,7 +465,8 @@ class _LockOverlayScreen extends StatelessWidget {
                       spacing: 12,
                       runSpacing: 8,
                       children: [
-                        if (canUseBiometric && !isDesktop)
+                        if (canUseBiometric &&
+                            DesktopAdaptive.supportsPlatformBiometrics(context))
                           TallySoftButton.icon(
                             key: const Key('app_lock_biometric_button'),
                             onPressed: verifying ? null : onBiometric,

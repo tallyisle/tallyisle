@@ -21,6 +21,7 @@
 		B2C3D4E50000000200000003 /* TallyAppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C3D4E50000000200000004 /* TallyAppIntents.swift */; };
 		B2C3D4E50000000300000001 /* ReminderBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C3D4E50000000300000002 /* ReminderBridge.swift */; };
 		B2C3D4E50000000300000003 /* SpeechBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C3D4E50000000300000004 /* SpeechBridge.swift */; };
+		B2C3D4E50000000300000005 /* BiometricBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C3D4E50000000300000006 /* BiometricBridge.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -71,6 +72,7 @@
 		B2C3D4E50000000200000004 /* TallyAppIntents.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = TallyAppIntents.swift; sourceTree = "<group>"; };
 		B2C3D4E50000000300000002 /* ReminderBridge.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ReminderBridge.swift; sourceTree = "<group>"; };
 		B2C3D4E50000000300000004 /* SpeechBridge.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = SpeechBridge.swift; sourceTree = "<group>"; };
+		B2C3D4E50000000300000006 /* BiometricBridge.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BiometricBridge.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -140,6 +142,7 @@
 				B2C3D4E50000000200000004 /* TallyAppIntents.swift */,
 				B2C3D4E50000000300000002 /* ReminderBridge.swift */,
 				B2C3D4E50000000300000004 /* SpeechBridge.swift */,
+				B2C3D4E50000000300000006 /* BiometricBridge.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 			);
 			path = Runner;
@@ -308,6 +311,7 @@
 				B2C3D4E50000000200000003 /* TallyAppIntents.swift in Sources */,
 				B2C3D4E50000000300000001 /* ReminderBridge.swift in Sources */,
 				B2C3D4E50000000300000003 /* SpeechBridge.swift in Sources */,
+				B2C3D4E50000000300000005 /* BiometricBridge.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

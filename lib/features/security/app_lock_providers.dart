@@ -338,7 +338,8 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
     return outcome;
   }
 
-  /// Attempts to unlock the gate using OS biometrics (`BiometricPrompt`).
+  /// Attempts to unlock the gate using OS biometrics (`BiometricPrompt` /
+  /// `LocalAuthentication` / `UserAuth`).
   Future<BiometricAuthResult> unlockWithBiometrics() async {
     final service = await ref.read(appLockServiceProvider.future);
     final wasLocked = state.isLocked || !state.initializedColdStart;
@@ -346,6 +347,13 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
     try {
       final result = await service.authenticateWithBiometrics();
       if (result.isAuthenticated) {
+        if (ref.read(appLockConfigProvider).hasError) {
+          _onConfigError();
+          return const BiometricAuthResult(
+            outcome: BiometricAuthOutcome.unavailable,
+            message: '应用安全锁配置读取异常',
+          );
+        }
         final shouldNotifyUnlock =
             wasLocked || state.isLocked || !state.initializedColdStart;
         state = state.copyWith(
@@ -377,6 +385,36 @@ final class AppLockSessionController extends Notifier<AppLockSessionState> {
         feedbackMessage: fallback.message,
       );
       return fallback;
+    }
+  }
+
+  /// Runs an interactive OS biometric check while the session is already
+  /// unlocked (e.g. verifying Touch ID / Face ID before turning on the
+  /// biometric switch in `AppLockSettingsPage`), setting [biometricInFlight]
+  /// so transient OS prompt focus/occlusion transitions never trigger an
+  /// immediate background auto-lock.
+  Future<BiometricAuthResult> verifyBiometricsForSettings({
+    String? title,
+    String? subtitle,
+    String? negativeButtonText,
+  }) async {
+    final service = await ref.read(appLockServiceProvider.future);
+    state = state.copyWith(biometricInFlight: true);
+    try {
+      return await service.authenticator.authenticate(
+        title: title,
+        subtitle: subtitle,
+        negativeButtonText: negativeButtonText,
+      );
+    } catch (_) {
+      return const BiometricAuthResult(
+        outcome: BiometricAuthOutcome.unavailable,
+        message: '生物识别暂不可用，请稍后重试',
+      );
+    } finally {
+      if (state.biometricInFlight) {
+        state = state.copyWith(biometricInFlight: false);
+      }
     }
   }
 }

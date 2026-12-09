@@ -945,5 +945,169 @@ int main(int argc, char** argv) {
         }
       },
     );
+
+    test(
+      'iOS & macOS LocalAuthentication BiometricBridge guards: Info.plist Face ID usage description, Swift 5 API signatures, main-thread FlutterResult, focus protection, and Xcode pbxproj registration',
+      () {
+        // 1. iOS Info.plist + localized InfoPlist.strings must declare NSFaceIDUsageDescription.
+        final iosPlist = _readRepoFile('ios/Runner/Info.plist');
+        expect(iosPlist, contains('<key>NSFaceIDUsageDescription</key>'));
+        for (final lang in const <String>['en', 'zh-Hans', 'zh-Hant']) {
+          final plistStrings = _readRepoFile(
+            'ios/Runner/$lang.lproj/InfoPlist.strings',
+          );
+          expect(
+            plistStrings,
+            contains('"NSFaceIDUsageDescription" = "'),
+            reason:
+                'ios/Runner/$lang.lproj/InfoPlist.strings missing NSFaceIDUsageDescription',
+          );
+        }
+
+        // 2. Swift LocalAuthentication API signatures, main-thread callback, and focus protection.
+        final iosBio = _readRepoFile('ios/Runner/BiometricBridge.swift');
+        final macBio = _readRepoFile('macos/Runner/BiometricBridge.swift');
+        final iosBioStripped = _stripCppComments(iosBio);
+        final macBioStripped = _stripCppComments(macBio);
+
+        for (final entry in <String, String>{
+          'ios/Runner/BiometricBridge.swift': iosBioStripped,
+          'macos/Runner/BiometricBridge.swift': macBioStripped,
+        }.entries) {
+          final src = entry.value;
+          expect(src, contains('import LocalAuthentication'));
+          expect(src, contains('"com.tallyisle/biometrics"'));
+          expect(src, contains('case "checkAvailability":'));
+          expect(src, contains('case "authenticate":'));
+          expect(src, contains('case "cancelAuthentication":'));
+          expect(src, contains('FlutterMethodNotImplemented'));
+
+          // LAContext.canEvaluatePolicy bridges with NSErrorPointer (NS_SWIFT_NOTHROW), never `try`.
+          expect(
+            RegExp(r'try\s+[A-Za-z0-9_.]*canEvaluatePolicy').hasMatch(src),
+            isFalse,
+            reason:
+                '${entry.key} must not call canEvaluatePolicy with `try` (NS_SWIFT_NOTHROW)',
+          );
+          expect(src, contains('.deviceOwnerAuthenticationWithBiometrics'));
+          expect(src, contains('.deviceOwnerAuthentication,'));
+          expect(src, contains('error: &'));
+          expect(src, contains('context.evaluatePolicy('));
+          expect(src, contains('context.invalidate()'));
+          expect(src, contains('context.localizedCancelTitle = negativeText'));
+          expect(src, contains('context.localizedFallbackTitle = ""'));
+          expect(src, contains('DispatchQueue.main.async'));
+          expect(src, contains('Thread.isMainThread'));
+
+          // System Face ID / Touch ID / SecurityAgent prompts trigger transient resign-active
+          // notifications; native bridges must NEVER cancel LAContext on resign-active!
+          expect(src.contains('willResignActiveNotification'), isFalse);
+          expect(src.contains('didResignActiveNotification'), isFalse);
+          expect(src.contains('willDeactivateNotification'), isFalse);
+        }
+
+        // iOS bridge must NOT reference macOS-only LAError.Code enum members (API_UNAVAILABLE(ios)).
+        for (final macOnlySymbol in const <String>[
+          'watchNotAvailable',
+          'biometryNotPaired',
+          'biometryDisconnected',
+          'invalidDimensions',
+          'touchIDNotAvailable',
+          'touchIDNotEnrolled',
+          'touchIDLockout',
+        ]) {
+          expect(
+            iosBioStripped.contains('.$macOnlySymbol'),
+            isFalse,
+            reason:
+                'ios/Runner/BiometricBridge.swift must not use macOS-only or deprecated LAError symbol .$macOnlySymbol',
+          );
+          expect(
+            macBioStripped.contains('.$macOnlySymbol'),
+            isFalse,
+            reason:
+                'macos/Runner/BiometricBridge.swift must avoid SDK-fragile/deprecated LAError symbol .$macOnlySymbol',
+          );
+        }
+
+        // True background / sleep lifecycle cleanup hooks on each Apple OS:
+        expect(
+          iosBioStripped,
+          contains('UIApplication.didEnterBackgroundNotification'),
+        );
+        expect(macBioStripped, contains('NSWorkspace.willSleepNotification'));
+        expect(
+          macBioStripped,
+          contains('NSWorkspace.sessionDidResignActiveNotification'),
+        );
+        expect(
+          macBioStripped,
+          contains('NSWorkspace.shared.notificationCenter'),
+        );
+
+        // 3. AppDelegate & SceneDelegate wiring + Xcode 4-section pbxproj registration & unique IDs.
+        final iosDelegate = _stripCppComments(
+          _readRepoFile('ios/Runner/AppDelegate.swift'),
+        );
+        expect(
+          RegExp(
+            r'BiometricBridge\.shared\.attach\(',
+          ).allMatches(iosDelegate).length,
+          greaterThanOrEqualTo(2),
+        );
+        final iosScene = _stripCppComments(
+          _readRepoFile('ios/Runner/SceneDelegate.swift'),
+        );
+        expect(iosScene, contains('BiometricBridge.shared.attachIfNeeded('));
+
+        final macDelegate = _stripCppComments(
+          _readRepoFile('macos/Runner/AppDelegate.swift'),
+        );
+        expect(macDelegate, contains('BiometricBridge.shared.attach('));
+        expect(macDelegate, contains('BiometricBridge.shared.detach()'));
+
+        for (final pbxPath in const <String>[
+          'ios/Runner.xcodeproj/project.pbxproj',
+          'macos/Runner.xcodeproj/project.pbxproj',
+        ]) {
+          final pbx = _readRepoFile(pbxPath);
+          for (final section in const <String>[
+            'PBXBuildFile',
+            'PBXFileReference',
+            'PBXGroup',
+            'PBXSourcesBuildPhase',
+          ]) {
+            final blockMatch = RegExp(
+              'Begin $section section \\*/([\\s\\S]*?)/\\* End $section section',
+            ).firstMatch(pbx);
+            expect(
+              blockMatch,
+              isNotNull,
+              reason: '$pbxPath missing $section section',
+            );
+            expect(
+              blockMatch!.group(1)!,
+              contains('BiometricBridge.swift'),
+              reason: '$pbxPath $section missing BiometricBridge.swift',
+            );
+          }
+
+          // Verify every top-level 24-hex object definition ID in pbxproj is unique.
+          final definedIds = <String>{};
+          for (final m in RegExp(
+            r'^\t\t([0-9A-F]{24})\b[^\n]*=\s*\{',
+            multiLine: true,
+          ).allMatches(pbx)) {
+            final id = m.group(1)!;
+            expect(
+              definedIds.add(id),
+              isTrue,
+              reason: 'Duplicate 24-hex object UUID $id in $pbxPath',
+            );
+          }
+          expect(definedIds, isNotEmpty);
+        }
+      },
+    );
   });
 }

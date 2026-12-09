@@ -130,11 +130,13 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
     try {
       final service = await ref.read(appLockServiceProvider.future);
       if (value) {
-        final verify = await service.authenticator.authenticate(
-          title: '验证生物识别以开启快捷解锁',
-          subtitle: '开启后可使用系统指纹或面容解锁帐屿',
-          negativeButtonText: '取消',
-        );
+        final verify = await ref
+            .read(appLockSessionProvider.notifier)
+            .verifyBiometricsForSettings(
+              title: '验证生物识别以开启快捷解锁',
+              subtitle: '开启后可使用系统指纹或面容解锁帐屿',
+              negativeButtonText: '取消',
+            );
         if (!verify.isAuthenticated) {
           _toast(verify.message);
           return;
@@ -223,12 +225,22 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
                 reason: '正在检测设备生物识别支持状态…',
               );
 
+          final isMac = DesktopAdaptive.isMacOS(context);
+          final macHasBiometricHardware =
+              bio.status != BiometricAvailabilityStatus.noHardware &&
+              bio.status != BiometricAvailabilityStatus.unsupportedPlatform;
+          final showBiometricSwitch =
+              !isDesktop ||
+              (isMac &&
+                  (macHasBiometricHardware ||
+                      (config.isConfigured && config.biometricEnabled)));
+
           final listView = ListView(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
             children: [
               TallySettingsSection(
                 title: '安全锁',
-                caption: (!isDesktop && !bio.canAuthenticate)
+                caption: (showBiometricSwitch && !bio.canAuthenticate)
                     ? bio.reason
                     : null,
                 children: [
@@ -242,13 +254,15 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
                               ? _openEnableDialog()
                               : _openDisableDialog(config),
                   ),
-                  if (!isDesktop)
+                  if (showBiometricSwitch)
                     TallySwitchRow(
                       switchKey: const Key('app_lock_biometric_switch'),
                       title: '使用系统生物识别解锁',
                       value: config.isConfigured && config.biometricEnabled,
                       onChanged:
-                          (!_busy && config.isConfigured && bio.canAuthenticate)
+                          (!_busy &&
+                              config.isConfigured &&
+                              (bio.canAuthenticate || config.biometricEnabled))
                           ? (v) => _toggleBiometric(config, bio, v)
                           : null,
                     ),

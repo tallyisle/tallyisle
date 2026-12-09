@@ -100,9 +100,12 @@ const String biometricChannelName = 'com.tallyisle/biometrics';
 
 /// Platform boundary for OS biometric authentication (`ADR-008`, `F-024`).
 ///
-/// Android native delegates to `BiometricBridge.kt` (`android.hardware.biometrics.BiometricPrompt`),
-/// and HarmonyOS native delegates to `BiometricBridge.ets` (`@ohos.userIAM.userAuth`).
-/// Other hosts (Linux, Web, desktop) degrade cleanly to `unsupportedPlatform`
+/// Native hosts delegate to `MethodChannel('com.tallyisle/biometrics')`:
+/// - Android: `BiometricBridge.kt` (`android.hardware.biometrics.BiometricPrompt`)
+/// - iOS / macOS: `BiometricBridge.swift` (`LocalAuthentication` Face ID / Touch ID)
+/// - HarmonyOS: `BiometricBridge.ets` (`@ohos.userIAM.userAuth`)
+///
+/// Other hosts (Windows, Linux, Web) degrade cleanly to `unsupportedPlatform`
 /// so PIN unlock always works without throwing plugin errors.
 abstract interface class BiometricAuthenticator {
   Capability get capability;
@@ -122,7 +125,10 @@ abstract interface class BiometricAuthenticator {
 BiometricAuthenticator createBiometricAuthenticator({bool? isOhosOverride}) {
   if (!kIsWeb) {
     final isOhos = isOhosOverride ?? (defaultTargetPlatform.name == 'ohos');
-    if (defaultTargetPlatform == TargetPlatform.android || isOhos) {
+    if (defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS ||
+        defaultTargetPlatform == TargetPlatform.macOS ||
+        isOhos) {
       return MethodChannelBiometricAuthenticator(
         isOhosOverride: isOhosOverride,
       );
@@ -131,7 +137,7 @@ BiometricAuthenticator createBiometricAuthenticator({bool? isOhosOverride}) {
   return const UnsupportedBiometricAuthenticator();
 }
 
-/// Explicit fallback for Linux, Web, and non-Android hosts (`ADR-008`).
+/// Explicit fallback for Windows, Linux, Web, and non-biometric hosts (`ADR-008`).
 final class UnsupportedBiometricAuthenticator
     implements BiometricAuthenticator {
   const UnsupportedBiometricAuthenticator({String? reason}) : _reason = reason;
@@ -166,7 +172,8 @@ final class UnsupportedBiometricAuthenticator
 }
 
 /// Native implementation backed by `MethodChannel('com.tallyisle/biometrics')`
-/// on Android (`BiometricPrompt`) and HarmonyOS (`@ohos.userIAM.userAuth`).
+/// on Android (`BiometricPrompt`), iOS / macOS (`LocalAuthentication`), and
+/// HarmonyOS (`@ohos.userIAM.userAuth`).
 final class MethodChannelBiometricAuthenticator
     implements BiometricAuthenticator {
   MethodChannelBiometricAuthenticator({
@@ -186,7 +193,11 @@ final class MethodChannelBiometricAuthenticator
     CapabilityState.available,
     _isOhos
         ? 'HarmonyOS 原生生物识别通道（UserAuth）已接入'
-        : 'Android 原生生物识别通道（BiometricPrompt）已接入',
+        : switch (defaultTargetPlatform) {
+            TargetPlatform.iOS => 'iOS 原生生物识别通道（LocalAuthentication）已接入',
+            TargetPlatform.macOS => 'macOS 原生生物识别通道（LocalAuthentication）已接入',
+            _ => 'Android 原生生物识别通道（BiometricPrompt）已接入',
+          },
   );
 
   @override

@@ -78,6 +78,7 @@ private final class DocumentPickerDelegateBox: NSObject,
       AutomationBridge.shared.attach(messenger: controller.binaryMessenger)
       ReminderBridge.shared.attach(messenger: controller.binaryMessenger)
       SpeechBridge.shared.attach(messenger: controller.binaryMessenger)
+      BiometricBridge.shared.attach(messenger: controller.binaryMessenger)
     }
     return ok
   }
@@ -90,6 +91,7 @@ private final class DocumentPickerDelegateBox: NSObject,
     AutomationBridge.shared.attach(messenger: messenger)
     ReminderBridge.shared.attach(messenger: messenger)
     SpeechBridge.shared.attach(messenger: messenger)
+    BiometricBridge.shared.attach(messenger: messenger)
   }
 
   private func registerFileChannel(messenger: FlutterBinaryMessenger) {

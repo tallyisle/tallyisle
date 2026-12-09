@@ -46,6 +46,7 @@ class AppDelegate: FlutterAppDelegate {
 
     ReminderBridge.shared.attach(messenger: messenger)
     SpeechBridge.shared.attach(messenger: messenger)
+    BiometricBridge.shared.attach(messenger: messenger)
 
     if let pending = pendingDeepLinkUri {
       autoChannel.invokeMethod("onDeepLink", arguments: pending) { [weak self] reply in
@@ -658,6 +659,7 @@ class AppDelegate: FlutterAppDelegate {
   }
 
   override func applicationWillTerminate(_ notification: Notification) {
+    BiometricBridge.shared.detach()
     SpeechBridge.shared.detach()
     super.applicationWillTerminate(notification)
   }

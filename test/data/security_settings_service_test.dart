@@ -1,5 +1,6 @@
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/core/failure.dart';
@@ -13,6 +14,7 @@ import 'package:tallyisle/domain/rules/app_lock_rules.dart';
 import 'package:tallyisle/domain/rules/app_settings_rules.dart';
 import 'package:tallyisle/domain/rules/data_health_rules.dart';
 import 'package:tallyisle/platform/biometrics.dart';
+import 'package:tallyisle/platform/files.dart' show CapabilityState;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -165,6 +167,134 @@ void main() {
           (await unsupported.authenticate()).outcome,
           BiometricAuthOutcome.unsupportedPlatform,
         );
+      },
+    );
+
+    test(
+      'createBiometricAuthenticator wires Android, iOS, macOS, and HarmonyOS to MethodChannel while keeping Windows and Linux unsupported',
+      () async {
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+        for (final (platform, expectedToken)
+            in const <(TargetPlatform, String)>[
+              (TargetPlatform.android, 'Android'),
+              (TargetPlatform.iOS, 'iOS'),
+              (TargetPlatform.macOS, 'macOS'),
+            ]) {
+          debugDefaultTargetPlatformOverride = platform;
+          final auth = createBiometricAuthenticator();
+          expect(auth, isA<MethodChannelBiometricAuthenticator>());
+          expect(auth.capability.state, CapabilityState.available);
+          expect(auth.capability.reason, contains(expectedToken));
+        }
+
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        final ohosAuth = createBiometricAuthenticator(isOhosOverride: true);
+        expect(ohosAuth, isA<MethodChannelBiometricAuthenticator>());
+        expect(ohosAuth.capability.reason, contains('HarmonyOS'));
+
+        for (final desktopUnsupported in const <TargetPlatform>[
+          TargetPlatform.windows,
+          TargetPlatform.linux,
+          TargetPlatform.fuchsia,
+        ]) {
+          debugDefaultTargetPlatformOverride = desktopUnsupported;
+          final auth = createBiometricAuthenticator();
+          expect(auth, isA<UnsupportedBiometricAuthenticator>());
+          expect(auth.capability.state, CapabilityState.unsupported);
+          final avail = await auth.checkAvailability();
+          expect(avail.status, BiometricAvailabilityStatus.unsupportedPlatform);
+        }
+
+        // Verify exhaustive status/outcome mapping & exception resilience.
+        const edgeChannel = MethodChannel('com.tallyisle/biometrics_edge_test');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(edgeChannel, null),
+        );
+
+        Object? nextReply;
+        PlatformException? nextError;
+        messenger.setMockMethodCallHandler(edgeChannel, (call) async {
+          if (nextError case final err?) {
+            throw err;
+          }
+          return nextReply;
+        });
+
+        final edgeAuth = MethodChannelBiometricAuthenticator(
+          channel: edgeChannel,
+        );
+
+        // MissingPluginException when handler not mounted
+        messenger.setMockMethodCallHandler(edgeChannel, null);
+        expect(
+          (await edgeAuth.checkAvailability()).status,
+          BiometricAvailabilityStatus.unsupportedPlatform,
+        );
+        expect(
+          (await edgeAuth.authenticate()).outcome,
+          BiometricAuthOutcome.unsupportedPlatform,
+        );
+        await edgeAuth.cancelAuthentication();
+
+        // Re-mount handler for status, outcome, null, and PlatformException paths
+        messenger.setMockMethodCallHandler(edgeChannel, (call) async {
+          if (nextError case final err?) {
+            throw err;
+          }
+          return nextReply;
+        });
+
+        for (final (wire, expected)
+            in const <(String, BiometricAvailabilityStatus)>[
+              ('available', BiometricAvailabilityStatus.available),
+              ('notEnrolled', BiometricAvailabilityStatus.notEnrolled),
+              ('noHardware', BiometricAvailabilityStatus.noHardware),
+              (
+                'temporarilyUnavailable',
+                BiometricAvailabilityStatus.temporarilyUnavailable,
+              ),
+              ('unknown_code', BiometricAvailabilityStatus.unsupportedPlatform),
+            ]) {
+          nextReply = <String, Object?>{'status': wire, 'reason': 'r'};
+          expect((await edgeAuth.checkAvailability()).status, expected);
+        }
+
+        nextReply = null;
+        expect(
+          (await edgeAuth.checkAvailability()).status,
+          BiometricAvailabilityStatus.unsupportedPlatform,
+        );
+        expect(
+          (await edgeAuth.authenticate()).outcome,
+          BiometricAuthOutcome.failed,
+        );
+
+        for (final (wire, expected) in const <(String, BiometricAuthOutcome)>[
+          ('authenticated', BiometricAuthOutcome.authenticated),
+          ('cancelled', BiometricAuthOutcome.cancelled),
+          ('lockout', BiometricAuthOutcome.lockout),
+          ('unavailable', BiometricAuthOutcome.unavailable),
+          ('unsupported', BiometricAuthOutcome.unsupportedPlatform),
+          ('failed', BiometricAuthOutcome.failed),
+          ('unexpected', BiometricAuthOutcome.failed),
+        ]) {
+          nextReply = <String, Object?>{'outcome': wire, 'message': 'm'};
+          expect((await edgeAuth.authenticate()).outcome, expected);
+        }
+
+        nextError = PlatformException(code: 'ERR', message: '原生异常');
+        expect(
+          (await edgeAuth.checkAvailability()).status,
+          BiometricAvailabilityStatus.temporarilyUnavailable,
+        );
+        expect(
+          (await edgeAuth.authenticate()).outcome,
+          BiometricAuthOutcome.unavailable,
+        );
+        await edgeAuth.cancelAuthentication();
       },
     );
   });

@@ -341,6 +341,17 @@ void main() {
         );
         expect(bioKt, contains('验证身份以解锁帐屿'));
         expect(bioKt, contains('Verify identity to unlock TallyIsle'));
+
+        for (final appleBioPath in const <String>[
+          'ios/Runner/BiometricBridge.swift',
+          'macos/Runner/BiometricBridge.swift',
+        ]) {
+          final bioSwift = _readRepoFile(appleBioPath);
+          expect(bioSwift, contains('验证身份以解锁帐屿'));
+          expect(bioSwift, contains('Verify identity to unlock TallyIsle'));
+          expect(bioSwift, contains('使用数字密码'));
+          expect(bioSwift, contains('Use PIN'));
+        }
       },
     );
 

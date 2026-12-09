@@ -1,3 +1,5 @@
+import 'dart:async' show Completer;
+
 import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
@@ -973,4 +975,359 @@ void main() {
       await closeCleanly();
     },
   );
+
+  testWidgets(
+    'iOS & macOS biometric unlock reuse single-row switch and lock-screen button (with macOS Touch ID hardware gating, post-cancel keyboard focus recovery, and Windows/Linux hiding)',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final (db, closeCleanly) = openTestDb(tester);
+      final bio = InMemoryBiometricAuthenticator();
+      final lockSvc = AppLockService(db, authenticator: bio);
+      await tester.runAsync(
+        () => lockSvc.enableAppLock(commandId: 'apple-bio-seed', pin: '2580'),
+      );
+
+      Widget buildApp({
+        required TargetPlatform platform,
+        required Widget home,
+      }) => ProviderScope(
+        key: ValueKey<String>('$platform-${home.runtimeType}-${bio.hashCode}'),
+        retry: (_, _) => null,
+        overrides: [
+          databaseProvider.overrideWith((ref) async => db),
+          biometricAuthenticatorProvider.overrideWithValue(bio),
+        ],
+        child: MaterialApp(
+          theme: ThemeData(platform: platform, useMaterial3: true),
+          home: home,
+        ),
+      );
+
+      // 1. iOS: single-row biometric switch is visible; toggling ON runs live biometric check.
+      await tester.pumpWidget(
+        buildApp(
+          platform: TargetPlatform.iOS,
+          home: const AppLockSettingsPage(),
+        ),
+      );
+      await settle(tester);
+      final iosSwitchFinder = find.byKey(
+        const Key('app_lock_biometric_switch'),
+      );
+      expect(iosSwitchFinder, findsOneWidget);
+      expect(tester.widget<Switch>(iosSwitchFinder).value, isFalse);
+      await tester.tap(iosSwitchFinder);
+      await settle(tester);
+      expect(bio.authenticateCount, 1);
+      expect(tester.widget<Switch>(iosSwitchFinder).value, isTrue);
+
+      // 2. Windows & Linux: switch and lock-screen biometric button stay hidden even when bio is available.
+      for (final nonBioDesktop in const <TargetPlatform>[
+        TargetPlatform.windows,
+        TargetPlatform.linux,
+      ]) {
+        await tester.pumpWidget(
+          buildApp(platform: nonBioDesktop, home: const AppLockSettingsPage()),
+        );
+        await settle(tester);
+        expect(
+          find.byKey(const Key('app_lock_biometric_switch')),
+          findsNothing,
+        );
+
+        await tester.pumpWidget(
+          buildApp(
+            platform: nonBioDesktop,
+            home: const AppLockGate(child: Scaffold(body: Text('桌面账本内容'))),
+          ),
+        );
+        await settle(tester);
+        expect(find.byKey(const Key('app_lock_overlay')), findsOneWidget);
+        expect(
+          find.byKey(const Key('app_lock_biometric_button')),
+          findsNothing,
+        );
+      }
+
+      // 3. macOS without Touch ID hardware (`noHardware`) while biometricEnabled is false -> hidden!
+      await tester.runAsync(
+        () => lockSvc.updateLockOptions(
+          commandId: 'apple-bio-off-for-mac-nohw',
+          biometricEnabled: false,
+        ),
+      );
+      bio.availability = const BiometricAvailability(
+        status: BiometricAvailabilityStatus.noHardware,
+        reason: '当前 Mac 未配备触控 ID 硬件',
+      );
+      await tester.pumpWidget(
+        buildApp(
+          platform: TargetPlatform.macOS,
+          home: const AppLockSettingsPage(),
+        ),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('app_lock_biometric_switch')), findsNothing);
+      expect(find.text('当前 Mac 未配备触控 ID 硬件'), findsNothing);
+
+      // 4. macOS with Touch ID hardware but not enrolled (`notEnrolled`) -> disabled switch + reason caption.
+      bio.availability = const BiometricAvailability(
+        status: BiometricAvailabilityStatus.notEnrolled,
+        reason: '系统尚未录入触控 ID，请先在系统设置中录入指纹',
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey<String>('macos-not-enrolled'),
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            biometricAuthenticatorProvider.overrideWithValue(bio),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(
+              platform: TargetPlatform.macOS,
+              useMaterial3: true,
+            ),
+            home: const AppLockSettingsPage(),
+          ),
+        ),
+      );
+      await settle(tester);
+      expect(
+        find.byKey(const Key('app_lock_biometric_switch')),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Switch>(find.byKey(const Key('app_lock_biometric_switch')))
+            .onChanged,
+        isNull,
+      );
+      expect(find.text('系统尚未录入触控 ID，请先在系统设置中录入指纹'), findsOneWidget);
+
+      // 5. macOS with Touch ID enrolled (`available`): enable in settings, then test AppLockGate
+      //    Touch ID cancel -> immediate physical keyboard PIN unlock AND direct Touch ID unlock!
+      bio.availability = const BiometricAvailability(
+        status: BiometricAvailabilityStatus.available,
+        reason: '可使用系统触控 ID 解锁',
+        deviceSecure: true,
+      );
+      bio.nextResult = const BiometricAuthResult(
+        outcome: BiometricAuthOutcome.authenticated,
+        message: '生物识别验证通过',
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey<String>('macos-touchid-available-settings'),
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            biometricAuthenticatorProvider.overrideWithValue(bio),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(
+              platform: TargetPlatform.macOS,
+              useMaterial3: true,
+            ),
+            home: const AppLockSettingsPage(),
+          ),
+        ),
+      );
+      await settle(tester);
+      final macSwitchFinder = find.byKey(
+        const Key('app_lock_biometric_switch'),
+      );
+      expect(macSwitchFinder, findsOneWidget);
+      await tester.tap(macSwitchFinder);
+      await settle(tester);
+      expect(tester.widget<Switch>(macSwitchFinder).value, isTrue);
+
+      // Mount AppLockGate on macOS: cancel Touch ID first, then type 2-5-8-0 directly on keyboard!
+      bio.nextResult = const BiometricAuthResult(
+        outcome: BiometricAuthOutcome.cancelled,
+        message: '已切换为数字密码验证',
+      );
+      late WidgetRef macGateRef;
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey<String>('macos-touchid-gate'),
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            biometricAuthenticatorProvider.overrideWithValue(bio),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(
+              platform: TargetPlatform.macOS,
+              useMaterial3: true,
+            ),
+            home: AppLockGate(
+              child: Consumer(
+                builder: (context, ref, _) {
+                  macGateRef = ref;
+                  return const Scaffold(body: Text('macOS 私密账本净值'));
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('app_lock_overlay')), findsOneWidget);
+      expect(
+        find.byKey(const Key('app_lock_biometric_button')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('app_lock_biometric_button')));
+      await settle(tester);
+      expect(find.text('已切换为数字密码验证'), findsOneWidget);
+
+      // Without clicking the window, immediate keyboard digits unlock cleanly!
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit2);
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit5);
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit8);
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit0);
+      await settle(tester);
+      expect(find.byKey(const Key('app_lock_overlay')), findsNothing);
+      expect(find.text('macOS 私密账本净值'), findsOneWidget);
+
+      // Lock manually and unlock via macOS Touch ID button!
+      bio.nextResult = const BiometricAuthResult(
+        outcome: BiometricAuthOutcome.authenticated,
+        message: '生物识别验证通过',
+      );
+      macGateRef.read(appLockSessionProvider.notifier).lockNow();
+      await settle(tester);
+      expect(find.byKey(const Key('app_lock_overlay')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('app_lock_biometric_button')));
+      await settle(tester);
+      expect(find.byKey(const Key('app_lock_overlay')), findsNothing);
+      expect(find.text('macOS 私密账本净值'), findsOneWidget);
+
+      await closeCleanly();
+    },
+  );
+
+  testWidgets(
+    'Biometric verification prompt in AppLockSettingsPage protects against false timeoutSeconds=0 auto-lock across transient OS focus/occlusion shifts',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final (db, closeCleanly) = openTestDb(tester);
+      final promptCompleter = Completer<BiometricAuthResult>();
+      final gatedBio = _CompleterBiometricAuthenticator(promptCompleter);
+      await tester.runAsync(() async {
+        final svc = AppLockService(db, authenticator: gatedBio);
+        await svc.enableAppLock(
+          commandId: 'focus-guard-seed',
+          pin: '1357',
+          biometricEnabled: false,
+          timeoutSeconds: 0,
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            biometricAuthenticatorProvider.overrideWithValue(gatedBio),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(
+              platform: TargetPlatform.macOS,
+              useMaterial3: true,
+            ),
+            home: const AppLockGate(child: AppLockSettingsPage()),
+          ),
+        ),
+      );
+      await settle(tester);
+
+      // Unlock initial cold-start gate with PIN 1357
+      await tapPinDigits(tester, '1357');
+      expect(find.byKey(const Key('app_lock_overlay')), findsNothing);
+      expect(find.byKey(const Key('app_lock_settings_page')), findsOneWidget);
+
+      // Tap biometric switch -> system Touch ID dialog opens (promptCompleter in-flight)
+      await tester.tap(find.byKey(const Key('app_lock_biometric_switch')));
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Simulate macOS SecurityAgent / iOS Face ID sheet transient focus & window occlusion transitions!
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+
+      // Must NOT falsely lock over AppLockSettingsPage while biometric prompt is in-flight!
+      expect(find.byKey(const Key('app_lock_overlay')), findsNothing);
+
+      // Complete Touch ID verification -> switch turns ON and session remains unlocked!
+      promptCompleter.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.authenticated,
+          message: '验证通过',
+        ),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('app_lock_overlay')), findsNothing);
+      expect(
+        tester
+            .widget<Switch>(find.byKey(const Key('app_lock_biometric_switch')))
+            .value,
+        isTrue,
+      );
+
+      // Now that biometricInFlight has finished, a real background transition with timeoutSeconds=0 MUST lock immediately!
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(AppLockGate)),
+      );
+      expect(container.read(appLockSessionProvider).biometricInFlight, isFalse);
+      expect(container.read(appLockSessionProvider).isLocked, isFalse);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      expect(container.read(appLockSessionProvider).isLocked, isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+      expect(find.byKey(const Key('app_lock_overlay')), findsOneWidget);
+
+      await closeCleanly();
+    },
+  );
+}
+
+final class _CompleterBiometricAuthenticator implements BiometricAuthenticator {
+  _CompleterBiometricAuthenticator(this._completer);
+
+  final Completer<BiometricAuthResult> _completer;
+
+  @override
+  Capability get capability =>
+      const Capability(CapabilityState.available, '测试异步生物识别');
+
+  @override
+  Future<BiometricAvailability> checkAvailability() async =>
+      const BiometricAvailability(
+        status: BiometricAvailabilityStatus.available,
+        reason: '测试模拟触控 ID 可用',
+        deviceSecure: true,
+      );
+
+  @override
+  Future<BiometricAuthResult> authenticate({
+    String? title,
+    String? subtitle,
+    String? negativeButtonText,
+  }) => _completer.future;
+
+  @override
+  Future<void> cancelAuthentication() async {}
 }

@@ -65,6 +65,8 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSFaceIDUsageDescription</key>
+	<string>TallyIsle uses Face ID locally on your device to verify your identity and unlock App Lock.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>TallyIsle uses the local network to connect to your private WebDAV / S3 backup server or expose the optional local-network MCP ledger endpoint across your trusted devices.</string>
 	<key>NSMicrophoneUsageDescription</key>

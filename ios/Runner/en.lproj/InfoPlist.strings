@@ -4,6 +4,7 @@
 "SHORTCUT_SMART_BILL_TITLE" = "Smart Bill";
 "SHORTCUT_OCR_BILL_TITLE" = "Scan Receipt";
 "SHORTCUT_DRAFTS_TITLE" = "Pending Bills";
+"NSFaceIDUsageDescription" = "TallyIsle uses Face ID locally on your device to verify your identity and unlock App Lock.";
 "NSLocalNetworkUsageDescription" = "TallyIsle uses the local network to connect to your private WebDAV / S3 backup server or expose the optional local-network MCP ledger endpoint across your trusted devices.";
 "NSMicrophoneUsageDescription" = "TallyIsle uses the microphone only when you hold or tap to speak for voice bookkeeping.";
 "NSSpeechRecognitionUsageDescription" = "TallyIsle uses system speech recognition to convert your spoken bill description into text.";

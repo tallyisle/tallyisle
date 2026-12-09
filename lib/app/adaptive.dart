@@ -184,6 +184,12 @@ abstract final class DesktopAdaptive {
   static bool isMacOS(BuildContext context) =>
       Theme.of(context).platform == TargetPlatform.macOS;
 
+  /// Whether OS biometric unlock is supported in the current UI context
+  /// (`Android`, `iOS` / `iPadOS`, `HarmonyOS`, and `macOS`; `false` on
+  /// `Windows`, `Linux`, and non-macOS desktop-override contexts).
+  static bool supportsPlatformBiometrics(BuildContext context) =>
+      !isDesktop(context) || isMacOS(context);
+
   /// Human-readable primary shortcut modifier label (`⌘` on macOS, `Ctrl` elsewhere).
   static String primaryModifierLabel(BuildContext context) =>
       isMacOS(context) ? '⌘' : 'Ctrl';
