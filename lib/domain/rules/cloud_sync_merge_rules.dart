@@ -2697,6 +2697,30 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
       .map((e) => e.key as int)
       .firstOrNull;
 
+  // D5-pre: Deterministically sanitize shared-limit topology (`share_amt_asset`)
+  // across merged accounts (breaking concurrent offline mutual cycles `A <-> B`,
+  // detaching multi-hop secondary links `C -> B -> A`, and clearing references
+  // to deleted or non-credit accounts) before rebuilding `credit_info` & running
+  // the differential `evaluateDataHealth` gate.
+  final sanitizedSharedLimitById =
+      sanitizeSharedLimitTopology(<SharedTopologyNode>[
+        for (final e in mergedAssets.entries)
+          SharedTopologyNode(
+            id: e.key as int,
+            type: _asInt(e.value['type']),
+            status: _asInt(e.value['status'], AssetStatus.active),
+            sharedLimitAssetId: () {
+              final rawCi = _asNullableString(e.value['credit_info']);
+              if (rawCi == null || rawCi.trim().isEmpty) return null;
+              try {
+                return CreditInfo.parse(rawCi).sharedLimitAssetId;
+              } catch (_) {
+                return null;
+              }
+            }(),
+          ),
+      ]);
+
   for (final entry in mergedAssets.entries) {
     final aid = entry.key as int;
     final row = entry.value;
@@ -2711,6 +2735,21 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
       defaultAssetChosen = true;
     } else {
       row['is_default'] = false;
+    }
+
+    // Clear dangling `extra_info.repay_asset` pointing to a deleted account.
+    final rawEx = _asNullableString(row['extra_info']);
+    if (rawEx != null && rawEx.trim().isNotEmpty) {
+      try {
+        final parsedEx = AssetExtra.parse(rawEx);
+        final rpId = parsedEx.repayAssetId;
+        if (rpId != null && !mergedAssets.containsKey(rpId)) {
+          parsedEx.repayAssetId = null;
+          row['extra_info'] = parsedEx.encode();
+        }
+      } catch (_) {
+        // Leave malformed legacy JSON for data health gate inspection.
+      }
     }
 
     if (bRow != null && lRow != null && rRow != null) {
@@ -2797,8 +2836,23 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
       }
       row['balance_minor'] = encodeMinorJson(mergedCreditBalance);
 
+      // Apply sanitized single-level acyclic `share_amt_asset` topology!
+      var rawCi = _asNullableString(row['credit_info']);
+      if (rawCi != null && rawCi.trim().isNotEmpty) {
+        try {
+          final parsedCi = CreditInfo.parse(rawCi);
+          final expectedPrimaryId = sanitizedSharedLimitById[aid];
+          if (parsedCi.sharedLimitAssetId != expectedPrimaryId) {
+            parsedCi.sharedLimitAssetId = expectedPrimaryId;
+            rawCi = parsedCi.encode();
+            row['credit_info'] = rawCi;
+          }
+        } catch (_) {
+          // Leave malformed legacy JSON for data health gate inspection.
+        }
+      }
+
       // Rebuild `credit_info.inst[]` deterministically from merged installments!
-      final rawCi = _asNullableString(row['credit_info']);
       final boundInstIds = <int>[
         for (final ie in instProgressById.entries)
           if (ie.value.assetId == aid) ie.key,

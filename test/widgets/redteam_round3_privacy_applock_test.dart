@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/app/providers.dart';
+import 'package:tallyisle/core/failure.dart';
 import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/db/seed.dart';
@@ -617,12 +618,18 @@ void main() {
           commandId: 'del-inst-p1-ui',
           recordId: p1.recordId,
         );
-        // Hide primary card (`status == hidden`, NOT in `hiddenAmountAssetIds`)
-        await ledger.setAssetStatus(
-          commandId: 'hide-pri-pool',
-          assetId: primaryCardId,
-          status: AssetStatus.hidden,
+        // Write-side guard rejects archiving a primary card while it still has active supplementary cards;
+        // seed legacy archived primary state directly in SQLite to verify read-side privacy masking resilience.
+        await expectLater(
+          () => ledger.setAssetStatus(
+            commandId: 'hide-pri-pool-blocked',
+            assetId: primaryCardId,
+            status: AssetStatus.hidden,
+          ),
+          throwsA(isA<Failure>()),
         );
+        await (db.update(db.assets)..where((t) => t.id.equals(primaryCardId)))
+            .write(const AssetsCompanion(status: Value(AssetStatus.hidden)));
       });
 
       await tester.pumpWidget(
@@ -1134,6 +1141,20 @@ void main() {
           creditInfo: (CreditInfo()..sharedLimitAssetId = maskedMasterId)
               .encode(),
         );
+        // Write-side guard rejects 2-level nesting (`S2 -> S1` where `S1` is already supplementary);
+        // seed legacy multi-hop row in SQLite to verify read-side multi-hop privacy propagation.
+        await expectLater(
+          () => ledger.createAsset(
+            commandId: 'mk-hop-s2-blocked',
+            name: '末端副卡S2',
+            type: AssetType.credit,
+            subType: 0,
+            initial: Money.zero(),
+            limit: Money.parse('30000.00'),
+            creditInfo: (CreditInfo()..sharedLimitAssetId = midSubId).encode(),
+          ),
+          throwsA(isA<Failure>()),
+        );
         hopLeafCardId = await ledger.createAsset(
           commandId: 'mk-hop-s2',
           name: '末端副卡S2',
@@ -1141,7 +1162,16 @@ void main() {
           subType: 0,
           initial: Money.zero(),
           limit: Money.parse('30000.00'),
-          creditInfo: (CreditInfo()..sharedLimitAssetId = midSubId).encode(),
+          creditInfo: CreditInfo().encode(),
+        );
+        await (db.update(
+          db.assets,
+        )..where((t) => t.id.equals(hopLeafCardId))).write(
+          AssetsCompanion(
+            creditInfo: Value(
+              (CreditInfo()..sharedLimitAssetId = midSubId).encode(),
+            ),
+          ),
         );
         // Point `hopLeafCardId` directly to `midSubId` while `calculateSharedLimit` sees `midSubId` (`30000.00`);
         // `maskedMasterId` is `***`, so `propagateSharedCreditPoolMaskedAssetIds` masks both `midSubId` & `hopLeafCardId`!

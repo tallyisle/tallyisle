@@ -7,6 +7,7 @@ import '../../data/repo/credit_queries.dart';
 import '../../domain/ledger/asset_json.dart';
 import '../../domain/ledger/record_extra.dart';
 import '../../domain/ledger/record_relations.dart';
+import '../../domain/model/codes.dart' show AssetStatus, AssetType;
 import '../../domain/rules/asset_overview.dart';
 import '../../domain/rules/calendar.dart' show clampRepaymentDay;
 import '../../domain/rules/credit_cycle.dart';
@@ -31,22 +32,37 @@ AssetExtra _safeAssetExtra(String? raw) {
 
 /// Mapping helper from [LedgerRecord] to [CreditCardRecord].
 CreditCardRecord toCreditCardRecord(LedgerRecord r) {
+  CurrencySnapshot? curr;
+  if (r.extraInfo != null && r.extraInfo!.isNotEmpty) {
+    try {
+      curr = RecordExtra.parse(r.extraInfo).currency;
+    } on Failure {
+      curr = null;
+    }
+  }
+  RecordRelations? rels;
+  if (r.relInfo != null && r.relInfo!.isNotEmpty) {
+    try {
+      rels = RecordRelations.parse(r.relInfo);
+    } on Failure {
+      rels = null;
+    }
+  }
   return CreditCardRecord(
     id: r.recordId,
     recordTime: r.recordTime,
     type: r.type,
     subType: r.subType,
     moneyMinor: r.moneyMinor,
+    discountMinor: r.discountMinor,
     assetId: r.assetId,
     fromAssetId: r.fromAssetId,
     toAssetId: r.toAssetId,
     excludeBudget: r.excludeBudget,
     excludeExIn: r.excludeExIn,
     installment: r.installment,
-    currencySnapshot: RecordExtra.parse(r.extraInfo).currency,
-    relations: r.relInfo != null && r.relInfo!.isNotEmpty
-        ? RecordRelations.parse(r.relInfo)
-        : null,
+    currencySnapshot: curr,
+    relations: rels,
   );
 }
 
@@ -61,6 +77,24 @@ final creditCardRecordsProvider =
       final q = await ref.watch(creditQueriesProvider.future);
       yield* q.watchCardRecords(cardId);
     });
+
+/// Stream of all records touching any credit account (`type == 6`), used by
+/// `/calendar` dynamic repayment badges without per-card N+1 queries.
+final allCreditCardRecordsProvider = StreamProvider<List<LedgerRecord>>((
+  ref,
+) async* {
+  final q = await ref.watch(creditQueriesProvider.future);
+  yield* q.watchAllCreditCardRecords();
+});
+
+/// Stream of native installment plans bound to [cardId].
+final cardInstallmentsProvider = StreamProvider.family<List<Installment>, int>((
+  ref,
+  cardId,
+) async* {
+  final q = await ref.watch(creditQueriesProvider.future);
+  yield* q.watchCardInstallments(cardId);
+});
 
 /// Stream of all credit card assets in the database.
 final allCreditCardsProvider = StreamProvider<List<Asset>>((ref) async* {
@@ -102,17 +136,66 @@ final creditStatementsProvider =
         cardId: card.id,
         selectedYear: selectedYear,
         today: DateTime.now(),
+        cardCreateDateMs: card.createDate,
       );
     });
 
 /// Pending repayment banner for [card].
 final creditPendingBannerProvider =
     FutureProvider.family<CreditPendingBannerInfo?, Asset>((ref, card) async {
-      final statements = await ref.watch(creditStatementsProvider(card).future);
       final selectedYear = ref.watch(creditSelectedYearProvider);
+      final now = DateTime.now();
+      if (selectedYear != now.year) return null;
+
+      final info = CreditInfo.parse(card.creditInfo);
+      if (!info.configured) return null;
+
+      final rawRecords = await ref.watch(
+        creditCardRecordsProvider(card.id).future,
+      );
+      final records = rawRecords
+          .map(toCreditCardRecord)
+          .toList(growable: false);
+      final allAllocated = allocateAllCreditStatements(
+        creditInfo: info,
+        cardBalanceMinor: card.balanceMinor,
+        records: records,
+        cardId: card.id,
+        today: now,
+        cardCreateDateMs: card.createDate,
+      );
       return findPendingRepaymentBanner(
-        statementItems: statements,
+        statementItems: allAllocated,
         selectedYear: selectedYear,
+        today: now,
+      );
+    });
+
+/// Annual fee progress for [card] (`null` when annual fee is unconfigured).
+final creditAnnualFeeProgressProvider =
+    FutureProvider.family<AnnualFeeProgress?, Asset>((ref, card) async {
+      final config = _safeAssetExtra(card.extraInfo).annualFee;
+      if (config == null) return null;
+
+      final rawRecords = await ref.watch(
+        creditCardRecordsProvider(card.id).future,
+      );
+      final rawInstallments = await ref.watch(
+        cardInstallmentsProvider(card.id).future,
+      );
+      return evaluateAnnualFeeProgress(
+        config: config,
+        cardId: card.id,
+        allCardRecords: rawRecords.map(toCreditCardRecord),
+        cardInstallments:
+            <({int assetId, int startDateMs, BigInt principalMinor})>[
+              for (final inst in rawInstallments)
+                (
+                  assetId: inst.assetId,
+                  startDateMs: inst.startDate,
+                  principalMinor: inst.principalMinor,
+                ),
+            ],
         today: DateTime.now(),
       );
     });
@@ -230,23 +313,14 @@ CreditCardListSummary buildCreditCardListSummary({
   var isOverdue = false;
 
   if (info.configured) {
-    final prevStmts = calculateCreditStatements(
+    final combined = allocateAllCreditStatements(
       creditInfo: info,
       cardBalanceMinor: card.balanceMinor,
       records: cardRecords,
       cardId: card.id,
-      selectedYear: today.year - 1,
       today: today,
+      cardCreateDateMs: card.createDate,
     );
-    final currStmts = calculateCreditStatements(
-      creditInfo: info,
-      cardBalanceMinor: card.balanceMinor,
-      records: cardRecords,
-      cardId: card.id,
-      selectedYear: today.year,
-      today: today,
-    );
-    final combined = <CreditStatementItem>[...prevStmts, ...currStmts];
     final unpaidIssued =
         combined
             .where((i) => i.isIssued && i.remainingAmount > BigInt.zero)
@@ -356,8 +430,8 @@ CreditCardListSummary buildCreditCardListSummary({
   return CreditCardListSummary(
     scheduleText: scheduleText,
     isOverdue: isOverdue,
-    effectiveTotalLimit: shared.effectiveTotalLimit,
-    usableLimit: shared.usableLimit,
+    effectiveTotalLimit: shared.targetEffectiveTotalLimit,
+    usableLimit: shared.targetUsableLimit,
     isSharedLimit: shared.isShared,
     issuedRemainingAmount: issuedRemaining,
   );
@@ -381,4 +455,81 @@ final creditCardListSummaryProvider =
         rateTable: rateTable,
         today: DateTime.now(),
       );
+    });
+
+/// Dynamic calendar repayment badge days (`1..31`) in `(year, month)` for the
+/// current active book, unified with default / FIFO credit debt allocation
+/// (`docs/modules/calendar.md` R5).
+final calendarPendingRepaymentDaysProvider =
+    Provider.family<Set<int>, ({int year, int month})>((ref, ym) {
+      final bookId = ref.watch(currentBookIdProvider).value ?? 1;
+      final assets = ref.watch(assetsProvider).value ?? const <Asset>[];
+      final assetBooks =
+          ref.watch(assetBooksProvider).value ?? const <AssetBook>[];
+      final allCreditRecords =
+          ref.watch(allCreditCardRecordsProvider).value ??
+          const <LedgerRecord>[];
+
+      final boundBooksByAsset = <int, Set<int>>{};
+      for (final link in assetBooks) {
+        (boundBooksByAsset[link.assetId] ??= <int>{}).add(link.bookId);
+      }
+
+      final activeCards = <Asset>[];
+      for (final a in assets) {
+        if (a.type != AssetType.credit || a.status != AssetStatus.active) {
+          continue;
+        }
+        final bound = boundBooksByAsset[a.id];
+        if (bound != null && bound.isNotEmpty && !bound.contains(bookId)) {
+          continue;
+        }
+        if (a.balanceMinor < BigInt.zero) {
+          activeCards.add(a);
+        }
+      }
+      if (activeCards.isEmpty) return const <int>{};
+
+      final activeCardIds = <int>{for (final c in activeCards) c.id};
+      final recordsByCard = <int, List<CreditCardRecord>>{};
+      for (final raw in allCreditRecords) {
+        final touchesA = activeCardIds.contains(raw.assetId);
+        final touchesF =
+            raw.fromAssetId != raw.assetId &&
+            activeCardIds.contains(raw.fromAssetId);
+        final touchesT =
+            raw.toAssetId != raw.assetId &&
+            raw.toAssetId != raw.fromAssetId &&
+            activeCardIds.contains(raw.toAssetId);
+        if (!touchesA && !touchesF && !touchesT) continue;
+        final mapped = toCreditCardRecord(raw);
+        if (touchesA) {
+          (recordsByCard[raw.assetId] ??= <CreditCardRecord>[]).add(mapped);
+        }
+        if (touchesF) {
+          (recordsByCard[raw.fromAssetId] ??= <CreditCardRecord>[]).add(mapped);
+        }
+        if (touchesT) {
+          (recordsByCard[raw.toAssetId] ??= <CreditCardRecord>[]).add(mapped);
+        }
+      }
+
+      final today = DateTime.now();
+      final days = <int>{};
+      for (final card in activeCards) {
+        days.addAll(
+          resolveCalendarPendingRepaymentDays(
+            creditInfo: card.creditInfo,
+            extraInfo: card.extraInfo,
+            cardId: card.id,
+            cardBalanceMinor: card.balanceMinor,
+            cardCreateDateMs: card.createDate,
+            cardRecords: recordsByCard[card.id] ?? const <CreditCardRecord>[],
+            targetYear: ym.year,
+            targetMonth: ym.month,
+            today: today,
+          ),
+        );
+      }
+      return days;
     });

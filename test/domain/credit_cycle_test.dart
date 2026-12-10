@@ -1,10 +1,15 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tallyisle/core/failure.dart';
 import 'package:tallyisle/core/money.dart';
+import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/domain/ledger/asset_json.dart';
 import 'package:tallyisle/domain/ledger/record_relations.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/asset_overview.dart';
 import 'package:tallyisle/domain/rules/credit_cycle.dart';
 import 'package:tallyisle/domain/rules/data_health_rules.dart';
+import 'package:tallyisle/domain/rules/reminder_rules.dart';
+import 'package:tallyisle/features/assets/credit_providers.dart';
 
 BigInt y(num yuan) => BigInt.from((yuan * 100).round());
 
@@ -1327,6 +1332,1090 @@ void main() {
           ).errorCount,
           greaterThan(0),
         );
+      },
+    );
+  });
+
+  group('CreditInfo.allocationMode & AnnualFeeConfig JSON Codec', () {
+    test(
+      'CreditInfo.allocationMode defaults to newestFirst and round-trips fifo',
+      () {
+        final info = CreditInfo();
+        expect(info.allocationMode, CreditDebtAllocationMode.newestFirst);
+        expect(info.encode(), isNot(contains('alloc_mode')));
+
+        expect(
+          CreditInfo.parse(
+            '{"bill_day":10,"alloc_mode":"default"}',
+          ).allocationMode,
+          CreditDebtAllocationMode.newestFirst,
+        );
+
+        info.allocationMode = CreditDebtAllocationMode.fifo;
+        expect(info.allocationMode, CreditDebtAllocationMode.fifo);
+        expect(info.encode(), contains('"alloc_mode":"fifo"'));
+
+        final parsedFifo = CreditInfo.parse(info.encode());
+        expect(parsedFifo.allocationMode, CreditDebtAllocationMode.fifo);
+
+        parsedFifo.allocationMode = CreditDebtAllocationMode.newestFirst;
+        expect(parsedFifo.encode(), isNot(contains('alloc_mode')));
+
+        expect(
+          () => CreditInfo.parse(
+            '{"bill_day":10,"alloc_mode":"lifo"}',
+          ).allocationMode,
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.corruptData,
+            ),
+          ),
+        );
+        expect(
+          () => CreditInfo.parse(
+            '{"bill_day":10,"alloc_mode":123}',
+          ).allocationMode,
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.corruptData,
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'AnnualFeeConfig backwards-compatible converter JSON & 5-state validation',
+      () {
+        // Legacy converter JSON without rule key: {amt: "20000", fee: "1850"}
+        final legacyExtra = AssetExtra.parse(
+          '{"ann_fee":{"amt":"20000","fee":"1850","legacy_tag":"keep"}}',
+        );
+        final legacy = legacyExtra.annualFee;
+        expect(legacy, isNotNull);
+        expect(legacy!.rule, AnnualFeeWaiverRule.amount);
+        expect(legacy.targetAmountMinor, BigInt.from(20000));
+        expect(legacy.feeMinor, BigInt.from(1850));
+        expect(legacy.cycleMonth, 1);
+        expect(legacy.cycleDay, 1);
+        expect(legacy.isNaturalYearCycle, isTrue);
+
+        // Unknown raw keys survive round-trip while cm/cd=1/1 are omitted
+        legacyExtra.annualFee = legacy;
+        final reencoded = legacyExtra.encode()!;
+        expect(reencoded, contains('"legacy_tag":"keep"'));
+        expect(reencoded, contains('"rule":"amount"'));
+        expect(reencoded, isNot(contains('"cm"')));
+        expect(reencoded, isNot(contains('"cd"')));
+
+        // Legacy empty/zero annual fee returns null (zero render)
+        expect(
+          AssetExtra.parse('{"ann_fee":{"amt":"0","fee":"0"}}').annualFee,
+          isNull,
+        );
+        expect(
+          AssetExtra.parse('{"ann_fee":{"rule":"none"}}').annualFee,
+          isNull,
+        );
+
+        // Custom anniversary Feb 29 allowed; Feb 30 / Apr 31 rejected
+        final eitherExtra = AssetExtra()
+          ..annualFee = AnnualFeeConfig(
+            rule: AnnualFeeWaiverRule.either,
+            feeMinor: y(680),
+            targetCount: 12,
+            targetAmountMinor: y(50000),
+            cycleMonth: 2,
+            cycleDay: 29,
+          );
+        final parsedEither = AssetExtra.parse(eitherExtra.encode()).annualFee!;
+        expect(parsedEither.rule, AnnualFeeWaiverRule.either);
+        expect(parsedEither.targetCount, 12);
+        expect(parsedEither.targetAmountMinor, y(50000));
+        expect(parsedEither.feeMinor, y(680));
+        expect(parsedEither.cycleMonth, 2);
+        expect(parsedEither.cycleDay, 29);
+        expect(parsedEither.isNaturalYearCycle, isFalse);
+
+        // Alias keys (times, month, day) parse cleanly
+        final aliasCfg = AssetExtra.parse(
+          '{"ann_fee":{"rule":"count","times":6,"fee":"20000","month":8,"day":16}}',
+        ).annualFee!;
+        expect(aliasCfg.rule, AnnualFeeWaiverRule.count);
+        expect(aliasCfg.targetCount, 6);
+        expect(aliasCfg.cycleMonth, 8);
+        expect(aliasCfg.cycleDay, 16);
+
+        // Clearing annualFee removes ann_fee key completely
+        eitherExtra.annualFee = null;
+        expect(eitherExtra.encode(), isNot(contains('ann_fee')));
+
+        // Corrupt combinations throw FailureCode.corruptData
+        for (final bad in <String>[
+          '{"ann_fee":{"rule":"count","cnt":0,"fee":"100"}}',
+          '{"ann_fee":{"rule":"amount","amt":"0","fee":"100"}}',
+          '{"ann_fee":{"rule":"either","cnt":6,"amt":"0","fee":"100"}}',
+          '{"ann_fee":{"rule":"rigid","fee":"-1"}}',
+          '{"ann_fee":{"rule":"rigid","fee":"100","cm":2,"cd":30}}',
+          '{"ann_fee":{"rule":"rigid","fee":"100","cm":4,"cd":31}}',
+          '{"ann_fee":{"rule":"unknown","fee":"100"}}',
+        ]) {
+          expect(
+            () => AssetExtra.parse(bad).annualFee,
+            throwsA(
+              isA<Failure>().having(
+                (f) => f.code,
+                'code',
+                FailureCode.corruptData,
+              ),
+            ),
+            reason: 'Expected corruptData for $bad',
+          );
+        }
+      },
+    );
+  });
+
+  group('FIFO vs NewestFirst Debt Allocation & 5-Surface Parity (R4)', () {
+    test(
+      'cross-period refund & card reimbursement clear earliest issued statement under FIFO while same-period refund offsets in place and cash reimbursement is excluded',
+      () {
+        const cardId = 801;
+        const cashId = 802;
+        final baseJson = <String, Object?>{
+          'bill_day': 10,
+          'repayment_day': 25,
+          'repayment_day_after_bd': false,
+          'bill_day_count': true,
+        };
+        final newestInfo = CreditInfo({...baseJson});
+        final fifoInfo = CreditInfo({...baseJson, 'alloc_mode': 'fifo'});
+
+        // P3 (2026-02-11..2026-03-10, due 2026-03-25):
+        //   - Expense 1000.00 with same-period refund -100.00 (net 900.00)
+        //   - Reimbursable 300.00 + reimbursable 200.00 (reimbursed into CASH!)
+        //   Total P3 charge = 900 + 300 + 200 = 1400.00
+        // P4 (2026-03-11..2026-04-10, unissued on 2026-03-20):
+        //   - Cross-period refund -900.00 (linked to P3 expense)
+        //   - Cross-period reimbursement +300.00 INTO CARD (type=15, assetId=cardId)
+        //   - Cross-period reimbursement +200.00 INTO CASH (type=15, assetId=cashId -> ignored by card!)
+        //   - Partial repayment transfer +200.00 into card
+        //   - New unissued expense 500.00
+        // Card balance = -(1400 - 900 - 300 - 200 + 500) = -500.00!
+        final records = <CreditCardRecord>[
+          CreditCardRecord(
+            id: 'P3_EXP',
+            recordTime: DateTime(2026, 2, 20, 10).millisecondsSinceEpoch,
+            type: RecordType.expense,
+            moneyMinor: y(1000),
+            assetId: cardId,
+            relations: RecordRelations({
+              'lrefundi': {
+                'rfbinfo': [
+                  {'lbid': 'P3_REF_SAME', 'lbm': '${y(100)}'},
+                  {'lbid': 'P4_REF_CROSS', 'lbm': '${y(900)}'},
+                ],
+              },
+            }),
+          ),
+          CreditCardRecord(
+            id: 'P3_REF_SAME',
+            recordTime: DateTime(2026, 3, 1, 10).millisecondsSinceEpoch,
+            type: RecordType.expense,
+            moneyMinor: -y(100),
+            assetId: cardId,
+            relations: RecordRelations({
+              'lrefundi': {'rfobid': 'P3_EXP'},
+            }),
+          ),
+          CreditCardRecord(
+            id: 'P3_REIMB_CARD',
+            recordTime: DateTime(2026, 3, 5, 10).millisecondsSinceEpoch,
+            type: RecordType.reimbursable,
+            moneyMinor: y(300),
+            assetId: cardId,
+            relations: RecordRelations({
+              'lreimbi': {
+                'rbinfo': [
+                  {'lbid': 'P4_REIMB_INTO_CARD', 'lbm': '${y(300)}'},
+                ],
+              },
+            }),
+          ),
+          CreditCardRecord(
+            id: 'P3_REIMB_CASH',
+            recordTime: DateTime(2026, 3, 6, 10).millisecondsSinceEpoch,
+            type: RecordType.reimbursable,
+            moneyMinor: y(200),
+            assetId: cardId,
+            relations: RecordRelations({
+              'lreimbi': {
+                'rbinfo': [
+                  {'lbid': 'P4_REIMB_INTO_CASH', 'lbm': '${y(200)}'},
+                ],
+              },
+            }),
+          ),
+          CreditCardRecord(
+            id: 'P4_REF_CROSS',
+            recordTime: DateTime(2026, 3, 14, 10).millisecondsSinceEpoch,
+            type: RecordType.expense,
+            moneyMinor: -y(900),
+            assetId: cardId,
+            relations: RecordRelations({
+              'lrefundi': {'rfobid': 'P3_EXP'},
+            }),
+          ),
+          CreditCardRecord(
+            id: 'P4_REIMB_INTO_CARD',
+            recordTime: DateTime(2026, 3, 15, 10).millisecondsSinceEpoch,
+            type: RecordType.reimburseReceipt,
+            moneyMinor: y(300),
+            assetId: cardId,
+            relations: RecordRelations({
+              'lreimbi': {
+                'robid': ['P3_REIMB_CARD'],
+              },
+            }),
+          ),
+          CreditCardRecord(
+            id: 'P4_REIMB_INTO_CASH',
+            recordTime: DateTime(2026, 3, 15, 11).millisecondsSinceEpoch,
+            type: RecordType.reimburseReceipt,
+            moneyMinor: y(200),
+            assetId: cashId,
+            relations: RecordRelations({
+              'lreimbi': {
+                'robid': ['P3_REIMB_CASH'],
+              },
+            }),
+          ),
+          CreditCardRecord(
+            id: 'P4_REPAY_200',
+            recordTime: DateTime(2026, 3, 16, 10).millisecondsSinceEpoch,
+            type: RecordType.transfer,
+            moneyMinor: y(200),
+            fromAssetId: cashId,
+            toAssetId: cardId,
+          ),
+          CreditCardRecord(
+            id: 'P4_NEW_EXP',
+            recordTime: DateTime(2026, 3, 18, 10).millisecondsSinceEpoch,
+            type: RecordType.expense,
+            moneyMinor: y(500),
+            assetId: cardId,
+          ),
+        ];
+
+        final today = DateTime(2026, 3, 20);
+        final cardBalanceMinor = -y(500);
+
+        // 1. Default newestFirst: P4 net (-900 + 500 = -400 -> clamped to 0), so P3 still shows 500 unpaid!
+        final newestStatements = calculateCreditStatements(
+          creditInfo: newestInfo,
+          cardBalanceMinor: cardBalanceMinor,
+          records: records,
+          cardId: cardId,
+          selectedYear: 2026,
+          today: today,
+        );
+        final newestP3 = newestStatements.firstWhere(
+          (s) => s.period.periodIndex == 3,
+        );
+        final newestP4 = newestStatements.firstWhere(
+          (s) => s.period.periodIndex == 4,
+        );
+        expect(newestP3.statementAmount, y(1400));
+        expect(newestP3.remainingAmount, y(500));
+        expect(newestP3.isPaidOff, isFalse);
+        expect(newestP4.statementAmount, BigInt.zero);
+        expect(newestP4.remainingAmount, BigInt.zero);
+
+        // 2. FIFO: global offset pool C = 900 (cross refund) + 300 (card reimb) + 200 (repay) = 1400
+        //    -> clears P3 (1400 -> 0 remaining, paid off!) and leaves P4 unissued at 500 remaining!
+        final fifoStatements = calculateCreditStatements(
+          creditInfo: fifoInfo,
+          cardBalanceMinor: cardBalanceMinor,
+          records: records,
+          cardId: cardId,
+          selectedYear: 2026,
+          today: today,
+        );
+        final fifoP3 = fifoStatements.firstWhere(
+          (s) => s.period.periodIndex == 3,
+        );
+        final fifoP4 = fifoStatements.firstWhere(
+          (s) => s.period.periodIndex == 4,
+        );
+        expect(fifoP3.statementAmount, y(1400));
+        expect(fifoP3.repaidAmount, y(1400));
+        expect(fifoP3.remainingAmount, BigInt.zero);
+        expect(fifoP3.isPaidOff, isTrue);
+
+        expect(fifoP4.statementAmount, y(500));
+        expect(fifoP4.repaidAmount, BigInt.zero);
+        expect(fifoP4.remainingAmount, y(500));
+
+        // Conservation invariant holds in both modes
+        for (final list in [newestStatements, fifoStatements]) {
+          var sumRem = BigInt.zero;
+          for (final item in list) {
+            expect(
+              item.repaidAmount + item.remainingAmount,
+              item.statementAmount,
+            );
+            sumRem += item.remainingAmount;
+          }
+          expect(sumRem, y(500));
+        }
+      },
+    );
+
+    test(
+      'FIFO anchors initial historical debt to pre-creation issued statement, honors repayment discountMinor, and handles initial surplus',
+      () {
+        const cardId = 811;
+        const bankId = 812;
+        final fifoInfo = CreditInfo({
+          'bill_day': 10,
+          'repayment_day': 25,
+          'repayment_day_after_bd': false,
+          'bill_day_count': true,
+          'alloc_mode': 'fifo',
+        });
+        // Card created 2026-03-12 with -1000.00 initial historical debt (P3 closed 2026-03-10, due 2026-03-25)
+        final createMs = DateTime(2026, 3, 12, 9).millisecondsSinceEpoch;
+        // User spends 600.00 on 2026-03-15 (P4 unissued) and repays 395.00 + 5.00 bank discount = 400.00 gross!
+        // Card balance = -1000 - 600 + 400 = -1200.00
+        final records = <CreditCardRecord>[
+          CreditCardRecord(
+            id: 'P4_EXP_600',
+            recordTime: DateTime(2026, 3, 15, 12).millisecondsSinceEpoch,
+            type: RecordType.expense,
+            moneyMinor: y(600),
+            assetId: cardId,
+          ),
+          CreditCardRecord(
+            id: 'P4_REPAY_DISC',
+            recordTime: DateTime(2026, 3, 18, 12).millisecondsSinceEpoch,
+            type: RecordType.transfer,
+            moneyMinor: y(395),
+            discountMinor: y(5),
+            fromAssetId: bankId,
+            toAssetId: cardId,
+          ),
+        ];
+
+        final statements = calculateCreditStatements(
+          creditInfo: fifoInfo,
+          cardBalanceMinor: -y(1200),
+          records: records,
+          cardId: cardId,
+          selectedYear: 2026,
+          today: DateTime(2026, 3, 20),
+          cardCreateDateMs: createMs,
+        );
+        final p3 = statements.firstWhere((s) => s.period.periodIndex == 3);
+        final p4 = statements.firstWhere((s) => s.period.periodIndex == 4);
+
+        // Initial 1000 debt anchored to P3, reduced by 400 gross repayment -> 600 remaining
+        expect(p3.statementAmount, y(1000));
+        expect(p3.repaidAmount, y(400));
+        expect(p3.remainingAmount, y(600));
+        expect(p3.isPaidOff, isFalse);
+        // Unissued P4 keeps its 600
+        expect(p4.statementAmount, y(600));
+        expect(p4.repaidAmount, BigInt.zero);
+        expect(p4.remainingAmount, y(600));
+
+        // Initial surplus (+300.00) on a card created 2026-02-01 offsets earliest statement P3 (500 -> 200 remaining)
+        final surplusStatements = calculateCreditStatements(
+          creditInfo: fifoInfo,
+          cardBalanceMinor: -y(200),
+          records: <CreditCardRecord>[
+            CreditCardRecord(
+              id: 'P3_EXP_500',
+              recordTime: DateTime(2026, 2, 20, 12).millisecondsSinceEpoch,
+              type: RecordType.expense,
+              moneyMinor: y(500),
+              assetId: cardId,
+            ),
+          ],
+          cardId: cardId,
+          selectedYear: 2026,
+          today: DateTime(2026, 3, 20),
+          cardCreateDateMs: DateTime(2026, 2, 1).millisecondsSinceEpoch,
+        );
+        final sp3 = surplusStatements.firstWhere(
+          (s) => s.period.periodIndex == 3,
+        );
+        expect(sp3.statementAmount, y(500));
+        expect(sp3.repaidAmount, y(300));
+        expect(sp3.remainingAmount, y(200));
+      },
+    );
+
+    test(
+      '5-Surface Single-Source Parity: statements, pending banner, asset list summary, calendar badge, and due reminders agree 1:1 across newestFirst <-> fifo and full payoff',
+      () {
+        const cardId = 821;
+        final today = DateTime(2026, 3, 20, 9, 0);
+        final createMs = DateTime(2026, 1, 1).millisecondsSinceEpoch;
+
+        // Scenario: P3 (due 2026-03-25) had 800.00 expense; P4 (unissued) has -800.00 cross-period refund + 350.00 new expense.
+        // Balance = -350.00.
+        // Under newestFirst -> P3 unpaid 350.00 due 2026-03-25 across ALL 5 surfaces!
+        // Switch to fifo -> P3 paid off (0.00), P4 unissued 350.00 -> ALL 5 surfaces report zero pending due!
+        final records = <CreditCardRecord>[
+          CreditCardRecord(
+            id: 'EXP_800',
+            recordTime: DateTime(2026, 3, 2, 10).millisecondsSinceEpoch,
+            type: RecordType.expense,
+            moneyMinor: y(800),
+            assetId: cardId,
+            relations: RecordRelations({
+              'lrefundi': {
+                'rfbinfo': [
+                  {'lbid': 'REF_800', 'lbm': '${y(800)}'},
+                ],
+              },
+            }),
+          ),
+          CreditCardRecord(
+            id: 'REF_800',
+            recordTime: DateTime(2026, 3, 14, 10).millisecondsSinceEpoch,
+            type: RecordType.expense,
+            moneyMinor: -y(800),
+            assetId: cardId,
+            relations: RecordRelations({
+              'lrefundi': {'rfobid': 'EXP_800'},
+            }),
+          ),
+          CreditCardRecord(
+            id: 'EXP_350',
+            recordTime: DateTime(2026, 3, 16, 10).millisecondsSinceEpoch,
+            type: RecordType.expense,
+            moneyMinor: y(350),
+            assetId: cardId,
+          ),
+        ];
+
+        void assertFiveSurfaces({
+          required CreditDebtAllocationMode mode,
+          required BigInt? expectedPendingMinor,
+          required DateTime? expectedDueDate,
+        }) {
+          final ci = CreditInfo({
+            'bill_day': 10,
+            'repayment_day': 25,
+            'repayment_day_after_bd': false,
+            'bill_day_count': true,
+            if (mode == CreditDebtAllocationMode.fifo) 'alloc_mode': 'fifo',
+          });
+          final assetRow = Asset(
+            id: cardId,
+            name: '招行全币种',
+            balanceMinor: -y(350),
+            type: AssetType.credit,
+            subType: 0,
+            sort: 0,
+            createDate: createMs,
+            initMoneyMinor: y(20000),
+            icon: '',
+            isDefault: false,
+            isEffectiveAsset: 1,
+            usedTimes: 0,
+            status: AssetStatus.active,
+            currency: 'CNY',
+            creditInfo: ci.encode(),
+            loanInfo: '',
+            fixedDepositInfo: '',
+            extraInfo: '',
+            remark: '',
+          );
+
+          // Surface 1: Annual statement accordion
+          final allItems = allocateAllCreditStatements(
+            creditInfo: ci,
+            cardBalanceMinor: assetRow.balanceMinor,
+            records: records,
+            cardId: cardId,
+            minIncludeYear: 2025,
+            maxIncludeYear: 2027,
+            today: today,
+            cardCreateDateMs: createMs,
+          );
+          final p3 = allItems.firstWhere(
+            (s) =>
+                s.period.statementDate.year == 2026 &&
+                s.period.periodIndex == 3,
+          );
+
+          // Surface 2: Credit detail pending banner
+          final banner = findPendingRepaymentBanner(
+            statementItems: allItems,
+            selectedYear: 2026,
+            today: today,
+          );
+
+          // Surface 3: Asset list row summary
+          final listSummary = buildCreditCardListSummary(
+            card: assetRow,
+            allCreditCards: [assetRow],
+            cardRecords: records,
+            rateTable: RateTable(const {'CNY': '1'}),
+            today: today,
+          );
+
+          // Surface 4: Calendar dynamic "还" badge
+          final calendarDays = resolveCalendarPendingRepaymentDays(
+            creditInfo: assetRow.creditInfo,
+            extraInfo: assetRow.extraInfo,
+            cardId: cardId,
+            cardBalanceMinor: assetRow.balanceMinor,
+            cardCreateDateMs: createMs,
+            cardRecords: records,
+            targetYear: 2026,
+            targetMonth: 3,
+            today: today,
+          );
+
+          // Surface 5: Financial due system reminder
+          final reminders = computeDueScheduledReminders(
+            settings: const DueReminderSettings(
+              creditRepayEnabled: true,
+              remindMinuteOfDay: 9 * 60 + 30,
+              advanceDaysMode: 0,
+            ),
+            assets: [
+              DueReminderAssetInput(
+                id: cardId,
+                name: assetRow.name,
+                type: AssetType.credit,
+                subType: 0,
+                status: AssetStatus.active,
+                currency: 'CNY',
+                balanceMinor: assetRow.balanceMinor,
+                creditInfo: assetRow.creditInfo,
+                loanInfo: '',
+                fixedDepositInfo: '',
+                createDate: createMs,
+              ),
+            ],
+            records: [
+              for (final r in records)
+                DueReminderRecordInput(
+                  id: r.id,
+                  type: r.type,
+                  moneyMinor: r.moneyMinor,
+                  discountMinor: r.discountMinor,
+                  recordTime: r.recordTime,
+                  assetId: r.assetId ?? noRef,
+                  fromAssetId: r.fromAssetId ?? noRef,
+                  toAssetId: r.toAssetId ?? noRef,
+                  excludeExIn: r.excludeExIn,
+                  relInfo: r.relations?.encode(),
+                ),
+            ],
+            periodicRules: const [],
+            now: today,
+          );
+
+          if (expectedPendingMinor == null) {
+            expect(p3.remainingAmount, BigInt.zero);
+            expect(p3.isPaidOff, isTrue);
+            expect(banner, isNull);
+            expect(listSummary.issuedRemainingAmount, BigInt.zero);
+            expect(listSummary.isOverdue, isFalse);
+            expect(calendarDays, isEmpty);
+            expect(reminders, isEmpty);
+          } else {
+            expect(p3.remainingAmount, expectedPendingMinor);
+            expect(banner, isNotNull);
+            expect(banner!.remainingAmount, expectedPendingMinor);
+            expect(banner.period.dueDate, expectedDueDate);
+            expect(listSummary.issuedRemainingAmount, expectedPendingMinor);
+            expect(listSummary.scheduleText, contains('03-25'));
+            expect(calendarDays, {expectedDueDate!.day});
+            expect(reminders, hasLength(1));
+            expect(
+              DateTime.fromMillisecondsSinceEpoch(
+                reminders.single.fireAtEpochMs!,
+              ),
+              DateTime(
+                expectedDueDate.year,
+                expectedDueDate.month,
+                expectedDueDate.day,
+                9,
+                30,
+              ),
+            );
+            expect(reminders.single.body, contains('350.00'));
+          }
+        }
+
+        assertFiveSurfaces(
+          mode: CreditDebtAllocationMode.newestFirst,
+          expectedPendingMinor: y(350),
+          expectedDueDate: DateTime(2026, 3, 25),
+        );
+        assertFiveSurfaces(
+          mode: CreditDebtAllocationMode.fifo,
+          expectedPendingMinor: null,
+          expectedDueDate: null,
+        );
+      },
+    );
+  });
+
+  group('Shared Credit Limit Topology, Cross-Currency & Data Health (R6)', () {
+    test(
+      'CNY primary + USD supplementary converts targetEffectiveTotalLimit & targetUsableLimit bidirectionally',
+      () {
+        // 1 USD = 8.00 CNY -> rate_to_anchor = 0.125 USD per 1 CNY
+        final rates = RateTable(const {'CNY': '1', 'USD': '0.125'});
+        final cnyPrimary = SharedGroupCard(
+          id: 901,
+          balanceMinor: -y(4000), // 4,000 CNY used
+          initMoneyMinor: y(50000), // 50,000 CNY total limit
+          currency: 'CNY',
+          creditInfo: CreditInfo({'bill_day': 10, 'repayment_day': 28}),
+        );
+        final usdSub = SharedGroupCard(
+          id: 902,
+          balanceMinor: -y(500), // 500 USD * 8 = 4,000 CNY used
+          initMoneyMinor: BigInt.zero,
+          currency: 'USD',
+          creditInfo: CreditInfo({
+            'bill_day': 10,
+            'repayment_day': 28,
+            'share_amt_asset': 901,
+          }),
+        );
+
+        final allCards = [cnyPrimary, usdSub];
+        // Pool usage in CNY = -4000 + (-500 * 8) = -8000 CNY -> remaining 42,000 CNY
+        final primaryRes = calculateSharedLimit(
+          targetCard: cnyPrimary,
+          allCards: allCards,
+          nowMs: 1776225600000,
+          rateTable: rates,
+        );
+        expect(primaryRes.isShared, isTrue);
+        expect(primaryRes.isPrimary, isTrue);
+        expect(primaryRes.primaryCardId, 901);
+        expect(primaryRes.primaryCurrency, 'CNY');
+        expect(primaryRes.memberIds, [901, 902]);
+        expect(primaryRes.targetEffectiveTotalLimit, y(50000));
+        expect(primaryRes.targetUsableLimit, y(42000));
+
+        // Viewed from USD supplementary card: 50,000 / 8 = 6,250.00 USD total, 42,000 / 8 = 5,250.00 USD usable!
+        final usdRes = calculateSharedLimit(
+          targetCard: usdSub,
+          allCards: allCards,
+          nowMs: 1776225600000,
+          rateTable: rates,
+        );
+        expect(usdRes.isShared, isTrue);
+        expect(usdRes.isPrimary, isFalse);
+        expect(usdRes.primaryCardId, 901);
+        expect(usdRes.primaryCurrency, 'CNY');
+        expect(usdRes.effectiveTotalLimit, y(50000));
+        expect(usdRes.usableLimit, y(42000));
+        expect(usdRes.targetEffectiveTotalLimit, y(6250));
+        expect(usdRes.targetUsableLimit, y(5250));
+      },
+    );
+
+    test(
+      'validateSharedLimitBinding rejects self-bind, 2-level nesting, mutual cycle, non-credit, and newly binding to archived primary',
+      () {
+        final candidates = <SharedTopologyNode>[
+          const SharedTopologyNode(
+            id: 1,
+            type: AssetType.credit,
+            status: AssetStatus.active,
+          ),
+          const SharedTopologyNode(
+            id: 2,
+            type: AssetType.credit,
+            status: AssetStatus.active,
+            sharedLimitAssetId: 1,
+          ),
+          const SharedTopologyNode(
+            id: 3,
+            type: AssetType.normal,
+            status: AssetStatus.active,
+          ),
+          const SharedTopologyNode(
+            id: 4,
+            type: AssetType.credit,
+            status: AssetStatus.hidden,
+          ),
+        ];
+
+        // Valid binding: new card -> active root primary 1
+        expect(
+          () => validateSharedLimitBinding(
+            selfId: null,
+            targetPrimaryId: 1,
+            allAssets: candidates,
+          ),
+          returnsNormally,
+        );
+
+        // Self-bind rejected
+        expect(
+          () => validateSharedLimitBinding(
+            selfId: 1,
+            targetPrimaryId: 1,
+            allAssets: candidates,
+          ),
+          throwsA(
+            isA<Failure>().having((f) => f.message, 'msg', contains('自身')),
+          ),
+        );
+
+        // Primary card 1 already has supplementary card 2 -> cannot become supplementary itself (blocks cycle & 2-level chain!)
+        expect(
+          () => validateSharedLimitBinding(
+            selfId: 1,
+            targetPrimaryId: 2,
+            allAssets: candidates,
+          ),
+          throwsA(
+            isA<Failure>().having((f) => f.message, 'msg', contains('附属卡')),
+          ),
+        );
+
+        // Target card 2 is already a supplementary card -> 2-level nesting rejected
+        expect(
+          () => validateSharedLimitBinding(
+            selfId: 99,
+            targetPrimaryId: 2,
+            allAssets: candidates,
+          ),
+          throwsA(
+            isA<Failure>().having((f) => f.message, 'msg', contains('附属卡')),
+          ),
+        );
+
+        // Non-credit target 3 rejected
+        expect(
+          () => validateSharedLimitBinding(
+            selfId: 99,
+            targetPrimaryId: 3,
+            allAssets: candidates,
+          ),
+          throwsA(
+            isA<Failure>().having((f) => f.message, 'msg', contains('信用账户')),
+          ),
+        );
+
+        // Newly binding to hidden primary 4 rejected, unless already bound to 4
+        expect(
+          () => validateSharedLimitBinding(
+            selfId: 99,
+            targetPrimaryId: 4,
+            allAssets: candidates,
+          ),
+          throwsA(
+            isA<Failure>().having((f) => f.message, 'msg', contains('已隐藏')),
+          ),
+        );
+        expect(
+          () => validateSharedLimitBinding(
+            selfId: 99,
+            targetPrimaryId: 4,
+            previousPrimaryId: 4,
+            allAssets: candidates,
+          ),
+          returnsNormally,
+        );
+      },
+    );
+
+    test(
+      'calculateSharedLimit safely degrades on broken/cyclic/nested dirty data while sanitizeSharedLimitTopology & evaluateDataHealth catch anomalies',
+      () {
+        // Mutual dirty cycle 10 <-> 20 + multi-hop 30 -> 20
+        final dirty10 = SharedGroupCard(
+          id: 10,
+          balanceMinor: -y(100),
+          initMoneyMinor: y(10000),
+          creditInfo: CreditInfo({
+            'bill_day': 10,
+            'repayment_day': 25,
+            'share_amt_asset': 20,
+          }),
+        );
+        final dirty20 = SharedGroupCard(
+          id: 20,
+          balanceMinor: -y(200),
+          initMoneyMinor: y(8000),
+          creditInfo: CreditInfo({
+            'bill_day': 10,
+            'repayment_day': 25,
+            'share_amt_asset': 10,
+          }),
+        );
+        final dirty30 = SharedGroupCard(
+          id: 30,
+          balanceMinor: -y(50),
+          initMoneyMinor: y(5000),
+          creditInfo: CreditInfo({
+            'bill_day': 10,
+            'repayment_day': 25,
+            'share_amt_asset': 20,
+          }),
+        );
+        for (final c in [dirty10, dirty20, dirty30]) {
+          final fallback = calculateSharedLimit(
+            targetCard: c,
+            allCards: [dirty10, dirty20, dirty30],
+            nowMs: 1776225600000,
+          );
+          expect(fallback.isShared, isFalse);
+          expect(fallback.effectiveTotalLimit, c.initMoneyMinor);
+        }
+
+        // sanitizeSharedLimitTopology converges deterministically:
+        // cycle {10, 20} elects min id 10 as root primary (10 -> null, 20 -> 10),
+        // and 30 -> 20 (now 2-level because 20 -> 10!) detaches 30 -> null!
+        final sanitized = sanitizeSharedLimitTopology(const [
+          SharedTopologyNode(
+            id: 10,
+            type: AssetType.credit,
+            sharedLimitAssetId: 20,
+          ),
+          SharedTopologyNode(
+            id: 20,
+            type: AssetType.credit,
+            sharedLimitAssetId: 10,
+          ),
+          SharedTopologyNode(
+            id: 30,
+            type: AssetType.credit,
+            sharedLimitAssetId: 20,
+          ),
+        ]);
+        expect(sanitized[10], isNull);
+        expect(sanitized[20], 10);
+        expect(sanitized[30], isNull);
+
+        // evaluateDataHealth detects broken topology, corrupt alloc_mode, and corrupt ann_fee
+        final health = evaluateDataHealth(
+          books: const [HealthBookRow(id: 1, name: '默认账本')],
+          assets: [
+            HealthAssetRow(
+              id: 10,
+              name: '环路卡A',
+              type: AssetType.credit,
+              status: AssetStatus.active,
+              currency: 'CNY',
+              balanceMinor: BigInt.zero,
+              initMoneyMinor: y(1000),
+              creditInfo:
+                  '{"bill_day":10,"repayment_day":25,"share_amt_asset":20}',
+            ),
+            HealthAssetRow(
+              id: 20,
+              name: '环路卡B',
+              type: AssetType.credit,
+              status: AssetStatus.active,
+              currency: 'CNY',
+              balanceMinor: BigInt.zero,
+              initMoneyMinor: y(1000),
+              creditInfo:
+                  '{"bill_day":10,"repayment_day":25,"share_amt_asset":10,"alloc_mode":"bad"}',
+              extraInfo: '{"ann_fee":{"rule":"count","cnt":0,"fee":"100"}}',
+            ),
+          ],
+          categories: const [],
+          tags: const [],
+          tagRecords: const [],
+          records: const [],
+          nowMs: 1776225600000,
+        );
+        expect(health.isHealthy, isFalse);
+        expect(health.errorCount, greaterThan(0));
+      },
+    );
+  });
+
+  group('Annual Fee Waiver Progress Evaluation (R8)', () {
+    test(
+      'clamps custom Feb-29 anniversary in non-leap years and evaluates partial/full refund, reimbursed swipes, excludeExIn swipes, and native 12-period installments',
+      () {
+        const cardId = 951;
+        final cfg = AnnualFeeConfig(
+          rule: AnnualFeeWaiverRule.either,
+          feeMinor: y(680),
+          targetCount: 5,
+          targetAmountMinor: y(20000),
+          cycleMonth: 2,
+          cycleDay: 29,
+        );
+
+        // On 2026-06-15 (non-leap year): Feb-29 clamps to 2026-02-28 .. 2027-02-27 (next fee date 2027-02-28)
+        final records = <CreditCardRecord>[
+          // 1. Normal swipe 1000.00 with partial refund -300.00 -> counts as 1 swipe, net 700.00
+          CreditCardRecord(
+            id: 'SWIPE_PARTIAL',
+            recordTime: DateTime(2026, 3, 10, 12).millisecondsSinceEpoch,
+            type: RecordType.expense,
+            moneyMinor: y(1000),
+            assetId: cardId,
+            relations: RecordRelations({
+              'lrefundi': {
+                'rfbinfo': [
+                  {'lbid': 'REF_300', 'lbm': '${y(300)}'},
+                ],
+              },
+            }),
+          ),
+          CreditCardRecord(
+            id: 'REF_300',
+            recordTime: DateTime(2026, 4, 2, 12).millisecondsSinceEpoch,
+            type: RecordType.expense,
+            moneyMinor: -y(300),
+            assetId: cardId,
+            relations: RecordRelations({
+              'lrefundi': {'rfobid': 'SWIPE_PARTIAL'},
+            }),
+          ),
+          // 2. Normal swipe 500.00 with FULL refund -500.00 -> 0 swipes, 0.00 amount!
+          CreditCardRecord(
+            id: 'SWIPE_FULL_REF',
+            recordTime: DateTime(2026, 3, 15, 12).millisecondsSinceEpoch,
+            type: RecordType.expense,
+            moneyMinor: y(500),
+            assetId: cardId,
+            relations: RecordRelations({
+              'lrefundi': {
+                'rfbinfo': [
+                  {'lbid': 'REF_500', 'lbm': '${y(500)}'},
+                ],
+              },
+            }),
+          ),
+          CreditCardRecord(
+            id: 'REF_500',
+            recordTime: DateTime(2026, 3, 18, 12).millisecondsSinceEpoch,
+            type: RecordType.expense,
+            moneyMinor: -y(500),
+            assetId: cardId,
+            relations: RecordRelations({
+              'lrefundi': {'rfobid': 'SWIPE_FULL_REF'},
+            }),
+          ),
+          // 3. Reimbursable expense 800.00 already reimbursed -> STILL counts as 1 bank swipe, 800.00!
+          CreditCardRecord(
+            id: 'SWIPE_REIMB',
+            recordTime: DateTime(2026, 4, 10, 12).millisecondsSinceEpoch,
+            type: RecordType.reimbursable,
+            moneyMinor: y(800),
+            assetId: cardId,
+            relations: RecordRelations({
+              'lreimbi': {
+                'rbinfo': [
+                  {'lbid': 'REIMB_IN', 'lbm': '${y(800)}'},
+                ],
+              },
+            }),
+          ),
+          // 4. Expense marked excludeExIn = true (e.g., personal budget excluded) -> STILL counts as 1 bank swipe, 500.00!
+          CreditCardRecord(
+            id: 'SWIPE_EXCL_STAT',
+            recordTime: DateTime(2026, 5, 1, 12).millisecondsSinceEpoch,
+            type: RecordType.expense,
+            moneyMinor: y(500),
+            assetId: cardId,
+            excludeExIn: true,
+          ),
+          // 5. Monthly installment billing rows (type=14 principal + type=12 fee) -> MUST NOT inflate swipe count!
+          CreditCardRecord(
+            id: 'INST_M1_P',
+            recordTime: DateTime(2026, 5, 10, 9).millisecondsSinceEpoch,
+            type: RecordType.installmentPrincipal,
+            moneyMinor: y(1000),
+            assetId: cardId,
+          ),
+          CreditCardRecord(
+            id: 'INST_M1_F',
+            recordTime: DateTime(2026, 5, 10, 9).millisecondsSinceEpoch,
+            type: RecordType.fee,
+            moneyMinor: y(60),
+            assetId: cardId,
+          ),
+          // 6. Repayment transfer & balance modification -> ignored
+          CreditCardRecord(
+            id: 'REPAY_TRF',
+            recordTime: DateTime(2026, 5, 20, 9).millisecondsSinceEpoch,
+            type: RecordType.transfer,
+            moneyMinor: y(2000),
+            fromAssetId: 1,
+            toAssetId: cardId,
+          ),
+        ];
+
+        // 12-period native installment created on 2026-05-05 for 12,000.00 principal -> counts as 1 swipe + 12,000.00!
+        final installments =
+            <({int assetId, int startDateMs, BigInt principalMinor})>[
+              (
+                assetId: cardId,
+                startDateMs: DateTime(2026, 5, 5, 10).millisecondsSinceEpoch,
+                principalMinor: y(12000),
+              ),
+            ];
+
+        final progress = evaluateAnnualFeeProgress(
+          config: cfg,
+          allCardRecords: records,
+          cardInstallments: installments,
+          cardId: cardId,
+          today: DateTime(2026, 6, 15),
+        );
+
+        expect(progress.cycleStart, DateTime(2026, 2, 28));
+        expect(progress.cycleEnd, DateTime(2027, 2, 27));
+        expect(progress.nextFeeDate, DateTime(2027, 2, 28));
+        // Swipes: SWIPE_PARTIAL (1) + SWIPE_REIMB (1) + SWIPE_EXCL_STAT (1) + Installment#77 (1) = 4 swipes (target 5 -> 8000 bps)
+        expect(progress.swipedCount, 4);
+        expect(progress.remainingCount, 1);
+        // Amount: 700 + 800 + 500 + 12000 = 14,000.00 (target 20,000 -> 7000 bps)
+        expect(progress.swipedAmountMinor, y(14000));
+        expect(progress.remainingAmountMinor, y(6000));
+        expect(progress.isWaived, isFalse);
+        // either takes max(8000, 7000) = 8000 bps
+        expect(progress.progressBasisPoints, 8000);
+
+        // One more 10.00 coffee swipe hits 5/5 swipes -> waived immediately even though amount is 14,010 < 20,000!
+        final waived = evaluateAnnualFeeProgress(
+          config: cfg,
+          allCardRecords: [
+            ...records,
+            CreditCardRecord(
+              id: 'SWIPE_COFFEE',
+              recordTime: DateTime(2026, 6, 10, 9).millisecondsSinceEpoch,
+              type: RecordType.expense,
+              moneyMinor: y(10),
+              assetId: cardId,
+            ),
+          ],
+          cardInstallments: installments,
+          cardId: cardId,
+          today: DateTime(2026, 6, 15),
+        );
+        expect(waived.swipedCount, 5);
+        expect(waived.isWaived, isTrue);
+        expect(waived.remainingCount, 0);
+        expect(waived.remainingAmountMinor, BigInt.zero);
+        expect(waived.progressBasisPoints, 10000);
       },
     );
   });

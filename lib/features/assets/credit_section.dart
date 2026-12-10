@@ -128,6 +128,235 @@ class CreditPendingBanner extends ConsumerWidget {
   }
 }
 
+/// Compact single-layer `16dp` annual fee progress card rendered on
+/// `AssetDetailPage` strictly when `extra_info.ann_fee` is configured
+/// (`docs/modules/credit-account.md` R8).
+class CreditAnnualFeeCard extends ConsumerWidget {
+  const CreditAnnualFeeCard({
+    super.key,
+    required this.asset,
+    required this.progress,
+    this.onTap,
+  });
+
+  final Asset asset;
+  final AnnualFeeProgress progress;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final hideAmount =
+        asset.status == AssetStatus.hidden ||
+        watchIsAssetAmountHidden(ref, asset.id);
+    final config = progress.config;
+    final rule = config.rule;
+    final isRigid = rule == AnnualFeeWaiverRule.rigid;
+    final involvesAmount =
+        rule == AnnualFeeWaiverRule.amount ||
+        rule == AnnualFeeWaiverRule.either;
+    final showWaivedBadge =
+        progress.isWaived && !(hideAmount && involvesAmount);
+
+    final cycleLabel = progress.cycleEnd.year > progress.cycleStart.year
+        ? '${_formatShortDate(progress.cycleStart)} ~ 次年${_formatShortDate(progress.cycleEnd)}'
+        : '${_formatShortDate(progress.cycleStart)} ~ ${_formatShortDate(progress.cycleEnd)}';
+
+    final String pillText;
+    final Color pillBg;
+    final Color pillFg;
+    if (isRigid) {
+      pillText =
+          '下次年费 ${progress.nextFeeDate.year}-${_formatShortDate(progress.nextFeeDate)}';
+      pillBg = scheme.surfaceContainerHighest.withValues(alpha: 0.7);
+      pillFg = scheme.onSurfaceVariant;
+    } else if (showWaivedBadge) {
+      pillText = '已达标免年费';
+      pillBg = scheme.tertiaryContainer;
+      pillFg = scheme.onTertiaryContainer;
+    } else {
+      pillText = cycleLabel;
+      pillBg = scheme.surfaceContainerHighest.withValues(alpha: 0.7);
+      pillFg = scheme.onSurfaceVariant;
+    }
+
+    final double barValue = (hideAmount && involvesAmount)
+        ? 0.0
+        : progress.progressBasisPoints / 10000.0;
+
+    String leftProgressText = '';
+    String rightStatusText = '';
+    switch (rule) {
+      case AnnualFeeWaiverRule.count:
+        leftProgressText =
+            '已刷 ${progress.swipedCount} / ${config.targetCount} 笔';
+        rightStatusText = progress.isWaived
+            ? '已免除本期年费'
+            : '还差 ${progress.remainingCount} 笔';
+      case AnnualFeeWaiverRule.amount:
+        final swipedStr = hideAmount
+            ? '***'
+            : formatMinor(progress.swipedAmountMinor);
+        final targetStr = hideAmount
+            ? '***'
+            : formatMinor(config.targetAmountMinor);
+        leftProgressText = '已刷 $swipedStr / $targetStr';
+        rightStatusText = hideAmount
+            ? '***'
+            : (progress.isWaived
+                  ? '已免除本期年费'
+                  : '还差 ${formatMinor(progress.remainingAmountMinor)}');
+      case AnnualFeeWaiverRule.either:
+        final swipedStr = hideAmount
+            ? '***'
+            : formatMinor(progress.swipedAmountMinor);
+        final targetStr = hideAmount
+            ? '***'
+            : formatMinor(config.targetAmountMinor);
+        leftProgressText =
+            '已刷 ${progress.swipedCount}/${config.targetCount} 笔 · $swipedStr/$targetStr';
+        rightStatusText = hideAmount
+            ? '***'
+            : (progress.isWaived ? '已免除本期年费' : '满足其一即免');
+      case AnnualFeeWaiverRule.rigid:
+        break;
+    }
+
+    return Card(
+      key: const Key('credit-annual-fee-card'),
+      color: _tonalCardColor(theme),
+      elevation: 0,
+      surfaceTintColor: Colors.transparent,
+      clipBehavior: Clip.antiAlias,
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          isRigid ? '年费周期' : '年费进度',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: pillBg,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            pillText,
+                            maxLines: 1,
+                            softWrap: false,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: pillFg,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (config.feeMinor > BigInt.zero) ...[
+                    const SizedBox(width: 8),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 124),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: Text(
+                          '年费 ${hideAmount ? '***' : formatMinor(config.feeMinor)}',
+                          maxLines: 1,
+                          softWrap: false,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              if (!isRigid) ...[
+                const SizedBox(height: 10),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(999),
+                  child: LinearProgressIndicator(
+                    key: const Key('credit-annual-fee-progress-bar'),
+                    minHeight: 6,
+                    value: barValue,
+                    backgroundColor: scheme.surfaceContainerHighest.withValues(
+                      alpha: 0.6,
+                    ),
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                      showWaivedBadge ? scheme.tertiary : scheme.primary,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        leftProgressText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        rightStatusText,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.right,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: showWaivedBadge
+                              ? scheme.tertiary
+                              : scheme.onSurfaceVariant,
+                          fontWeight: showWaivedBadge
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Annual credit statement accordion view on `/assets/:id`
 /// (`docs/modules/credit-account.md`).
 ///

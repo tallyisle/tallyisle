@@ -963,5 +963,96 @@ void main() {
         expect(items.single.minute, 15);
       },
     );
+
+    test(
+      'credit due reminder respects alloc_mode=fifo and discountMinor so cross-period refund or discounted repayment cancels issued due alarm even with new unissued spending',
+      () {
+        final now = DateTime(2026, 3, 20, 8, 0);
+        final createDate = DateTime(2026, 1, 1).millisecondsSinceEpoch;
+        final settings = DueReminderSettings.defaults.copyWith(
+          creditRepayEnabled: true,
+          remindMinuteOfDay: 9 * 60,
+          advanceDaysMode: 0,
+        );
+
+        // Issued P3 (closed 2026-03-10, due 2026-03-25): 600.00 expense
+        // Unissued P4 (after 2026-03-10): -400.00 unlinked cross-period refund + 190.00 transfer repayment (+10.00 discount = 200.00 gross) + 300.00 new unissued spending!
+        // Card balance = -(600 - 400 - 200 + 300) = -300.00
+        final records = <DueReminderRecordInput>[
+          DueReminderRecordInput(
+            id: 'r-p3-exp',
+            type: RecordType.expense,
+            moneyMinor: BigInt.from(60000),
+            recordTime: DateTime(2026, 3, 2, 12).millisecondsSinceEpoch,
+            assetId: 101,
+          ),
+          DueReminderRecordInput(
+            id: 'r-p4-refund',
+            type: RecordType.expense,
+            moneyMinor: BigInt.from(-40000),
+            recordTime: DateTime(2026, 3, 14, 12).millisecondsSinceEpoch,
+            assetId: 101,
+          ),
+          DueReminderRecordInput(
+            id: 'r-p4-repay-disc',
+            type: RecordType.transfer,
+            moneyMinor: BigInt.from(19000),
+            discountMinor: BigInt.from(1000),
+            recordTime: DateTime(2026, 3, 15, 12).millisecondsSinceEpoch,
+            fromAssetId: 1,
+            toAssetId: 101,
+          ),
+          DueReminderRecordInput(
+            id: 'r-p4-new-exp',
+            type: RecordType.expense,
+            moneyMinor: BigInt.from(30000),
+            recordTime: DateTime(2026, 3, 16, 12).millisecondsSinceEpoch,
+            assetId: 101,
+          ),
+        ];
+
+        DueReminderAssetInput buildCard(CreditDebtAllocationMode mode) {
+          final ci = CreditInfo()
+            ..billDay = 10
+            ..repaymentDay = 25
+            ..billDayCounted = true
+            ..allocationMode = mode;
+          return DueReminderAssetInput(
+            id: 101,
+            name: '广发犀利卡',
+            type: AssetType.credit,
+            subType: 0,
+            status: AssetStatus.active,
+            currency: 'CNY',
+            balanceMinor: BigInt.from(-30000),
+            creditInfo: ci.encode(),
+            loanInfo: '',
+            fixedDepositInfo: '',
+            createDate: createDate,
+          );
+        }
+
+        // Default newestFirst: P4 net (-400 + 300 = -100 -> clamped to 0), so P3 still owes 300.00 due 2026-03-25!
+        final defaultReminders = computeDueScheduledReminders(
+          settings: settings,
+          assets: [buildCard(CreditDebtAllocationMode.newestFirst)],
+          records: records,
+          periodicRules: const [],
+          now: now,
+        );
+        expect(defaultReminders, hasLength(1));
+        expect(defaultReminders.single.body, contains('300.00'));
+
+        // FIFO: C = 400 (refund) + 200 (190+10 discount) = 600 -> clears P3 completely -> 0 due reminders!
+        final fifoReminders = computeDueScheduledReminders(
+          settings: settings,
+          assets: [buildCard(CreditDebtAllocationMode.fifo)],
+          records: records,
+          periodicRules: const [],
+          now: now,
+        );
+        expect(fifoReminders, isEmpty);
+      },
+    );
   });
 }

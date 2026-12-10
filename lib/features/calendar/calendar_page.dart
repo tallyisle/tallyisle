@@ -15,6 +15,8 @@ import '../../domain/rules/app_settings_rules.dart';
 import '../../domain/rules/calendar.dart';
 import '../../domain/rules/income_expense.dart';
 import '../../domain/rules/lunar_calendar.dart';
+import '../assets/credit_providers.dart'
+    show calendarPendingRepaymentDaysProvider;
 import '../common/catalog_icons.dart';
 import '../common/common.dart';
 import '../common/year_month_picker_dialog.dart';
@@ -124,35 +126,6 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
       ref.read(calendarMonthOffsetProvider.notifier).setOffset(newOffset);
       _syncingFromPageView = false;
     }
-  }
-
-  Set<int> _getRepaymentDays(
-    int year,
-    int month,
-    List<Asset> assets,
-    int bookId,
-    List<AssetBook> assetBooks,
-  ) {
-    final boundBooksByAsset = <int, Set<int>>{};
-    for (final link in assetBooks) {
-      (boundBooksByAsset[link.assetId] ??= <int>{}).add(link.bookId);
-    }
-    final days = <int>{};
-    for (final a in assets) {
-      if (a.type == AssetType.credit && a.status == 0) {
-        final bound = boundBooksByAsset[a.id];
-        if (bound != null && bound.isNotEmpty && !bound.contains(bookId)) {
-          continue;
-        }
-        final fromCredit = parseRepaymentDays(a.creditInfo, year, month);
-        if (fromCredit.isNotEmpty) {
-          days.addAll(fromCredit);
-        } else {
-          days.addAll(parseRepaymentDays(a.extraInfo, year, month));
-        }
-      }
-    }
-    return days;
   }
 
   void _resetToToday() {
@@ -371,7 +344,6 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
             month: month,
             monthSummaryAsync: monthSummaryAsync,
             activeOffset: activeOffset,
-            assets: assets,
             clampedSelectedDay: clampedSelectedDay,
             showLunar: showLunar,
           ),
@@ -444,7 +416,6 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
                             month: month,
                             monthSummaryAsync: monthSummaryAsync,
                             activeOffset: activeOffset,
-                            assets: assets,
                             clampedSelectedDay: clampedSelectedDay,
                             isDesktopPane: true,
                             showLunar: showLunar,
@@ -527,7 +498,6 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
     required CalendarMonth month,
     required AsyncValue<IncomeExpense> monthSummaryAsync,
     required int activeOffset,
-    required List<Asset> assets,
     required int clampedSelectedDay,
     bool isDesktopPane = false,
     bool showLunar = false,
@@ -542,7 +512,6 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
           context,
           activeOffset: activeOffset,
           activeMonth: month,
-          assets: assets,
           clampedSelectedDay: clampedSelectedDay,
           isDesktopPane: isDesktopPane,
           showLunar: showLunar,
@@ -556,14 +525,10 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
     BuildContext context, {
     required int activeOffset,
     required CalendarMonth activeMonth,
-    required List<Asset> assets,
     required int clampedSelectedDay,
     bool isDesktopPane = false,
     bool showLunar = false,
   }) {
-    final bookId = ref.watch(currentBookIdProvider).value ?? 1;
-    final assetBooks =
-        ref.watch(assetBooksProvider).value ?? const <AssetBook>[];
     final activeRowCount = _rowCountForMonth(activeMonth);
     final activeCellHeight = _cellHeightForContext(
       context,
@@ -611,12 +576,11 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
               final pageDailyMap =
                   pageSummariesAsync.value ??
                   const <int, CalendarDailySummary<LedgerRecord>>{};
-              final pageRepaymentDays = _getRepaymentDays(
-                pageMonth.year,
-                pageMonth.month,
-                assets,
-                bookId,
-                assetBooks,
+              final pageRepaymentDays = ref.watch(
+                calendarPendingRepaymentDaysProvider((
+                  year: pageMonth.year,
+                  month: pageMonth.month,
+                )),
               );
               final pageSelectedDay = clampedSelectedDay.clamp(
                 1,

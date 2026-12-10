@@ -136,12 +136,14 @@ class AssetDetailPage extends ConsumerStatefulWidget {
     this.embeddedInPane = false,
     this.pickCustomImageBytes,
     this.onDeleted,
+    this.onSelectAsset,
   });
 
   final int assetId;
   final bool embeddedInPane;
   final Future<Uint8List?> Function()? pickCustomImageBytes;
   final VoidCallback? onDeleted;
+  final ValueChanged<int>? onSelectAsset;
 
   @override
   ConsumerState<AssetDetailPage> createState() => _AssetDetailPageState();
@@ -386,6 +388,9 @@ class _AssetDetailPageState extends ConsumerState<AssetDetailPage> {
       final pendingBanner = isCredit
           ? ref.watch(creditPendingBannerProvider(a)).value
           : null;
+      final annualFeeProgress = isCredit
+          ? ref.watch(creditAnnualFeeProgressProvider(a)).value
+          : null;
       final selectedStatementYear = isCredit
           ? ref.watch(creditSelectedYearProvider)
           : ref.watch(fundSelectedYearProvider);
@@ -402,6 +407,7 @@ class _AssetDetailPageState extends ConsumerState<AssetDetailPage> {
                 isDefaultAccount: isDefaultAccount,
                 totalRecordCount: totalRecordCount,
                 embeddedInPane: embeddedInPane,
+                onSelectAsset: widget.onSelectAsset,
                 onCreditRepay: (amount) => _openCreditRepay(context, a, amount),
               ),
             ),
@@ -412,6 +418,15 @@ class _AssetDetailPageState extends ConsumerState<AssetDetailPage> {
                   asset: a,
                   banner: pendingBanner,
                   onRepay: (amount) => _openCreditRepay(context, a, amount),
+                ),
+              ),
+            if (isCredit && annualFeeProgress != null)
+              SliverToBoxAdapter(
+                key: const ValueKey('asset-credit-annual-fee'),
+                child: CreditAnnualFeeCard(
+                  asset: a,
+                  progress: annualFeeProgress,
+                  onTap: () => _openEditAsset(context, a.id),
                 ),
               ),
             SliverPersistentHeader(
@@ -619,6 +634,7 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
     required this.totalRecordCount,
     this.isDefaultAccount = false,
     this.embeddedInPane = false,
+    this.onSelectAsset,
     required this.onCreditRepay,
   });
 
@@ -626,6 +642,7 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
   final int totalRecordCount;
   final bool isDefaultAccount;
   final bool embeddedInPane;
+  final ValueChanged<int>? onSelectAsset;
   final ValueChanged<BigInt> onCreditRepay;
 
   @override
@@ -723,19 +740,21 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
         hideGlobal ||
         asset.status == AssetStatus.hidden ||
         hiddenAssetIds.contains(asset.id);
+    final allAssetsAsync = credit ? ref.watch(assetsProvider) : null;
+    final allAssets = allAssetsAsync?.value ?? const <Asset>[];
+
     var hideSharedLimit = hideAmount;
     if (!hideSharedLimit &&
         credit &&
         info != null &&
         sharedLimit != null &&
-        sharedLimit.isShared) {
-      final allAssetsAsync = ref.watch(assetsProvider);
+        (sharedLimit.isShared || info.sharedLimitAssetId != null)) {
       if (ref.exists(databaseProvider) &&
+          allAssetsAsync != null &&
           !allAssetsAsync.hasValue &&
           !allAssetsAsync.hasError) {
         hideSharedLimit = true;
       } else {
-        final allAssets = allAssetsAsync.value ?? const <Asset>[];
         final poolMasked = propagateSharedCreditPoolMaskedAssetIds(
           baseMaskedAssetIds: hiddenAssetIds,
           accounts: <({int id, int type, int status, String? creditInfo})>[
@@ -751,6 +770,19 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
         if (poolMasked.contains(asset.id)) {
           hideSharedLimit = true;
         }
+      }
+    }
+    String? sharedPoolTriggerLabel;
+    if (credit && sharedLimit != null && sharedLimit.isShared) {
+      if (sharedLimit.isPrimary) {
+        sharedPoolTriggerLabel = '共享额度（共 ${sharedLimit.memberIds.length} 张） ›';
+      } else {
+        final primaryCard = allAssets
+            .where((c) => c.id == sharedLimit!.primaryCardId)
+            .firstOrNull;
+        sharedPoolTriggerLabel = primaryCard != null
+            ? '共享主卡：${primaryCard.name} ›'
+            : '共享额度 ›';
       }
     }
     if (hideAmount && fxBaseSummary != null) {
@@ -952,7 +984,7 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
                       valueKey: const Key('credit-usable-limit'),
                       value: hideSharedLimit
                           ? '***'
-                          : formatMinor(sharedLimit.usableLimit),
+                          : formatMinor(sharedLimit.targetUsableLimit),
                     ),
                   ),
                 ],
@@ -1045,10 +1077,44 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
             if (credit && info != null && sharedLimit != null)
               Wrap(
                 spacing: 12,
-                runSpacing: 2,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
+                  if (sharedPoolTriggerLabel != null)
+                    Material(
+                      color: scheme.primaryContainer.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(999),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        key: const Key('credit-shared-pool-trigger'),
+                        onTap: () => _showSharedCreditPoolSheet(
+                          context: context,
+                          currentCard: asset,
+                          sharedLimit: sharedLimit!,
+                          hideSharedLimit: hideSharedLimit,
+                          embeddedInPane: embeddedInPane,
+                          onSelectAsset: onSelectAsset,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          child: Text(
+                            sharedPoolTriggerLabel,
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.onPrimaryContainer,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   Text(
-                    '${hasActiveTemp ? '总额度(含临额)' : '总额度'} ${hideSharedLimit ? '***' : formatMinor(sharedLimit.effectiveTotalLimit)}',
+                    '${hasActiveTemp ? '总额度(含临额)' : '总额度'} ${hideSharedLimit ? '***' : formatMinor(sharedLimit.targetEffectiveTotalLimit)}',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
@@ -1767,6 +1833,347 @@ class _AdjustBalancePanelState extends State<_AdjustBalancePanel> {
                 Expanded(child: saveButton),
               ],
             ),
+        ],
+      ),
+    );
+  }
+}
+
+Future<void> _showSharedCreditPoolSheet({
+  required BuildContext context,
+  required Asset currentCard,
+  required SharedLimitResult sharedLimit,
+  required bool hideSharedLimit,
+  required bool embeddedInPane,
+  ValueChanged<int>? onSelectAsset,
+}) async {
+  final targetAsset = await showTallyAdaptiveSheetOrDialog<Asset>(
+    context: context,
+    maxDialogWidth: 460,
+    builder: (ctx) => _SharedCreditPoolSheet(
+      currentCardId: currentCard.id,
+      sharedLimit: sharedLimit,
+      hideSharedLimit: hideSharedLimit,
+    ),
+  );
+  if (targetAsset == null ||
+      targetAsset.id == currentCard.id ||
+      !context.mounted) {
+    return;
+  }
+  if (embeddedInPane &&
+      onSelectAsset != null &&
+      targetAsset.status == AssetStatus.active) {
+    onSelectAsset(targetAsset.id);
+    return;
+  }
+  await _pushRouteOrModal(
+    context,
+    '/assets/${targetAsset.id}',
+    () => AssetDetailPage(assetId: targetAsset.id),
+    maxWidth: 680,
+    maxHeight: 740,
+    replaceIfPageCanPop: !embeddedInPane,
+    embeddedInPane: embeddedInPane,
+  );
+}
+
+class _SharedCreditPoolSheet extends ConsumerWidget {
+  const _SharedCreditPoolSheet({
+    required this.currentCardId,
+    required this.sharedLimit,
+    required this.hideSharedLimit,
+  });
+
+  final int currentCardId;
+  final SharedLimitResult sharedLimit;
+  final bool hideSharedLimit;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDialog = DesktopAdaptive.useCenteredModalDialog(context);
+    final hideGlobal = watchHideAssetMoney(ref);
+    final hiddenAssetIds = watchAssetListDisplayPrefs(ref).hiddenAmountAssetIds;
+    final allCards = ref.watch(allCreditCardsProvider).value ?? const <Asset>[];
+    final currencies = ref.watch(currenciesProvider).value ?? const [];
+    final rateTable = RateTable.usable([
+      for (final c in currencies) (code: c.code, rateToAnchor: c.rateToAnchor),
+    ]);
+
+    final byId = <int, Asset>{for (final c in allCards) c.id: c};
+    final members = <Asset>[
+      for (final id in sharedLimit.memberIds)
+        if (byId.containsKey(id)) byId[id]!,
+    ];
+
+    final primaryCurr = normalizeCurrency(sharedLimit.primaryCurrency) ?? 'CNY';
+    final currPrefix = primaryCurr == 'CNY' ? '' : '$primaryCurr ';
+
+    return SingleChildScrollView(
+      key: const Key('credit-shared-pool-sheet'),
+      padding: EdgeInsets.fromLTRB(16, isDialog ? 14 : 10, 16, 20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '共享额度成员',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (isDialog) const CloseButton(),
+            ],
+          ),
+          const SizedBox(height: 12),
+          TallySettingsCard(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '池总额度',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            hideSharedLimit
+                                ? '***'
+                                : '$currPrefix${formatMinor(sharedLimit.effectiveTotalLimit)}',
+                            key: const Key('shared-pool-total-limit'),
+                            maxLines: 1,
+                            softWrap: false,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '共享剩余额度',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            hideSharedLimit
+                                ? '***'
+                                : '$currPrefix${formatMinor(sharedLimit.usableLimit)}',
+                            key: const Key('shared-pool-usable-limit'),
+                            maxLines: 1,
+                            softWrap: false,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          if (members.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            TallySettingsCard(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              children: [
+                for (final member in members)
+                  () {
+                    final isPrimary = member.id == sharedLimit.primaryCardId;
+                    final isCurrent = member.id == currentCardId;
+                    final memberMasked =
+                        hideGlobal ||
+                        member.status == AssetStatus.hidden ||
+                        hiddenAssetIds.contains(member.id);
+                    List<UncreditedInstallment>? insts;
+                    try {
+                      insts = CreditInfo.parse(member.creditInfo).installments;
+                    } on Failure {
+                      insts = null;
+                    }
+                    final dispBal = calculateCardDisplayBalance(
+                      member.balanceMinor,
+                      insts,
+                    );
+                    final memberCurr =
+                        normalizeCurrency(member.currency) ?? 'CNY';
+                    final memberPrefix = memberCurr != primaryCurr
+                        ? '$memberCurr '
+                        : '';
+                    final String usageText;
+                    String? convertedSubText;
+                    if (memberMasked) {
+                      usageText = '***';
+                    } else if (dispBal < BigInt.zero) {
+                      usageText = '占用 $memberPrefix${formatMinor(-dispBal)}';
+                      if (memberCurr != primaryCurr && !hideSharedLimit) {
+                        final conv = rateTable.convert(
+                          -dispBal,
+                          memberCurr,
+                          primaryCurr,
+                        );
+                        convertedSubText =
+                            '折合 $primaryCurr ${formatMinor(conv)}';
+                      }
+                    } else if (dispBal > BigInt.zero) {
+                      usageText = '溢存 +$memberPrefix${formatMinor(dispBal)}';
+                    } else {
+                      usageText = '占用 ${memberPrefix}0.00';
+                    }
+                    final statusPill = switch (member.status) {
+                      AssetStatus.hidden => '已隐藏',
+                      AssetStatus.settled => '已结清',
+                      _ => null,
+                    };
+
+                    return InkWell(
+                      key: Key('shared-pool-member-${member.id}'),
+                      onTap: () => Navigator.of(context).pop(member),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        child: Row(
+                          children: [
+                            AssetIconAvatar(
+                              iconKey: member.icon,
+                              colorHex: member.color,
+                              name: member.name,
+                              assetType: member.type,
+                              subType: member.subType,
+                              size: 36,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    member.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodyMedium?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Wrap(
+                                    spacing: 4,
+                                    runSpacing: 2,
+                                    children: [
+                                      _HeaderMetaPill(
+                                        label: isPrimary ? '主卡' : '附属卡',
+                                        bgColor: isPrimary
+                                            ? scheme.primaryContainer
+                                            : null,
+                                        fgColor: isPrimary
+                                            ? scheme.onPrimaryContainer
+                                            : null,
+                                      ),
+                                      if (isCurrent)
+                                        _HeaderMetaPill(
+                                          label: '当前',
+                                          bgColor: scheme.secondaryContainer,
+                                          fgColor: scheme.onSecondaryContainer,
+                                        ),
+                                      if (statusPill != null)
+                                        _HeaderMetaPill(label: statusPill),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 126),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerRight,
+                                    child: Text(
+                                      usageText,
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      style: theme.textTheme.bodyMedium
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w600,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                    ),
+                                  ),
+                                  if (convertedSubText != null)
+                                    FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.centerRight,
+                                      child: Text(
+                                        convertedSubText,
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        style: theme.textTheme.labelSmall
+                                            ?.copyWith(
+                                              color: scheme.onSurfaceVariant,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                            ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }(),
+              ],
+            ),
+          ],
         ],
       ),
     );

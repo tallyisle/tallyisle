@@ -86,6 +86,18 @@ enum CreditRepaymentMode {
   unset,
 }
 
+/// Debt & repayment offset allocation mode of a credit account
+/// (`docs/modules/credit-account.md` R4).
+enum CreditDebtAllocationMode {
+  /// Default: newest-first debt pool allocation across constructed periods.
+  newestFirst,
+
+  /// Optional: first-in-first-out (FIFO) allocation of repayments and
+  /// cross-period credits starting from anchored initial debt and earliest
+  /// issued statements.
+  fifo,
+}
+
 /// Typed view of `asset.credit_info` (docs/modules/credit-account.md §2).
 /// Unknown keys survive a rewrite.
 final class CreditInfo {
@@ -169,6 +181,28 @@ final class CreditInfo {
     }
   }
 
+  /// Statement debt allocation mode (`credit_info.alloc_mode`, R4).
+  /// Absent or `'default'` resolves to [CreditDebtAllocationMode.newestFirst].
+  CreditDebtAllocationMode get allocationMode {
+    final v = raw['alloc_mode'];
+    if (v == null || v == 'default') {
+      return CreditDebtAllocationMode.newestFirst;
+    }
+    if (v == 'fifo') {
+      return CreditDebtAllocationMode.fifo;
+    }
+    throw _corrupt;
+  }
+
+  set allocationMode(CreditDebtAllocationMode mode) {
+    switch (mode) {
+      case CreditDebtAllocationMode.newestFirst:
+        raw.remove('alloc_mode');
+      case CreditDebtAllocationMode.fifo:
+        raw['alloc_mode'] = 'fifo';
+    }
+  }
+
   bool get configured => billDay != unsetDay;
 }
 
@@ -237,4 +271,204 @@ final class AssetExtra {
   BigInt activeTempAmount(int nowMs) => tempAmounts
       .where((t) => t.deadline >= nowMs)
       .fold(BigInt.zero, (s, t) => s + t.amount);
+
+  /// Optional credit card annual fee configuration (`extra_info.ann_fee`, R8).
+  AnnualFeeConfig? get annualFee {
+    final v = raw['ann_fee'];
+    if (v == null) return null;
+    return AnnualFeeConfig.fromJson(v);
+  }
+
+  set annualFee(AnnualFeeConfig? v) {
+    if (v == null) {
+      raw.remove('ann_fee');
+    } else {
+      raw['ann_fee'] = v.toJson();
+    }
+  }
+}
+
+/// Annual fee waiver policy in `asset.extra_info.ann_fee.rule`
+/// (`docs/modules/credit-account.md` R8).
+enum AnnualFeeWaiverRule {
+  count('count'),
+  amount('amount'),
+  either('either'),
+  rigid('rigid');
+
+  const AnnualFeeWaiverRule(this.wireCode);
+  final String wireCode;
+}
+
+/// Maximum valid day of month (using leap-year February = 29) for annual fee
+/// anniversary configuration (`1..12`).
+int maxAnnualFeeCycleDayForMonth(int month) => switch (month) {
+  2 => 29,
+  4 || 6 || 9 || 11 => 30,
+  _ => 31,
+};
+
+int? _intOrDecimalString(Object? v) {
+  if (v == null) return null;
+  if (v is int) return v;
+  if (v is String) {
+    final trimmed = v.trim();
+    if (trimmed.isEmpty) return null;
+    return int.tryParse(trimmed) ?? (throw _corrupt);
+  }
+  throw _corrupt;
+}
+
+/// Typed representation of `asset.extra_info.ann_fee`
+/// (`docs/modules/credit-account.md` R8).
+///
+/// Backward-compatible with legacy & `tallyisle-converter` `{amt, fee}` objects
+/// while preserving unknown extension keys through [raw].
+final class AnnualFeeConfig {
+  AnnualFeeConfig({
+    required this.rule,
+    required this.feeMinor,
+    BigInt? targetAmountMinor,
+    int? targetCount,
+    this.cycleMonth = 1,
+    this.cycleDay = 1,
+    Map<String, Object?>? raw,
+  }) : targetAmountMinor = targetAmountMinor ?? BigInt.zero,
+       targetCount = targetCount ?? 0,
+       raw = {...?raw} {
+    if (feeMinor < BigInt.zero || this.targetAmountMinor < BigInt.zero) {
+      throw _corrupt;
+    }
+    if (this.targetCount < 0) {
+      throw _corrupt;
+    }
+    if (cycleMonth < 1 ||
+        cycleMonth > 12 ||
+        cycleDay < 1 ||
+        cycleDay > maxAnnualFeeCycleDayForMonth(cycleMonth)) {
+      throw _corrupt;
+    }
+  }
+
+  final AnnualFeeWaiverRule rule;
+  final BigInt feeMinor;
+  final BigInt targetAmountMinor;
+  final int targetCount;
+  final int cycleMonth;
+  final int cycleDay;
+  final Map<String, Object?> raw;
+
+  bool get isNaturalYearCycle => cycleMonth == 1 && cycleDay == 1;
+
+  static AnnualFeeConfig? fromJson(Object? json) {
+    if (json == null) return null;
+    if (json is! Map) throw _corrupt;
+    final map = <String, Object?>{
+      for (final e in json.entries) '${e.key}': e.value,
+    };
+
+    final feeMinor = _minor(map['fee']) ?? BigInt.zero;
+    final targetAmountMinor = _minor(map['amt']) ?? BigInt.zero;
+    if (feeMinor < BigInt.zero || targetAmountMinor < BigInt.zero) {
+      throw _corrupt;
+    }
+
+    int? parsedCount;
+    for (final key in const <String>['cnt', 'times', 'count', 'num']) {
+      if (map[key] != null) {
+        parsedCount = _intOrDecimalString(map[key]);
+        break;
+      }
+    }
+    final targetCount = parsedCount ?? 0;
+    if (targetCount < 0) throw _corrupt;
+
+    final cycleMonth = _intOrDecimalString(map['cm'] ?? map['month']) ?? 1;
+    if (cycleMonth < 1 || cycleMonth > 12) throw _corrupt;
+    final cycleDay = _intOrDecimalString(map['cd'] ?? map['day']) ?? 1;
+    if (cycleDay < 1 || cycleDay > maxAnnualFeeCycleDayForMonth(cycleMonth)) {
+      throw _corrupt;
+    }
+
+    final rawRule = map['rule'];
+    final AnnualFeeWaiverRule resolvedRule;
+    if (rawRule != null) {
+      if (rawRule is! String) throw _corrupt;
+      switch (rawRule.trim()) {
+        case '' || 'none':
+          return null;
+        case 'count':
+          if (targetCount <= 0) throw _corrupt;
+          resolvedRule = AnnualFeeWaiverRule.count;
+        case 'amount':
+          if (targetAmountMinor <= BigInt.zero) throw _corrupt;
+          resolvedRule = AnnualFeeWaiverRule.amount;
+        case 'either':
+          if (targetCount <= 0 || targetAmountMinor <= BigInt.zero) {
+            throw _corrupt;
+          }
+          resolvedRule = AnnualFeeWaiverRule.either;
+        case 'rigid':
+          resolvedRule = AnnualFeeWaiverRule.rigid;
+        default:
+          throw _corrupt;
+      }
+    } else {
+      if (targetCount > 0 && targetAmountMinor > BigInt.zero) {
+        resolvedRule = AnnualFeeWaiverRule.either;
+      } else if (targetAmountMinor > BigInt.zero) {
+        resolvedRule = AnnualFeeWaiverRule.amount;
+      } else if (targetCount > 0) {
+        resolvedRule = AnnualFeeWaiverRule.count;
+      } else if (feeMinor > BigInt.zero) {
+        resolvedRule = AnnualFeeWaiverRule.rigid;
+      } else {
+        return null;
+      }
+    }
+
+    return AnnualFeeConfig(
+      rule: resolvedRule,
+      feeMinor: feeMinor,
+      targetAmountMinor: targetAmountMinor,
+      targetCount: targetCount,
+      cycleMonth: cycleMonth,
+      cycleDay: cycleDay,
+      raw: map,
+    );
+  }
+
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{...raw}
+      ..remove('times')
+      ..remove('count')
+      ..remove('num')
+      ..remove('month')
+      ..remove('day');
+    out['rule'] = rule.wireCode;
+    out['fee'] = feeMinor.toString();
+
+    if (rule == AnnualFeeWaiverRule.amount ||
+        rule == AnnualFeeWaiverRule.either) {
+      out['amt'] = targetAmountMinor.toString();
+    } else {
+      out.remove('amt');
+    }
+
+    if (rule == AnnualFeeWaiverRule.count ||
+        rule == AnnualFeeWaiverRule.either) {
+      out['cnt'] = targetCount;
+    } else {
+      out.remove('cnt');
+    }
+
+    if (cycleMonth == 1 && cycleDay == 1) {
+      out.remove('cm');
+      out.remove('cd');
+    } else {
+      out['cm'] = cycleMonth;
+      out['cd'] = cycleDay;
+    }
+    return out;
+  }
 }

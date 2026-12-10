@@ -760,5 +760,126 @@ void main() {
         expect(linuxCc.contains('reinterpret_cast'), isFalse);
       },
     );
+
+    test(
+      'ReminderService SQLite resyncAll clears FIFO credit due alarm when discounted repayment + cross-period refund pay off issued statement',
+      () async {
+        final fixedNow = DateTime(2026, 3, 20, 10, 0);
+        await service.saveDueReminderSettings(
+          commandId: cmd(),
+          settings: const DueReminderSettings(
+            creditRepayEnabled: true,
+            remindMinuteOfDay: 9 * 60 + 30,
+            advanceDaysMode: 0,
+          ),
+        );
+
+        final bankId = await db
+            .into(db.assets)
+            .insert(
+              AssetsCompanion.insert(
+                name: '招行储蓄卡',
+                balanceMinor: BigInt.from(500000),
+                type: AssetType.normal,
+                createDate: DateTime(2026, 1, 1).millisecondsSinceEpoch,
+                initMoneyMinor: BigInt.from(500000),
+              ),
+            );
+        final fifoInfo = CreditInfo()
+          ..billDay = 10
+          ..repaymentDay = 25
+          ..billDayCounted = true
+          ..allocationMode = CreditDebtAllocationMode.fifo;
+        final cardId = await db
+            .into(db.assets)
+            .insert(
+              AssetsCompanion.insert(
+                name: '中信i白金',
+                balanceMinor: BigInt.from(-40000),
+                type: AssetType.credit,
+                createDate: DateTime(2026, 1, 1).millisecondsSinceEpoch,
+                initMoneyMinor: BigInt.from(2000000),
+                creditInfo: Value(fifoInfo.encode()),
+              ),
+            );
+
+        // Issued P3 (2026-03-02, due 2026-03-25): 1000.00 expense
+        // Unissued P4 (2026-03-16): 400.00 new expense
+        // Plus partial repayment 590.00 + 10.00 discount = 600.00 gross -> P3 still owes 400.00? Wait:
+        // If balance = -(1000 + 400 - 600) = -800.00 initially:
+        await db
+            .into(db.records)
+            .insert(
+              RecordsCompanion.insert(
+                recordId: 'fifo-p3-exp',
+                type: RecordType.expense,
+                moneyMinor: BigInt.from(100000),
+                recordTime: DateTime(2026, 3, 2, 12).millisecondsSinceEpoch,
+                assetId: Value(cardId),
+                accountBookId: 1,
+              ),
+            );
+        await db
+            .into(db.records)
+            .insert(
+              RecordsCompanion.insert(
+                recordId: 'fifo-p4-new',
+                type: RecordType.expense,
+                moneyMinor: BigInt.from(40000),
+                recordTime: DateTime(2026, 3, 16, 12).millisecondsSinceEpoch,
+                assetId: Value(cardId),
+                accountBookId: 1,
+              ),
+            );
+        await db
+            .into(db.records)
+            .insert(
+              RecordsCompanion.insert(
+                recordId: 'fifo-p4-repay1',
+                type: RecordType.transfer,
+                moneyMinor: BigInt.from(59000),
+                discountMinor: Value(BigInt.from(1000)),
+                recordTime: DateTime(2026, 3, 17, 12).millisecondsSinceEpoch,
+                fromAssetId: Value(bankId),
+                toAssetId: Value(cardId),
+                accountBookId: 1,
+              ),
+            );
+        await (db.update(db.assets)..where((t) => t.id.equals(cardId))).write(
+          AssetsCompanion(balanceMinor: Value(BigInt.from(-80000))),
+        );
+
+        await service.resyncAll(now: fixedNow);
+        expect(scheduler.scheduledList, hasLength(1));
+        expect(scheduler.scheduledList.single.body, contains('400.00'));
+
+        // Now add a -400.00 cross-period refund on 2026-03-18 (balance -> -400.00):
+        // Under FIFO, C = 600 + 400 = 1000 clears P3 completely -> alarm cancelled!
+        await db
+            .into(db.records)
+            .insert(
+              RecordsCompanion.insert(
+                recordId: 'fifo-p4-refund',
+                type: RecordType.expense,
+                moneyMinor: BigInt.from(-40000),
+                recordTime: DateTime(2026, 3, 18, 12).millisecondsSinceEpoch,
+                assetId: Value(cardId),
+                accountBookId: 1,
+              ),
+            );
+        await (db.update(db.assets)..where((t) => t.id.equals(cardId))).write(
+          AssetsCompanion(balanceMinor: Value(BigInt.from(-40000))),
+        );
+
+        await service.resyncAll(now: fixedNow);
+        expect(scheduler.scheduledList, isEmpty);
+        expect(
+          (await service.getDueReminderCounts(
+            now: fixedNow,
+          )).pendingCreditAccountCount,
+          0,
+        );
+      },
+    );
   });
 }

@@ -865,6 +865,7 @@ DataHealthReport evaluateDataHealth({
         );
       }
 
+      CreditInfo? validCi;
       try {
         final ci = CreditInfo.parse(asset.creditInfo);
         final bd = ci.billDay;
@@ -875,6 +876,7 @@ DataHealthReport evaluateDataHealth({
         ci.interestFreeReminder;
         ci.installments;
         ci.sharedLimitAssetId;
+        ci.allocationMode;
         final validBd =
             bd == unsetDay || bd == endOfMonthDay || (bd >= 1 && bd <= 31);
         final validRd = afterBd
@@ -891,6 +893,7 @@ DataHealthReport evaluateDataHealth({
         if (!validBd || !validRd || !validRdEnd) {
           throw const FormatException('invalid credit cycle day');
         }
+        validCi = ci;
       } catch (_) {
         issues.add(
           DataHealthIssue(
@@ -904,10 +907,100 @@ DataHealthReport evaluateDataHealth({
         );
       }
 
+      final sharedPrimaryId = validCi?.sharedLimitAssetId;
+      if (sharedPrimaryId != null) {
+        final target = assetsById[sharedPrimaryId];
+        if (sharedPrimaryId <= 0 || target == null) {
+          issues.add(
+            DataHealthIssue(
+              kind: DataHealthIssueKind.missingAssetRef,
+              severity: DataHealthSeverity.warning,
+              title: '信用账户「${asset.name}」共享额度主卡不存在',
+              description:
+                  '信用账户「${asset.name}」绑定的共享主卡 ID ($sharedPrimaryId) 在账户表中不存在，已自动回退为单卡独立额度。',
+              repairable: false,
+              assetId: asset.id,
+              relatedAssetIds: <int>[
+                asset.id,
+                if (sharedPrimaryId > 0) sharedPrimaryId,
+              ],
+            ),
+          );
+        } else if (sharedPrimaryId == asset.id) {
+          issues.add(
+            DataHealthIssue(
+              kind: DataHealthIssueKind.brokenRelationLink,
+              severity: DataHealthSeverity.warning,
+              title: '信用账户「${asset.name}」共享额度自绑定异常',
+              description: '信用账户「${asset.name}」的共享主卡指向自身，已自动回退为单卡独立额度。',
+              repairable: false,
+              assetId: asset.id,
+              relatedAssetIds: <int>[asset.id],
+            ),
+          );
+        } else if (target.type != AssetType.credit) {
+          issues.add(
+            DataHealthIssue(
+              kind: DataHealthIssueKind.brokenRelationLink,
+              severity: DataHealthSeverity.warning,
+              title: '信用账户「${asset.name}」共享额度主卡类型无效',
+              description:
+                  '信用账户「${asset.name}」绑定的共享主卡「${target.name}」不是信用账户，已自动回退为单卡独立额度。',
+              repairable: false,
+              assetId: asset.id,
+              relatedAssetIds: <int>[asset.id, target.id],
+            ),
+          );
+        } else {
+          int? targetParentId;
+          try {
+            targetParentId = CreditInfo.parse(
+              target.creditInfo,
+            ).sharedLimitAssetId;
+          } catch (_) {
+            targetParentId = null;
+          }
+          if (targetParentId != null) {
+            final visited = <int>{asset.id};
+            var isCycle = false;
+            int? cursor = sharedPrimaryId;
+            while (cursor != null) {
+              if (!visited.add(cursor)) {
+                isCycle = true;
+                break;
+              }
+              final node = assetsById[cursor];
+              if (node == null || node.type != AssetType.credit) break;
+              try {
+                cursor = CreditInfo.parse(node.creditInfo).sharedLimitAssetId;
+              } catch (_) {
+                break;
+              }
+            }
+            issues.add(
+              DataHealthIssue(
+                kind: DataHealthIssueKind.brokenRelationLink,
+                severity: DataHealthSeverity.warning,
+                title: isCycle
+                    ? '信用账户「${asset.name}」共享额度存在循环绑定'
+                    : '信用账户「${asset.name}」共享额度存在多级嵌套',
+                description: isCycle
+                    ? '信用账户「${asset.name}」与「${target.name}」形成共享额度环路，读侧已自动回退为单卡独立额度，请在账户编辑中重新指定主卡。'
+                    : '信用账户「${asset.name}」绑定的主卡「${target.name}」自身也是附属卡，读侧已自动回退为单卡独立额度，请在账户编辑中直接绑定顶层主卡。',
+                repairable: false,
+                assetId: asset.id,
+                relatedAssetIds: visited.toList(growable: false),
+              ),
+            );
+          }
+        }
+      }
+
       try {
         final extra = AssetExtra.parse(asset.extraInfo);
         extra.repayAssetId;
         extra.tempAmounts;
+        extra.annualFee;
       } catch (_) {
         issues.add(
           DataHealthIssue(
@@ -1139,6 +1232,7 @@ DataHealthReport evaluateDataHealth({
       final extra = AssetExtra.parse(asset.extraInfo);
       extra.repayAssetId;
       extra.tempAmounts;
+      extra.annualFee;
     } catch (_) {
       assetJsonCorrupt = true;
       issues.add(

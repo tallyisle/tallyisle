@@ -2736,5 +2736,148 @@ void main() {
         );
       },
     );
+
+    test(
+      'Step D5 deterministically sanitizes concurrent shared-limit mutual cycles, 2-level chains, deleted primaries, and dangling repay_asset while passing Step F health gate',
+      () {
+        Map<String, Object?> creditCardRow({
+          required int id,
+          required String name,
+          int? sharedLimitAssetId,
+          int? repayAssetId,
+        }) {
+          final ci = CreditInfo()
+            ..billDay = 10
+            ..repaymentDay = 25
+            ..billDayCounted = true
+            ..sharedLimitAssetId = sharedLimitAssetId;
+          final ex = AssetExtra()..repayAssetId = repayAssetId;
+          return <String, Object?>{
+            'id': id,
+            'name': name,
+            'balance_minor': '0',
+            'type': AssetType.credit,
+            'sub_type': 0,
+            'create_date': 1000,
+            'sort': id,
+            'icon': 'credit_card',
+            'remark': null,
+            'init_money_minor': '2000000',
+            'is_default': false,
+            'is_effective_asset': 1,
+            'used_times': 0,
+            'color': null,
+            'status': AssetStatus.active,
+            'extra_info': repayAssetId == null ? null : ex.encode(),
+            'loan_info': null,
+            'credit_info': ci.encode(),
+            'fixed_deposit_info': null,
+            'group_name': null,
+            'currency': 'CNY',
+          };
+        }
+
+        // Base snapshot:
+        // - Normal bank account 2 (will be deleted on Remote)
+        // - Credit cards 10, 20 (will form offline mutual cycle 10 -> 20 on Local, 20 -> 10 on Remote)
+        // - Credit cards 30, 40, 50 (Local binds 50 -> 40; Remote binds 40 -> 30 -> concurrent 2-level chain 50 -> 40 -> 30)
+        // - Credit cards 60, 70 (70 bound to primary 60 and repay_asset=2; Remote deletes 60 and 2!)
+        final baseAssets = <Map<String, Object?>>[
+          _ordinaryAsset(
+            id: 1,
+            name: '现金',
+            initMinor: 100000,
+            balMinor: 100000,
+          ),
+          _ordinaryAsset(
+            id: 2,
+            name: '待删储蓄卡',
+            initMinor: 50000,
+            balMinor: 50000,
+          ),
+          creditCardRow(id: 10, name: '互绑卡A'),
+          creditCardRow(id: 20, name: '互绑卡B'),
+          creditCardRow(id: 30, name: '主卡C'),
+          creditCardRow(id: 40, name: '中间卡D'),
+          creditCardRow(id: 50, name: '叶卡E'),
+          creditCardRow(id: 60, name: '待删主卡F'),
+          creditCardRow(
+            id: 70,
+            name: '附属卡G',
+            sharedLimitAssetId: 60,
+            repayAssetId: 2,
+          ),
+        ];
+        final base = _seedTables(assets: baseAssets);
+
+        // Local edits: 10 -> 20, and 50 -> 40
+        final local = _seedTables(
+          assets: <Map<String, Object?>>[
+            baseAssets[0],
+            baseAssets[1],
+            creditCardRow(id: 10, name: '互绑卡A', sharedLimitAssetId: 20),
+            baseAssets[3],
+            baseAssets[4],
+            baseAssets[5],
+            creditCardRow(id: 50, name: '叶卡E', sharedLimitAssetId: 40),
+            baseAssets[7],
+            baseAssets[8],
+          ],
+        );
+
+        // Remote edits: 20 -> 10, 40 -> 30, and deletes bank 2 + primary 60!
+        final remote = _seedTables(
+          assets: <Map<String, Object?>>[
+            baseAssets[0],
+            // id: 2 deleted!
+            baseAssets[2],
+            creditCardRow(id: 20, name: '互绑卡B', sharedLimitAssetId: 10),
+            baseAssets[4],
+            creditCardRow(id: 40, name: '中间卡D', sharedLimitAssetId: 30),
+            baseAssets[6],
+            // id: 60 deleted!
+            baseAssets[8],
+          ],
+        );
+
+        final res = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: base,
+            localTables: local,
+          ),
+          localTables: local,
+          remoteTables: remote,
+          nowMs: DateTime(2026, 6, 1).millisecondsSinceEpoch,
+        );
+        expect(res.merged, isTrue, reason: res.abortReason);
+
+        final mergedAssets = {
+          for (final a in res.mergedTables!['asset']!) a['id'] as int: a,
+        };
+        int? sharedOf(int id) => CreditInfo.parse(
+          mergedAssets[id]!['credit_info'] as String?,
+        ).sharedLimitAssetId;
+
+        // 1. Mutual cycle {10, 20} elects min(10, 20) = 10 as root primary: 10 -> null, 20 -> 10
+        expect(sharedOf(10), isNull);
+        expect(sharedOf(20), 10);
+
+        // 2. Concurrent 2-level chain 50 -> 40 -> 30 keeps 40 -> 30 and detaches 50 -> null
+        expect(sharedOf(30), isNull);
+        expect(sharedOf(40), 30);
+        expect(sharedOf(50), isNull);
+
+        // 3. Deleted primary 60 & deleted bank 2 clean up 70's share_amt_asset & repay_asset
+        expect(mergedAssets.containsKey(60), isFalse);
+        expect(mergedAssets.containsKey(2), isFalse);
+        expect(sharedOf(70), isNull);
+        expect(
+          AssetExtra.parse(
+            mergedAssets[70]!['extra_info'] as String?,
+          ).repayAssetId,
+          isNull,
+        );
+      },
+    );
   });
 }

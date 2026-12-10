@@ -5,12 +5,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/app/app.dart';
 import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/core/money.dart';
+import 'package:tallyisle/data/catalog/currency_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/data/settings/app_settings_service.dart';
 import 'package:tallyisle/domain/ledger/asset_json.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/app_settings_rules.dart';
+import 'package:tallyisle/domain/rules/asset_overview.dart'
+    show AssetListDisplayPrefs, prefKeyAssetListDisplayPrefs;
 import 'package:tallyisle/domain/rules/credit_cycle.dart';
 import 'package:tallyisle/features/assets/asset_detail_page.dart';
 import 'package:tallyisle/features/assets/asset_editor_page.dart';
@@ -992,6 +995,350 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byKey(collapsedKey), findsOneWidget);
       expect(find.byKey(expandedKey), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'shared limit setup, FX member sheet, pool *** transitive masking, FIFO mode, and annual fee card zero-render & 0.0 hidden progress bar pass at 360x640@1.35x and 1280x800',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final container = ProviderContainer(
+        overrides: [databaseProvider.overrideWith((ref) async => db)],
+      );
+      addTearDown(container.dispose);
+
+      Future<void> settle() async {
+        for (var i = 0; i < 12; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+      }
+
+      Widget wrap(Widget child, {double textScale = 1.0}) =>
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: ThemeData(
+                colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
+                useMaterial3: true,
+              ),
+              builder: (context, inner) => MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: TextScaler.linear(textScale)),
+                child: inner!,
+              ),
+              home: child,
+            ),
+          );
+
+      final ledger = LedgerService(db);
+      final currencySvc = CurrencyService(db);
+      final settingsSvc = AppSettingsService(db);
+
+      await tester.runAsync(
+        () => currencySvc.saveCurrency(
+          commandId: 'cmd-save-usd-8',
+          code: 'USD',
+          name: '美元',
+          symbol: r'$',
+          price: '8.00',
+        ),
+      );
+
+      // 1. Create CNY primary card (50,000 limit, unconfigured annual fee)
+      final primaryInfo = CreditInfo()
+        ..billDay = 10
+        ..repaymentDay = 25
+        ..billDayCounted = true;
+      final primaryId = (await tester.runAsync(
+        () => ledger.createAsset(
+          commandId: 'cmd-primary-cny',
+          name: '招行经典白主卡',
+          type: AssetType.credit,
+          limit: Money.parse('50000.00'),
+          initial: Money.zero(),
+          creditInfo: primaryInfo.encode(),
+        ),
+      ))!;
+
+      // Unconfigured annual fee & single unshared card -> zero annual fee card, zero shared pool trigger
+      await tester.pumpWidget(wrap(AssetDetailPage(assetId: primaryId)));
+      await settle();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('credit-annual-fee-card')), findsNothing);
+      expect(find.byKey(const Key('credit-shared-pool-trigger')), findsNothing);
+
+      // 2. Create USD supplementary card in AssetEditorPage with shared limit + FIFO + custom Feb-29 either annual fee
+      await tester.pumpWidget(
+        wrap(const AssetEditorPage(initialType: AssetType.credit)),
+      );
+      await settle();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(DropdownButton), findsNothing);
+      expect(find.byType(CalendarDatePicker), findsNothing);
+
+      await tester.enterText(find.byKey(const Key('asset-name')), '招行全币种附属卡');
+      await settle();
+
+      // Switch currency to USD
+      final currField = find.byKey(const Key('asset-currency'));
+      await tester.ensureVisible(currField);
+      await settle();
+      await tester.tap(currField);
+      await settle();
+      await tester.tap(find.text('美元（USD）'));
+      await settle();
+
+      // Independent mode shows credit-limit; switching to shared primary hides credit-limit immediately!
+      await tester.drag(find.byType(ListView), const Offset(0, -320));
+      await settle();
+      expect(find.byKey(const Key('credit-limit')), findsOneWidget);
+      final limitModeField = find.byKey(const Key('credit-limit-mode'));
+      await tester.ensureVisible(limitModeField);
+      await settle();
+      await tester.tap(limitModeField);
+      await settle();
+      await tester.tap(find.byKey(Key('credit-limit-mode-primary-$primaryId')));
+      await settle();
+      expect(find.byKey(const Key('credit-limit')), findsNothing);
+
+      // Switch allocation mode to FIFO
+      final allocField = find.byKey(const Key('credit-alloc-mode'));
+      await tester.ensureVisible(allocField);
+      await settle();
+      await tester.tap(allocField);
+      await settle();
+      await tester.tap(find.byKey(const Key('credit-alloc-mode-fifo')));
+      await settle();
+
+      // Configure 5-state annual fee policy: either (6 swipes or 5000.00, fee 300.00, custom 02-29)
+      await tester.drag(find.byType(ListView), const Offset(0, -450));
+      await settle();
+      final feeModeField = find.byKey(const Key('credit-annual-fee-mode'));
+      await tester.ensureVisible(feeModeField);
+      await settle();
+      await tester.tap(feeModeField);
+      await settle();
+      await tester.tap(find.byKey(const Key('credit-annual-fee-mode-either')));
+      await settle();
+
+      expect(find.byKey(const Key('credit-annual-fee-count')), findsOneWidget);
+      expect(
+        find.byKey(const Key('credit-annual-fee-target-amount')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('credit-annual-fee-amount')), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const Key('credit-annual-fee-count')),
+        '6',
+      );
+      await tester.enterText(
+        find.byKey(const Key('credit-annual-fee-target-amount')),
+        '5000.00',
+      );
+      await tester.enterText(
+        find.byKey(const Key('credit-annual-fee-amount')),
+        '300.00',
+      );
+      await settle();
+
+      final feeCycleField = find.byKey(
+        const Key('credit-annual-fee-cycle-mode'),
+      );
+      await tester.ensureVisible(feeCycleField);
+      await settle();
+      await tester.tap(feeCycleField);
+      await settle();
+      await tester.tap(find.byKey(const Key('credit-annual-fee-cycle-custom')));
+      await settle();
+
+      final feeDayField = find.byKey(const Key('credit-annual-fee-cycle-day'));
+      await tester.ensureVisible(feeDayField);
+      await settle();
+      await tester.tap(feeDayField);
+      await settle();
+      expect(find.byType(CalendarDatePicker), findsNothing);
+      await tester.tap(find.byKey(const Key('annual-fee-month-2')));
+      await settle();
+      await tester.tap(find.byKey(const Key('annual-fee-day-29')));
+      await settle();
+      await tester.tap(find.byKey(const Key('annual-fee-cycle-day-confirm')));
+      await settle();
+      expect(find.text('每年 02-29 起'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('asset-save')));
+      await settle();
+      expect(tester.takeException(), isNull);
+
+      final allAssets = (await tester.runAsync(
+        () => db.select(db.assets).get(),
+      ))!;
+      final subCard = allAssets.firstWhere((a) => a.name == '招行全币种附属卡');
+      final savedSubCi = CreditInfo.parse(subCard.creditInfo);
+      final savedSubEx = AssetExtra.parse(subCard.extraInfo);
+      expect(savedSubCi.sharedLimitAssetId, primaryId);
+      expect(savedSubCi.allocationMode, CreditDebtAllocationMode.fifo);
+      expect(savedSubEx.annualFee, isNotNull);
+      expect(savedSubEx.annualFee!.rule, AnnualFeeWaiverRule.either);
+      expect(savedSubEx.annualFee!.cycleMonth, 2);
+      expect(savedSubEx.annualFee!.cycleDay, 29);
+
+      // 3. Re-opening primary card in AssetEditorPage locks credit-limit-mode while supplementary card exists
+      await tester.pumpWidget(wrap(AssetEditorPage(assetId: primaryId)));
+      await settle();
+      await tester.drag(find.byType(ListView), const Offset(0, -320));
+      await settle();
+      final primaryLimitMode = tester.widget<TallySelectField<int>>(
+        find.byKey(const Key('credit-limit-mode')),
+      );
+      expect(primaryLimitMode.enabled, isFalse);
+      expect(primaryLimitMode.displayText, contains('含 1 张附属卡'));
+
+      // 4. Record USD 500.00 swipe (= 4,000.00 CNY) on USD supplementary card
+      await tester.runAsync(
+        () => ledger.saveRecord(
+          commandId: 'cmd-usd-swipe-500',
+          draft: RecordDraft(
+            bookId: 1,
+            type: RecordType.expense,
+            money: Money.parse('500.00'),
+            assetId: subCard.id,
+            recordTime: DateTime.now().millisecondsSinceEpoch,
+            categoryId: 1,
+            remark: '海外酒店',
+          ),
+        ),
+      );
+
+      // Verify narrow 360x640 @ 1.35x and desktop 1280x800 zero overflow + converted USD limit + member sheet
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+
+      await tester.pumpWidget(
+        wrap(AssetDetailPage(assetId: subCard.id), textScale: 1.35),
+      );
+      await settle();
+      expect(tester.takeException(), isNull);
+      // 50,000 CNY / 8 = 6,250.00 USD total; (50,000 - 4,000) / 8 = 5,750.00 USD usable!
+      expect(find.textContaining('5750.00'), findsOneWidget);
+      expect(find.textContaining('6250.00'), findsOneWidget);
+      expect(find.byKey(const Key('credit-annual-fee-card')), findsOneWidget);
+      final barBeforeHide = tester.widget<LinearProgressIndicator>(
+        find.byKey(const Key('credit-annual-fee-progress-bar')),
+      );
+      expect(barBeforeHide.value, greaterThan(0.0));
+
+      // Open shared pool member sheet
+      final poolTrigger = find.byKey(const Key('credit-shared-pool-trigger'));
+      await tester.ensureVisible(poolTrigger);
+      await settle();
+      await tester.tap(poolTrigger);
+      await settle();
+      expect(tester.takeException(), isNull);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('shared-pool-total-limit')))
+            .data,
+        '50000.00',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('shared-pool-usable-limit')))
+            .data,
+        '46000.00',
+      );
+      expect(find.text('折合 CNY 4000.00'), findsOneWidget);
+      // Dismiss sheet
+      Navigator.of(
+        tester.element(find.byKey(const Key('shared-pool-total-limit'))),
+      ).pop();
+      await settle();
+
+      // 5. Hide ONLY primary card amount -> USD supplementary card's shared limit transitively masks to ***!
+      await tester.runAsync(
+        () => db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: prefKeyAssetListDisplayPrefs,
+                value: AssetListDisplayPrefs(
+                  hiddenAmountAssetIds: [primaryId],
+                ).encode(),
+              ),
+            ),
+      );
+      await settle();
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('5750.00'), findsNothing);
+      expect(find.textContaining('6250.00'), findsNothing);
+
+      await tester.tap(poolTrigger);
+      await settle();
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('shared-pool-total-limit')))
+            .data,
+        '***',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('shared-pool-usable-limit')))
+            .data,
+        '***',
+      );
+      expect(find.text('折合 CNY 4000.00'), findsNothing);
+      Navigator.of(
+        tester.element(find.byKey(const Key('shared-pool-total-limit'))),
+      ).pop();
+      await settle();
+
+      // 6. Enable global hideAssetAmounts at 1280x800 desktop -> annual fee amounts all *** AND progress bar forced to 0.0!
+      tester.view.physicalSize = const Size(1280, 800);
+      await tester.runAsync(
+        () => settingsSvc.saveSettings(
+          commandId: 'cmd-global-hide-on',
+          settings: AppSettings.defaults.copyWith(hideAssetMoney: true),
+        ),
+      );
+      await tester.pumpWidget(wrap(AssetDetailPage(assetId: subCard.id)));
+      await settle();
+      expect(tester.takeException(), isNull);
+      final feeCardFinder = find.byKey(const Key('credit-annual-fee-card'));
+      expect(feeCardFinder, findsOneWidget);
+      expect(
+        find.descendant(
+          of: feeCardFinder,
+          matching: find.textContaining('5000.00'),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: feeCardFinder,
+          matching: find.textContaining('300.00'),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: feeCardFinder, matching: find.text('年费 ***')),
+        findsOneWidget,
+      );
+      final barAfterHide = tester.widget<LinearProgressIndicator>(
+        find.byKey(const Key('credit-annual-fee-progress-bar')),
+      );
+      expect(barAfterHide.value, 0.0);
 
       await tester.pumpWidget(const SizedBox());
       await settle();

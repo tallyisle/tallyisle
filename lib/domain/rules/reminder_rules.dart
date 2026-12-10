@@ -6,7 +6,8 @@ import '../ledger/asset_json.dart';
 import '../ledger/record_extra.dart';
 import '../ledger/record_relations.dart';
 import '../model/codes.dart';
-import 'asset_overview.dart' show normalizeCurrency;
+import 'asset_overview.dart'
+    show CreditCardRecord, normalizeCurrency, sharedAllocateAllCreditStatements;
 import 'debt_rules.dart' show LoanInfo;
 import 'fixed_deposit.dart'
     show
@@ -834,6 +835,7 @@ final class DueReminderAssetInput {
     this.subType = noRef,
     this.status = AssetStatus.active,
     required this.balanceMinor,
+    this.createDate,
     this.currency,
     this.creditInfo,
     this.fixedDepositInfo,
@@ -846,6 +848,7 @@ final class DueReminderAssetInput {
   final int subType;
   final int status;
   final BigInt balanceMinor;
+  final int? createDate;
   final String? currency;
   final String? creditInfo;
   final String? fixedDepositInfo;
@@ -860,6 +863,7 @@ final class DueReminderRecordInput {
     required this.type,
     this.subType = RecordDirection.none,
     required this.moneyMinor,
+    this.discountMinor,
     this.assetId = noRef,
     this.fromAssetId = noRef,
     this.toAssetId = noRef,
@@ -875,6 +879,7 @@ final class DueReminderRecordInput {
   final int type;
   final int subType;
   final BigInt moneyMinor;
+  final BigInt? discountMinor;
   final int assetId;
   final int fromAssetId;
   final int toAssetId;
@@ -949,7 +954,7 @@ DueReminderCounts computeDueReminderCounts({
   required DateTime now,
 }) {
   final parsedRecords = _parseCreditRecords(records);
-  final recordsByCard = _groupCreditRecordsByCard(parsedRecords.list);
+  final recordsByCard = _groupCreditRecordsByCard(parsedRecords);
 
   var pendingCreditCount = 0;
   var runningDepositCount = 0;
@@ -961,8 +966,7 @@ DueReminderCounts computeDueReminderCounts({
     if (asset.type == AssetType.credit) {
       final unpaid = _findUnpaidIssuedCreditStatements(
         asset: asset,
-        cardRecords: recordsByCard[asset.id] ?? const <_CreditRecordView>[],
-        recordsById: parsedRecords.byId,
+        cardRecords: recordsByCard[asset.id] ?? const <CreditCardRecord>[],
         today: now,
       );
       if (unpaid.isNotEmpty) {
@@ -1054,13 +1058,10 @@ List<ScheduledReminder> computeDueScheduledReminders({
 
   final parsedRecords = settings.creditRepayEnabled
       ? _parseCreditRecords(records)
-      : (
-          list: const <_CreditRecordView>[],
-          byId: const <String, _CreditRecordView>{},
-        );
+      : const <CreditCardRecord>[];
   final recordsByCard = settings.creditRepayEnabled
-      ? _groupCreditRecordsByCard(parsedRecords.list)
-      : const <int, List<_CreditRecordView>>{};
+      ? _groupCreditRecordsByCard(parsedRecords)
+      : const <int, List<CreditCardRecord>>{};
 
   final candidates = <_RawDueCandidate>[];
 
@@ -1072,8 +1073,7 @@ List<ScheduledReminder> computeDueScheduledReminders({
     if (settings.creditRepayEnabled && asset.type == AssetType.credit) {
       final unpaidByDueDate = _findUnpaidIssuedCreditStatements(
         asset: asset,
-        cardRecords: recordsByCard[asset.id] ?? const <_CreditRecordView>[],
-        recordsById: parsedRecords.byId,
+        cardRecords: recordsByCard[asset.id] ?? const <CreditCardRecord>[],
         today: now,
       );
       if (unpaidByDueDate.isNotEmpty) {
@@ -1704,49 +1704,12 @@ _resolveNextPeriodicFire({
   return null;
 }
 
-// ---- Credit statement period & unpaid allocation (aligned with credit_cycle.dart R1..R5) ----
+// ---- Credit statement period & unpaid allocation (single-source kernel in asset_overview.dart, R1..R5) ----
 
-final class _CreditRecordView {
-  const _CreditRecordView({
-    required this.id,
-    required this.recordTime,
-    required this.type,
-    required this.subType,
-    required this.moneyMinor,
-    required this.assetId,
-    required this.fromAssetId,
-    required this.toAssetId,
-    required this.excludeExIn,
-    required this.installment,
-    required this.currencySnapshot,
-    required this.relations,
-  });
-
-  final String id;
-  final int recordTime;
-  final int type;
-  final int subType;
-  final BigInt moneyMinor;
-  final int assetId;
-  final int fromAssetId;
-  final int toAssetId;
-  final bool excludeExIn;
-  final String? installment;
-  final CurrencySnapshot? currencySnapshot;
-  final RecordRelations? relations;
-
-  BigInt amountForCard(int cardId) {
-    if (type == RecordType.transfer && fromAssetId == cardId) {
-      return currencySnapshot?.sourceGross ?? moneyMinor;
-    }
-    return currencySnapshot?.assetNet ?? moneyMinor;
-  }
-}
-
-({List<_CreditRecordView> list, Map<String, _CreditRecordView> byId})
-_parseCreditRecords(Iterable<DueReminderRecordInput> rawRecords) {
-  final list = <_CreditRecordView>[];
-  final byId = <String, _CreditRecordView>{};
+List<CreditCardRecord> _parseCreditRecords(
+  Iterable<DueReminderRecordInput> rawRecords,
+) {
+  final list = <CreditCardRecord>[];
   for (final r in rawRecords) {
     CurrencySnapshot? snapshot;
     if (r.extraInfo != null && r.extraInfo!.isNotEmpty) {
@@ -1764,33 +1727,35 @@ _parseCreditRecords(Iterable<DueReminderRecordInput> rawRecords) {
         relations = null;
       }
     }
-    final view = _CreditRecordView(
-      id: r.id,
-      recordTime: r.recordTime,
-      type: r.type,
-      subType: r.subType,
-      moneyMinor: r.moneyMinor,
-      assetId: r.assetId,
-      fromAssetId: r.fromAssetId,
-      toAssetId: r.toAssetId,
-      excludeExIn: r.excludeExIn,
-      installment: r.installment,
-      currencySnapshot: snapshot,
-      relations: relations,
+    list.add(
+      CreditCardRecord(
+        id: r.id,
+        recordTime: r.recordTime,
+        type: r.type,
+        subType: r.subType,
+        moneyMinor: r.moneyMinor,
+        discountMinor: r.discountMinor,
+        assetId: r.assetId,
+        fromAssetId: r.fromAssetId,
+        toAssetId: r.toAssetId,
+        excludeBudget: r.excludeBudget,
+        excludeExIn: r.excludeExIn,
+        installment: r.installment,
+        currencySnapshot: snapshot,
+        relations: relations,
+      ),
     );
-    list.add(view);
-    byId[r.id] = view;
   }
-  return (list: list, byId: byId);
+  return list;
 }
 
-Map<int, List<_CreditRecordView>> _groupCreditRecordsByCard(
-  List<_CreditRecordView> allRecords,
+Map<int, List<CreditCardRecord>> _groupCreditRecordsByCard(
+  List<CreditCardRecord> allRecords,
 ) {
-  final map = <int, List<_CreditRecordView>>{};
-  void addFor(int cardId, _CreditRecordView rec) {
-    if (cardId <= 0) return;
-    (map[cardId] ??= <_CreditRecordView>[]).add(rec);
+  final map = <int, List<CreditCardRecord>>{};
+  void addFor(int? cardId, CreditCardRecord rec) {
+    if (cardId == null || cardId <= 0) return;
+    (map[cardId] ??= <CreditCardRecord>[]).add(rec);
   }
 
   for (final r in allRecords) {
@@ -1805,395 +1770,12 @@ Map<int, List<_CreditRecordView>> _groupCreditRecordsByCard(
   return map;
 }
 
-int _daysInMonth(int year, int month) => DateTime(year, month + 1, 0).day;
-
-int _clampMonthDay(int day, int year, int month) {
-  final last = _daysInMonth(year, month);
-  if (day == endOfMonthDay) return last;
-  if (day > last) return last;
-  if (day < 1) return 1;
-  return day;
-}
-
-DateTime? _computeCreditDueStartDate({
-  required DateTime statementDate,
-  required int repaymentDay,
-  required bool repaymentAfterBillDay,
-}) {
-  if (repaymentDay == unsetDay) return null;
-
-  if (repaymentAfterBillDay) {
-    final offset = repaymentDay > 0 ? repaymentDay : 0;
-    return DateTime(
-      statementDate.year,
-      statementDate.month,
-      statementDate.day + offset,
-    );
-  }
-
-  final lastDayOfStmtMonth = _daysInMonth(
-    statementDate.year,
-    statementDate.month,
-  );
-  final isEndOfMonthStmt = statementDate.day >= lastDayOfStmtMonth;
-
-  if (repaymentDay == endOfMonthDay) {
-    if (isEndOfMonthStmt) {
-      final nextYear = statementDate.month == 12
-          ? statementDate.year + 1
-          : statementDate.year;
-      final nextMonth = statementDate.month == 12 ? 1 : statementDate.month + 1;
-      return DateTime(nextYear, nextMonth, _daysInMonth(nextYear, nextMonth));
-    }
-    return DateTime(
-      statementDate.year,
-      statementDate.month,
-      lastDayOfStmtMonth,
-    );
-  }
-
-  if (repaymentDay <= statementDate.day) {
-    final nextYear = statementDate.month == 12
-        ? statementDate.year + 1
-        : statementDate.year;
-    final nextMonth = statementDate.month == 12 ? 1 : statementDate.month + 1;
-    return DateTime(
-      nextYear,
-      nextMonth,
-      _clampMonthDay(repaymentDay, nextYear, nextMonth),
-    );
-  }
-
-  final clamped = _clampMonthDay(
-    repaymentDay,
-    statementDate.year,
-    statementDate.month,
-  );
-  if (clamped <= statementDate.day) {
-    final nextYear = statementDate.month == 12
-        ? statementDate.year + 1
-        : statementDate.year;
-    final nextMonth = statementDate.month == 12 ? 1 : statementDate.month + 1;
-    return DateTime(
-      nextYear,
-      nextMonth,
-      _clampMonthDay(repaymentDay, nextYear, nextMonth),
-    );
-  }
-  return DateTime(statementDate.year, statementDate.month, clamped);
-}
-
-final class _CreditCycleWindow {
-  const _CreditCycleWindow({
-    required this.startMs,
-    required this.endMs,
-    required this.statementDate,
-    required this.dueDate,
-  });
-
-  final int startMs;
-  final int endMs;
-  final DateTime statementDate;
-  final DateTime? dueDate;
-
-  bool isIssued(DateTime today) {
-    final t0 = DateTime(today.year, today.month, today.day);
-    final s0 = DateTime(
-      statementDate.year,
-      statementDate.month,
-      statementDate.day,
-    );
-    return !t0.isBefore(s0);
-  }
-}
-
-_CreditCycleWindow _buildCreditCycleWindow({
-  required int year,
-  required int month,
-  required CreditInfo info,
-}) {
-  final billDay = info.billDay;
-  final billDayCounted = info.billDayCounted;
-  final isWholeNaturalMonth =
-      (billDay == 1 && !billDayCounted) ||
-      (billDay == endOfMonthDay && billDayCounted);
-
-  final DateTime start;
-  final DateTime end;
-  final DateTime statementDate;
-
-  if (isWholeNaturalMonth) {
-    start = DateTime(year, month, 1, 0, 0, 0, 0);
-    final lastDay = _daysInMonth(year, month);
-    end = DateTime(year, month, lastDay, 23, 59, 59, 999);
-    statementDate = billDayCounted
-        ? DateTime(year, month, lastDay)
-        : (month == 12
-              ? DateTime(year + 1, 1, 1)
-              : DateTime(year, month + 1, 1));
-  } else {
-    final prevYear = month == 1 ? year - 1 : year;
-    final prevMonth = month == 1 ? 12 : month - 1;
-    final prevAnchor = _clampMonthDay(billDay, prevYear, prevMonth);
-    final currAnchor = _clampMonthDay(billDay, year, month);
-    if (billDayCounted) {
-      start = DateTime(prevYear, prevMonth, prevAnchor + 1, 0, 0, 0, 0);
-      end = DateTime(year, month, currAnchor, 23, 59, 59, 999);
-      statementDate = DateTime(year, month, currAnchor);
-    } else {
-      start = DateTime(prevYear, prevMonth, prevAnchor, 0, 0, 0, 0);
-      end = DateTime(year, month, currAnchor - 1, 23, 59, 59, 999);
-      statementDate = DateTime(year, month, currAnchor);
-    }
-  }
-
-  final dueDate = _computeCreditDueStartDate(
-    statementDate: statementDate,
-    repaymentDay: info.repaymentDay,
-    repaymentAfterBillDay: info.repaymentAfterBillDay,
-  );
-
-  return _CreditCycleWindow(
-    startMs: start.millisecondsSinceEpoch,
-    endMs: end.millisecondsSinceEpoch,
-    statementDate: statementDate,
-    dueDate: dueDate,
-  );
-}
-
-BigInt _sumCreditLinks(
-  List<LinkedBill>? children,
-  Map<String, _CreditRecordView> recordsById,
-  int cardId,
-) {
-  if (children == null || children.isEmpty) return BigInt.zero;
-  var sum = BigInt.zero;
-  for (final link in children) {
-    final child = recordsById[link.billId];
-    if (child != null &&
-        (child.assetId == cardId ||
-            child.fromAssetId == cardId ||
-            child.toAssetId == cardId)) {
-      sum += child.amountForCard(cardId).abs();
-    } else {
-      sum += link.amount.abs();
-    }
-  }
-  return sum;
-}
-
-BigInt _calculateCreditStatementMinor({
-  required _CreditCycleWindow window,
-  required List<_CreditRecordView> cardRecords,
-  required Map<String, _CreditRecordView> recordsById,
-  required int cardId,
-}) {
-  var bMain = BigInt.zero;
-  var cExtra = BigInt.zero;
-  var dOffset = BigInt.zero;
-  var eParentRf = BigInt.zero;
-  var fChildRf = BigInt.zero;
-  var gParentRb = BigInt.zero;
-  var hChildRb = BigInt.zero;
-
-  for (final r in cardRecords) {
-    if (r.recordTime < window.startMs || r.recordTime > window.endMs) continue;
-    if (r.type == RecordType.transfer && r.toAssetId == cardId) continue;
-    if (r.type == RecordType.advanceIncome ||
-        r.type == RecordType.advanceExpense) {
-      continue;
-    }
-
-    final amt = r.amountForCard(cardId);
-    final isNativeInstallment =
-        r.installment != null && r.installment!.trim().isNotEmpty;
-
-    if (r.type == RecordType.reimburseReceipt) {
-      hChildRb += amt.abs();
-      continue;
-    }
-
-    final hasRefundOrigin =
-        r.relations?.refunds?.originId != null &&
-        r.relations!.refunds!.originId!.trim().isNotEmpty;
-    if (hasRefundOrigin) {
-      if (r.type == RecordType.income) {
-        fChildRf -= amt.abs();
-      } else {
-        fChildRf += amt.abs();
-      }
-      continue;
-    }
-    if (r.type == RecordType.expense &&
-        amt.isNegative &&
-        !isNativeInstallment) {
-      fChildRf += amt.abs();
-      continue;
-    }
-    if (r.type == RecordType.billInstallment) {
-      continue;
-    }
-    if (r.type == RecordType.balanceAdjust) {
-      if (amt >= BigInt.zero) {
-        dOffset += amt.abs();
-      } else {
-        cExtra += amt.abs();
-      }
-      continue;
-    }
-    if (r.type == RecordType.fee) {
-      if (amt.isNegative) {
-        cExtra -= amt.abs();
-      } else {
-        bMain += amt;
-      }
-      continue;
-    }
-
-    if (r.excludeExIn &&
-        (r.type == RecordType.expense || r.type == RecordType.income)) {
-      if (amt.isNegative) {
-        if (r.type == RecordType.expense) {
-          cExtra -= amt.abs();
-        } else {
-          dOffset -= amt.abs();
-        }
-      } else {
-        final linkedRf = _sumCreditLinks(
-          r.relations?.refunds?.children,
-          recordsById,
-          cardId,
-        );
-        final net = amt - linkedRf;
-        if (r.type == RecordType.expense) {
-          if (net > BigInt.zero) {
-            cExtra += net;
-          } else if (net < BigInt.zero) {
-            dOffset += -net;
-          }
-          if (linkedRf > BigInt.zero) {
-            eParentRf += linkedRf;
-          }
-        } else {
-          if (net > BigInt.zero) {
-            dOffset += net;
-          } else if (net < BigInt.zero) {
-            cExtra += -net;
-          }
-          if (linkedRf > BigInt.zero) {
-            eParentRf -= linkedRf;
-          }
-        }
-      }
-      continue;
-    }
-
-    if (r.type == RecordType.expense || r.type == RecordType.income) {
-      if (amt.isNegative) {
-        if (r.type == RecordType.expense) {
-          bMain -= amt.abs();
-        } else {
-          dOffset -= amt.abs();
-        }
-      } else {
-        final linkedRf = _sumCreditLinks(
-          r.relations?.refunds?.children,
-          recordsById,
-          cardId,
-        );
-        final net = amt - linkedRf;
-        if (r.type == RecordType.expense) {
-          if (net >= BigInt.zero) {
-            bMain += net;
-          } else {
-            dOffset += -net;
-          }
-          if (linkedRf > BigInt.zero) {
-            eParentRf += linkedRf;
-          }
-        } else {
-          if (net >= BigInt.zero) {
-            dOffset += net;
-          } else {
-            bMain += -net;
-          }
-          if (linkedRf > BigInt.zero) {
-            eParentRf -= linkedRf;
-          }
-        }
-      }
-    } else if (r.type == RecordType.reimbursable) {
-      final linkedRf = _sumCreditLinks(
-        r.relations?.refunds?.children,
-        recordsById,
-        cardId,
-      );
-      final linkedRb = _sumCreditLinks(
-        r.relations?.reimbursements?.children,
-        recordsById,
-        cardId,
-      );
-      if (linkedRb == BigInt.zero && linkedRf == BigInt.zero) {
-        cExtra += amt.abs();
-      } else {
-        final net = amt - linkedRf - linkedRb;
-        if (net > BigInt.zero) {
-          bMain += net;
-        } else if (net < BigInt.zero) {
-          dOffset += -net;
-        }
-        if (linkedRf > BigInt.zero) {
-          eParentRf += linkedRf;
-        }
-        if (linkedRb > BigInt.zero) {
-          gParentRb += linkedRb;
-        }
-      }
-    } else if (r.type == RecordType.installmentPrincipal) {
-      bMain += amt;
-    } else if ((r.type == RecordType.transfer ||
-            r.type == RecordType.lendOut ||
-            r.type == RecordType.repay ||
-            (r.type == RecordType.debtInterest &&
-                r.subType == RecordDirection.expense)) &&
-        r.fromAssetId == cardId) {
-      cExtra += amt.abs();
-    } else if ((r.type == RecordType.borrowIn ||
-            r.type == RecordType.collect ||
-            (r.type == RecordType.debtInterest &&
-                r.subType == RecordDirection.income)) &&
-        r.toAssetId == cardId) {
-      dOffset += amt.abs();
-    } else if ((r.type == RecordType.borrowIn ||
-            r.type == RecordType.collect) &&
-        r.fromAssetId == cardId) {
-      cExtra += amt.abs();
-    } else {
-      if (r.subType == RecordDirection.expense) {
-        bMain += amt.abs();
-      } else if (r.subType == RecordDirection.income) {
-        dOffset += amt.abs();
-      }
-    }
-  }
-
-  final formula =
-      bMain + cExtra - dOffset + eParentRf - fChildRf + gParentRb - hChildRb;
-  return formula > BigInt.zero ? formula : BigInt.zero;
-}
-
 /// Returns `dueDate -> unpaidRemainingMinor` across all issued unpaid statement
-/// cycles for [asset] using newest-first debt pool allocation (`credit_cycle.dart` R4).
-///
-/// Notice what happens when a card has initial negative `balanceMinor` without
-/// historical bill rows (e.g. an imported/initialized card debt): if all
-/// constructed statement amounts sum to less than `pool` or `0`, only actual
-/// issued statements with `statementAmount > 0` receive remaining debt, matching
-/// `calculateCreditStatements` 1:1.
+/// cycles for [asset] using the single-source dual-mode (`newestFirst` / `fifo`)
+/// allocation kernel (`allocateAllCreditStatements`, `docs/modules/credit-account.md` R4).
 Map<CalendarDate, BigInt> _findUnpaidIssuedCreditStatements({
   required DueReminderAssetInput asset,
-  required List<_CreditRecordView> cardRecords,
-  required Map<String, _CreditRecordView> recordsById,
+  required List<CreditCardRecord> cardRecords,
   required DateTime today,
 }) {
   if (!asset.balanceMinor.isNegative) return const <CalendarDate, BigInt>{};
@@ -2208,46 +1790,24 @@ Map<CalendarDate, BigInt> _findUnpaidIssuedCreditStatements({
     return const <CalendarDate, BigInt>{};
   }
 
-  var minYear = today.year - 1;
-  for (final r in cardRecords) {
-    final y = DateTime.fromMillisecondsSinceEpoch(r.recordTime).year;
-    if (y < minYear) minYear = y;
-  }
-  final maxYear = today.year + 1;
-
-  final windows = <({_CreditCycleWindow window, BigInt stmtMinor})>[];
-  for (var y = minYear; y <= maxYear; y++) {
-    for (var m = 1; m <= 12; m++) {
-      final w = _buildCreditCycleWindow(year: y, month: m, info: info);
-      final stmt = _calculateCreditStatementMinor(
-        window: w,
-        cardRecords: cardRecords,
-        recordsById: recordsById,
-        cardId: asset.id,
-      );
-      windows.add((window: w, stmtMinor: stmt));
-    }
-  }
-
-  windows.sort(
-    (a, b) => b.window.statementDate.compareTo(a.window.statementDate),
+  final allocated = sharedAllocateAllCreditStatements(
+    creditInfo: info,
+    cardBalanceMinor: asset.balanceMinor,
+    records: cardRecords,
+    cardId: asset.id,
+    today: today,
+    cardCreateDateMs: asset.createDate,
   );
 
-  var pool = -asset.balanceMinor;
   final unpaidByDue = <CalendarDate, BigInt>{};
-
-  for (final entry in windows) {
-    if (pool <= BigInt.zero) break;
-    final stmt = entry.stmtMinor;
-    if (stmt <= BigInt.zero) continue;
-    final remaining = pool < stmt ? pool : stmt;
-    pool -= remaining;
-    if (remaining > BigInt.zero &&
-        entry.window.dueDate != null &&
-        entry.window.isIssued(today)) {
-      final d = entry.window.dueDate!;
+  for (final item in allocated) {
+    if (item.isIssued &&
+        item.period.hasRepaymentSchedule &&
+        item.remainingAmount > BigInt.zero) {
+      final d = item.period.dueDate;
       final cal = CalendarDate(d.year, d.month, d.day);
-      unpaidByDue[cal] = (unpaidByDue[cal] ?? BigInt.zero) + remaining;
+      unpaidByDue[cal] =
+          (unpaidByDue[cal] ?? BigInt.zero) + item.remainingAmount;
     }
   }
 

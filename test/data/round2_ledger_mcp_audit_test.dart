@@ -1012,6 +1012,19 @@ void main() {
                 createDate: fixedNowMs,
               ),
             );
+        // Write-side validation rejects binding `share_amt_asset` to a non-credit account.
+        await expectLater(
+          () => ledger.createAsset(
+            commandId: cmd(),
+            name: '非法附属卡',
+            type: AssetType.credit,
+            initial: Money.zero(),
+            limit: Money.parse('10000.00'),
+            creditInfo: (CreditInfo()..sharedLimitAssetId = exclusiveAcc)
+                .encode(),
+          ),
+          throwsA(isA<Failure>()),
+        );
         final otherCredit = await ledger.createAsset(
           commandId: cmd(),
           name: '附属信用卡',
@@ -1019,8 +1032,18 @@ void main() {
           initial: Money.zero(),
           limit: Money.parse('10000.00'),
           extraInfo: (AssetExtra()..repayAssetId = exclusiveAcc).encode(),
-          creditInfo: (CreditInfo()..sharedLimitAssetId = exclusiveAcc)
-              .encode(),
+          creditInfo: CreditInfo().encode(),
+        );
+        // Simulate legacy/imported dirty `share_amt_asset` pointing to `exclusiveAcc`
+        // to verify `deleteAsset` still scrubs dangling `share_amt_asset` references.
+        await (db.update(
+          db.assets,
+        )..where((t) => t.id.equals(otherCredit))).write(
+          AssetsCompanion(
+            creditInfo: Value(
+              (CreditInfo()..sharedLimitAssetId = exclusiveAcc).encode(),
+            ),
+          ),
         );
         final onlyAssetRuleId = await db
             .into(db.autoMaps)

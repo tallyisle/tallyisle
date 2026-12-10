@@ -1,275 +1,28 @@
+import '../../core/failure.dart';
 import '../ledger/asset_json.dart';
-import '../ledger/record_extra.dart';
-import '../ledger/record_relations.dart';
 import '../model/codes.dart';
 import 'asset_overview.dart';
 import 'calendar.dart';
 
-/// Pure domain rules for credit account statement cycles (docs/modules/credit-account.md R1..R7).
-///
-/// Rules implemented:
-/// - R1: Statement period boundaries, end-of-month and short-month clamping,
-///       and whole-natural-month special case.
-/// - R2: Statement date and five-mode due date range calculation with unified clamping.
-/// - R3: 8-accumulator statement amount per period with P-02 guarantees (per-operand
-///       cents precision and live child-record refund/reimburse lookup).
-/// - R4: Newest-first debt pool allocation across all constructed periods,
-///       filtered by selected year.
-/// - R5: Earliest issued unpaid period pending banner with overdue calculation.
-/// - R6: Uncredited installment dual view and shared credit limit group calculation.
-/// - R7: Interest-free days for today swiping.
+export 'asset_overview.dart'
+    show
+        CreditCardRecord,
+        CreditStatementItem,
+        CreditStatementPeriod,
+        SharedTopologyNode,
+        adjacentCreditPeriod,
+        anchorDay,
+        computeDueDate,
+        computeDueDateRange,
+        currentCreditPeriodForToday,
+        daysInMonth,
+        sanitizeSharedLimitTopology;
 
-/// Plain Dart model of a record touching a credit account.
-final class CreditCardRecord {
-  const CreditCardRecord({
-    required this.id,
-    required this.recordTime,
-    required this.type,
-    this.subType = RecordDirection.none,
-    required this.moneyMinor,
-    this.assetId,
-    this.fromAssetId,
-    this.toAssetId,
-    this.excludeBudget = false,
-    this.excludeExIn = false,
-    this.installment,
-    this.currencySnapshot,
-    this.relations,
-  });
+/// Pure domain rules for credit account statement cycles, shared credit pools,
+/// dynamic calendar repayment badges, and annual fee progress
+/// (`docs/modules/credit-account.md` R1..R8).
 
-  final String id;
-  final int recordTime; // epoch milliseconds
-  final int type;
-  final int subType;
-  final BigInt moneyMinor;
-  final int? assetId;
-  final int? fromAssetId;
-  final int? toAssetId;
-  final bool excludeBudget;
-  final bool excludeExIn;
-  final String? installment;
-  final CurrencySnapshot? currencySnapshot;
-  final RecordRelations? relations;
-
-  /// Converted minor units for this card (docs/modules/credit-account.md R3).
-  BigInt amountForCard(int cardId) {
-    if (type == RecordType.transfer && fromAssetId == cardId) {
-      return currencySnapshot?.sourceGross ?? moneyMinor;
-    }
-    return currencySnapshot?.assetNet ?? moneyMinor;
-  }
-}
-
-/// Returns the number of days in [month] of [year].
-int daysInMonth(int year, int month) => DateTime(year, month + 1, 0).day;
-
-/// Clamps [billDay] to the valid day range in [year]/[month] (R1).
-/// [endOfMonthDay] (-2) evaluates to the last day of the month.
-int anchorDay(int year, int month, int billDay) {
-  final last = daysInMonth(year, month);
-  if (billDay == endOfMonthDay) return last;
-  if (billDay > last) return last;
-  if (billDay < 1) return 1;
-  return billDay;
-}
-
-/// Calculates the safe repayment due date for a given [statementDate] (docs/modules/credit-account.md R1, R2).
-///
-/// Rules:
-/// - If [repaymentAfterBillDay] is true: statementDate + max(0, repaymentDay) days.
-/// - If fixed day repayment:
-///   - If [repaymentDay] == -2 (end of month): if statementDate is already end of month,
-///     moves to next month's end of month (never same-day due date).
-///   - If [repaymentDay] <= statementDate.day: moves to next month with safe clamping.
-///   - If [repaymentDay] > statementDate.day: stays in current month with safe clamping.
-/// Never throws DateTimeException in February or short months.
-DateTime computeDueDate({
-  required DateTime statementDate,
-  required int repaymentDay,
-  required bool repaymentAfterBillDay,
-}) {
-  if (repaymentAfterBillDay) {
-    final offset = repaymentDay > 0 ? repaymentDay : 0;
-    return DateTime(
-      statementDate.year,
-      statementDate.month,
-      statementDate.day + offset,
-    );
-  }
-
-  final lastDayOfStmtMonth = daysInMonth(
-    statementDate.year,
-    statementDate.month,
-  );
-  final isEndOfMonthStmt = statementDate.day >= lastDayOfStmtMonth;
-
-  if (repaymentDay == endOfMonthDay) {
-    if (isEndOfMonthStmt) {
-      final nextYear = statementDate.month == 12
-          ? statementDate.year + 1
-          : statementDate.year;
-      final nextMonth = statementDate.month == 12 ? 1 : statementDate.month + 1;
-      final lastDay = daysInMonth(nextYear, nextMonth);
-      return DateTime(nextYear, nextMonth, lastDay);
-    } else {
-      return DateTime(
-        statementDate.year,
-        statementDate.month,
-        lastDayOfStmtMonth,
-      );
-    }
-  }
-
-  if (repaymentDay <= statementDate.day) {
-    final nextYear = statementDate.month == 12
-        ? statementDate.year + 1
-        : statementDate.year;
-    final nextMonth = statementDate.month == 12 ? 1 : statementDate.month + 1;
-    final clamped = clampRepaymentDay(repaymentDay, nextYear, nextMonth);
-    return DateTime(nextYear, nextMonth, clamped);
-  } else {
-    final clamped = clampRepaymentDay(
-      repaymentDay,
-      statementDate.year,
-      statementDate.month,
-    );
-    if (clamped <= statementDate.day) {
-      final nextYear = statementDate.month == 12
-          ? statementDate.year + 1
-          : statementDate.year;
-      final nextMonth = statementDate.month == 12 ? 1 : statementDate.month + 1;
-      final nextClamped = clampRepaymentDay(repaymentDay, nextYear, nextMonth);
-      return DateTime(nextYear, nextMonth, nextClamped);
-    }
-    return DateTime(statementDate.year, statementDate.month, clamped);
-  }
-}
-
-/// Calculates the safe repayment due date (and optional range end date) for a
-/// given [statementDate] (R2).
-///
-/// - When [repaymentDay] == [unsetDay]: returns `(dueDate: null, dueEndDate: null)`.
-/// - When [repaymentAfterBillDay] is true:
-///   `dueDate = statementDate + max(0, repaymentDay)` days;
-///   if [repaymentDayEnd] > max(0, repaymentDay),
-///   `dueEndDate = statementDate + repaymentDayEnd` days.
-/// - When fixed day repayment:
-///   `dueDate` is calculated via [computeDueDate];
-///   if [repaymentDayEnd] != [unsetDay] && [repaymentDayEnd] != [repaymentDay],
-///   `dueEndDate` is derived from `dueDate` with same-month, end-of-month, and
-///   cross-month clamping support.
-({DateTime? dueDate, DateTime? dueEndDate}) computeDueDateRange({
-  required DateTime statementDate,
-  required int repaymentDay,
-  int repaymentDayEnd = unsetDay,
-  required bool repaymentAfterBillDay,
-}) {
-  if (repaymentDay == unsetDay) {
-    return (dueDate: null, dueEndDate: null);
-  }
-
-  if (repaymentAfterBillDay) {
-    final startOffset = repaymentDay > 0 ? repaymentDay : 0;
-    final dueStart = DateTime(
-      statementDate.year,
-      statementDate.month,
-      statementDate.day + startOffset,
-    );
-    if (repaymentDayEnd != unsetDay && repaymentDayEnd > startOffset) {
-      final dueEnd = DateTime(
-        statementDate.year,
-        statementDate.month,
-        statementDate.day + repaymentDayEnd,
-      );
-      return (dueDate: dueStart, dueEndDate: dueEnd);
-    }
-    return (dueDate: dueStart, dueEndDate: null);
-  }
-
-  final dueStart = computeDueDate(
-    statementDate: statementDate,
-    repaymentDay: repaymentDay,
-    repaymentAfterBillDay: false,
-  );
-  if (repaymentDayEnd == unsetDay || repaymentDayEnd == repaymentDay) {
-    return (dueDate: dueStart, dueEndDate: null);
-  }
-
-  final DateTime dueEnd;
-  if (repaymentDay == endOfMonthDay ||
-      (repaymentDayEnd != endOfMonthDay && repaymentDayEnd < repaymentDay)) {
-    final nextYear = dueStart.month == 12 ? dueStart.year + 1 : dueStart.year;
-    final nextMonth = dueStart.month == 12 ? 1 : dueStart.month + 1;
-    final clampedEnd = clampRepaymentDay(repaymentDayEnd, nextYear, nextMonth);
-    dueEnd = DateTime(nextYear, nextMonth, clampedEnd);
-  } else {
-    final clampedEnd = clampRepaymentDay(
-      repaymentDayEnd,
-      dueStart.year,
-      dueStart.month,
-    );
-    dueEnd = DateTime(dueStart.year, dueStart.month, clampedEnd);
-  }
-
-  return (dueDate: dueStart, dueEndDate: dueEnd);
-}
-
-/// A single credit statement period with bounds and key dates (R1, R2).
-final class CreditStatementPeriod {
-  const CreditStatementPeriod({
-    required this.year,
-    required this.periodIndex,
-    required this.start,
-    required this.end,
-    required this.statementDate,
-    required this.dueDate,
-    this.dueEndDate,
-    this.hasRepaymentSchedule = true,
-  });
-
-  /// The statement cycle year (e.g. 2026).
-  final int year;
-
-  /// Period index (1..12).
-  final int periodIndex;
-
-  /// Closed start interval (inclusive).
-  final DateTime start;
-
-  /// Closed end interval (inclusive).
-  final DateTime end;
-
-  /// Statement issue date (00:00:00).
-  final DateTime statementDate;
-
-  /// Repayment due date (00:00:00), or the range start date in range mode.
-  /// When [hasRepaymentSchedule] is false, falls back to [statementDate].
-  final DateTime dueDate;
-
-  /// Optional repayment due range end date (00:00:00) in range mode.
-  final DateTime? dueEndDate;
-
-  /// Whether this period has a configured repayment due date / range.
-  final bool hasRepaymentSchedule;
-
-  int get startMs => start.millisecondsSinceEpoch;
-  int get endMs => end.millisecondsSinceEpoch;
-
-  /// Whether this statement is already issued as of [today].
-  bool isIssued(DateTime today) {
-    final t0 = DateTime(today.year, today.month, today.day);
-    final s0 = DateTime(
-      statementDate.year,
-      statementDate.month,
-      statementDate.day,
-    );
-    return !t0.isBefore(s0);
-  }
-
-  bool contains(int epochMs) => epochMs >= startMs && epochMs <= endMs;
-}
-
-/// Computes the [CreditStatementPeriod] for [year] and [month] (1..12) (R1, R2).
+/// Computes the [CreditStatementPeriod] for [year] and [month] (`1..12`) (R1, R2).
 CreditStatementPeriod computePeriod({
   required int year,
   required int month,
@@ -278,168 +31,17 @@ CreditStatementPeriod computePeriod({
   int repaymentDayEnd = unsetDay,
   required bool repaymentAfterBillDay,
   required bool billDayCounted,
-}) {
-  final isWholeNaturalMonth =
-      (billDay == 1 && !billDayCounted) ||
-      (billDay == endOfMonthDay && billDayCounted);
-
-  final DateTime start;
-  final DateTime end;
-  final DateTime statementDate;
-
-  if (isWholeNaturalMonth) {
-    start = DateTime(year, month, 1, 0, 0, 0, 0);
-    final lastDay = daysInMonth(year, month);
-    end = DateTime(year, month, lastDay, 23, 59, 59, 999);
-    statementDate = billDayCounted
-        ? DateTime(year, month, lastDay)
-        : (month == 12
-              ? DateTime(year + 1, 1, 1)
-              : DateTime(year, month + 1, 1));
-  } else {
-    final prevYear = month == 1 ? year - 1 : year;
-    final prevMonth = month == 1 ? 12 : month - 1;
-    final prevAnchor = anchorDay(prevYear, prevMonth, billDay);
-    final currAnchor = anchorDay(year, month, billDay);
-
-    if (billDayCounted) {
-      start = DateTime(prevYear, prevMonth, prevAnchor + 1, 0, 0, 0, 0);
-      end = DateTime(year, month, currAnchor, 23, 59, 59, 999);
-      statementDate = DateTime(year, month, currAnchor);
-    } else {
-      start = DateTime(prevYear, prevMonth, prevAnchor, 0, 0, 0, 0);
-      end = DateTime(year, month, currAnchor - 1, 23, 59, 59, 999);
-      statementDate = DateTime(year, month, currAnchor);
-    }
-  }
-
-  final dueRange = computeDueDateRange(
-    statementDate: statementDate,
-    repaymentDay: repaymentDay,
-    repaymentDayEnd: repaymentDayEnd,
-    repaymentAfterBillDay: repaymentAfterBillDay,
-  );
-  final hasRepaymentSchedule = dueRange.dueDate != null;
-
-  return CreditStatementPeriod(
-    year: year,
-    periodIndex: month,
-    start: start,
-    end: end,
-    statementDate: statementDate,
-    dueDate: dueRange.dueDate ?? statementDate,
-    dueEndDate: dueRange.dueEndDate,
-    hasRepaymentSchedule: hasRepaymentSchedule,
-  );
-}
-
-/// Steps [delta] statement periods from [current] (e.g. `-1` for previous,
-/// `+1` for next), crossing year boundaries (`1 <-> prevYear 12`) cleanly.
-CreditStatementPeriod adjacentCreditPeriod({
-  required CreditStatementPeriod current,
-  required CreditInfo creditInfo,
-  required int delta,
-}) {
-  final totalMonths = current.year * 12 + (current.periodIndex - 1) + delta;
-  final zeroBasedMonth = totalMonths % 12;
-  final targetYear = (totalMonths - zeroBasedMonth) ~/ 12;
-  return computePeriod(
-    year: targetYear,
-    month: zeroBasedMonth + 1,
-    billDay: creditInfo.billDay,
-    repaymentDay: creditInfo.repaymentDay,
-    repaymentDayEnd: creditInfo.repaymentDayEnd,
-    repaymentAfterBillDay: creditInfo.repaymentAfterBillDay,
-    billDayCounted: creditInfo.billDayCounted,
-  );
-}
-
-/// Returns the active [CreditStatementPeriod] containing [today] for
-/// [creditInfo], falling back to [computePeriod] for `today.year`/`today.month`.
-CreditStatementPeriod currentCreditPeriodForToday({
-  required CreditInfo creditInfo,
-  required DateTime today,
-}) {
-  final targetMs = DateTime(
-    today.year,
-    today.month,
-    today.day,
-    12,
-  ).millisecondsSinceEpoch;
-  final base = computePeriod(
-    year: today.year,
-    month: today.month,
-    billDay: creditInfo.billDay,
-    repaymentDay: creditInfo.repaymentDay,
-    repaymentDayEnd: creditInfo.repaymentDayEnd,
-    repaymentAfterBillDay: creditInfo.repaymentAfterBillDay,
-    billDayCounted: creditInfo.billDayCounted,
-  );
-  if (base.contains(targetMs)) return base;
-
-  final next = adjacentCreditPeriod(
-    current: base,
-    creditInfo: creditInfo,
-    delta: 1,
-  );
-  if (next.contains(targetMs)) return next;
-
-  final prev = adjacentCreditPeriod(
-    current: base,
-    creditInfo: creditInfo,
-    delta: -1,
-  );
-  if (prev.contains(targetMs)) return prev;
-
-  return base;
-}
-
-/// Helper to sum linked refund child amounts (docs/modules/credit-account.md R3: prefers child record in query results).
-BigInt _sumLinkedRefunds(
-  CreditCardRecord r,
-  Map<String, CreditCardRecord> recordsById,
-  int cardId,
-) {
-  final links = r.relations?.refunds?.children;
-  if (links == null || links.isEmpty) return BigInt.zero;
-  var sum = BigInt.zero;
-  for (final link in links) {
-    final child = recordsById[link.billId];
-    if (child != null) {
-      sum += child.amountForCard(cardId).abs();
-    } else {
-      sum += link.amount.abs(); // lbm fallback
-    }
-  }
-  return sum;
-}
-
-/// Helper to sum linked reimbursement amounts.
-BigInt _sumLinkedReimbursements(
-  CreditCardRecord r,
-  Map<String, CreditCardRecord> recordsById,
-  int cardId,
-) {
-  final links = r.relations?.reimbursements?.children;
-  if (links == null || links.isEmpty) return BigInt.zero;
-  var sum = BigInt.zero;
-  for (final link in links) {
-    final child = recordsById[link.billId];
-    if (child != null) {
-      sum += child.amountForCard(cardId).abs();
-    } else {
-      sum += link.amount.abs();
-    }
-  }
-  return sum;
-}
+}) => sharedComputeCreditPeriod(
+  year: year,
+  month: month,
+  billDay: billDay,
+  repaymentDay: repaymentDay,
+  repaymentDayEnd: repaymentDayEnd,
+  repaymentAfterBillDay: repaymentAfterBillDay,
+  billDayCounted: billDayCounted,
+);
 
 /// Computes the statement amount and breakdown for a single period (R3 / P-02).
-///
-/// NOTE on docs/modules/credit-account.md R3 (per-operand HALF_UP):
-/// Because all ledger amounts in TallyIsle are stored and calculated as exact integer cents
-/// (minor units, BigInt), every operand is inherently an exact cent value with 2 decimals.
-/// Thus the per-operand 2-decimal HALF_UP rule is automatically and mathematically satisfied.
 ({
   BigInt statementAmount,
   BigInt installmentAmount,
@@ -451,265 +53,37 @@ calculatePeriodStatement({
   required Iterable<CreditCardRecord> recordsInWindow,
   required Map<String, CreditCardRecord> recordsById,
   required int cardId,
-}) {
-  var bMain = BigInt.zero;
-  var cExtra = BigInt.zero;
-  var dOffset = BigInt.zero;
-  var eParentRf = BigInt.zero;
-  var fChildRf = BigInt.zero;
-  var gParentRb = BigInt.zero;
-  var hChildRb = BigInt.zero;
-  var instTotal = BigInt.zero;
-  var count = 0;
+}) => calculatePeriodStatementKernel(
+  period: period,
+  recordsInWindow: recordsInWindow,
+  recordsById: recordsById,
+  cardId: cardId,
+);
 
-  for (final r in recordsInWindow) {
-    if (!period.contains(r.recordTime)) continue;
+/// Single-source dual-mode (`newestFirst` / `fifo`) credit statement allocator
+/// across all constructed statement cycles (R4).
+List<CreditStatementItem> allocateAllCreditStatements({
+  required CreditInfo creditInfo,
+  required BigInt cardBalanceMinor,
+  required Iterable<CreditCardRecord> records,
+  required int cardId,
+  required DateTime today,
+  int? minIncludeYear,
+  int? maxIncludeYear,
+  int? cardCreateDateMs,
+}) => sharedAllocateAllCreditStatements(
+  creditInfo: creditInfo,
+  cardBalanceMinor: cardBalanceMinor,
+  records: records,
+  cardId: cardId,
+  today: today,
+  minIncludeYear: minIncludeYear,
+  maxIncludeYear: maxIncludeYear,
+  cardCreateDateMs: cardCreateDateMs,
+);
 
-    // R3: Exclude repayment transfers into the card (type == 2 && to_asset_id == card.id).
-    if (r.type == RecordType.transfer && r.toAssetId == cardId) {
-      continue;
-    }
-    // Exclude pending advance memos (zero balance effect on card).
-    if (r.type == RecordType.advanceIncome ||
-        r.type == RecordType.advanceExpense) {
-      continue;
-    }
-
-    count++;
-    final amt = r.amountForCard(cardId);
-    final isNativeInstallment =
-        r.installment != null && r.installment!.trim().isNotEmpty;
-
-    // Reimbursement receipt child deposited into the card (type == 15).
-    if (r.type == RecordType.reimburseReceipt) {
-      hChildRb += amt.abs();
-      continue;
-    }
-
-    // Refund child record (originId present, or negative expense without originId).
-    final hasRefundOrigin =
-        r.relations?.refunds?.originId != null &&
-        r.relations!.refunds!.originId!.trim().isNotEmpty;
-    if (hasRefundOrigin) {
-      if (r.type == RecordType.income) {
-        // Income refund / clawback flows out of card -> increases debt.
-        fChildRf -= amt.abs();
-      } else {
-        fChildRf += amt.abs();
-      }
-      continue;
-    }
-    if (r.type == RecordType.expense &&
-        amt.isNegative &&
-        !isNativeInstallment) {
-      fChildRf += amt.abs();
-      continue;
-    }
-
-    // Bill installment (type == 13).
-    if (r.type == RecordType.billInstallment) {
-      instTotal += amt.abs();
-      // P-02 (docs/modules/credit-account.md R3): Recorded as installment breakdown without double-deducting.
-      continue;
-    }
-
-    // Balance adjust (type == 4).
-    if (r.type == RecordType.balanceAdjust) {
-      if (amt >= BigInt.zero) {
-        dOffset += amt.abs();
-      } else {
-        cExtra += amt.abs();
-      }
-      continue;
-    }
-
-    // Fee (type == 12).
-    if (r.type == RecordType.fee) {
-      if (isNativeInstallment) {
-        instTotal += amt;
-      }
-      if (amt.isNegative) {
-        cExtra -= amt.abs();
-      } else {
-        bMain += amt;
-      }
-      continue;
-    }
-
-    // Excluded from income/expense statistics (exclude_ex_in == 1):
-    // Still affects credit card statement balance according to real money flow!
-    if (r.excludeExIn &&
-        (r.type == RecordType.expense || r.type == RecordType.income)) {
-      if (isNativeInstallment && r.type == RecordType.expense) {
-        instTotal += amt;
-      }
-      if (amt.isNegative) {
-        if (r.type == RecordType.expense) {
-          cExtra -= amt.abs();
-        } else {
-          dOffset -= amt.abs();
-        }
-      } else {
-        final linkedRf = _sumLinkedRefunds(r, recordsById, cardId);
-        final net = amt - linkedRf;
-        if (r.type == RecordType.expense) {
-          if (net > BigInt.zero) {
-            cExtra += net;
-          } else if (net < BigInt.zero) {
-            dOffset += -net;
-          }
-          if (linkedRf > BigInt.zero) {
-            eParentRf += linkedRf;
-          }
-        } else {
-          if (net > BigInt.zero) {
-            dOffset += net;
-          } else if (net < BigInt.zero) {
-            cExtra += -net;
-          }
-          if (linkedRf > BigInt.zero) {
-            eParentRf -= linkedRf;
-          }
-        }
-      }
-      continue;
-    }
-
-    // Standard spending / income.
-    if (r.type == RecordType.expense || r.type == RecordType.income) {
-      if (isNativeInstallment && r.type == RecordType.expense) {
-        instTotal += amt;
-      }
-      if (amt.isNegative) {
-        if (r.type == RecordType.expense) {
-          bMain -= amt.abs();
-        } else {
-          dOffset -= amt.abs();
-        }
-      } else {
-        final linkedRf = _sumLinkedRefunds(r, recordsById, cardId);
-        final net = amt - linkedRf;
-        if (r.type == RecordType.expense) {
-          if (net >= BigInt.zero) {
-            bMain += net;
-          } else {
-            dOffset += -net;
-          }
-          if (linkedRf > BigInt.zero) {
-            eParentRf += linkedRf;
-          }
-        } else {
-          if (net >= BigInt.zero) {
-            dOffset += net;
-          } else {
-            bMain += -net;
-          }
-          if (linkedRf > BigInt.zero) {
-            eParentRf -= linkedRf;
-          }
-        }
-      }
-    } else if (r.type == RecordType.reimbursable) {
-      final linkedRf = _sumLinkedRefunds(r, recordsById, cardId);
-      final linkedRb = _sumLinkedReimbursements(r, recordsById, cardId);
-      if (linkedRb == BigInt.zero && linkedRf == BigInt.zero) {
-        cExtra += amt.abs();
-      } else {
-        final afterRf = amt - linkedRf;
-        final net = afterRf - linkedRb;
-        if (net > BigInt.zero) {
-          bMain += net;
-        } else if (net < BigInt.zero) {
-          dOffset += -net;
-        }
-        if (linkedRf > BigInt.zero) {
-          eParentRf += linkedRf;
-        }
-        if (linkedRb > BigInt.zero) {
-          gParentRb += linkedRb;
-        }
-      }
-    } else if (r.type == RecordType.installmentPrincipal) {
-      if (isNativeInstallment) {
-        instTotal += amt;
-      }
-      bMain += amt;
-    } else if ((r.type == RecordType.transfer ||
-            r.type == RecordType.lendOut ||
-            r.type == RecordType.repay ||
-            (r.type == RecordType.debtInterest &&
-                r.subType == RecordDirection.expense)) &&
-        r.fromAssetId == cardId) {
-      cExtra += amt.abs();
-    } else if ((r.type == RecordType.borrowIn ||
-            r.type == RecordType.collect ||
-            (r.type == RecordType.debtInterest &&
-                r.subType == RecordDirection.income)) &&
-        r.toAssetId == cardId) {
-      dOffset += amt.abs();
-    } else if ((r.type == RecordType.borrowIn ||
-            r.type == RecordType.collect) &&
-        r.fromAssetId == cardId) {
-      cExtra += amt.abs();
-    } else {
-      if (r.subType == RecordDirection.expense) {
-        bMain += amt.abs();
-      } else if (r.subType == RecordDirection.income) {
-        dOffset += amt.abs();
-      }
-    }
-  }
-
-  // Formula: max(0, B_main + C_extra - D_offset + E_parentRf - F_childRf + G_parentRb - H_childRb)
-  final normalFormula =
-      bMain + cExtra - dOffset + eParentRf - fChildRf + gParentRb - hChildRb;
-  final statementAmount = normalFormula > BigInt.zero
-      ? normalFormula
-      : BigInt.zero;
-  final effectiveInst = instTotal > BigInt.zero ? instTotal : BigInt.zero;
-
-  // Under P-02 docs/modules/credit-account.md R3: installment is properly broken out from statementAmount
-  // without double deduction: normal spending (585) + installment (60) = total statement (645).
-  final normalAmount = statementAmount >= effectiveInst
-      ? statementAmount - effectiveInst
-      : BigInt.zero;
-
-  return (
-    statementAmount: statementAmount,
-    installmentAmount: effectiveInst,
-    normalAmount: normalAmount,
-    billCount: count,
-  );
-}
-
-/// A statement card presentation item after debt pool allocation (R4).
-final class CreditStatementItem {
-  const CreditStatementItem({
-    required this.period,
-    required this.statementAmount,
-    required this.installmentAmount,
-    required this.normalAmount,
-    required this.remainingAmount,
-    required this.repaidAmount,
-    required this.billCount,
-    required this.isIssued,
-  });
-
-  final CreditStatementPeriod period;
-  final BigInt statementAmount;
-  final BigInt installmentAmount;
-  final BigInt normalAmount;
-  final BigInt remainingAmount;
-  final BigInt repaidAmount;
-  final int billCount;
-  final bool isIssued;
-
-  bool get isPaidOff =>
-      statementAmount > BigInt.zero && remainingAmount == BigInt.zero;
-}
-
-/// Computes all credit statement items for [selectedYear] using the newest-first
-/// debt pool allocation (docs/modules/credit-account.md R4).
+/// Computes all credit statement items for [selectedYear] using the card's
+/// configured [CreditInfo.allocationMode] (`newestFirst` or `fifo`) (R4).
 List<CreditStatementItem> calculateCreditStatements({
   required CreditInfo creditInfo,
   required BigInt cardBalanceMinor,
@@ -717,85 +91,19 @@ List<CreditStatementItem> calculateCreditStatements({
   required int cardId,
   required int selectedYear,
   required DateTime today,
+  int? cardCreateDateMs,
 }) {
-  if (!creditInfo.configured) return const [];
-
-  final recordsList = records.toList();
-  final recordsById = {for (final r in recordsList) r.id: r};
-
-  // Determine year range for period construction (docs/modules/credit-account.md R4):
-  // from earliest record year to max(selectedYear, today.year) + 1.
-  var minYear = selectedYear < today.year ? selectedYear : today.year;
-  if (recordsList.isNotEmpty) {
-    for (final r in recordsList) {
-      final y = DateTime.fromMillisecondsSinceEpoch(r.recordTime).year;
-      if (y < minYear) minYear = y;
-    }
-  }
-  final maxYear = (selectedYear > today.year ? selectedYear : today.year) + 1;
-
-  // 1. Construct all periods across the years.
-  final allPeriods = <CreditStatementPeriod>[];
-  for (var y = minYear; y <= maxYear; y++) {
-    for (var m = 1; m <= 12; m++) {
-      allPeriods.add(
-        computePeriod(
-          year: y,
-          month: m,
-          billDay: creditInfo.billDay,
-          repaymentDay: creditInfo.repaymentDay,
-          repaymentDayEnd: creditInfo.repaymentDayEnd,
-          repaymentAfterBillDay: creditInfo.repaymentAfterBillDay,
-          billDayCounted: creditInfo.billDayCounted,
-        ),
-      );
-    }
-  }
-
-  // 2. Calculate statement amounts for each period.
-  final periodStatements = [
-    for (final p in allPeriods)
-      (
-        period: p,
-        amounts: calculatePeriodStatement(
-          period: p,
-          recordsInWindow: recordsList,
-          recordsById: recordsById,
-          cardId: cardId,
-        ),
-      ),
-  ];
-
-  // 3. Newest-first debt pool allocation (docs/modules/credit-account.md R4):
-  // pool = max(0, -balance). Sort all periods by statementDate DESC.
-  var pool = cardBalanceMinor.isNegative ? -cardBalanceMinor : BigInt.zero;
-  periodStatements.sort(
-    (a, b) => b.period.statementDate.compareTo(a.period.statementDate),
+  final all = sharedAllocateAllCreditStatements(
+    creditInfo: creditInfo,
+    cardBalanceMinor: cardBalanceMinor,
+    records: records,
+    cardId: cardId,
+    today: today,
+    minIncludeYear: selectedYear,
+    maxIncludeYear: selectedYear,
+    cardCreateDateMs: cardCreateDateMs,
   );
-
-  final allocated = <CreditStatementItem>[];
-  for (final item in periodStatements) {
-    final stmt = item.amounts.statementAmount;
-    final remaining = pool < stmt ? pool : stmt;
-    final repaid = stmt - remaining;
-    pool -= remaining;
-
-    allocated.add(
-      CreditStatementItem(
-        period: item.period,
-        statementAmount: stmt,
-        installmentAmount: item.amounts.installmentAmount,
-        normalAmount: item.amounts.normalAmount,
-        remainingAmount: remaining,
-        repaidAmount: repaid,
-        billCount: item.amounts.billCount,
-        isIssued: item.period.isIssued(today),
-      ),
-    );
-  }
-
-  // 4. Filter by selectedYear (R4) and sort by periodIndex DESC (newest first).
-  return allocated
+  return all
       .where((item) => item.period.statementDate.year == selectedYear)
       .toList()
     ..sort((a, b) => b.period.periodIndex.compareTo(a.period.periodIndex));
@@ -803,10 +111,6 @@ List<CreditStatementItem> calculateCreditStatements({
 
 /// Whether [item] is an unstarted future statement period with zero activity
 /// as of [today].
-///
-/// Any period whose [CreditStatementPeriod.start] calendar day is on or before
-/// [today] (including the active unissued cycle) or that already contains bills
-/// or non-zero amounts is NOT considered future-empty.
 bool isFutureEmptyCreditStatement(CreditStatementItem item, DateTime today) {
   if (item.isIssued) return false;
   final todayDate = DateTime(today.year, today.month, today.day);
@@ -875,7 +179,6 @@ CreditPendingBannerInfo? findPendingRepaymentBanner({
 }) {
   if (selectedYear != today.year) return null;
 
-  // Filter issued with remaining > 0, sorted by statementDate ASC (earliest first).
   final unpaidIssued =
       statementItems
           .where((i) => i.isIssued && i.remainingAmount > BigInt.zero)
@@ -915,7 +218,6 @@ CreditPendingBannerInfo? findPendingRepaymentBanner({
 }
 
 /// Single card display balance accounting for installments in arrears (R6).
-/// displayBalance = balance - sum(inst.cb && inst.ci ? b + i : ...).
 BigInt calculateCardDisplayBalance(
   BigInt balanceMinor,
   List<UncreditedInstallment>? installments,
@@ -950,19 +252,80 @@ BigInt calculateTotalUncreditedInstallments(
   return total;
 }
 
-/// Shared credit limit group computation result (docs/modules/credit-account.md R6).
+/// Write-side guard ensuring single-level acyclic shared-limit bindings
+/// (`docs/modules/credit-account.md` R6).
+void validateSharedLimitBinding({
+  int? selfId,
+  required int? targetPrimaryId,
+  int? previousPrimaryId,
+  required Iterable<SharedTopologyNode> allAssets,
+}) {
+  if (targetPrimaryId == null) return;
+  if (targetPrimaryId <= 0) {
+    throw const Failure(FailureCode.validation, '共享额度主卡须为有效的信用账户');
+  }
+  if (selfId != null && targetPrimaryId == selfId) {
+    throw const Failure(FailureCode.validation, '不能将当前账户设为自身的共享主卡');
+  }
+  final list = allAssets.toList(growable: false);
+  if (selfId != null &&
+      list.any(
+        (c) =>
+            c.id != selfId &&
+            c.type == AssetType.credit &&
+            c.sharedLimitAssetId == selfId,
+      )) {
+    throw const Failure(FailureCode.validation, '当前账户下已绑定附属卡，不能再绑定其他主卡');
+  }
+  final primary = list.where((c) => c.id == targetPrimaryId).firstOrNull;
+  if (primary == null || primary.type != AssetType.credit) {
+    throw const Failure(FailureCode.validation, '共享额度主卡须为有效的信用账户');
+  }
+  if (primary.sharedLimitAssetId != null) {
+    throw const Failure(FailureCode.validation, '所选账户自身为附属卡，不能作为共享额度主卡');
+  }
+  if (targetPrimaryId != previousPrimaryId &&
+      primary.status != AssetStatus.active) {
+    throw const Failure(FailureCode.validation, '不能绑定已隐藏或已结清的信用账户为主卡');
+  }
+}
+
+/// Shared credit limit group computation result (`docs/modules/credit-account.md` R6).
 final class SharedLimitResult {
   const SharedLimitResult({
+    this.primaryCardId = 0,
+    this.primaryCurrency = 'CNY',
+    this.memberIds = const <int>[],
     required this.effectiveTotalLimit,
     required this.usableLimit,
     required this.groupDisplayBalance,
+    BigInt? targetEffectiveTotalLimit,
+    BigInt? targetUsableLimit,
     required this.isShared,
     required this.isPrimary,
-  });
+  }) : targetEffectiveTotalLimit =
+           targetEffectiveTotalLimit ?? effectiveTotalLimit,
+       targetUsableLimit = targetUsableLimit ?? usableLimit;
 
+  final int primaryCardId;
+  final String primaryCurrency;
+  final List<int> memberIds;
+
+  /// Pool total credit limit in [primaryCurrency].
   final BigInt effectiveTotalLimit;
+
+  /// Pool remaining usable limit in [primaryCurrency].
   final BigInt usableLimit;
+
+  /// Sum of member display balances converted to [primaryCurrency].
   final BigInt groupDisplayBalance;
+
+  /// Pool total credit limit converted to the queried target card's currency.
+  final BigInt targetEffectiveTotalLimit;
+
+  /// Pool remaining usable limit converted to the queried target card's currency.
+  final BigInt targetUsableLimit;
+
   final bool isShared;
   final bool isPrimary;
 }
@@ -988,7 +351,8 @@ final class SharedGroupCard {
   final AssetExtra? extraInfo;
 }
 
-/// Computes shared limit for [targetCard] across [allCards] (docs/modules/credit-account.md R6).
+/// Computes shared limit for [targetCard] across [allCards]
+/// (`docs/modules/credit-account.md` R6).
 SharedLimitResult calculateSharedLimit({
   required SharedGroupCard targetCard,
   required List<SharedGroupCard> allCards,
@@ -997,29 +361,40 @@ SharedLimitResult calculateSharedLimit({
 }) {
   final targetInfo = targetCard.creditInfo;
   final sharedParentId = targetInfo.sharedLimitAssetId;
+  final targetCurrency = normalizeCurrency(targetCard.currency) ?? 'CNY';
 
-  // Find primary card.
   SharedGroupCard primary;
   bool isShared = false;
   bool isPrimary = false;
 
-  if (sharedParentId != null && sharedParentId > 0) {
-    // Target is a secondary card.
+  if (sharedParentId != null &&
+      sharedParentId > 0 &&
+      sharedParentId != targetCard.id) {
     final found = allCards.where((c) => c.id == sharedParentId).firstOrNull;
-    if (found != null) {
+    if (found != null &&
+        found.id != targetCard.id &&
+        found.creditInfo.sharedLimitAssetId == null) {
       primary = found;
       isShared = true;
       isPrimary = false;
     } else {
-      // Primary card broken/not found: fallback gracefully.
+      // Broken link, self-loop, or multi-hop/cyclic secondary target: fall back
+      // safely to single-card independent limit.
       primary = targetCard;
       isShared = false;
       isPrimary = true;
     }
+  } else if (sharedParentId != null) {
+    primary = targetCard;
+    isShared = false;
+    isPrimary = true;
   } else {
-    // Check if other cards point to targetCard.
     final secondaries = allCards
-        .where((c) => c.creditInfo.sharedLimitAssetId == targetCard.id)
+        .where(
+          (c) =>
+              c.id != targetCard.id &&
+              c.creditInfo.sharedLimitAssetId == targetCard.id,
+        )
         .toList();
     if (secondaries.isNotEmpty) {
       primary = targetCard;
@@ -1032,11 +407,6 @@ SharedLimitResult calculateSharedLimit({
     }
   }
 
-  // Effective total limit comes from primary card's limit + active temp limits.
-  final primaryActiveTemp =
-      primary.extraInfo?.activeTempAmount(nowMs) ?? BigInt.zero;
-  final effectiveTotalLimit = primary.initMoneyMinor + primaryActiveTemp;
-
   if (!isShared) {
     final targetActiveTemp =
         targetCard.extraInfo?.activeTempAmount(nowMs) ?? BigInt.zero;
@@ -1045,24 +415,37 @@ SharedLimitResult calculateSharedLimit({
       targetCard.balanceMinor,
       targetCard.creditInfo.installments,
     );
+    final singleUsable = singleEffectiveLimit + dispBal;
     return SharedLimitResult(
+      primaryCardId: targetCard.id,
+      primaryCurrency: targetCurrency,
+      memberIds: <int>[targetCard.id],
       effectiveTotalLimit: singleEffectiveLimit,
-      usableLimit: singleEffectiveLimit + dispBal,
+      usableLimit: singleUsable,
       groupDisplayBalance: dispBal,
+      targetEffectiveTotalLimit: singleEffectiveLimit,
+      targetUsableLimit: singleUsable,
       isShared: false,
       isPrimary: true,
     );
   }
 
-  // Find all group members: primary + secondary cards (including hidden cards docs/modules/credit-account.md R6).
-  final groupMembers = allCards
-      .where(
-        (c) =>
-            c.id == primary.id || c.creditInfo.sharedLimitAssetId == primary.id,
-      )
-      .toList();
+  final primaryActiveTemp =
+      primary.extraInfo?.activeTempAmount(nowMs) ?? BigInt.zero;
+  final effectiveTotalLimit = primary.initMoneyMinor + primaryActiveTemp;
 
-  final baseCurrency = primary.currency ?? 'CNY';
+  // Include primary first, then all direct supplementary cards (including hidden cards, R6).
+  final seenIds = <int>{primary.id};
+  final groupMembers = <SharedGroupCard>[primary];
+  for (final c in allCards) {
+    if (c.id != primary.id &&
+        c.creditInfo.sharedLimitAssetId == primary.id &&
+        seenIds.add(c.id)) {
+      groupMembers.add(c);
+    }
+  }
+
+  final primaryCurrency = normalizeCurrency(primary.currency) ?? 'CNY';
   var groupDisplayBalance = BigInt.zero;
 
   for (final card in groupMembers) {
@@ -1070,9 +453,10 @@ SharedLimitResult calculateSharedLimit({
       card.balanceMinor,
       card.creditInfo.installments,
     );
+    final cardCurrency = normalizeCurrency(card.currency) ?? 'CNY';
     final BigInt converted;
-    if (rateTable != null && card.currency != null) {
-      converted = rateTable.convert(dispBal, card.currency, baseCurrency);
+    if (rateTable != null && cardCurrency != primaryCurrency) {
+      converted = rateTable.convert(dispBal, cardCurrency, primaryCurrency);
     } else {
       converted = dispBal;
     }
@@ -1080,11 +464,33 @@ SharedLimitResult calculateSharedLimit({
   }
 
   final usableLimit = effectiveTotalLimit + groupDisplayBalance;
+  final BigInt targetTotalLimit;
+  final BigInt targetUsableLimit;
+  if (rateTable != null && targetCurrency != primaryCurrency) {
+    targetTotalLimit = rateTable.convert(
+      effectiveTotalLimit,
+      primaryCurrency,
+      targetCurrency,
+    );
+    targetUsableLimit = rateTable.convert(
+      usableLimit,
+      primaryCurrency,
+      targetCurrency,
+    );
+  } else {
+    targetTotalLimit = effectiveTotalLimit;
+    targetUsableLimit = usableLimit;
+  }
 
   return SharedLimitResult(
+    primaryCardId: primary.id,
+    primaryCurrency: primaryCurrency,
+    memberIds: List<int>.unmodifiable(groupMembers.map((c) => c.id)),
     effectiveTotalLimit: effectiveTotalLimit,
     usableLimit: usableLimit,
     groupDisplayBalance: groupDisplayBalance,
+    targetEffectiveTotalLimit: targetTotalLimit,
+    targetUsableLimit: targetUsableLimit,
     isShared: true,
     isPrimary: isPrimary,
   );
@@ -1130,4 +536,341 @@ int calculateInterestFreeDays({
   final todayStart = DateTime(today.year, today.month, today.day);
   final dueStart = DateTime(dueDate.year, dueDate.month, dueDate.day);
   return dueStart.difference(todayStart).inDays + 1;
+}
+
+/// Resolves the dynamic set of calendar days (`1..31`) in
+/// `([targetYear], [targetMonth])` that still carry unpaid statement debt for
+/// a single active credit card (`docs/modules/calendar.md` R5,
+/// `docs/modules/credit-account.md` R4/R5).
+Set<int> resolveCalendarPendingRepaymentDays({
+  required String? creditInfo,
+  String? extraInfo,
+  required int cardId,
+  required BigInt cardBalanceMinor,
+  int? cardCreateDateMs,
+  required Iterable<CreditCardRecord> cardRecords,
+  required int targetYear,
+  required int targetMonth,
+  required DateTime today,
+}) {
+  if (cardBalanceMinor >= BigInt.zero) return const <int>{};
+
+  final CreditInfo info;
+  try {
+    info = CreditInfo.parse(creditInfo);
+  } on Failure {
+    return const <int>{};
+  }
+
+  if (!info.hasRepaymentSchedule) {
+    if (!info.configured) {
+      final legacyExtraDays = parseRepaymentDays(
+        extraInfo,
+        targetYear,
+        targetMonth,
+      );
+      return legacyExtraDays.isEmpty
+          ? const <int>{}
+          : Set<int>.of(legacyExtraDays);
+    }
+    return const <int>{};
+  }
+
+  if (!info.configured) {
+    final staticDays = parseRepaymentDays(creditInfo, targetYear, targetMonth);
+    return staticDays.isEmpty ? const <int>{} : Set<int>.of(staticDays);
+  }
+
+  final allocated = allocateAllCreditStatements(
+    creditInfo: info,
+    cardBalanceMinor: cardBalanceMinor,
+    records: cardRecords,
+    cardId: cardId,
+    today: today,
+    minIncludeYear: targetYear - 1,
+    maxIncludeYear: targetYear + 1,
+    cardCreateDateMs: cardCreateDateMs,
+  );
+
+  var sumAllStatement = BigInt.zero;
+  var sumAllRemaining = BigInt.zero;
+  final days = <int>{};
+
+  for (final item in allocated) {
+    sumAllStatement += item.statementAmount;
+    sumAllRemaining += item.remainingAmount;
+    if (item.period.hasRepaymentSchedule &&
+        item.remainingAmount > BigInt.zero &&
+        item.period.dueDate.year == targetYear &&
+        item.period.dueDate.month == targetMonth) {
+      days.add(item.period.dueDate.day);
+    }
+  }
+
+  if (info.allocationMode == CreditDebtAllocationMode.newestFirst) {
+    if (sumAllStatement == BigInt.zero) {
+      return Set<int>.of(
+        parseRepaymentDays(creditInfo, targetYear, targetMonth),
+      );
+    }
+    if (sumAllRemaining < -cardBalanceMinor) {
+      final active = currentCreditPeriodForToday(
+        creditInfo: info,
+        today: today,
+      );
+      final targetYm = targetYear * 12 + targetMonth;
+      final todayYm = today.year * 12 + today.month;
+      final activeDueYm = active.dueDate.year * 12 + active.dueDate.month;
+      if (targetYm >= todayYm && targetYm <= activeDueYm) {
+        days.addAll(parseRepaymentDays(creditInfo, targetYear, targetMonth));
+      }
+    }
+  }
+
+  return days;
+}
+
+/// Pure evaluation snapshot of a credit card's annual fee progress
+/// (`docs/modules/credit-account.md` R8, zero `double`).
+final class AnnualFeeProgress {
+  const AnnualFeeProgress({
+    required this.config,
+    required this.cycleStart,
+    required this.cycleEnd,
+    required this.nextFeeDate,
+    required this.swipedCount,
+    required this.swipedAmountMinor,
+    required this.isWaived,
+    required this.remainingCount,
+    required this.remainingAmountMinor,
+    required this.progressBasisPoints,
+  });
+
+  final AnnualFeeConfig config;
+  final DateTime cycleStart;
+  final DateTime cycleEnd;
+  final DateTime nextFeeDate;
+  final int swipedCount;
+  final BigInt swipedAmountMinor;
+  final bool isWaived;
+  final int remainingCount;
+  final BigInt remainingAmountMinor;
+
+  /// Integer basis points in `0..10000` (`10000` == 100%).
+  final int progressBasisPoints;
+}
+
+int _clampProgressBasisPoints(BigInt numerator, BigInt denominator) {
+  if (denominator <= BigInt.zero || numerator <= BigInt.zero) return 0;
+  if (numerator >= denominator) return 10000;
+  final bps = ((numerator * BigInt.from(10000)) ~/ denominator).toInt();
+  if (bps <= 0) return 0;
+  return bps >= 10000 ? 9999 : bps;
+}
+
+/// Evaluates conservative bank-aligned annual fee waiver progress for [cardId]
+/// (`docs/modules/credit-account.md` R8, zero `double`).
+AnnualFeeProgress evaluateAnnualFeeProgress({
+  required AnnualFeeConfig config,
+  required int cardId,
+  required Iterable<CreditCardRecord> allCardRecords,
+  Iterable<({int assetId, int startDateMs, BigInt principalMinor})>
+      cardInstallments =
+      const [],
+  required DateTime today,
+}) {
+  final today0 = DateTime(today.year, today.month, today.day);
+  DateTime anniversaryInYear(int year) => DateTime(
+    year,
+    config.cycleMonth,
+    anchorDay(year, config.cycleMonth, config.cycleDay),
+  );
+
+  final thisYearStart = anniversaryInYear(today0.year);
+  final DateTime cycleStart;
+  final DateTime nextFeeDate;
+  if (!today0.isBefore(thisYearStart)) {
+    cycleStart = thisYearStart;
+    nextFeeDate = anniversaryInYear(today0.year + 1);
+  } else {
+    cycleStart = anniversaryInYear(today0.year - 1);
+    nextFeeDate = thisYearStart;
+  }
+  final cycleEnd = DateTime(
+    nextFeeDate.year,
+    nextFeeDate.month,
+    nextFeeDate.day - 1,
+  );
+
+  final cycleStartMs = DateTime(
+    cycleStart.year,
+    cycleStart.month,
+    cycleStart.day,
+    0,
+    0,
+    0,
+    0,
+  ).millisecondsSinceEpoch;
+  final cycleEndMs = DateTime(
+    cycleEnd.year,
+    cycleEnd.month,
+    cycleEnd.day,
+    23,
+    59,
+    59,
+    999,
+  ).millisecondsSinceEpoch;
+
+  final recordsList = allCardRecords.toList(growable: false);
+  final recordsById = <String, CreditCardRecord>{
+    for (final r in recordsList) r.id: r,
+  };
+
+  BigInt sumMerchantRefunds(CreditCardRecord parent) {
+    final links = parent.relations?.refunds?.children;
+    if (links == null || links.isEmpty) return BigInt.zero;
+    var sum = BigInt.zero;
+    for (final link in links) {
+      final child = recordsById[link.billId];
+      if (child != null &&
+          (child.assetId == cardId ||
+              child.fromAssetId == cardId ||
+              child.toAssetId == cardId)) {
+        sum += child.amountForCard(cardId).abs();
+      } else {
+        sum += link.amount.abs();
+      }
+    }
+    return sum;
+  }
+
+  var swipedCount = 0;
+  var swipedAmountMinor = BigInt.zero;
+
+  for (final r in recordsList) {
+    if (r.recordTime < cycleStartMs || r.recordTime > cycleEndMs) continue;
+
+    final isNativeInstallment =
+        r.installment != null && r.installment!.trim().isNotEmpty;
+    final hasRefundOrigin =
+        r.relations?.refunds?.originId != null &&
+        r.relations!.refunds!.originId!.trim().isNotEmpty;
+
+    if (r.type == RecordType.expense && r.assetId == cardId) {
+      if (isNativeInstallment || hasRefundOrigin) continue;
+      final amt = r.amountForCard(cardId);
+      if (amt < BigInt.zero) {
+        swipedAmountMinor -= amt.abs();
+      } else if (amt > BigInt.zero) {
+        final net = amt - sumMerchantRefunds(r);
+        if (net > BigInt.zero) {
+          swipedCount += 1;
+          swipedAmountMinor += net;
+        }
+      }
+      continue;
+    }
+
+    if (r.type == RecordType.reimbursable) {
+      final payerId = (r.fromAssetId != null && r.fromAssetId != noRef)
+          ? r.fromAssetId
+          : r.assetId;
+      if (payerId != cardId) continue;
+      final amt = r.amountForCard(cardId).abs();
+      final net = amt - sumMerchantRefunds(r);
+      if (net > BigInt.zero) {
+        swipedCount += 1;
+        swipedAmountMinor += net;
+      }
+      continue;
+    }
+  }
+
+  for (final inst in cardInstallments) {
+    if (inst.assetId != cardId) continue;
+    if (inst.startDateMs < cycleStartMs || inst.startDateMs > cycleEndMs) {
+      continue;
+    }
+    if (inst.principalMinor > BigInt.zero) {
+      swipedCount += 1;
+      swipedAmountMinor += inst.principalMinor;
+    }
+  }
+
+  if (swipedAmountMinor < BigInt.zero) {
+    swipedAmountMinor = BigInt.zero;
+  }
+
+  bool isWaived;
+  int remainingCount;
+  BigInt remainingAmountMinor;
+  int progressBasisPoints;
+
+  switch (config.rule) {
+    case AnnualFeeWaiverRule.count:
+      isWaived = config.targetCount > 0 && swipedCount >= config.targetCount;
+      remainingCount = swipedCount >= config.targetCount
+          ? 0
+          : config.targetCount - swipedCount;
+      remainingAmountMinor = BigInt.zero;
+      progressBasisPoints = _clampProgressBasisPoints(
+        BigInt.from(swipedCount),
+        BigInt.from(config.targetCount),
+      );
+    case AnnualFeeWaiverRule.amount:
+      isWaived =
+          config.targetAmountMinor > BigInt.zero &&
+          swipedAmountMinor >= config.targetAmountMinor;
+      remainingCount = 0;
+      remainingAmountMinor = swipedAmountMinor >= config.targetAmountMinor
+          ? BigInt.zero
+          : config.targetAmountMinor - swipedAmountMinor;
+      progressBasisPoints = _clampProgressBasisPoints(
+        swipedAmountMinor,
+        config.targetAmountMinor,
+      );
+    case AnnualFeeWaiverRule.either:
+      final countMet =
+          config.targetCount > 0 && swipedCount >= config.targetCount;
+      final amountMet =
+          config.targetAmountMinor > BigInt.zero &&
+          swipedAmountMinor >= config.targetAmountMinor;
+      isWaived = countMet || amountMet;
+      remainingCount = isWaived || swipedCount >= config.targetCount
+          ? 0
+          : config.targetCount - swipedCount;
+      remainingAmountMinor =
+          isWaived || swipedAmountMinor >= config.targetAmountMinor
+          ? BigInt.zero
+          : config.targetAmountMinor - swipedAmountMinor;
+      final countBps = _clampProgressBasisPoints(
+        BigInt.from(swipedCount),
+        BigInt.from(config.targetCount),
+      );
+      final amountBps = _clampProgressBasisPoints(
+        swipedAmountMinor,
+        config.targetAmountMinor,
+      );
+      progressBasisPoints = isWaived
+          ? 10000
+          : (countBps > amountBps ? countBps : amountBps);
+    case AnnualFeeWaiverRule.rigid:
+      isWaived = false;
+      remainingCount = 0;
+      remainingAmountMinor = BigInt.zero;
+      progressBasisPoints = 0;
+  }
+
+  return AnnualFeeProgress(
+    config: config,
+    cycleStart: cycleStart,
+    cycleEnd: cycleEnd,
+    nextFeeDate: nextFeeDate,
+    swipedCount: swipedCount,
+    swipedAmountMinor: swipedAmountMinor,
+    isWaived: isWaived,
+    remainingCount: remainingCount,
+    remainingAmountMinor: remainingAmountMinor,
+    progressBasisPoints: progressBasisPoints,
+  );
 }

@@ -15,7 +15,9 @@ import 'package:tallyisle/data/catalog/catalog_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/data/settings/app_settings_service.dart';
+import 'package:tallyisle/domain/ledger/asset_json.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/app_settings_rules.dart';
 import 'package:tallyisle/domain/rules/billing_period.dart';
 import 'package:tallyisle/domain/rules/budget_rules.dart';
 import 'package:tallyisle/features/calendar/calendar_page.dart';
@@ -1108,6 +1110,206 @@ void main() {
       expect(find.text('2026年3月3日 周二'), findsOneWidget);
 
       await cleanUp();
+    },
+  );
+
+  testWidgets(
+    'CalendarPage dynamic "还" badge clears immediately on FIFO cross-period refund/repayment payoff with zero overflow at 360x640@1.35x and 1280x800',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final ledger = LedgerService(db);
+      final settingsSvc = AppSettingsService(db);
+
+      addTearDown(() async {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        await db.close();
+      });
+
+      await tester.runAsync(
+        () => settingsSvc.saveSettings(
+          commandId: 'cmd-cal-fifo-lunar-on',
+          settings: AppSettings.defaults.copyWith(showCalendarLunar: true),
+        ),
+      );
+
+      final now = DateTime.now();
+      // Choose billDay before today (or previous month) and dueDay in a deterministic month:
+      // Use billDay = 5, repaymentDay = 25, alloc_mode = 'fifo'.
+      // Statement closing on 5th of targetMonth has dueDate = 25th of targetMonth!
+      // Pick targetMonth = previous month so its statement on the 5th is GUARANTEED already issued!
+      final issuedStmtMonth = DateTime(now.year, now.month - 1, 1);
+      final targetYear = issuedStmtMonth.year;
+      final targetMonth = issuedStmtMonth.month;
+      final monthOffset =
+          (targetYear - now.year) * 12 + (targetMonth - now.month);
+
+      final fifoInfo = CreditInfo()
+        ..billDay = 5
+        ..repaymentDay = 25
+        ..billDayCounted = true
+        ..allocationMode = CreditDebtAllocationMode.fifo;
+      final cardId = (await tester.runAsync(
+        () => ledger.createAsset(
+          commandId: 'cmd-cal-fifo-card',
+          name: '日历动态还字卡',
+          type: AssetType.credit,
+          limit: Money.parse('20000.00'),
+          initial: Money.zero(),
+          creditInfo: fifoInfo.encode(),
+        ),
+      ))!;
+
+      // 1. Record 1000.00 expense inside issued statement (targetMonth day 3)
+      //    + 400.00 new spending AFTER statement closed (targetMonth day 12, next cycle)
+      await tester.runAsync(
+        () => ledger.saveRecord(
+          commandId: 'cmd-cal-fifo-issued-exp',
+          draft: RecordDraft(
+            bookId: 1,
+            type: RecordType.expense,
+            money: Money.parse('1000.00'),
+            assetId: cardId,
+            recordTime: DateTime(
+              targetYear,
+              targetMonth,
+              3,
+              12,
+            ).millisecondsSinceEpoch,
+            categoryId: 1,
+            remark: '已出账消费',
+          ),
+        ),
+      );
+      await tester.runAsync(
+        () => ledger.saveRecord(
+          commandId: 'cmd-cal-fifo-next-exp',
+          draft: RecordDraft(
+            bookId: 1,
+            type: RecordType.expense,
+            money: Money.parse('400.00'),
+            assetId: cardId,
+            recordTime: DateTime(
+              targetYear,
+              targetMonth,
+              12,
+              12,
+            ).millisecondsSinceEpoch,
+            categoryId: 1,
+            remark: '下期消费',
+          ),
+        ),
+      );
+
+      late ProviderContainer container;
+      Widget buildApp({required bool isDesktop, required double textScale}) {
+        return ProviderScope(
+          key: ValueKey('cal-fifo-$isDesktop-$textScale'),
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: Consumer(
+            builder: (context, ref, _) {
+              container = ProviderScope.containerOf(context, listen: false);
+              return MaterialApp(
+                localizationsDelegates: const [
+                  GlobalMaterialLocalizations.delegate,
+                  GlobalWidgetsLocalizations.delegate,
+                  GlobalCupertinoLocalizations.delegate,
+                ],
+                supportedLocales: const [Locale('zh', 'CN')],
+                theme: ThemeData(
+                  useMaterial3: true,
+                  platform: isDesktop
+                      ? TargetPlatform.linux
+                      : TargetPlatform.android,
+                ),
+                builder: (context, child) => MediaQuery(
+                  data: MediaQuery.of(
+                    context,
+                  ).copyWith(textScaler: TextScaler.linear(textScale)),
+                  child: child!,
+                ),
+                home: const CalendarPage(),
+              );
+            },
+          ),
+        );
+      }
+
+      // Check 360x640 @ 1.35x: day 25 shows "还" badge with zero overflow
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      await tester.pumpWidget(buildApp(isDesktop: false, textScale: 1.35));
+      await _settle(tester);
+      container
+          .read(calendarMonthOffsetProvider.notifier)
+          .setOffset(monthOffset);
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('calendar-cell-25')),
+          matching: find.text('还'),
+        ),
+        findsOneWidget,
+      );
+
+      // Now repay 1000.00 into card on day 18 (clearing the issued 1000.00 statement under FIFO while -400.00 remains on card!)
+      final cashId = (await tester.runAsync(
+        () => ledger.createAsset(
+          commandId: 'cmd-cal-fifo-bank',
+          name: '还款储蓄卡',
+          initial: Money.parse('5000.00'),
+        ),
+      ))!;
+      await tester.runAsync(
+        () => ledger.saveRecord(
+          commandId: 'cmd-cal-fifo-repay-1000',
+          draft: RecordDraft(
+            bookId: 1,
+            type: RecordType.transfer,
+            money: Money.parse('1000.00'),
+            fromAssetId: cashId,
+            toAssetId: cardId,
+            recordTime: DateTime(
+              targetYear,
+              targetMonth,
+              18,
+              12,
+            ).millisecondsSinceEpoch,
+            remark: '还清上期已出账单',
+          ),
+        ),
+      );
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      // Dynamic "还" badge on day 25 vanishes immediately even though card still has -400.00 unissued debt!
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('calendar-cell-25')),
+          matching: find.text('还'),
+        ),
+        findsNothing,
+      );
+
+      // Also verify 1280x800 desktop split view renders cleanly with zero overflow
+      tester.view.physicalSize = const Size(1280, 800);
+      await tester.pumpWidget(buildApp(isDesktop: true, textScale: 1.0));
+      await _settle(tester);
+      container
+          .read(calendarMonthOffsetProvider.notifier)
+          .setOffset(monthOffset);
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('calendar-cell-25')),
+          matching: find.text('还'),
+        ),
+        findsNothing,
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 1));
     },
   );
 }

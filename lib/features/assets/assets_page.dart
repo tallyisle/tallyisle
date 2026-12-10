@@ -777,10 +777,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                   ? ref.watch(creditCardListSummaryProvider(a))
                   : null;
               var hideSharedLimit = effectiveHidden;
-              if (!hideSharedLimit &&
-                  a.type == AssetType.credit &&
-                  creditSummary != null &&
-                  creditSummary.isSharedLimit) {
+              if (!hideSharedLimit && a.type == AssetType.credit) {
                 final allCardsAsync = ref.watch(allCreditCardsProvider);
                 if (ref.exists(databaseProvider) &&
                     !allCardsAsync.hasValue &&
@@ -1532,6 +1529,8 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                               pickCustomImageBytes: widget.pickCustomImageBytes,
                               onDeleted: () =>
                                   setState(() => _selectedAssetId = null),
+                              onSelectAsset: (nextId) =>
+                                  setState(() => _selectedAssetId = nextId),
                             ),
                     ),
                   ),

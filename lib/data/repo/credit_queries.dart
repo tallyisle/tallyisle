@@ -39,4 +39,37 @@ final class CreditQueries {
           ]))
         .watch();
   }
+
+  /// Reactive stream of all records touching any credit account (`type == 6`),
+  /// avoiding per-card/per-month N+1 queries on `/calendar`.
+  Stream<List<LedgerRecord>> watchAllCreditCardRecords() {
+    final creditIdsQuery = db.selectOnly(db.assets)
+      ..addColumns([db.assets.id])
+      ..where(db.assets.type.equals(AssetType.credit));
+    final query = db.select(db.records)
+      ..where(
+        (t) =>
+            t.assetId.isInQuery(creditIdsQuery) |
+            t.fromAssetId.isInQuery(creditIdsQuery) |
+            t.toAssetId.isInQuery(creditIdsQuery),
+      )
+      ..orderBy([
+        (t) => OrderingTerm.desc(t.recordTime),
+        (t) => OrderingTerm.desc(t.createDate),
+        (t) => OrderingTerm.desc(t.recordId),
+      ]);
+    return query.watch();
+  }
+
+  /// Reactive stream of native installment plans bound to [cardId]
+  /// (`docs/modules/credit-account.md` R8 annual fee progress).
+  Stream<List<Installment>> watchCardInstallments(int cardId) {
+    return (db.select(db.installments)
+          ..where((t) => t.assetId.equals(cardId))
+          ..orderBy([
+            (t) => OrderingTerm.desc(t.startDate),
+            (t) => OrderingTerm.desc(t.id),
+          ]))
+        .watch();
+  }
 }

@@ -15,8 +15,10 @@ import '../../domain/rules/asset_overview.dart'
     show
         AssetListDisplayPrefs,
         RateTable,
+        SharedTopologyNode,
         normalizeCurrency,
         prefKeyAssetListDisplayPrefs;
+import '../../domain/rules/credit_cycle.dart' show validateSharedLimitBinding;
 import '../../domain/rules/auto_map_rules.dart'
     show AutoMapInfo, autoMapConfigKey, isAutoMapRuleKey;
 import '../../domain/rules/batch_edit_rules.dart'
@@ -843,6 +845,14 @@ final class LedgerService {
         if (limit != null && limit.isNegative) {
           throw const Failure(FailureCode.validation, '额度不能为负数');
         }
+        if (type == AssetType.credit) {
+          await _validateCreditAssetPayloadInTx(
+            selfId: null,
+            creditInfoRaw: creditInfo,
+            extraInfoRaw: extraInfo,
+            previousPrimaryId: null,
+          );
+        }
         final minSort = await db
             .customSelect('SELECT COALESCE(MIN(sort), 0) AS s FROM asset')
             .getSingle();
@@ -923,6 +933,22 @@ final class LedgerService {
       final trimmed = _assetName(name);
       if (limit != null && limit.isNegative) {
         throw const Failure(FailureCode.validation, '额度不能为负数');
+      }
+      if (asset.type == AssetType.credit) {
+        int? previousPrimaryId;
+        try {
+          previousPrimaryId = CreditInfo.parse(
+            asset.creditInfo,
+          ).sharedLimitAssetId;
+        } on Failure {
+          previousPrimaryId = null;
+        }
+        await _validateCreditAssetPayloadInTx(
+          selfId: assetId,
+          creditInfoRaw: creditInfo,
+          extraInfoRaw: extraInfo,
+          previousPrimaryId: previousPrimaryId,
+        );
       }
       final oldCurrency = normalizeCurrency(asset.currency) ?? baseCurrency;
       final nextNormalizedCurrency = normalizeCurrency(currency);
@@ -1080,19 +1106,85 @@ final class LedgerService {
     }
   }
 
+  Future<void> _validateCreditAssetPayloadInTx({
+    required int? selfId,
+    required String? creditInfoRaw,
+    required String? extraInfoRaw,
+    required int? previousPrimaryId,
+  }) async {
+    int? targetPrimaryId;
+    if (creditInfoRaw != null && creditInfoRaw.trim().isNotEmpty) {
+      final parsedCi = CreditInfo.parse(creditInfoRaw);
+      parsedCi.allocationMode;
+      targetPrimaryId = parsedCi.sharedLimitAssetId;
+    }
+    if (extraInfoRaw != null && extraInfoRaw.trim().isNotEmpty) {
+      AssetExtra.parse(extraInfoRaw).annualFee;
+    }
+    if (targetPrimaryId != null) {
+      final allAssets = await db.select(db.assets).get();
+      validateSharedLimitBinding(
+        selfId: selfId,
+        targetPrimaryId: targetPrimaryId,
+        previousPrimaryId: previousPrimaryId,
+        allAssets: <SharedTopologyNode>[
+          for (final a in allAssets)
+            SharedTopologyNode(
+              id: a.id,
+              type: a.type,
+              status: a.status,
+              sharedLimitAssetId: () {
+                if (a.creditInfo == null || a.creditInfo!.trim().isEmpty) {
+                  return null;
+                }
+                try {
+                  return CreditInfo.parse(a.creditInfo).sharedLimitAssetId;
+                } on Failure {
+                  return null;
+                }
+              }(),
+            ),
+        ],
+      );
+    }
+  }
+
   /// Sets `asset.status` (0 active / 1 hidden / 2 settled).
   Future<void> setAssetStatus({
     required String commandId,
     required int assetId,
     required int status,
   }) => _command(commandId, ['set-asset-status-v1', assetId, status], () async {
-    await _asset(assetId);
+    final asset = await _asset(assetId);
     if (!const {
       AssetStatus.active,
       AssetStatus.hidden,
       AssetStatus.settled,
     }.contains(status)) {
       throw const Failure(FailureCode.validation, '账户状态无效');
+    }
+    if (status != AssetStatus.active && asset.type == AssetType.credit) {
+      final activeCreditPeers =
+          await (db.select(db.assets)..where(
+                (t) =>
+                    t.type.equals(AssetType.credit) &
+                    t.status.equals(AssetStatus.active) &
+                    t.id.isNotValue(assetId),
+              ))
+              .get();
+      for (final other in activeCreditPeers) {
+        try {
+          if (CreditInfo.parse(other.creditInfo).sharedLimitAssetId ==
+              assetId) {
+            throw const Failure(
+              FailureCode.validation,
+              '该主卡下仍有使用中的共享额度附属卡，请先解绑或归档附属卡',
+            );
+          }
+        } on Failure catch (e) {
+          if (e.code == FailureCode.validation) rethrow;
+        }
+      }
     }
     await (db.update(db.assets)..where((t) => t.id.equals(assetId))).write(
       AssetsCompanion(status: Value(status)),
