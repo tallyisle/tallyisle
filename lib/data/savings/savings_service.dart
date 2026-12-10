@@ -47,6 +47,7 @@ final class SavingsPlanDraft {
     this.incrementalMinor,
     this.customPlanMoneyMinor,
     this.autoPlan = false,
+    this.pauseOnLowBalance = false,
     this.fromAssetId = noRef,
     this.toAssetId = noRef,
     this.bookId = noRef,
@@ -64,6 +65,7 @@ final class SavingsPlanDraft {
   final BigInt? incrementalMinor;
   final BigInt? customPlanMoneyMinor;
   final bool autoPlan;
+  final bool pauseOnLowBalance;
   final int fromAssetId;
   final int toAssetId;
   final int bookId;
@@ -81,6 +83,7 @@ final class SavingsPlanDraft {
     incrementalMinor?.toString(),
     customPlanMoneyMinor?.toString(),
     autoPlan,
+    pauseOnLowBalance,
     fromAssetId,
     toAssetId,
     bookId,
@@ -95,6 +98,7 @@ final class AutoSaveResult {
     required this.createdRecordCount,
     required this.archivedPlanIds,
     required this.haltedPlanIds,
+    this.pausedLowBalancePlanIds = const <int>[],
   });
 
   final int createdRecordCount;
@@ -103,6 +107,10 @@ final class AutoSaveResult {
   /// Plans halted mid-cycle due to missing or non-positive foreign exchange rates
   /// (docs/modules/savings-plan.md R5).
   final List<int> haltedPlanIds;
+
+  /// Plans paused on a due slot because `pause_low_bal` is enabled and the
+  /// outgoing funding account balance is lower than the required debit.
+  final List<int> pausedLowBalancePlanIds;
 }
 
 /// Mutating write service for Savings Plans (docs/modules/savings-plan.md R1..R7, ADR-009, ADR-012).
@@ -358,8 +366,13 @@ final class SavingsService {
         throw const Failure(FailureCode.validation, '金额不能超过 88888888888.00');
       }
 
+      final effectivePauseOnLowBalance =
+          draft.planType != SavingsPlanType.free &&
+          draft.autoPlan &&
+          draft.pauseOnLowBalance;
       final extra = SavingsPlanExtra(
         currency: planCurrency,
+        pauseOnLowBalance: effectivePauseOnLowBalance,
         raw: existing == null
             ? null
             : SavingsPlanExtra.parse(existing.extraInfo).raw,
@@ -701,6 +714,7 @@ final class SavingsService {
     var totalCreated = 0;
     final archivedIds = <int>[];
     final haltedIds = <int>[];
+    final pausedLowBalanceIds = <int>[];
 
     for (final candidate in candidates) {
       await guardDatabase(
@@ -779,6 +793,7 @@ final class SavingsService {
           int? nextFutureSlotMs;
           var archivedInLoop = false;
           var haltedOnFx = false;
+          var pausedOnLowBalance = false;
 
           for (final slot in slots) {
             if (slot.date < cursorDate) continue;
@@ -800,12 +815,20 @@ final class SavingsService {
                 fromAssetId: plan.fromAssetId,
                 toAssetId: plan.toAssetId,
                 recordTimeMs: slot.date.startOfDayMs,
+                pauseOnLowBalance: planExtra.pauseOnLowBalance,
               );
             } on Failure {
               // docs/modules/savings-plan.md R5: Missing or invalid foreign exchange rate halts this
               // plan's loop cleanly without corrupting balances or skipping slot.
               haltedOnFx = true;
               haltedIds.add(plan.id);
+              nextFutureSlotMs = slot.date.startOfDayMs;
+              break;
+            }
+
+            if (link.pausedLowBalance) {
+              pausedOnLowBalance = true;
+              pausedLowBalanceIds.add(plan.id);
               nextFutureSlotMs = slot.date.startOfDayMs;
               break;
             }
@@ -853,15 +876,19 @@ final class SavingsService {
           }
 
           if (!archivedInLoop) {
-            if (haltedOnFx) {
-              await (db.update(
-                db.moneySavePlans,
-              )..where((t) => t.id.equals(plan.id))).write(
-                MoneySavePlansCompanion(
-                  savedMoneyMinor: Value(savedMinor),
-                  nextSaveDate: Value(nextFutureSlotMs ?? plan.nextSaveDate),
-                ),
-              );
+            if (haltedOnFx || pausedOnLowBalance) {
+              final targetNextSaveDate = nextFutureSlotMs ?? plan.nextSaveDate;
+              if (savedMinor != plan.savedMoneyMinor ||
+                  targetNextSaveDate != plan.nextSaveDate) {
+                await (db.update(
+                  db.moneySavePlans,
+                )..where((t) => t.id.equals(plan.id))).write(
+                  MoneySavePlansCompanion(
+                    savedMoneyMinor: Value(savedMinor),
+                    nextSaveDate: Value(targetNextSaveDate),
+                  ),
+                );
+              }
             } else if (nextFutureSlotMs != null) {
               await (db.update(
                 db.moneySavePlans,
@@ -892,6 +919,7 @@ final class SavingsService {
       createdRecordCount: totalCreated,
       archivedPlanIds: archivedIds,
       haltedPlanIds: haltedIds,
+      pausedLowBalancePlanIds: pausedLowBalanceIds,
     );
   });
 
@@ -1048,6 +1076,7 @@ final class SavingsService {
       final planExtra = SavingsPlanExtra.parse(plan.extraInfo);
       planExtra.raw.remove('autoBeforeArchive');
       planExtra.raw.remove('autoCursorBeforeArchive');
+      planExtra.raw.remove(SavingsPlanExtra.pauseOnLowBalanceKey);
       await (db.update(
         db.moneySavePlans,
       )..where((t) => t.id.equals(planId))).write(
@@ -1226,6 +1255,7 @@ final class SavingsService {
     required int fromAssetId,
     required int toAssetId,
     required int recordTimeMs,
+    bool pauseOnLowBalance = false,
   }) async {
     if (fromAssetId == noRef ||
         toAssetId == noRef ||
@@ -1265,6 +1295,11 @@ final class SavingsService {
     if (quote.fromMinor > maxKeypadAmountMinor ||
         quote.toMinor > maxKeypadAmountMinor) {
       throw const Failure(FailureCode.validation, '折算金额不能超过 88888888888.00');
+    }
+    if (pauseOnLowBalance &&
+        isSavingsFundingAccountType(fromAsset.type) &&
+        fromAsset.balanceMinor < quote.fromMinor) {
+      return const _TransferLinkResult.pausedLowBalance();
     }
     final recordId = _uuid.v4();
     final extra = RecordExtra()..currency = quote.snapshot;
@@ -1370,14 +1405,22 @@ final class _TransferLinkResult {
     required this.recordId,
     required this.recordedFromId,
     required this.recordedToId,
-  });
+  }) : pausedLowBalance = false;
 
   const _TransferLinkResult.planOnly()
     : recordId = null,
       recordedFromId = noRef,
-      recordedToId = noRef;
+      recordedToId = noRef,
+      pausedLowBalance = false;
+
+  const _TransferLinkResult.pausedLowBalance()
+    : recordId = null,
+      recordedFromId = noRef,
+      recordedToId = noRef,
+      pausedLowBalance = true;
 
   final String? recordId;
   final int recordedFromId;
   final int recordedToId;
+  final bool pausedLowBalance;
 }

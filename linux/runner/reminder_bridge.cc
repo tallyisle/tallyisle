@@ -30,12 +30,14 @@ constexpr const gchar* kTimerFileName = "tallyisle-reminder.timer";
 constexpr const gchar* kDefaultReminderTip = "是时候来记账啦！";
 constexpr const gchar* kDefaultLaunchRoute = "/record/new";
 constexpr gint64 kOnceGraceWindowMs = 24LL * 60LL * 60LL * 1000LL;
+constexpr gint kAllWeekdaysMask = 0x7F;
 
 struct LinuxReminderEntry {
   gint id = 0;
   bool is_once = false;
   gint hour = 20;
   gint minute = 0;
+  gint weekdays_mask = kAllWeekdaysMask;
   gint year = 0;
   gint month = 0;
   gint day = 0;
@@ -46,6 +48,11 @@ struct LinuxReminderEntry {
   std::string body;
   std::string route;
 };
+
+gint normalize_weekdays_mask(gint raw_mask) {
+  const gint masked = raw_mask & kAllWeekdaysMask;
+  return masked == 0 ? kAllWeekdaysMask : masked;
+}
 
 gint64 current_epoch_ms() { return g_get_real_time() / 1000; }
 
@@ -109,7 +116,10 @@ gint64 compute_local_epoch_ms(gint year,
   return g_date_time_to_unix(dt) * 1000LL;
 }
 
-gint64 compute_next_daily_epoch_ms(gint hour, gint minute, gint64 now_ms) {
+gint64 compute_next_daily_epoch_ms(gint hour,
+                                   gint minute,
+                                   gint weekdays_mask,
+                                   gint64 now_ms) {
   g_autoptr(GDateTime) now_dt =
       g_date_time_new_from_unix_local(now_ms / 1000LL);
   if (now_dt == nullptr) {
@@ -121,24 +131,29 @@ gint64 compute_next_daily_epoch_ms(gint hour, gint minute, gint64 now_ms) {
 
   const gint clamped_hour = std::max(0, std::min(23, hour));
   const gint clamped_min = std::max(0, std::min(59, minute));
+  const gint mask = normalize_weekdays_mask(weekdays_mask);
 
-  g_autoptr(GDateTime) today_target = g_date_time_new_local(
-      g_date_time_get_year(now_dt), g_date_time_get_month(now_dt),
-      g_date_time_get_day_of_month(now_dt), clamped_hour, clamped_min, 0.0);
-  if (today_target != nullptr) {
-    const gint64 today_ms = g_date_time_to_unix(today_target) * 1000LL;
-    if (today_ms > now_ms) {
-      return today_ms;
+  for (gint offset = 0; offset <= 7; ++offset) {
+    g_autoptr(GDateTime) day_dt =
+        offset == 0 ? g_date_time_ref(now_dt)
+                    : g_date_time_add_days(now_dt, offset);
+    if (day_dt == nullptr) {
+      continue;
     }
-    g_autoptr(GDateTime) tomorrow = g_date_time_add_days(now_dt, 1);
-    if (tomorrow != nullptr) {
-      g_autoptr(GDateTime) tomorrow_target = g_date_time_new_local(
-          g_date_time_get_year(tomorrow), g_date_time_get_month(tomorrow),
-          g_date_time_get_day_of_month(tomorrow), clamped_hour, clamped_min,
-          0.0);
-      if (tomorrow_target != nullptr) {
-        return g_date_time_to_unix(tomorrow_target) * 1000LL;
-      }
+    g_autoptr(GDateTime) candidate = g_date_time_new_local(
+        g_date_time_get_year(day_dt), g_date_time_get_month(day_dt),
+        g_date_time_get_day_of_month(day_dt), clamped_hour, clamped_min, 0.0);
+    if (candidate == nullptr) {
+      continue;
+    }
+    const gint64 candidate_ms = g_date_time_to_unix(candidate) * 1000LL;
+    if (candidate_ms <= now_ms) {
+      continue;
+    }
+    const gint iso_weekday = g_date_time_get_day_of_week(candidate);
+    if (iso_weekday >= 1 && iso_weekday <= 7 &&
+        ((mask & (1 << (iso_weekday - 1))) != 0)) {
+      return candidate_ms;
     }
   }
   return now_ms + 86400000LL;
@@ -195,6 +210,15 @@ std::vector<LinuxReminderEntry> load_persisted_entries() {
     entry.minute = std::max(
         0, std::min(59, g_key_file_get_integer(key_file, group.c_str(),
                                                "minute", nullptr)));
+    GError* mask_err = nullptr;
+    const gint raw_mask = g_key_file_get_integer(key_file, group.c_str(),
+                                                 "weekdays_mask", &mask_err);
+    if (mask_err != nullptr) {
+      g_clear_error(&mask_err);
+      entry.weekdays_mask = kAllWeekdaysMask;
+    } else {
+      entry.weekdays_mask = normalize_weekdays_mask(raw_mask);
+    }
     entry.year =
         g_key_file_get_integer(key_file, group.c_str(), "year", nullptr);
     entry.month =
@@ -273,6 +297,8 @@ void save_persisted_entries(const std::vector<LinuxReminderEntry>& entries) {
                           entry.is_once ? "once" : "daily");
     g_key_file_set_integer(key_file, group.c_str(), "hour", entry.hour);
     g_key_file_set_integer(key_file, group.c_str(), "minute", entry.minute);
+    g_key_file_set_integer(key_file, group.c_str(), "weekdays_mask",
+                           normalize_weekdays_mask(entry.weekdays_mask));
     g_key_file_set_integer(key_file, group.c_str(), "year", entry.year);
     g_key_file_set_integer(key_file, group.c_str(), "month", entry.month);
     g_key_file_set_integer(key_file, group.c_str(), "day", entry.day);
@@ -333,8 +359,9 @@ gint64 compute_earliest_pending_ms(
     } else {
       candidate = entry.next_fire_ms > now_ms
                       ? entry.next_fire_ms
-                      : compute_next_daily_epoch_ms(entry.hour, entry.minute,
-                                                    now_ms);
+                      : compute_next_daily_epoch_ms(
+                            entry.hour, entry.minute, entry.weekdays_mask,
+                            now_ms);
     }
     if (candidate <= 0) {
       continue;
@@ -652,13 +679,13 @@ void process_and_deliver_due_reminders(bool synchronous_systemctl) {
       updated_entries.push_back(std::move(entry));
     } else {
       if (entry.next_fire_ms <= 0) {
-        entry.next_fire_ms =
-            compute_next_daily_epoch_ms(entry.hour, entry.minute, now_ms);
+        entry.next_fire_ms = compute_next_daily_epoch_ms(
+            entry.hour, entry.minute, entry.weekdays_mask, now_ms);
         mutated = true;
       } else if (entry.next_fire_ms <= now_ms) {
         due_to_fire.push_back(entry);
-        entry.next_fire_ms =
-            compute_next_daily_epoch_ms(entry.hour, entry.minute, now_ms);
+        entry.next_fire_ms = compute_next_daily_epoch_ms(
+            entry.hour, entry.minute, entry.weekdays_mask, now_ms);
         mutated = true;
       }
       updated_entries.push_back(std::move(entry));
@@ -703,6 +730,25 @@ std::string extract_fl_string(FlValue* map,
   return std::string(fallback);
 }
 
+gint extract_fl_weekdays_mask(FlValue* map) {
+  FlValue* val = fl_value_lookup_string(map, "weekdays");
+  if (val == nullptr || fl_value_get_type(val) != FL_VALUE_TYPE_LIST) {
+    return kAllWeekdaysMask;
+  }
+  const gsize len = fl_value_get_length(val);
+  gint mask = 0;
+  for (gsize i = 0; i < len; ++i) {
+    FlValue* elem = fl_value_get_list_value(val, i);
+    if (elem != nullptr && fl_value_get_type(elem) == FL_VALUE_TYPE_INT) {
+      const gint64 day = fl_value_get_int(elem);
+      if (day >= 1 && day <= 7) {
+        mask |= (1 << static_cast<gint>(day - 1));
+      }
+    }
+  }
+  return normalize_weekdays_mask(mask);
+}
+
 std::vector<LinuxReminderEntry> parse_incoming_fl_reminders(FlValue* args,
                                                             gint64 now_ms) {
   std::vector<LinuxReminderEntry> parsed;
@@ -734,6 +780,7 @@ std::vector<LinuxReminderEntry> parse_incoming_fl_reminders(FlValue* args,
         std::max<gint64>(0, std::min<gint64>(23, extract_fl_int64(item, "hour", 20))));
     entry.minute = static_cast<gint>(
         std::max<gint64>(0, std::min<gint64>(59, extract_fl_int64(item, "minute", 0))));
+    entry.weekdays_mask = extract_fl_weekdays_mask(item);
     entry.year = static_cast<gint>(extract_fl_int64(item, "year", 0));
     entry.month = static_cast<gint>(extract_fl_int64(item, "month", 0));
     entry.day = static_cast<gint>(extract_fl_int64(item, "day", 0));
@@ -750,8 +797,8 @@ std::vector<LinuxReminderEntry> parse_incoming_fl_reminders(FlValue* args,
       }
       entry.next_fire_ms = entry.fire_at_ms;
     } else {
-      entry.next_fire_ms =
-          compute_next_daily_epoch_ms(entry.hour, entry.minute, now_ms);
+      entry.next_fire_ms = compute_next_daily_epoch_ms(
+          entry.hour, entry.minute, entry.weekdays_mask, now_ms);
     }
 
     entry.title = extract_fl_string(item, "title", kDefaultReminderTip);

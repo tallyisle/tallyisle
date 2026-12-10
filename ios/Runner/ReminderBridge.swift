@@ -446,6 +446,25 @@ final class ReminderBridge: NSObject, UNUserNotificationCenterDelegate {
     }
   }
 
+  private static func normalizeWeekdays(_ raw: Any?) -> [Int] {
+    guard let list = raw as? [Any] else {
+      return [1, 2, 3, 4, 5, 6, 7]
+    }
+    var seen = Set<Int>()
+    for entry in list {
+      if let num = entry as? NSNumber {
+        let day = num.intValue
+        if day >= 1 && day <= 7 {
+          seen.insert(day)
+        }
+      }
+    }
+    if seen.isEmpty {
+      return [1, 2, 3, 4, 5, 6, 7]
+    }
+    return seen.sorted()
+  }
+
   private func handleSyncReminders(call: FlutterMethodCall, result: @escaping FlutterResult) {
     let args = call.arguments as? [String: Any]
     let rawList = (args?["reminders"] as? [[String: Any]]) ?? []
@@ -461,6 +480,7 @@ final class ReminderBridge: NSObject, UNUserNotificationCenterDelegate {
 
       let now = Date()
       let group = DispatchGroup()
+      let gregorianCalendar = Calendar(identifier: .gregorian)
 
       for item in rawList {
         guard let idNum = item["id"] as? NSNumber else { continue }
@@ -476,31 +496,6 @@ final class ReminderBridge: NSObject, UNUserNotificationCenterDelegate {
         let rawRoute = (item["route"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let route = (rawRoute?.isEmpty == false) ? rawRoute! : Self.defaultLaunchRoute
 
-        var dateComponents = DateComponents()
-        dateComponents.hour = hour
-        dateComponents.minute = minute
-        dateComponents.second = 0
-
-        if isOnce {
-          guard
-            let year = (item["year"] as? NSNumber)?.intValue,
-            let month = (item["month"] as? NSNumber)?.intValue,
-            let day = (item["day"] as? NSNumber)?.intValue
-          else {
-            continue
-          }
-          dateComponents.year = year
-          dateComponents.month = month
-          dateComponents.day = day
-          if let fireAtMs = (item["fireAtEpochMs"] as? NSNumber)?.doubleValue {
-            if Date(timeIntervalSince1970: fireAtMs / 1000.0) <= now {
-              continue
-            }
-          } else if let targetDate = Calendar.current.date(from: dateComponents), targetDate <= now {
-            continue
-          }
-        }
-
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
@@ -510,19 +505,90 @@ final class ReminderBridge: NSObject, UNUserNotificationCenterDelegate {
           "reminder_id": id,
         ]
 
-        let trigger = UNCalendarNotificationTrigger(
-          dateMatching: dateComponents,
-          repeats: !isOnce
-        )
-        let request = UNNotificationRequest(
-          identifier: "\(Self.requestIdentifierPrefix)\(id)",
-          content: content,
-          trigger: trigger
-        )
+        if isOnce {
+          guard
+            let year = (item["year"] as? NSNumber)?.intValue,
+            let month = (item["month"] as? NSNumber)?.intValue,
+            let day = (item["day"] as? NSNumber)?.intValue
+          else {
+            continue
+          }
+          var dateComponents = DateComponents()
+          dateComponents.calendar = gregorianCalendar
+          dateComponents.year = year
+          dateComponents.month = month
+          dateComponents.day = day
+          dateComponents.hour = hour
+          dateComponents.minute = minute
+          dateComponents.second = 0
+          if let fireAtMs = (item["fireAtEpochMs"] as? NSNumber)?.doubleValue {
+            if Date(timeIntervalSince1970: fireAtMs / 1000.0) <= now {
+              continue
+            }
+          } else if let targetDate = Calendar.current.date(from: dateComponents), targetDate <= now {
+            continue
+          }
 
-        group.enter()
-        center.add(request) { _ in
-          group.leave()
+          let trigger = UNCalendarNotificationTrigger(
+            dateMatching: dateComponents,
+            repeats: false
+          )
+          let request = UNNotificationRequest(
+            identifier: "\(Self.requestIdentifierPrefix)\(id)",
+            content: content,
+            trigger: trigger
+          )
+          group.enter()
+          center.add(request) { _ in
+            group.leave()
+          }
+          continue
+        }
+
+        let weekdays = Self.normalizeWeekdays(item["weekdays"])
+        if weekdays.count == 7 {
+          var dateComponents = DateComponents()
+          dateComponents.calendar = gregorianCalendar
+          dateComponents.hour = hour
+          dateComponents.minute = minute
+          dateComponents.second = 0
+
+          let trigger = UNCalendarNotificationTrigger(
+            dateMatching: dateComponents,
+            repeats: true
+          )
+          let request = UNNotificationRequest(
+            identifier: "\(Self.requestIdentifierPrefix)\(id)",
+            content: content,
+            trigger: trigger
+          )
+          group.enter()
+          center.add(request) { _ in
+            group.leave()
+          }
+        } else {
+          for isoWeekday in weekdays {
+            var dateComponents = DateComponents()
+            dateComponents.calendar = gregorianCalendar
+            dateComponents.weekday = (isoWeekday % 7) + 1
+            dateComponents.hour = hour
+            dateComponents.minute = minute
+            dateComponents.second = 0
+
+            let trigger = UNCalendarNotificationTrigger(
+              dateMatching: dateComponents,
+              repeats: true
+            )
+            let request = UNNotificationRequest(
+              identifier: "\(Self.requestIdentifierPrefix)\(id).w\(isoWeekday)",
+              content: content,
+              trigger: trigger
+            )
+            group.enter()
+            center.add(request) { _ in
+              group.leave()
+            }
+          }
         }
       }
 
@@ -534,12 +600,25 @@ final class ReminderBridge: NSObject, UNUserNotificationCenterDelegate {
 
   private func handleCancelReminder(call: FlutterMethodCall, result: @escaping FlutterResult) {
     let args = call.arguments as? [String: Any]
-    if let id = (args?["id"] as? NSNumber)?.intValue {
-      UNUserNotificationCenter.current().removePendingNotificationRequests(
-        withIdentifiers: ["\(Self.requestIdentifierPrefix)\(id)"]
-      )
+    guard let id = (args?["id"] as? NSNumber)?.intValue else {
+      result(nil)
+      return
     }
-    result(nil)
+    let baseId = "\(Self.requestIdentifierPrefix)\(id)"
+    let weekdayPrefix = "\(baseId).w"
+    let center = UNUserNotificationCenter.current()
+    center.getPendingNotificationRequests { requests in
+      var idsToRemove = requests
+        .map(\.identifier)
+        .filter { $0 == baseId || $0.hasPrefix(weekdayPrefix) }
+      if !idsToRemove.contains(baseId) {
+        idsToRemove.append(baseId)
+      }
+      center.removePendingNotificationRequests(withIdentifiers: idsToRemove)
+      DispatchQueue.main.async {
+        result(nil)
+      }
+    }
   }
 
   private func handleCancelAll(result: @escaping FlutterResult) {

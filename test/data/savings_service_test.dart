@@ -641,4 +641,231 @@ void main() {
       );
     },
   );
+
+  group('Low-balance auto-save pause & automatic catch-up', () {
+    test(
+      'multi-slot runAutoSave tracks live transactional balance, pauses accurately without mutating extra_info, and resumes after top-up',
+      () async {
+        final fromId = await createAccount('零钱储蓄卡', 150);
+        final toId = await createAccount('梦想存钱罐', 0);
+
+        // Default autoPlan without pauseOnLowBalance omits `pause_low_bal`
+        final normalPlanId = await savingsService.savePlan(
+          commandId: cmd(),
+          draft: SavingsPlanDraft(
+            name: '普通计划',
+            planType: SavingsPlanType.fixed,
+            cycleType: SavingsCycleType.daily,
+            startDateMs: const LocalCalendarDate(2026, 4, 10).startOfDayMs,
+            endDateMs: const LocalCalendarDate(2026, 4, 12).startOfDayMs,
+            startMoneyMinor: yuan(10),
+            autoPlan: true,
+          ),
+        );
+        final normalPlan = await savingsQueries.getPlan(normalPlanId);
+        expect(normalPlan!.extraInfo, '{"curr":"CNY"}');
+
+        // 3 due daily slots of 100.00 each (total 300.00), fromAsset has 150.00
+        const day1 = LocalCalendarDate(2026, 3, 1);
+        const day2 = LocalCalendarDate(2026, 3, 2);
+        const day3 = LocalCalendarDate(2026, 3, 3);
+        final planId = await savingsService.savePlan(
+          commandId: cmd(),
+          draft: SavingsPlanDraft(
+            name: '三日定存',
+            planType: SavingsPlanType.fixed,
+            cycleType: SavingsCycleType.daily,
+            startDateMs: day1.startOfDayMs,
+            endDateMs: day3.startOfDayMs,
+            startMoneyMinor: yuan(100),
+            autoPlan: true,
+            pauseOnLowBalance: true,
+            fromAssetId: fromId,
+            toAssetId: toId,
+          ),
+        );
+
+        final planBefore = await savingsQueries.getPlan(planId);
+        final extraBefore = planBefore!.extraInfo;
+        expect(SavingsPlanExtra.parse(extraBefore).pauseOnLowBalance, isTrue);
+
+        // Run auto-save on day 3: slot 1 deducts 100 (balance -> 50), slot 2 pauses!
+        final run1 = await savingsService.runAutoSave(
+          DateTime(2026, 3, 3, 12, 0).millisecondsSinceEpoch,
+        );
+        expect(run1.createdRecordCount, 1);
+        expect(run1.archivedPlanIds, isEmpty);
+        expect(run1.haltedPlanIds, isEmpty);
+        expect(run1.pausedLowBalancePlanIds, [planId]);
+
+        expect(await balanceOf(fromId), yuan(50));
+        expect(await balanceOf(toId), yuan(100));
+
+        final pausedPlan = await savingsQueries.getPlan(planId);
+        expect(pausedPlan!.savedMoneyMinor, yuan(100));
+        expect(pausedPlan.autoPlan, isTrue);
+        expect(pausedPlan.status, SavingsPlanStatus.active);
+        expect(pausedPlan.nextSaveDate, day2.startOfDayMs);
+        // CRITICAL cloud-sync invariant: extra_info is NEVER mutated on pause!
+        expect(pausedPlan.extraInfo, extraBefore);
+        expect(await savingsQueries.getPlanRecords(planId), hasLength(1));
+
+        // Repeated runAutoSave while still low balance makes zero new writes
+        final run2 = await savingsService.runAutoSave(
+          DateTime(2026, 3, 3, 18, 0).millisecondsSinceEpoch,
+        );
+        expect(run2.createdRecordCount, 0);
+        expect(run2.pausedLowBalancePlanIds, [planId]);
+        expect(await balanceOf(fromId), yuan(50));
+        expect((await savingsQueries.getPlan(planId))!.extraInfo, extraBefore);
+
+        // Top up fromAsset by +200.00 (balance becomes 250.00 >= 200.00 for slots 2 & 3)
+        await (db.update(db.assets)..where((t) => t.id.equals(fromId))).write(
+          AssetsCompanion(balanceMinor: Value(yuan(250))),
+        );
+
+        final run3 = await savingsService.runAutoSave(
+          DateTime(2026, 3, 3, 20, 0).millisecondsSinceEpoch,
+        );
+        expect(run3.createdRecordCount, 2);
+        expect(run3.pausedLowBalancePlanIds, isEmpty);
+        expect(run3.archivedPlanIds, [planId]);
+
+        expect(await balanceOf(fromId), yuan(50));
+        expect(await balanceOf(toId), yuan(300));
+        expect(await savingsQueries.getPlanRecords(planId), hasLength(3));
+        final finished = await savingsQueries.getPlan(planId);
+        expect(finished!.status, SavingsPlanStatus.archived);
+        expect(finished.savedMoneyMinor, yuan(300));
+      },
+    );
+
+    test(
+      'cross-currency low-balance pause compares quoted fromMinor, and credit / unbound plans are never blocked',
+      () async {
+        await db
+            .into(db.currencies)
+            .insert(
+              CurrenciesCompanion.insert(
+                code: 'USD',
+                name: '美元',
+                symbol: r'$',
+                rateToAnchor: '0.125', // 1 USD = 8.00 CNY
+                anchorCode: 'CNY',
+              ),
+            );
+
+        final cnyLowFrom = await createAccount('人民币卡', 700);
+        final usdTo = await createAccount('美元储蓄', 0, currency: 'USD');
+        final creditFrom = await ledgerService.createAsset(
+          commandId: cmd(),
+          name: '信用卡',
+          type: AssetType.credit,
+          initial: Money.minor(-yuan(300)),
+        );
+        final cnyTo = await createAccount('人民币罐', 0);
+
+        const day1 = LocalCalendarDate(2026, 3, 1);
+        const day2 = LocalCalendarDate(2026, 3, 2);
+
+        // 1. Cross-currency USD plan (100 USD = 800 CNY > 700 CNY balance -> pause)
+        final usdPlanId = await savingsService.savePlan(
+          commandId: cmd(),
+          draft: SavingsPlanDraft(
+            name: '美元定存',
+            planType: SavingsPlanType.fixed,
+            cycleType: SavingsCycleType.daily,
+            startDateMs: day1.startOfDayMs,
+            endDateMs: day2.startOfDayMs,
+            startMoneyMinor: yuan(100),
+            autoPlan: true,
+            pauseOnLowBalance: true,
+            fromAssetId: cnyLowFrom,
+            toAssetId: usdTo,
+          ),
+        );
+
+        // 2. Credit account fromAsset (negative balance -300 -> NOT blocked!)
+        final creditPlanId = await savingsService.savePlan(
+          commandId: cmd(),
+          draft: SavingsPlanDraft(
+            name: '信用划转计划',
+            planType: SavingsPlanType.fixed,
+            cycleType: SavingsCycleType.daily,
+            startDateMs: day1.startOfDayMs,
+            endDateMs: day1.startOfDayMs,
+            startMoneyMinor: yuan(100),
+            autoPlan: true,
+            pauseOnLowBalance: true,
+            fromAssetId: creditFrom,
+            toAssetId: cnyTo,
+          ),
+        );
+
+        // 3. Unbound pure check-in plan -> NOT blocked!
+        final unboundPlanId = await savingsService.savePlan(
+          commandId: cmd(),
+          draft: SavingsPlanDraft(
+            name: '纯打卡计划',
+            planType: SavingsPlanType.fixed,
+            cycleType: SavingsCycleType.daily,
+            startDateMs: day1.startOfDayMs,
+            endDateMs: day1.startOfDayMs,
+            startMoneyMinor: yuan(50),
+            autoPlan: true,
+            pauseOnLowBalance: true,
+          ),
+        );
+
+        final res = await savingsService.runAutoSave(
+          DateTime(2026, 3, 1, 10, 0).millisecondsSinceEpoch,
+        );
+        expect(res.pausedLowBalancePlanIds, [usdPlanId]);
+        expect(res.createdRecordCount, 2);
+        expect(res.archivedPlanIds, containsAll([creditPlanId, unboundPlanId]));
+
+        // USD plan untouched; credit & unbound succeeded
+        expect(await balanceOf(cnyLowFrom), yuan(700));
+        expect(await balanceOf(usdTo), BigInt.zero);
+        expect(await balanceOf(creditFrom), -yuan(400));
+        expect(await balanceOf(cnyTo), yuan(100));
+        expect(
+          (await savingsQueries.getPlan(unboundPlanId))!.savedMoneyMinor,
+          yuan(50),
+        );
+
+        // Manual check-in on paused USD plan is still allowed at any time
+        await savingsService.checkIn(
+          commandId: cmd(),
+          planId: usdPlanId,
+          amountMinor: yuan(100),
+          recordDateMs: DateTime(2026, 3, 1, 15, 0).millisecondsSinceEpoch,
+        );
+        expect(await balanceOf(cnyLowFrom), -yuan(100));
+        expect(await balanceOf(usdTo), yuan(100));
+        final afterManual = await savingsQueries.getPlan(usdPlanId);
+        expect(afterManual!.nextSaveDate, day2.startOfDayMs);
+
+        // Switching pauseOnLowBalance off removes pause_low_bal from extra_info
+        await savingsService.savePlan(
+          commandId: cmd(),
+          planId: usdPlanId,
+          draft: SavingsPlanDraft(
+            name: '美元定存',
+            planType: SavingsPlanType.fixed,
+            cycleType: SavingsCycleType.daily,
+            startDateMs: day1.startOfDayMs,
+            endDateMs: day2.startOfDayMs,
+            startMoneyMinor: yuan(100),
+            autoPlan: true,
+            pauseOnLowBalance: false,
+            fromAssetId: cnyLowFrom,
+            toAssetId: usdTo,
+          ),
+        );
+        final afterEdit = await savingsQueries.getPlan(usdPlanId);
+        expect(afterEdit!.extraInfo, '{"curr":"USD"}');
+      },
+    );
+  });
 }

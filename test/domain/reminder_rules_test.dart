@@ -55,6 +55,115 @@ void main() {
         expect(norm2025.minuteOfDay, 485);
       },
     );
+
+    test(
+      'encodes and decodes 3-band reminder_time (0..1439, 1440..184319, legacy epoch ms) timezone-free',
+      () {
+        // Everyday (0x7F) encodes to 0..1439
+        expect(
+          encodeStoredReminderSchedule(
+            ReminderTime(20, 0),
+            weekdayMask: allWeekdaysReminderMask,
+          ),
+          1200,
+        );
+        expect(encodeStoredReminderSchedule(ReminderTime(0, 0)), 0);
+        expect(encodeStoredReminderSchedule(ReminderTime(23, 59)), 1439);
+
+        // Subset masks (1..126) encode to mask * 1440 + minuteOfDay in [1440, 182879]
+        final workdays0830 = encodeStoredReminderSchedule(
+          ReminderTime(8, 30),
+          weekdayMask: workdaysReminderMask,
+        );
+        expect(workdays0830, 0x1F * 1440 + 510);
+        expect(workdays0830, inInclusiveRange(1440, 182879));
+
+        final decodedWorkdays = normalizeStoredReminderSchedule(workdays0830);
+        expect(decodedWorkdays.time, ReminderTime(8, 30));
+        expect(decodedWorkdays.weekdayMask, workdaysReminderMask);
+
+        // Converter-compatible time-only decoders extract raw % 1440 timezone-free
+        expect(ReminderTime.normalizeStored(workdays0830), ReminderTime(8, 30));
+        expect(normalizeReminderMinuteOfDay(workdays0830), 510);
+
+        // Upper encoded band 127 * 1440 + min (182880..184319) normalizes to 0x7F
+        const explicitAllMaskEncoded = 127 * 1440 + 1439;
+        expect(explicitAllMaskEncoded, 184319);
+        final decodedExplicitAll = normalizeStoredReminderSchedule(
+          explicitAllMaskEncoded,
+        );
+        expect(decodedExplicitAll.time, ReminderTime(23, 59));
+        expect(decodedExplicitAll.weekdayMask, allWeekdaysReminderMask);
+        expect(
+          ReminderTime.normalizeStored(explicitAllMaskEncoded),
+          ReminderTime(23, 59),
+        );
+
+        // Boundary 184320 and negative timestamps fall back to legacy epoch-ms + 0x7F
+        final negEpoch = normalizeStoredReminderSchedule(-1000);
+        expect(negEpoch.weekdayMask, allWeekdaysReminderMask);
+        final legacyEpoch = DateTime(
+          2020,
+          12,
+          19,
+          21,
+          15,
+        ).millisecondsSinceEpoch;
+        final decodedLegacy = normalizeStoredReminderSchedule(legacyEpoch);
+        expect(decodedLegacy.time, ReminderTime(21, 15));
+        expect(decodedLegacy.weekdayMask, allWeekdaysReminderMask);
+
+        // Invalid weekday mask rejected
+        expect(
+          () =>
+              encodeStoredReminderSchedule(ReminderTime(9, 0), weekdayMask: 0),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.validation,
+            ),
+          ),
+        );
+        expect(
+          () => encodeStoredReminderSchedule(
+            ReminderTime(9, 0),
+            weekdayMask: 128,
+          ),
+          throwsA(isA<Failure>()),
+        );
+      },
+    );
+
+    test(
+      'formatReminderWeekdayLabel produces compact labels without overflow',
+      () {
+        expect(formatReminderWeekdayLabel(allWeekdaysReminderMask), '每天');
+        expect(formatReminderWeekdayLabel(workdaysReminderMask), '工作日');
+        expect(formatReminderWeekdayLabel(mondayReminderMask), '周一');
+        expect(
+          formatReminderWeekdayLabel(saturdayReminderMask | sundayReminderMask),
+          '周六、周日',
+        );
+        expect(
+          formatReminderWeekdayLabel(
+            mondayReminderMask | wednesdayReminderMask | fridayReminderMask,
+          ),
+          '周一、三、五',
+        );
+        expect(
+          formatReminderWeekdayLabel(
+            mondayReminderMask |
+                tuesdayReminderMask |
+                wednesdayReminderMask |
+                thursdayReminderMask |
+                fridayReminderMask |
+                saturdayReminderMask,
+          ),
+          '周一、二、三、四、五、六',
+        );
+      },
+    );
   });
 
   group('Golden vectors: duplicate check, sorting, and neutral copy', () {
@@ -167,6 +276,66 @@ void main() {
         expect(customTipItem.notificationTitle, '睡前核对今日开销');
       },
     );
+
+    test(
+      'validateNoDuplicateReminder allows disjoint weekdays at same HH:mm, rejects overlaps, and sorts by (minuteOfDay, weekdayMask, id)',
+      () {
+        const weekendMask = saturdayReminderMask | sundayReminderMask;
+        final workdaysItem = ReminderItem(
+          id: 1,
+          time: ReminderTime(20, 0),
+          weekdayMask: workdaysReminderMask,
+        );
+        final weekendItem = ReminderItem(
+          id: 2,
+          time: ReminderTime(20, 0),
+          weekdayMask: weekendMask,
+        );
+
+        // Disjoint weekdays at same HH:mm are allowed
+        expect(
+          () => validateNoDuplicateReminder(
+            [workdaysItem],
+            ReminderTime(20, 0),
+            weekdayMask: weekendMask,
+          ),
+          returnsNormally,
+        );
+
+        // Overlapping subset rejected with specific message
+        expect(
+          () => validateNoDuplicateReminder(
+            [workdaysItem],
+            ReminderTime(20, 0),
+            weekdayMask: mondayReminderMask | saturdayReminderMask,
+          ),
+          throwsA(
+            isA<Failure>()
+                .having((f) => f.code, 'code', FailureCode.validation)
+                .having((f) => f.message, 'message', '该时间在所选星期已存在提醒'),
+          ),
+        );
+
+        // Everyday vs subset also uses overlap message
+        expect(
+          () => validateNoDuplicateReminder(
+            [workdaysItem],
+            ReminderTime(20, 0),
+            weekdayMask: allWeekdaysReminderMask,
+          ),
+          throwsA(
+            isA<Failure>().having((f) => f.message, 'message', '该时间在所选星期已存在提醒'),
+          ),
+        );
+
+        // Sorting orders by (minuteOfDay ASC, weekdayMask ASC, id ASC)
+        final sorted = sortReminderItems([weekendItem, workdaysItem]);
+        expect(sorted.map((e) => e.displayTime).toList(), [
+          '工作日 20:00',
+          '周六、周日 20:00',
+        ]);
+      },
+    );
   });
 
   group('docs/modules/reminder.md R3 daily fire calculation', () {
@@ -192,6 +361,45 @@ void main() {
         DateTime(2026, 11, 12, 23, 55),
       );
     });
+
+    test(
+      'advances across weekends and 7-day same-weekday rollover for weekday masks',
+      () {
+        // 2026-12-11 is Friday (weekday == 5)
+        final fridayLate = DateTime(2026, 12, 11, 20, 30);
+        expect(
+          computeNextReminderFireTime(
+            ReminderTime(20, 0),
+            fridayLate,
+            weekdayMask: workdaysReminderMask,
+          ),
+          DateTime(2026, 12, 14, 20, 0), // Monday
+        );
+
+        // Same-day exact time for single-weekday reminder rolls forward 7 days
+        // 2026-12-14 is Monday (weekday == 1)
+        final mondayExact = DateTime(2026, 12, 14, 8, 30);
+        expect(
+          computeNextReminderFireTime(
+            ReminderTime(8, 30),
+            mondayExact,
+            weekdayMask: mondayReminderMask,
+          ),
+          DateTime(2026, 12, 21, 8, 30),
+        );
+
+        // Weekend reminder computed from Wednesday 2026-12-09
+        final wednesday = DateTime(2026, 12, 9, 10, 0);
+        expect(
+          computeNextReminderFireTime(
+            ReminderTime(10, 0),
+            wednesday,
+            weekdayMask: saturdayReminderMask | sundayReminderMask,
+          ),
+          DateTime(2026, 12, 12, 10, 0), // Saturday
+        );
+      },
+    );
   });
 
   group('DueReminderSettings & ScheduledReminder codec', () {
@@ -282,6 +490,18 @@ void main() {
       expect(once.isOnce, isTrue);
       expect(once.kindEnum, ScheduledReminderKind.once);
       expect(ScheduledReminder.fromMap(once.toMap()), once);
+
+      final workdayDaily = ScheduledReminder.fromItem(
+        ReminderItem(
+          id: 9,
+          time: ReminderTime(8, 30),
+          weekdayMask: workdaysReminderMask,
+          customTip: '早安',
+        ),
+      );
+      expect(workdayDaily.weekdays, const <int>[1, 2, 3, 4, 5]);
+      expect(workdayDaily.toMap()['weekdays'], const <int>[1, 2, 3, 4, 5]);
+      expect(ScheduledReminder.fromMap(workdayDaily.toMap()), workdayDaily);
     });
   });
 
@@ -594,12 +814,118 @@ void main() {
           [...onceReversed, ...daily],
           maxPendingCount: applePendingNotificationQuota,
           now: now,
+          expandWeekdaysForQuota: true,
         );
         expect(appleTrimmed, hasLength(64));
         expect(appleTrimmed.take(3).map((r) => r.id).toList(), [1, 3, 2]);
         expect(appleTrimmed.skip(3).map((r) => r.id).toList(), [
           for (var i = 1; i <= 61; i++) 1000000 + i,
         ]);
+      },
+    );
+
+    test(
+      'trimRemindersForPlatformQuota accounts for Apple expanded weekday slots (64) vs HarmonyOS native daysOfWeek (30)',
+      () {
+        expect(platformExpandsWeekdaysForQuota('iOS'), isTrue);
+        expect(platformExpandsWeekdaysForQuota('macOS'), isTrue);
+        expect(platformExpandsWeekdaysForQuota('ohos'), isFalse);
+        expect(platformExpandsWeekdaysForQuota('android'), isFalse);
+
+        // 1 everyday (Apple cost 1, OHOS cost 1) + 2 workdays (Apple cost 10, OHOS cost 2)
+        final repeating = <ScheduledReminder>[
+          ScheduledReminder.fromItem(
+            ReminderItem(
+              id: 1,
+              time: ReminderTime(8, 0),
+              weekdayMask: workdaysReminderMask,
+            ),
+          ),
+          ScheduledReminder.fromItem(
+            ReminderItem(
+              id: 2,
+              time: ReminderTime(12, 0),
+              weekdayMask: allWeekdaysReminderMask,
+            ),
+          ),
+          ScheduledReminder.fromItem(
+            ReminderItem(
+              id: 3,
+              time: ReminderTime(20, 0),
+              weekdayMask: workdaysReminderMask,
+            ),
+          ),
+        ];
+        final onceList = <ScheduledReminder>[
+          for (var i = 1; i <= 70; i++)
+            ScheduledReminder.once(
+              id: 1000000 + i,
+              year: 2026,
+              month: 12,
+              day: 13,
+              hour: 9,
+              minute: 0,
+              fireAtEpochMs: now.millisecondsSinceEpoch + i * 3600 * 1000,
+              title: 'Due #$i',
+              body: 'Body #$i',
+              route: '/periodic',
+            ),
+        ];
+
+        // HarmonyOS: 3 repeating reminders = 3 slots -> 27 once reminders kept (30 total)
+        final ohos = trimRemindersForPlatformQuota(
+          [...repeating, ...onceList],
+          maxPendingCount: ohosPendingReminderQuota,
+          now: now,
+          expandWeekdaysForQuota: false,
+        );
+        expect(ohos.where((r) => r.isDaily), hasLength(3));
+        expect(ohos.where((r) => r.isOnce), hasLength(27));
+
+        // Apple: 5 + 1 + 5 = 11 slots -> 53 once reminders kept (64 OS requests total)
+        final apple = trimRemindersForPlatformQuota(
+          [...repeating, ...onceList],
+          maxPendingCount: applePendingNotificationQuota,
+          now: now,
+          expandWeekdaysForQuota: true,
+        );
+        expect(apple.where((r) => r.isDaily), hasLength(3));
+        expect(apple.where((r) => r.isOnce), hasLength(53));
+        final totalAppleSlots = apple.fold<int>(
+          0,
+          (sum, r) => sum + r.pendingSlotCost(expandWeekdaysForQuota: true),
+        );
+        expect(totalAppleSlots, 64);
+
+        // Extreme Apple overflow: 15 workday reminders = 75 expanded slots > 64 ->
+        // split into single-weekday reminders sorted by nearest fire time, capped at 64.
+        final manyWorkdays = <ScheduledReminder>[
+          for (var i = 1; i <= 15; i++)
+            ScheduledReminder.fromItem(
+              ReminderItem(
+                id: i,
+                time: ReminderTime(8 + (i ~/ 2), (i % 2) * 30),
+                weekdayMask: workdaysReminderMask,
+              ),
+            ),
+        ];
+        final appleOverflow = trimRemindersForPlatformQuota(
+          [...manyWorkdays, ...onceList],
+          maxPendingCount: applePendingNotificationQuota,
+          now: now,
+          expandWeekdaysForQuota: true,
+        );
+        expect(appleOverflow, hasLength(64));
+        expect(appleOverflow.every((r) => r.isDaily), isTrue);
+        expect(appleOverflow.every((r) => r.weekdays.length == 1), isTrue);
+        for (var i = 1; i < appleOverflow.length; i++) {
+          expect(
+            appleOverflow[i].effectiveFireAtEpochMs(now),
+            greaterThanOrEqualTo(
+              appleOverflow[i - 1].effectiveFireAtEpochMs(now),
+            ),
+          );
+        }
       },
     );
 

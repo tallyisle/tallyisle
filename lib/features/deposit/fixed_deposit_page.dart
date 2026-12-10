@@ -512,6 +512,13 @@ class _DepositEntryCard extends StatelessWidget {
       DateTime.fromMillisecondsSinceEpoch(item.dueDate),
     );
     final statusLabel = item.isSettled ? '已结束' : '进行中';
+    final rolloverLabel = formatFixedDepositRolloverLabel(
+      rolloverMode: item.rolloverMode,
+      isSettled: item.isSettled,
+    );
+    final periodInfoText = rolloverLabel == null
+        ? '年化 ${annualRateToPercentString(item.annualRate)}% · 存期 $periodLabel · $depositDateText 至 $dueDateText'
+        : '年化 ${annualRateToPercentString(item.annualRate)}% · 存期 $periodLabel · $rolloverLabel · $depositDateText 至 $dueDateText';
 
     return Card(
       key: Key('deposit_card_${entry.asset.id}_${entry.index}'),
@@ -651,10 +658,7 @@ class _DepositEntryCard extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 6),
-              Text(
-                '年化 ${annualRateToPercentString(item.annualRate)}% · 存期 $periodLabel · $depositDateText 至 $dueDateText',
-                style: theme.textTheme.bodySmall,
-              ),
+              Text(periodInfoText, style: theme.textTheme.bodySmall),
               if (entry.fromAssetName != null) ...[
                 const SizedBox(height: 4),
                 Text(

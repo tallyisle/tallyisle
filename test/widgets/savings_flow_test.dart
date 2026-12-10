@@ -1,4 +1,4 @@
-import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,12 +7,17 @@ import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
+import 'package:tallyisle/data/repo/savings_queries.dart';
 import 'package:tallyisle/data/savings/savings_service.dart';
+import 'package:tallyisle/data/settings/app_settings_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/app_settings_rules.dart';
+import 'package:tallyisle/domain/rules/asset_overview.dart';
 import 'package:tallyisle/domain/rules/savings_plan.dart';
 import 'package:tallyisle/features/common/catalog_icons.dart';
 import 'package:tallyisle/features/common/tally_account_picker.dart';
 import 'package:tallyisle/features/common/tally_form_fields.dart';
+import 'package:tallyisle/features/savings/savings_detail_page.dart';
 import 'package:tallyisle/features/savings/savings_editor_page.dart';
 import 'package:tallyisle/features/savings/savings_page.dart';
 
@@ -539,6 +544,237 @@ void main() {
       expect(find.byKey(const Key('savings_editor_page')), findsOneWidget);
       expect(find.text('主卡 (已停用)'), findsOneWidget);
       expect(find.textContaining('EUR'), findsWidgets);
+
+      await closeCleanly();
+    },
+  );
+
+  testWidgets(
+    'Two-in-one auto-save selector, low-balance paused badge & detail banner with strict privacy masking',
+    (tester) async {
+      final (db, closeCleanly) = openTestDb(tester);
+      final ledger = LedgerService(db);
+      final service = SavingsService(db);
+      final queries = SavingsQueries(db);
+
+      final lowFromId = await ledger.createAsset(
+        commandId: 'lb-from',
+        name: '低余额卡',
+        initial: Money.minor(yuan(50)),
+      );
+      final toId = await ledger.createAsset(
+        commandId: 'lb-to',
+        name: '旅行储蓄罐',
+        initial: Money.minor(BigInt.zero),
+      );
+
+      // 1. Open SavingsEditorPage from SavingsPage and verify two-in-one selector
+      await tester.pumpWidget(buildApp(const SavingsPage(), db));
+      await settle(tester);
+
+      await tester.tap(find.byKey(const Key('add_savings_plan_fab')));
+      await settle(tester);
+
+      expect(find.byKey(const Key('savings_auto_plan_switch')), findsNothing);
+      final selectorFinder = find.byKey(
+        const Key('savings_auto_plan_selector'),
+      );
+      Finder editorScrollable() => find
+          .descendant(
+            of: find.byKey(const Key('savings_editor_page')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        selectorFinder,
+        200,
+        scrollable: editorScrollable(),
+      );
+      await settle(tester);
+
+      final initialSelector = tester
+          .widget<TallySelectField<SavingsAutoSaveMode>>(selectorFinder);
+      expect(initialSelector.value, SavingsAutoSaveMode.off);
+      expect(initialSelector.leading, isNull);
+
+      // Fill fixed plan (start=today, end=today, per-period=100.00), accounts, and pause mode
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('plan_type_2')),
+        -200,
+        scrollable: editorScrollable(),
+      );
+      await settle(tester);
+      await tester.ensureVisible(find.byKey(const Key('plan_type_2')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('plan_type_2')));
+      await settle(tester);
+      await tester.enterText(
+        find.byKey(const Key('savings_name_input')),
+        '低余额测试计划',
+      );
+      await tester.ensureVisible(
+        find.byKey(const Key('pick_start_date_button')),
+      );
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('pick_start_date_button')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('pick_end_date_button')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await settle(tester);
+      await tester.enterText(
+        find.byKey(const Key('savings_start_money_input')),
+        '100.00',
+      );
+      await settle(tester);
+
+      await tester.scrollUntilVisible(
+        selectorFinder,
+        200,
+        scrollable: editorScrollable(),
+      );
+      await settle(tester);
+
+      await tester.tap(find.byKey(const Key('savings_from_asset_dropdown')));
+      await settle(tester);
+      await tester.tap(find.text('低余额卡').last);
+      await settle(tester);
+
+      await tester.tap(find.byKey(const Key('savings_to_asset_dropdown')));
+      await settle(tester);
+      await tester.tap(find.text('旅行储蓄罐').last);
+      await settle(tester);
+
+      await tester.tap(selectorFinder);
+      await settle(tester);
+      expect(find.text('已关闭'), findsWidgets);
+      expect(find.text('到期自动划转'), findsWidgets);
+      expect(find.text('到期自动划转（余额不足暂停）'), findsWidgets);
+      await tester.tap(
+        find.byKey(const Key('savings_auto_mode_pause_low_bal')),
+      );
+      await settle(tester);
+
+      await tester.tap(find.byKey(const Key('save_savings_plan_button')));
+      await settle(tester);
+
+      final savedPlans = await tester.runAsync(
+        () => queries.getPlans(status: SavingsPlanStatus.active),
+      );
+      expect(savedPlans, hasLength(1));
+      final planId = savedPlans!.first.id;
+      expect(savedPlans.first.autoPlan, isTrue);
+      expect(
+        SavingsPlanExtra.parse(savedPlans.first.extraInfo).pauseOnLowBalance,
+        isTrue,
+      );
+
+      // 2. Back on SavingsPage -> displays '余额不足已暂停' badge instead of '自动存钱'
+      expect(find.byKey(const Key('savings_page')), findsOneWidget);
+      expect(
+        find.byKey(Key('savings_low_balance_badge_$planId')),
+        findsOneWidget,
+      );
+      expect(find.text('余额不足已暂停'), findsOneWidget);
+      expect(find.text('自动存钱'), findsNothing);
+
+      // 3. Open SavingsDetailPage -> unmasked low-balance banner shows exact amounts
+      await tester.tap(find.byKey(Key('savings_plan_card_$planId')));
+      await settle(tester);
+
+      // Also verify editing reloads the saved pauseOnLowBalance mode accurately
+      await tester.tap(find.byKey(const Key('edit_savings_plan_button')));
+      await settle(tester);
+      await tester.scrollUntilVisible(
+        selectorFinder,
+        200,
+        scrollable: editorScrollable(),
+      );
+      await settle(tester);
+      expect(
+        tester
+            .widget<TallySelectField<SavingsAutoSaveMode>>(selectorFinder)
+            .value,
+        SavingsAutoSaveMode.pauseOnLowBalance,
+      );
+      await tester.tap(find.byType(BackButton));
+      await settle(tester);
+
+      final bannerFinder = find.byKey(const Key('savings_low_balance_banner'));
+      expect(bannerFinder, findsOneWidget);
+      expect(
+        find.text(
+          '转出账户「低余额卡」余额 ¥50.00，不足当期应存 ¥100.00，已暂停自动划转；余额充足后将自动续划，也可手动打卡。',
+        ),
+        findsOneWidget,
+      );
+
+      // 4a. Strict privacy masking: per-account hide on `toAsset` masks banner completely
+      await tester.runAsync(
+        () => saveAssetListDisplayPrefs(
+          db,
+          AssetListDisplayPrefs(hiddenAmountAssetIds: {toId}),
+        ),
+      );
+      await settle(tester);
+      expect(bannerFinder, findsOneWidget);
+      expect(find.text('转出账户余额不足，已暂停自动划转；余额充足后将自动续划，也可手动打卡。'), findsOneWidget);
+      expect(find.textContaining('50.00'), findsNothing);
+      expect(find.textContaining('100.00'), findsNothing);
+
+      // 4b. Strict privacy masking: per-account hide on `fromAsset` masks banner completely
+      await tester.runAsync(
+        () => saveAssetListDisplayPrefs(
+          db,
+          AssetListDisplayPrefs(hiddenAmountAssetIds: {lowFromId}),
+        ),
+      );
+      await settle(tester);
+      expect(find.text('转出账户余额不足，已暂停自动划转；余额充足后将自动续划，也可手动打卡。'), findsOneWidget);
+      expect(find.textContaining('50.00'), findsNothing);
+      expect(find.textContaining('100.00'), findsNothing);
+
+      // 4c. Strict privacy masking: global hideAssetMoney masks banner completely
+      await tester.runAsync(
+        () => saveAssetListDisplayPrefs(db, AssetListDisplayPrefs.defaults),
+      );
+      await settle(tester);
+      final settingsSvc = AppSettingsService(db);
+      await tester.runAsync(
+        () => settingsSvc.saveSettings(
+          commandId: 'hide-global-on',
+          settings: AppSettings.defaults.copyWith(hideAssetMoney: true),
+        ),
+      );
+      await settle(tester);
+      expect(find.text('转出账户余额不足，已暂停自动划转；余额充足后将自动续划，也可手动打卡。'), findsOneWidget);
+      expect(find.textContaining('50.00'), findsNothing);
+      expect(find.textContaining('100.00'), findsNothing);
+
+      // Turn off global hide & top up fromAsset -> banner disappears and auto-save resumes
+      await tester.runAsync(
+        () => settingsSvc.saveSettings(
+          commandId: 'hide-global-off',
+          settings: AppSettings.defaults,
+        ),
+      );
+      await settle(tester);
+      await tester.runAsync(
+        () => (db.update(db.assets)..where((t) => t.id.equals(lowFromId)))
+            .write(AssetsCompanion(balanceMinor: Value(yuan(200)))),
+      );
+      await settle(tester);
+      expect(bannerFinder, findsNothing);
+
+      // Mount SavingsDetailPage again after funding check; runAutoSave completes slot cleanly
+      final autoRes = await tester.runAsync(() => service.runAutoSave());
+      expect(autoRes!.createdRecordCount, 1);
+
+      await tester.pumpWidget(buildApp(SavingsDetailPage(planId: planId), db));
+      await settle(tester);
+      expect(bannerFinder, findsNothing);
 
       await closeCleanly();
     },

@@ -516,4 +516,157 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     },
   );
+
+  testWidgets(
+    'Auto-rollover UI: selector in editor (360dp narrow-safe), settled parent + spawned running child cards, settled lock & child edit/delete',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      var nowMs = DateTime(2026, 6, 1, 10, 0).millisecondsSinceEpoch;
+      final db = AppDatabase(NativeDatabase.memory(), nowMs: () => nowMs);
+      final ledger = LedgerService(db);
+
+      late int hostId;
+      await tester.runAsync(() async {
+        hostId = await ledger.createAsset(
+          commandId: 'mk-ro-host',
+          name: '招行自动转存卡',
+          initial: Money.parse('10000.00'),
+        );
+      });
+
+      await tester.pumpWidget(
+        buildApp(FixedDepositPage(initialAssetId: hostId), db),
+      );
+      await settle(tester);
+
+      // 1. Open create editor, select 本息续存 in SegmentedButton
+      await tester.tap(find.byKey(const Key('add_deposit_fab')));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      final rolloverSelectorFinder = find.byKey(
+        const Key('deposit_rollover_mode_selector'),
+      );
+      await tester.ensureVisible(rolloverSelectorFinder);
+      await settle(tester);
+      expect(find.text('到期自动转存'), findsOneWidget);
+      expect(
+        tester
+            .widget<SegmentedButton<int>>(rolloverSelectorFinder)
+            .selected
+            .single,
+        FixedDepositRolloverMode.none,
+      );
+
+      await tester.tap(find.text('本息续存'));
+      await settle(tester);
+      expect(
+        tester
+            .widget<SegmentedButton<int>>(rolloverSelectorFinder)
+            .selected
+            .single,
+        FixedDepositRolloverMode.principalAndInterest,
+      );
+
+      // Fill 10000.00 @ 2.4% for 6 months from 2026-06-01 (due 2026-12-01, expected 120.00)
+      await tester.ensureVisible(
+        find.byKey(const Key('deposit_principal_input')),
+      );
+      await tester.enterText(
+        find.byKey(const Key('deposit_principal_input')),
+        '10000.00',
+      );
+      await tester.enterText(
+        find.byKey(const Key('deposit_rate_input')),
+        '2.4',
+      );
+      await tester.enterText(
+        find.byKey(const Key('deposit_period_count_input')),
+        '6',
+      );
+      await tester.ensureVisible(find.text('按月'));
+      await tester.tap(find.text('按月'));
+      await settle(tester);
+
+      final depositDateFinder = find.byKey(const Key('deposit_date_tile'));
+      await tester.ensureVisible(depositDateFinder);
+      await tester.tap(depositDateFinder);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await settle(tester);
+
+      await tester.tap(find.byKey(const Key('deposit_save_button')));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      // Running card shows '本息续存' in period info line
+      expect(find.textContaining('存期 6个月 · 本息续存 ·'), findsOneWidget);
+
+      // 2. Advance clock past maturity (2026-12-05) and tap refresh/settle button
+      nowMs = DateTime(2026, 12, 5, 10, 0).millisecondsSinceEpoch;
+      await tester.tap(find.byKey(const Key('deposit_refresh_button')));
+      await settle(tester);
+
+      // Spawned child (index 1, running, ¥10120.00, 本息续存) + settled parent (index 0, 已结束, 已本息转存)
+      expect(find.text('进行中'), findsOneWidget);
+      expect(find.text('已结束'), findsOneWidget);
+      expect(find.text('本金 ¥10120.00'), findsOneWidget);
+      expect(find.textContaining('存期 6个月 · 本息续存 ·'), findsOneWidget);
+      expect(find.textContaining('存期 6个月 · 已本息转存 ·'), findsOneWidget);
+
+      // Header summary: running principal 10120.00, settled income 120.00
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('deposit_total_principal')))
+            .data,
+        '¥10120.00',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('deposit_settled_income')))
+            .data,
+        '¥120.00',
+      );
+
+      // 3. Settled parent (index 0) disables rollover selector
+      final parentEditFinder = find.byKey(Key('deposit_edit_${hostId}_0'));
+      await tester.ensureVisible(parentEditFinder);
+      await tester.tap(parentEditFinder);
+      await settle(tester);
+      expect(find.text('编辑定存备注'), findsOneWidget);
+      expect(
+        tester
+            .widget<SegmentedButton<int>>(
+              find.byKey(const Key('deposit_rollover_mode_selector')),
+            )
+            .onSelectionChanged,
+        isNull,
+      );
+      await tester.tap(find.byType(BackButton));
+      await settle(tester);
+
+      // 4. Running rollover child (index 1) allows switching rolloverMode to '本金续存' -> '不续存'
+      final childEditFinder = find.byKey(Key('deposit_edit_${hostId}_1'));
+      await tester.ensureVisible(childEditFinder);
+      await tester.tap(childEditFinder);
+      await settle(tester);
+      expect(find.text('编辑定期存款'), findsOneWidget);
+      await tester.ensureVisible(rolloverSelectorFinder);
+      await tester.tap(find.text('不续存'));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('deposit_save_button')));
+      await settle(tester);
+
+      // Running child no longer shows '本息续存', while settled parent still shows '已本息转存'
+      expect(find.textContaining('存期 6个月 · 本息续存 ·'), findsNothing);
+      expect(find.textContaining('存期 6个月 · 已本息转存 ·'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.runAsync(() => db.close());
+    },
+  );
 }

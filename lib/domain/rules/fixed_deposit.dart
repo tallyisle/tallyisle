@@ -19,6 +19,27 @@ abstract final class FixedDepositStatus {
   static const settled = 1;
 }
 
+/// Maturity auto-rollover mode codes in `fixed_deposit_info.rollover_mode` (`docs/modules/fixed-deposit.md` §2).
+abstract final class FixedDepositRolloverMode {
+  static const int none = 0;
+  static const int principalOnly = 1;
+  static const int principalAndInterest = 2;
+
+  /// Normalizes any unknown or out-of-range mode value to [none] (`0`).
+  static int normalize(int? raw) =>
+      (raw == principalOnly || raw == principalAndInterest) ? raw! : none;
+}
+
+/// Upper bound on consecutive rollover hops settled for a single deposit chain
+/// within one `settleDueDeposits` pass to prevent pathological infinite loops.
+const int maxFixedDepositRolloverCatchUpHops = 120;
+
+final BigInt _maxSignedInt64 = BigInt.parse('9223372036854775807');
+final BigInt _minSignedInt64 = BigInt.parse('-9223372036854775808');
+
+bool _fitsSignedInt64(BigInt value) =>
+    value >= _minSignedInt64 && value <= _maxSignedInt64;
+
 const _corruptDeposit = Failure(FailureCode.corruptData, '定期存款数据格式损坏');
 
 /// Account type gate (R1): excludes credit cards (`6`) and debt accounts (`4`).
@@ -252,6 +273,16 @@ String depositAdjustRemark(String remark) {
   return trimmed.isEmpty ? '定期存款本金入账' : '定期存款本金入账：$trimmed';
 }
 
+/// User-facing rollover tag for deposit cards (`null` when [rolloverMode] is `0`).
+String? formatFixedDepositRolloverLabel({
+  required int rolloverMode,
+  required bool isSettled,
+}) => switch (FixedDepositRolloverMode.normalize(rolloverMode)) {
+  FixedDepositRolloverMode.principalOnly => isSettled ? '已本金转存' : '本金续存',
+  FixedDepositRolloverMode.principalAndInterest => isSettled ? '已本息转存' : '本息续存',
+  _ => null,
+};
+
 /// Checks whether [rates] has valid strictly-positive rates to convert [from] -> [to].
 bool hasValidRate(RateTable rates, String? from, String? to) {
   final src = normalizeCurrency(from) ?? rates.base;
@@ -401,8 +432,18 @@ final class FixedDepositItem {
     this.incomeRecordId,
     this.status = FixedDepositStatus.running,
     this.adjustRecordId,
+    int rolloverMode = FixedDepositRolloverMode.none,
+    String? rolloverParentKey,
   }) : assetMoneyMinor = assetMoneyMinor ?? BigInt.zero,
-       baseMoneyMinor = baseMoneyMinor ?? BigInt.zero;
+       baseMoneyMinor = baseMoneyMinor ?? BigInt.zero,
+       rolloverMode = FixedDepositRolloverMode.normalize(rolloverMode),
+       rolloverParentKey = _normalizeRolloverKey(rolloverParentKey);
+
+  static String? _normalizeRolloverKey(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
 
   final BigInt moneyMinor;
   final int fromAssetId;
@@ -426,6 +467,15 @@ final class FixedDepositItem {
   /// Optional Mode B1 `RecordType.balanceAdjust` ID (`docs/modules/fixed-deposit.md` R3).
   /// Omitted from JSON when null so standard entries emit exact 18 keys.
   final String? adjustRecordId;
+
+  /// Auto-rollover mode at maturity (`0` = none, `1` = principal only, `2` = principal + interest).
+  /// Omitted from JSON when `0` so standard entries emit exact 18 keys.
+  final int rolloverMode;
+
+  /// Deterministic lineage key (`ro_from`) identifying the matured parent hop
+  /// that auto-spawned this rollover deposit (`null` for user-created root deposits).
+  /// Omitted from JSON when `null` / empty so standard entries emit exact 18 keys.
+  final String? rolloverParentKey;
 
   bool get isRunning => status == FixedDepositStatus.running;
   bool get isSettled => status == FixedDepositStatus.settled;
@@ -461,6 +511,8 @@ final class FixedDepositItem {
     Object? incomeRecordId = _unset,
     int? status,
     Object? adjustRecordId = _unset,
+    int? rolloverMode,
+    Object? rolloverParentKey = _unset,
   }) => FixedDepositItem(
     moneyMinor: moneyMinor ?? this.moneyMinor,
     fromAssetId: fromAssetId ?? this.fromAssetId,
@@ -487,6 +539,10 @@ final class FixedDepositItem {
     adjustRecordId: identical(adjustRecordId, _unset)
         ? this.adjustRecordId
         : adjustRecordId as String?,
+    rolloverMode: rolloverMode ?? this.rolloverMode,
+    rolloverParentKey: identical(rolloverParentKey, _unset)
+        ? this.rolloverParentKey
+        : rolloverParentKey as String?,
   );
 
   Map<String, Object?> toJson() => {
@@ -509,6 +565,10 @@ final class FixedDepositItem {
     'income_record_id': incomeRecordId,
     'status': status,
     if (adjustRecordId != null) 'adjust_record_id': adjustRecordId,
+    if (rolloverMode != FixedDepositRolloverMode.none)
+      'rollover_mode': rolloverMode,
+    if (rolloverParentKey != null && rolloverParentKey!.isNotEmpty)
+      'ro_from': rolloverParentKey,
   };
 
   static FixedDepositItem fromJson(Object? json) {
@@ -548,6 +608,8 @@ final class FixedDepositItem {
         fallback: FixedDepositStatus.running,
       ),
       adjustRecordId: _parseNullableId(json['adjust_record_id']),
+      rolloverMode: _parseRolloverModeField(json['rollover_mode']),
+      rolloverParentKey: _parseNullableId(json['ro_from']),
     );
   }
 }
@@ -616,6 +678,246 @@ String? _parseNullableId(Object? raw) {
   if (raw == null) return null;
   final s = raw.toString().trim();
   return s.isEmpty ? null : s;
+}
+
+int _parseRolloverModeField(Object? raw) {
+  if (raw == null) return FixedDepositRolloverMode.none;
+  if (raw is int) return FixedDepositRolloverMode.normalize(raw);
+  if (raw is num) {
+    return FixedDepositRolloverMode.normalize(int.tryParse(raw.toString()));
+  }
+  if (raw is String) {
+    return FixedDepositRolloverMode.normalize(int.tryParse(raw.trim()));
+  }
+  throw _corruptDeposit;
+}
+
+/// Canonical URL-safe root configuration token (`[A-Za-z0-9_-]+`, free of `#`
+/// and `@`) encoding all 18 user-configured fields of a root deposit (excluding
+/// runtime settlement `status` and `incomeRecordId`).
+String fixedDepositRootConfigSignature(FixedDepositItem item) {
+  final payload = <Object?>[
+    item.moneyMinor.toString(),
+    item.fromAssetId,
+    item.updateAssetBalance,
+    formatDecimalValue(item.annualRate, trimTrailingZeros: true),
+    item.periodUnit,
+    item.periodCount,
+    item.depositDate,
+    item.dueDate,
+    item.expectedIncomeMinor.toString(),
+    item.currency,
+    item.assetCurrency,
+    item.assetMoneyMinor.toString(),
+    item.baseCurrency,
+    item.baseMoneyMinor.toString(),
+    item.remark,
+    item.transferRecordId,
+    item.adjustRecordId,
+    item.rolloverMode,
+  ];
+  return base64Url.encode(utf8.encode(jsonEncode(payload))).replaceAll('=', '');
+}
+
+/// Computes the deterministic lineage identity for every element in [items]:
+/// - Rollover children (`rolloverParentKey != null`) carry their own `ro_from`.
+/// - Root deposits (`rolloverParentKey == null`) carry `'<rootConfigSig>#<occIndex>'`,
+///   where `<occIndex>` disambiguates identical root configurations on the same account.
+List<String> computeFixedDepositLineageIdentities(
+  List<FixedDepositItem> items,
+) {
+  final rootOccCounts = <String, int>{};
+  final identities = <String>[];
+  for (final item in items) {
+    if (item.rolloverParentKey != null && item.rolloverParentKey!.isNotEmpty) {
+      identities.add(item.rolloverParentKey!);
+    } else {
+      final sig = fixedDepositRootConfigSignature(item);
+      final occ = rootOccCounts[sig] ?? 0;
+      rootOccCounts[sig] = occ + 1;
+      identities.add('$sig#$occ');
+    }
+  }
+  return identities;
+}
+
+/// Builds the deterministic `ro_from` lineage key for the rollover child
+/// spawned when the deposit with [parentIdentity] matures at [parentDueDate].
+///
+/// Multi-hop chains extend deterministically (`<root>#<occ>@<due0>@<due1>...`).
+String buildFixedDepositRolloverChildKey({
+  required String parentIdentity,
+  required int parentDueDate,
+}) => '${parentIdentity.trim()}@$parentDueDate';
+
+/// Computes the next-period principal in the deposit's own currency when
+/// [parent] matures under [parent.rolloverMode] (`BigInt.zero` when `none`).
+BigInt computeRolloverChildPrincipalMinor(FixedDepositItem parent) {
+  return switch (FixedDepositRolloverMode.normalize(parent.rolloverMode)) {
+    FixedDepositRolloverMode.principalOnly => parent.moneyMinor,
+    FixedDepositRolloverMode.principalAndInterest =>
+      parent.moneyMinor +
+          (parent.expectedIncomeMinor > BigInt.zero
+              ? parent.expectedIncomeMinor
+              : BigInt.zero),
+    _ => BigInt.zero,
+  };
+}
+
+/// Constructs the next-period running rollover child deposit for a matured
+/// [parent], returning `null` if rollover is disabled, a required foreign
+/// currency rate is missing/non-positive, or arithmetic exceeds signed int64.
+///
+/// Always enforces `fromAssetId = -1, updateAssetBalance = false,
+/// transferRecordId = null, adjustRecordId = null` so host `balance_minor` is
+/// never double-counted (`docs/modules/fixed-deposit.md` R4 / P-02).
+FixedDepositItem? tryBuildRolloverChildDeposit({
+  required FixedDepositItem parent,
+  required String parentIdentity,
+  required String hostAssetCurrency,
+  required RateTable rates,
+}) {
+  final mode = FixedDepositRolloverMode.normalize(parent.rolloverMode);
+  if (mode == FixedDepositRolloverMode.none) return null;
+
+  final childPrincipalMinor = computeRolloverChildPrincipalMinor(parent);
+  if (childPrincipalMinor <= BigInt.zero ||
+      !_fitsSignedInt64(childPrincipalMinor)) {
+    return null;
+  }
+
+  final assetCurr = normalizeCurrency(hostAssetCurrency) ?? rates.base;
+  final depCurr = normalizeCurrency(parent.currency) ?? assetCurr;
+  final childAssetMoneyMinor = tryConvertMinor(
+    childPrincipalMinor,
+    depCurr,
+    assetCurr,
+    rates,
+  );
+  final childBaseMoneyMinor = tryConvertMinor(
+    childPrincipalMinor,
+    depCurr,
+    rates.base,
+    rates,
+  );
+  if (childAssetMoneyMinor == null ||
+      childBaseMoneyMinor == null ||
+      !_fitsSignedInt64(childAssetMoneyMinor) ||
+      !_fitsSignedInt64(childBaseMoneyMinor)) {
+    return null;
+  }
+
+  final childDepositDate = parent.dueDate;
+  final childDueDate = calculateDueDate(
+    depositDateMs: childDepositDate,
+    periodUnit: parent.periodUnit,
+    periodCount: parent.periodCount,
+  );
+  if (childDueDate <= childDepositDate) return null;
+
+  final childExpectedIncomeMinor = calculateExpectedIncomeMinor(
+    principal: Money.minor(childPrincipalMinor),
+    annualRate: parent.annualRate,
+    periodUnit: parent.periodUnit,
+    periodCount: parent.periodCount,
+  );
+  if (childExpectedIncomeMinor.isNegative ||
+      !_fitsSignedInt64(childExpectedIncomeMinor)) {
+    return null;
+  }
+
+  final childRoFrom = buildFixedDepositRolloverChildKey(
+    parentIdentity: parentIdentity,
+    parentDueDate: parent.dueDate,
+  );
+
+  return FixedDepositItem(
+    moneyMinor: childPrincipalMinor,
+    fromAssetId: noRef,
+    updateAssetBalance: false,
+    annualRate: parent.annualRate,
+    periodUnit: parent.periodUnit,
+    periodCount: parent.periodCount,
+    depositDate: childDepositDate,
+    dueDate: childDueDate,
+    expectedIncomeMinor: childExpectedIncomeMinor,
+    currency: parent.currency,
+    assetCurrency: assetCurr,
+    assetMoneyMinor: childAssetMoneyMinor,
+    baseCurrency: rates.base,
+    baseMoneyMinor: childBaseMoneyMinor,
+    remark: parent.remark,
+    transferRecordId: null,
+    incomeRecordId: null,
+    status: FixedDepositStatus.running,
+    adjustRecordId: null,
+    rolloverMode: mode,
+    rolloverParentKey: childRoFrom,
+  );
+}
+
+/// Returns `true` iff [child] is an unmodified automatic rollover child spawned
+/// from [parent] (`parentIdentity`) at `parent.dueDate` (tolerating cross-device
+/// `am_minor`/`bm_minor` snapshot refreshes while rejecting any manual edit to
+/// principal, rate, period, dates, expected income, funding mode, remark, or
+/// rollover mode).
+bool isPureAutoRolloverChild({
+  required FixedDepositItem parent,
+  required String parentIdentity,
+  required FixedDepositItem child,
+}) {
+  final mode = FixedDepositRolloverMode.normalize(parent.rolloverMode);
+  if (mode == FixedDepositRolloverMode.none) return false;
+  final expectedKey = buildFixedDepositRolloverChildKey(
+    parentIdentity: parentIdentity,
+    parentDueDate: parent.dueDate,
+  );
+  if (child.rolloverParentKey != expectedKey) return false;
+  if (child.fromAssetId != noRef ||
+      child.updateAssetBalance ||
+      child.transferRecordId != null ||
+      child.adjustRecordId != null) {
+    return false;
+  }
+  final expectedPrincipal = computeRolloverChildPrincipalMinor(parent);
+  if (expectedPrincipal <= BigInt.zero ||
+      child.moneyMinor != expectedPrincipal) {
+    return false;
+  }
+  if (formatDecimalValue(child.annualRate, trimTrailingZeros: true) !=
+      formatDecimalValue(parent.annualRate, trimTrailingZeros: true)) {
+    return false;
+  }
+  if (child.periodUnit != parent.periodUnit ||
+      child.periodCount != parent.periodCount) {
+    return false;
+  }
+  if (child.depositDate != parent.dueDate) return false;
+  final expectedDueDate = calculateDueDate(
+    depositDateMs: parent.dueDate,
+    periodUnit: parent.periodUnit,
+    periodCount: parent.periodCount,
+  );
+  if (child.dueDate != expectedDueDate) return false;
+  final expectedIncome = calculateExpectedIncomeMinor(
+    principal: Money.minor(expectedPrincipal),
+    annualRate: parent.annualRate,
+    periodUnit: parent.periodUnit,
+    periodCount: parent.periodCount,
+  );
+  if (child.expectedIncomeMinor != expectedIncome) return false;
+  final parentEffCurr =
+      normalizeCurrency(parent.currency) ??
+      normalizeCurrency(parent.assetCurrency) ??
+      '';
+  final childEffCurr =
+      normalizeCurrency(child.currency) ??
+      normalizeCurrency(child.assetCurrency) ??
+      '';
+  if (parentEffCurr != childEffCurr) return false;
+  if (child.remark != parent.remark) return false;
+  if (child.rolloverMode != mode) return false;
+  return true;
 }
 
 /// Encodes `List<FixedDepositItem>` for `asset.fixed_deposit_info` (`null` when empty).

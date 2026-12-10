@@ -356,6 +356,7 @@ final class AppSettings {
     this.hideAssetMoney = false,
     this.showBadgeDots = true,
     this.launchToQuickRecord = false,
+    this.showPeriodicCatchUpBanner = false,
     this.sidebarPinnedRoutes,
   });
 
@@ -394,6 +395,10 @@ final class AppSettings {
   /// Whether cold-starting the app opens the "记一笔" record editor directly.
   final bool launchToQuickRecord;
 
+  /// Whether automatic periodic bookkeeping catch-up shows a lightweight
+  /// summary banner on Home / Periodic pages (`docs/modules/periodic-records.md`).
+  final bool showPeriodicCatchUpBanner;
+
   /// User-customized left sidebar pinned module routes (`null` = follow
   /// platform defaults via [effectiveSidebarPinnedRoutes]; non-null, including
   /// `[]`, = explicit user customization).
@@ -428,6 +433,7 @@ final class AppSettings {
       hideAssetMoney: hideAssetMoney,
       showBadgeDots: showBadgeDots,
       launchToQuickRecord: launchToQuickRecord,
+      showPeriodicCatchUpBanner: showPeriodicCatchUpBanner,
       sidebarPinnedRoutes: sidebarPinnedRoutes == null
           ? null
           : normalizeSidebarPinnedRoutes(sidebarPinnedRoutes),
@@ -446,6 +452,7 @@ final class AppSettings {
     bool? hideAssetMoney,
     bool? showBadgeDots,
     bool? launchToQuickRecord,
+    bool? showPeriodicCatchUpBanner,
     List<String>? sidebarPinnedRoutes,
     bool clearSidebarPinnedRoutes = false,
   }) => AppSettings(
@@ -464,6 +471,8 @@ final class AppSettings {
     hideAssetMoney: hideAssetMoney ?? this.hideAssetMoney,
     showBadgeDots: showBadgeDots ?? this.showBadgeDots,
     launchToQuickRecord: launchToQuickRecord ?? this.launchToQuickRecord,
+    showPeriodicCatchUpBanner:
+        showPeriodicCatchUpBanner ?? this.showPeriodicCatchUpBanner,
     sidebarPinnedRoutes: clearSidebarPinnedRoutes
         ? null
         : (sidebarPinnedRoutes != null
@@ -483,6 +492,7 @@ final class AppSettings {
     'hideAssetMoney': hideAssetMoney,
     'showBadgeDots': showBadgeDots,
     'launchToQuickRecord': launchToQuickRecord,
+    'showPeriodicCatchUpBanner': showPeriodicCatchUpBanner,
     if (sidebarPinnedRoutes != null)
       'sidebarPinnedRoutes': List<String>.of(sidebarPinnedRoutes!),
   };
@@ -510,6 +520,10 @@ final class AppSettings {
     final hideAssetMoney = decoded['hideAssetMoney'] ?? false;
     final showBadgeDots = decoded['showBadgeDots'] ?? true;
     final launchToQuickRecord = decoded['launchToQuickRecord'] ?? false;
+    final rawShowPeriodicCatchUpBanner = decoded['showPeriodicCatchUpBanner'];
+    final showPeriodicCatchUpBanner = rawShowPeriodicCatchUpBanner is bool
+        ? rawShowPeriodicCatchUpBanner
+        : false;
     final rawSidebarPinnedRoutes = decoded['sidebarPinnedRoutes'];
 
     if (showBalanceChange is! bool ||
@@ -552,6 +566,7 @@ final class AppSettings {
       hideAssetMoney: hideAssetMoney,
       showBadgeDots: showBadgeDots,
       launchToQuickRecord: launchToQuickRecord,
+      showPeriodicCatchUpBanner: showPeriodicCatchUpBanner,
       sidebarPinnedRoutes: parsedPinnedRoutes,
     );
   }
@@ -572,6 +587,7 @@ final class AppSettings {
           hideAssetMoney == other.hideAssetMoney &&
           showBadgeDots == other.showBadgeDots &&
           launchToQuickRecord == other.launchToQuickRecord &&
+          showPeriodicCatchUpBanner == other.showPeriodicCatchUpBanner &&
           _stringListsEqual(sidebarPinnedRoutes, other.sidebarPinnedRoutes);
 
   @override
@@ -587,6 +603,7 @@ final class AppSettings {
     hideAssetMoney,
     showBadgeDots,
     launchToQuickRecord,
+    showPeriodicCatchUpBanner,
     sidebarPinnedRoutes == null ? null : Object.hashAll(sidebarPinnedRoutes!),
   );
 }

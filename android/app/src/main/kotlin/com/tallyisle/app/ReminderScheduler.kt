@@ -33,6 +33,7 @@ data class PersistedReminder(
     val month: Int? = null,
     val day: Int? = null,
     val fireAtEpochMs: Long? = null,
+    val weekdays: List<Int> = ReminderNativeScheduler.ALL_WEEKDAYS,
 )
 
 object ReminderNativeScheduler {
@@ -41,6 +42,7 @@ object ReminderNativeScheduler {
     const val NOTIFICATION_CHANNEL_NAME = "记账提醒"
     const val DEFAULT_REMINDER_TIP = "是时候来记账啦！"
     const val DEFAULT_LAUNCH_ROUTE = "/record/new"
+    val ALL_WEEKDAYS: List<Int> = listOf(1, 2, 3, 4, 5, 6, 7)
 
     const val KIND_DAILY = "daily"
     const val KIND_ONCE = "once"
@@ -69,6 +71,25 @@ object ReminderNativeScheduler {
         manager.createNotificationChannel(channel)
     }
 
+    fun normalizeWeekdays(raw: Any?): List<Int> {
+        val out = LinkedHashSet<Int>()
+        when (raw) {
+            is List<*> -> {
+                for (entry in raw) {
+                    val day = (entry as? Number)?.toInt() ?: continue
+                    if (day in 1..7) out.add(day)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until raw.length()) {
+                    val day = raw.optInt(i, -1)
+                    if (day in 1..7) out.add(day)
+                }
+            }
+        }
+        return if (out.isEmpty()) ALL_WEEKDAYS else out.sorted()
+    }
+
     fun parseIncomingReminders(rawList: List<Map<String, Any?>>): List<PersistedReminder> =
         rawList.mapNotNull { map ->
             val id = (map["id"] as? Number)?.toInt() ?: return@mapNotNull null
@@ -84,6 +105,7 @@ object ReminderNativeScheduler {
             val year = (map["year"] as? Number)?.toInt()
             val month = (map["month"] as? Number)?.toInt()
             val day = (map["day"] as? Number)?.toInt()
+            val weekdays = normalizeWeekdays(map["weekdays"])
             val rawFireAt = (map["fireAtEpochMs"] as? Number)?.toLong()
             val resolvedFireAt = rawFireAt ?: if (
                 kind == KIND_ONCE && year != null && month != null && day != null
@@ -104,6 +126,7 @@ object ReminderNativeScheduler {
                 month = month,
                 day = day,
                 fireAtEpochMs = resolvedFireAt,
+                weekdays = weekdays,
             )
         }
 
@@ -575,18 +598,47 @@ object ReminderNativeScheduler {
         hour: Int,
         minute: Int,
         referenceNowMillis: Long = System.currentTimeMillis(),
+        weekdays: List<Int> = ALL_WEEKDAYS,
     ): Long {
-        val cal = Calendar.getInstance().apply {
+        val clampedHour = hour.coerceIn(0, 23)
+        val clampedMinute = minute.coerceIn(0, 59)
+        val allowedDays = normalizeWeekdays(weekdays).toSet()
+        val baseCal = Calendar.getInstance().apply {
             timeInMillis = referenceNowMillis
-            set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
-            set(Calendar.MINUTE, minute.coerceIn(0, 59))
+            set(Calendar.HOUR_OF_DAY, clampedHour)
+            set(Calendar.MINUTE, clampedMinute)
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
-        if (cal.timeInMillis <= referenceNowMillis) {
-            cal.add(Calendar.DAY_OF_YEAR, 1)
+        for (offset in 0..7) {
+            val candidate = (baseCal.clone() as Calendar).apply {
+                if (offset > 0) {
+                    add(Calendar.DAY_OF_YEAR, offset)
+                }
+                set(Calendar.HOUR_OF_DAY, clampedHour)
+                set(Calendar.MINUTE, clampedMinute)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            if (candidate.timeInMillis <= referenceNowMillis) continue
+            val isoWeekday = calendarDayOfWeekToIso(candidate.get(Calendar.DAY_OF_WEEK))
+            if (isoWeekday in allowedDays) {
+                return candidate.timeInMillis
+            }
         }
-        return cal.timeInMillis
+        baseCal.add(Calendar.DAY_OF_YEAR, 7)
+        return baseCal.timeInMillis
+    }
+
+    private fun calendarDayOfWeekToIso(dayOfWeek: Int): Int = when (dayOfWeek) {
+        Calendar.MONDAY -> 1
+        Calendar.TUESDAY -> 2
+        Calendar.WEDNESDAY -> 3
+        Calendar.THURSDAY -> 4
+        Calendar.FRIDAY -> 5
+        Calendar.SATURDAY -> 6
+        Calendar.SUNDAY -> 7
+        else -> 1
     }
 
     private fun computeCalendarEpochMillis(
@@ -630,7 +682,12 @@ object ReminderNativeScheduler {
             val onceAt = resolveOnceTriggerMillis(reminder) ?: return
             maxOf(onceAt, referenceNowMillis + 1000L)
         } else {
-            computeNextTriggerMillis(reminder.hour, reminder.minute, referenceNowMillis)
+            computeNextTriggerMillis(
+                reminder.hour,
+                reminder.minute,
+                referenceNowMillis,
+                reminder.weekdays,
+            )
         }
 
         val alarmIntent = buildAlarmIntent(context, reminder.id).apply {
@@ -714,6 +771,7 @@ object ReminderNativeScheduler {
                     val month = if (obj.has("month")) obj.optInt("month") else null
                     val day = if (obj.has("day")) obj.optInt("day") else null
                     val fireAt = if (obj.has("fireAtEpochMs")) obj.optLong("fireAtEpochMs") else null
+                    val weekdays = normalizeWeekdays(obj.optJSONArray("weekdays"))
                     add(
                         PersistedReminder(
                             id = id,
@@ -727,6 +785,7 @@ object ReminderNativeScheduler {
                             month = month,
                             day = day,
                             fireAtEpochMs = fireAt,
+                            weekdays = weekdays,
                         ),
                     )
                 }
@@ -739,6 +798,10 @@ object ReminderNativeScheduler {
     private fun savePersistedReminders(context: Context, reminders: List<PersistedReminder>) {
         val arr = JSONArray()
         for (r in reminders) {
+            val weekdaysArr = JSONArray()
+            for (d in normalizeWeekdays(r.weekdays)) {
+                weekdaysArr.put(d)
+            }
             val obj = JSONObject().apply {
                 put("id", r.id)
                 put("kind", r.kind)
@@ -747,6 +810,7 @@ object ReminderNativeScheduler {
                 put("title", r.title)
                 put("body", r.body)
                 put("route", r.route)
+                put("weekdays", weekdaysArr)
                 if (r.year != null) put("year", r.year)
                 if (r.month != null) put("month", r.month)
                 if (r.day != null) put("day", r.day)

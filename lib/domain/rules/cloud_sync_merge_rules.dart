@@ -534,33 +534,178 @@ Map<String, Object?> _fdConfigItemMap(
   'remark': item.remark,
   'transfer_record_id': item.transferRecordId,
   'adjust_record_id': item.adjustRecordId,
+  'rollover_mode': item.rolloverMode,
+  if (item.rolloverParentKey != null && item.rolloverParentKey!.isNotEmpty)
+    'ro_from': item.rolloverParentKey,
 };
 
 String _fdConfigItemSignature(FixedDepositItem item) =>
     jsonEncode(_fdConfigItemMap(item));
 
-Map<String, FixedDepositItem> _indexFixedDepositByConfigOcc(
-  List<FixedDepositItem> items,
-) {
-  final counts = <String, int>{};
-  final indexed = <String, FixedDepositItem>{};
-  for (final item in items) {
-    final sig = _fdConfigItemSignature(item);
-    final occ = counts[sig] ?? 0;
-    counts[sig] = occ + 1;
-    indexed['$sig#$occ'] = item;
-  }
-  return indexed;
+final class _FdRolloverSideAnalysis {
+  const _FdRolloverSideAnalysis({
+    required this.matchedHeadByBaseId,
+    required this.settledChainByBaseId,
+    required this.isPureAutoChainByBaseId,
+    required this.pureAutoDerivedChildKeys,
+    required this.manualDeletedChildKeys,
+  });
+
+  /// Unmodified matching item in `sideList` for each `running` item `bId` in `baseList`.
+  final Map<String, FixedDepositItem?> matchedHeadByBaseId;
+
+  /// Full settled + spawned rollover chain `[head(settled), child1, ...]` on `side`
+  /// for each `Base` running item `bId` that matured on `side`.
+  final Map<String, List<FixedDepositItem>> settledChainByBaseId;
+
+  /// Whether `settledChainByBaseId[bId]` is 100% pure background auto-derivation
+  /// (all rollover hops present, unmodified, and terminating at a running tip).
+  final Map<String, bool> isPureAutoChainByBaseId;
+
+  /// `ro_from` keys of rollover children in `sideList` that were purely
+  /// auto-derived from a `Base` running deposit without any manual user edit.
+  final Set<String> pureAutoDerivedChildKeys;
+
+  /// Expected `ro_from` keys that are missing because the user manually deleted
+  /// an auto-spawned rollover child after maturity.
+  final List<String> manualDeletedChildKeys;
 }
 
-String? _fixedDepositConfigSignature(String? rawFdJson) {
+_FdRolloverSideAnalysis _analyzeFixedDepositRolloverFromBase(
+  List<FixedDepositItem> baseList,
+  List<FixedDepositItem> sideList,
+) {
+  final baseIdentities = computeFixedDepositLineageIdentities(baseList);
+  final sideIdentities = computeFixedDepositLineageIdentities(sideList);
+
+  final sideByIdentity = <String, FixedDepositItem>{};
+  final duplicateSideIdentities = <String>{};
+  for (var i = 0; i < sideList.length; i++) {
+    final id = sideIdentities[i];
+    if (sideByIdentity.containsKey(id)) {
+      duplicateSideIdentities.add(id);
+    } else {
+      sideByIdentity[id] = sideList[i];
+    }
+  }
+
+  final matchedHeadByBaseId = <String, FixedDepositItem?>{};
+  final settledChainByBaseId = <String, List<FixedDepositItem>>{};
+  final isPureAutoChainByBaseId = <String, bool>{};
+  final pureAutoDerivedChildKeys = <String>{};
+  final manualDeletedChildKeys = <String>[];
+
+  for (var bIdx = 0; bIdx < baseList.length; bIdx++) {
+    final bi = baseList[bIdx];
+    if (bi.status != FixedDepositStatus.running) continue;
+    final bId = baseIdentities[bIdx];
+    final candidateHead = duplicateSideIdentities.contains(bId)
+        ? null
+        : sideByIdentity[bId];
+    if (candidateHead == null ||
+        _fdConfigItemSignature(candidateHead) != _fdConfigItemSignature(bi)) {
+      matchedHeadByBaseId[bId] = null;
+      continue;
+    }
+    matchedHeadByBaseId[bId] = candidateHead;
+    if (candidateHead.status != FixedDepositStatus.settled) {
+      continue;
+    }
+
+    final chain = <FixedDepositItem>[candidateHead];
+    var curParent = candidateHead;
+    var curId = bId;
+    var isPureAutoChain = true;
+    var hops = 0;
+
+    while (curParent.status == FixedDepositStatus.settled &&
+        curParent.rolloverMode != FixedDepositRolloverMode.none) {
+      if (hops >= maxFixedDepositRolloverCatchUpHops) {
+        isPureAutoChain = false;
+        break;
+      }
+      final nextKey = buildFixedDepositRolloverChildKey(
+        parentIdentity: curId,
+        parentDueDate: curParent.dueDate,
+      );
+      if (duplicateSideIdentities.contains(nextKey)) {
+        isPureAutoChain = false;
+        break;
+      }
+      final nextChild = sideByIdentity[nextKey];
+      if (nextChild == null) {
+        isPureAutoChain = false;
+        manualDeletedChildKeys.add(nextKey);
+        break;
+      }
+      chain.add(nextChild);
+      if (!isPureAutoRolloverChild(
+        parent: curParent,
+        parentIdentity: curId,
+        child: nextChild,
+      )) {
+        isPureAutoChain = false;
+      }
+      curParent = nextChild;
+      curId = nextKey;
+      hops += 1;
+    }
+
+    if (chain.last.status != FixedDepositStatus.running &&
+        chain.last.rolloverMode != FixedDepositRolloverMode.none) {
+      isPureAutoChain = false;
+    }
+
+    settledChainByBaseId[bId] = chain;
+    isPureAutoChainByBaseId[bId] = isPureAutoChain;
+    if (isPureAutoChain) {
+      for (var h = 1; h < chain.length; h++) {
+        final ro = chain[h].rolloverParentKey;
+        if (ro != null && ro.isNotEmpty) {
+          pureAutoDerivedChildKeys.add(ro);
+        }
+      }
+    }
+  }
+
+  return _FdRolloverSideAnalysis(
+    matchedHeadByBaseId: matchedHeadByBaseId,
+    settledChainByBaseId: settledChainByBaseId,
+    isPureAutoChainByBaseId: isPureAutoChainByBaseId,
+    pureAutoDerivedChildKeys: pureAutoDerivedChildKeys,
+    manualDeletedChildKeys: manualDeletedChildKeys,
+  );
+}
+
+String? _fixedDepositConfigSignature(String? rawFdJson, {String? baseFdJson}) {
   if (rawFdJson == null || rawFdJson.trim().isEmpty) return null;
   try {
     final items = decodeFixedDepositList(rawFdJson);
     if (items.isEmpty) return null;
-    return jsonEncode(<Map<String, Object?>>[
-      for (final item in items) _fdConfigItemMap(item),
-    ]);
+
+    Set<String> autoChildKeys = const <String>{};
+    List<String> deletedChildKeys = const <String>[];
+    if (baseFdJson != null &&
+        baseFdJson.trim().isNotEmpty &&
+        baseFdJson != rawFdJson) {
+      final baseItems = decodeFixedDepositList(baseFdJson);
+      if (baseItems.isNotEmpty) {
+        final analysis = _analyzeFixedDepositRolloverFromBase(baseItems, items);
+        autoChildKeys = analysis.pureAutoDerivedChildKeys;
+        deletedChildKeys = analysis.manualDeletedChildKeys;
+      }
+    }
+
+    final projected = <Map<String, Object?>>[
+      for (final item in items)
+        if (item.rolloverParentKey == null ||
+            !autoChildKeys.contains(item.rolloverParentKey))
+          _fdConfigItemMap(item),
+      for (final delKey in deletedChildKeys)
+        <String, Object?>{'__deleted_ro_from__': delKey},
+    ];
+    if (projected.isEmpty) return null;
+    return jsonEncode(projected);
   } catch (_) {
     return rawFdJson;
   }
@@ -649,8 +794,9 @@ bool _isAutoDerivedSavingsAutoPlanChange(
 /// `installment`, `money_save_plan`, `currency`).
 Map<String, Object?> _configProjection(
   String tableName,
-  Map<String, Object?> row,
-) {
+  Map<String, Object?> row, {
+  Map<String, Object?>? baseRow,
+}) {
   switch (tableName) {
     case 'asset':
       final type = _asInt(row['type']);
@@ -682,6 +828,9 @@ Map<String, Object?> _configProjection(
         ),
         'fd_cfg': _fixedDepositConfigSignature(
           _asNullableString(row['fixed_deposit_info']),
+          baseFdJson: baseRow == null
+              ? null
+              : _asNullableString(baseRow['fixed_deposit_info']),
         ),
         'group_name': row['group_name'],
         'currency': normalizeCurrency(_asNullableString(row['currency'])),
@@ -834,7 +983,7 @@ bool isLocalDiffAutoDerivedOnly({
         if (localRow == null) return false;
         if (!_canonicalRowEqual(
           _configProjection(tableName, e.value),
-          _configProjection(tableName, localRow),
+          _configProjection(tableName, localRow, baseRow: e.value),
         )) {
           return false;
         }
@@ -1045,7 +1194,7 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
   final rekeyedLocalSavingsRows = <int, Map<String, Object?>>{};
   final droppedLocalBudgetIds = <int>{};
   final rekeyedLocalBudgetRows = <int, Map<String, Object?>>{};
-  final settledFdOverridesByAssetId = <int, Map<String, FixedDepositItem>>{};
+  final settledFdChainsByAssetId = <int, Map<String, List<FixedDepositItem>>>{};
 
   final recordBaseDiff = baseLocalDiff.tables['record']!;
   final tagRecordBaseDiff = baseLocalDiff.tables['tag_record']!;
@@ -1450,8 +1599,8 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
   }
 
   // --------------------------------------------------------------------------
-  // Step A4: Deduplicate fixed-deposit maturity interest records & carry
-  // auto-settled status across list-length changes on the same account.
+  // Step A4: Deduplicate fixed-deposit maturity interest records & rollover
+  // chains across list-length changes on the same account.
   // --------------------------------------------------------------------------
   final assetBaseDiff = baseLocalDiff.tables['asset']!;
   final localAssetsById = _indexTableRows('asset', localTables['asset']);
@@ -1478,17 +1627,23 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
         ? const <FixedDepositItem>[]
         : decodeFixedDepositList(remoteFdRaw);
 
-    final baseByOcc = _indexFixedDepositByConfigOcc(baseList);
-    final localByOcc = _indexFixedDepositByConfigOcc(localList);
-    final remoteByOcc = _indexFixedDepositByConfigOcc(remoteList);
+    final baseIdentities = computeFixedDepositLineageIdentities(baseList);
+    final localAnalysis = _analyzeFixedDepositRolloverFromBase(
+      baseList,
+      localList,
+    );
+    final remoteAnalysis = _analyzeFixedDepositRolloverFromBase(
+      baseList,
+      remoteList,
+    );
 
-    for (final entry in baseByOcc.entries) {
-      final occKey = entry.key;
-      final bi = entry.value;
+    for (var bIdx = 0; bIdx < baseList.length; bIdx++) {
+      final bi = baseList[bIdx];
       if (bi.status != FixedDepositStatus.running) continue;
+      final bId = baseIdentities[bIdx];
 
-      final li = localByOcc[occKey];
-      final ri = remoteByOcc[occKey];
+      final li = localAnalysis.matchedHeadByBaseId[bId];
+      final ri = remoteAnalysis.matchedHeadByBaseId[bId];
       final lSettled = li != null && li.status == FixedDepositStatus.settled;
       final rSettled = ri != null && ri.status == FixedDepositStatus.settled;
 
@@ -1499,31 +1654,74 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
       }
 
       if (lSettled && rSettled) {
-        if (li.incomeRecordId != null &&
-            ri.incomeRecordId != null &&
-            li.incomeRecordId != ri.incomeRecordId &&
-            !recordBaseDiff.containsBaseKey(li.incomeRecordId!)) {
-          final lRec = localRecordsById[li.incomeRecordId!];
-          final rRec = remoteRecordsById[ri.incomeRecordId!];
-          if (lRec != null &&
-              rRec != null &&
-              _asMinor(lRec['money_minor']) == _asMinor(rRec['money_minor'])) {
-            droppedLocalRecordIds.add(li.incomeRecordId!);
-          } else {
-            return const SyncThreeWayMergeResult.aborted('同一到期定存在双端结息金额不一致');
+        final lChain = localAnalysis.settledChainByBaseId[bId]!;
+        final rChain = remoteAnalysis.settledChainByBaseId[bId]!;
+        final lPure = localAnalysis.isPureAutoChainByBaseId[bId] ?? false;
+        final rPure = remoteAnalysis.isPureAutoChainByBaseId[bId] ?? false;
+        if (!lPure || !rPure) {
+          return const SyncThreeWayMergeResult.aborted(
+            '定期存款自动转存子单在双端存在并发修改或删除，需人工确认',
+          );
+        }
+
+        final maxLen = math.max(lChain.length, rChain.length);
+        final mergedChain = <FixedDepositItem>[];
+        for (var h = 0; h < maxLen; h++) {
+          final lh = h < lChain.length ? lChain[h] : null;
+          final rh = h < rChain.length ? rChain[h] : null;
+          if (lh != null && rh != null) {
+            if (h > 0 &&
+                (lh.rolloverParentKey != rh.rolloverParentKey ||
+                    lh.moneyMinor != rh.moneyMinor ||
+                    lh.dueDate != rh.dueDate)) {
+              return const SyncThreeWayMergeResult.aborted(
+                '同一自动转存期次在双端派生参数不一致',
+              );
+            }
+            final lhSettled = lh.status == FixedDepositStatus.settled;
+            final rhSettled = rh.status == FixedDepositStatus.settled;
+            if (lhSettled && rhSettled) {
+              if (lh.incomeRecordId != null &&
+                  rh.incomeRecordId != null &&
+                  lh.incomeRecordId != rh.incomeRecordId &&
+                  !recordBaseDiff.containsBaseKey(lh.incomeRecordId!)) {
+                final lRec = localRecordsById[lh.incomeRecordId!];
+                final rRec = remoteRecordsById[rh.incomeRecordId!];
+                if (lRec != null &&
+                    rRec != null &&
+                    _asMinor(lRec['money_minor']) ==
+                        _asMinor(rRec['money_minor'])) {
+                  droppedLocalRecordIds.add(lh.incomeRecordId!);
+                } else {
+                  return const SyncThreeWayMergeResult.aborted(
+                    '同一到期定存在双端结息金额不一致',
+                  );
+                }
+              }
+              mergedChain.add(rh);
+            } else if (lhSettled) {
+              mergedChain.add(lh);
+            } else {
+              mergedChain.add(rh);
+            }
+          } else if (lh != null) {
+            mergedChain.add(lh);
+          } else if (rh != null) {
+            mergedChain.add(rh);
           }
         }
-        (settledFdOverridesByAssetId[assetKey as int] ??=
-                <String, FixedDepositItem>{})[occKey] =
-            ri;
+
+        (settledFdChainsByAssetId[assetKey as int] ??=
+                <String, List<FixedDepositItem>>{})[bId] =
+            mergedChain;
       } else if (lSettled) {
-        (settledFdOverridesByAssetId[assetKey as int] ??=
-                <String, FixedDepositItem>{})[occKey] =
-            li;
+        (settledFdChainsByAssetId[assetKey as int] ??=
+                <String, List<FixedDepositItem>>{})[bId] =
+            localAnalysis.settledChainByBaseId[bId]!;
       } else if (rSettled) {
-        (settledFdOverridesByAssetId[assetKey as int] ??=
-                <String, FixedDepositItem>{})[occKey] =
-            ri;
+        (settledFdChainsByAssetId[assetKey as int] ??=
+                <String, List<FixedDepositItem>>{})[bId] =
+            remoteAnalysis.settledChainByBaseId[bId]!;
       }
     }
   }
@@ -1792,8 +1990,16 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
 
       if (isMasterDerived) {
         final baseCfg = _configProjection(tableName, baseRow!);
-        final localCfg = _configProjection(tableName, localRow);
-        final remoteCfg = _configProjection(tableName, remoteRow);
+        final localCfg = _configProjection(
+          tableName,
+          localRow,
+          baseRow: baseRow,
+        );
+        final remoteCfg = _configProjection(
+          tableName,
+          remoteRow,
+          baseRow: baseRow,
+        );
         final lCfgChanged = !_canonicalRowEqual(baseCfg, localCfg);
         final rCfgChanged = !_canonicalRowEqual(baseCfg, remoteCfg);
         final lManualPlanState =
@@ -2503,18 +2709,42 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
       row['used_times'] = nextUsed < 0 ? 0 : nextUsed;
     }
 
-    final fdSettledOverrides = settledFdOverridesByAssetId[aid];
-    if (fdSettledOverrides != null && fdSettledOverrides.isNotEmpty) {
+    final fdSettledChains = settledFdChainsByAssetId[aid];
+    if (fdSettledChains != null && fdSettledChains.isNotEmpty) {
       final curFdRaw = _asNullableString(row['fixed_deposit_info']);
       if (curFdRaw != null && curFdRaw.isNotEmpty) {
         final curFdList = decodeFixedDepositList(curFdRaw);
-        final occCounts = <String, int>{};
+        final curIdentities = computeFixedDepositLineageIdentities(curFdList);
+        final managedPrefixes = <String>[
+          for (final bId in fdSettledChains.keys) '$bId@',
+        ];
+        bool isManagedDescendant(FixedDepositItem item) {
+          final ro = item.rolloverParentKey;
+          if (ro == null || ro.isEmpty) return false;
+          for (final prefix in managedPrefixes) {
+            if (ro.startsWith(prefix)) return true;
+          }
+          return false;
+        }
+
         final patchedFdList = <FixedDepositItem>[];
-        for (final item in curFdList) {
-          final sig = _fdConfigItemSignature(item);
-          final occ = occCounts[sig] ?? 0;
-          occCounts[sig] = occ + 1;
-          patchedFdList.add(fdSettledOverrides['$sig#$occ'] ?? item);
+        final emittedChainBaseIds = <String>[];
+        for (var i = 0; i < curFdList.length; i++) {
+          final item = curFdList[i];
+          final id = curIdentities[i];
+          final chain = fdSettledChains[id];
+          if (chain != null) {
+            patchedFdList.add(chain.first);
+            emittedChainBaseIds.add(id);
+          } else if (!isManagedDescendant(item)) {
+            patchedFdList.add(item);
+          }
+        }
+        for (final bId in emittedChainBaseIds) {
+          final chain = fdSettledChains[bId]!;
+          for (var h = 1; h < chain.length; h++) {
+            patchedFdList.add(chain[h]);
+          }
         }
         row['fixed_deposit_info'] = encodeFixedDepositList(patchedFdList);
       }

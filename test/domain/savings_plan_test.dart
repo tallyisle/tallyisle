@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/core/failure.dart';
+import 'package:tallyisle/core/money.dart';
+import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/savings_plan.dart';
 
 void main() {
@@ -511,4 +513,289 @@ void main() {
       );
     },
   );
+
+  group('Low-balance auto-save pause rules (savings-plan.md)', () {
+    test(
+      'SavingsAutoSaveMode maps cleanly to/from (autoPlan, pauseOnLowBalance)',
+      () {
+        expect(
+          SavingsAutoSaveMode.fromFlags(
+            autoPlan: false,
+            pauseOnLowBalance: false,
+          ),
+          SavingsAutoSaveMode.off,
+        );
+        expect(
+          SavingsAutoSaveMode.fromFlags(
+            autoPlan: false,
+            pauseOnLowBalance: true,
+          ),
+          SavingsAutoSaveMode.off,
+        );
+        expect(
+          SavingsAutoSaveMode.fromFlags(
+            autoPlan: true,
+            pauseOnLowBalance: false,
+          ),
+          SavingsAutoSaveMode.always,
+        );
+        expect(
+          SavingsAutoSaveMode.fromFlags(
+            autoPlan: true,
+            pauseOnLowBalance: true,
+          ),
+          SavingsAutoSaveMode.pauseOnLowBalance,
+        );
+
+        expect(SavingsAutoSaveMode.off.autoPlan, isFalse);
+        expect(SavingsAutoSaveMode.off.pausesOnLowBalance, isFalse);
+        expect(SavingsAutoSaveMode.always.autoPlan, isTrue);
+        expect(SavingsAutoSaveMode.always.pausesOnLowBalance, isFalse);
+        expect(SavingsAutoSaveMode.pauseOnLowBalance.autoPlan, isTrue);
+        expect(
+          SavingsAutoSaveMode.pauseOnLowBalance.pausesOnLowBalance,
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'SavingsPlanExtra omits pause_low_bal by default and round-trips when enabled',
+      () {
+        final defaultExtra = SavingsPlanExtra();
+        expect(defaultExtra.pauseOnLowBalance, isFalse);
+        expect(defaultExtra.encode(), '{"curr":"CNY"}');
+
+        final explicitFalse = SavingsPlanExtra(
+          currency: 'CNY',
+          pauseOnLowBalance: false,
+        );
+        expect(explicitFalse.pauseOnLowBalance, isFalse);
+        expect(explicitFalse.encode(), '{"curr":"CNY"}');
+
+        final enabled = SavingsPlanExtra(
+          currency: 'USD',
+          pauseOnLowBalance: true,
+        );
+        expect(enabled.pauseOnLowBalance, isTrue);
+        final reparsed = SavingsPlanExtra.parse(enabled.encode());
+        expect(reparsed.currency, 'USD');
+        expect(reparsed.pauseOnLowBalance, isTrue);
+
+        final disabledAgain = reparsed.copyWith(pauseOnLowBalance: false);
+        expect(disabledAgain.pauseOnLowBalance, isFalse);
+        expect(disabledAgain.encode(), '{"curr":"USD"}');
+
+        // Non-boolean truthy/false values do not enable pause and are stripped.
+        final bogus = SavingsPlanExtra.parse(
+          '{"curr":"CNY","pause_low_bal":"true"}',
+        );
+        expect(bogus.pauseOnLowBalance, isFalse);
+        expect(bogus.encode(), '{"curr":"CNY"}');
+      },
+    );
+
+    test(
+      'evaluateSavingsLowBalancePause handles same-currency, cross-currency, negative balance, and boundaries',
+      () {
+        const day1 = LocalCalendarDate(2026, 3, 1);
+        const day2 = LocalCalendarDate(2026, 3, 2);
+        const day3 = LocalCalendarDate(2026, 3, 3);
+
+        SavingsPlanPauseInput buildPlan({
+          bool autoPlan = true,
+          bool pauseOnLowBalance = true,
+          int status = SavingsPlanStatus.active,
+          int planType = SavingsPlanType.fixed,
+          int? nextSaveDateMs,
+          BigInt? savedMinor,
+          BigInt? planMinor,
+          String currency = 'CNY',
+        }) => SavingsPlanPauseInput(
+          planType: planType,
+          cycleType: SavingsCycleType.daily,
+          status: status,
+          autoPlan: autoPlan,
+          pauseOnLowBalance: pauseOnLowBalance,
+          startDateMs: day1.startOfDayMs,
+          endDateMs: day3.startOfDayMs,
+          nextSaveDateMs: nextSaveDateMs ?? day1.startOfDayMs,
+          startMoneyMinor: yuan(100),
+          incrementalMinor: BigInt.zero,
+          planMoneyMinor: planMinor ?? yuan(300),
+          savedMoneyMinor: savedMinor ?? BigInt.zero,
+          currency: currency,
+        );
+
+        SavingsAssetSnapshot fundingAsset({
+          int id = 1,
+          BigInt? balanceMinor,
+          String currency = 'CNY',
+          int type = AssetType.normal,
+          int status = AssetStatus.active,
+        }) => SavingsAssetSnapshot(
+          id: id,
+          type: type,
+          status: status,
+          balanceMinor: balanceMinor ?? yuan(50),
+          currency: currency,
+          name: '工资卡',
+        );
+
+        final toAsset = fundingAsset(id: 2, balanceMinor: BigInt.zero);
+
+        // 1. Same-currency funding account with balance 50 < 100 -> paused on day 1
+        final paused = evaluateSavingsLowBalancePause(
+          plan: buildPlan(),
+          fromAsset: fundingAsset(balanceMinor: yuan(50)),
+          toAsset: toAsset,
+          rawRates: const {'CNY': '1'},
+          savedDates: const <LocalCalendarDate>{},
+          today: day2,
+        );
+        expect(paused.isPaused, isTrue);
+        expect(paused.dueSlotDate, day1);
+        expect(paused.fromBalance, Money.minor(yuan(50), 'CNY'));
+        expect(paused.requiredFromAmount, Money.minor(yuan(100), 'CNY'));
+
+        // 2. Exact balance 100 == 100 -> NOT paused
+        final exact = evaluateSavingsLowBalancePause(
+          plan: buildPlan(),
+          fromAsset: fundingAsset(balanceMinor: yuan(100)),
+          toAsset: toAsset,
+          rawRates: const {'CNY': '1'},
+          savedDates: const <LocalCalendarDate>{},
+          today: day2,
+        );
+        expect(exact.isPaused, isFalse);
+
+        // 3. Day 1 already saved -> evaluates Day 2 as due slot
+        final pausedDay2 = evaluateSavingsLowBalancePause(
+          plan: buildPlan(),
+          fromAsset: fundingAsset(balanceMinor: -yuan(20)),
+          toAsset: toAsset,
+          rawRates: const {'CNY': '1'},
+          savedDates: {day1},
+          today: day2,
+        );
+        expect(pausedDay2.isPaused, isTrue);
+        expect(pausedDay2.dueSlotDate, day2);
+        expect(pausedDay2.fromBalance, Money.minor(-yuan(20), 'CNY'));
+
+        // 4. Cross-currency: 100 USD plan from CNY funding account (1 USD = 8 CNY => 800 CNY)
+        final usdTo = fundingAsset(
+          id: 3,
+          balanceMinor: BigInt.zero,
+          currency: 'USD',
+        );
+        final crossPaused = evaluateSavingsLowBalancePause(
+          plan: buildPlan(currency: 'USD'),
+          fromAsset: fundingAsset(balanceMinor: yuan(799, 99), currency: 'CNY'),
+          toAsset: usdTo,
+          rawRates: const {'CNY': '1', 'USD': '0.125'},
+          savedDates: const <LocalCalendarDate>{},
+          today: day1,
+        );
+        expect(crossPaused.isPaused, isTrue);
+        expect(crossPaused.fromBalance, Money.minor(yuan(799, 99), 'CNY'));
+        expect(crossPaused.requiredFromAmount, Money.minor(yuan(800), 'CNY'));
+
+        final crossEnough = evaluateSavingsLowBalancePause(
+          plan: buildPlan(currency: 'USD'),
+          fromAsset: fundingAsset(balanceMinor: yuan(800), currency: 'CNY'),
+          toAsset: usdTo,
+          rawRates: const {'CNY': '1', 'USD': '0.125'},
+          savedDates: const <LocalCalendarDate>{},
+          today: day1,
+        );
+        expect(crossEnough.isPaused, isFalse);
+
+        // Missing FX rate -> returns NOT paused (FX halt, not low-balance pause)
+        final crossMissingFx = evaluateSavingsLowBalancePause(
+          plan: buildPlan(currency: 'USD'),
+          fromAsset: fundingAsset(balanceMinor: yuan(10), currency: 'CNY'),
+          toAsset: usdTo,
+          rawRates: const {'CNY': '1'},
+          savedDates: const <LocalCalendarDate>{},
+          today: day1,
+        );
+        expect(crossMissingFx.isPaused, isFalse);
+
+        // 5. Credit account as fromAsset -> NEVER paused even with negative balance
+        final creditFrom = evaluateSavingsLowBalancePause(
+          plan: buildPlan(),
+          fromAsset: fundingAsset(
+            balanceMinor: -yuan(500),
+            type: AssetType.credit,
+          ),
+          toAsset: toAsset,
+          rawRates: const {'CNY': '1'},
+          savedDates: const <LocalCalendarDate>{},
+          today: day2,
+        );
+        expect(creditFrom.isPaused, isFalse);
+
+        // 6. Unbound / invisible / inactive / future / option-off -> NEVER paused
+        expect(
+          evaluateSavingsLowBalancePause(
+            plan: buildPlan(),
+            fromAsset: null,
+            toAsset: toAsset,
+            rawRates: const {'CNY': '1'},
+            savedDates: const <LocalCalendarDate>{},
+            today: day2,
+          ).isPaused,
+          isFalse,
+        );
+        expect(
+          evaluateSavingsLowBalancePause(
+            plan: buildPlan(),
+            fromAsset: fundingAsset(balanceMinor: BigInt.zero),
+            toAsset: toAsset,
+            isFromAssetVisibleInBook: false,
+            rawRates: const {'CNY': '1'},
+            savedDates: const <LocalCalendarDate>{},
+            today: day2,
+          ).isPaused,
+          isFalse,
+        );
+        expect(
+          evaluateSavingsLowBalancePause(
+            plan: buildPlan(),
+            fromAsset: fundingAsset(
+              balanceMinor: BigInt.zero,
+              status: AssetStatus.hidden,
+            ),
+            toAsset: toAsset,
+            rawRates: const {'CNY': '1'},
+            savedDates: const <LocalCalendarDate>{},
+            today: day2,
+          ).isPaused,
+          isFalse,
+        );
+        expect(
+          evaluateSavingsLowBalancePause(
+            plan: buildPlan(nextSaveDateMs: day3.startOfDayMs),
+            fromAsset: fundingAsset(balanceMinor: BigInt.zero),
+            toAsset: toAsset,
+            rawRates: const {'CNY': '1'},
+            savedDates: const <LocalCalendarDate>{},
+            today: day2,
+          ).isPaused,
+          isFalse,
+        );
+        expect(
+          evaluateSavingsLowBalancePause(
+            plan: buildPlan(pauseOnLowBalance: false),
+            fromAsset: fundingAsset(balanceMinor: BigInt.zero),
+            toAsset: toAsset,
+            rawRates: const {'CNY': '1'},
+            savedDates: const <LocalCalendarDate>{},
+            today: day2,
+          ).isPaused,
+          isFalse,
+        );
+      },
+    );
+  });
 }

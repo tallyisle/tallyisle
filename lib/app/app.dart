@@ -1641,7 +1641,19 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
           await safeStep(() async {
             final service = await ref.read(periodicServiceProvider.future);
             if (_disposed || !mounted) return;
-            await service.runCatchUp(force: passInitial);
+            final result = await service.runCatchUp(force: passInitial);
+            if (_disposed || !mounted || result.generatedCount <= 0) return;
+            final settings =
+                ref.read(appSettingsProvider).value ??
+                await (await ref.read(
+                  appSettingsServiceProvider.future,
+                )).getSettings();
+            if (_disposed || !mounted) return;
+            if (settings.showPeriodicCatchUpBanner) {
+              ref
+                  .read(periodicCatchUpNoticeProvider.notifier)
+                  .recordAutoCatchUp(result.generatedCount);
+            }
           });
           await safeStep(() async {
             final service = await ref.read(installmentServiceProvider.future);

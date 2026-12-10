@@ -52,6 +52,8 @@ constexpr int64_t kUnixEpochToFileTimeTicks = 116444736000000000LL;
 constexpr int64_t kTicksPerMillisecond = 10000LL;
 constexpr int64_t kMinFutureLeadTicks = 5000LL * kTicksPerMillisecond;
 constexpr int kDailyRollingDays = 14;
+constexpr int kDailyScanHorizonDays = 28;
+constexpr uint8_t kAllWeekdaysMask = 0x7F;
 
 class ScopedHString {
  public:
@@ -112,6 +114,7 @@ struct IncomingReminderSpec {
   bool is_once = false;
   int hour = 20;
   int minute = 0;
+  uint8_t weekdays_mask = kAllWeekdaysMask;
   int year = 0;
   int month = 0;
   int day = 0;
@@ -535,6 +538,32 @@ std::string ExtractEncodableString(const flutter::EncodableMap& map,
   return std::string(fallback);
 }
 
+uint8_t ExtractWeekdaysMask(const flutter::EncodableMap& map) noexcept {
+  const auto it = map.find(flutter::EncodableValue("weekdays"));
+  if (it == map.end()) {
+    return kAllWeekdaysMask;
+  }
+  const auto* list = std::get_if<flutter::EncodableList>(&it->second);
+  if (list == nullptr || list->empty()) {
+    return kAllWeekdaysMask;
+  }
+  uint8_t mask = 0;
+  for (const auto& entry : *list) {
+    int64_t val = 0;
+    if (const auto* i32 = std::get_if<int32_t>(&entry)) {
+      val = static_cast<int64_t>(*i32);
+    } else if (const auto* i64 = std::get_if<int64_t>(&entry)) {
+      val = *i64;
+    } else {
+      continue;
+    }
+    if (val >= 1 && val <= 7) {
+      mask = static_cast<uint8_t>(mask | (1U << (val - 1)));
+    }
+  }
+  return mask == 0 ? kAllWeekdaysMask : mask;
+}
+
 std::vector<IncomingReminderSpec> ParseReminderArguments(
     const flutter::EncodableValue* raw_args) noexcept {
   std::vector<IncomingReminderSpec> parsed;
@@ -571,6 +600,7 @@ std::vector<IncomingReminderSpec> ParseReminderArguments(
                             0, 23));
     spec.minute = static_cast<int>(std::clamp<int64_t>(
         ExtractEncodableInt64(*item_map, "minute").value_or(0), 0, 59));
+    spec.weekdays_mask = ExtractWeekdaysMask(*item_map);
     spec.year = static_cast<int>(
         ExtractEncodableInt64(*item_map, "year").value_or(0));
     spec.month = static_cast<int>(
@@ -652,20 +682,30 @@ void SyncScheduledToastsWinRt(
       int cur_year = static_cast<int>(local_now.wYear);
       int cur_month = static_cast<int>(local_now.wMonth);
       int cur_day = static_cast<int>(local_now.wDay);
+      int cur_iso_weekday = (local_now.wDayOfWeek == 0)
+                                ? 7
+                                : static_cast<int>(local_now.wDayOfWeek);
+      const uint8_t mask =
+          spec.weekdays_mask == 0 ? kAllWeekdaysMask : spec.weekdays_mask;
 
       int scheduled_days = 0;
-      for (int step = 0; step <= kDailyRollingDays &&
-                         scheduled_days < kDailyRollingDays;
+      for (int step = 0;
+           step <= kDailyScanHorizonDays && scheduled_days < kDailyRollingDays;
            ++step) {
-        const auto day_ticks = LocalDateTimeToUniversalTicks(
-            cur_year, cur_month, cur_day, spec.hour, spec.minute);
-        if (day_ticks.has_value() && *day_ticks > now_ticks) {
-          EnqueueSingleScheduledToast(notifier.Get(), sched_factory.Get(),
-                                      xml_doc.Get(), *day_ticks, now_ticks,
-                                      group_hstr);
-          ++scheduled_days;
+        const uint8_t day_bit =
+            static_cast<uint8_t>(1U << (cur_iso_weekday - 1));
+        if ((mask & day_bit) != 0) {
+          const auto day_ticks = LocalDateTimeToUniversalTicks(
+              cur_year, cur_month, cur_day, spec.hour, spec.minute);
+          if (day_ticks.has_value() && *day_ticks > now_ticks) {
+            EnqueueSingleScheduledToast(notifier.Get(), sched_factory.Get(),
+                                        xml_doc.Get(), *day_ticks, now_ticks,
+                                        group_hstr);
+            ++scheduled_days;
+          }
         }
         StepLocalDateOneDay(&cur_year, &cur_month, &cur_day);
+        cur_iso_weekday = (cur_iso_weekday % 7) + 1;
       }
     }
   }

@@ -39,7 +39,7 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
   int _cycleType = SavingsCycleType.daily;
   LocalCalendarDate? _startDate;
   LocalCalendarDate? _endDate;
-  bool _autoPlan = false;
+  SavingsAutoSaveMode _autoSaveMode = SavingsAutoSaveMode.off;
   int _fromAssetId = noRef;
   int _toAssetId = noRef;
   int _bookId = noRef;
@@ -101,11 +101,15 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
             _incMoneyCtrl.text = formatMinor(plan.incrementalMinor);
           }
         }
-        _autoPlan = plan.autoPlan;
+        final extra = SavingsPlanExtra.parse(plan.extraInfo);
+        _autoSaveMode = SavingsAutoSaveMode.fromFlags(
+          autoPlan: plan.autoPlan,
+          pauseOnLowBalance: extra.pauseOnLowBalance,
+        );
         _fromAssetId = plan.fromAssetId;
         _toAssetId = plan.toAssetId;
         _bookId = plan.bookId;
-        _lockedCurrency = SavingsPlanExtra.parse(plan.extraInfo).currency;
+        _lockedCurrency = extra.currency;
       }
     } catch (e) {
       _error = safeMessage(e);
@@ -283,6 +287,7 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
             : BigInt.zero;
       }
 
+      final isFree = _planType == SavingsPlanType.free;
       final draft = SavingsPlanDraft(
         name: name,
         remark: _remarkCtrl.text.trim(),
@@ -293,7 +298,8 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
         startMoneyMinor: startMinor,
         incrementalMinor: incMinor,
         customPlanMoneyMinor: customMinor,
-        autoPlan: _planType == SavingsPlanType.free ? false : _autoPlan,
+        autoPlan: isFree ? false : _autoSaveMode.autoPlan,
+        pauseOnLowBalance: isFree ? false : _autoSaveMode.pausesOnLowBalance,
         fromAssetId: fromAssetId,
         toAssetId: toAssetId,
         bookId: bookId,
@@ -478,7 +484,7 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
                         : (_) => setState(() {
                             _planType = mode;
                             if (mode == SavingsPlanType.free) {
-                              _autoPlan = false;
+                              _autoSaveMode = SavingsAutoSaveMode.off;
                             }
                           }),
                   ),
@@ -707,15 +713,32 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
                 onChanged: (v) => setState(() => _bookId = v),
               ),
             if (_planType != SavingsPlanType.free)
-              SwitchListTile(
-                key: const Key('savings_auto_plan_switch'),
-                contentPadding: EdgeInsets.zero,
-                title: const Text('自动存钱'),
-                subtitle: const Text('到达应存日期时自动打卡并生成转账流水'),
-                value: _autoPlan,
-                onChanged: _busy
-                    ? null
-                    : (val) => setState(() => _autoPlan = val),
+              TallySelectField<SavingsAutoSaveMode>(
+                key: const Key('savings_auto_plan_selector'),
+                label: '自动存钱',
+                value: _autoSaveMode,
+                enabled: !_busy,
+                options: [
+                  TallySelectOption(
+                    value: SavingsAutoSaveMode.off,
+                    label: SavingsAutoSaveMode.off.label,
+                    subtitle: SavingsAutoSaveMode.off.subtitle,
+                    optionKey: const Key('savings_auto_mode_off'),
+                  ),
+                  TallySelectOption(
+                    value: SavingsAutoSaveMode.always,
+                    label: SavingsAutoSaveMode.always.label,
+                    subtitle: SavingsAutoSaveMode.always.subtitle,
+                    optionKey: const Key('savings_auto_mode_always'),
+                  ),
+                  TallySelectOption(
+                    value: SavingsAutoSaveMode.pauseOnLowBalance,
+                    label: SavingsAutoSaveMode.pauseOnLowBalance.label,
+                    subtitle: SavingsAutoSaveMode.pauseOnLowBalance.subtitle,
+                    optionKey: const Key('savings_auto_mode_pause_low_bal'),
+                  ),
+                ],
+                onChanged: (v) => setState(() => _autoSaveMode = v),
               ),
             TextField(
               key: const Key('savings_remark_input'),

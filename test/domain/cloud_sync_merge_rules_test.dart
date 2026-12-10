@@ -5,6 +5,7 @@ import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/domain/ledger/asset_json.dart';
 import 'package:tallyisle/domain/ledger/record_relations.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/asset_overview.dart';
 import 'package:tallyisle/domain/rules/budget_rules.dart';
 import 'package:tallyisle/domain/rules/cloud_sync_merge_rules.dart';
 import 'package:tallyisle/domain/rules/debt_rules.dart';
@@ -2049,6 +2050,527 @@ void main() {
           nowMs: startDayMs + 86400000,
         );
         expect(delVsSettle.merged, isFalse);
+      },
+    );
+
+    test(
+      'auto-rollover fixed deposits: auto-derived detection, dual offline 1-hop & multi-hop deduplication, duplicate root (#0/#1) isolation, single-sided rollover + manual new deposit conservation, and edit/delete conflict guard',
+      () {
+        final cnyRates = RateTable({'CNY': '1'});
+        final depStartMs = DateTime(2025, 1, 1, 10).millisecondsSinceEpoch;
+        final due0Ms = calculateDueDate(
+          depositDateMs: depStartMs,
+          periodUnit: DepositPeriodUnit.month,
+          periodCount: 6,
+        );
+        final d0 = FixedDepositItem(
+          moneyMinor: BigInt.from(100000), // 1000.00
+          fromAssetId: noRef,
+          updateAssetBalance: false,
+          annualRate: DecimalValue.parse('0.024'), // 2.4% -> 12.00 per 6m
+          periodUnit: DepositPeriodUnit.month,
+          periodCount: 6,
+          depositDate: depStartMs,
+          dueDate: due0Ms,
+          expectedIncomeMinor: BigInt.from(1200), // 12.00
+          currency: 'CNY',
+          assetCurrency: 'CNY',
+          assetMoneyMinor: BigInt.from(100000),
+          baseCurrency: 'CNY',
+          baseMoneyMinor: BigInt.from(100000),
+          remark: '半年滚存',
+          rolloverMode: FixedDepositRolloverMode.principalAndInterest,
+          status: FixedDepositStatus.running,
+        );
+        final d0Id = computeFixedDepositLineageIdentities([d0]).single;
+        final d1 = tryBuildRolloverChildDeposit(
+          parent: d0,
+          parentIdentity: d0Id,
+          hostAssetCurrency: 'CNY',
+          rates: cnyRates,
+        )!;
+        // d1: 1012.00 @ 2.4% for 6 months -> expectedIncome = 12.14 (1214 minor)
+        expect(d1.moneyMinor, BigInt.from(101200));
+        expect(d1.expectedIncomeMinor, BigInt.from(1214));
+
+        final d2 = tryBuildRolloverChildDeposit(
+          parent: d1,
+          parentIdentity: d1.rolloverParentKey!,
+          hostAssetCurrency: 'CNY',
+          rates: cnyRates,
+        )!;
+        // d2: 1024.14 (102414 minor)
+        expect(d2.moneyMinor, BigInt.from(102414));
+
+        final base = _seedTables(
+          assets: <Map<String, Object?>>[
+            _ordinaryAsset(
+              id: 1,
+              name: '定存卡',
+              initMinor: 100000,
+              balMinor: 100000,
+              fixedDepositInfo: encodeFixedDepositList(<FixedDepositItem>[d0]),
+            ),
+          ],
+        );
+
+        // 1. 1-hop & 2-hop pure auto-rollover recognized by isLocalDiffAutoDerivedOnly
+        final local1Hop = _seedTables(
+          assets: <Map<String, Object?>>[
+            _ordinaryAsset(
+              id: 1,
+              name: '定存卡',
+              initMinor: 100000,
+              balMinor: 101200,
+              usedTimes: 1,
+              fixedDepositInfo: encodeFixedDepositList(<FixedDepositItem>[
+                d0.copyWith(
+                  status: FixedDepositStatus.settled,
+                  incomeRecordId: 'inc-l-0',
+                ),
+                d1,
+              ]),
+            ),
+          ],
+          records: <Map<String, Object?>>[
+            _record(
+              id: 'inc-l-0',
+              type: RecordType.depositInterest,
+              subType: RecordDirection.income,
+              moneyMinor: 1200,
+              catId: noRef,
+              assetId: 1,
+              recordTime: due0Ms,
+            ),
+          ],
+        );
+        expect(
+          isLocalDiffAutoDerivedOnly(
+            baseLocalDiff: buildBaseLocalDiffRepresentation(
+              baseTables: base,
+              localTables: local1Hop,
+            ),
+            localTables: local1Hop,
+          ),
+          isTrue,
+        );
+
+        final local2Hop = _seedTables(
+          assets: <Map<String, Object?>>[
+            _ordinaryAsset(
+              id: 1,
+              name: '定存卡',
+              initMinor: 100000,
+              balMinor: 102414,
+              usedTimes: 2,
+              fixedDepositInfo: encodeFixedDepositList(<FixedDepositItem>[
+                d0.copyWith(
+                  status: FixedDepositStatus.settled,
+                  incomeRecordId: 'inc-l-0',
+                ),
+                d1.copyWith(
+                  status: FixedDepositStatus.settled,
+                  incomeRecordId: 'inc-l-1',
+                ),
+                d2,
+              ]),
+            ),
+          ],
+          records: <Map<String, Object?>>[
+            _record(
+              id: 'inc-l-0',
+              type: RecordType.depositInterest,
+              subType: RecordDirection.income,
+              moneyMinor: 1200,
+              catId: noRef,
+              assetId: 1,
+              recordTime: due0Ms,
+            ),
+            _record(
+              id: 'inc-l-1',
+              type: RecordType.depositInterest,
+              subType: RecordDirection.income,
+              moneyMinor: 1214,
+              catId: noRef,
+              assetId: 1,
+              recordTime: d1.dueDate,
+            ),
+          ],
+        );
+        expect(
+          isLocalDiffAutoDerivedOnly(
+            baseLocalDiff: buildBaseLocalDiffRepresentation(
+              baseTables: base,
+              localTables: local2Hop,
+            ),
+            localTables: local2Hop,
+          ),
+          isTrue,
+        );
+
+        // Manual edit to rolloverMode is NOT auto-derived
+        final localEditedRollover = _seedTables(
+          assets: <Map<String, Object?>>[
+            _ordinaryAsset(
+              id: 1,
+              name: '定存卡',
+              initMinor: 100000,
+              balMinor: 100000,
+              fixedDepositInfo: encodeFixedDepositList(<FixedDepositItem>[
+                d0.copyWith(rolloverMode: FixedDepositRolloverMode.none),
+              ]),
+            ),
+          ],
+        );
+        expect(
+          isLocalDiffAutoDerivedOnly(
+            baseLocalDiff: buildBaseLocalDiffRepresentation(
+              baseTables: base,
+              localTables: localEditedRollover,
+            ),
+            localTables: localEditedRollover,
+          ),
+          isFalse,
+        );
+
+        // 2. Dual offline asymmetric rollover: Local chained D0 -> D1 -> D2, Remote settled D0 -> D1
+        final remote1Hop = _seedTables(
+          assets: <Map<String, Object?>>[
+            _ordinaryAsset(
+              id: 1,
+              name: '定存卡',
+              initMinor: 100000,
+              balMinor: 101200,
+              usedTimes: 1,
+              fixedDepositInfo: encodeFixedDepositList(<FixedDepositItem>[
+                d0.copyWith(
+                  status: FixedDepositStatus.settled,
+                  incomeRecordId: 'inc-r-0',
+                ),
+                d1,
+              ]),
+            ),
+          ],
+          records: <Map<String, Object?>>[
+            _record(
+              id: 'inc-r-0',
+              type: RecordType.depositInterest,
+              subType: RecordDirection.income,
+              moneyMinor: 1200,
+              catId: noRef,
+              assetId: 1,
+              recordTime: due0Ms,
+            ),
+          ],
+        );
+
+        final mergedAsym = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: base,
+            localTables: local2Hop,
+          ),
+          localTables: local2Hop,
+          remoteTables: remote1Hop,
+          nowMs: d1.dueDate + 10000,
+        );
+        expect(mergedAsym.merged, isTrue, reason: mergedAsym.abortReason);
+        expect(mergedAsym.mergedTables!['record'], hasLength(2));
+        final asymRecIds = {
+          for (final r in mergedAsym.mergedTables!['record']!)
+            r['record_id'] as String,
+        };
+        expect(asymRecIds, equals({'inc-r-0', 'inc-l-1'}));
+
+        final asymAsset = mergedAsym.mergedTables!['asset']!.single;
+        expect(asymAsset['balance_minor'], 102414);
+        final asymFds = decodeFixedDepositList(
+          asymAsset['fixed_deposit_info'] as String,
+        );
+        expect(asymFds, hasLength(3));
+        expect(asymFds[0].status, FixedDepositStatus.settled);
+        expect(asymFds[0].incomeRecordId, 'inc-r-0');
+        expect(asymFds[1].status, FixedDepositStatus.settled);
+        expect(asymFds[1].incomeRecordId, 'inc-l-1');
+        expect(asymFds[1].rolloverParentKey, d1.rolloverParentKey);
+        expect(asymFds[2].status, FixedDepositStatus.running);
+        expect(asymFds[2].moneyMinor, BigInt.from(102414));
+        expect(asymFds[2].rolloverParentKey, d2.rolloverParentKey);
+
+        // Reverse asymmetric direction: Local 1-hop, Remote 2-hop
+        final remote2Hop = _seedTables(
+          assets: <Map<String, Object?>>[
+            _ordinaryAsset(
+              id: 1,
+              name: '定存卡',
+              initMinor: 100000,
+              balMinor: 102414,
+              usedTimes: 2,
+              fixedDepositInfo: encodeFixedDepositList(<FixedDepositItem>[
+                d0.copyWith(
+                  status: FixedDepositStatus.settled,
+                  incomeRecordId: 'inc-r-0',
+                ),
+                d1.copyWith(
+                  status: FixedDepositStatus.settled,
+                  incomeRecordId: 'inc-r-1',
+                ),
+                d2,
+              ]),
+            ),
+          ],
+          records: <Map<String, Object?>>[
+            _record(
+              id: 'inc-r-0',
+              type: RecordType.depositInterest,
+              subType: RecordDirection.income,
+              moneyMinor: 1200,
+              catId: noRef,
+              assetId: 1,
+              recordTime: due0Ms,
+            ),
+            _record(
+              id: 'inc-r-1',
+              type: RecordType.depositInterest,
+              subType: RecordDirection.income,
+              moneyMinor: 1214,
+              catId: noRef,
+              assetId: 1,
+              recordTime: d1.dueDate,
+            ),
+          ],
+        );
+        final mergedRevAsym = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: base,
+            localTables: local1Hop,
+          ),
+          localTables: local1Hop,
+          remoteTables: remote2Hop,
+          nowMs: d1.dueDate + 10000,
+        );
+        expect(mergedRevAsym.merged, isTrue, reason: mergedRevAsym.abortReason);
+        expect(mergedRevAsym.mergedTables!['record'], hasLength(2));
+        expect(
+          mergedRevAsym.mergedTables!['asset']!.single['balance_minor'],
+          102414,
+        );
+
+        // 3. Single-sided rollover on Local + manual new deposit AND ordinary expense on Remote on same asset!
+        final manualNewFd = FixedDepositItem(
+          moneyMinor: BigInt.from(50000),
+          fromAssetId: noRef,
+          updateAssetBalance: true, // recordless Mode B1 (+500.00)
+          annualRate: DecimalValue.parse('0.02'),
+          periodUnit: DepositPeriodUnit.year,
+          periodCount: 1,
+          depositDate: due0Ms + 5000,
+          dueDate: due0Ms + 31536000000,
+          expectedIncomeMinor: BigInt.from(1000),
+          currency: 'CNY',
+          assetCurrency: 'CNY',
+          assetMoneyMinor: BigInt.from(50000),
+          baseCurrency: 'CNY',
+          baseMoneyMinor: BigInt.from(50000),
+          remark: '远端新建定存',
+          rolloverMode: FixedDepositRolloverMode.principalOnly,
+          status: FixedDepositStatus.running,
+        );
+        final remoteNewFdAndExpense = _seedTables(
+          assets: <Map<String, Object?>>[
+            _ordinaryAsset(
+              id: 1,
+              name: '定存卡（已改名）',
+              initMinor: 100000,
+              balMinor: 147000, // 1000.00 + 500.00 (Mode B1) - 30.00 (expense)
+              usedTimes: 1,
+              fixedDepositInfo: encodeFixedDepositList(<FixedDepositItem>[
+                d0,
+                manualNewFd,
+              ]),
+            ),
+          ],
+          records: <Map<String, Object?>>[
+            _record(
+              id: 'remote-coffee',
+              moneyMinor: 3000,
+              assetId: 1,
+              recordTime: due0Ms + 6000,
+            ),
+          ],
+        );
+        final mergedSingleSide = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: base,
+            localTables: local1Hop,
+          ),
+          localTables: local1Hop,
+          remoteTables: remoteNewFdAndExpense,
+          nowMs: due0Ms + 20000,
+        );
+        expect(
+          mergedSingleSide.merged,
+          isTrue,
+          reason: mergedSingleSide.abortReason,
+        );
+        final singleAsset = mergedSingleSide.mergedTables!['asset']!.single;
+        expect(singleAsset['name'], '定存卡（已改名）');
+        // Exact conservation: 1000.00 + 12.00 (rollover interest) + 500.00 (manualNewFd) - 30.00 (expense) = 1482.00 (148200)!
+        // d1 (`updateAssetBalance == false`) contributes 0 to recordlessDepositMinor!
+        expect(singleAsset['balance_minor'], 148200);
+        final singleFds = decodeFixedDepositList(
+          singleAsset['fixed_deposit_info'] as String,
+        );
+        expect(singleFds, hasLength(3));
+        expect(singleFds[0].status, FixedDepositStatus.settled);
+        expect(singleFds[0].incomeRecordId, 'inc-l-0');
+        expect(singleFds[1].remark, '远端新建定存');
+        expect(singleFds[2].rolloverParentKey, d1.rolloverParentKey);
+        expect(singleFds[2].moneyMinor, BigInt.from(101200));
+
+        // 4. Duplicate identical root deposits (#0 and #1) rolling over offline on both devices
+        final dupBaseList = <FixedDepositItem>[d0, d0.copyWith()];
+        final dupIds = computeFixedDepositLineageIdentities(dupBaseList);
+        final dupChild0 = tryBuildRolloverChildDeposit(
+          parent: dupBaseList[0],
+          parentIdentity: dupIds[0],
+          hostAssetCurrency: 'CNY',
+          rates: cnyRates,
+        )!;
+        final dupChild1 = tryBuildRolloverChildDeposit(
+          parent: dupBaseList[1],
+          parentIdentity: dupIds[1],
+          hostAssetCurrency: 'CNY',
+          rates: cnyRates,
+        )!;
+        final dupBase = _seedTables(
+          assets: <Map<String, Object?>>[
+            _ordinaryAsset(
+              id: 1,
+              name: '双单卡',
+              initMinor: 200000,
+              balMinor: 200000,
+              fixedDepositInfo: encodeFixedDepositList(dupBaseList),
+            ),
+          ],
+        );
+        final dupLocal = _seedTables(
+          assets: <Map<String, Object?>>[
+            _ordinaryAsset(
+              id: 1,
+              name: '双单卡',
+              initMinor: 200000,
+              balMinor: 202400,
+              fixedDepositInfo: encodeFixedDepositList(<FixedDepositItem>[
+                dupBaseList[0].copyWith(
+                  status: FixedDepositStatus.settled,
+                  incomeRecordId: 'dup-l-0',
+                ),
+                dupBaseList[1].copyWith(
+                  status: FixedDepositStatus.settled,
+                  incomeRecordId: 'dup-l-1',
+                ),
+                dupChild0,
+                dupChild1,
+              ]),
+            ),
+          ],
+          records: <Map<String, Object?>>[
+            _record(
+              id: 'dup-l-0',
+              type: RecordType.depositInterest,
+              subType: RecordDirection.income,
+              moneyMinor: 1200,
+              catId: noRef,
+              assetId: 1,
+              recordTime: due0Ms,
+            ),
+            _record(
+              id: 'dup-l-1',
+              type: RecordType.depositInterest,
+              subType: RecordDirection.income,
+              moneyMinor: 1200,
+              catId: noRef,
+              assetId: 1,
+              recordTime: due0Ms,
+            ),
+          ],
+        );
+        final dupRemote = _seedTables(
+          assets: <Map<String, Object?>>[
+            _ordinaryAsset(
+              id: 1,
+              name: '双单卡',
+              initMinor: 200000,
+              balMinor: 202400,
+              fixedDepositInfo: encodeFixedDepositList(<FixedDepositItem>[
+                dupBaseList[0].copyWith(
+                  status: FixedDepositStatus.settled,
+                  incomeRecordId: 'dup-r-0',
+                ),
+                dupBaseList[1].copyWith(
+                  status: FixedDepositStatus.settled,
+                  incomeRecordId: 'dup-r-1',
+                ),
+                dupChild0,
+                dupChild1,
+              ]),
+            ),
+          ],
+          records: <Map<String, Object?>>[
+            _record(
+              id: 'dup-r-0',
+              type: RecordType.depositInterest,
+              subType: RecordDirection.income,
+              moneyMinor: 1200,
+              catId: noRef,
+              assetId: 1,
+              recordTime: due0Ms,
+            ),
+            _record(
+              id: 'dup-r-1',
+              type: RecordType.depositInterest,
+              subType: RecordDirection.income,
+              moneyMinor: 1200,
+              catId: noRef,
+              assetId: 1,
+              recordTime: due0Ms,
+            ),
+          ],
+        );
+        final mergedDup = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: dupBase,
+            localTables: dupLocal,
+          ),
+          localTables: dupLocal,
+          remoteTables: dupRemote,
+          nowMs: due0Ms + 1000,
+        );
+        expect(mergedDup.merged, isTrue, reason: mergedDup.abortReason);
+        expect(mergedDup.mergedTables!['record'], hasLength(2));
+        expect(
+          mergedDup.mergedTables!['asset']!.single['balance_minor'],
+          202400,
+        );
+        expect(
+          decodeFixedDepositList(
+            mergedDup.mergedTables!['asset']!.single['fixed_deposit_info']
+                as String,
+          ),
+          hasLength(4),
+        );
+
+        // 5. Conflict protection when Local modified D0.rolloverMode while Remote auto-rolled over
+        final editVsRollover = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: base,
+            localTables: localEditedRollover,
+          ),
+          localTables: localEditedRollover,
+          remoteTables: remote1Hop,
+          nowMs: due0Ms + 5000,
+        );
+        expect(editVsRollover.merged, isFalse);
       },
     );
   });

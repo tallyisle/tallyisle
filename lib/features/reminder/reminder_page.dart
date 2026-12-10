@@ -250,7 +250,7 @@ class _DailyReminderSectionCard extends StatelessWidget {
     final scheme = theme.colorScheme;
     return TallySettingsSection(
       key: const Key('daily_reminder_card'),
-      title: '每日记账提醒',
+      title: '定时记账提醒',
       trailing: TallySoftButton.icon(
         key: const Key('add_reminder_fab'),
         compact: true,
@@ -276,7 +276,7 @@ class _DailyReminderSectionCard extends StatelessWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                '暂未添加每日定时提醒',
+                                '暂未添加定时记账提醒',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.bodyLarge?.copyWith(
@@ -287,7 +287,7 @@ class _DailyReminderSectionCard extends StatelessWidget {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                '点此添加每日定时记账提醒',
+                                '点此添加定时记账提醒',
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.bodySmall?.copyWith(
@@ -902,6 +902,7 @@ class _ReminderEditorDialogState extends ConsumerState<_ReminderEditorDialog> {
   final _stackController = TallyInlineStackController();
   late int _hour;
   late int _minute;
+  late int _weekdayMask;
   bool _timeDialStyle = false;
   late final TextEditingController _tipController;
   String? _errorMessage;
@@ -912,6 +913,7 @@ class _ReminderEditorDialogState extends ConsumerState<_ReminderEditorDialog> {
     super.initState();
     _hour = widget.existing?.time.hour ?? 20;
     _minute = widget.existing?.time.minute ?? 0;
+    _weekdayMask = widget.existing?.weekdayMask ?? allWeekdaysReminderMask;
     // docs/modules/reminder.md R1..R3: preserve blank customTip as '' in edit dialog rather than prefilling default copy.
     _tipController = TextEditingController(
       text: widget.existing?.customTip ?? '',
@@ -952,6 +954,29 @@ class _ReminderEditorDialogState extends ConsumerState<_ReminderEditorDialog> {
     );
   }
 
+  TallyInlineSubPage _buildCyclePickerSubPage() {
+    return TallyInlineSubPage(
+      id: 'pick-reminder-cycle',
+      title: '重复周期',
+      builder: (_) => _ReminderCyclePickerBody(
+        initialWeekdayMask: _weekdayMask,
+        onMaskChanged: (mask) {
+          setState(() {
+            _weekdayMask = mask;
+            _errorMessage = null;
+          });
+        },
+        onPresetSelectedAndPop: (mask) {
+          setState(() {
+            _weekdayMask = mask;
+            _errorMessage = null;
+          });
+          _stackController.pop();
+        },
+      ),
+    );
+  }
+
   Future<void> _save() async {
     if (_submitting) return;
     setState(() {
@@ -961,6 +986,7 @@ class _ReminderEditorDialogState extends ConsumerState<_ReminderEditorDialog> {
 
     try {
       final validTime = ReminderTime(_hour, _minute);
+      final validMask = validateReminderWeekdayMask(_weekdayMask);
 
       final service = await ref.read(reminderServiceProvider.future);
       final rawTip = _tipController.text;
@@ -972,10 +998,12 @@ class _ReminderEditorDialogState extends ConsumerState<_ReminderEditorDialog> {
             'create-reminder',
             validTime.hour,
             validTime.minute,
+            validMask,
             rawTip,
           ]),
           hour: validTime.hour,
           minute: validTime.minute,
+          weekdayMask: validMask,
           tip: rawTip,
         );
       } else {
@@ -985,11 +1013,13 @@ class _ReminderEditorDialogState extends ConsumerState<_ReminderEditorDialog> {
             existing.id,
             validTime.hour,
             validTime.minute,
+            validMask,
             rawTip,
           ]),
           id: existing.id,
           hour: validTime.hour,
           minute: validTime.minute,
+          weekdayMask: validMask,
           tip: rawTip,
         );
       }
@@ -1033,9 +1063,16 @@ class _ReminderEditorDialogState extends ConsumerState<_ReminderEditorDialog> {
               TallyValueNavRow(
                 rowKey: const Key('reminder_time_row'),
                 title: '提醒时间',
-                value: '每天 ${two(_hour)}:${two(_minute)}',
+                value: '${two(_hour)}:${two(_minute)}',
                 enabled: !_submitting,
                 subPageBuilder: (_) => _buildTimePickerSubPage(),
+              ),
+              TallyValueNavRow(
+                rowKey: const Key('reminder_cycle_row'),
+                title: '重复周期',
+                value: formatReminderWeekdayLabel(_weekdayMask),
+                enabled: !_submitting,
+                subPageBuilder: (_) => _buildCyclePickerSubPage(),
               ),
             ],
           ),
@@ -1105,3 +1142,159 @@ class _ReminderEditorDialogState extends ConsumerState<_ReminderEditorDialog> {
 const RoundedRectangleBorder _tonalCardShape = RoundedRectangleBorder(
   borderRadius: BorderRadius.all(Radius.circular(kTallyCardRadius)),
 );
+
+const List<(int day, String label)> _weekdayOptions = <(int, String)>[
+  (1, '周一'),
+  (2, '周二'),
+  (3, '周三'),
+  (4, '周四'),
+  (5, '周五'),
+  (6, '周六'),
+  (7, '周日'),
+];
+
+class _ReminderCyclePickerBody extends StatefulWidget {
+  const _ReminderCyclePickerBody({
+    required this.initialWeekdayMask,
+    required this.onMaskChanged,
+    required this.onPresetSelectedAndPop,
+  });
+
+  final int initialWeekdayMask;
+  final ValueChanged<int> onMaskChanged;
+  final ValueChanged<int> onPresetSelectedAndPop;
+
+  @override
+  State<_ReminderCyclePickerBody> createState() =>
+      _ReminderCyclePickerBodyState();
+}
+
+class _ReminderCyclePickerBodyState extends State<_ReminderCyclePickerBody> {
+  late int _mask;
+  late bool _customExpanded;
+
+  @override
+  void initState() {
+    super.initState();
+    _mask = normalizeReminderWeekdayMask(widget.initialWeekdayMask);
+    _customExpanded =
+        classifyReminderWeekdayMask(_mask) == ReminderRepeatPreset.custom;
+  }
+
+  void _toggleWeekday(int isoDay) {
+    final bit = reminderWeekdayBit(isoDay);
+    final nextMask = (_mask & bit) != 0 ? (_mask & ~bit) : (_mask | bit);
+    if (nextMask == 0) {
+      return;
+    }
+    setState(() => _mask = nextMask);
+    widget.onMaskChanged(nextMask);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isEverydaySelected =
+        !_customExpanded && _mask == allWeekdaysReminderMask;
+    final isWorkdaysSelected =
+        !_customExpanded && _mask == workdaysReminderMask;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TallySettingsCard(
+          children: [
+            _CycleSelectableRow(
+              rowKey: const Key('reminder_cycle_everyday'),
+              label: '每天',
+              selected: isEverydaySelected,
+              onTap: () =>
+                  widget.onPresetSelectedAndPop(allWeekdaysReminderMask),
+            ),
+            _CycleSelectableRow(
+              rowKey: const Key('reminder_cycle_workdays'),
+              label: '工作日（周一至周五）',
+              selected: isWorkdaysSelected,
+              onTap: () => widget.onPresetSelectedAndPop(workdaysReminderMask),
+            ),
+            _CycleSelectableRow(
+              rowKey: const Key('reminder_cycle_custom'),
+              label: '自定义星期',
+              selected: _customExpanded,
+              onTap: () {
+                if (!_customExpanded) {
+                  setState(() => _customExpanded = true);
+                }
+              },
+            ),
+          ],
+        ),
+        if (_customExpanded) ...[
+          const SizedBox(height: 8),
+          TallySettingsCard(
+            children: [
+              for (final (day, label) in _weekdayOptions)
+                _CycleSelectableRow(
+                  rowKey: Key('reminder_weekday_$day'),
+                  label: label,
+                  selected: (_mask & reminderWeekdayBit(day)) != 0,
+                  onTap: () => _toggleWeekday(day),
+                ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _CycleSelectableRow extends StatelessWidget {
+  const _CycleSelectableRow({
+    required this.rowKey,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final Key rowKey;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return InkWell(
+      key: rowKey,
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48.0),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 14, 10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyLarge?.copyWith(
+                    fontSize: 15,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: selected ? scheme.primary : scheme.onSurface,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              if (selected)
+                Icon(Icons.check_rounded, size: 20, color: scheme.primary),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

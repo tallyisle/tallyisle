@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../../core/failure.dart';
 import '../../core/money.dart';
 import '../ledger/record_extra.dart';
+import '../model/codes.dart' show AssetStatus, AssetType, noRef;
 import 'asset_overview.dart' show RateTable, normalizeCurrency;
 import 'currency_rates.dart' show baseCurrency, transferSnapshot;
 
@@ -56,6 +57,46 @@ abstract final class SavingsCycleType {
 abstract final class SavingsPlanStatus {
   static const active = 0;
   static const archived = 1;
+}
+
+/// Auto-save mode selector for scheduled savings plans (savings-plan.md §3).
+enum SavingsAutoSaveMode {
+  /// Auto-save disabled (`autoPlan = false`, `pauseOnLowBalance = false`).
+  off,
+
+  /// Auto-save enabled regardless of outgoing account balance
+  /// (`autoPlan = true`, `pauseOnLowBalance = false`).
+  always,
+
+  /// Auto-save enabled, pausing when outgoing funding account balance is lower
+  /// than the required debit (`autoPlan = true`, `pauseOnLowBalance = true`).
+  pauseOnLowBalance;
+
+  bool get autoPlan => this != off;
+
+  bool get pausesOnLowBalance => this == pauseOnLowBalance;
+
+  String get label => switch (this) {
+    off => '已关闭',
+    always => '到期自动划转',
+    pauseOnLowBalance => '到期自动划转（余额不足暂停）',
+  };
+
+  String get subtitle => switch (this) {
+    off => '到期不自动扣款，在计划详情页手动打卡',
+    always => '到达应存日期时自动打卡并生成转账流水',
+    pauseOnLowBalance => '转出资金账户余额小于当期应扣金额时暂停划转，不扣成负数',
+  };
+
+  static SavingsAutoSaveMode fromFlags({
+    required bool autoPlan,
+    required bool pauseOnLowBalance,
+  }) {
+    if (!autoPlan) return SavingsAutoSaveMode.off;
+    return pauseOnLowBalance
+        ? SavingsAutoSaveMode.pauseOnLowBalance
+        : SavingsAutoSaveMode.always;
+  }
 }
 
 /// Calendar date in local timezone without time-of-day, immune to DST shifts.
@@ -172,12 +213,45 @@ final class LocalCalendarDate implements Comparable<LocalCalendarDate> {
 
 /// Typed view of `money_save_plan.extra_info` (`{"curr":"USD"}`, docs/modules/savings-plan.md R5).
 final class SavingsPlanExtra {
-  SavingsPlanExtra({String? currency, Map<String, Object?>? raw})
-    : raw = {...?raw},
-      currency = normalizeCurrency(currency) ?? baseCurrency;
+  SavingsPlanExtra({
+    String? currency,
+    bool? pauseOnLowBalance,
+    Map<String, Object?>? raw,
+  }) : raw = _normalizeRaw(raw, pauseOnLowBalance: pauseOnLowBalance),
+       currency = normalizeCurrency(currency) ?? baseCurrency;
+
+  static const String pauseOnLowBalanceKey = 'pause_low_bal';
+
+  static Map<String, Object?> _normalizeRaw(
+    Map<String, Object?>? source, {
+    bool? pauseOnLowBalance,
+  }) {
+    final map = <String, Object?>{...?source};
+    if (pauseOnLowBalance != null) {
+      if (pauseOnLowBalance) {
+        map[pauseOnLowBalanceKey] = true;
+      } else {
+        map.remove(pauseOnLowBalanceKey);
+      }
+    } else if (map[pauseOnLowBalanceKey] != true) {
+      map.remove(pauseOnLowBalanceKey);
+    }
+    return map;
+  }
 
   final String currency;
   final Map<String, Object?> raw;
+
+  /// Whether auto-save should pause when the outgoing funding account balance
+  /// is lower than the due slot's required debit.
+  bool get pauseOnLowBalance => raw[pauseOnLowBalanceKey] == true;
+
+  SavingsPlanExtra copyWith({String? currency, bool? pauseOnLowBalance}) =>
+      SavingsPlanExtra(
+        currency: currency ?? this.currency,
+        pauseOnLowBalance: pauseOnLowBalance ?? this.pauseOnLowBalance,
+        raw: raw,
+      );
 
   /// Parses `extra_info`; blank/null/corrupt JSON falls back to [base] (docs/modules/savings-plan.md R5).
   static SavingsPlanExtra parse(String? text, {String base = baseCurrency}) {
@@ -203,7 +277,13 @@ final class SavingsPlanExtra {
     }
   }
 
-  String encode() => jsonEncode({...raw, 'curr': currency});
+  String encode() {
+    final map = <String, Object?>{...raw, 'curr': currency};
+    if (map[pauseOnLowBalanceKey] != true) {
+      map.remove(pauseOnLowBalanceKey);
+    }
+    return jsonEncode(map);
+  }
 }
 
 /// Built-in classic savings plan preset templates (docs/modules/savings-plan.md R1).
@@ -876,4 +956,191 @@ SavingsTransferQuote quoteSavingsTransfer({
     toMinor: Money.minor(toMinor, tCurr).storageMinor,
     snapshot: snapshot,
   );
+}
+
+/// Returns `true` when [assetType] is a funding account (excludes credit cards
+/// where negative balance denotes liability and debt accounts).
+bool isSavingsFundingAccountType(int assetType) =>
+    assetType != AssetType.credit && assetType != AssetType.debt;
+
+/// Pure-domain account snapshot used by [evaluateSavingsLowBalancePause].
+final class SavingsAssetSnapshot {
+  const SavingsAssetSnapshot({
+    required this.id,
+    required this.type,
+    required this.status,
+    required this.balanceMinor,
+    required this.currency,
+    this.name = '',
+  });
+
+  final int id;
+  final int type;
+  final int status;
+  final BigInt balanceMinor;
+  final String? currency;
+  final String name;
+}
+
+/// Pure-domain savings plan projection used by [evaluateSavingsLowBalancePause].
+final class SavingsPlanPauseInput {
+  const SavingsPlanPauseInput({
+    required this.planType,
+    required this.cycleType,
+    required this.status,
+    required this.autoPlan,
+    required this.pauseOnLowBalance,
+    required this.startDateMs,
+    required this.endDateMs,
+    required this.nextSaveDateMs,
+    required this.startMoneyMinor,
+    required this.incrementalMinor,
+    required this.planMoneyMinor,
+    required this.savedMoneyMinor,
+    required this.currency,
+  });
+
+  final int planType;
+  final int cycleType;
+  final int status;
+  final bool autoPlan;
+  final bool pauseOnLowBalance;
+  final int startDateMs;
+  final int endDateMs;
+  final int nextSaveDateMs;
+  final BigInt startMoneyMinor;
+  final BigInt incrementalMinor;
+  final BigInt planMoneyMinor;
+  final BigInt savedMoneyMinor;
+  final String? currency;
+}
+
+/// Pure-computed low-balance pause status for a scheduled savings plan.
+final class SavingsLowBalancePauseState {
+  const SavingsLowBalancePauseState({
+    required this.isPaused,
+    this.dueSlotDate,
+    this.fromBalance,
+    this.requiredFromAmount,
+  });
+
+  const SavingsLowBalancePauseState.none()
+    : isPaused = false,
+      dueSlotDate = null,
+      fromBalance = null,
+      requiredFromAmount = null;
+
+  final bool isPaused;
+  final LocalCalendarDate? dueSlotDate;
+  final Money? fromBalance;
+  final Money? requiredFromAmount;
+}
+
+/// Evaluates whether [plan] is currently paused on a due unpaid schedule slot
+/// (`cursorDate <= slot.date <= today`) due to insufficient balance on an
+/// eligible transfer-linked outgoing funding account.
+///
+/// Only triggers when BOTH [fromAsset] and [toAsset] satisfy R5 transfer
+/// linkage (distinct, active, non-debt, visible in target book) AND
+/// [fromAsset] is a funding account (`type != AssetType.credit && type != AssetType.debt`).
+SavingsLowBalancePauseState evaluateSavingsLowBalancePause({
+  required SavingsPlanPauseInput plan,
+  required SavingsAssetSnapshot? fromAsset,
+  required SavingsAssetSnapshot? toAsset,
+  bool isFromAssetVisibleInBook = true,
+  bool isToAssetVisibleInBook = true,
+  required Map<String, String> rawRates,
+  required Set<LocalCalendarDate> savedDates,
+  required LocalCalendarDate today,
+  String base = baseCurrency,
+}) {
+  if (plan.status != SavingsPlanStatus.active ||
+      !plan.autoPlan ||
+      !plan.pauseOnLowBalance ||
+      plan.planType == SavingsPlanType.free ||
+      !SavingsCycleType.isValidScheduled(plan.cycleType) ||
+      plan.savedMoneyMinor >= plan.planMoneyMinor ||
+      plan.startDateMs < 0 ||
+      plan.endDateMs < 0 ||
+      plan.nextSaveDateMs < 0) {
+    return const SavingsLowBalancePauseState.none();
+  }
+
+  if (fromAsset == null ||
+      toAsset == null ||
+      fromAsset.id == noRef ||
+      toAsset.id == noRef ||
+      fromAsset.id == toAsset.id ||
+      fromAsset.status != AssetStatus.active ||
+      toAsset.status != AssetStatus.active ||
+      fromAsset.type == AssetType.debt ||
+      toAsset.type == AssetType.debt ||
+      !isFromAssetVisibleInBook ||
+      !isToAssetVisibleInBook ||
+      !isSavingsFundingAccountType(fromAsset.type)) {
+    return const SavingsLowBalancePauseState.none();
+  }
+
+  final start = LocalCalendarDate.fromEpochMs(plan.startDateMs);
+  final end = LocalCalendarDate.fromEpochMs(plan.endDateMs);
+  if (end < start) {
+    return const SavingsLowBalancePauseState.none();
+  }
+
+  final cursorDate = LocalCalendarDate.fromEpochMs(
+    plan.nextSaveDateMs > 0 ? plan.nextSaveDateMs : plan.startDateMs,
+  );
+  if (cursorDate > today) {
+    return const SavingsLowBalancePauseState.none();
+  }
+
+  final List<SavingsScheduleSlot> slots;
+  try {
+    slots = generateScheduleSlots(
+      planType: plan.planType,
+      cycleType: plan.cycleType,
+      start: start,
+      end: end,
+      startMoneyMinor: plan.startMoneyMinor,
+      incrementalMinor: plan.incrementalMinor,
+    );
+  } on Failure {
+    return const SavingsLowBalancePauseState.none();
+  }
+
+  SavingsScheduleSlot? dueSlot;
+  for (final slot in slots) {
+    if (slot.date < cursorDate) continue;
+    if (slot.date > today) break;
+    if (savedDates.contains(slot.date)) continue;
+    dueSlot = slot;
+    break;
+  }
+  if (dueSlot == null) {
+    return const SavingsLowBalancePauseState.none();
+  }
+
+  final SavingsTransferQuote quote;
+  try {
+    quote = quoteSavingsTransfer(
+      depositPlanMinor: dueSlot.plannedMoneyMinor,
+      planCurrency: plan.currency,
+      fromAssetCurrency: fromAsset.currency,
+      toAssetCurrency: toAsset.currency,
+      rawRates: rawRates,
+      base: base,
+    );
+  } on Failure {
+    return const SavingsLowBalancePauseState.none();
+  }
+
+  if (fromAsset.balanceMinor < quote.fromMinor) {
+    return SavingsLowBalancePauseState(
+      isPaused: true,
+      dueSlotDate: dueSlot.date,
+      fromBalance: Money.minor(fromAsset.balanceMinor, quote.fromCurrency),
+      requiredFromAmount: Money.minor(quote.fromMinor, quote.fromCurrency),
+    );
+  }
+  return const SavingsLowBalancePauseState.none();
 }

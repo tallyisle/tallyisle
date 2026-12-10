@@ -162,6 +162,9 @@ class SavingsBodyViewState extends ConsumerState<SavingsBodyView>
     final activeAsync = ref.watch(activeSavingsPlansProvider);
     final archivedAsync = ref.watch(archivedSavingsPlansProvider);
     final summaryAsync = ref.watch(savingsActiveSummaryProvider);
+    final lowBalancePauseByPlan =
+        ref.watch(savingsLowBalancePauseByPlanProvider).value ??
+        const <int, SavingsLowBalancePauseState>{};
     final currenciesAsync = ref.watch(currenciesProvider);
     final currencies = currenciesAsync.value ?? const <Currency>[];
 
@@ -201,6 +204,7 @@ class SavingsBodyViewState extends ConsumerState<SavingsBodyView>
                     hideOverviewHeader: displayPrefs.hideOverviewHeader,
                     hiddenAssetIds: effectiveHiddenAssetIds,
                     historicalAssetIdsByPlan: histByPlan,
+                    lowBalancePauseByPlan: lowBalancePauseByPlan,
                     onTapPlan: _openDetail,
                   )
                 : _ArchivedPlansTab(
@@ -317,6 +321,7 @@ class _ActivePlansTab extends StatelessWidget {
     required this.hideOverviewHeader,
     required this.hiddenAssetIds,
     required this.historicalAssetIdsByPlan,
+    required this.lowBalancePauseByPlan,
     required this.onTapPlan,
   });
 
@@ -327,6 +332,7 @@ class _ActivePlansTab extends StatelessWidget {
   final bool hideOverviewHeader;
   final Set<int> hiddenAssetIds;
   final Map<int, Set<int>> historicalAssetIdsByPlan;
+  final Map<int, SavingsLowBalancePauseState> lowBalancePauseByPlan;
   final ValueChanged<int> onTapPlan;
 
   @override
@@ -369,6 +375,8 @@ class _ActivePlansTab extends StatelessWidget {
                 historicalAssetIds:
                     historicalAssetIdsByPlan[plan.id] ?? const <int>{},
               ),
+              lowBalancePaused:
+                  lowBalancePauseByPlan[plan.id]?.isPaused ?? false,
               onTap: () => onTapPlan(plan.id),
             ),
             const SizedBox(height: 10),
@@ -537,6 +545,7 @@ class _SavingsPlanCard extends StatelessWidget {
     required this.currencies,
     required this.today,
     this.masked = false,
+    this.lowBalancePaused = false,
     required this.onTap,
   });
 
@@ -544,6 +553,7 @@ class _SavingsPlanCard extends StatelessWidget {
   final List<Currency> currencies;
   final LocalCalendarDate today;
   final bool masked;
+  final bool lowBalancePaused;
   final VoidCallback onTap;
 
   @override
@@ -596,23 +606,33 @@ class _SavingsPlanCard extends StatelessWidget {
                       ),
                     ),
                   ),
-                  if (plan.autoPlan && plan.status == SavingsPlanStatus.active)
+                  if (plan.autoPlan &&
+                      plan.status == SavingsPlanStatus.active) ...[
+                    const SizedBox(width: 8),
                     Container(
+                      key: lowBalancePaused
+                          ? Key('savings_low_balance_badge_${plan.id}')
+                          : null,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 8,
                         vertical: 2,
                       ),
                       decoration: BoxDecoration(
-                        color: theme.colorScheme.primaryContainer,
+                        color: lowBalancePaused
+                            ? theme.colorScheme.errorContainer
+                            : theme.colorScheme.primaryContainer,
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
-                        '自动存钱',
+                        lowBalancePaused ? '余额不足已暂停' : '自动存钱',
                         style: theme.textTheme.labelSmall?.copyWith(
-                          color: theme.colorScheme.onPrimaryContainer,
+                          color: lowBalancePaused
+                              ? theme.colorScheme.onErrorContainer
+                              : theme.colorScheme.onPrimaryContainer,
                         ),
                       ),
                     ),
+                  ],
                 ],
               ),
               const SizedBox(height: 4),

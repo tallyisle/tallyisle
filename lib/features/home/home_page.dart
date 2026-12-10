@@ -36,6 +36,8 @@ import '../budget/budget_widgets.dart';
 import '../common/catalog_icons.dart';
 import '../common/common.dart';
 import '../common/year_month_picker_dialog.dart';
+import '../periodic/periodic_page.dart' show PeriodicCatchUpSummaryBanner;
+import '../periodic/periodic_providers.dart' show periodicCatchUpNoticeProvider;
 import '../receipt/record_receipt_dialog.dart' show showRecordReceiptDialog;
 import '../records/record_detail_page.dart'
     show RecordDetailPage, isGeneratedTransferFeeRecord, isRecordEditable;
@@ -690,6 +692,9 @@ class _HomeBodyState extends ConsumerState<_HomeBody> {
         draftCount > 0 &&
         (ref.watch(autoBillSettingsProvider).value?.showHomeDraftBanner ??
             true);
+    final periodicCatchUpCount = ref.watch(periodicCatchUpNoticeProvider);
+    final showPeriodicCatchUpBanner =
+        periodicCatchUpCount > 0 && settings.showPeriodicCatchUpBanner;
     final assetOverview = ref.watch(assetOverviewProvider).value;
     final periodOffset = ref.watch(periodOffsetProvider);
     final offset = ref.read(periodOffsetProvider.notifier);
@@ -723,6 +728,19 @@ class _HomeBodyState extends ConsumerState<_HomeBody> {
           if (showDraftBanner)
             SliverToBoxAdapter(
               child: HomePendingDraftsBanner(draftCount: draftCount),
+            ),
+          if (showPeriodicCatchUpBanner)
+            SliverToBoxAdapter(
+              child: PeriodicCatchUpSummaryBanner(
+                count: periodicCatchUpCount,
+                onTap: () {
+                  ref.read(periodicCatchUpNoticeProvider.notifier).dismiss();
+                  context.push('/periodic');
+                },
+                onDismiss: () {
+                  ref.read(periodicCatchUpNoticeProvider.notifier).dismiss();
+                },
+              ),
             ),
           if (settings.showHomeAssetSummaryBanner)
             SliverToBoxAdapter(
@@ -976,6 +994,9 @@ class _DesktopHomeBodyState extends ConsumerState<_DesktopHomeBody> {
         draftCount > 0 &&
         (ref.watch(autoBillSettingsProvider).value?.showHomeDraftBanner ??
             true);
+    final periodicCatchUpCount = ref.watch(periodicCatchUpNoticeProvider);
+    final showPeriodicCatchUpBanner =
+        periodicCatchUpCount > 0 && settings.showPeriodicCatchUpBanner;
     final assetOverview = ref.watch(assetOverviewProvider).value;
     final periodOffset = ref.watch(periodOffsetProvider);
     final offset = ref.read(periodOffsetProvider.notifier);
@@ -1009,6 +1030,19 @@ class _DesktopHomeBodyState extends ConsumerState<_DesktopHomeBody> {
           if (showDraftBanner)
             SliverToBoxAdapter(
               child: HomePendingDraftsBanner(draftCount: draftCount),
+            ),
+          if (showPeriodicCatchUpBanner)
+            SliverToBoxAdapter(
+              child: PeriodicCatchUpSummaryBanner(
+                count: periodicCatchUpCount,
+                onTap: () {
+                  ref.read(periodicCatchUpNoticeProvider.notifier).dismiss();
+                  context.push('/periodic');
+                },
+                onDismiss: () {
+                  ref.read(periodicCatchUpNoticeProvider.notifier).dismiss();
+                },
+              ),
             ),
           if (widget.isExpandedDesktop)
             SliverToBoxAdapter(

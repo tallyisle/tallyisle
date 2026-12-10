@@ -10,13 +10,13 @@ ReminderItem reminderItemFromRow(ReminderEvent row) => ReminderItem.fromStored(
   rawReminderTip: row.reminderTip,
 );
 
-/// Read-only queries for daily bookkeeping reminders (docs/modules/reminder.md R1..R3, ADR-014).
+/// Read-only queries for scheduled bookkeeping reminders (docs/modules/reminder.md R1..R3, ADR-014).
 final class ReminderQueries {
   ReminderQueries(this.db);
   final AppDatabase db;
 
-  /// Watches all reminders normalized to `(hour, minute)` and sorted ascending
-  /// by `minuteOfDay` (`08:00 -> 12:30 -> 22:15`, `docs/modules/reminder.md` R1).
+  /// Watches all reminders normalized to `(hour, minute, weekdayMask)` and sorted
+  /// ascending by `(minuteOfDay, weekdayMask, id)` (`docs/modules/reminder.md` R1).
   Stream<List<ReminderItem>> watchReminders() {
     return db
         .select(db.reminderEvents)
@@ -24,8 +24,8 @@ final class ReminderQueries {
         .map((rows) => sortReminderItems(rows.map(reminderItemFromRow)));
   }
 
-  /// Loads all reminders normalized to `(hour, minute)` and sorted ascending
-  /// by `minuteOfDay`.
+  /// Loads all reminders normalized to `(hour, minute, weekdayMask)` and sorted
+  /// ascending by `(minuteOfDay, weekdayMask, id)`.
   Future<List<ReminderItem>> getReminders() async {
     final rows = await db.select(db.reminderEvents).get();
     return sortReminderItems(rows.map(reminderItemFromRow));

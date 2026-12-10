@@ -370,13 +370,16 @@ void main() {
           minute: 30,
           title: '晚间记账提醒',
           body: '今天花了多少？快来记一笔吧',
+          weekdays: <int>[1, 2, 3, 4, 5],
         );
         await scheduler.syncReminders(const <ScheduledReminder>[sample]);
         final syncCall = calls.lastWhere((c) => c.method == 'syncReminders');
         final syncArgs = syncCall.arguments as Map<Object?, Object?>;
         final list = syncArgs['reminders'] as List<Object?>;
         expect(list, hasLength(1));
-        expect((list.single as Map<Object?, Object?>)['id'], 7);
+        final sent = list.single as Map<Object?, Object?>;
+        expect(sent['id'], 7);
+        expect(sent['weekdays'], const <int>[1, 2, 3, 4, 5]);
 
         await scheduler.cancelReminder(7);
         expect(calls.last.method, 'cancelReminder');

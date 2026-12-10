@@ -588,6 +588,7 @@ void main() {
 
       expect(AppSettings.defaults.showBadgeDots, isTrue);
       expect(AppSettings.defaults.launchToQuickRecord, isFalse);
+      expect(AppSettings.defaults.showPeriodicCatchUpBanner, isFalse);
 
       const custom = AppSettings(
         showBalanceChangeRecordOnHome: true,
@@ -598,11 +599,14 @@ void main() {
         themeSeedHex: '2E7D32',
         showBadgeDots: false,
         launchToQuickRecord: true,
+        showPeriodicCatchUpBanner: true,
       );
       expect(custom.toJson()['showBadgeDots'], isFalse);
       expect(custom.toJson()['launchToQuickRecord'], isTrue);
+      expect(custom.toJson()['showPeriodicCatchUpBanner'], isTrue);
       expect(custom.validated(), custom);
       expect(AppSettings.parse(custom.encode()), custom);
+      expect(AppSettings.parse(custom.encode()).hashCode, custom.hashCode);
       expect(custom.copyWith(showBadgeDots: true), isNot(equals(custom)));
       expect(custom.copyWith(showBadgeDots: true).showBadgeDots, isTrue);
       expect(
@@ -613,16 +617,41 @@ void main() {
         custom.copyWith(launchToQuickRecord: false).launchToQuickRecord,
         isFalse,
       );
+      expect(
+        custom.copyWith(showPeriodicCatchUpBanner: false),
+        isNot(equals(custom)),
+      );
+      expect(
+        custom
+            .copyWith(showPeriodicCatchUpBanner: false)
+            .showPeriodicCatchUpBanner,
+        isFalse,
+      );
       expect(AppSettings.parse(null), AppSettings.defaults);
 
-      // Legacy JSON without `showBadgeDots` or `launchToQuickRecord` falls back seamlessly.
+      // Legacy JSON without `showBadgeDots`, `launchToQuickRecord`, or `showPeriodicCatchUpBanner` falls back seamlessly.
       const legacyJson =
           '{"showBalanceChangeRecordOnHome":true,"showHomeAssetSummaryBanner":false,"showHomeBudgetCard":true,"showRecordBudgetHint":true,"recordBudgetHintMode":"auto","defaultRecordType":0,"themeMode":"system","themeSeedHex":"138EAA","hideAssetMoney":false}';
       final parsedLegacy = AppSettings.parse(legacyJson);
       expect(parsedLegacy.showBadgeDots, isTrue);
       expect(parsedLegacy.launchToQuickRecord, isFalse);
+      expect(parsedLegacy.showPeriodicCatchUpBanner, isFalse);
       expect(parsedLegacy.showBalanceChangeRecordOnHome, isTrue);
       expect(parsedLegacy.showHomeAssetSummaryBanner, isFalse);
+
+      // Non-boolean `showPeriodicCatchUpBanner` defaults safely to false.
+      expect(
+        AppSettings.parse(
+          '{"showPeriodicCatchUpBanner":"yes"}',
+        ).showPeriodicCatchUpBanner,
+        isFalse,
+      );
+      expect(
+        AppSettings.parse(
+          '{"showPeriodicCatchUpBanner":1}',
+        ).showPeriodicCatchUpBanner,
+        isFalse,
+      );
 
       // Non-boolean `showBadgeDots` or `launchToQuickRecord` throws corruptData failure.
       expect(

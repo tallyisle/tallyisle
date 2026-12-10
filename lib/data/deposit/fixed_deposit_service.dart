@@ -52,6 +52,8 @@ final class FixedDepositDraft {
     this.createBalanceAdjustRecord = true,
     this.remark = '',
     this.bookId,
+    this.rolloverMode = FixedDepositRolloverMode.none,
+    this.rolloverParentKey,
   });
 
   final int targetAssetId;
@@ -72,6 +74,8 @@ final class FixedDepositDraft {
   final bool createBalanceAdjustRecord;
   final String remark;
   final int? bookId;
+  final int rolloverMode;
+  final String? rolloverParentKey;
 
   List<Object?> get payload => [
     targetAssetId,
@@ -88,6 +92,8 @@ final class FixedDepositDraft {
     createBalanceAdjustRecord,
     remark,
     bookId,
+    rolloverMode,
+    if (rolloverParentKey != null) rolloverParentKey,
   ];
 }
 
@@ -182,10 +188,20 @@ final class FixedDepositService {
       }
 
       final rates = await _loadRates();
-      // Validate draft before mutating old state; note if Mode A transfers from
-      // the same asset or another eligible asset, verify against post-removal state
-      // cleanly by checking eligibility upfront.
-      final prepared = await _prepareDraft(draft, rates);
+      // Validate draft before mutating old state; preserve `ro_from` lineage on
+      // running auto-spawned rollover children unless switched to a funded mode.
+      final preservedRolloverParentKey =
+          draft.rolloverParentKey ??
+          ((draft.targetAssetId == assetId &&
+                  draft.fromAssetId == noRef &&
+                  !draft.updateAssetBalance)
+              ? existing.rolloverParentKey
+              : null);
+      final prepared = await _prepareDraft(
+        draft,
+        rates,
+        rolloverParentKey: preservedRolloverParentKey,
+      );
       await _removeDepositInternal(assetId: assetId, index: index);
       final newIndex = await _applyAndAppendPrepared(prepared);
       return '$newIndex';
@@ -271,10 +287,21 @@ final class FixedDepositService {
               asset.fixedDepositInfo!.trim().isEmpty) {
             continue;
           }
-          final items = decodeFixedDepositList(asset.fixedDepositInfo);
+          final items = decodeFixedDepositList(asset.fixedDepositInfo).toList();
           if (items.isEmpty) continue;
 
           final assetCurr = normalizeCurrency(asset.currency) ?? rates.base;
+          final identities = computeFixedDepositLineageIdentities(
+            items,
+          ).toList();
+          final existingRoFromKeys = <String>{
+            for (final it in items)
+              if (it.rolloverParentKey != null &&
+                  it.rolloverParentKey!.isNotEmpty)
+                it.rolloverParentKey!,
+          };
+          final hopCounts = List<int>.filled(items.length, 0, growable: true);
+
           var dirty = false;
           var usedTimesDelta = 0;
           final afterFacts = <EntryFacts>[];
@@ -284,6 +311,10 @@ final class FixedDepositService {
           for (var i = 0; i < items.length; i++) {
             final item = items[i];
             if (!item.shouldSettle(effectiveNow)) continue;
+            final currentHops = hopCounts[i];
+            if (currentHops >= maxFixedDepositRolloverCatchUpHops) {
+              continue;
+            }
 
             final depCurr = normalizeCurrency(item.currency) ?? assetCurr;
             final incMinor = item.expectedIncomeMinor;
@@ -312,6 +343,31 @@ final class FixedDepositService {
               }
               assetInterestMinor = convertedAsset;
               baseInterestMinor = convertedBase;
+            }
+
+            final parentIdentity = identities[i];
+            final rolloverMode = FixedDepositRolloverMode.normalize(
+              item.rolloverMode,
+            );
+            FixedDepositItem? spawnedChild;
+            if (rolloverMode != FixedDepositRolloverMode.none) {
+              final expectedChildKey = buildFixedDepositRolloverChildKey(
+                parentIdentity: parentIdentity,
+                parentDueDate: item.dueDate,
+              );
+              if (!existingRoFromKeys.contains(expectedChildKey)) {
+                spawnedChild = tryBuildRolloverChildDeposit(
+                  parent: item,
+                  parentIdentity: parentIdentity,
+                  hostAssetCurrency: assetCurr,
+                  rates: rates,
+                );
+                if (spawnedChild == null) {
+                  // Missing foreign currency rate or int64 bound failure for
+                  // rollover child: skip settling parent cleanly for later retry.
+                  continue;
+                }
+              }
             }
 
             resolvedBookId ??= await _resolveBookId(
@@ -357,6 +413,12 @@ final class FixedDepositService {
               status: FixedDepositStatus.settled,
               incomeRecordId: incomeId,
             );
+            if (spawnedChild != null) {
+              items.add(spawnedChild);
+              identities.add(spawnedChild.rolloverParentKey!);
+              existingRoFromKeys.add(spawnedChild.rolloverParentKey!);
+              hopCounts.add(currentHops + 1);
+            }
             dirty = true;
             settledCount += 1;
           }
@@ -391,8 +453,9 @@ final class FixedDepositService {
 
   Future<_PreparedDeposit> _prepareDraft(
     FixedDepositDraft draft,
-    RateTable rates,
-  ) async {
+    RateTable rates, {
+    String? rolloverParentKey,
+  }) async {
     if (draft.principal.scale != Money.ledgerScale) {
       throw const Failure(FailureCode.scaleMismatch, '定存本金须为两位小数');
     }
@@ -411,6 +474,11 @@ final class FixedDepositService {
     }
     if (draft.periodCount < 1) {
       throw const Failure(FailureCode.validation, '存期须至少为 1');
+    }
+    if (draft.rolloverMode != FixedDepositRolloverMode.none &&
+        draft.rolloverMode != FixedDepositRolloverMode.principalOnly &&
+        draft.rolloverMode != FixedDepositRolloverMode.principalAndInterest) {
+      throw const Failure(FailureCode.validation, '自动转存方式无效');
     }
     if (draft.remark.length > 2000) {
       throw const Failure(FailureCode.validation, '备注过长');
@@ -481,6 +549,7 @@ final class FixedDepositService {
         baseCurrencyCode: plan.baseCurrencyCode,
         baseMoneyMinor: plan.baseMoneyMinor,
         modeAPlan: plan,
+        rolloverParentKey: null,
       );
     }
 
@@ -511,6 +580,7 @@ final class FixedDepositService {
       assetMoneyMinor: amMinor,
       baseCurrencyCode: rates.base,
       baseMoneyMinor: bmMinor,
+      rolloverParentKey: rolloverParentKey ?? draft.rolloverParentKey,
     );
   }
 
@@ -603,6 +673,8 @@ final class FixedDepositService {
       incomeRecordId: null,
       status: FixedDepositStatus.running,
       adjustRecordId: adjustRecordId,
+      rolloverMode: p.draft.rolloverMode,
+      rolloverParentKey: effectiveUpdateBalance ? null : p.rolloverParentKey,
     );
 
     final latestTarget = await _asset(p.targetAssetId);
@@ -732,6 +804,11 @@ final class FixedDepositService {
     if (draft.fromAssetId != existing.fromAssetId) return false;
     if (draft.fromAssetId == noRef &&
         draft.updateAssetBalance != existing.updateAssetBalance) {
+      return false;
+    }
+    if (draft.rolloverMode != existing.rolloverMode) return false;
+    if (draft.rolloverParentKey != null &&
+        draft.rolloverParentKey != existing.rolloverParentKey) {
       return false;
     }
     return true;
@@ -911,6 +988,7 @@ final class _PreparedDeposit {
     required this.baseCurrencyCode,
     required this.baseMoneyMinor,
     this.modeAPlan,
+    this.rolloverParentKey,
   });
 
   final int targetAssetId;
@@ -924,4 +1002,5 @@ final class _PreparedDeposit {
   final String baseCurrencyCode;
   final BigInt baseMoneyMinor;
   final ModeATransferPlan? modeAPlan;
+  final String? rolloverParentKey;
 }

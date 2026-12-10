@@ -6,7 +6,12 @@ import 'package:go_router/go_router.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../app/adaptive.dart';
-import '../../app/providers.dart' show assetsProvider;
+import '../../app/providers.dart'
+    show
+        appSettingsProvider,
+        assetListDisplayPrefsProvider,
+        assetsProvider,
+        databaseProvider;
 import '../../core/failure.dart';
 import '../../core/money.dart';
 import '../../data/db/database.dart';
@@ -213,9 +218,21 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final isPopupModal = isCenteredModalPopupRoute(context);
-    final hideGlobal = watchHideAssetMoney(ref);
+    final hasDbScope = ref.exists(databaseProvider);
+    final rawHideGlobal = watchHideAssetMoney(ref);
     final hiddenAssetIds = watchAssetListDisplayPrefs(ref).hiddenAmountAssetIds;
-    final assets = ref.watch(assetsProvider).value ?? const <Asset>[];
+    final assetsAsync = ref.watch(assetsProvider);
+    final privacyPending =
+        hasDbScope &&
+        ((!assetsAsync.hasValue && !assetsAsync.hasError) ||
+            (ref.exists(appSettingsProvider) &&
+                !ref.watch(appSettingsProvider).hasValue &&
+                !ref.watch(appSettingsProvider).hasError) ||
+            (ref.exists(assetListDisplayPrefsProvider) &&
+                !ref.watch(assetListDisplayPrefsProvider).hasValue &&
+                !ref.watch(assetListDisplayPrefsProvider).hasError));
+    final hideGlobal = rawHideGlobal || privacyPending;
+    final assets = assetsAsync.value ?? const <Asset>[];
     final hiddenStatusIds = <int>{
       for (final a in assets)
         if (a.status == AssetStatus.hidden) a.id,
@@ -305,6 +322,10 @@ class _SavingsDetailPageState extends ConsumerState<SavingsDetailPage> {
               percentText: masked ? '***' : percentText,
               masked: masked,
             ),
+            if (detail.lowBalancePause.isPaused) ...[
+              const SizedBox(height: 12),
+              _LowBalancePauseBanner(detail: detail, masked: masked),
+            ],
             const SizedBox(height: 16),
             if (plan.planType == SavingsPlanType.free) ...[
               Row(
@@ -817,6 +838,69 @@ class _FreePlanCheckInDialogState
           child: const Text('确认存入'),
         ),
       ],
+    );
+  }
+}
+
+class _LowBalancePauseBanner extends StatelessWidget {
+  const _LowBalancePauseBanner({required this.detail, required this.masked});
+
+  final SavingsPlanDetailView detail;
+  final bool masked;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final pause = detail.lowBalancePause;
+    final String message;
+    if (masked ||
+        detail.fromAsset == null ||
+        pause.fromBalance == null ||
+        pause.requiredFromAmount == null) {
+      message = '转出账户余额不足，已暂停自动划转；余额充足后将自动续划，也可手动打卡。';
+    } else {
+      final fromBalText = formatCurrencyMinor(
+        pause.fromBalance!.units,
+        detail.fromAssetCurrencySymbol,
+      );
+      final requiredText = formatCurrencyMinor(
+        pause.requiredFromAmount!.units,
+        detail.fromAssetCurrencySymbol,
+      );
+      message =
+          '转出账户「${detail.fromAsset!.name}」余额 $fromBalText，不足当期应存 $requiredText，已暂停自动划转；余额充足后将自动续划，也可手动打卡。';
+    }
+
+    return Container(
+      key: const Key('savings_low_balance_banner'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: scheme.errorContainer,
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(
+              Icons.pause_circle_outline_rounded,
+              size: 18,
+              color: scheme.onErrorContainer,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onErrorContainer,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

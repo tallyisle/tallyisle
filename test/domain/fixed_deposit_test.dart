@@ -631,4 +631,243 @@ void main() {
       },
     );
   });
+
+  group('Auto-rollover at maturity: 18-key parity, lineage & mul6 compounding', () {
+    test(
+      'default/unknown rolloverMode (0) & blank ro_from omit extra keys to preserve exact 18-key JSON',
+      () {
+        final itemDefault = FixedDepositItem(
+          moneyMinor: y('10000.00'),
+          annualRate: DecimalValue.parse('0.024'),
+          depositDate: 1700000000000,
+          dueDate: 1731536000000,
+          expectedIncomeMinor: y('240.00'),
+          rolloverMode: 99, // unknown -> normalized to 0
+          rolloverParentKey: '   ', // blank -> normalized to null
+        );
+        expect(itemDefault.rolloverMode, FixedDepositRolloverMode.none);
+        expect(itemDefault.rolloverParentKey, isNull);
+
+        final jsonDefault = itemDefault.toJson();
+        expect(jsonDefault.keys.length, 18);
+        expect(jsonDefault.containsKey('rollover_mode'), isFalse);
+        expect(jsonDefault.containsKey('ro_from'), isFalse);
+
+        // Non-default rolloverMode & ro_from roundtrip cleanly
+        final roChild = itemDefault.copyWith(
+          rolloverMode: FixedDepositRolloverMode.principalAndInterest,
+          rolloverParentKey: 'rootSig#0@1700000000000',
+        );
+        final jsonChild = roChild.toJson();
+        expect(jsonChild.keys.length, 20);
+        expect(
+          jsonChild['rollover_mode'],
+          FixedDepositRolloverMode.principalAndInterest,
+        );
+        expect(jsonChild['ro_from'], 'rootSig#0@1700000000000');
+
+        final decoded = decodeFixedDepositList(
+          encodeFixedDepositList([roChild]),
+        ).single;
+        expect(
+          decoded.rolloverMode,
+          FixedDepositRolloverMode.principalAndInterest,
+        );
+        expect(decoded.rolloverParentKey, 'rootSig#0@1700000000000');
+
+        // Unknown rollover_mode in JSON normalizes to 0 and re-encodes to 18 keys
+        final unknownModeDecoded = FixedDepositItem.fromJson({
+          ...jsonDefault,
+          'rollover_mode': -5,
+          'ro_from': '',
+        });
+        expect(unknownModeDecoded.rolloverMode, FixedDepositRolloverMode.none);
+        expect(unknownModeDecoded.rolloverParentKey, isNull);
+        expect(unknownModeDecoded.toJson().keys.length, 18);
+      },
+    );
+
+    test(
+      'formatFixedDepositRolloverLabel renders running and settled labels cleanly',
+      () {
+        expect(
+          formatFixedDepositRolloverLabel(
+            rolloverMode: FixedDepositRolloverMode.none,
+            isSettled: false,
+          ),
+          isNull,
+        );
+        expect(
+          formatFixedDepositRolloverLabel(
+            rolloverMode: FixedDepositRolloverMode.none,
+            isSettled: true,
+          ),
+          isNull,
+        );
+        expect(
+          formatFixedDepositRolloverLabel(
+            rolloverMode: FixedDepositRolloverMode.principalOnly,
+            isSettled: false,
+          ),
+          '本金续存',
+        );
+        expect(
+          formatFixedDepositRolloverLabel(
+            rolloverMode: FixedDepositRolloverMode.principalOnly,
+            isSettled: true,
+          ),
+          '已本金转存',
+        );
+        expect(
+          formatFixedDepositRolloverLabel(
+            rolloverMode: FixedDepositRolloverMode.principalAndInterest,
+            isSettled: false,
+          ),
+          '本息续存',
+        );
+        expect(
+          formatFixedDepositRolloverLabel(
+            rolloverMode: FixedDepositRolloverMode.principalAndInterest,
+            isSettled: true,
+          ),
+          '已本息转存',
+        );
+      },
+    );
+
+    test(
+      'deterministic lineage keys disambiguate duplicate root deposits (#0 vs #1) and multi-hop chains',
+      () {
+        final rates = RateTable({'CNY': '1', 'USD': '0.125', 'GBP': '0'});
+        final d0a = FixedDepositItem(
+          moneyMinor: y('3333.33'),
+          fromAssetId: 2,
+          updateAssetBalance: false,
+          annualRate: percentToAnnualRate('3.3335'),
+          periodUnit: DepositPeriodUnit.year,
+          periodCount: 3,
+          depositDate: DateTime(2023, 1, 15, 9, 30).millisecondsSinceEpoch,
+          dueDate: DateTime(2026, 1, 15, 9, 30).millisecondsSinceEpoch,
+          expectedIncomeMinor: y('333.35'),
+          currency: 'CNY',
+          assetCurrency: 'CNY',
+          assetMoneyMinor: y('3333.33'),
+          baseCurrency: 'CNY',
+          baseMoneyMinor: y('3333.33'),
+          remark: '三年复滚',
+          rolloverMode: FixedDepositRolloverMode.principalAndInterest,
+        );
+        final d0b = d0a.copyWith();
+
+        final ids = computeFixedDepositLineageIdentities([d0a, d0b]);
+        expect(ids[0], endsWith('#0'));
+        expect(ids[1], endsWith('#1'));
+        expect(ids[0], isNot(equals(ids[1])));
+
+        // Settling d0a does not change its root config identity
+        final d0aSettled = d0a.copyWith(
+          status: FixedDepositStatus.settled,
+          incomeRecordId: 'inc-0a',
+        );
+        expect(
+          computeFixedDepositLineageIdentities([d0aSettled, d0b]),
+          equals(ids),
+        );
+
+        // Hop 1 child D1: 3333.33 + 333.35 = 3666.68 @ 3.3335% for 3 yrs -> 366.686333 -> 366.69
+        final d1 = tryBuildRolloverChildDeposit(
+          parent: d0a,
+          parentIdentity: ids[0],
+          hostAssetCurrency: 'CNY',
+          rates: rates,
+        )!;
+        expect(d1.moneyMinor, y('3666.68'));
+        expect(d1.expectedIncomeMinor, y('366.69'));
+        expect(d1.fromAssetId, noRef);
+        expect(d1.updateAssetBalance, isFalse);
+        expect(d1.transferRecordId, isNull);
+        expect(d1.adjustRecordId, isNull);
+        expect(d1.status, FixedDepositStatus.running);
+        expect(d1.rolloverMode, FixedDepositRolloverMode.principalAndInterest);
+        expect(d1.rolloverParentKey, '${ids[0]}@${d0a.dueDate}');
+        expect(
+          isPureAutoRolloverChild(
+            parent: d0aSettled,
+            parentIdentity: ids[0],
+            child: d1,
+          ),
+          isTrue,
+        );
+
+        // Recordless principal & anchors must remain 0 for rollover children
+        final encodedChain = encodeFixedDepositList([d0aSettled, d1]);
+        expect(recordlessFixedDepositPrincipalMinor(encodedChain), BigInt.zero);
+        expect(recordlessFixedDepositAnchors(encodedChain), isEmpty);
+
+        // Hop 2 child D2 from D1 extends lineage key deterministically
+        final d2 = tryBuildRolloverChildDeposit(
+          parent: d1,
+          parentIdentity: d1.rolloverParentKey!,
+          hostAssetCurrency: 'CNY',
+          rates: rates,
+        )!;
+        expect(d2.moneyMinor, y('4033.37')); // 3666.68 + 366.69
+        expect(d2.rolloverParentKey, '${ids[0]}@${d0a.dueDate}@${d1.dueDate}');
+        expect(
+          isPureAutoRolloverChild(
+            parent: d1.copyWith(status: FixedDepositStatus.settled),
+            parentIdentity: d1.rolloverParentKey!,
+            child: d2,
+          ),
+          isTrue,
+        );
+
+        // principalOnly keeps exact original principal
+        final d0PrincipalOnly = d0a.copyWith(
+          rolloverMode: FixedDepositRolloverMode.principalOnly,
+        );
+        final poId = computeFixedDepositLineageIdentities([
+          d0PrincipalOnly,
+        ]).single;
+        final d1PrincipalOnly = tryBuildRolloverChildDeposit(
+          parent: d0PrincipalOnly,
+          parentIdentity: poId,
+          hostAssetCurrency: 'CNY',
+          rates: rates,
+        )!;
+        expect(d1PrincipalOnly.moneyMinor, y('3333.33'));
+        expect(d1PrincipalOnly.expectedIncomeMinor, y('333.35'));
+
+        // Manual edit to rate or rolloverMode breaks pure auto-derivation check
+        expect(
+          isPureAutoRolloverChild(
+            parent: d0aSettled,
+            parentIdentity: ids[0],
+            child: d1.copyWith(annualRate: percentToAnnualRate('2.0')),
+          ),
+          isFalse,
+        );
+        expect(
+          isPureAutoRolloverChild(
+            parent: d0aSettled,
+            parentIdentity: ids[0],
+            child: d1.copyWith(rolloverMode: FixedDepositRolloverMode.none),
+          ),
+          isFalse,
+        );
+
+        // Missing foreign rate returns null instead of corrupt 0 snapshot
+        final gbpParent = d0a.copyWith(currency: 'GBP', assetCurrency: 'GBP');
+        expect(
+          tryBuildRolloverChildDeposit(
+            parent: gbpParent,
+            parentIdentity: 'gbp#0',
+            hostAssetCurrency: 'GBP',
+            rates: rates,
+          ),
+          isNull,
+        );
+      },
+    );
+  });
 }

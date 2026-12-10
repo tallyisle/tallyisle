@@ -36,6 +36,159 @@ const String reminderLaunchRoute = '/record/new';
 
 const int minutesPerDay = 24 * 60;
 
+/// ISO 8601 7-bit weekday mask constants (`bit 0 = Mon(1) .. bit 6 = Sun(7)`).
+const int mondayReminderMask = 1 << 0;
+const int tuesdayReminderMask = 1 << 1;
+const int wednesdayReminderMask = 1 << 2;
+const int thursdayReminderMask = 1 << 3;
+const int fridayReminderMask = 1 << 4;
+const int saturdayReminderMask = 1 << 5;
+const int sundayReminderMask = 1 << 6;
+const int workdaysReminderMask = 0x1F;
+const int allWeekdaysReminderMask = 0x7F;
+
+/// Canonical ascending ISO 8601 weekday list (`1 = Mon .. 7 = Sun`).
+const List<int> allReminderWeekdays = <int>[1, 2, 3, 4, 5, 6, 7];
+
+/// Exclusive upper bound for timezone-free weekday-encoded `reminder_time`
+/// values (`128 * 1440 = 184320`, well below any real legacy epoch-ms timestamp).
+const int maxEncodedReminderSchedule = 128 * minutesPerDay;
+
+/// High-level preset classification of a reminder weekday mask.
+enum ReminderRepeatPreset { everyday, workdays, custom }
+
+/// Returns the single bit for an ISO 8601 weekday (`1 = Mon .. 7 = Sun`).
+int reminderWeekdayBit(int isoWeekday) {
+  if (isoWeekday < 1 || isoWeekday > 7) {
+    throw const Failure(FailureCode.validation, '提醒星期无效');
+  }
+  return 1 << (isoWeekday - 1);
+}
+
+/// Validates that [weekdayMask] selects at least one weekday within `1..127`.
+int validateReminderWeekdayMask(int weekdayMask) {
+  if (weekdayMask < 1 || weekdayMask > allWeekdaysReminderMask) {
+    throw const Failure(FailureCode.validation, '请至少选择一个提醒星期');
+  }
+  return weekdayMask;
+}
+
+/// Normalizes an optional/untrusted weekday mask into `1..127` (fallback: everyday).
+int normalizeReminderWeekdayMask(int? rawMask) {
+  if (rawMask == null) return allWeekdaysReminderMask;
+  final masked = rawMask & allWeekdaysReminderMask;
+  return masked == 0 ? allWeekdaysReminderMask : masked;
+}
+
+/// Converts a 7-bit [weekdayMask] into an ascending ISO weekday list (`1..7`).
+List<int> reminderWeekdaysFromMask(int weekdayMask) {
+  final mask = normalizeReminderWeekdayMask(weekdayMask);
+  return <int>[
+    for (var day = 1; day <= 7; day++)
+      if ((mask & (1 << (day - 1))) != 0) day,
+  ];
+}
+
+/// Converts an optional ISO weekday collection (`1..7`) into a 7-bit mask
+/// (`1..127`), falling back to [allWeekdaysReminderMask] when null or empty.
+int reminderWeekdayMaskFromList(Iterable<int>? weekdays) {
+  if (weekdays == null) return allWeekdaysReminderMask;
+  var mask = 0;
+  for (final day in weekdays) {
+    if (day >= 1 && day <= 7) {
+      mask |= 1 << (day - 1);
+    }
+  }
+  return mask == 0 ? allWeekdaysReminderMask : mask;
+}
+
+/// Classifies a weekday mask into `everyday`, `workdays`, or `custom`.
+ReminderRepeatPreset classifyReminderWeekdayMask(int weekdayMask) {
+  final mask = normalizeReminderWeekdayMask(weekdayMask);
+  if (mask == allWeekdaysReminderMask) return ReminderRepeatPreset.everyday;
+  if (mask == workdaysReminderMask) return ReminderRepeatPreset.workdays;
+  return ReminderRepeatPreset.custom;
+}
+
+/// Formats a compact user-facing weekday label that never overflows narrow `360dp` rows:
+/// - `0x7F` -> `'每天'`
+/// - `0x1F` -> `'工作日'`
+/// - `<= 2` selected days -> `'周一'` / `'周六、周日'`
+/// - `>= 3` non-workday days -> `'周一、三、五'`
+String formatReminderWeekdayLabel(int weekdayMask) {
+  final mask = normalizeReminderWeekdayMask(weekdayMask);
+  if (mask == allWeekdaysReminderMask) return '每天';
+  if (mask == workdaysReminderMask) return '工作日';
+
+  const fullNames = <int, String>{
+    1: '周一',
+    2: '周二',
+    3: '周三',
+    4: '周四',
+    5: '周五',
+    6: '周六',
+    7: '周日',
+  };
+  const compactNames = <int, String>{
+    1: '一',
+    2: '二',
+    3: '三',
+    4: '四',
+    5: '五',
+    6: '六',
+    7: '日',
+  };
+
+  final days = reminderWeekdaysFromMask(mask);
+  if (days.length <= 2) {
+    return days.map((d) => fullNames[d]!).join('、');
+  }
+  return '周${days.map((d) => compactNames[d]!).join('、')}';
+}
+
+/// Encodes `(time, weekdayMask)` into `reminder_event.reminder_time` without DDL changes:
+/// - Everyday (`0x7F`): `0..1439` (`time.minuteOfDay`), 100% compatible with legacy storage.
+/// - Subset (`1..126`): `weekdayMask * 1440 + time.minuteOfDay` (`1440..182879`).
+int encodeStoredReminderSchedule(
+  ReminderTime time, {
+  int weekdayMask = allWeekdaysReminderMask,
+}) {
+  final validMask = validateReminderWeekdayMask(weekdayMask);
+  if (validMask == allWeekdaysReminderMask) {
+    return time.minuteOfDay;
+  }
+  return validMask * minutesPerDay + time.minuteOfDay;
+}
+
+/// Decodes a stored `reminder_event.reminder_time` integer into `(time, weekdayMask)`:
+/// - `0 <= raw < 1440`: `(minuteOfDay: raw, weekdayMask: 0x7F)`
+/// - `1440 <= raw < 184320`: `(minuteOfDay: raw % 1440, weekdayMask: raw ~/ 1440 == 127 ? 0x7F : raw ~/ 1440)`
+/// - `raw < 0 || raw >= 184320`: legacy epoch-ms timestamp converted via local [DateTime] with `weekdayMask: 0x7F`.
+({ReminderTime time, int weekdayMask}) normalizeStoredReminderSchedule(
+  int rawReminderTime,
+) {
+  if (rawReminderTime >= 0 && rawReminderTime < minutesPerDay) {
+    return (
+      time: ReminderTime.fromMinuteOfDay(rawReminderTime),
+      weekdayMask: allWeekdaysReminderMask,
+    );
+  }
+  if (rawReminderTime >= minutesPerDay &&
+      rawReminderTime < maxEncodedReminderSchedule) {
+    final rawMask = rawReminderTime ~/ minutesPerDay;
+    final minuteOfDay = rawReminderTime % minutesPerDay;
+    final mask = rawMask == allWeekdaysReminderMask
+        ? allWeekdaysReminderMask
+        : rawMask;
+    return (time: ReminderTime.fromMinuteOfDay(minuteOfDay), weekdayMask: mask);
+  }
+  final local = DateTime.fromMillisecondsSinceEpoch(rawReminderTime);
+  return (
+    time: ReminderTime(local.hour, local.minute),
+    weekdayMask: allWeekdaysReminderMask,
+  );
+}
+
 /// Local `ti_preference` key storing serialized [DueReminderSettings] JSON.
 const String prefKeyDueReminderSettings = 'due_reminder_settings';
 
@@ -77,13 +230,15 @@ final class ReminderTime implements Comparable<ReminderTime> {
 
   /// Normalizes a stored `reminder_event.reminder_time` integer (`docs/modules/reminder.md` R1).
   ///
-  /// Values in `0..1439` are already `minuteOfDay`. Legacy imported values
-  /// `>= 1440` (such as `2020-12-19 HH:mm:00.000` epoch ms or any other base
-  /// date) or negative epoch timestamps are converted via local [DateTime]
-  /// into `(hour, minute)`.
+  /// Values in `0..1439` are everyday `minuteOfDay`; values in `1440..184319`
+  /// are timezone-free weekday-encoded schedules (`mask * 1440 + minuteOfDay`)
+  /// whose time-of-day is decoded via `rawReminderTime % 1440`. Legacy imported
+  /// values `< 0` or `>= 184320` (such as `2020-12-19 HH:mm:00.000` epoch ms)
+  /// are converted via local [DateTime] into `(hour, minute)`.
   factory ReminderTime.normalizeStored(int rawReminderTime) {
-    if (rawReminderTime >= 0 && rawReminderTime < minutesPerDay) {
-      return ReminderTime._(rawReminderTime ~/ 60, rawReminderTime % 60);
+    if (rawReminderTime >= 0 && rawReminderTime < maxEncodedReminderSchedule) {
+      final minuteOfDay = rawReminderTime % minutesPerDay;
+      return ReminderTime._(minuteOfDay ~/ 60, minuteOfDay % 60);
     }
     final local = DateTime.fromMillisecondsSinceEpoch(rawReminderTime);
     return ReminderTime._(local.hour, local.minute);
@@ -136,31 +291,56 @@ String effectiveReminderTip(String? rawTip) {
   return clean.isEmpty ? defaultReminderTip : clean;
 }
 
-/// Domain entity for a daily bookkeeping reminder (docs/modules/reminder.md R1..R3).
+/// Domain entity for a scheduled bookkeeping reminder (docs/modules/reminder.md R1..R3).
 final class ReminderItem {
-  ReminderItem({required this.id, required this.time, String? customTip})
-    : customTip = normalizeReminderTip(customTip);
+  ReminderItem({
+    required this.id,
+    required this.time,
+    this.weekdayMask = allWeekdaysReminderMask,
+    String? customTip,
+  }) : customTip = normalizeReminderTip(customTip) {
+    validateReminderWeekdayMask(weekdayMask);
+  }
 
   factory ReminderItem.fromStored({
     required int id,
     required int rawReminderTime,
     String? rawReminderTip,
-  }) => ReminderItem(
-    id: id,
-    time: ReminderTime.normalizeStored(rawReminderTime),
-    customTip: rawReminderTip,
-  );
+  }) {
+    final decoded = normalizeStoredReminderSchedule(rawReminderTime);
+    return ReminderItem(
+      id: id,
+      time: decoded.time,
+      weekdayMask: decoded.weekdayMask,
+      customTip: rawReminderTip,
+    );
+  }
 
   final int id;
   final ReminderTime time;
+
+  /// ISO 8601 7-bit weekday mask (`1..127`, `bit 0 = Mon .. bit 6 = Sun`).
+  final int weekdayMask;
 
   /// User's custom tip, or `''` when left blank (`docs/modules/reminder.md` R1..R3).
   final String customTip;
 
   int get minuteOfDay => time.minuteOfDay;
 
-  /// `"每天 HH:mm"` (`docs/modules/reminder.md` R1).
-  String get displayTime => time.dailyLabel;
+  /// Ascending ISO weekday numbers (`1 = Mon .. 7 = Sun`).
+  List<int> get weekdays => reminderWeekdaysFromMask(weekdayMask);
+
+  bool get isEveryday => weekdayMask == allWeekdaysReminderMask;
+
+  /// Compact weekday label, e.g. `'每天'`, `'工作日'`, `'周六、周日'`, `'周一、三、五'`.
+  String get repeatLabel => formatReminderWeekdayLabel(weekdayMask);
+
+  /// Encoded `reminder_event.reminder_time` value for DB persistence.
+  int get storedReminderTime =>
+      encodeStoredReminderSchedule(time, weekdayMask: weekdayMask);
+
+  /// `"每天 20:00"`, `"工作日 08:30"`, `"周六、周日 10:00"`, etc. (`docs/modules/reminder.md` R1).
+  String get displayTime => '$repeatLabel ${time.hhmm}';
 
   /// Custom tip when non-empty, otherwise `'是时候来记账啦！'` (`docs/modules/reminder.md` R1).
   String get displayTip => effectiveReminderTip(customTip);
@@ -177,55 +357,90 @@ final class ReminderItem {
       other is ReminderItem &&
           id == other.id &&
           time == other.time &&
+          weekdayMask == other.weekdayMask &&
           customTip == other.customTip;
 
   @override
-  int get hashCode => Object.hash(id, time, customTip);
+  int get hashCode => Object.hash(id, time, weekdayMask, customTip);
 }
 
-/// Rejects duplicate `(hour, minute)` across existing reminders (`docs/modules/reminder.md` R1).
+/// Rejects reminders that share the same `(hour, minute)` and have overlapping
+/// weekdays (`(existing.weekdayMask & candidateMask) != 0`, `docs/modules/reminder.md` R1).
 ///
-/// When updating an existing reminder, pass [excludingId] so editing only the
-/// tip of the same reminder never collides with itself (`docs/modules/reminder.md` R1).
-void validateNoDuplicateReminderTime(
+/// Disjoint weekday subsets at the same `HH:mm` (e.g. `工作日 20:00` + `周六、周日 20:00`)
+/// are allowed. When updating an existing reminder, pass [excludingId] so editing
+/// the same reminder never collides with itself.
+void validateNoDuplicateReminder(
   Iterable<ReminderItem> existing,
   ReminderTime candidate, {
+  int weekdayMask = allWeekdaysReminderMask,
   int? excludingId,
 }) {
+  final candidateMask = validateReminderWeekdayMask(weekdayMask);
   for (final item in existing) {
     if (excludingId != null && item.id == excludingId) continue;
-    if (item.time.minuteOfDay == candidate.minuteOfDay) {
-      throw const Failure(FailureCode.validation, '不能重复创建提醒时间');
+    if (item.time.minuteOfDay == candidate.minuteOfDay &&
+        (item.weekdayMask & candidateMask) != 0) {
+      if (item.weekdayMask == allWeekdaysReminderMask &&
+          candidateMask == allWeekdaysReminderMask) {
+        throw const Failure(FailureCode.validation, '不能重复创建提醒时间');
+      }
+      throw const Failure(FailureCode.validation, '该时间在所选星期已存在提醒');
     }
   }
 }
 
-/// Sorts reminders ascending by `minuteOfDay` (`08:00 -> 12:30 -> 22:15`, `docs/modules/reminder.md` R1),
-/// breaking any ties deterministically by `id`.
+/// Backward-compatible alias for [validateNoDuplicateReminder].
+void validateNoDuplicateReminderTime(
+  Iterable<ReminderItem> existing,
+  ReminderTime candidate, {
+  int weekdayMask = allWeekdaysReminderMask,
+  int? excludingId,
+}) => validateNoDuplicateReminder(
+  existing,
+  candidate,
+  weekdayMask: weekdayMask,
+  excludingId: excludingId,
+);
+
+/// Sorts reminders ascending by `(minuteOfDay ASC, weekdayMask ASC, id ASC)`
+/// (`docs/modules/reminder.md` R1).
 List<ReminderItem> sortReminderItems(Iterable<ReminderItem> items) {
   final list = List<ReminderItem>.of(items);
   list.sort((a, b) {
     final cmp = a.time.minuteOfDay.compareTo(b.time.minuteOfDay);
     if (cmp != 0) return cmp;
+    final maskCmp = a.weekdayMask.compareTo(b.weekdayMask);
+    if (maskCmp != 0) return maskCmp;
     return a.id.compareTo(b.id);
   });
   return list;
 }
 
 /// Computes the next local calendar fire [DateTime] strictly after [now]
-/// without fixed-millisecond drift or cross-midnight day skipping (`docs/modules/reminder.md` R3).
-DateTime computeNextReminderFireTime(ReminderTime time, DateTime now) {
-  final todayCandidate = DateTime(
-    now.year,
-    now.month,
-    now.day,
-    time.hour,
-    time.minute,
-  );
-  if (todayCandidate.isAfter(now)) {
-    return todayCandidate;
+/// matching [weekdayMask] without fixed-millisecond drift or cross-midnight
+/// day skipping (`docs/modules/reminder.md` R3).
+DateTime computeNextReminderFireTime(
+  ReminderTime time,
+  DateTime now, {
+  int weekdayMask = allWeekdaysReminderMask,
+}) {
+  final mask = validateReminderWeekdayMask(weekdayMask);
+  for (var dayOffset = 0; dayOffset <= 7; dayOffset++) {
+    final candidate = DateTime(
+      now.year,
+      now.month,
+      now.day + dayOffset,
+      time.hour,
+      time.minute,
+    );
+    if (!candidate.isAfter(now)) continue;
+    final dayBit = 1 << (candidate.weekday - 1);
+    if ((mask & dayBit) != 0) {
+      return candidate;
+    }
   }
-  return DateTime(now.year, now.month, now.day + 1, time.hour, time.minute);
+  return DateTime(now.year, now.month, now.day + 7, time.hour, time.minute);
 }
 
 /// Trigger cadence of an OS-scheduled notification (`daily` repeating vs `once` one-shot).
@@ -243,7 +458,7 @@ enum ScheduledReminderKind {
       : ScheduledReminderKind.daily;
 }
 
-/// Platform payload for a daily repeating or one-shot calendar reminder (`ADR-008`, `docs/modules/reminder.md` R1..R3).
+/// Platform payload for a repeating or one-shot calendar reminder (`ADR-008`, `docs/modules/reminder.md` R1..R3).
 final class ScheduledReminder {
   const ScheduledReminder({
     required this.id,
@@ -253,6 +468,7 @@ final class ScheduledReminder {
     required this.title,
     required this.body,
     this.route = reminderLaunchRoute,
+    this.weekdays = allReminderWeekdays,
     this.year,
     this.month,
     this.day,
@@ -267,6 +483,7 @@ final class ScheduledReminder {
     title: item.notificationTitle,
     body: item.notificationBody,
     route: reminderLaunchRoute,
+    weekdays: item.weekdays,
   );
 
   factory ScheduledReminder.once({
@@ -312,6 +529,16 @@ final class ScheduledReminder {
             ? DateTime(year, month, day, hour, minute).millisecondsSinceEpoch
             : null);
 
+    final rawWeekdays = map['weekdays'];
+    final parsedWeekdays = rawWeekdays is List
+        ? reminderWeekdaysFromMask(
+            reminderWeekdayMaskFromList(<int>[
+              for (final entry in rawWeekdays)
+                if (entry is num) entry.toInt(),
+            ]),
+          )
+        : allReminderWeekdays;
+
     return ScheduledReminder(
       id: (map['id'] as num).toInt(),
       kind: kind,
@@ -320,6 +547,7 @@ final class ScheduledReminder {
       title: (map['title'] as String?) ?? defaultReminderTip,
       body: (map['body'] as String?) ?? '',
       route: (map['route'] as String?) ?? reminderLaunchRoute,
+      weekdays: parsedWeekdays,
       year: year,
       month: month,
       day: day,
@@ -336,6 +564,9 @@ final class ScheduledReminder {
   final String title;
   final String body;
   final String route;
+
+  /// Ascending ISO weekdays (`1 = Mon .. 7 = Sun`) for repeating reminders.
+  final List<int> weekdays;
   final int? year;
   final int? month;
   final int? day;
@@ -344,6 +575,23 @@ final class ScheduledReminder {
   ScheduledReminderKind get kindEnum => ScheduledReminderKind.fromWireKey(kind);
   bool get isDaily => kindEnum == ScheduledReminderKind.daily;
   bool get isOnce => kindEnum == ScheduledReminderKind.once;
+
+  /// Normalized 7-bit ISO weekday mask (`1..127`).
+  int get weekdayMask => reminderWeekdayMaskFromList(weekdays);
+
+  /// Normalized ascending ISO weekday list (`1..7`).
+  List<int> get normalizedWeekdays => reminderWeekdaysFromMask(weekdayMask);
+
+  /// Whether this repeating reminder fires on all 7 days of the week.
+  bool get isEveryday => weekdayMask == allWeekdaysReminderMask;
+
+  /// OS notification slot cost for quota accounting (`expandWeekdaysForQuota`
+  /// is `true` on iOS/macOS where subset weekdays expand to `K` weekly requests).
+  int pendingSlotCost({required bool expandWeekdaysForQuota}) {
+    if (isOnce || !expandWeekdaysForQuota) return 1;
+    final days = normalizedWeekdays;
+    return days.length == 7 ? 1 : days.length;
+  }
 
   /// Resolves the next fire epoch timestamp for quota sorting.
   int effectiveFireAtEpochMs(DateTime now) {
@@ -362,6 +610,7 @@ final class ScheduledReminder {
     return computeNextReminderFireTime(
       ReminderTime(hour.clamp(0, 23), minute.clamp(0, 59)),
       now,
+      weekdayMask: weekdayMask,
     ).millisecondsSinceEpoch;
   }
 
@@ -373,6 +622,7 @@ final class ScheduledReminder {
     'title': title,
     'body': body,
     'route': route,
+    if (isDaily) 'weekdays': normalizedWeekdays,
     'year': ?year,
     'month': ?month,
     'day': ?day,
@@ -390,6 +640,7 @@ final class ScheduledReminder {
           title == other.title &&
           body == other.body &&
           route == other.route &&
+          weekdayMask == other.weekdayMask &&
           year == other.year &&
           month == other.month &&
           day == other.day &&
@@ -404,6 +655,7 @@ final class ScheduledReminder {
     title,
     body,
     route,
+    weekdayMask,
     year,
     month,
     day,
@@ -1114,14 +1366,28 @@ int? pendingQuotaForPlatformName(String platformName) =>
       _ => null,
     };
 
+/// Resolves whether a platform expands subset-weekday repeating reminders into
+/// per-weekday OS requests (`true` on iOS / macOS `UNCalendarNotificationTrigger`,
+/// `false` on HarmonyOS `ReminderRequestAlarm.daysOfWeek` & other platforms).
+bool platformExpandsWeekdaysForQuota(String platformName) =>
+    switch (platformName.trim().toLowerCase()) {
+      'ios' || 'macos' => true,
+      _ => false,
+    };
+
 /// Trims [reminders] to fit an OS pending notification quota (`64` on iOS/macOS,
 /// `30` on HarmonyOS, `null` for unlimited platforms):
-/// 1. Preserves `daily` repeating reminders first (sorted ascending by `HH:mm`, `id`).
-/// 2. Fills remaining slots with `once` due reminders sorted ascending by fire timestamp.
+/// 1. Preserves `daily` repeating reminders first (sorted ascending by `HH:mm`, `weekdayMask`, `id`).
+/// 2. When [expandWeekdaysForQuota] is `true` (Apple platforms), everyday (`7`-day)
+///    reminders consume `1` slot and subset (`1..6`-day) reminders consume `K` slots;
+///    if total daily slots exceed [maxPendingCount], multi-weekday reminders are split
+///    into single-weekday reminders sorted by nearest fire time and capped at [maxPendingCount].
+/// 3. Fills remaining slots with `once` due reminders sorted ascending by fire timestamp.
 List<ScheduledReminder> trimRemindersForPlatformQuota(
   Iterable<ScheduledReminder> reminders, {
   required int? maxPendingCount,
   DateTime? now,
+  bool expandWeekdaysForQuota = false,
 }) {
   final referenceNow = now ?? DateTime.fromMillisecondsSinceEpoch(0);
   final daily = <ScheduledReminder>[];
@@ -1139,7 +1405,9 @@ List<ScheduledReminder> trimRemindersForPlatformQuota(
     final am = a.hour * 60 + a.minute;
     final bm = b.hour * 60 + b.minute;
     final cmp = am.compareTo(bm);
-    return cmp != 0 ? cmp : a.id.compareTo(b.id);
+    if (cmp != 0) return cmp;
+    final maskCmp = a.weekdayMask.compareTo(b.weekdayMask);
+    return maskCmp != 0 ? maskCmp : a.id.compareTo(b.id);
   });
 
   once.sort((a, b) {
@@ -1155,11 +1423,61 @@ List<ScheduledReminder> trimRemindersForPlatformQuota(
   if (maxPendingCount <= 0) {
     return const <ScheduledReminder>[];
   }
-  if (daily.length >= maxPendingCount) {
-    return daily.take(maxPendingCount).toList(growable: false);
+
+  if (!expandWeekdaysForQuota) {
+    if (daily.length >= maxPendingCount) {
+      return daily.take(maxPendingCount).toList(growable: false);
+    }
+    final remainingSlots = maxPendingCount - daily.length;
+    return <ScheduledReminder>[...daily, ...once.take(remainingSlots)];
   }
-  final remainingSlots = maxPendingCount - daily.length;
-  return <ScheduledReminder>[...daily, ...once.take(remainingSlots)];
+
+  var totalDailySlots = 0;
+  for (final r in daily) {
+    totalDailySlots += r.pendingSlotCost(expandWeekdaysForQuota: true);
+  }
+
+  if (totalDailySlots <= maxPendingCount) {
+    final remainingSlots = maxPendingCount - totalDailySlots;
+    return <ScheduledReminder>[...daily, ...once.take(remainingSlots)];
+  }
+
+  // Extreme overflow on Apple platforms: split subset-weekday reminders into
+  // individual single-weekday units (everyday reminders already cost 1 slot),
+  // sort by nearest fire time from referenceNow, and keep top maxPendingCount.
+  final expanded = <ScheduledReminder>[];
+  for (final r in daily) {
+    final days = r.normalizedWeekdays;
+    if (days.length == 7 || days.length == 1) {
+      expanded.add(r);
+    } else {
+      for (final day in days) {
+        expanded.add(
+          ScheduledReminder(
+            id: r.id,
+            kind: r.kind,
+            hour: r.hour,
+            minute: r.minute,
+            title: r.title,
+            body: r.body,
+            route: r.route,
+            weekdays: <int>[day],
+          ),
+        );
+      }
+    }
+  }
+
+  expanded.sort((a, b) {
+    final af = a.effectiveFireAtEpochMs(referenceNow);
+    final bf = b.effectiveFireAtEpochMs(referenceNow);
+    final cmp = af.compareTo(bf);
+    if (cmp != 0) return cmp;
+    final idCmp = a.id.compareTo(b.id);
+    return idCmp != 0 ? idCmp : a.weekdayMask.compareTo(b.weekdayMask);
+  });
+
+  return expanded.take(maxPendingCount).toList(growable: false);
 }
 
 // ---------------------------------------------------------------------------

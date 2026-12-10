@@ -173,6 +173,7 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
   safeReset(bankCardFilterProvider.notifier, (n) => n.select(null));
   safeReset(noteSearchQueryProvider.notifier, (n) => n.clear());
   safeReset(periodicTabProvider.notifier, (n) => n.select(PeriodState.active));
+  safeReset(periodicCatchUpNoticeProvider.notifier, (n) => n.dismiss());
   safeReset(installmentAllBooksProvider.notifier, (n) => n.setAllBooks(false));
   safeReset(debtAllBooksScopeProvider.notifier, (n) => n.setAllBooks(false));
   safeReset(
@@ -230,6 +231,7 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     periodicRuleProvider,
     periodicHistoryProvider,
     periodicAllCategoriesProvider,
+    periodicCatchUpNoticeProvider,
     activeInstallmentsProvider,
     finishedInstallmentsProvider,
     installmentRowProvider,
@@ -241,6 +243,8 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     savingsPlanProvider,
     savingsPlanRecordsProvider,
     savingsHistoricalAssetIdsByPlanProvider,
+    savingsSavedDatesByPlanProvider,
+    savingsLowBalancePauseByPlanProvider,
     savingsLiveTransfersProvider,
     savingsActiveSummaryProvider,
     eligibleDepositAssetsProvider,

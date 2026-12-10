@@ -195,7 +195,8 @@ void main() {
         findsOneWidget,
       );
       expect(find.byKey(const Key('reminder_empty_state')), findsOneWidget);
-      expect(find.text('暂未添加每日定时提醒'), findsOneWidget);
+      expect(find.text('定时记账提醒'), findsOneWidget);
+      expect(find.text('暂未添加定时记账提醒'), findsOneWidget);
       expect(find.text('暂无记账提醒'), findsNothing);
 
       final dailyRect = tester.getRect(
@@ -248,7 +249,9 @@ void main() {
       // Mobile sheet never stacked a centered Dialog when picking time inline
       expect(find.byType(BottomSheet), findsOneWidget);
       expect(find.byType(Dialog), findsNothing);
-      expect(find.text('每天 22:15'), findsOneWidget);
+      expect(find.text('22:15'), findsOneWidget);
+      expect(find.byKey(const Key('reminder_cycle_row')), findsOneWidget);
+      expect(find.text('每天'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('save_reminder_button')));
       await settle(tester);
@@ -647,6 +650,142 @@ void main() {
       await settle(tester);
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('due_schedule_sheet')), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'Repeat cycle inline picker: workdays, disjoint weekend at same HH:mm, custom Mon/Wed/Fri, overlap rejection, and zero stacked dialogs',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final scheduler = InMemoryReminderScheduler();
+
+      await tester.pumpWidget(buildApp(db: db, scheduler: scheduler));
+      await settle(tester);
+
+      // 1. Create 工作日 08:30 via inline preset (auto-pops back to root)
+      await tester.tap(find.byKey(const Key('add_reminder_fab')));
+      await settle(tester);
+      await pickInlineTimeViaWheel(
+        tester,
+        triggerRowKey: const Key('reminder_time_row'),
+        hour: 8,
+        minute: 30,
+      );
+      await tester.tap(find.byKey(const Key('reminder_cycle_row')));
+      await settle(tester);
+      expect(find.byType(BottomSheet), findsOneWidget);
+      expect(find.byType(Dialog), findsNothing);
+      expect(find.byKey(const Key('reminder_cycle_everyday')), findsOneWidget);
+      expect(find.byKey(const Key('reminder_cycle_workdays')), findsOneWidget);
+      expect(find.byKey(const Key('reminder_cycle_custom')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('reminder_cycle_workdays')));
+      await settle(tester);
+      // Auto-popped back to editor root showing '工作日'
+      expect(find.byKey(const Key('save_reminder_button')), findsOneWidget);
+      expect(find.text('工作日'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('save_reminder_button')));
+      await settle(tester);
+      expect(find.text('工作日 08:30'), findsOneWidget);
+      expect(scheduler.scheduledList.single.weekdays, [1, 2, 3, 4, 5]);
+
+      // 2. Create disjoint 周六、周日 08:30 at the SAME time via custom weekday picker
+      await tester.tap(find.byKey(const Key('add_reminder_fab')));
+      await settle(tester);
+      await pickInlineTimeViaWheel(
+        tester,
+        triggerRowKey: const Key('reminder_time_row'),
+        hour: 8,
+        minute: 30,
+      );
+      await tester.tap(find.byKey(const Key('reminder_cycle_row')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('reminder_cycle_custom')));
+      await settle(tester);
+      // Uncheck Mon..Fri (days 1..5), keeping Sat(6) & Sun(7)
+      for (var day = 1; day <= 5; day++) {
+        await tester.ensureVisible(find.byKey(Key('reminder_weekday_$day')));
+        await tester.tap(find.byKey(Key('reminder_weekday_$day')));
+        await tester.pump();
+      }
+      await settle(tester);
+      expect(find.byType(Dialog), findsNothing);
+
+      // Pop back to editor root via inline back button
+      await tester.tap(find.byKey(kTallyInlineBackButtonKey));
+      await settle(tester);
+      expect(find.text('周六、周日'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('save_reminder_button')));
+      await settle(tester);
+      expect(find.text('工作日 08:30'), findsOneWidget);
+      expect(find.text('周六、周日 08:30'), findsOneWidget);
+
+      // 3. Overlapping Monday 08:30 is rejected with overlap message
+      await tester.tap(find.byKey(const Key('add_reminder_fab')));
+      await settle(tester);
+      await pickInlineTimeViaWheel(
+        tester,
+        triggerRowKey: const Key('reminder_time_row'),
+        hour: 8,
+        minute: 30,
+      );
+      await tester.tap(find.byKey(const Key('reminder_cycle_row')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('reminder_cycle_custom')));
+      await settle(tester);
+      // Uncheck Tue..Sun (days 2..7), leaving only Mon(1); then tapping Mon(1) again must NOT clear it
+      for (var day = 2; day <= 7; day++) {
+        await tester.ensureVisible(find.byKey(Key('reminder_weekday_$day')));
+        await tester.tap(find.byKey(Key('reminder_weekday_$day')));
+        await tester.pump();
+      }
+      await tester.ensureVisible(find.byKey(const Key('reminder_weekday_1')));
+      await tester.tap(find.byKey(const Key('reminder_weekday_1')));
+      await settle(tester);
+
+      await tester.tap(find.byKey(kTallyInlineBackButtonKey));
+      await settle(tester);
+      expect(find.text('周一'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('save_reminder_button')));
+      await settle(tester);
+      expect(find.text('该时间在所选星期已存在提醒'), findsOneWidget);
+
+      // Change time to 20:00 and select Mon/Wed/Fri -> '周一、三、五 20:00'
+      await pickInlineTimeViaWheel(
+        tester,
+        triggerRowKey: const Key('reminder_time_row'),
+        hour: 20,
+        minute: 0,
+      );
+      await tester.tap(find.byKey(const Key('reminder_cycle_row')));
+      await settle(tester);
+      // Custom is already expanded because current mask is Monday-only
+      await tester.ensureVisible(find.byKey(const Key('reminder_weekday_3')));
+      await tester.tap(find.byKey(const Key('reminder_weekday_3')));
+      await tester.ensureVisible(find.byKey(const Key('reminder_weekday_5')));
+      await tester.tap(find.byKey(const Key('reminder_weekday_5')));
+      await settle(tester);
+      await tester.tap(find.byKey(kTallyInlineBackButtonKey));
+      await settle(tester);
+      expect(find.text('周一、三、五'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('save_reminder_button')));
+      await settle(tester);
+      expect(find.text('周一、三、五 20:00'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);

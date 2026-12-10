@@ -64,6 +64,7 @@ class _FixedDepositEditorPageState
   bool _updateAssetBalance = false;
   bool _createBalanceAdjustRecord = true;
   int _periodUnit = DepositPeriodUnit.year;
+  int _rolloverMode = FixedDepositRolloverMode.none;
   String _currency = '';
   int? _depositDateMs;
   int? _dueDateMs;
@@ -146,6 +147,7 @@ class _FixedDepositEditorPageState
         _dueDateMs = item.dueDate;
         _expectedIncomeCtrl.text = formatMinor(item.expectedIncomeMinor);
         _remarkCtrl.text = item.remark;
+        _rolloverMode = item.rolloverMode;
         _isSettled = item.isSettled;
       } else {
         final preselected =
@@ -154,6 +156,7 @@ class _FixedDepositEditorPageState
             ? widget.initialAssetId!
             : noRef;
         _hostAssetId = preselected;
+        _rolloverMode = FixedDepositRolloverMode.none;
         _depositDateMs = null;
         _dueDateMs = null;
         _recalculateDerived();
@@ -331,6 +334,7 @@ class _FixedDepositEditorPageState
         createBalanceAdjustRecord: _createBalanceAdjustRecord,
         remark: _remarkCtrl.text.trim(),
         bookId: bookId,
+        rolloverMode: _rolloverMode,
       );
 
       if (_editing) {
@@ -638,6 +642,70 @@ class _FixedDepositEditorPageState
                                   labelText: '预期总收益',
                                   helperText: '按单利自动计算，支持手动修改覆盖',
                                 ),
+                              ),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '到期自动转存',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.labelLarge,
+                                  ),
+                                  const SizedBox(height: 8),
+                                  SizedBox(
+                                    width: double.infinity,
+                                    child: SegmentedButton<int>(
+                                      key: const Key(
+                                        'deposit_rollover_mode_selector',
+                                      ),
+                                      showSelectedIcon: false,
+                                      segments: const [
+                                        ButtonSegment<int>(
+                                          value: FixedDepositRolloverMode.none,
+                                          label: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Text(
+                                              '不续存',
+                                              maxLines: 1,
+                                              softWrap: false,
+                                            ),
+                                          ),
+                                        ),
+                                        ButtonSegment<int>(
+                                          value: FixedDepositRolloverMode
+                                              .principalOnly,
+                                          label: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Text(
+                                              '本金续存',
+                                              maxLines: 1,
+                                              softWrap: false,
+                                            ),
+                                          ),
+                                        ),
+                                        ButtonSegment<int>(
+                                          value: FixedDepositRolloverMode
+                                              .principalAndInterest,
+                                          label: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Text(
+                                              '本息续存',
+                                              maxLines: 1,
+                                              softWrap: false,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                      selected: {_rolloverMode},
+                                      onSelectionChanged: !editableFinancials
+                                          ? null
+                                          : (s) => setState(
+                                              () => _rolloverMode = s.first,
+                                            ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ],
                           ),

@@ -38,6 +38,7 @@ class PersistedReminderRecord {
   body: string;
   route: string;
   osReminderId: number;
+  weekdays: Array<number>;
 
   constructor(
     id: number,
@@ -51,7 +52,8 @@ class PersistedReminderRecord {
     title: string,
     body: string,
     route: string,
-    osReminderId: number
+    osReminderId: number,
+    weekdays: Array<number>
   ) {
     this.id = id;
     this.kind = kind;
@@ -65,6 +67,7 @@ class PersistedReminderRecord {
     this.body = body;
     this.route = route;
     this.osReminderId = osReminderId;
+    this.weekdays = weekdays;
   }
 }
 
@@ -240,6 +243,30 @@ function isAgentPermissionDeniedError(err: BusinessError | null | undefined): bo
   return text.indexOf('"code":201') >= 0 || text.indexOf('"code":"201"') >= 0;
 }
 
+function normalizeWeekdays(raw: Any): Array<number> {
+  if (!(raw instanceof Array)) {
+    return [1, 2, 3, 4, 5, 6, 7];
+  }
+  const list: Array<Any> = raw as Array<Any>;
+  const seen: Array<boolean> = [false, false, false, false, false, false, false, false];
+  for (let i: number = 0; i < list.length; i++) {
+    const item: Any = list[i];
+    if (typeof item === 'number') {
+      const day: number = Math.trunc(item);
+      if (day >= 1 && day <= 7) {
+        seen[day] = true;
+      }
+    }
+  }
+  const out: Array<number> = new Array<number>();
+  for (let d: number = 1; d <= 7; d++) {
+    if (seen[d]) {
+      out.push(d);
+    }
+  }
+  return out.length > 0 ? out : [1, 2, 3, 4, 5, 6, 7];
+}
+
 function parseIncomingReminders(rawArg: Any): Array<PersistedReminderRecord> {
   const parsed: Array<PersistedReminderRecord> = new Array<PersistedReminderRecord>();
   if (!(rawArg instanceof Array)) {
@@ -264,6 +291,7 @@ function parseIncomingReminders(rawArg: Any): Array<PersistedReminderRecord> {
       const rawTitle: Any = map.get('title');
       const rawBody: Any = map.get('body');
       const rawRoute: Any = map.get('route');
+      const rawWeekdays: Any = map.get('weekdays');
 
       const kind: string =
         typeof rawKind === 'string' && rawKind.trim().toLowerCase() === KIND_ONCE
@@ -287,6 +315,7 @@ function parseIncomingReminders(rawArg: Any): Array<PersistedReminderRecord> {
         typeof rawRoute === 'string' && rawRoute.trim().length > 0
           ? rawRoute
           : DEFAULT_LAUNCH_ROUTE;
+      const weekdays: Array<number> = normalizeWeekdays(rawWeekdays);
 
       const rec: PersistedReminderRecord = new PersistedReminderRecord(
         Math.trunc(rawId),
@@ -300,7 +329,8 @@ function parseIncomingReminders(rawArg: Any): Array<PersistedReminderRecord> {
         title,
         body,
         route,
-        -1
+        -1,
+        weekdays
       );
       parsed.push(rec);
     }
@@ -579,7 +609,7 @@ export class ReminderBridge implements MethodCallHandler {
             reminderType: reminderAgentManager.ReminderType.REMINDER_TYPE_ALARM,
             hour: item.hour,
             minute: item.minute,
-            daysOfWeek: [1, 2, 3, 4, 5, 6, 7],
+            daysOfWeek: normalizeWeekdays(item.weekdays),
             title: item.title,
             content: item.body,
             notificationId: computeSafeNotificationId(item.id),
@@ -696,6 +726,7 @@ export class ReminderBridge implements MethodCallHandler {
         typeof itemObj['osReminderId'] === 'number'
           ? Math.trunc(itemObj['osReminderId'] as number)
           : -1;
+      const weekdaysVal: Array<number> = normalizeWeekdays(itemObj['weekdays']);
       out.push(
         new PersistedReminderRecord(
           idVal,
@@ -709,7 +740,8 @@ export class ReminderBridge implements MethodCallHandler {
           titleVal,
           bodyVal,
           routeVal,
-          osIdVal
+          osIdVal,
+          weekdaysVal
         )
       );
     }

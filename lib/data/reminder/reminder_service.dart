@@ -77,29 +77,39 @@ final class ReminderService {
     );
   }
 
-  /// Creates a new daily reminder and synchronizes OS alarms (`docs/modules/reminder.md` R1..R3).
+  /// Creates a new scheduled reminder and synchronizes OS alarms (`docs/modules/reminder.md` R1..R3).
   Future<int> createReminder({
     required String commandId,
     required int hour,
     required int minute,
+    int weekdayMask = allWeekdaysReminderMask,
     String? tip,
   }) async {
     final time = ReminderTime(hour, minute);
+    final validMask = validateReminderWeekdayMask(weekdayMask);
+    final storedSchedule = encodeStoredReminderSchedule(
+      time,
+      weekdayMask: validMask,
+    );
     final cleanTip = normalizeReminderTip(tip);
 
     final createdId = await _command(
       commandId,
-      ['reminder-create-v1', time.minuteOfDay, cleanTip],
+      ['reminder-create-v1', storedSchedule, cleanTip],
       () async {
         final existingRows = await db.select(db.reminderEvents).get();
         final existingItems = existingRows.map(reminderItemFromRow);
-        validateNoDuplicateReminderTime(existingItems, time);
+        validateNoDuplicateReminder(
+          existingItems,
+          time,
+          weekdayMask: validMask,
+        );
 
         final newId = await db
             .into(db.reminderEvents)
             .insert(
               ReminderEventsCompanion.insert(
-                reminderTime: time.minuteOfDay,
+                reminderTime: storedSchedule,
                 reminderTip: Value(cleanTip),
               ),
             );
@@ -112,24 +122,31 @@ final class ReminderService {
     return createdId;
   }
 
-  /// Updates an existing reminder's time and/or optional tip (`docs/modules/reminder.md` R1..R3).
+  /// Updates an existing reminder's time, weekday cycle, and/or optional tip
+  /// (`docs/modules/reminder.md` R1..R3).
   ///
   /// Blank/null [tip] is preserved as `''` in DB rather than being overwritten
-  /// by default copy (`docs/modules/reminder.md` R1..R3). Legacy `reminder_time >= 1440` rows are
-  /// cleanly upgraded to `minuteOfDay` upon edit.
+  /// by default copy (`docs/modules/reminder.md` R1..R3). Legacy epoch-ms rows
+  /// are cleanly upgraded to timezone-free encoded schedules upon edit.
   Future<void> updateReminder({
     required String commandId,
     required int id,
     required int hour,
     required int minute,
+    int weekdayMask = allWeekdaysReminderMask,
     String? tip,
   }) async {
     final time = ReminderTime(hour, minute);
+    final validMask = validateReminderWeekdayMask(weekdayMask);
+    final storedSchedule = encodeStoredReminderSchedule(
+      time,
+      weekdayMask: validMask,
+    );
     final cleanTip = normalizeReminderTip(tip);
 
     await _command(
       commandId,
-      ['reminder-update-v1', id, time.minuteOfDay, cleanTip],
+      ['reminder-update-v1', id, storedSchedule, cleanTip],
       () async {
         final target = await (db.select(
           db.reminderEvents,
@@ -140,13 +157,18 @@ final class ReminderService {
 
         final existingRows = await db.select(db.reminderEvents).get();
         final existingItems = existingRows.map(reminderItemFromRow);
-        validateNoDuplicateReminderTime(existingItems, time, excludingId: id);
+        validateNoDuplicateReminder(
+          existingItems,
+          time,
+          weekdayMask: validMask,
+          excludingId: id,
+        );
 
         await (db.update(
           db.reminderEvents,
         )..where((t) => t.id.equals(id))).write(
           ReminderEventsCompanion(
-            reminderTime: Value(time.minuteOfDay),
+            reminderTime: Value(storedSchedule),
             reminderTip: Value(cleanTip),
           ),
         );
@@ -307,10 +329,12 @@ final class ReminderService {
       return <ScheduledReminder>[...dailyScheduled, ...dueScheduled];
     });
 
+    final platformName = _effectivePlatformName;
     final trimmed = trimRemindersForPlatformQuota(
       snapshot,
-      maxPendingCount: pendingQuotaForPlatformName(_effectivePlatformName),
+      maxPendingCount: pendingQuotaForPlatformName(platformName),
       now: effectiveNow,
+      expandWeekdaysForQuota: platformExpandsWeekdaysForQuota(platformName),
     );
     await scheduler.syncReminders(trimmed);
   }

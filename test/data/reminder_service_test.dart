@@ -216,6 +216,133 @@ void main() {
         await sub.cancel();
       },
     );
+
+    test(
+      'supports weekday repeat cycles: disjoint same-time coexist, overlap rejected, encoded persistence, and Apple vs OHOS quota expansion',
+      () async {
+        const weekendMask = saturdayReminderMask | sundayReminderMask;
+        final workdayId = await service.createReminder(
+          commandId: cmd(),
+          hour: 20,
+          minute: 0,
+          weekdayMask: workdaysReminderMask,
+          tip: '工作日复盘',
+        );
+        final weekendId = await service.createReminder(
+          commandId: cmd(),
+          hour: 20,
+          minute: 0,
+          weekdayMask: weekendMask,
+          tip: '周末汇总',
+        );
+
+        final items = await queries.getReminders();
+        expect(items.map((e) => e.displayTime).toList(), [
+          '工作日 20:00',
+          '周六、周日 20:00',
+        ]);
+        expect(scheduler.scheduledById[workdayId]!.weekdays, [1, 2, 3, 4, 5]);
+        expect(scheduler.scheduledById[weekendId]!.weekdays, [6, 7]);
+
+        // Raw DB encoding uses mask * 1440 + minuteOfDay for non-everyday
+        final rawRows = await db.select(db.reminderEvents).get();
+        final workdayRow = rawRows.firstWhere((r) => r.id == workdayId);
+        expect(workdayRow.reminderTime, workdaysReminderMask * 1440 + 1200);
+
+        // Overlapping weekday at 20:00 rejected
+        await expectLater(
+          service.createReminder(
+            commandId: cmd(),
+            hour: 20,
+            minute: 0,
+            weekdayMask: mondayReminderMask,
+          ),
+          throwsA(
+            isA<Failure>()
+                .having((f) => f.code, 'code', FailureCode.validation)
+                .having((f) => f.message, 'message', '该时间在所选星期已存在提醒'),
+          ),
+        );
+
+        // Updating weekend reminder to everyday after deleting workday reverts DB value to 0..1439
+        await service.deleteReminder(commandId: cmd(), id: workdayId);
+        await service.updateReminder(
+          commandId: cmd(),
+          id: weekendId,
+          hour: 20,
+          minute: 0,
+          weekdayMask: allWeekdaysReminderMask,
+          tip: '每天汇总',
+        );
+        final updatedRow = await (db.select(
+          db.reminderEvents,
+        )..where((t) => t.id.equals(weekendId))).getSingle();
+        expect(updatedRow.reminderTime, 1200);
+        expect(scheduler.scheduledById[weekendId]!.weekdays, [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+        ]);
+
+        // Verify iOS expands subset weekdays into Apple 64-slot quota while OHOS counts 1 per alarm
+        final fixedNow = DateTime(2026, 12, 10, 10, 0);
+        await service.createReminder(
+          commandId: cmd(),
+          hour: 8,
+          minute: 30,
+          weekdayMask: workdaysReminderMask,
+        );
+        await service.saveDueReminderSettings(
+          commandId: cmd(),
+          settings: const DueReminderSettings(
+            periodicEnabled: true,
+            advanceDaysMode: 0,
+          ),
+        );
+        for (var i = 0; i < 65; i++) {
+          await db
+              .into(db.recordPeriods)
+              .insert(
+                RecordPeriodsCompanion.insert(
+                  recordType: RecordType.expense,
+                  moneyMinor: BigInt.from(1000),
+                  remark: Value('周期-$i'),
+                  bookId: 1,
+                  periodType: PeriodType.monthly,
+                  periodTypeDate: '["15"]',
+                  periodStartDate: DateTime(2026, 1, 15).millisecondsSinceEpoch,
+                  periodEndDate: periodEndNever,
+                  lastAddDate: Value(
+                    DateTime(2026, 11, 15).millisecondsSinceEpoch,
+                  ),
+                  createTime: fixedNow.millisecondsSinceEpoch,
+                ),
+              );
+        }
+
+        final iosScheduler = InMemoryReminderScheduler();
+        addTearDown(iosScheduler.dispose);
+        final iosService = ReminderService(
+          db,
+          scheduler: iosScheduler,
+          platformNameOverride: 'iOS',
+        );
+        await iosService.resyncAll(now: fixedNow);
+        // 1 everyday (1 slot) + 1 workday (5 slots) = 6 daily slots -> 58 once slots (64 OS requests)
+        expect(
+          iosScheduler.scheduledList.where((r) => r.isDaily),
+          hasLength(2),
+        );
+        expect(
+          iosScheduler.scheduledList.where((r) => r.isOnce),
+          hasLength(58),
+        );
+      },
+    );
   });
 
   group('DueReminderSettings & SQLite resyncAll integration', () {
@@ -544,6 +671,7 @@ void main() {
         expect(firstMap['id'], 7);
         expect(firstMap['kind'], 'daily');
         expect(firstMap['route'], '/record/new');
+        expect(firstMap['weekdays'], const <int>[1, 2, 3, 4, 5, 6, 7]);
         final secondMap = syncArg[1] as Map<Object?, Object?>;
         expect(secondMap['id'], 1000099);
         expect(secondMap['kind'], 'once');
@@ -586,21 +714,37 @@ void main() {
           contains('ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS'),
         );
         expect(androidKt, contains('AutoStartManagementActivity'));
+        expect(androidKt, contains('normalizeWeekdays'));
+        expect(androidKt, contains('calendarDayOfWeekToIso'));
 
         final ohosEts = File(
           'ohos/entry/src/main/ets/plugins/ReminderBridge.ets',
         ).readAsStringSync();
         expect(ohosEts, contains('REMINDER_TYPE_CALENDAR'));
         expect(ohosEts, contains('agentReminderDenied'));
+        expect(
+          ohosEts,
+          contains('daysOfWeek: normalizeWeekdays(item.weekdays)'),
+        );
 
-        expect(File('ios/Runner/ReminderBridge.swift').existsSync(), isTrue);
-        expect(File('macos/Runner/ReminderBridge.swift').existsSync(), isTrue);
+        for (final applePath in const <String>[
+          'ios/Runner/ReminderBridge.swift',
+          'macos/Runner/ReminderBridge.swift',
+        ]) {
+          final swiftSrc = File(applePath).readAsStringSync();
+          expect(swiftSrc, contains('Calendar(identifier: .gregorian)'));
+          expect(swiftSrc, contains('(isoWeekday % 7) + 1'));
+          expect(swiftSrc, contains('.w\\(isoWeekday)'));
+          expect(swiftSrc, contains('weekdayPrefix'));
+        }
 
         final winCpp = File(
           'windows/runner/reminder_bridge.cpp',
         ).readAsStringSync();
         expect(winCpp, contains('ScheduledToastNotification'));
         expect(winCpp, contains('runtimeobject.lib'));
+        expect(winCpp, contains('kDailyScanHorizonDays = 28'));
+        expect(winCpp, contains('ExtractWeekdaysMask'));
         expect(RegExp(r'\b(try|catch|throw)\b').hasMatch(winCpp), isFalse);
         expect(RegExp(r'\bstd::sto[a-z]+\b').hasMatch(winCpp), isFalse);
         expect(winCpp.contains('std::filesystem'), isFalse);
@@ -611,6 +755,8 @@ void main() {
         expect(linuxCc, contains('tallyisle_fire_due_reminders'));
         expect(linuxCc, contains('org.freedesktop.Notifications'));
         expect(linuxCc, contains('tallyisle-reminder.timer'));
+        expect(linuxCc, contains('"weekdays_mask"'));
+        expect(linuxCc, contains('g_date_time_get_day_of_week'));
         expect(linuxCc.contains('reinterpret_cast'), isFalse);
       },
     );

@@ -10,6 +10,7 @@ import '../../app/providers.dart';
 import '../../data/db/database.dart';
 import '../../data/periodic/periodic_service.dart';
 import '../../domain/model/codes.dart';
+import '../../domain/rules/app_settings_rules.dart';
 import '../../domain/rules/periodic_records.dart';
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
@@ -22,6 +23,91 @@ import 'periodic_editor_page.dart';
 import 'periodic_providers.dart';
 
 const _uuid = Uuid();
+
+/// Compact borderless `16dp` tonal strip summarizing newly caught-up periodic
+/// bills during the current session (`docs/modules/periodic-records.md`).
+class PeriodicCatchUpSummaryBanner extends StatelessWidget {
+  const PeriodicCatchUpSummaryBanner({
+    super.key = const Key('periodic_catchup_summary_banner'),
+    required this.count,
+    required this.onTap,
+    required this.onDismiss,
+    this.padding = const EdgeInsets.fromLTRB(16, 8, 16, 2),
+  });
+
+  final int count;
+  final VoidCallback onTap;
+  final VoidCallback onDismiss;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    if (count <= 0) {
+      return const SizedBox.shrink();
+    }
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Padding(
+      padding: padding,
+      child: Material(
+        color: scheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(kTallyCardRadius),
+        clipBehavior: Clip.antiAlias,
+        child: Row(
+          children: [
+            Expanded(
+              child: InkWell(
+                key: const Key('periodic_catchup_banner_action'),
+                onTap: onTap,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 4, 10),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.autorenew_rounded,
+                        size: 18,
+                        color: scheme.onSecondaryContainer,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '已自动补记 $count 笔到期周期账单',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSecondaryContainer,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            IconButton(
+              key: const Key('periodic_catchup_banner_dismiss'),
+              tooltip: '关闭提示',
+              onPressed: onDismiss,
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.all(6),
+              constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+              style: const ButtonStyle(
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: Icon(
+                Icons.close_rounded,
+                size: 18,
+                color: scheme.onSecondaryContainer,
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 /// Management page for periodic bookkeeping rules across 3 state tabs (docs/modules/periodic-records.md R1..R5).
 class PeriodicPage extends ConsumerStatefulWidget {
@@ -59,7 +145,7 @@ class _PeriodicPageState extends ConsumerState<PeriodicPage> {
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || ref.read(initialStartupSyncPendingProvider)) return;
-      _triggerCatchUp(force: true);
+      _triggerCatchUp(force: true, recordNotice: true);
     });
   }
 
@@ -106,6 +192,7 @@ class _PeriodicPageState extends ConsumerState<PeriodicPage> {
   Future<void> _triggerCatchUp({
     required bool force,
     bool notify = false,
+    bool recordNotice = false,
   }) async {
     try {
       final service = await ref.read(periodicServiceProvider.future);
@@ -114,6 +201,21 @@ class _PeriodicPageState extends ConsumerState<PeriodicPage> {
         await syncDesktopWidgetsBestEffort(ref);
       }
       if (!mounted) return;
+      if (recordNotice && result.generatedCount > 0) {
+        final settings =
+            ref.read(appSettingsProvider).value ??
+            await (await ref.read(
+              appSettingsServiceProvider.future,
+            )).getSettings();
+        if (!mounted) return;
+        if (settings.showPeriodicCatchUpBanner) {
+          ref
+              .read(periodicCatchUpNoticeProvider.notifier)
+              .recordAutoCatchUp(result.generatedCount);
+        }
+      } else if (notify) {
+        ref.read(periodicCatchUpNoticeProvider.notifier).dismiss();
+      }
       if (!result.throttled) {
         setState(() => _lastCatchUp = result);
       }
@@ -134,6 +236,65 @@ class _PeriodicPageState extends ConsumerState<PeriodicPage> {
         ).showSnackBar(SnackBar(content: Text('补记失败: ${safeMessage(e)}')));
       }
     }
+  }
+
+  void _showPeriodicSettingsSheet(BuildContext context) {
+    final pageContext = context;
+    showTallyAdaptiveSheetOrDialog<void>(
+      context: context,
+      maxDialogWidth: 440,
+      builder: (_) => Consumer(
+        builder: (sheetCtx, ref, _) {
+          final settingsAsync = ref.watch(appSettingsProvider);
+          final settings = settingsAsync.value ?? AppSettings.defaults;
+          return TallyModalScaffold(
+            title: '周期记账设置',
+            body: TallySettingsCard(
+              children: [
+                TallySwitchRow(
+                  switchKey: const Key(
+                    'setting_show_periodic_catchup_banner_switch',
+                  ),
+                  title: '自动补记后展示汇总提示',
+                  subtitle: '在明细页顶部轻提示本次自动入账笔数',
+                  value: settings.showPeriodicCatchUpBanner,
+                  onChanged: !settingsAsync.hasValue
+                      ? null
+                      : (val) async {
+                          try {
+                            final svc = await ref.read(
+                              appSettingsServiceProvider.future,
+                            );
+                            await svc.saveSettings(
+                              commandId: _commandIds.forPayload([
+                                'periodic-catchup-banner',
+                                val,
+                                _uuid.v4(),
+                              ]),
+                              settings: settings.copyWith(
+                                showPeriodicCatchUpBanner: val,
+                              ),
+                            );
+                            if (!val) {
+                              ref
+                                  .read(periodicCatchUpNoticeProvider.notifier)
+                                  .dismiss();
+                            }
+                          } catch (e) {
+                            if (pageContext.mounted) {
+                              ScaffoldMessenger.of(pageContext).showSnackBar(
+                                SnackBar(content: Text(safeMessage(e))),
+                              );
+                            }
+                          }
+                        },
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _openEditor({int? periodId}) async {
@@ -256,6 +417,11 @@ class _PeriodicPageState extends ConsumerState<PeriodicPage> {
     final isDark = theme.brightness == Brightness.dark;
     final counts = countsAsync.value;
     final skippedCount = _lastCatchUp?.skippedCount ?? 0;
+    final appSettings =
+        ref.watch(appSettingsProvider).value ?? AppSettings.defaults;
+    final catchUpNoticeCount = ref.watch(periodicCatchUpNoticeProvider);
+    final showCatchUpBanner =
+        catchUpNoticeCount > 0 && appSettings.showPeriodicCatchUpBanner;
 
     final activeTab = switch (selectedTab) {
       PeriodState.ended => PeriodState.ended,
@@ -392,6 +558,17 @@ class _PeriodicPageState extends ConsumerState<PeriodicPage> {
             ),
           ),
         ),
+        if (showCatchUpBanner)
+          PeriodicCatchUpSummaryBanner(
+            count: catchUpNoticeCount,
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            onTap: () {
+              ref.read(periodicCatchUpNoticeProvider.notifier).dismiss();
+            },
+            onDismiss: () {
+              ref.read(periodicCatchUpNoticeProvider.notifier).dismiss();
+            },
+          ),
         if (skippedCount > 0)
           Container(
             key: const Key('periodic_skipped_banner'),
@@ -446,6 +623,12 @@ class _PeriodicPageState extends ConsumerState<PeriodicPage> {
             onPressed: () => _triggerCatchUp(force: true, notify: true),
             icon: const Icon(Icons.sync),
           ),
+          TallyAppBarIconButton(
+            key: const Key('periodic_display_settings_button'),
+            tooltip: '周期记账设置',
+            icon: const Icon(Icons.tune_rounded),
+            onPressed: () => _showPeriodicSettingsSheet(context),
+          ),
           if (isDesktop)
             Padding(
               padding: const EdgeInsets.only(right: 8),
@@ -459,7 +642,9 @@ class _PeriodicPageState extends ConsumerState<PeriodicPage> {
                   label: const Text('新建周期'),
                 ),
               ),
-            ),
+            )
+          else
+            const SizedBox(width: kTallyAppBarActionsTrailingGap),
         ],
       ),
       floatingActionButton: isDesktop

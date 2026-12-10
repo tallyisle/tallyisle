@@ -28,6 +28,26 @@ final periodicTabProvider = NotifierProvider<PeriodicTabNotifier, int>(
   PeriodicTabNotifier.new,
 );
 
+/// Session-scoped unread count of automatically caught-up periodic bills
+/// (`docs/modules/periodic-records.md`).
+final class PeriodicCatchUpNoticeNotifier extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void recordAutoCatchUp(int generatedCount) {
+    if (generatedCount > 0) {
+      state = state + generatedCount;
+    }
+  }
+
+  void dismiss() => state = 0;
+}
+
+final periodicCatchUpNoticeProvider =
+    NotifierProvider<PeriodicCatchUpNoticeNotifier, int>(
+      PeriodicCatchUpNoticeNotifier.new,
+    );
+
 final periodicRulesByStateProvider =
     StreamProvider.family<List<RecordPeriod>, int>((ref, state) async* {
       final q = await ref.watch(periodicQueriesProvider.future);

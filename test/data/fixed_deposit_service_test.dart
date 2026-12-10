@@ -562,4 +562,335 @@ void main() {
       );
     },
   );
+
+  group(
+    'Auto-rollover at maturity: conservation, multi-hop catch-up & edit/delete safety',
+    () {
+      test(
+        'Mode A, Mode B1 & Mode B2 balance conservation for principalOnly and principalAndInterest rollovers',
+        () async {
+          final srcId = await ledger.createAsset(
+            commandId: cmd(),
+            name: '工资活期卡',
+            initial: Money.parse('50000.00'),
+          );
+          final hostA = await ledger.createAsset(
+            commandId: cmd(),
+            name: 'ModeA定存户',
+            initial: Money.parse('1000.00'),
+          );
+          final hostB1 = await ledger.createAsset(
+            commandId: cmd(),
+            name: 'ModeB1定存户',
+            initial: Money.parse('2000.00'),
+          );
+          final hostB2 = await ledger.createAsset(
+            commandId: cmd(),
+            name: 'ModeB2定存户',
+            initial: Money.parse('15000.00'),
+          );
+
+          final depDate = DateTime(2025, 11, 1, 9, 0).millisecondsSinceEpoch;
+          // Mode A + principalAndInterest: 10000.00 @ 2.4% for 6 months (due 2026-05-01, interest = 120.00)
+          await depositService.createDeposit(
+            commandId: cmd(),
+            draft: FixedDepositDraft(
+              targetAssetId: hostA,
+              principal: Money.parse('10000.00'),
+              annualRate: percentToAnnualRate('2.4'),
+              periodUnit: DepositPeriodUnit.month,
+              periodCount: 6,
+              depositDate: depDate,
+              fromAssetId: srcId,
+              remark: 'ModeA本息续存',
+              rolloverMode: FixedDepositRolloverMode.principalAndInterest,
+            ),
+          );
+          // Mode B1 + principalOnly: 5000.00 @ 2.4% for 6 months (due 2026-05-01, interest = 60.00)
+          await depositService.createDeposit(
+            commandId: cmd(),
+            draft: FixedDepositDraft(
+              targetAssetId: hostB1,
+              principal: Money.parse('5000.00'),
+              annualRate: percentToAnnualRate('2.4'),
+              periodUnit: DepositPeriodUnit.month,
+              periodCount: 6,
+              depositDate: depDate,
+              updateAssetBalance: true,
+              remark: 'ModeB1本金续存',
+              rolloverMode: FixedDepositRolloverMode.principalOnly,
+            ),
+          );
+          // Mode B2 + principalAndInterest: 8000.00 @ 3.0% for 6 months (due 2026-05-01, interest = 120.00)
+          await depositService.createDeposit(
+            commandId: cmd(),
+            draft: FixedDepositDraft(
+              targetAssetId: hostB2,
+              principal: Money.parse('8000.00'),
+              annualRate: percentToAnnualRate('3.0'),
+              periodUnit: DepositPeriodUnit.month,
+              periodCount: 6,
+              depositDate: depDate,
+              updateAssetBalance: false,
+              remark: 'ModeB2本息续存',
+              rolloverMode: FixedDepositRolloverMode.principalAndInterest,
+            ),
+          );
+
+          expect((await assetRow(srcId)).balanceMinor, y('40000.00'));
+          expect((await assetRow(hostA)).balanceMinor, y('11000.00'));
+          expect((await assetRow(hostB1)).balanceMinor, y('7000.00'));
+          expect((await assetRow(hostB2)).balanceMinor, y('15000.00'));
+
+          // Settle concurrently at 2026-06-01 (1 hop due, next due 2026-11-01 > clockMs)
+          final counts = await Future.wait([
+            depositService.settleDueDeposits(nowMs: clockMs),
+            depositService.settleDueDeposits(nowMs: clockMs),
+          ]);
+          expect(counts.reduce((a, b) => a + b), 3);
+
+          // Host balances ONLY increase by the single settled interest (NEVER double-counting principal!)
+          expect((await assetRow(srcId)).balanceMinor, y('40000.00'));
+          expect((await assetRow(hostA)).balanceMinor, y('11120.00'));
+          expect((await assetRow(hostB1)).balanceMinor, y('7060.00'));
+          expect((await assetRow(hostB2)).balanceMinor, y('15120.00'));
+
+          final itemsA = decodeFixedDepositList(
+            (await assetRow(hostA)).fixedDepositInfo,
+          );
+          expect(itemsA, hasLength(2));
+          expect(itemsA[0].isSettled, isTrue);
+          expect(itemsA[0].incomeRecordId, isNotNull);
+          expect(itemsA[1].isRunning, isTrue);
+          expect(itemsA[1].moneyMinor, y('10120.00')); // 10000 + 120
+          expect(itemsA[1].expectedIncomeMinor, y('121.44'));
+          expect(itemsA[1].fromAssetId, noRef);
+          expect(itemsA[1].updateAssetBalance, isFalse);
+          expect(itemsA[1].transferRecordId, isNull);
+          expect(itemsA[1].adjustRecordId, isNull);
+          expect(itemsA[1].rolloverParentKey, isNotNull);
+
+          final itemsB1 = decodeFixedDepositList(
+            (await assetRow(hostB1)).fixedDepositInfo,
+          );
+          expect(itemsB1, hasLength(2));
+          expect(itemsB1[1].isRunning, isTrue);
+          expect(itemsB1[1].moneyMinor, y('5000.00')); // principalOnly
+          expect(itemsB1[1].expectedIncomeMinor, y('60.00'));
+          expect(itemsB1[1].updateAssetBalance, isFalse);
+
+          // Header summary conservation across the 3 accounts:
+          // Running principals: 10120.00 + 5000.00 + 8120.00 = 23240.00
+          // Pending incomes: 121.44 + 60.00 + 121.80 = 303.24
+          // Settled incomes: 120.00 + 60.00 + 120.00 = 300.00
+          final overview = await depositQueries.getOverview();
+          expect(overview.header.totalPrincipalMinor, y('23240.00'));
+          expect(overview.header.pendingIncomeMinor, y('303.24'));
+          expect(overview.header.settledIncomeMinor, y('300.00'));
+
+          // Deleting unsettled rollover child D1 on hostA removes ONLY D1 without touching hostA balance!
+          await depositService.deleteDeposit(
+            commandId: cmd(),
+            assetId: hostA,
+            index: 1,
+          );
+          expect((await assetRow(hostA)).balanceMinor, y('11120.00'));
+          expect(
+            decodeFixedDepositList((await assetRow(hostA)).fixedDepositInfo),
+            hasLength(1),
+          );
+
+          // Deleting settled parent D0 on hostA reverses Mode A transfer (-10000) & settled interest (-120) -> 1000.00!
+          await depositService.deleteDeposit(
+            commandId: cmd(),
+            assetId: hostA,
+            index: 0,
+          );
+          expect((await assetRow(hostA)).balanceMinor, y('1000.00'));
+          expect((await assetRow(srcId)).balanceMinor, y('50000.00'));
+        },
+      );
+
+      test(
+        'Multi-period chain catch-up within one transaction, 120-hop cap, foreign missing-rate skip, and editing running child vs settled parent',
+        () async {
+          final hostId = await ledger.createAsset(
+            commandId: cmd(),
+            name: '月滚存卡',
+            initial: Money.parse('10000.00'),
+          );
+
+          // 3 elapsed 1-month periods: 2026-02-15 -> 03-15 -> 04-15 -> 05-15 (<= 2026-06-01), 4th due 06-15 (> 06-01)
+          // 10000.00 @ 12% per yr = 1% per month:
+          // Hop 1: 10000.00 -> +100.00, D1 = 10100.00
+          // Hop 2: 10100.00 -> +101.00, D2 = 10201.00
+          // Hop 3: 10201.00 -> +102.01, D3 = 10303.01 (running, due 2026-06-15)
+          await depositService.createDeposit(
+            commandId: cmd(),
+            draft: FixedDepositDraft(
+              targetAssetId: hostId,
+              principal: Money.parse('10000.00'),
+              annualRate: percentToAnnualRate('12.0'),
+              periodUnit: DepositPeriodUnit.month,
+              periodCount: 1,
+              depositDate: DateTime(2026, 2, 15, 8, 0).millisecondsSinceEpoch,
+              rolloverMode: FixedDepositRolloverMode.principalAndInterest,
+              remark: '月度复滚',
+            ),
+          );
+
+          final settled = await depositService.settleDueDeposits(
+            nowMs: clockMs,
+          );
+          expect(settled, 3);
+          expect(await depositService.settleDueDeposits(nowMs: clockMs), 0);
+
+          final hostAfter = await assetRow(hostId);
+          expect(hostAfter.balanceMinor, y('10303.01'));
+          expect(hostAfter.usedTimes, 3);
+
+          final chain = decodeFixedDepositList(hostAfter.fixedDepositInfo);
+          expect(chain, hasLength(4));
+          expect(chain[0].isSettled, isTrue);
+          expect(chain[1].isSettled, isTrue);
+          expect(chain[2].isSettled, isTrue);
+          expect(chain[3].isRunning, isTrue);
+          expect(chain[3].moneyMinor, y('10303.01'));
+
+          // Settled parent D0 rejects rolloverMode changes, allows remark-only edit
+          await expectLater(
+            depositService.updateDeposit(
+              commandId: cmd(),
+              assetId: hostId,
+              index: 0,
+              draft: FixedDepositDraft(
+                targetAssetId: hostId,
+                principal: Money.parse('10000.00'),
+                annualRate: percentToAnnualRate('12.0'),
+                periodUnit: DepositPeriodUnit.month,
+                periodCount: 1,
+                depositDate: chain[0].depositDate,
+                rolloverMode: FixedDepositRolloverMode.none,
+                remark: '试图改已结转存模式',
+              ),
+            ),
+            throwsA(isA<Failure>()),
+          );
+
+          // Running child D3 can freely switch rolloverMode to none & adjust rate without touching balance
+          await depositService.updateDeposit(
+            commandId: cmd(),
+            assetId: hostId,
+            index: 3,
+            draft: FixedDepositDraft(
+              targetAssetId: hostId,
+              principal: Money.minor(chain[3].moneyMinor),
+              annualRate: percentToAnnualRate('6.0'),
+              periodUnit: DepositPeriodUnit.month,
+              periodCount: 1,
+              depositDate: chain[3].depositDate,
+              rolloverMode: FixedDepositRolloverMode.none,
+              remark: '末期停止续存',
+            ),
+          );
+          expect((await assetRow(hostId)).balanceMinor, y('10303.01'));
+
+          // Advance past 2026-06-15: D3 settles (+51.52) and does NOT spawn D4!
+          clockMs = DateTime(2026, 6, 20, 12, 0).millisecondsSinceEpoch;
+          expect(await depositService.settleDueDeposits(nowMs: clockMs), 1);
+          expect((await assetRow(hostId)).balanceMinor, y('10354.53'));
+          final afterStop = decodeFixedDepositList(
+            (await assetRow(hostId)).fixedDepositInfo,
+          );
+          expect(afterStop, hasLength(4));
+          expect(afterStop.every((e) => e.isSettled), isTrue);
+
+          // Foreign 0%-interest rollover skips when foreign rate is missing (0), retries cleanly once fixed
+          await db
+              .into(db.currencies)
+              .insertOnConflictUpdate(
+                CurrenciesCompanion.insert(
+                  code: 'EUR',
+                  name: '欧元',
+                  symbol: '€',
+                  rateToAnchor: '0.125',
+                  anchorCode: 'CNY',
+                ),
+              );
+          final eurHost = await ledger.createAsset(
+            commandId: cmd(),
+            name: '欧元账户',
+            initial: Money.parse('1000.00', currency: 'EUR'),
+            currency: 'EUR',
+          );
+          await depositService.createDeposit(
+            commandId: cmd(),
+            draft: FixedDepositDraft(
+              targetAssetId: eurHost,
+              principal: Money.parse('500.00', currency: 'EUR'),
+              annualRate: DecimalValue(BigInt.zero, 0),
+              periodUnit: DepositPeriodUnit.month,
+              periodCount: 1,
+              depositDate: DateTime(2026, 5, 1).millisecondsSinceEpoch,
+              currency: 'EUR',
+              rolloverMode: FixedDepositRolloverMode.principalOnly,
+            ),
+          );
+          // Break EUR rate -> must skip whole deposit rather than settling without rollover child!
+          await (db.update(db.currencies)..where((t) => t.code.equals('EUR')))
+              .write(const CurrenciesCompanion(rateToAnchor: Value('0')));
+          expect(await depositService.settleDueDeposits(nowMs: clockMs), 0);
+          expect(
+            decodeFixedDepositList(
+              (await assetRow(eurHost)).fixedDepositInfo,
+            ).single.isRunning,
+            isTrue,
+          );
+
+          // Restore EUR rate -> settles D0 and spawns D1 cleanly!
+          await (db.update(db.currencies)..where((t) => t.code.equals('EUR')))
+              .write(const CurrenciesCompanion(rateToAnchor: Value('0.125')));
+          expect(await depositService.settleDueDeposits(nowMs: clockMs), 1);
+          final eurItems = decodeFixedDepositList(
+            (await assetRow(eurHost)).fixedDepositInfo,
+          );
+          expect(eurItems, hasLength(2));
+          expect(eurItems[0].isSettled, isTrue);
+          expect(eurItems[1].isRunning, isTrue);
+
+          // 120-hop cap guard: 150-month overdue deposit caps at 120 hops in one call, leaving tip running
+          final capHost = await ledger.createAsset(
+            commandId: cmd(),
+            name: '超长补结卡',
+            initial: Money.parse('1000.00'),
+          );
+          await depositService.createDeposit(
+            commandId: cmd(),
+            draft: FixedDepositDraft(
+              targetAssetId: capHost,
+              principal: Money.parse('1000.00'),
+              annualRate: percentToAnnualRate('1.2'),
+              periodUnit: DepositPeriodUnit.month,
+              periodCount: 1,
+              depositDate: DateTime(2013, 1, 1).millisecondsSinceEpoch,
+              rolloverMode: FixedDepositRolloverMode.principalOnly,
+            ),
+          );
+          final capSettled = await depositService.settleDueDeposits(
+            nowMs: clockMs,
+          );
+          expect(capSettled, maxFixedDepositRolloverCatchUpHops);
+          final capItems = decodeFixedDepositList(
+            (await assetRow(capHost)).fixedDepositInfo,
+          );
+          expect(capItems, hasLength(maxFixedDepositRolloverCatchUpHops + 1));
+          expect(capItems.last.isRunning, isTrue);
+          expect(
+            capItems.last.rolloverMode,
+            FixedDepositRolloverMode.principalOnly,
+          );
+        },
+      );
+    },
+  );
 }
