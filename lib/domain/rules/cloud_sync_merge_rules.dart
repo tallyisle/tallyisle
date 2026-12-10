@@ -1607,6 +1607,7 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
       final key = '$iid-$p';
       final lChanged = periodPlanChanged(bSchedule[p - 1], lSchedule[p - 1]);
       final rChanged = periodPlanChanged(bSchedule[p - 1], rSchedule[p - 1]);
+      final lVsRDiffers = periodPlanChanged(lSchedule[p - 1], rSchedule[p - 1]);
       final rNewlyPosted =
           (!bPosted.contains(p) && rCredited.contains(p)) ||
           remoteInstBundles.containsKey(key);
@@ -1614,20 +1615,19 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
           (!bPosted.contains(p) && lCredited.contains(p)) ||
           localInstBundles.containsKey(key);
 
-      if ((lChanged && rNewlyPosted) || (rChanged && lNewlyPosted)) {
+      if (lVsRDiffers &&
+          ((lChanged && rNewlyPosted) || (rChanged && lNewlyPosted))) {
         return const SyncThreeWayMergeResult.aborted(
           '分期期次手工调整与另一端并发入账冲突，需人工确认',
         );
       }
     }
 
-    final lExiChanged =
-        _asNullableString(lInst['exi']) != _asNullableString(bInst['exi']);
-    final rExiChanged =
-        _asNullableString(rInst['exi']) != _asNullableString(bInst['exi']);
+    final lExiChanged = !_canonicalValueEqual(lExtra.raw, bExtra.raw);
+    final rExiChanged = !_canonicalValueEqual(rExtra.raw, bExtra.raw);
     final effectiveSchedule = (lExiChanged && !rExiChanged)
         ? lSchedule
-        : ((rExiChanged && !lExiChanged) ? rSchedule : bSchedule);
+        : (rExiChanged ? rSchedule : bSchedule);
 
     for (var p = 1; p <= bPeriods; p++) {
       final key = '$iid-$p';

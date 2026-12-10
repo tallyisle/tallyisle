@@ -1192,6 +1192,48 @@ void main() {
         expect((exNewAmt.raw['loc'] as Map?)?['address'], '上海陆家嘴');
         expect(exNewAmt.raw['custom_flag'], 'keep_me');
 
+        // Delete/zero USD exchange rate from `currency`:
+        // - Amount-changing edit MUST be rejected cleanly with FailureCode.validation;
+        // - Timestamp/remark/tag-only edit (`newDiffMinor == old.moneyMinor`) MUST STILL SUCCEED
+        //   using the preserved historical `extra_info.curr`!
+        await (db.delete(
+          db.currencies,
+        )..where((t) => t.code.equals('USD'))).go();
+
+        await expectLater(
+          ledger.updateBalanceAdjustment(
+            commandId: cmd(),
+            recordId: usdAdjId,
+            mode: BalanceAdjustEditMode.signedDelta,
+            signedDelta: Money.parse('-30.00', currency: 'USD'),
+            recordTime: 2600,
+            remark: '无汇率改额应拦截',
+          ),
+          throwsA(
+            isA<Failure>()
+                .having((f) => f.code, 'code', FailureCode.validation)
+                .having((f) => f.message, 'message', contains('汇率')),
+          ),
+        );
+
+        await ledger.updateBalanceAdjustment(
+          commandId: cmd(),
+          recordId: usdAdjId,
+          mode: BalanceAdjustEditMode.signedDelta,
+          signedDelta: Money.parse('-20.00', currency: 'USD'),
+          recordTime: 3000,
+          remark: '无汇率仅改时间与备注正常保留历史快照',
+        );
+        final afterMissingRateRow = (await queries
+            .watchRecord(usdAdjId)
+            .first)!;
+        expect(afterMissingRateRow.recordTime, 3000);
+        expect(afterMissingRateRow.remark, '无汇率仅改时间与备注正常保留历史快照');
+        expect(
+          RecordExtra.parse(afterMissingRateRow.extraInfo).currency!.baseAmount,
+          BigInt.from(-16000),
+        );
+
         final health = await DataHealthService(db).checkHealth();
         expect(health.errorCount, 0);
         expect(health.warningCount, 0);

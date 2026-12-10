@@ -3298,6 +3298,101 @@ void main() {
           nowMs: p2DateMs + 10000,
         );
         expect(abortAdjSameAsset.merged, isFalse);
+
+        // 5. Identical exi.ov on BOTH sides (Period 3 = 120.00, Period 6 = 80.00) while Local posts
+        //    Period 3 (120.00 + 5.00) and Remote posts Period 2 (100.00 + 5.00) -> MERGES CLEANLY!
+        final agreedOv = applyInstallmentPeriodOverride(
+          installmentId: 8,
+          principalMinor: BigInt.from(60000),
+          periods: 6,
+          chargeMinor: BigInt.from(3000),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[1],
+          livePeriods: const <int>{1},
+          extra: baseExtra,
+          period: 3,
+          newPrincipalMinor: BigInt.from(12000),
+          newFeeMinor: BigInt.from(500),
+          newPlannedDateMs: DateTime(2026, 5, 15).millisecondsSinceEpoch,
+          currentNextPeriod: 2,
+        );
+        final p3DateMs = DateTime(2026, 5, 15).millisecondsSinceEpoch;
+        final localAgreedPostP3 = _seedTables(
+          assets: <Map<String, Object?>>[
+            base['asset']!.first,
+            <String, Object?>{
+              ...ccBase,
+              'balance_minor': '-23000', // -105.00 - 125.00
+              'credit_info': syncCreditInfoInstallment(
+                currentCreditInfoJson: ccBaseInfo,
+                installmentId: 8,
+                remainingPrincipalMinor: BigInt.from(38000),
+                remainingFeeMinor: BigInt.from(2000),
+                isFinished: false,
+                principalCounted: true,
+                interestCounted: true,
+              ),
+            },
+          ],
+          installments: <Map<String, Object?>>[
+            <String, Object?>{
+              ...instBase,
+              'credited': '[1,3]',
+              'exi': agreedOv.extra.encode(),
+            },
+          ],
+          records: <Map<String, Object?>>[
+            ...base['record']!,
+            _record(
+              id: 'inst8-p3',
+              moneyMinor: 12000,
+              assetId: 2,
+              recordTime: p3DateMs,
+              installment: formatInstallmentRecordKey(8, 3),
+            ),
+            _record(
+              id: 'inst8-f3',
+              type: RecordType.fee,
+              subType: RecordDirection.expense,
+              moneyMinor: 500,
+              catId: noRef,
+              assetId: 2,
+              recordTime: p3DateMs,
+              installment: formatInstallmentRecordKey(8, 3),
+            ),
+          ],
+        );
+        final remoteAgreedPostP2 = _seedTables(
+          assets: remotePostedP2['asset'],
+          installments: <Map<String, Object?>>[
+            <String, Object?>{
+              ...remotePostedP2['installment']!.single,
+              'exi': agreedOv.extra.encode(),
+            },
+          ],
+          records: remotePostedP2['record'],
+        );
+        final mergedAgreed = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: base,
+            localTables: localAgreedPostP3,
+          ),
+          localTables: localAgreedPostP3,
+          remoteTables: remoteAgreedPostP2,
+          nowMs: p3DateMs + 10000,
+        );
+        expect(mergedAgreed.merged, isTrue, reason: mergedAgreed.abortReason);
+        final agreedCc = mergedAgreed.mergedTables!['asset']!.firstWhere(
+          (a) => a['id'] == 2,
+        );
+        // Posted P1 (105) + P2 (105) + P3 (125) = -335.00; remaining P4 (105) + P5 (105) + P6 (85) = 295.00 -> total 630.00!
+        expect(agreedCc['balance_minor'], -33500);
+        final agreedCi = CreditInfo.parse(agreedCc['credit_info'] as String?);
+        expect(agreedCi.installments!.single.principal, BigInt.from(28000));
+        expect(agreedCi.installments!.single.interest, BigInt.from(1500));
       },
     );
   });

@@ -1084,11 +1084,8 @@ InstallmentPeriodOverrideResult applyInstallmentPeriodOverride({
   if (lockedSet.contains(period)) {
     throw Failure(FailureCode.validation, '第 $period 期已入账，无法调整计划');
   }
-  if (newPrincipalMinor < BigInt.zero || newFeeMinor < BigInt.zero) {
-    throw const Failure(FailureCode.validation, '期次本金与手续费不能为负数');
-  }
-  if (newPrincipalMinor > _maxInstallmentPeriodMinor ||
-      newFeeMinor > _maxInstallmentPeriodMinor) {
+  if (newPrincipalMinor.abs() > _maxInstallmentPeriodMinor ||
+      newFeeMinor.abs() > _maxInstallmentPeriodMinor) {
     throw const Failure(FailureCode.validation, '金额不能超过 88888888888.00');
   }
   if (chargeMinor <= BigInt.zero && newFeeMinor != BigInt.zero) {
@@ -1107,6 +1104,13 @@ InstallmentPeriodOverrideResult applyInstallmentPeriodOverride({
     creditedPeriods: creditedPeriods,
     extra: extra,
   );
+
+  final cur = schedule[period - 1];
+  if ((newPrincipalMinor != cur.defaultPrincipalMinor &&
+          newPrincipalMinor < BigInt.zero) ||
+      (newFeeMinor != cur.defaultFeeMinor && newFeeMinor < BigInt.zero)) {
+    throw const Failure(FailureCode.validation, '期次本金与手续费不能为负数');
+  }
 
   final allowedRange = computeInstallmentPeriodAllowedDateRange(
     schedule: schedule,
@@ -1130,7 +1134,6 @@ InstallmentPeriodOverrideResult applyInstallmentPeriodOverride({
     );
   }
 
-  final cur = schedule[period - 1];
   final deltaP = newPrincipalMinor - cur.principalMinor;
   final deltaF = newFeeMinor - cur.feeMinor;
 
@@ -1170,10 +1173,11 @@ InstallmentPeriodOverrideResult applyInstallmentPeriodOverride({
     if (deltaP != BigInt.zero) {
       if (nextPm < BigInt.zero) {
         final maxAllowed = cur.principalMinor + curM.principalMinor;
-        final safeMax = maxAllowed > BigInt.zero ? maxAllowed : BigInt.zero;
         throw Failure(
           FailureCode.validation,
-          '调整后第 $m 期本金不能为负数（本期本金最高可调至 ${Money.minor(safeMax).decimal}）',
+          maxAllowed < BigInt.zero
+              ? '调整后第 $m 期本金仍为负数，无法单步消解负余数'
+              : '调整后第 $m 期本金不能为负数（本期本金最高可调至 ${Money.minor(maxAllowed).decimal}）',
         );
       }
       if (nextPm > _maxInstallmentPeriodMinor) {
@@ -1189,10 +1193,11 @@ InstallmentPeriodOverrideResult applyInstallmentPeriodOverride({
     if (deltaF != BigInt.zero) {
       if (nextFm < BigInt.zero) {
         final maxAllowed = cur.feeMinor + curM.feeMinor;
-        final safeMax = maxAllowed > BigInt.zero ? maxAllowed : BigInt.zero;
         throw Failure(
           FailureCode.validation,
-          '调整后第 $m 期手续费不能为负数（本期手续费最高可调至 ${Money.minor(safeMax).decimal}）',
+          maxAllowed < BigInt.zero
+              ? '调整后第 $m 期手续费仍为负数，无法单步消解负余数'
+              : '调整后第 $m 期手续费不能为负数（本期手续费最高可调至 ${Money.minor(maxAllowed).decimal}）',
         );
       }
       if (nextFm > _maxInstallmentPeriodMinor) {
@@ -1318,6 +1323,13 @@ InstallmentPeriodOverrideResult resetSingleInstallmentPeriodOverride({
   ];
   final deltaP = cur.defaultPrincipalMinor - cur.principalMinor;
   final deltaF = cur.defaultFeeMinor - cur.feeMinor;
+  if ((deltaP != BigInt.zero && cur.defaultPrincipalMinor < BigInt.zero) ||
+      (deltaF != BigInt.zero && cur.defaultFeeMinor < BigInt.zero)) {
+    throw const Failure(
+      FailureCode.validation,
+      '该期初始余数为负，无法单独恢复单期金额，请使用“全部恢复默认”',
+    );
+  }
   if (otherUnlocked.isEmpty &&
       (deltaP != BigInt.zero || deltaF != BigInt.zero)) {
     throw const Failure(
@@ -1350,12 +1362,8 @@ InstallmentPeriodOverrideResult resetSingleInstallmentPeriodOverride({
     livePeriods: livePeriods,
     extra: extra,
     period: period,
-    newPrincipalMinor: cur.defaultPrincipalMinor >= BigInt.zero
-        ? cur.defaultPrincipalMinor
-        : BigInt.zero,
-    newFeeMinor: cur.defaultFeeMinor >= BigInt.zero
-        ? cur.defaultFeeMinor
-        : BigInt.zero,
+    newPrincipalMinor: cur.defaultPrincipalMinor,
+    newFeeMinor: cur.defaultFeeMinor,
     newPlannedDateMs: clampedDay.millisecondsSinceEpoch,
     currentNextPeriod: currentNextPeriod,
   );

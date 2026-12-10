@@ -1241,5 +1241,278 @@ void main() {
         );
       },
     );
+
+    test(
+      'R1 negative-remainder installments (AL-29 / AL-30 / HALF_UP0) date-only override, single reset & cross-timezone DataHealth monotonicity',
+      () {
+        final startMs = DateTime(2026, 3, 15).millisecondsSinceEpoch;
+
+        // 1. AL-30 (principal 6.00, fee 0.03, 6 periods, perPeriod, halfUp2, firstPeriod):
+        //    Period 1 baseline is principal 1.00 (100) + fee -0.02 (-2); Periods 2..6 are 1.00 + 0.01 (1).
+        //    Editing Period 1's principal to 1.20 (120) and planned date while keeping its untouched
+        //    -0.02 fee MUST succeed without fabricating a fee override or crashing!
+        final al30Ov = applyInstallmentPeriodOverride(
+          installmentId: 30,
+          principalMinor: m(600),
+          periods: 6,
+          chargeMinor: m(3),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.firstPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[],
+          extra: InstallmentExtra(),
+          period: 1,
+          newPrincipalMinor: m(120),
+          newFeeMinor: m(-2),
+          newPlannedDateMs: DateTime(2026, 3, 20).millisecondsSinceEpoch,
+        );
+        expect(al30Ov.schedule[0].principalMinor, m(120));
+        expect(al30Ov.schedule[0].feeMinor, m(-2));
+        expect(al30Ov.schedule[0].isFeeOverridden, isFalse);
+        expect(al30Ov.schedule[5].principalMinor, m(80));
+        expect(al30Ov.schedule[5].feeMinor, m(1));
+        expect(al30Ov.extra.periodOverrides[1]!.feeMinor, isNull);
+
+        // Trying to manually change Period 1's fee to a DIFFERENT negative value (-0.01) is rejected!
+        expect(
+          () => applyInstallmentPeriodOverride(
+            installmentId: 30,
+            principalMinor: m(600),
+            periods: 6,
+            chargeMinor: m(3),
+            chargeWay: InstallmentChargeWay.perPeriod,
+            calWay: InstallmentCalWay.halfUp2,
+            remainderIn: InstallmentRemainderIn.firstPeriod,
+            startDateMs: startMs,
+            creditedPeriods: const <int>[],
+            extra: InstallmentExtra(),
+            period: 1,
+            newPrincipalMinor: m(100),
+            newFeeMinor: m(-1),
+            newPlannedDateMs: startMs,
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.message,
+              'message',
+              contains('不能为负数'),
+            ),
+          ),
+        );
+
+        // Single-period reset on AL-30 Period 1 restores principal 1.00 & date while keeping -0.02 fee, clearing ov!
+        final al30Reset = resetSingleInstallmentPeriodOverride(
+          installmentId: 30,
+          principalMinor: m(600),
+          periods: 6,
+          chargeMinor: m(3),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.firstPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[],
+          extra: al30Ov.extra,
+          period: 1,
+        );
+        expect(al30Reset.extra.encode(), isNull);
+        expect(al30Reset.schedule[0].principalMinor, m(100));
+        expect(al30Reset.schedule[0].feeMinor, m(-2));
+
+        // 2. AL-29 (principal 0.03, fee 0, 6 periods, halfUp2, lastPeriod -> P1..P5 = 0.01, P6 = -0.02):
+        //    When P1..P5 are posted (`credited = [1,2,3,4,5]`), Period 6 is the sole unlocked period.
+        //    Date-only override and single-period date reset on Period 6 MUST both succeed!
+        final p6NewDateMs = DateTime(2026, 8, 22).millisecondsSinceEpoch;
+        final al29DateOv = applyInstallmentPeriodOverride(
+          installmentId: 29,
+          principalMinor: m(3),
+          periods: 6,
+          chargeMinor: BigInt.zero,
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[1, 2, 3, 4, 5],
+          extra: InstallmentExtra(),
+          period: 6,
+          newPrincipalMinor: m(-2),
+          newFeeMinor: BigInt.zero,
+          newPlannedDateMs: p6NewDateMs,
+          currentNextPeriod: 6,
+        );
+        expect(al29DateOv.schedule[5].plannedDateMs, p6NewDateMs);
+        expect(al29DateOv.schedule[5].principalMinor, m(-2));
+        expect(al29DateOv.extra.periodOverrides[6]!.principalMinor, isNull);
+
+        final al29DateReset = resetSingleInstallmentPeriodOverride(
+          installmentId: 29,
+          principalMinor: m(3),
+          periods: 6,
+          chargeMinor: BigInt.zero,
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[1, 2, 3, 4, 5],
+          extra: al29DateOv.extra,
+          period: 6,
+          currentNextPeriod: 6,
+        );
+        expect(al29DateReset.extra.encode(), isNull);
+
+        // 3. HALF_UP0 (principal 9.00 / 6 periods -> P1..P5 = 2.00, P6 = -1.00):
+        //    Override P5 to 1.00 (P6 absorbs +1.00 -> 0.00): single-period reset on P6 rejects cleanly
+        //    directing to `全部恢复默认`, and `resetAllUncreditedInstallmentOverrides` with P1 posted at 2.10
+        //    falls back to `_reallocateNonNegativePool` (`floor2`) so every unlocked period stays >= 0!
+        final hu0Ov = applyInstallmentPeriodOverride(
+          installmentId: 31,
+          principalMinor: m(900),
+          periods: 6,
+          chargeMinor: BigInt.zero,
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp0,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[],
+          extra: InstallmentExtra(),
+          period: 5,
+          newPrincipalMinor: m(100),
+          newFeeMinor: BigInt.zero,
+          newPlannedDateMs: DateTime(2026, 7, 15).millisecondsSinceEpoch,
+        );
+        expect(hu0Ov.schedule[5].principalMinor, BigInt.zero);
+        expect(
+          () => resetSingleInstallmentPeriodOverride(
+            installmentId: 31,
+            principalMinor: m(900),
+            periods: 6,
+            chargeMinor: BigInt.zero,
+            chargeWay: InstallmentChargeWay.perPeriod,
+            calWay: InstallmentCalWay.halfUp0,
+            remainderIn: InstallmentRemainderIn.lastPeriod,
+            startDateMs: startMs,
+            creditedPeriods: const <int>[],
+            extra: hu0Ov.extra,
+            period: 6,
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.message,
+              'message',
+              contains('全部恢复默认'),
+            ),
+          ),
+        );
+
+        final hu0OvP1 = applyInstallmentPeriodOverride(
+          installmentId: 31,
+          principalMinor: m(900),
+          periods: 6,
+          chargeMinor: BigInt.zero,
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp0,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[],
+          extra: hu0Ov.extra,
+          period: 1,
+          newPrincipalMinor: m(
+            140,
+          ), // remP after P1 posted = 760 across 5 periods -> halfUp0 would yield -40 on P6, so falls back to floor2 (152 each)!
+          newFeeMinor: BigInt.zero,
+          newPlannedDateMs: startMs,
+        );
+        final hu0ResetAll = resetAllUncreditedInstallmentOverrides(
+          installmentId: 31,
+          principalMinor: m(900),
+          periods: 6,
+          chargeMinor: BigInt.zero,
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp0,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[1],
+          extra: hu0OvP1.extra,
+          currentNextPeriod: 2,
+        );
+        expect(
+          hu0ResetAll.schedule.map((s) => s.principalMinor).toList(),
+          <BigInt>[m(140), m(152), m(152), m(152), m(152), m(152)],
+        );
+
+        // 4. Cross-timezone DataHealth monotonicity:
+        //    Construct an installment created in a timezone 4 hours EAST of the test host's local timezone
+        //    (when host offset <= +10h; otherwise 4 hours WEST) starting on 2026-03-01 00:00 in creator TZ
+        //    with Period 1 legally overridden to 2026-03-31 00:00 (<= Period 2's 2026-04-01 in creator TZ).
+        //    In the host's local TZ (4h earlier), start_date is 2026-02-28 20:00 -> Period 2 default is 2026-03-28,
+        //    while Period 1 override is 2026-03-30 (<-> local schedule appears inverted: Mar 30 > Mar 28),
+        //    yet evaluateDataHealth MUST recognize it is valid in the creator's UTC offset and report 0 errors!
+        final hostOffsetMin = DateTime(2026, 3, 15).timeZoneOffset.inMinutes;
+        if (hostOffsetMin <= 600) {
+          final creatorOffsetMs = (hostOffsetMin + 240) * 60000;
+          final tzStartMs =
+              DateTime.utc(2026, 3, 1).millisecondsSinceEpoch - creatorOffsetMs;
+          final tzOvP1Ms =
+              DateTime.utc(2026, 3, 31).millisecondsSinceEpoch -
+              creatorOffsetMs;
+          final tzExtra = InstallmentExtra()
+            ..periodOverrides = <int, InstallmentPeriodOverride>{
+              1: InstallmentPeriodOverride(plannedDateMs: tzOvP1Ms),
+            };
+          final localSched = buildInstallmentSchedule(
+            installmentId: 99,
+            principalMinor: m(20000),
+            periods: 2,
+            chargeMinor: BigInt.zero,
+            chargeWay: InstallmentChargeWay.perPeriod,
+            calWay: InstallmentCalWay.halfUp2,
+            remainderIn: InstallmentRemainderIn.lastPeriod,
+            startDateMs: tzStartMs,
+            extra: tzExtra,
+          );
+          expect(
+            localSched[1].plannedDateMs < localSched[0].plannedDateMs,
+            isTrue,
+          );
+          final tzHealth = evaluateDataHealth(
+            books: const [HealthBookRow(id: 1, name: '默认账本')],
+            assets: <HealthAssetRow>[
+              HealthAssetRow(
+                id: 1,
+                name: '储蓄卡',
+                type: AssetType.normal,
+                status: AssetStatus.active,
+                balanceMinor: m(100000),
+                initMoneyMinor: m(100000),
+                currency: 'CNY',
+              ),
+            ],
+            categories: const [],
+            tags: const [],
+            tagRecords: const [],
+            records: const [],
+            installments: <HealthInstallmentRow>[
+              HealthInstallmentRow(
+                id: 99,
+                name: '跨时区分期',
+                assetId: 1,
+                principalMinor: m(20000),
+                periods: 2,
+                chargeMinor: BigInt.zero,
+                chargeWay: InstallmentChargeWay.perPeriod,
+                remainderIn: InstallmentRemainderIn.lastPeriod,
+                calWay: InstallmentCalWay.halfUp2,
+                startDate: tzStartMs,
+                nextPeriod: 1,
+                exi: tzExtra.encode(),
+              ),
+            ],
+            rates: RateTable(const {'CNY': '1'}),
+            nowMs: tzStartMs + 1000,
+          );
+          expect(tzHealth.isHealthy, isTrue, reason: '${tzHealth.issues}');
+        }
+      },
+    );
   });
 }

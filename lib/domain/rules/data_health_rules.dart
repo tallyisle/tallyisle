@@ -400,6 +400,62 @@ bool _isValidJsonMapText(String? raw) {
   }
 }
 
+bool _hasTimezoneInvariantInstallmentDateInversion({
+  required HealthInstallmentRow inst,
+  required Map<int, InstallmentPeriodOverride> overrides,
+  required List<InstallmentPeriodItem> localSchedule,
+}) {
+  var localInverted = false;
+  for (var i = 1; i < localSchedule.length; i++) {
+    if (localSchedule[i].plannedDateMs < localSchedule[i - 1].plannedDateMs) {
+      localInverted = true;
+      break;
+    }
+  }
+  if (!localInverted) return false;
+
+  // Verify whether any standard UTC offset (-12:00..+14:00 in 15-min steps)
+  // makes the `start_date`-anchored schedule monotonic, preventing false
+  // `malformedJson` errors when a valid snapshot is inspected across timezones.
+  for (var quarter = -48; quarter <= 56; quarter++) {
+    final offsetMs = quarter * 15 * 60000;
+    final startUtc = DateTime.fromMillisecondsSinceEpoch(
+      inst.startDate + offsetMs,
+      isUtc: true,
+    );
+    final y0 = startUtc.year;
+    final m0 = startUtc.month;
+    final d0 = startUtc.day;
+    var prevDayKey = -1;
+    var monotonic = true;
+    for (var p = 1; p <= inst.periods; p++) {
+      final ovDateMs = overrides[p]?.plannedDateMs;
+      final int dayKey;
+      if (ovDateMs != null) {
+        final dt = DateTime.fromMillisecondsSinceEpoch(
+          ovDateMs + offsetMs,
+          isUtc: true,
+        );
+        dayKey = dt.year * 10000 + dt.month * 100 + dt.day;
+      } else {
+        final zeroBasedMonth = y0 * 12 + (m0 - 1) + (p - 1);
+        final y = zeroBasedMonth ~/ 12;
+        final m = (zeroBasedMonth % 12) + 1;
+        final maxDay = DateTime.utc(y, m + 1, 0).day;
+        final d = d0 > maxDay ? maxDay : d0;
+        dayKey = y * 10000 + m * 100 + d;
+      }
+      if (dayKey < prevDayKey) {
+        monotonic = false;
+        break;
+      }
+      prevDayKey = dayKey;
+    }
+    if (monotonic) return false;
+  }
+  return true;
+}
+
 /// Runs the pure ADR-012 Data Health Check over a ledger snapshot (`R1..R5`).
 ///
 /// Key invariants:
@@ -905,15 +961,13 @@ DataHealthReport evaluateDataHealth({
             sumP += item.principalMinor;
             sumF += item.feeMinor;
           }
-          var hasDateInversion = false;
-          if (overrides.values.any((ov) => ov.plannedDateMs != null)) {
-            for (var i = 1; i < schedule.length; i++) {
-              if (schedule[i].plannedDateMs < schedule[i - 1].plannedDateMs) {
-                hasDateInversion = true;
-                break;
-              }
-            }
-          }
+          final hasDateInversion =
+              overrides.values.any((ov) => ov.plannedDateMs != null) &&
+              _hasTimezoneInvariantInstallmentDateInversion(
+                inst: inst,
+                overrides: overrides,
+                localSchedule: schedule,
+              );
           if (outOfRange ||
               negativeOverride ||
               sumP != inst.principalMinor ||

@@ -1004,4 +1004,246 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'R1 negative-remainder installments (AL-30 & AL-29) echo negative baseline in override sheet without false error and support single reset',
+    (tester) async {
+      final db = await openTestDb(tester);
+      final ledger = LedgerService(db);
+      final instSvc = InstallmentService(db);
+
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final now = DateTime.now();
+      final futureStartMs = DateTime(
+        now.year + 1,
+        3,
+        10,
+      ).millisecondsSinceEpoch;
+      late final int al30Id;
+      late final int al29Id;
+
+      await tester.runAsync(() async {
+        final bankId = await ledger.createAsset(
+          commandId: 'r1-neg-bank',
+          name: '尾差测试储蓄卡',
+          initial: Money.parse('500.00'),
+        );
+
+        // AL-30: 6.00 principal, 0.03 fee, 6 periods, perPeriod, halfUp2, firstPeriod
+        // -> Period 1 baseline is principal 1.00, fee -0.02; Periods 2..6 fee +0.01.
+        al30Id = await instSvc.createInstallment(
+          commandId: 'create-al30-ui',
+          draft: InstallmentDraft(
+            name: 'AL-30负手续费尾差',
+            catId: 2,
+            principal: Money.parse('6.00'),
+            periods: 6,
+            charge: Money.parse('0.03'),
+            chargeWay: InstallmentChargeWay.perPeriod,
+            calWay: InstallmentCalWay.halfUp2,
+            remainderIn: InstallmentRemainderIn.firstPeriod,
+            startDateMs: futureStartMs,
+            assetId: bankId,
+            bookId: 1,
+          ),
+        );
+
+        // AL-29: 0.03 principal, 0 fee, 6 periods, perPeriod, halfUp2, lastPeriod
+        // -> Periods 1..5 principal +0.01 (all posted); Period 6 sole unlocked baseline -0.02.
+        al29Id = await instSvc.createInstallment(
+          commandId: 'create-al29-ui',
+          draft: InstallmentDraft(
+            name: 'AL-29末期负本金尾差',
+            catId: 2,
+            principal: Money.parse('0.03'),
+            periods: 6,
+            charge: Money.zero(),
+            chargeWay: InstallmentChargeWay.perPeriod,
+            calWay: InstallmentCalWay.halfUp2,
+            remainderIn: InstallmentRemainderIn.lastPeriod,
+            startDateMs: futureStartMs,
+            assetId: bankId,
+            bookId: 1,
+          ),
+        );
+        for (var p = 1; p <= 5; p++) {
+          await instSvc.postPeriod(
+            commandId: 'post-al29-p$p',
+            installmentId: al29Id,
+            period: p,
+          );
+        }
+      });
+
+      try {
+        // 1) AL-30: Tap Period 1 card -> fee input echoes '-0.02' with Save enabled (no false clamping to '0.00')
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [databaseProvider.overrideWith((ref) async => db)],
+            child: DesktopAdaptiveScope(
+              isDesktop: true,
+              child: MaterialApp(
+                home: InstallmentDetailPage(installmentId: al30Id),
+              ),
+            ),
+          ),
+        );
+        await settle(tester);
+
+        final p1Card = find.byKey(const Key('period_card_tap_1'));
+        await tester.ensureVisible(p1Card);
+        await settle(tester);
+        await tester.tapAt(tester.getTopLeft(p1Card) + const Offset(24, 18));
+        await settle(tester);
+
+        expect(find.byKey(const Key('period_override_sheet')), findsOneWidget);
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('period_override_fee_input')),
+              )
+              .controller!
+              .text,
+          '-0.02',
+        );
+        expect(
+          tester
+              .widget<FilledButton>(
+                find.byKey(const Key('confirm_period_override_button')),
+              )
+              .onPressed,
+          isNotNull,
+        );
+
+        // Override Period 1 principal to 1.20 while leaving negative baseline fee -0.02 untouched
+        await tester.enterText(
+          find.byKey(const Key('period_override_principal_input')),
+          '1.20',
+        );
+        await tester.pump();
+        expect(
+          find.textContaining('差额将自动计入第 6 期：本金 ¥1.00 → ¥0.80'),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const Key('confirm_period_override_button')),
+        );
+        await settle(tester);
+
+        expect(
+          find.byKey(const Key('period_overridden_badge_1')),
+          findsOneWidget,
+        );
+
+        // Re-open Period 1 and click `恢复本期默认` -> resets cleanly to null `exi`
+        await tester.ensureVisible(p1Card);
+        await tester.tapAt(tester.getTopLeft(p1Card) + const Offset(24, 18));
+        await settle(tester);
+        await tester.tap(
+          find.byKey(const Key('reset_single_period_override_button')),
+        );
+        await settle(tester);
+
+        expect(
+          find.byKey(const Key('period_overridden_badge_1')),
+          findsNothing,
+        );
+        final al30Row = await tester.runAsync(
+          () => (db.select(
+            db.installments,
+          )..where((t) => t.id.equals(al30Id))).getSingle(),
+        );
+        final al30Exi = InstallmentExtra.parse(al30Row!.exi);
+        expect(al30Exi.periodOverrides, isEmpty);
+        expect(al30Exi.raw.containsKey('ov'), isFalse);
+
+        // 2) AL-29: Periods 1..5 posted; sole unlocked Period 6 (-0.02) supports date override & single reset
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [databaseProvider.overrideWith((ref) async => db)],
+            child: DesktopAdaptiveScope(
+              isDesktop: true,
+              child: MaterialApp(
+                home: InstallmentDetailPage(installmentId: al29Id),
+              ),
+            ),
+          ),
+        );
+        await settle(tester);
+
+        final scrollable = find
+            .descendant(
+              of: find.byKey(const Key('installment_detail_page')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        final p6Card = find.byKey(const Key('period_card_tap_6'));
+        await tester.scrollUntilVisible(p6Card, 180, scrollable: scrollable);
+        await settle(tester);
+        await tester.tapAt(tester.getTopLeft(p6Card) + const Offset(24, 18));
+        await settle(tester);
+
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('period_override_principal_input')),
+              )
+              .controller!
+              .text,
+          '-0.02',
+        );
+        await tester.tap(find.byKey(const Key('period_override_date_field')));
+        await settle(tester);
+        await tester.tap(find.byKey(const Key('datetime-day-18')));
+        await settle(tester);
+        await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+        await settle(tester);
+        await tester.tap(
+          find.byKey(const Key('confirm_period_override_button')),
+        );
+        await settle(tester);
+
+        expect(
+          find.byKey(const Key('period_overridden_badge_6')),
+          findsOneWidget,
+        );
+
+        // Re-open Period 6 and click `恢复本期默认` -> restores default date without touching -0.02 baseline!
+        await tester.ensureVisible(p6Card);
+        await tester.tapAt(tester.getTopLeft(p6Card) + const Offset(24, 18));
+        await settle(tester);
+        expect(
+          find.byKey(const Key('reset_single_period_override_button')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const Key('reset_single_period_override_button')),
+        );
+        await settle(tester);
+
+        expect(
+          find.byKey(const Key('period_overridden_badge_6')),
+          findsNothing,
+        );
+        final al29Row = await tester.runAsync(
+          () => (db.select(
+            db.installments,
+          )..where((t) => t.id.equals(al29Id))).getSingle(),
+        );
+        final al29Exi = InstallmentExtra.parse(al29Row!.exi);
+        expect(al29Exi.periodOverrides, isEmpty);
+        expect(al29Exi.raw.containsKey('ov'), isFalse);
+      } finally {
+        await unmountApp(tester);
+      }
+    },
+  );
 }

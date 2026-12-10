@@ -33,6 +33,7 @@ import 'package:tallyisle/domain/rules/asset_overview.dart';
 import 'package:tallyisle/domain/rules/auto_map_rules.dart';
 import 'package:tallyisle/domain/rules/currency_rates.dart';
 import 'package:tallyisle/domain/rules/fixed_deposit.dart';
+import 'package:tallyisle/domain/rules/reconciliation.dart';
 import 'package:tallyisle/domain/rules/savings_plan.dart';
 import 'package:tallyisle/features/assets/asset_detail_page.dart';
 import 'package:tallyisle/features/assets/asset_editor_page.dart';
@@ -2419,6 +2420,87 @@ void main() {
           )..where((t) => t.id.equals(fundId))).getSingle(),
         );
         expect(fundAfter!.balanceMinor, BigInt.from(300000));
+
+        // D) >200-char MCP remark preservation + concurrent background write while `调后余额` sheet is open:
+        //    Seed a 260-char remark on `fundAdjId`, open BalanceAdjustEditorSheet, enter target `1500.00`,
+        //    commit an external `-80.00` expense earlier than `t1` BEFORE tapping save, and confirm
+        //    `updateBalanceAdjustment` recalculates against fresh DB state (`newDiff = +580.00`, not stale `+500.00`)!
+        final longMcpRemark = 'M' * 260;
+        await tester.runAsync(
+          () => ledger.updateBalanceAdjustment(
+            commandId: 'seed-long-ba-remark',
+            recordId: fundAdjId,
+            mode: BalanceAdjustEditMode.signedDelta,
+            signedDelta: Money.parse('200.00'),
+            recordTime: t1,
+            remark: longMcpRemark,
+          ),
+        );
+        await settle(tester);
+
+        await tester.ensureVisible(fundAdjTile);
+        await tester.tap(fundAdjTile, buttons: kSecondaryMouseButton);
+        await settle(tester);
+        await tester.tap(find.text('编辑').last);
+        await settle(tester);
+
+        expect(
+          find.byKey(const Key('balance_adjust_editor_sheet')),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('balance_adjust_remark_input')),
+              )
+              .controller!
+              .text,
+          longMcpRemark,
+        );
+
+        await tester.enterText(
+          find.byKey(const Key('balance_adjust_target_input')),
+          '1500.00',
+        );
+        await tester.pump();
+        // Pre-open snapshot preview shows +500.00 (since pre-open balance before t1 was 1000.00)
+        expect(find.textContaining('平账差额：+¥200.00 → +¥500.00'), findsOneWidget);
+
+        // Concurrent background write inserts -80.00 expense at t1 - 60_000 while modal is still open!
+        await tester.runAsync(
+          () => ledger.saveRecord(
+            commandId: 'concurrent-bg-exp-before-t1',
+            draft: RecordDraft(
+              type: RecordType.expense,
+              money: Money.parse('80.00'),
+              bookId: defaultBookId,
+              recordTime: t1 - 60000,
+              categoryId: 1,
+              assetId: fundId,
+              remark: '后台并发前序支出',
+            ),
+          ),
+        );
+
+        await tester.tap(find.byKey(const Key('balance_adjust_save_button')));
+        await settle(tester);
+
+        final savedAdjRow = await tester.runAsync(
+          () => (db.select(
+            db.records,
+          )..where((t) => t.recordId.equals(fundAdjId))).getSingle(),
+        );
+        // Fresh pre-t1 balance is 1000.00 - 80.00 = 920.00 -> reaching target 1500.00 requires +580.00 (58000)!
+        expect(savedAdjRow!.moneyMinor, BigInt.from(58000));
+        expect(savedAdjRow.remark, longMcpRemark);
+
+        final fundAfterConcurrent = await tester.runAsync(
+          () => (db.select(
+            db.assets,
+          )..where((t) => t.id.equals(fundId))).getSingle(),
+        );
+        // 1500.00 (post-t1) - 200.00 (t2) + 2000.00 (t3) = 3300.00 (330000)
+        expect(fundAfterConcurrent!.balanceMinor, BigInt.from(330000));
       } finally {
         await cleanUp();
       }

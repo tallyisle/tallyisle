@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -1051,6 +1052,23 @@ class _PeriodOverrideSheet extends ConsumerStatefulWidget {
       _PeriodOverrideSheetState();
 }
 
+final _negativeBaselineAmountFormatters = <TextInputFormatter>[
+  FilteringTextInputFormatter.allow(RegExp(r'^-?\d*\.?\d{0,2}')),
+];
+
+Money _parsePeriodAmountInput(String text, String currencyCode) {
+  final t = text.trim();
+  if (t.isEmpty) return Money.zero(currencyCode);
+  if (t == '-' || t == '.' || t == '-.') {
+    throw const Failure(FailureCode.validation, '请输入有效金额');
+  }
+  final isNeg = t.startsWith('-');
+  final body = isNeg ? t.substring(1) : t;
+  final unsigned = parseAmount(body);
+  final minor = isNeg ? -unsigned.storageMinor : unsigned.storageMinor;
+  return Money.minor(minor, currencyCode);
+}
+
 class _PeriodOverrideSheetState extends ConsumerState<_PeriodOverrideSheet> {
   late final TextEditingController _principalCtrl;
   late final TextEditingController _feeCtrl;
@@ -1065,14 +1083,10 @@ class _PeriodOverrideSheetState extends ConsumerState<_PeriodOverrideSheet> {
   @override
   void initState() {
     super.initState();
-    final pMinor = widget.item.principalMinor >= BigInt.zero
-        ? widget.item.principalMinor
-        : BigInt.zero;
-    final fMinor = widget.item.feeMinor >= BigInt.zero
-        ? widget.item.feeMinor
-        : BigInt.zero;
-    _principalCtrl = TextEditingController(text: formatMinor(pMinor));
-    _feeCtrl = TextEditingController(text: formatMinor(fMinor));
+    _principalCtrl = TextEditingController(
+      text: formatMinor(widget.item.principalMinor),
+    );
+    _feeCtrl = TextEditingController(text: formatMinor(widget.item.feeMinor));
     final d = DateTime.fromMillisecondsSinceEpoch(widget.item.plannedDateMs);
     _selectedDate = DateTime(d.year, d.month, d.day);
     _principalCtrl.addListener(_onInputChanged);
@@ -1153,16 +1167,10 @@ class _PeriodOverrideSheetState extends ConsumerState<_PeriodOverrideSheet> {
     try {
       final parsedPrincipal = _isLastUnlockedPeriod
           ? Money.minor(widget.item.principalMinor, widget.currencyCode)
-          : Money.minor(
-              parseAmount(_principalCtrl.text).storageMinor,
-              widget.currencyCode,
-            );
+          : _parsePeriodAmountInput(_principalCtrl.text, widget.currencyCode);
       final parsedFee = (_isLastUnlockedPeriod || _isZeroTotalCharge)
           ? Money.minor(widget.item.feeMinor, widget.currencyCode)
-          : Money.minor(
-              parseAmount(_feeCtrl.text).storageMinor,
-              widget.currencyCode,
-            );
+          : _parsePeriodAmountInput(_feeCtrl.text, widget.currencyCode);
       final res = applyInstallmentPeriodOverride(
         installmentId: inst.id,
         principalMinor: inst.principalMinor,
@@ -1340,6 +1348,10 @@ class _PeriodOverrideSheetState extends ConsumerState<_PeriodOverrideSheet> {
 
     final canResetSingle =
         widget.item.isOverridden &&
+        !(widget.item.isPrincipalOverridden &&
+            widget.item.defaultPrincipalMinor < BigInt.zero) &&
+        !(widget.item.isFeeOverridden &&
+            widget.item.defaultFeeMinor < BigInt.zero) &&
         (!isLastUnlocked ||
             (!widget.item.isPrincipalOverridden &&
                 !widget.item.isFeeOverridden));
@@ -1388,8 +1400,13 @@ class _PeriodOverrideSheetState extends ConsumerState<_PeriodOverrideSheet> {
             controller: _principalCtrl,
             enabled: !isLastUnlocked,
             autofocus: !_hasOpenedDatePicker && !isLastUnlocked,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            inputFormatters: amountInputFormatters,
+            keyboardType: TextInputType.numberWithOptions(
+              decimal: true,
+              signed: widget.item.principalMinor < BigInt.zero,
+            ),
+            inputFormatters: widget.item.principalMinor < BigInt.zero
+                ? _negativeBaselineAmountFormatters
+                : amountInputFormatters,
             decoration: InputDecoration(
               labelText: '计划本金',
               prefixText: widget.currencyCode == baseCurrency
@@ -1402,8 +1419,13 @@ class _PeriodOverrideSheetState extends ConsumerState<_PeriodOverrideSheet> {
             key: const Key('period_override_fee_input'),
             controller: _feeCtrl,
             enabled: !isLastUnlocked && !isZeroCharge,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            inputFormatters: amountInputFormatters,
+            keyboardType: TextInputType.numberWithOptions(
+              decimal: true,
+              signed: widget.item.feeMinor < BigInt.zero,
+            ),
+            inputFormatters: widget.item.feeMinor < BigInt.zero
+                ? _negativeBaselineAmountFormatters
+                : amountInputFormatters,
             decoration: InputDecoration(
               labelText: '计划手续费',
               prefixText: widget.currencyCode == baseCurrency

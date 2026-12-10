@@ -104,85 +104,143 @@ Future<bool> showBalanceAdjustEditSheetOrDialog({
     return false;
   }
 
-  final freshRecord =
-      await (db.select(
-        db.records,
-      )..where((t) => t.recordId.equals(record.recordId))).getSingleOrNull() ??
-      record;
-  if (freshRecord.type != RecordType.balanceAdjust) {
-    showToast('该记录不是余额变更流水');
-    return false;
-  }
-  if (isInstallmentGeneratedRecord(freshRecord.installment) ||
-      await findSavingsPlanIdForRecord(db, freshRecord.recordId) != null ||
-      await findFixedDepositHostForRecord(db, freshRecord.recordId) != null) {
-    showToast('定期存款或计划关联账单不支持直接编辑，请前往所属计划管理');
-    return false;
-  }
+  final cachedCurrencies = ref.read(currenciesProvider).value;
+  final snapshot = await db
+      .transaction<
+        ({
+          LedgerRecord? freshRecord,
+          Asset? asset,
+          String? currencyCode,
+          String? currencySymbol,
+          List<ReconRecord>? accountRecords,
+          String? errorToast,
+        })
+      >(() async {
+        final fresh = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(record.recordId))).getSingleOrNull();
+        if (fresh == null) {
+          return (
+            freshRecord: null,
+            asset: null,
+            currencyCode: null,
+            currencySymbol: null,
+            accountRecords: null,
+            errorToast: '账单不存在或已删除',
+          );
+        }
+        if (fresh.type != RecordType.balanceAdjust) {
+          return (
+            freshRecord: null,
+            asset: null,
+            currencyCode: null,
+            currencySymbol: null,
+            accountRecords: null,
+            errorToast: '该记录不是余额变更流水',
+          );
+        }
+        if (isInstallmentGeneratedRecord(fresh.installment) ||
+            await findSavingsPlanIdForRecord(db, fresh.recordId) != null ||
+            await findFixedDepositHostForRecord(db, fresh.recordId) != null) {
+          return (
+            freshRecord: null,
+            asset: null,
+            currencyCode: null,
+            currencySymbol: null,
+            accountRecords: null,
+            errorToast: '定期存款或计划关联账单不支持直接编辑，请前往所属计划管理',
+          );
+        }
 
-  final assetId = effectiveBalanceAdjustAssetId(
-    freshRecord.fromAssetId,
-    freshRecord.assetId,
-  );
-  if (assetId == noRef || assetId <= 0) {
-    showToast('余额变更记录缺少关联账户');
+        final assetId = effectiveBalanceAdjustAssetId(
+          fresh.fromAssetId,
+          fresh.assetId,
+        );
+        if (assetId == noRef || assetId <= 0) {
+          return (
+            freshRecord: null,
+            asset: null,
+            currencyCode: null,
+            currencySymbol: null,
+            accountRecords: null,
+            errorToast: '余额变更记录缺少关联账户',
+          );
+        }
+        final asset = await (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(assetId))).getSingleOrNull();
+        if (asset == null || asset.type == AssetType.debt) {
+          return (
+            freshRecord: null,
+            asset: null,
+            currencyCode: null,
+            currencySymbol: null,
+            accountRecords: null,
+            errorToast: '关联账户不存在或不支持余额变更编辑',
+          );
+        }
+
+        final currencyCode = normalizeCurrency(asset.currency) ?? baseCurrency;
+        var currencySymbol = defaultCurrencySymbol(currencyCode);
+        final currencies =
+            cachedCurrencies ?? await db.select(db.currencies).get();
+        for (final c in currencies) {
+          if (normalizeCurrency(c.code) == currencyCode &&
+              c.symbol.trim().isNotEmpty) {
+            currencySymbol = c.symbol.trim();
+            break;
+          }
+        }
+
+        final liveRows =
+            await (db.select(db.records)..where(
+                  (t) =>
+                      t.assetId.equals(assetId) |
+                      t.fromAssetId.equals(assetId) |
+                      t.toAssetId.equals(assetId),
+                ))
+                .get();
+        final accountRecords = <ReconRecord>[
+          for (final r in liveRows)
+            ReconRecord(
+              id: r.recordId,
+              type: r.type,
+              subType: r.subType,
+              moneyMinor: r.moneyMinor,
+              discountMinor: r.discountMinor,
+              recordTime: r.recordTime,
+              assetId: r.assetId,
+              fromAssetId: r.fromAssetId,
+              toAssetId: r.toAssetId,
+              currency: RecordExtra.parse(r.extraInfo).currency,
+            ),
+        ];
+
+        return (
+          freshRecord: fresh,
+          asset: asset,
+          currencyCode: currencyCode,
+          currencySymbol: currencySymbol,
+          accountRecords: accountRecords,
+          errorToast: null,
+        );
+      });
+
+  if (snapshot.errorToast != null) {
+    showToast(snapshot.errorToast!);
     return false;
   }
-  final asset = await (db.select(
-    db.assets,
-  )..where((t) => t.id.equals(assetId))).getSingleOrNull();
-  if (asset == null || asset.type == AssetType.debt) {
-    showToast('关联账户不存在或不支持余额变更编辑');
-    return false;
-  }
-
-  final currencyCode = normalizeCurrency(asset.currency) ?? baseCurrency;
-  var currencySymbol = defaultCurrencySymbol(currencyCode);
-  final currencies =
-      ref.read(currenciesProvider).value ??
-      await db.select(db.currencies).get();
-  for (final c in currencies) {
-    if (normalizeCurrency(c.code) == currencyCode &&
-        c.symbol.trim().isNotEmpty) {
-      currencySymbol = c.symbol.trim();
-      break;
-    }
-  }
-
-  final liveRows =
-      await (db.select(db.records)..where(
-            (t) =>
-                t.assetId.equals(assetId) |
-                t.fromAssetId.equals(assetId) |
-                t.toAssetId.equals(assetId),
-          ))
-          .get();
-  final accountRecords = <ReconRecord>[
-    for (final r in liveRows)
-      ReconRecord(
-        id: r.recordId,
-        type: r.type,
-        subType: r.subType,
-        moneyMinor: r.moneyMinor,
-        discountMinor: r.discountMinor,
-        recordTime: r.recordTime,
-        assetId: r.assetId,
-        fromAssetId: r.fromAssetId,
-        toAssetId: r.toAssetId,
-        currency: RecordExtra.parse(r.extraInfo).currency,
-      ),
-  ];
 
   if (!context.mounted) return false;
   final saved = await showTallyAdaptiveSheetOrDialog<bool>(
     context: context,
     maxDialogWidth: 440,
     builder: (_) => _BalanceAdjustEditorSheet(
-      record: freshRecord,
-      asset: asset,
-      currencyCode: currencyCode,
-      currencySymbol: currencySymbol,
-      accountRecords: accountRecords,
+      record: snapshot.freshRecord!,
+      asset: snapshot.asset!,
+      currencyCode: snapshot.currencyCode!,
+      currencySymbol: snapshot.currencySymbol!,
+      accountRecords: snapshot.accountRecords!,
     ),
   );
   return saved == true;
@@ -772,7 +830,7 @@ class _BalanceAdjustEditorSheetState
               key: const Key('balance_adjust_remark_input'),
               controller: _remarkCtrl,
               enabled: !_saving,
-              maxLength: 200,
+              maxLength: widget.record.remark.length > 200 ? 2000 : 200,
               decoration: const InputDecoration(
                 labelText: '备注（可选）',
                 counterText: '',
