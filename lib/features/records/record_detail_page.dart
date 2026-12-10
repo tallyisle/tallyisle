@@ -19,7 +19,8 @@ import '../../data/ledger/ledger_service.dart'
         findSavingsPlanIdForRecord,
         hasSiblingInstallmentRecord,
         isEarlySettledInstallmentRecord;
-import '../../domain/ledger/effects.dart' show effectiveReimburseAssetId;
+import '../../domain/ledger/effects.dart'
+    show effectiveBalanceAdjustAssetId, effectiveReimburseAssetId;
 import '../../domain/ledger/record_extra.dart';
 import '../../domain/ledger/record_relations.dart';
 import '../../domain/model/codes.dart';
@@ -39,6 +40,8 @@ import '../common/desktop_modal_page.dart';
 import '../receipt/receipt_diy_providers.dart';
 import '../receipt/record_receipt_dialog.dart' show showRecordReceiptDialog;
 import '../stats/tag_stats_page.dart' show TagColorDot, parseTagColor;
+import 'balance_adjust_editor_sheet.dart'
+    show showBalanceAdjustEditSheetOrDialog;
 import 'desktop_record_editor_dialog.dart';
 import 'record_editor_page.dart';
 import 'record_labels.dart';
@@ -108,6 +111,23 @@ bool isRecordEditable(
         RecordType.advanceIncome,
         RecordType.advanceExpense,
       }.contains(r.type);
+}
+
+/// Returns `true` when [r] is a standalone `type = 4` (`RecordType.balanceAdjust`)
+/// record eligible for dual-mode recalculation editing (`docs/modules/core-ledger-flow.md` R7).
+///
+/// Fixed-deposit Mode B1 linked adjustments (`hasFixedDepositLink == true`)
+/// remain strictly locked.
+bool isStandaloneBalanceAdjustEditable(
+  LedgerRecord r, {
+  bool hasSavingsLink = false,
+  bool hasFixedDepositLink = false,
+}) {
+  if (r.type != RecordType.balanceAdjust) return false;
+  if (hasSavingsLink || hasFixedDepositLink) return false;
+  if (isInstallmentGeneratedRecord(r.installment)) return false;
+  final assetId = effectiveBalanceAdjustAssetId(r.fromAssetId, r.assetId);
+  return assetId != noRef && assetId > 0;
 }
 
 /// Returns `true` when [r] can be duplicated into a new draft in
@@ -251,7 +271,9 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
     if (ac != null) return ac;
     final aid = r.type == RecordType.reimbursable
         ? effectiveReimburseAssetId(r.fromAssetId, r.assetId)
-        : r.assetId;
+        : (r.type == RecordType.balanceAdjust
+              ? effectiveBalanceAdjustAssetId(r.fromAssetId, r.assetId)
+              : r.assetId);
     if (aid != noRef) {
       final a = allAssets.where((x) => x.id == aid).firstOrNull;
       final c = normalizeCurrency(a?.currency);
@@ -808,6 +830,12 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
         hasFixedDepositLink: linkState.fixedDepositHost != null,
         hasAdvanceChildren: advanceChildIds.isNotEmpty,
       );
+      final standaloneAdjustEditable = isStandaloneBalanceAdjustEditable(
+        r,
+        hasSavingsLink: linkState.savingsPlanId != null,
+        hasFixedDepositLink: linkState.fixedDepositHost != null,
+      );
+      final anyEditable = editable || standaloneAdjustEditable;
       final duplicable = canDuplicateRecord(
         r,
         hasSavingsLink: linkState.savingsPlanId != null,
@@ -1008,7 +1036,10 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
                                 r.assetId,
                               )
                             : (r.type == RecordType.balanceAdjust
-                                  ? r.fromAssetId
+                                  ? effectiveBalanceAdjustAssetId(
+                                      r.fromAssetId,
+                                      r.assetId,
+                                    )
                                   : r.assetId),
                       ),
                     ),
@@ -1444,7 +1475,7 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
               ),
               const SizedBox(height: 10),
             ],
-            if (editable && duplicable) ...[
+            if (anyEditable && duplicable) ...[
               Row(
                 children: [
                   Expanded(
@@ -1452,7 +1483,19 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
                       key: const Key('edit'),
                       onPressed: busy
                           ? null
-                          : () => _openEditRecord(r.recordId),
+                          : () {
+                              if (standaloneAdjustEditable) {
+                                unawaited(
+                                  showBalanceAdjustEditSheetOrDialog(
+                                    context: context,
+                                    ref: ref,
+                                    record: r,
+                                  ),
+                                );
+                              } else {
+                                _openEditRecord(r.recordId);
+                              }
+                            },
                       child: const Text('编辑'),
                     ),
                   ),
@@ -1469,10 +1512,24 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
                 ],
               ),
               const SizedBox(height: 10),
-            ] else if (editable) ...[
+            ] else if (anyEditable) ...[
               TallySoftButton(
                 key: const Key('edit'),
-                onPressed: busy ? null : () => _openEditRecord(r.recordId),
+                onPressed: busy
+                    ? null
+                    : () {
+                        if (standaloneAdjustEditable) {
+                          unawaited(
+                            showBalanceAdjustEditSheetOrDialog(
+                              context: context,
+                              ref: ref,
+                              record: r,
+                            ),
+                          );
+                        } else {
+                          _openEditRecord(r.recordId);
+                        }
+                      },
                 child: const Text('编辑'),
               ),
               const SizedBox(height: 10),

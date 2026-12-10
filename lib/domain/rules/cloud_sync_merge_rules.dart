@@ -1516,6 +1516,141 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
     }
   }
 
+  // Guard against one side overriding an installment period (`exi.ov`) while
+  // the other side concurrently posted that same period or posted an amount
+  // bundle mismatching the merged period schedule (`docs/modules/installment.md` R8).
+  final instBaseDiffForGuard = baseLocalDiff.tables['installment']!;
+  final baseLiveInstPeriods = <int, Set<int>>{};
+  recordBaseDiff.forEachBaseRow(localRecordsById, (_, baseRec) {
+    final parsed = parseInstallmentRecordKey(
+      _asNullableString(baseRec['installment']),
+    );
+    if (parsed != null) {
+      (baseLiveInstPeriods[parsed.installmentId] ??= <int>{}).add(
+        parsed.period,
+      );
+    }
+  });
+
+  List<InstallmentPeriodItem> buildGuardSchedule(
+    int iid,
+    Map<String, Object?> row,
+    InstallmentExtra extra,
+  ) => buildInstallmentSchedule(
+    installmentId: iid,
+    principalMinor: _asMinor(row['principal_minor']),
+    periods: _asInt(row['periods'], 1),
+    chargeMinor: _asMinor(row['charge_minor']),
+    chargeWay: _asInt(row['charge_way']),
+    calWay: _asInt(row['cal_way']),
+    remainderIn: _asInt(row['remainder_in']),
+    startDateMs: _asInt(row['start_date']),
+    extra: extra,
+  );
+
+  bool periodPlanChanged(InstallmentPeriodItem a, InstallmentPeriodItem b) =>
+      a.principalMinor != b.principalMinor ||
+      a.feeMinor != b.feeMinor ||
+      a.plannedDateMs != b.plannedDateMs;
+
+  for (final iid in <Object>{
+    ...localInstMapForGuard.keys,
+    ...remoteInstMapForGuard.keys,
+  }) {
+    if (iid is! int || !instBaseDiffForGuard.containsBaseKey(iid)) continue;
+    final bInst = instBaseDiffForGuard.lookupBaseRow(iid, localInstMapForGuard);
+    final lInst = localInstMapForGuard[iid];
+    final rInst = remoteInstMapForGuard[iid];
+    if (bInst == null || lInst == null || rInst == null) continue;
+
+    final InstallmentExtra bExtra;
+    final InstallmentExtra lExtra;
+    final InstallmentExtra rExtra;
+    final List<InstallmentPeriodItem> bSchedule;
+    final List<InstallmentPeriodItem> lSchedule;
+    final List<InstallmentPeriodItem> rSchedule;
+    try {
+      bExtra = InstallmentExtra.parse(_asNullableString(bInst['exi']));
+      lExtra = InstallmentExtra.parse(_asNullableString(lInst['exi']));
+      rExtra = InstallmentExtra.parse(_asNullableString(rInst['exi']));
+      if (lExtra.settledEarly || rExtra.settledEarly) continue;
+
+      bSchedule = buildGuardSchedule(iid, bInst, bExtra);
+      lSchedule = buildGuardSchedule(iid, lInst, lExtra);
+      rSchedule = buildGuardSchedule(iid, rInst, rExtra);
+    } on Object {
+      return const SyncThreeWayMergeResult.aborted('分期扩展配置格式异常，需人工确认');
+    }
+    if (lSchedule.length != bSchedule.length ||
+        rSchedule.length != bSchedule.length) {
+      continue;
+    }
+
+    final bPeriods = bSchedule.length;
+    final bPosted = <int>{
+      ...parseCreditedPeriods(
+        _asNullableString(bInst['credited']),
+        maxPeriod: bPeriods,
+      ),
+      ...?baseLiveInstPeriods[iid],
+    };
+    final lCredited = parseCreditedPeriods(
+      _asNullableString(lInst['credited']),
+      maxPeriod: bPeriods,
+    ).toSet();
+    final rCredited = parseCreditedPeriods(
+      _asNullableString(rInst['credited']),
+      maxPeriod: bPeriods,
+    ).toSet();
+
+    for (var p = 1; p <= bPeriods; p++) {
+      final key = '$iid-$p';
+      final lChanged = periodPlanChanged(bSchedule[p - 1], lSchedule[p - 1]);
+      final rChanged = periodPlanChanged(bSchedule[p - 1], rSchedule[p - 1]);
+      final rNewlyPosted =
+          (!bPosted.contains(p) && rCredited.contains(p)) ||
+          remoteInstBundles.containsKey(key);
+      final lNewlyPosted =
+          (!bPosted.contains(p) && lCredited.contains(p)) ||
+          localInstBundles.containsKey(key);
+
+      if ((lChanged && rNewlyPosted) || (rChanged && lNewlyPosted)) {
+        return const SyncThreeWayMergeResult.aborted(
+          '分期期次手工调整与另一端并发入账冲突，需人工确认',
+        );
+      }
+    }
+
+    final lExiChanged =
+        _asNullableString(lInst['exi']) != _asNullableString(bInst['exi']);
+    final rExiChanged =
+        _asNullableString(rInst['exi']) != _asNullableString(bInst['exi']);
+    final effectiveSchedule = (lExiChanged && !rExiChanged)
+        ? lSchedule
+        : ((rExiChanged && !lExiChanged) ? rSchedule : bSchedule);
+
+    for (var p = 1; p <= bPeriods; p++) {
+      final key = '$iid-$p';
+      final expected = effectiveSchedule[p - 1];
+      final lb = localInstBundles[key];
+      if (lb != null &&
+          (lb.principalMinor != expected.principalMinor ||
+              lb.feeMinor != expected.feeMinor)) {
+        return const SyncThreeWayMergeResult.aborted(
+          '分期期次手工调整与另一端并发入账冲突，需人工确认',
+        );
+      }
+      final rb = remoteInstBundles[key];
+      if (rb != null &&
+          (rb.principalMinor != expected.principalMinor ||
+              rb.feeMinor != expected.feeMinor)) {
+        return const SyncThreeWayMergeResult.aborted(
+          '分期期次手工调整与另一端并发入账冲突，需人工确认',
+        );
+      }
+    }
+  }
+
   // --------------------------------------------------------------------------
   // Step A3: Deduplicate scheduled auto-savings check-ins, while preserving
   // free-plan (`plan_type == 3`) manual multiple deposits via leaf re-keying.
@@ -2420,6 +2555,7 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
         remainderIn: remainderIn,
         startDateMs: startDateMs,
         creditedPeriods: creditedUnion,
+        extra: extra,
       );
       final progress = computeInstallmentProgress(
         schedule: schedule,
@@ -2427,6 +2563,7 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
         chargeMinor: chargeMinor,
         startDateMs: startDateMs,
         currentNextPeriod: 1,
+        extra: extra,
       );
       final effectiveLiability = computeEffectiveLiveInstallmentLiability(
         installmentId: iid,

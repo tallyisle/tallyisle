@@ -73,6 +73,52 @@ abstract final class InstallmentPeriodState {
 
 const _corruptExtra = Failure(FailureCode.corruptData, '分期附加信息格式损坏');
 
+final BigInt _maxInstallmentPeriodMinor = BigInt.parse('8888888888800');
+
+/// Manual per-period override stored in `installment.exi['ov']['<period>']`
+/// (`docs/modules/installment.md` R8, `docs/reference/data-contract.md` §2.3).
+final class InstallmentPeriodOverride {
+  const InstallmentPeriodOverride({
+    this.principalMinor,
+    this.feeMinor,
+    this.plannedDateMs,
+  });
+
+  final BigInt? principalMinor;
+  final BigInt? feeMinor;
+  final int? plannedDateMs;
+
+  bool get isEmpty =>
+      principalMinor == null && feeMinor == null && plannedDateMs == null;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    if (principalMinor != null) 'p': principalMinor!.toString(),
+    if (feeMinor != null) 'f': feeMinor!.toString(),
+    if (plannedDateMs != null) 'd': plannedDateMs,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is InstallmentPeriodOverride &&
+          other.principalMinor == principalMinor &&
+          other.feeMinor == feeMinor &&
+          other.plannedDateMs == plannedDateMs);
+
+  @override
+  int get hashCode => Object.hash(principalMinor, feeMinor, plannedDateMs);
+
+  @override
+  String toString() =>
+      'InstallmentPeriodOverride(p: $principalMinor, f: $feeMinor, d: $plannedDateMs)';
+}
+
+/// Normalizes [epochMs] to local calendar midnight (`00:00:00.000`).
+int normalizeInstallmentLocalDayMs(int epochMs) {
+  final dt = DateTime.fromMillisecondsSinceEpoch(epochMs);
+  return DateTime(dt.year, dt.month, dt.day).millisecondsSinceEpoch;
+}
+
 /// Typed view of `installment.exi` JSON. Unknown keys are preserved on rewrite.
 final class InstallmentExtra {
   InstallmentExtra([Map<String, Object?>? raw]) : raw = {...?raw};
@@ -87,7 +133,12 @@ final class InstallmentExtra {
       throw _corruptExtra;
     }
     if (decoded is! Map<String, Object?>) throw _corruptExtra;
-    return InstallmentExtra(decoded);
+    final extra = InstallmentExtra(decoded);
+    if (decoded.containsKey('ov')) {
+      // Eagerly validate `ov` schema & non-negative bounds at parse boundary.
+      extra.periodOverrides;
+    }
+    return extra;
   }
 
   String? encode() => raw.isEmpty ? null : jsonEncode(raw);
@@ -204,6 +255,74 @@ final class InstallmentExtra {
       final sorted = periods.where((p) => p > 0).toSet().toList()..sort();
       raw['settled_merged_periods'] = sorted;
     }
+  }
+
+  /// Manual per-period overrides (`ov`: `{"<1-based period>": {"p", "f", "d"}}`,
+  /// `docs/modules/installment.md` R8).
+  Map<int, InstallmentPeriodOverride> get periodOverrides {
+    final v = raw['ov'];
+    if (v == null) return const <int, InstallmentPeriodOverride>{};
+    if (v is! Map) throw _corruptExtra;
+
+    BigInt? parseOvMinor(Object? field) {
+      if (field == null) return null;
+      if (field is String) {
+        final s = field.trim();
+        if (!RegExp(r'^[0-9]+$').hasMatch(s)) throw _corruptExtra;
+        return BigInt.parse(s);
+      }
+      if (field is int && field >= 0) return BigInt.from(field);
+      throw _corruptExtra;
+    }
+
+    int? parseOvDate(Object? field) {
+      if (field == null) return null;
+      if (field is int && field.abs() <= 8640000000000000) return field;
+      throw _corruptExtra;
+    }
+
+    final parsed = <int, InstallmentPeriodOverride>{};
+    for (final entry in v.entries) {
+      final k = entry.key;
+      final val = entry.value;
+      if (k is! String || !RegExp(r'^[1-9][0-9]*$').hasMatch(k)) {
+        throw _corruptExtra;
+      }
+      final period = int.tryParse(k);
+      if (period == null || period < 1) throw _corruptExtra;
+      if (val is! Map) throw _corruptExtra;
+      final ov = InstallmentPeriodOverride(
+        principalMinor: parseOvMinor(val['p']),
+        feeMinor: parseOvMinor(val['f']),
+        plannedDateMs: parseOvDate(val['d']),
+      );
+      if (!ov.isEmpty) {
+        parsed[period] = ov;
+      }
+    }
+    if (parsed.isEmpty) return const <int, InstallmentPeriodOverride>{};
+    final sortedKeys = parsed.keys.toList()..sort();
+    return Map<int, InstallmentPeriodOverride>.unmodifiable({
+      for (final k in sortedKeys) k: parsed[k]!,
+    });
+  }
+
+  set periodOverrides(Map<int, InstallmentPeriodOverride>? overrides) {
+    if (overrides == null || overrides.isEmpty) {
+      raw.remove('ov');
+      return;
+    }
+    final filteredKeys = <int>[
+      for (final entry in overrides.entries)
+        if (entry.key >= 1 && !entry.value.isEmpty) entry.key,
+    ]..sort();
+    if (filteredKeys.isEmpty) {
+      raw.remove('ov');
+      return;
+    }
+    raw['ov'] = <String, Object?>{
+      for (final k in filteredKeys) '$k': overrides[k]!.toJson(),
+    };
   }
 }
 
@@ -445,7 +564,7 @@ bool isPeriodDueOnOrBefore({required int plannedDateMs, required int nowMs}) {
   return !pDay.isAfter(nDay);
 }
 
-/// One period row in an installment repayment schedule (`docs/modules/installment.md` R2).
+/// One period row in an installment repayment schedule (`docs/modules/installment.md` R2, R8).
 final class InstallmentPeriodItem {
   const InstallmentPeriodItem({
     required this.installmentId,
@@ -454,7 +573,12 @@ final class InstallmentPeriodItem {
     required this.principalMinor,
     required this.feeMinor,
     required this.state,
-  });
+    int? defaultPlannedDateMs,
+    BigInt? defaultPrincipalMinor,
+    BigInt? defaultFeeMinor,
+  }) : defaultPlannedDateMs = defaultPlannedDateMs ?? plannedDateMs,
+       defaultPrincipalMinor = defaultPrincipalMinor ?? principalMinor,
+       defaultFeeMinor = defaultFeeMinor ?? feeMinor;
 
   final int installmentId;
 
@@ -464,15 +588,29 @@ final class InstallmentPeriodItem {
   final BigInt principalMinor;
   final BigInt feeMinor;
 
+  /// Formula baseline values prior to manual `exi.ov` overrides (R1/R2).
+  final int defaultPlannedDateMs;
+  final BigInt defaultPrincipalMinor;
+  final BigInt defaultFeeMinor;
+
   /// `0` = credited (`InstallmentPeriodState.credited`), `1` = pending.
   final int state;
 
   BigInt get totalMinor => principalMinor + feeMinor;
   bool get isCredited => state == InstallmentPeriodState.credited;
   String get recordKey => formatInstallmentRecordKey(installmentId, period);
+
+  bool get isPrincipalOverridden => principalMinor != defaultPrincipalMinor;
+  bool get isFeeOverridden => feeMinor != defaultFeeMinor;
+  bool get isDateOverridden => plannedDateMs != defaultPlannedDateMs;
+  bool get isOverridden =>
+      isPrincipalOverridden || isFeeOverridden || isDateOverridden;
 }
 
 /// Builds the full `1..periods` schedule with exact principal & fee conservation.
+///
+/// When [extra] is supplied, applies any manual per-period overrides from
+/// `extra.periodOverrides` (`docs/modules/installment.md` R8).
 List<InstallmentPeriodItem> buildInstallmentSchedule({
   required int installmentId,
   required BigInt principalMinor,
@@ -483,6 +621,7 @@ List<InstallmentPeriodItem> buildInstallmentSchedule({
   required int remainderIn,
   required int startDateMs,
   Iterable<int> creditedPeriods = const [],
+  InstallmentExtra? extra,
 }) {
   if (periods < 1) {
     throw const Failure(FailureCode.validation, '分期期数须大于 0');
@@ -518,28 +657,44 @@ List<InstallmentPeriodItem> buildInstallmentSchedule({
     for (final p in creditedPeriods)
       if (p >= 1 && p <= periods) p,
   };
+  final overrides =
+      extra?.periodOverrides ?? const <int, InstallmentPeriodOverride>{};
 
   return List<InstallmentPeriodItem>.unmodifiable([
     for (var i = 0; i < periods; i++)
-      InstallmentPeriodItem(
-        installmentId: installmentId,
-        period: i + 1,
-        plannedDateMs: installmentPeriodDateMs(startDateMs, i + 1),
-        principalMinor: principalAlloc[i],
-        feeMinor: feeAlloc[i],
-        state: creditedSet.contains(i + 1)
-            ? InstallmentPeriodState.credited
-            : InstallmentPeriodState.pending,
-      ),
+      () {
+        final p = i + 1;
+        final baseDateMs = installmentPeriodDateMs(startDateMs, p);
+        final basePrincipal = principalAlloc[i];
+        final baseFee = feeAlloc[i];
+        final ov = overrides[p];
+        final effectiveDateMs = ov?.plannedDateMs != null
+            ? normalizeInstallmentLocalDayMs(ov!.plannedDateMs!)
+            : baseDateMs;
+        return InstallmentPeriodItem(
+          installmentId: installmentId,
+          period: p,
+          plannedDateMs: effectiveDateMs,
+          principalMinor: ov?.principalMinor ?? basePrincipal,
+          feeMinor: ov?.feeMinor ?? baseFee,
+          defaultPlannedDateMs: baseDateMs,
+          defaultPrincipalMinor: basePrincipal,
+          defaultFeeMinor: baseFee,
+          state: creditedSet.contains(p)
+              ? InstallmentPeriodState.credited
+              : InstallmentPeriodState.pending,
+        );
+      }(),
   ]);
 }
 
-/// Advances `next_period` along the contiguous credited range (`docs/modules/installment.md` R2).
+/// Advances `next_period` along the contiguous credited range (`docs/modules/installment.md` R2, R8).
 ({int nextPeriod, int nextPeriodDateMs, bool isFinished}) advanceNextPeriod({
   required int currentNextPeriod,
   required int periods,
   required Iterable<int> creditedPeriods,
   required int startDateMs,
+  InstallmentExtra? extra,
 }) {
   final creditedSet = <int>{
     for (final p in creditedPeriods)
@@ -550,9 +705,15 @@ List<InstallmentPeriodItem> buildInstallmentSchedule({
     next++;
   }
   if (next > periods + 1) next = periods + 1;
+  final ovDateMs = next <= periods
+      ? extra?.periodOverrides[next]?.plannedDateMs
+      : null;
+  final nextDateMs = ovDateMs != null
+      ? normalizeInstallmentLocalDayMs(ovDateMs)
+      : installmentPeriodDateMs(startDateMs, next);
   return (
     nextPeriod: next,
-    nextPeriodDateMs: installmentPeriodDateMs(startDateMs, next),
+    nextPeriodDateMs: nextDateMs,
     isFinished: next > periods,
   );
 }
@@ -586,13 +747,14 @@ final class InstallmentProgress {
   bool get isFinished => nextPeriod > periods;
 }
 
-/// Computes remaining principal/fee and next cursor from [schedule] (`docs/modules/installment.md` R2).
+/// Computes remaining principal/fee and next cursor from [schedule] (`docs/modules/installment.md` R2, R8).
 InstallmentProgress computeInstallmentProgress({
   required List<InstallmentPeriodItem> schedule,
   required BigInt principalMinor,
   required BigInt chargeMinor,
   required int startDateMs,
   int currentNextPeriod = 1,
+  InstallmentExtra? extra,
 }) {
   final periods = schedule.length;
   var creditedPrincipal = BigInt.zero;
@@ -612,7 +774,14 @@ InstallmentProgress computeInstallmentProgress({
     periods: periods,
     creditedPeriods: creditedList,
     startDateMs: startDateMs,
+    extra: extra,
   );
+  final effectiveNextDateMs =
+      (!cursor.isFinished &&
+          cursor.nextPeriod >= 1 &&
+          cursor.nextPeriod <= periods)
+      ? schedule[cursor.nextPeriod - 1].plannedDateMs
+      : cursor.nextPeriodDateMs;
 
   return InstallmentProgress(
     periods: periods,
@@ -622,7 +791,7 @@ InstallmentProgress computeInstallmentProgress({
     remainingPrincipalMinor: principalMinor - creditedPrincipal,
     remainingFeeMinor: chargeMinor - creditedFee,
     nextPeriod: cursor.nextPeriod,
-    nextPeriodDateMs: cursor.nextPeriodDateMs,
+    nextPeriodDateMs: effectiveNextDateMs,
   );
 }
 
@@ -743,6 +912,7 @@ computeEffectiveLiveInstallmentLiability({
     remainderIn: remainderIn,
     startDateMs: startDateMs,
     creditedPeriods: effectiveCredited,
+    extra: extra,
   );
   final progress = computeInstallmentProgress(
     schedule: schedule,
@@ -750,6 +920,7 @@ computeEffectiveLiveInstallmentLiability({
     chargeMinor: chargeMinor,
     startDateMs: startDateMs,
     currentNextPeriod: 1,
+    extra: extra,
   );
 
   if (extra.settledEarly && sp == null) {
@@ -779,5 +950,658 @@ computeEffectiveLiveInstallmentLiability({
     remainingFeeMinor: remFee,
     remainingTotalMinor: remPrincipal + remFee,
     isFinished: finished,
+  );
+}
+
+DateTime _localDayFromMs(int epochMs) {
+  final dt = DateTime.fromMillisecondsSinceEpoch(epochMs);
+  return DateTime(dt.year, dt.month, dt.day);
+}
+
+String _fmtIsoDate(DateTime d) =>
+    '${d.year.toString().padLeft(4, '0')}-'
+    '${d.month.toString().padLeft(2, '0')}-'
+    '${d.day.toString().padLeft(2, '0')}';
+
+/// Computes the inclusive allowed local calendar date range `[minDate, maxDate]`
+/// for 1-based [period] so adjacent periods never invert (`date(k-1) <= date(k) <= date(k+1)`,
+/// `docs/modules/installment.md` R8).
+({DateTime minDate, DateTime maxDate})
+computeInstallmentPeriodAllowedDateRange({
+  required List<InstallmentPeriodItem> schedule,
+  required int period,
+}) {
+  if (period < 1 || period > schedule.length) {
+    throw const Failure(FailureCode.validation, '期号超出有效范围');
+  }
+  final rawMin = period > 1
+      ? _localDayFromMs(schedule[period - 2].plannedDateMs)
+      : DateTime(2000, 1, 1);
+  final rawMax = period < schedule.length
+      ? _localDayFromMs(schedule[period].plannedDateMs)
+      : DateTime(2100, 12, 31);
+  final minDate = rawMin.isBefore(DateTime(2000, 1, 1))
+      ? DateTime(2000, 1, 1)
+      : rawMin;
+  final maxDate = rawMax.isBefore(minDate) ? minDate : rawMax;
+  return (minDate: minDate, maxDate: maxDate);
+}
+
+/// Result produced by [applyInstallmentPeriodOverride],
+/// [resetSingleInstallmentPeriodOverride], and
+/// [resetAllUncreditedInstallmentOverrides].
+typedef InstallmentPeriodOverrideResult = ({
+  InstallmentExtra extra,
+  List<InstallmentPeriodItem> schedule,
+  InstallmentProgress progress,
+  int? absorberPeriod,
+  BigInt? absorberOldPrincipalMinor,
+  BigInt? absorberNewPrincipalMinor,
+  BigInt? absorberOldFeeMinor,
+  BigInt? absorberNewFeeMinor,
+});
+
+InstallmentExtra _buildCanonicalOverrideExtra({
+  required InstallmentExtra sourceExtra,
+  required List<InstallmentPeriodItem> baseSchedule,
+  required List<BigInt> principals,
+  required List<BigInt> fees,
+  required List<int> plannedDatesMs,
+}) {
+  final nextExtra = InstallmentExtra(sourceExtra.raw);
+  final overrides = <int, InstallmentPeriodOverride>{};
+  for (var i = 0; i < baseSchedule.length; i++) {
+    final base = baseSchedule[i];
+    final pVal = principals[i] != base.defaultPrincipalMinor
+        ? principals[i]
+        : null;
+    final fVal = fees[i] != base.defaultFeeMinor ? fees[i] : null;
+    final normDate = normalizeInstallmentLocalDayMs(plannedDatesMs[i]);
+    final dVal = normDate != base.defaultPlannedDateMs ? normDate : null;
+    final ov = InstallmentPeriodOverride(
+      principalMinor: pVal,
+      feeMinor: fVal,
+      plannedDateMs: dVal,
+    );
+    if (!ov.isEmpty) {
+      overrides[i + 1] = ov;
+    }
+  }
+  nextExtra.periodOverrides = overrides;
+  return nextExtra;
+}
+
+void _assertScheduleConservation({
+  required List<InstallmentPeriodItem> schedule,
+  required BigInt principalMinor,
+  required BigInt chargeMinor,
+}) {
+  var sumP = BigInt.zero;
+  var sumF = BigInt.zero;
+  for (final item in schedule) {
+    sumP += item.principalMinor;
+    sumF += item.feeMinor;
+  }
+  if (sumP != principalMinor || sumF != chargeMinor) {
+    throw const Failure(FailureCode.validation, '调整后分期总本金或总手续费不守恒');
+  }
+}
+
+/// Applies a manual override `(newPrincipalMinor, newFeeMinor, newPlannedDateMs)`
+/// to uncredited [period] (`1..periods`), automatically absorbing any amount
+/// delta into the last remaining unlocked period while enforcing non-negative
+/// bounds and monotonic planned dates (`docs/modules/installment.md` R8).
+InstallmentPeriodOverrideResult applyInstallmentPeriodOverride({
+  required int installmentId,
+  required BigInt principalMinor,
+  required int periods,
+  required BigInt chargeMinor,
+  required int chargeWay,
+  required int calWay,
+  required int remainderIn,
+  required int startDateMs,
+  required Iterable<int> creditedPeriods,
+  Set<int> livePeriods = const <int>{},
+  required InstallmentExtra extra,
+  required int period,
+  required BigInt newPrincipalMinor,
+  required BigInt newFeeMinor,
+  required int newPlannedDateMs,
+  int currentNextPeriod = 1,
+}) {
+  if (extra.settledEarly) {
+    throw const Failure(FailureCode.validation, '分期已提前结清，无法调整期次计划');
+  }
+  if (period < 1 || period > periods) {
+    throw const Failure(FailureCode.validation, '期号超出有效范围');
+  }
+  final lockedSet = <int>{
+    for (final p in creditedPeriods)
+      if (p >= 1 && p <= periods) p,
+    for (final p in livePeriods)
+      if (p >= 1 && p <= periods) p,
+  };
+  if (lockedSet.contains(period)) {
+    throw Failure(FailureCode.validation, '第 $period 期已入账，无法调整计划');
+  }
+  if (newPrincipalMinor < BigInt.zero || newFeeMinor < BigInt.zero) {
+    throw const Failure(FailureCode.validation, '期次本金与手续费不能为负数');
+  }
+  if (newPrincipalMinor > _maxInstallmentPeriodMinor ||
+      newFeeMinor > _maxInstallmentPeriodMinor) {
+    throw const Failure(FailureCode.validation, '金额不能超过 88888888888.00');
+  }
+  if (chargeMinor <= BigInt.zero && newFeeMinor != BigInt.zero) {
+    throw const Failure(FailureCode.validation, '免手续费分期不能单独调增期次手续费');
+  }
+
+  final schedule = buildInstallmentSchedule(
+    installmentId: installmentId,
+    principalMinor: principalMinor,
+    periods: periods,
+    chargeMinor: chargeMinor,
+    chargeWay: chargeWay,
+    calWay: calWay,
+    remainderIn: remainderIn,
+    startDateMs: startDateMs,
+    creditedPeriods: creditedPeriods,
+    extra: extra,
+  );
+
+  final allowedRange = computeInstallmentPeriodAllowedDateRange(
+    schedule: schedule,
+    period: period,
+  );
+  final targetDay = _localDayFromMs(newPlannedDateMs);
+  if (targetDay.isBefore(allowedRange.minDate)) {
+    throw Failure(
+      FailureCode.validation,
+      period > 1
+          ? '第 $period 期计划日期不能早于第 ${period - 1} 期（${_fmtIsoDate(allowedRange.minDate)}）'
+          : '计划日期超出有效范围',
+    );
+  }
+  if (targetDay.isAfter(allowedRange.maxDate)) {
+    throw Failure(
+      FailureCode.validation,
+      period < periods
+          ? '第 $period 期计划日期不能晚于第 ${period + 1} 期（${_fmtIsoDate(allowedRange.maxDate)}）'
+          : '计划日期超出有效范围',
+    );
+  }
+
+  final cur = schedule[period - 1];
+  final deltaP = newPrincipalMinor - cur.principalMinor;
+  final deltaF = newFeeMinor - cur.feeMinor;
+
+  final otherUnlocked = <int>[
+    for (var p = 1; p <= periods; p++)
+      if (!lockedSet.contains(p) && p != period) p,
+  ];
+
+  final principals = <BigInt>[for (final it in schedule) it.principalMinor];
+  final fees = <BigInt>[for (final it in schedule) it.feeMinor];
+  final datesMs = <int>[for (final it in schedule) it.plannedDateMs];
+
+  datesMs[period - 1] = targetDay.millisecondsSinceEpoch;
+
+  int? absorberPeriod;
+  BigInt? absorberOldP;
+  BigInt? absorberNewP;
+  BigInt? absorberOldF;
+  BigInt? absorberNewF;
+
+  if (otherUnlocked.isEmpty) {
+    if (deltaP != BigInt.zero || deltaF != BigInt.zero) {
+      throw const Failure(
+        FailureCode.validation,
+        '仅剩最后 1 期未入账，为保持分期总额守恒本期金额不可调整',
+      );
+    }
+  } else {
+    final m = otherUnlocked.last;
+    final curM = schedule[m - 1];
+    absorberPeriod = m;
+    absorberOldP = curM.principalMinor;
+    absorberOldF = curM.feeMinor;
+    final nextPm = curM.principalMinor - deltaP;
+    final nextFm = curM.feeMinor - deltaF;
+
+    if (deltaP != BigInt.zero) {
+      if (nextPm < BigInt.zero) {
+        final maxAllowed = cur.principalMinor + curM.principalMinor;
+        final safeMax = maxAllowed > BigInt.zero ? maxAllowed : BigInt.zero;
+        throw Failure(
+          FailureCode.validation,
+          '调整后第 $m 期本金不能为负数（本期本金最高可调至 ${Money.minor(safeMax).decimal}）',
+        );
+      }
+      if (nextPm > _maxInstallmentPeriodMinor) {
+        throw const Failure(
+          FailureCode.validation,
+          '调整后吸收期本金不能超过 88888888888.00',
+        );
+      }
+      principals[period - 1] = newPrincipalMinor;
+      principals[m - 1] = nextPm;
+    }
+
+    if (deltaF != BigInt.zero) {
+      if (nextFm < BigInt.zero) {
+        final maxAllowed = cur.feeMinor + curM.feeMinor;
+        final safeMax = maxAllowed > BigInt.zero ? maxAllowed : BigInt.zero;
+        throw Failure(
+          FailureCode.validation,
+          '调整后第 $m 期手续费不能为负数（本期手续费最高可调至 ${Money.minor(safeMax).decimal}）',
+        );
+      }
+      if (nextFm > _maxInstallmentPeriodMinor) {
+        throw const Failure(
+          FailureCode.validation,
+          '调整后吸收期手续费不能超过 88888888888.00',
+        );
+      }
+      fees[period - 1] = newFeeMinor;
+      fees[m - 1] = nextFm;
+    }
+
+    absorberNewP = principals[m - 1];
+    absorberNewF = fees[m - 1];
+  }
+
+  final nextExtra = _buildCanonicalOverrideExtra(
+    sourceExtra: extra,
+    baseSchedule: schedule,
+    principals: principals,
+    fees: fees,
+    plannedDatesMs: datesMs,
+  );
+  final nextSchedule = buildInstallmentSchedule(
+    installmentId: installmentId,
+    principalMinor: principalMinor,
+    periods: periods,
+    chargeMinor: chargeMinor,
+    chargeWay: chargeWay,
+    calWay: calWay,
+    remainderIn: remainderIn,
+    startDateMs: startDateMs,
+    creditedPeriods: creditedPeriods,
+    extra: nextExtra,
+  );
+  _assertScheduleConservation(
+    schedule: nextSchedule,
+    principalMinor: principalMinor,
+    chargeMinor: chargeMinor,
+  );
+  final nextProgress = computeInstallmentProgress(
+    schedule: nextSchedule,
+    principalMinor: principalMinor,
+    chargeMinor: chargeMinor,
+    startDateMs: startDateMs,
+    currentNextPeriod: currentNextPeriod,
+    extra: nextExtra,
+  );
+
+  return (
+    extra: nextExtra,
+    schedule: nextSchedule,
+    progress: nextProgress,
+    absorberPeriod: absorberPeriod,
+    absorberOldPrincipalMinor: absorberOldP,
+    absorberNewPrincipalMinor: absorberNewP,
+    absorberOldFeeMinor: absorberOldF,
+    absorberNewFeeMinor: absorberNewF,
+  );
+}
+
+/// Resets uncredited [period] back to its R1/R2 default principal, fee, and
+/// clamped default planned date, returning any amount delta to the last
+/// remaining unlocked absorber period (`docs/modules/installment.md` R8).
+InstallmentPeriodOverrideResult resetSingleInstallmentPeriodOverride({
+  required int installmentId,
+  required BigInt principalMinor,
+  required int periods,
+  required BigInt chargeMinor,
+  required int chargeWay,
+  required int calWay,
+  required int remainderIn,
+  required int startDateMs,
+  required Iterable<int> creditedPeriods,
+  Set<int> livePeriods = const <int>{},
+  required InstallmentExtra extra,
+  required int period,
+  int currentNextPeriod = 1,
+}) {
+  if (extra.settledEarly) {
+    throw const Failure(FailureCode.validation, '分期已提前结清，无法调整期次计划');
+  }
+  if (period < 1 || period > periods) {
+    throw const Failure(FailureCode.validation, '期号超出有效范围');
+  }
+  final lockedSet = <int>{
+    for (final p in creditedPeriods)
+      if (p >= 1 && p <= periods) p,
+    for (final p in livePeriods)
+      if (p >= 1 && p <= periods) p,
+  };
+  if (lockedSet.contains(period)) {
+    throw Failure(FailureCode.validation, '第 $period 期已入账，无法恢复默认');
+  }
+
+  final schedule = buildInstallmentSchedule(
+    installmentId: installmentId,
+    principalMinor: principalMinor,
+    periods: periods,
+    chargeMinor: chargeMinor,
+    chargeWay: chargeWay,
+    calWay: calWay,
+    remainderIn: remainderIn,
+    startDateMs: startDateMs,
+    creditedPeriods: creditedPeriods,
+    extra: extra,
+  );
+  final cur = schedule[period - 1];
+  final allowedRange = computeInstallmentPeriodAllowedDateRange(
+    schedule: schedule,
+    period: period,
+  );
+  final baseDay = _localDayFromMs(cur.defaultPlannedDateMs);
+  final clampedDay = baseDay.isBefore(allowedRange.minDate)
+      ? allowedRange.minDate
+      : (baseDay.isAfter(allowedRange.maxDate)
+            ? allowedRange.maxDate
+            : baseDay);
+
+  final otherUnlocked = <int>[
+    for (var p = 1; p <= periods; p++)
+      if (!lockedSet.contains(p) && p != period) p,
+  ];
+  final deltaP = cur.defaultPrincipalMinor - cur.principalMinor;
+  final deltaF = cur.defaultFeeMinor - cur.feeMinor;
+  if (otherUnlocked.isEmpty &&
+      (deltaP != BigInt.zero || deltaF != BigInt.zero)) {
+    throw const Failure(
+      FailureCode.validation,
+      '前序微调期次已入账，仅剩最后 1 期未入账需保持总额守恒，本期金额不可恢复初始值',
+    );
+  }
+  if (otherUnlocked.isNotEmpty) {
+    final m = otherUnlocked.last;
+    final curM = schedule[m - 1];
+    if ((deltaP != BigInt.zero && curM.principalMinor - deltaP < BigInt.zero) ||
+        (deltaF != BigInt.zero && curM.feeMinor - deltaF < BigInt.zero)) {
+      throw Failure(
+        FailureCode.validation,
+        '恢复本期默认将导致第 $m 期金额为负，请先调整或使用“全部恢复默认”',
+      );
+    }
+  }
+
+  return applyInstallmentPeriodOverride(
+    installmentId: installmentId,
+    principalMinor: principalMinor,
+    periods: periods,
+    chargeMinor: chargeMinor,
+    chargeWay: chargeWay,
+    calWay: calWay,
+    remainderIn: remainderIn,
+    startDateMs: startDateMs,
+    creditedPeriods: creditedPeriods,
+    livePeriods: livePeriods,
+    extra: extra,
+    period: period,
+    newPrincipalMinor: cur.defaultPrincipalMinor >= BigInt.zero
+        ? cur.defaultPrincipalMinor
+        : BigInt.zero,
+    newFeeMinor: cur.defaultFeeMinor >= BigInt.zero
+        ? cur.defaultFeeMinor
+        : BigInt.zero,
+    newPlannedDateMs: clampedDay.millisecondsSinceEpoch,
+    currentNextPeriod: currentNextPeriod,
+  );
+}
+
+List<BigInt> _reallocateNonNegativePool({
+  required BigInt poolMinor,
+  required int count,
+  required int calWay,
+  required int remainderIn,
+  int chargeWay = InstallmentChargeWay.perPeriod,
+}) {
+  if (count <= 0) return const <BigInt>[];
+  if (poolMinor <= BigInt.zero) {
+    return List<BigInt>.filled(count, BigInt.zero);
+  }
+  if (chargeWay == InstallmentChargeWay.firstPeriod) {
+    final out = List<BigInt>.filled(count, BigInt.zero);
+    out[0] = poolMinor;
+    return out;
+  }
+  if (chargeWay == InstallmentChargeWay.lastPeriod) {
+    final out = List<BigInt>.filled(count, BigInt.zero);
+    out[count - 1] = poolMinor;
+    return out;
+  }
+  final primary = allocateAcrossPeriods(
+    totalMinor: poolMinor,
+    periods: count,
+    calWay: calWay,
+    remainderIn: remainderIn,
+  ).amountsMinor;
+  if (primary.every((v) => v >= BigInt.zero)) {
+    return primary;
+  }
+  return allocateAcrossPeriods(
+    totalMinor: poolMinor,
+    periods: count,
+    calWay: InstallmentCalWay.floor2,
+    remainderIn: remainderIn,
+  ).amountsMinor;
+}
+
+/// Resets all uncredited (unlocked) periods back to R1/R2 default schedule
+/// while keeping every locked period (`credited ∪ livePeriods`) intact and
+/// strictly conserving total `principalMinor` and `chargeMinor`
+/// (`docs/modules/installment.md` R8).
+InstallmentPeriodOverrideResult resetAllUncreditedInstallmentOverrides({
+  required int installmentId,
+  required BigInt principalMinor,
+  required int periods,
+  required BigInt chargeMinor,
+  required int chargeWay,
+  required int calWay,
+  required int remainderIn,
+  required int startDateMs,
+  required Iterable<int> creditedPeriods,
+  Set<int> livePeriods = const <int>{},
+  required InstallmentExtra extra,
+  int currentNextPeriod = 1,
+}) {
+  if (extra.settledEarly) {
+    throw const Failure(FailureCode.validation, '分期已提前结清，无法恢复默认');
+  }
+  final lockedSet = <int>{
+    for (final p in creditedPeriods)
+      if (p >= 1 && p <= periods) p,
+    for (final p in livePeriods)
+      if (p >= 1 && p <= periods) p,
+  };
+  final unlocked = <int>[
+    for (var p = 1; p <= periods; p++)
+      if (!lockedSet.contains(p)) p,
+  ];
+  if (unlocked.isEmpty) {
+    throw const Failure(FailureCode.validation, '当前无待入账期次可恢复默认');
+  }
+
+  final schedule = buildInstallmentSchedule(
+    installmentId: installmentId,
+    principalMinor: principalMinor,
+    periods: periods,
+    chargeMinor: chargeMinor,
+    chargeWay: chargeWay,
+    calWay: calWay,
+    remainderIn: remainderIn,
+    startDateMs: startDateMs,
+    creditedPeriods: creditedPeriods,
+    extra: extra,
+  );
+
+  final principals = List<BigInt>.filled(periods, BigInt.zero);
+  final fees = List<BigInt>.filled(periods, BigInt.zero);
+  final datesMs = List<int>.filled(periods, 0);
+
+  var lockedP = BigInt.zero;
+  var lockedF = BigInt.zero;
+  var lockedBaseP = BigInt.zero;
+  var lockedBaseF = BigInt.zero;
+
+  for (var i = 0; i < periods; i++) {
+    final p = i + 1;
+    final item = schedule[i];
+    if (lockedSet.contains(p)) {
+      principals[i] = item.principalMinor;
+      fees[i] = item.feeMinor;
+      datesMs[i] = item.plannedDateMs;
+      lockedP += item.principalMinor;
+      lockedF += item.feeMinor;
+      lockedBaseP += item.defaultPrincipalMinor;
+      lockedBaseF += item.defaultFeeMinor;
+    } else {
+      datesMs[i] = item.defaultPlannedDateMs;
+    }
+  }
+
+  final remP = principalMinor - lockedP;
+  final remF = chargeMinor - lockedF;
+  if (remP < BigInt.zero || remF < BigInt.zero) {
+    throw const Failure(FailureCode.validation, '历史已入账金额超出分期总额，无法自动恢复默认');
+  }
+
+  // 1. Principal conservation across unlocked periods.
+  if (lockedP == lockedBaseP) {
+    for (final u in unlocked) {
+      principals[u - 1] = schedule[u - 1].defaultPrincipalMinor;
+    }
+  } else {
+    var prefixBaseSum = BigInt.zero;
+    var prefixNonNeg = true;
+    for (var idx = 0; idx < unlocked.length - 1; idx++) {
+      final baseVal = schedule[unlocked[idx] - 1].defaultPrincipalMinor;
+      if (baseVal < BigInt.zero) prefixNonNeg = false;
+      prefixBaseSum += baseVal;
+    }
+    final lastAbsorbedP = remP - prefixBaseSum;
+    if (prefixNonNeg &&
+        lastAbsorbedP >= BigInt.zero &&
+        lastAbsorbedP <= _maxInstallmentPeriodMinor) {
+      for (var idx = 0; idx < unlocked.length - 1; idx++) {
+        final u = unlocked[idx];
+        principals[u - 1] = schedule[u - 1].defaultPrincipalMinor;
+      }
+      principals[unlocked.last - 1] = lastAbsorbedP;
+    } else {
+      final reallocated = _reallocateNonNegativePool(
+        poolMinor: remP,
+        count: unlocked.length,
+        calWay: calWay,
+        remainderIn: remainderIn,
+      );
+      for (var idx = 0; idx < unlocked.length; idx++) {
+        principals[unlocked[idx] - 1] = reallocated[idx];
+      }
+    }
+  }
+
+  // 2. Fee conservation across unlocked periods.
+  if (lockedF == lockedBaseF) {
+    for (final u in unlocked) {
+      fees[u - 1] = schedule[u - 1].defaultFeeMinor;
+    }
+  } else {
+    var prefixBaseSum = BigInt.zero;
+    var prefixNonNeg = true;
+    for (var idx = 0; idx < unlocked.length - 1; idx++) {
+      final baseVal = schedule[unlocked[idx] - 1].defaultFeeMinor;
+      if (baseVal < BigInt.zero) prefixNonNeg = false;
+      prefixBaseSum += baseVal;
+    }
+    final lastAbsorbedF = remF - prefixBaseSum;
+    if (prefixNonNeg &&
+        lastAbsorbedF >= BigInt.zero &&
+        lastAbsorbedF <= _maxInstallmentPeriodMinor) {
+      for (var idx = 0; idx < unlocked.length - 1; idx++) {
+        final u = unlocked[idx];
+        fees[u - 1] = schedule[u - 1].defaultFeeMinor;
+      }
+      fees[unlocked.last - 1] = lastAbsorbedF;
+    } else {
+      final reallocated = _reallocateNonNegativePool(
+        poolMinor: remF,
+        count: unlocked.length,
+        calWay: calWay,
+        remainderIn: remainderIn,
+        chargeWay: chargeWay,
+      );
+      for (var idx = 0; idx < unlocked.length; idx++) {
+        fees[unlocked[idx] - 1] = reallocated[idx];
+      }
+    }
+  }
+
+  // 3. Two-pass monotonic clamping of unlocked dates around locked dates.
+  for (var i = 1; i < periods; i++) {
+    if (!lockedSet.contains(i + 1) && datesMs[i] < datesMs[i - 1]) {
+      datesMs[i] = datesMs[i - 1];
+    }
+  }
+  for (var i = periods - 2; i >= 0; i--) {
+    if (!lockedSet.contains(i + 1) && datesMs[i] > datesMs[i + 1]) {
+      datesMs[i] = datesMs[i + 1];
+    }
+  }
+
+  final nextExtra = _buildCanonicalOverrideExtra(
+    sourceExtra: extra,
+    baseSchedule: schedule,
+    principals: principals,
+    fees: fees,
+    plannedDatesMs: datesMs,
+  );
+  final nextSchedule = buildInstallmentSchedule(
+    installmentId: installmentId,
+    principalMinor: principalMinor,
+    periods: periods,
+    chargeMinor: chargeMinor,
+    chargeWay: chargeWay,
+    calWay: calWay,
+    remainderIn: remainderIn,
+    startDateMs: startDateMs,
+    creditedPeriods: creditedPeriods,
+    extra: nextExtra,
+  );
+  _assertScheduleConservation(
+    schedule: nextSchedule,
+    principalMinor: principalMinor,
+    chargeMinor: chargeMinor,
+  );
+  final nextProgress = computeInstallmentProgress(
+    schedule: nextSchedule,
+    principalMinor: principalMinor,
+    chargeMinor: chargeMinor,
+    startDateMs: startDateMs,
+    currentNextPeriod: currentNextPeriod,
+    extra: nextExtra,
+  );
+
+  return (
+    extra: nextExtra,
+    schedule: nextSchedule,
+    progress: nextProgress,
+    absorberPeriod: null,
+    absorberOldPrincipalMinor: null,
+    absorberNewPrincipalMinor: null,
+    absorberOldFeeMinor: null,
+    absorberNewFeeMinor: null,
   );
 }

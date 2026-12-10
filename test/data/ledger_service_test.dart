@@ -6,13 +6,16 @@ import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/catalog/currency_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/db/seed.dart';
+import 'package:tallyisle/data/deposit/fixed_deposit_service.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/data/repo/ledger_queries.dart';
 import 'package:tallyisle/data/settings/data_health_service.dart';
 import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/ledger/record_relations.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/fixed_deposit.dart';
 import 'package:tallyisle/domain/rules/income_expense.dart';
+import 'package:tallyisle/domain/rules/reconciliation.dart';
 
 Money m(String s) => Money.parse(s);
 
@@ -836,6 +839,362 @@ void main() {
         await ledger.deleteRecord(commandId: cmd(), recordId: fxTx);
         expect(await balance(usdWallet), BigInt.from(50000));
         expect(await balance(credit), BigInt.from(-20000));
+      },
+    );
+  });
+
+  group('Standalone balance adjustment edit (core-ledger-flow.md R7)', () {
+    test(
+      'targetBalance & signedDelta edits, timestamp moves, idempotency, edit->delete equivalence, legacy asset_id normalization & fixed-deposit lock',
+      () async {
+        await db
+            .into(db.tags)
+            .insert(TagsCompanion.insert(tagId: 'tag-audit', name: '盘点'));
+
+        final bank = await account('招行储蓄卡', '1000.00');
+        final credit = await ledger.createAsset(
+          commandId: cmd(),
+          name: '招行信用卡',
+          type: AssetType.credit,
+          initial: m('0.00'),
+          limit: m('30000.00'),
+        );
+
+        // Timeline on bank:
+        // t=1000: expense 100.00 -> 900.00
+        // t=2000: adjustBalance to 950.00 (+50.00) -> 950.00
+        // t=3000: expense 200.00 -> 750.00
+        await ledger.saveRecord(
+          commandId: cmd(),
+          draft: RecordDraft(
+            type: RecordType.expense,
+            money: m('100.00'),
+            bookId: defaultBookId,
+            recordTime: 1000,
+            categoryId: 1,
+            assetId: bank,
+          ),
+        );
+        final adjId = (await ledger.adjustBalance(
+          commandId: cmd(),
+          assetId: bank,
+          target: m('950.00'),
+          bookId: defaultBookId,
+          recordTime: 2000,
+          remark: '初次对账',
+        ))!;
+        final exp2Id = await ledger.saveRecord(
+          commandId: cmd(),
+          draft: RecordDraft(
+            type: RecordType.expense,
+            money: m('200.00'),
+            bookId: defaultBookId,
+            recordTime: 3000,
+            categoryId: 1,
+            assetId: bank,
+          ),
+        );
+        expect(await balance(bank), BigInt.from(75000));
+
+        // Reject 0 delta (at t=2000, before-balance is 900.00 -> targetBalance 900.00 yields 0 delta)
+        await expectLater(
+          ledger.updateBalanceAdjustment(
+            commandId: cmd(),
+            recordId: adjId,
+            mode: BalanceAdjustEditMode.targetBalance,
+            targetBalance: m('900.00'),
+            recordTime: 2000,
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.validation,
+            ),
+          ),
+        );
+        await expectLater(
+          ledger.updateBalanceAdjustment(
+            commandId: cmd(),
+            recordId: adjId,
+            mode: BalanceAdjustEditMode.signedDelta,
+            signedDelta: m('0.00'),
+            recordTime: 2000,
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.validation,
+            ),
+          ),
+        );
+
+        // Reject calling updateBalanceAdjustment on ordinary non-type-4 record
+        await expectLater(
+          ledger.updateBalanceAdjustment(
+            commandId: cmd(),
+            recordId: exp2Id,
+            mode: BalanceAdjustEditMode.signedDelta,
+            signedDelta: m('50.00'),
+            recordTime: 3000,
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.validation,
+            ),
+          ),
+        );
+
+        // 1) Edit adjId in targetBalance mode AND move timestamp AFTER t=3000 to t=4000 with target = 1200.00!
+        // At t=4000, before-balance (without adjId) is 1000 - 100 - 200 = 700.00 -> newDiff = +500.00!
+        const idemCmd = 'idem-upd-adj-1';
+        final ret1 = await ledger.updateBalanceAdjustment(
+          commandId: idemCmd,
+          recordId: adjId,
+          mode: BalanceAdjustEditMode.targetBalance,
+          targetBalance: m('1200.00'),
+          recordTime: 4000,
+          remark: '挪到消费后盘点',
+          tagIds: const ['tag-audit'],
+        );
+        // Replay with identical commandId -> strict idempotency, zero double application!
+        final ret2 = await ledger.updateBalanceAdjustment(
+          commandId: idemCmd,
+          recordId: adjId,
+          mode: BalanceAdjustEditMode.targetBalance,
+          targetBalance: m('1200.00'),
+          recordTime: 4000,
+          remark: '挪到消费后盘点',
+          tagIds: const ['tag-audit'],
+        );
+        expect(ret1, adjId);
+        expect(ret2, adjId);
+        expect(await balance(bank), BigInt.from(120000));
+
+        // Replay same commandId with altered payload -> conflict
+        await expectLater(
+          ledger.updateBalanceAdjustment(
+            commandId: idemCmd,
+            recordId: adjId,
+            mode: BalanceAdjustEditMode.targetBalance,
+            targetBalance: m('1300.00'),
+            recordTime: 4000,
+            remark: '挪到消费后盘点',
+            tagIds: const ['tag-audit'],
+          ),
+          throwsA(
+            isA<Failure>().having((f) => f.code, 'code', FailureCode.conflict),
+          ),
+        );
+
+        final updatedAdj = (await queries.watchRecord(adjId).first)!;
+        expect(updatedAdj.moneyMinor, BigInt.from(50000));
+        expect(updatedAdj.recordTime, 4000);
+        expect(updatedAdj.remark, '挪到消费后盘点');
+        expect(updatedAdj.fromAssetId, bank);
+        expect(updatedAdj.assetId, noRef);
+        final linkedTags = await (db.select(
+          db.tagRecords,
+        )..where((t) => t.recordId.equals(adjId))).get();
+        expect(linkedTags.map((t) => t.tagId).toList(), ['tag-audit']);
+
+        // 2) Edit adjId in signedDelta mode to -80.00 at t=1500 -> bank becomes 700.00 - 80.00 = 620.00;
+        //    then delete adjId -> bank returns to exact 700.00 (identical to deleting original adjId directly)!
+        await ledger.updateBalanceAdjustment(
+          commandId: cmd(),
+          recordId: adjId,
+          mode: BalanceAdjustEditMode.signedDelta,
+          signedDelta: m('-80.00'),
+          recordTime: 1500,
+          remark: '改为扣减差额',
+          tagIds: const <String>[],
+        );
+        expect(await balance(bank), BigInt.from(62000));
+        expect(
+          await (db.select(
+            db.tagRecords,
+          )..where((t) => t.recordId.equals(adjId))).get(),
+          isEmpty,
+        );
+
+        await ledger.deleteRecord(commandId: cmd(), recordId: adjId);
+        expect(await balance(bank), BigInt.from(70000));
+
+        // 3) Credit card standalone adjustment + legacy `asset_id`-only row normalization
+        await db
+            .into(db.records)
+            .insert(
+              RecordsCompanion.insert(
+                recordId: 'legacy-cc-adj',
+                accountBookId: defaultBookId,
+                type: RecordType.balanceAdjust,
+                moneyMinor: BigInt.from(-20000), // -200.00 debt
+                recordTime: 1000,
+                assetId: Value(
+                  credit,
+                ), // legacy assetId instead of fromAssetId!
+                fromAssetId: const Value(noRef),
+              ),
+            );
+        await (db.update(db.assets)..where((t) => t.id.equals(credit))).write(
+          AssetsCompanion(balanceMinor: Value(BigInt.from(-20000))),
+        );
+        await ledger.saveRecord(
+          commandId: cmd(),
+          draft: RecordDraft(
+            type: RecordType.expense,
+            money: m('50.00'),
+            bookId: defaultBookId,
+            recordTime: 2000,
+            categoryId: 1,
+            assetId: credit,
+          ),
+        );
+        expect(await balance(credit), BigInt.from(-25000));
+
+        // Edit legacy-cc-adj at t=1000 to targetBalance -350.00 (debt 350.00) -> current becomes -400.00!
+        await ledger.updateBalanceAdjustment(
+          commandId: cmd(),
+          recordId: 'legacy-cc-adj',
+          mode: BalanceAdjustEditMode.targetBalance,
+          targetBalance: m('-350.00'),
+          recordTime: 1000,
+          remark: '补齐历史欠款',
+        );
+        expect(await balance(credit), BigInt.from(-40000));
+        final normCcAdj = (await queries.watchRecord('legacy-cc-adj').first)!;
+        expect(normCcAdj.fromAssetId, credit);
+        expect(normCcAdj.assetId, noRef);
+        expect(normCcAdj.moneyMinor, BigInt.from(-35000));
+
+        // 4) Fixed-deposit Mode B1 linked `adjust_record_id` MUST be locked against updateBalanceAdjustment!
+        await FixedDepositService(db).createDeposit(
+          commandId: cmd(),
+          draft: FixedDepositDraft(
+            targetAssetId: bank,
+            fromAssetId: noRef,
+            updateAssetBalance:
+                true, // Mode B1 creates linked type=4 adjust_record_id
+            principal: m('5000.00'),
+            annualRate: DecimalValue.parse('2.10'),
+            periodUnit: DepositPeriodUnit.year,
+            periodCount: 1,
+            depositDate: 5000,
+            bookId: defaultBookId,
+          ),
+        );
+        final bankRow = await (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(bank))).getSingle();
+        final fdItem = decodeFixedDepositList(bankRow.fixedDepositInfo).single;
+        expect(fdItem.adjustRecordId, isNotNull);
+
+        await expectLater(
+          ledger.updateBalanceAdjustment(
+            commandId: cmd(),
+            recordId: fdItem.adjustRecordId!,
+            mode: BalanceAdjustEditMode.signedDelta,
+            signedDelta: m('6000.00'),
+            recordTime: 5000,
+          ),
+          throwsA(isA<Failure>()),
+        );
+
+        final health = await DataHealthService(db).checkHealth();
+        expect(health.errorCount, 0);
+        expect(health.warningCount, 0);
+      },
+    );
+
+    test(
+      'Foreign-currency balanceAdjust: non-amount edit preserves historical curr.bm while amount edit recomputes signed billSnapshot and preserves loc/raw',
+      () async {
+        await CurrencyService(db).saveCurrency(
+          commandId: cmd(),
+          code: 'USD',
+          name: '美元',
+          symbol: r'$',
+          price: '7.20',
+        );
+        final usdAcc = await ledger.createAsset(
+          commandId: cmd(),
+          name: '美元账户',
+          currency: 'USD',
+          initial: Money.parse('100.00', currency: 'USD'),
+        );
+
+        // Adjust USD account from 100.00 -> 150.00 (+50.00 USD; bm = +360.00 CNY at 7.20)
+        final usdAdjId = (await ledger.adjustBalance(
+          commandId: cmd(),
+          assetId: usdAcc,
+          target: Money.parse('150.00', currency: 'USD'),
+          bookId: defaultBookId,
+          recordTime: 1000,
+          remark: '初始外币平账',
+        ))!;
+
+        // Attach `loc` & unknown custom key into extra_info to verify lossless preservation
+        final row0 = (await queries.watchRecord(usdAdjId).first)!;
+        final ex0 = RecordExtra.parse(row0.extraInfo)
+          ..raw['loc'] = <String, Object?>{'address': '上海陆家嘴'}
+          ..raw['custom_flag'] = 'keep_me';
+        await (db.update(db.records)..where((t) => t.recordId.equals(usdAdjId)))
+            .write(RecordsCompanion(extraInfo: Value(ex0.encode())));
+        expect(ex0.currency!.baseAmount, BigInt.from(36000));
+
+        // Change USD rate to 8.00 and edit ONLY timestamp & remark (newDiff == +50.00 == oldDiff)
+        await CurrencyService(db).saveCurrency(
+          commandId: cmd(),
+          code: 'USD',
+          name: '美元',
+          symbol: r'$',
+          price: '8.00',
+        );
+        await ledger.updateBalanceAdjustment(
+          commandId: cmd(),
+          recordId: usdAdjId,
+          mode: BalanceAdjustEditMode.signedDelta,
+          signedDelta: Money.parse('50.00', currency: 'USD'),
+          recordTime: 2000,
+          remark: '仅改时间不漂移汇率',
+        );
+        final exSameAmt = RecordExtra.parse(
+          (await queries.watchRecord(usdAdjId).first)!.extraInfo,
+        );
+        expect(exSameAmt.currency!.baseAmount, BigInt.from(36000));
+        expect((exSameAmt.raw['loc'] as Map?)?['address'], '上海陆家嘴');
+        expect(exSameAmt.raw['custom_flag'], 'keep_me');
+
+        // Now change signedDelta to -20.00 USD -> recomputes signed snapshot at 8.00 (-160.00 CNY) & preserves loc/raw!
+        await ledger.updateBalanceAdjustment(
+          commandId: cmd(),
+          recordId: usdAdjId,
+          mode: BalanceAdjustEditMode.signedDelta,
+          signedDelta: Money.parse('-20.00', currency: 'USD'),
+          recordTime: 2500,
+          remark: '改为负向平账',
+        );
+        expect(
+          await balance(usdAcc),
+          BigInt.from(8000),
+        ); // 100.00 - 20.00 = 80.00
+        final exNewAmt = RecordExtra.parse(
+          (await queries.watchRecord(usdAdjId).first)!.extraInfo,
+        );
+        expect(exNewAmt.currency!.sourceCode, 'USD');
+        expect(exNewAmt.currency!.sourceGross, BigInt.from(-2000));
+        expect(exNewAmt.currency!.assetCode, 'USD');
+        expect(exNewAmt.currency!.assetNet, BigInt.from(-2000));
+        expect(exNewAmt.currency!.baseAmount, BigInt.from(-16000));
+        expect((exNewAmt.raw['loc'] as Map?)?['address'], '上海陆家嘴');
+        expect(exNewAmt.raw['custom_flag'], 'keep_me');
+
+        final health = await DataHealthService(db).checkHealth();
+        expect(health.errorCount, 0);
+        expect(health.warningCount, 0);
       },
     );
   });

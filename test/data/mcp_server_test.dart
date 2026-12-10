@@ -4366,6 +4366,234 @@ void main() {
       }
     },
   );
+
+  test(
+    'MCP full_access update_record on standalone balanceAdjust (type=4): signed delta/time/remark/tags, validation guards, settled/hidden/fixed-deposit locks & *** privacy masking',
+    () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      final ledger = LedgerService(db);
+      await db
+          .into(db.tags)
+          .insert(TagsCompanion.insert(tagId: 't-recon', name: '对账'));
+
+      final bankA = await ledger.createAsset(
+        commandId: 'mcp-ba-a',
+        name: '主储蓄卡',
+        initial: Money.parse('1000.00'),
+      );
+      await ledger.createAsset(
+        commandId: 'mcp-ba-b',
+        name: '副储蓄卡',
+        initial: Money.parse('500.00'),
+      );
+
+      final adjId = (await ledger.adjustBalance(
+        commandId: 'mcp-ba-init',
+        assetId: bankA,
+        target: Money.parse('1050.00'), // +50.00
+        bookId: 1,
+        recordTime: DateTime(2026, 11, 10, 10, 0).millisecondsSinceEpoch,
+        remark: '首次平账',
+      ))!;
+
+      final expId = await ledger.saveRecord(
+        commandId: 'mcp-ba-exp',
+        draft: RecordDraft(
+          type: RecordType.expense,
+          money: Money.parse('30.00'),
+          bookId: 1,
+          recordTime: DateTime(2026, 11, 11, 12, 0).millisecondsSinceEpoch,
+          categoryId: 1,
+          assetId: bankA,
+          remark: '普通午餐',
+        ),
+      );
+
+      // Fixed-deposit Mode B1 linked type=4 record
+      await FixedDepositService(db).createDeposit(
+        commandId: 'mcp-ba-fd',
+        draft: FixedDepositDraft(
+          targetAssetId: bankA,
+          fromAssetId: noRef,
+          updateAssetBalance: true,
+          principal: Money.parse('2000.00'),
+          annualRate: DecimalValue.parse('2.00'),
+          periodUnit: DepositPeriodUnit.year,
+          periodCount: 1,
+          depositDate: DateTime(2026, 11, 12, 9, 0).millisecondsSinceEpoch,
+          bookId: 1,
+        ),
+      );
+      final bankARow0 = await (db.select(
+        db.assets,
+      )..where((t) => t.id.equals(bankA))).getSingle();
+      final fdAdjId = decodeFixedDepositList(
+        bankARow0.fixedDepositInfo,
+      ).single.adjustRecordId!;
+
+      final dispatcher = McpToolDispatcher(db);
+      var seq = 0;
+      Future<Map<String, Object?>> call(
+        Map<String, Object?> args, {
+        McpPermissionTier tier = McpPermissionTier.fullAccess,
+      }) async {
+        final rpc = await dispatcher.dispatchDecoded(<String, Object?>{
+          'jsonrpc': '2.0',
+          'id': 'ba-${seq++}',
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'update_record',
+            'arguments': args,
+          },
+        }, permissionTier: tier);
+        return rpc!['result']! as Map<String, Object?>;
+      }
+
+      // 1. readAppend tier cannot call update_record
+      final stdRes = await call(<String, Object?>{
+        'record_id': adjId,
+        'amount': '+100.00',
+      }, tier: McpPermissionTier.readAppend);
+      expect(stdRes['isError'], isTrue);
+
+      // 2. Positive signed "+150.00" & negative "-40.50" edits + remark-only edit
+      final okPos = await call(<String, Object?>{
+        'record_id': adjId,
+        'type': 'balance_adjust',
+        'from_asset': '主储蓄卡',
+        'amount': '+150.00',
+        'record_time': '2026-11-10 15:30:00',
+        'remark': 'MCP上调差额',
+        'tags': <String>['对账'],
+        'exclude_budget': true,
+        'exclude_ex_in': true,
+      });
+      expect(okPos['isError'], isFalse);
+      final posPayload = _decodeToolPayload(okPos);
+      expect(posPayload['updated'], isTrue);
+      expect(posPayload['money_minor'], '15000');
+      expect(posPayload['money_decimal'], '150.00');
+      // Balance: 1000 + 150 - 30 + 2000 = 3120.00
+      expect(
+        (await (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(bankA))).getSingle()).balanceMinor,
+        BigInt.from(312000),
+      );
+
+      final okNeg = await call(<String, Object?>{
+        'record_id': adjId,
+        'amount': '-40.50',
+      });
+      expect(okNeg['isError'], isFalse);
+      final negPayload = _decodeToolPayload(okNeg);
+      expect(negPayload['money_minor'], '-4050');
+      expect(negPayload['money_decimal'], '-40.50');
+      // Balance: 1000 - 40.50 - 30 + 2000 = 2929.50
+      expect(
+        (await (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(bankA))).getSingle()).balanceMinor,
+        BigInt.from(292950),
+      );
+
+      // Remark-only update preserves -40.50
+      final okRemarkOnly = await call(<String, Object?>{
+        'record_id': adjId,
+        'remark': '仅改平账备注',
+      });
+      expect(okRemarkOnly['isError'], isFalse);
+      expect(_decodeToolPayload(okRemarkOnly)['money_minor'], '-4050');
+
+      // 3. Invalid arguments & plan-lock guards
+      for (final (label, badArgs) in <(String, Map<String, Object?>)>[
+        ('zero amount 0.00', {'record_id': adjId, 'amount': '0.00'}),
+        ('zero amount -0.00', {'record_id': adjId, 'amount': '-0.00'}),
+        ('amount > max', {'record_id': adjId, 'amount': '-88888888889.00'}),
+        ('change type to expense', {'record_id': adjId, 'type': 'expense'}),
+        (
+          'convert ordinary expense to balance_adjust',
+          {'record_id': expId, 'type': 'balance_adjust'},
+        ),
+        ('switch account via asset', {'record_id': adjId, 'asset': '副储蓄卡'}),
+        (
+          'switch account via from_asset',
+          {'record_id': adjId, 'from_asset': '副储蓄卡'},
+        ),
+        ('pass category', {'record_id': adjId, 'category': '餐饮'}),
+        ('pass to_asset', {'record_id': adjId, 'to_asset': '副储蓄卡'}),
+        ('pass target_amount', {'record_id': adjId, 'target_amount': '100.00'}),
+        ('pass non-zero discount', {'record_id': adjId, 'discount': '5.00'}),
+        ('pass non-zero fee', {'record_id': adjId, 'fee': '1.00'}),
+        ('pass fee_from_target', {'record_id': adjId, 'fee_from_target': true}),
+        (
+          'fixed-deposit linked type=4 locked',
+          {'record_id': fdAdjId, 'amount': '2500.00'},
+        ),
+      ]) {
+        final res = await call(badArgs);
+        expect(res['isError'], isTrue, reason: label);
+      }
+
+      // 4. Settled account blocks amount change, allows non-amount remark edit
+      await ledger.setAssetStatus(
+        commandId: 'mcp-ba-settle',
+        assetId: bankA,
+        status: AssetStatus.settled,
+      );
+      expect(
+        (await call(<String, Object?>{
+          'record_id': adjId,
+          'amount': '100.00',
+        }))['isError'],
+        isTrue,
+      );
+      expect(
+        (await call(<String, Object?>{
+          'record_id': adjId,
+          'remark': '已结清仅改备注',
+        }))['isError'],
+        isFalse,
+      );
+
+      // 5. Hidden account blocks all mutations
+      await ledger.setAssetStatus(
+        commandId: 'mcp-ba-hide',
+        assetId: bankA,
+        status: AssetStatus.hidden,
+      );
+      expect(
+        (await call(<String, Object?>{
+          'record_id': adjId,
+          'remark': '隐藏账户偷改',
+        }))['isError'],
+        isTrue,
+      );
+
+      // Restore active & enable hideAssetMoney -> returns '***' masked payload!
+      await ledger.setAssetStatus(
+        commandId: 'mcp-ba-unhide',
+        assetId: bankA,
+        status: AssetStatus.active,
+      );
+      await AppSettingsService(db).saveSettings(
+        commandId: 'mcp-ba-mask',
+        settings: AppSettings.defaults.copyWith(hideAssetMoney: true),
+      );
+      final maskedRes = await call(<String, Object?>{
+        'record_id': adjId,
+        'amount': '+80.00',
+      });
+      expect(maskedRes['isError'], isFalse);
+      final maskedPayload = _decodeToolPayload(maskedRes);
+      expect(maskedPayload['money_decimal'], '***');
+      expect(maskedPayload['money_minor'], isNull);
+
+      expect((await DataHealthService(db).checkHealth()).isHealthy, isTrue);
+    },
+  );
 }
 
 final class _FailBothOnRebindBinding implements McpHttpBinding {

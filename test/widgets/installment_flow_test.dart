@@ -3,6 +3,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tallyisle/app/adaptive.dart';
 import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/db/database.dart';
@@ -661,6 +662,346 @@ void main() {
         hasLength(1),
       );
       await unmountApp(tester);
+    },
+  );
+
+  testWidgets(
+    'InstallmentDetailPage R8 period override sheet: mobile 360x640@1.35x & desktop 1280x800 full-card tap, in-place dateOnly picker, live absorber preview, 已调整 badge, single reset & post-credit reset-all',
+    (tester) async {
+      // 1. Mobile narrow viewport 360x640 @ 1.35x text scale (zero overflow, bottom sheet without CloseButton)
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final db = await openTestDb(tester);
+      late final int cardId;
+      late final int instId;
+      await tester.runAsync(() async {
+        cardId = await db
+            .into(db.assets)
+            .insert(
+              AssetsCompanion.insert(
+                name: '招商信用卡',
+                type: AssetType.credit,
+                balanceMinor: BigInt.zero,
+                initMoneyMinor: BigInt.from(3000000),
+                creditInfo: Value(
+                  (CreditInfo()
+                        ..billDay = 10
+                        ..repaymentDay = 28)
+                      .encode(),
+                ),
+                createDate: db.nowMs(),
+              ),
+            );
+        final svc = InstallmentService(db);
+        instId = await svc.createInstallment(
+          commandId: 'ui-ov-create',
+          draft: InstallmentDraft(
+            name: '镜头6期分期',
+            catId: 2,
+            principal: Money.parse('1000.00'),
+            periods: 6,
+            charge: Money.parse('31.00'),
+            chargeWay: InstallmentChargeWay.perPeriod,
+            calWay: InstallmentCalWay.halfUp2,
+            remainderIn: InstallmentRemainderIn.lastPeriod,
+            startDateMs: DateTime(2027, 3, 15).millisecondsSinceEpoch,
+            assetId: cardId,
+            bookId: 1,
+            principalCounted: true,
+            interestCounted: true,
+          ),
+        );
+        // Post period 1 first -> period 1 is locked, periods 2..6 are pending
+        await svc.postPeriod(commandId: 'ui-ov-p1', installmentId: instId);
+      });
+
+      Widget wrapMobile() => ProviderScope(
+        retry: (_, _) => null,
+        overrides: [databaseProvider.overrideWith((ref) async => db)],
+        child: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(360, 640),
+            textScaler: TextScaler.linear(1.35),
+          ),
+          child: DesktopAdaptiveScope(
+            isDesktop: false,
+            child: MaterialApp(
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: const TextScaler.linear(1.35)),
+                child: child!,
+              ),
+              home: InstallmentDetailPage(installmentId: instId),
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(wrapMobile());
+      try {
+        await settle(tester);
+
+        // Credited period 1 is NOT tappable for override, and header reset-all button is hidden
+        expect(find.byKey(const Key('period_card_tap_1')), findsNothing);
+        expect(
+          find.byKey(const Key('reset_all_period_overrides_button')),
+          findsNothing,
+        );
+
+        final detailScrollable = find
+            .descendant(
+              of: find.byKey(const Key('installment_detail_page')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+
+        // Scroll to period 2 card and tap its top-left header area -> opens mobile bottom sheet
+        final p2Card = find.byKey(const Key('period_card_tap_2'));
+        await tester.scrollUntilVisible(
+          p2Card,
+          180,
+          scrollable: detailScrollable,
+        );
+        await settle(tester);
+        await tester.tapAt(tester.getTopLeft(p2Card) + const Offset(24, 18));
+        await settle(tester);
+
+        expect(find.byKey(const Key('period_override_sheet')), findsOneWidget);
+        // Mobile bottom sheet has zero CloseButton ('x')
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('period_override_sheet')),
+            matching: find.byType(CloseButton),
+          ),
+          findsNothing,
+        );
+
+        // Tap date field -> switches IN-PLACE inside same modal to EmbeddedRecordDateTimePicker (zero stacked dialogs!)
+        await tester.tap(find.byKey(const Key('period_override_date_field')));
+        await settle(tester);
+        expect(
+          find.byKey(const Key('period_override_date_picker_panel')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('period_override_sheet')), findsNothing);
+        await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+        await settle(tester);
+        expect(find.byKey(const Key('period_override_sheet')), findsOneWidget);
+
+        // Enter invalid oversized principal -> save button disabled & linkage hint shows error
+        await tester.enterText(
+          find.byKey(const Key('period_override_principal_input')),
+          '9999.00',
+        );
+        await tester.pump();
+        expect(
+          tester
+              .widget<FilledButton>(
+                find.byKey(const Key('confirm_period_override_button')),
+              )
+              .onPressed,
+          isNull,
+        );
+        expect(find.textContaining('第 6 期本金不能为负数'), findsOneWidget);
+
+        // Enter valid override (180.00 principal, 6.00 fee) -> live absorber preview for period 6
+        await tester.enterText(
+          find.byKey(const Key('period_override_principal_input')),
+          '180.00',
+        );
+        await tester.enterText(
+          find.byKey(const Key('period_override_fee_input')),
+          '6.00',
+        );
+        await tester.pump();
+        expect(
+          find.textContaining(
+            '差额将自动计入第 6 期：本金 ¥166.65 → ¥153.32，手续费 ¥5.15 → ¥4.32',
+          ),
+          findsOneWidget,
+        );
+
+        final saveBtn = find.byKey(const Key('confirm_period_override_button'));
+        await tester.ensureVisible(saveBtn);
+        await tester.tap(saveBtn);
+        await settle(tester);
+
+        // Badge `已调整` shown on period 2, and header `全部恢复默认` button appears!
+        expect(
+          find.byKey(const Key('period_overridden_badge_2')),
+          findsOneWidget,
+        );
+
+        // Verify tapping `post_period_3` button opens post dialog rather than override sheet
+        final postP3Btn = find.byKey(const Key('post_period_3'));
+        await tester.scrollUntilVisible(
+          postP3Btn,
+          180,
+          scrollable: detailScrollable,
+        );
+        await settle(tester);
+        await tester.tap(postP3Btn);
+        await settle(tester);
+        expect(
+          find.byKey(const Key('confirm_post_period_button')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('period_override_sheet')), findsNothing);
+        await tester.tap(find.text('取消').last);
+        await settle(tester);
+
+        // 2. Desktop viewport 1280x800: centered dialog with CloseButton, single reset & reset-all flow
+        tester.view.physicalSize = const Size(1280, 800);
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [databaseProvider.overrideWith((ref) async => db)],
+            child: DesktopAdaptiveScope(
+              isDesktop: true,
+              child: MaterialApp(
+                home: InstallmentDetailPage(installmentId: instId),
+              ),
+            ),
+          ),
+        );
+        await settle(tester);
+
+        final desktopScrollable = find
+            .descendant(
+              of: find.byKey(const Key('installment_detail_page')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+
+        expect(
+          find.byKey(const Key('reset_all_period_overrides_button')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('period_overridden_badge_2')),
+          findsOneWidget,
+        );
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('period_item_6')),
+          180,
+          scrollable: desktopScrollable,
+        );
+        await settle(tester);
+        expect(
+          find.byKey(const Key('period_overridden_badge_6')),
+          findsOneWidget,
+        );
+
+        // Open period 2 override dialog on desktop -> has CloseButton & `恢复本期默认`
+        await tester.drag(desktopScrollable, const Offset(0, 600));
+        await settle(tester);
+        await tester.ensureVisible(p2Card);
+        await settle(tester);
+        await tester.tapAt(tester.getTopLeft(p2Card) + const Offset(24, 18));
+        await settle(tester);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('period_override_sheet')),
+            matching: find.byType(CloseButton),
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const Key('reset_single_period_override_button')),
+        );
+        await settle(tester);
+
+        expect(
+          find.byKey(const Key('period_overridden_badge_2')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('period_overridden_badge_6')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('reset_all_period_overrides_button')),
+          findsNothing,
+        );
+
+        // Re-override period 2 (180.00 / 6.00) & period 3 (170.00) via UI, post period 2, then trigger `全部恢复默认`!
+        await tester.ensureVisible(p2Card);
+        await tester.tapAt(tester.getTopLeft(p2Card) + const Offset(24, 18));
+        await settle(tester);
+        await tester.enterText(
+          find.byKey(const Key('period_override_principal_input')),
+          '180.00',
+        );
+        await tester.enterText(
+          find.byKey(const Key('period_override_fee_input')),
+          '6.00',
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const Key('confirm_period_override_button')),
+        );
+        await settle(tester);
+
+        final p3Card = find.byKey(const Key('period_card_tap_3'));
+        await tester.scrollUntilVisible(
+          p3Card,
+          180,
+          scrollable: desktopScrollable,
+        );
+        await settle(tester);
+        await tester.ensureVisible(p3Card);
+        await tester.tapAt(tester.getTopLeft(p3Card) + const Offset(24, 18));
+        await settle(tester);
+        await tester.enterText(
+          find.byKey(const Key('period_override_principal_input')),
+          '170.00',
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const Key('confirm_period_override_button')),
+        );
+        await settle(tester);
+
+        // Post period 2 via UI (`post_next_period_button`) -> period 2 is now locked at 180.00 / 6.00!
+        await tester.drag(desktopScrollable, const Offset(0, 600));
+        await settle(tester);
+        final postNextBtn = find.byKey(const Key('post_next_period_button'));
+        await tester.ensureVisible(postNextBtn);
+        await tester.tap(postNextBtn);
+        await settle(tester);
+        await tester.tap(find.byKey(const Key('confirm_post_period_button')));
+        await settle(tester);
+
+        final resetAllBtn = find.byKey(
+          const Key('reset_all_period_overrides_button'),
+        );
+        await tester.ensureVisible(resetAllBtn);
+        await tester.tap(resetAllBtn);
+        await settle(tester);
+        await tester.tap(find.widgetWithText(FilledButton, '恢复默认'));
+        await settle(tester);
+
+        // Period 3 badge cleared; period 6 retains absorbed adjustment from locked period 2 (`153.32`),
+        // and credit card total liability (balance + uncredited) stays exact -1031.00!
+        expect(
+          find.byKey(const Key('period_overridden_badge_3')),
+          findsNothing,
+        );
+        final finalCard = await tester.runAsync(
+          () => (db.select(
+            db.assets,
+          )..where((t) => t.id.equals(cardId))).getSingle(),
+        );
+        expect(
+          finalCard!.balanceMinor - uncreditedInstallment(finalCard.creditInfo),
+          BigInt.from(-103100),
+        );
+      } finally {
+        await unmountApp(tester);
+      }
     },
   );
 }

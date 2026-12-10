@@ -8,6 +8,7 @@ import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/installment/installment_service.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/data/repo/installment_queries.dart';
+import 'package:tallyisle/data/settings/data_health_service.dart';
 import 'package:tallyisle/domain/ledger/asset_json.dart';
 import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/model/codes.dart';
@@ -684,6 +685,229 @@ void main() {
           isA<Failure>().having((f) => f.code, 'code', FailureCode.conflict),
         ),
       );
+    },
+  );
+
+  test(
+    'R8 overridePeriod, resetPeriodOverride & resetAllUncreditedOverrides: idempotency, credit_info.inst sync, due catch-up, early settle & DataHealth',
+    () async {
+      var clock = DateTime(2026, 3, 1, 10, 0);
+      final db = AppDatabase(
+        NativeDatabase.memory(),
+        nowMs: () => clock.millisecondsSinceEpoch,
+      );
+      addTearDown(db.close);
+
+      final cardId = await insertAsset(
+        db,
+        name: '招商信用卡',
+        type: AssetType.credit,
+        balanceMinor: 0,
+        initMoneyMinor: 5000000,
+        creditInfo:
+            (CreditInfo()
+                  ..billDay = 10
+                  ..repaymentDay = 28)
+                .encode(),
+      );
+
+      final service = InstallmentService(db);
+      final queries = InstallmentQueries(db);
+      final healthSvc = DataHealthService(db);
+
+      // Create 6-period installment: 1000.00 principal + 31.00 fee (HALF_UP2, remainder in last period)
+      // Default schedule: [166.67*5, 166.65] principal, [5.17*5, 5.15] fee, start 2026-03-15
+      final instId = await service.createInstallment(
+        commandId: 'ov-create-1',
+        draft: InstallmentDraft(
+          name: '显示器分期',
+          catId: 2,
+          principal: Money.parse('1000.00'),
+          periods: 6,
+          charge: Money.parse('31.00'),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: DateTime(2026, 3, 15).millisecondsSinceEpoch,
+          assetId: cardId,
+          bookId: 1,
+          principalCounted: true,
+          interestCounted: true,
+        ),
+      );
+
+      // 1. Override period 1 planned date to 2026-03-20 (does NOT auto-post!) + idempotent replay & payload conflict check
+      final p1NewDate = DateTime(2026, 3, 20).millisecondsSinceEpoch;
+      await service.overridePeriod(
+        commandId: 'ov-p1-date',
+        installmentId: instId,
+        period: 1,
+        principal: Money.parse('166.67'),
+        fee: Money.parse('5.17'),
+        plannedDateMs: p1NewDate,
+      );
+      await service.overridePeriod(
+        commandId: 'ov-p1-date',
+        installmentId: instId,
+        period: 1,
+        principal: Money.parse('166.67'),
+        fee: Money.parse('5.17'),
+        plannedDateMs: p1NewDate,
+      );
+      await expectLater(
+        service.overridePeriod(
+          commandId: 'ov-p1-date',
+          installmentId: instId,
+          period: 1,
+          principal: Money.parse('170.00'),
+          fee: Money.parse('5.17'),
+          plannedDateMs: p1NewDate,
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.conflict),
+        ),
+      );
+
+      final rowAfterP1Date = (await queries.getInstallment(instId))!;
+      expect(rowAfterP1Date.nextPeriod, 1);
+      expect(rowAfterP1Date.nextPeriodDate, p1NewDate);
+      expect(await db.select(db.records).get(), isEmpty);
+
+      // 2. Override period 2 to 180.00 principal + 6.00 fee at 2026-04-20, and period 3 to 170.00 principal
+      await service.overridePeriod(
+        commandId: 'ov-p2-amt',
+        installmentId: instId,
+        period: 2,
+        principal: Money.parse('180.00'),
+        fee: Money.parse('6.00'),
+        plannedDateMs: DateTime(2026, 4, 20).millisecondsSinceEpoch,
+      );
+      await service.overridePeriod(
+        commandId: 'ov-p3-amt',
+        installmentId: instId,
+        period: 3,
+        principal: Money.parse('170.00'),
+        fee: Money.parse('5.17'),
+        plannedDateMs: DateTime(2026, 5, 15).millisecondsSinceEpoch,
+      );
+
+      // Total uncredited on credit card remains strictly 1031.00
+      final cardBeforePost = await (db.select(
+        db.assets,
+      )..where((t) => t.id.equals(cardId))).getSingle();
+      expect(uncreditedInstallment(cardBeforePost.creditInfo), m(103100));
+      expect((await healthSvc.checkHealth()).isHealthy, isTrue);
+
+      // Reset period 3 single override -> period 3 back to 166.67, period 6 absorbs only period 2's delta (153.32 / 4.32)
+      await service.resetPeriodOverride(
+        commandId: 'ov-reset-p3',
+        installmentId: instId,
+        period: 3,
+      );
+      var detail = (await queries.getInstallmentDetail(instId))!;
+      expect(detail.summary.schedule[2].principalMinor, m(16667));
+      expect(detail.summary.schedule[5].principalMinor, m(15332));
+      expect(detail.summary.schedule[5].feeMinor, m(432));
+
+      // 3. Advance clock to 2026-03-16 (original start date, BEFORE overridden 2026-03-20) -> 0 periods due!
+      clock = DateTime(2026, 3, 16, 10, 0);
+      expect((await service.runCatchUp(now: clock)).postedPeriodsCount, 0);
+
+      // Advance clock to 2026-04-20 -> periods 1 (Mar 20) & 2 (Apr 20, overridden 180.00 + 6.00) catch up automatically!
+      clock = DateTime(2026, 4, 20, 12, 0);
+      final cuRes = await service.runCatchUp(now: clock);
+      expect(cuRes.postedPeriodsCount, 2);
+
+      detail = (await queries.getInstallmentDetail(instId))!;
+      expect(detail.summary.progress.creditedPeriods, [1, 2]);
+      final p2Bills = detail.recordsForPeriod(2);
+      expect(
+        p2Bills.firstWhere((r) => r.type != RecordType.fee).moneyMinor,
+        m(18000),
+      );
+      expect(
+        p2Bills.firstWhere((r) => r.type == RecordType.fee).moneyMinor,
+        m(600),
+      );
+
+      // Credit card balance = -(166.67 + 5.17 + 180.00 + 6.00) = -357.84 (-35784)
+      // Remaining uncredited = 1031.00 - 357.84 = 673.16 (67316); sum == 1031.00!
+      final cardAfterCu = await (db.select(
+        db.assets,
+      )..where((t) => t.id.equals(cardId))).getSingle();
+      expect(cardAfterCu.balanceMinor, m(-35784));
+      expect(uncreditedInstallment(cardAfterCu.creditInfo), m(67316));
+      expect((await healthSvc.checkHealth()).isHealthy, isTrue);
+
+      // Locked period 2 cannot be overridden or reset
+      await expectLater(
+        service.overridePeriod(
+          commandId: 'ov-locked-p2',
+          installmentId: instId,
+          period: 2,
+          principal: Money.parse('160.00'),
+          fee: Money.parse('5.00'),
+          plannedDateMs: DateTime(2026, 4, 20).millisecondsSinceEpoch,
+        ),
+        throwsA(isA<Failure>()),
+      );
+
+      // 4. Override period 4 to 200.00, then resetAllUncreditedOverrides -> preserves posted 1 & 2, reallocates 3..6 cleanly!
+      await service.overridePeriod(
+        commandId: 'ov-p4',
+        installmentId: instId,
+        period: 4,
+        principal: Money.parse('200.00'),
+        fee: Money.parse('5.17'),
+        plannedDateMs: DateTime(2026, 6, 15).millisecondsSinceEpoch,
+      );
+      await service.resetAllUncreditedOverrides(
+        commandId: 'ov-reset-all',
+        installmentId: instId,
+      );
+      detail = (await queries.getInstallmentDetail(instId))!;
+      expect(detail.summary.schedule.map((e) => e.principalMinor).toList(), [
+        m(16667),
+        m(18000),
+        m(16667),
+        m(16667),
+        m(16667),
+        m(15332),
+      ]);
+      expect((await healthSvc.checkHealth()).isHealthy, isTrue);
+
+      // 5. Early settlement settles exact remaining overridden principal (653.33) & fee (19.83)
+      await service.settleEarly(commandId: 'ov-settle', installmentId: instId);
+      final cardAfterSettle = await (db.select(
+        db.assets,
+      )..where((t) => t.id.equals(cardId))).getSingle();
+      expect(cardAfterSettle.balanceMinor, m(-103100));
+      expect(uncreditedInstallment(cardAfterSettle.creditInfo), BigInt.zero);
+      expect((await healthSvc.checkHealth()).isHealthy, isTrue);
+
+      // 6. Corrupt exi row in DB is safely skipped by runCatchUp without throwing
+      final badInstId = await db
+          .into(db.installments)
+          .insert(
+            InstallmentsCompanion.insert(
+              name: '损坏exi分期',
+              principalMinor: m(20000),
+              periods: 2,
+              chargeMinor: BigInt.zero,
+              chargeWay: InstallmentChargeWay.perPeriod,
+              remainderIn: InstallmentRemainderIn.firstPeriod,
+              calWay: InstallmentCalWay.halfUp2,
+              startDate: DateTime(2026, 3, 1).millisecondsSinceEpoch,
+              assetId: cardId,
+              nextPeriod: 1,
+              nextPeriodDate: DateTime(2026, 3, 1).millisecondsSinceEpoch,
+              bookId: 1,
+              exi: const Value('{"ov":"corrupt"}'),
+              createDate: clock.millisecondsSinceEpoch,
+            ),
+          );
+      final skipRes = await service.runCatchUp(now: clock);
+      expect(skipRes.skippedInstallmentIds, contains(badInstId));
     },
   );
 }

@@ -687,3 +687,95 @@ List<AccountFlowDisplayEntry<T>> groupContiguousReimburseReceipts<T>({
   flushRun();
   return entries;
 }
+
+/// Edit input mode for recalculating a standalone `type = 4` balance-adjustment
+/// record (`docs/modules/core-ledger-flow.md` R7).
+enum BalanceAdjustEditMode {
+  /// User specifies the desired account balance immediately after the
+  /// adjustment at [targetRecordTimeMs] (`B_after(r) == targetBalanceMinor`).
+  targetBalance,
+
+  /// User directly specifies the signed balance delta (`newDiffMinor`).
+  signedDelta,
+}
+
+/// Pure recalculation engine for editing a standalone `type = 4`
+/// (`RecordType.balanceAdjust`) record at [targetRecordTimeMs]
+/// (`docs/modules/core-ledger-flow.md` R7, `docs/modules/reconciliation.md` R2).
+///
+/// Follows the exact total order `(record_time DESC, record_id DESC)` and
+/// recordless Mode B1 fixed-deposit anchors used by
+/// [computeReconciliationBalances]:
+/// - Strips [oldDiffMinor] from [currentAssetBalanceMinor] to obtain
+///   `B_without_r = currentAssetBalanceMinor - oldDiffMinor`;
+/// - Sums [recordForwardDelta] of all other records strictly newer than
+///   `([targetRecordTimeMs], [editingRecordId])` plus any recordless Mode B1
+///   fixed-deposit anchors with `timeMs > targetRecordTimeMs` to obtain
+///   `deltaAfter`;
+/// - Derives `B_before(t') = B_without_r - deltaAfter`, guaranteeing zero-cent
+///   round-trip identity with [computeReconciliationBalances].
+({
+  BigInt beforeBalanceAtTargetTimeMinor,
+  BigInt newDiffMinor,
+  BigInt afterBalanceAtTargetTimeMinor,
+  BigInt projectedCurrentBalanceMinor,
+})
+evaluateBalanceAdjustEdit({
+  required int accountId,
+  String? accountCurrency,
+  String? fixedDepositInfo,
+  required BigInt currentAssetBalanceMinor,
+  required String editingRecordId,
+  required BigInt oldDiffMinor,
+  required int targetRecordTimeMs,
+  required Iterable<ReconRecord> accountRecords,
+  required BalanceAdjustEditMode mode,
+  BigInt? targetBalanceMinor,
+  BigInt? signedDeltaMinor,
+}) {
+  final balanceWithoutRecord = currentAssetBalanceMinor - oldDiffMinor;
+  var deltaAfterTarget = BigInt.zero;
+
+  for (final r in accountRecords) {
+    if (r.id == editingRecordId) continue;
+    final isAfterTarget =
+        r.recordTime > targetRecordTimeMs ||
+        (r.recordTime == targetRecordTimeMs &&
+            r.id.compareTo(editingRecordId) > 0);
+    if (isAfterTarget) {
+      deltaAfterTarget += recordForwardDelta(
+        record: r,
+        accountId: accountId,
+        accountCurrency: accountCurrency,
+      );
+    }
+  }
+
+  for (final anchor in recordlessFixedDepositAnchors(fixedDepositInfo)) {
+    if (anchor.timeMs > targetRecordTimeMs) {
+      deltaAfterTarget += anchor.amountMinor;
+    }
+  }
+
+  final beforeBalanceAtTarget = balanceWithoutRecord - deltaAfterTarget;
+  final BigInt newDiff;
+  switch (mode) {
+    case BalanceAdjustEditMode.targetBalance:
+      if (targetBalanceMinor == null) {
+        throw ArgumentError.notNull('targetBalanceMinor');
+      }
+      newDiff = targetBalanceMinor - beforeBalanceAtTarget;
+    case BalanceAdjustEditMode.signedDelta:
+      if (signedDeltaMinor == null) {
+        throw ArgumentError.notNull('signedDeltaMinor');
+      }
+      newDiff = signedDeltaMinor;
+  }
+
+  return (
+    beforeBalanceAtTargetTimeMinor: beforeBalanceAtTarget,
+    newDiffMinor: newDiff,
+    afterBalanceAtTargetTimeMinor: beforeBalanceAtTarget + newDiff,
+    projectedCurrentBalanceMinor: balanceWithoutRecord + newDiff,
+  );
+}

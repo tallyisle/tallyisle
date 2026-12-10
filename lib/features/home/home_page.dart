@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -39,8 +41,14 @@ import '../common/year_month_picker_dialog.dart';
 import '../periodic/periodic_page.dart' show PeriodicCatchUpSummaryBanner;
 import '../periodic/periodic_providers.dart' show periodicCatchUpNoticeProvider;
 import '../receipt/record_receipt_dialog.dart' show showRecordReceiptDialog;
+import '../records/balance_adjust_editor_sheet.dart'
+    show showBalanceAdjustEditSheetOrDialog;
 import '../records/record_detail_page.dart'
-    show RecordDetailPage, isGeneratedTransferFeeRecord, isRecordEditable;
+    show
+        RecordDetailPage,
+        isGeneratedTransferFeeRecord,
+        isRecordEditable,
+        isStandaloneBalanceAdjustEditable;
 import '../records/record_labels.dart';
 
 bool _isHomeTopmostActive(BuildContext context) {
@@ -1515,6 +1523,12 @@ class _DesktopHomeRecordTileState
       hasFixedDepositLink: widget.hasFixedDepositLink,
       hasAdvanceChildren: widget.hasAdvanceChildren,
     );
+    final standaloneAdjustEditable = isStandaloneBalanceAdjustEditable(
+      r,
+      hasSavingsLink: widget.hasSavingsLink,
+      hasFixedDepositLink: widget.hasFixedDepositLink,
+    );
+    final anyEditable = editable || standaloneAdjustEditable;
     final duplicable = canDuplicateRecord(
       r,
       hasSavingsLink: widget.hasSavingsLink,
@@ -1543,7 +1557,7 @@ class _DesktopHomeRecordTileState
           value: _RecordContextAction.detail,
           child: Text('查看详情'),
         ),
-        if (editable)
+        if (anyEditable)
           const PopupMenuItem<_RecordContextAction>(
             value: _RecordContextAction.edit,
             child: Text('编辑'),
@@ -1570,7 +1584,13 @@ class _DesktopHomeRecordTileState
       case _RecordContextAction.detail:
         widget.onOpenDetail();
       case _RecordContextAction.edit:
-        if (editable) {
+        if (standaloneAdjustEditable) {
+          await showBalanceAdjustEditSheetOrDialog(
+            context: context,
+            ref: ref,
+            record: r,
+          );
+        } else if (editable) {
           await context.push('/record/${r.recordId}/edit');
         }
       case _RecordContextAction.duplicate:
@@ -1602,6 +1622,12 @@ class _DesktopHomeRecordTileState
       hasFixedDepositLink: widget.hasFixedDepositLink,
       hasAdvanceChildren: widget.hasAdvanceChildren,
     );
+    final standaloneAdjustEditable = isStandaloneBalanceAdjustEditable(
+      record,
+      hasSavingsLink: widget.hasSavingsLink,
+      hasFixedDepositLink: widget.hasFixedDepositLink,
+    );
+    final anyEditable = editable || standaloneAdjustEditable;
     final isRefund =
         (record.type == RecordType.expense ||
             record.type == RecordType.income) &&
@@ -1708,7 +1734,7 @@ class _DesktopHomeRecordTileState
                     ),
                     const SizedBox(width: 8),
                     if (_hovered) ...[
-                      if (editable)
+                      if (anyEditable)
                         IconButton(
                           key: Key('record-hover-edit-${record.recordId}'),
                           tooltip: '编辑',
@@ -1720,8 +1746,21 @@ class _DesktopHomeRecordTileState
                           padding: EdgeInsets.zero,
                           iconSize: 17,
                           icon: const Icon(Icons.edit_outlined),
-                          onPressed: () =>
-                              context.push('/record/${record.recordId}/edit'),
+                          onPressed: () {
+                            if (standaloneAdjustEditable) {
+                              unawaited(
+                                showBalanceAdjustEditSheetOrDialog(
+                                  context: context,
+                                  ref: ref,
+                                  record: record,
+                                ),
+                              );
+                            } else {
+                              unawaited(
+                                context.push('/record/${record.recordId}/edit'),
+                              );
+                            }
+                          },
                         ),
                       IconButton(
                         key: Key('record-hover-detail-${record.recordId}'),

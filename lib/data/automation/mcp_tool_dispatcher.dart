@@ -7,7 +7,8 @@ import 'package:uuid/uuid.dart';
 import '../../core/app_version.dart';
 import '../../core/failure.dart';
 import '../../core/money.dart';
-import '../../domain/ledger/effects.dart' show effectiveReimburseAssetId;
+import '../../domain/ledger/effects.dart'
+    show effectiveBalanceAdjustAssetId, effectiveReimburseAssetId;
 import '../../domain/ledger/record_extra.dart';
 import '../../domain/ledger/record_relations.dart';
 import '../../domain/model/codes.dart';
@@ -28,6 +29,7 @@ import '../../domain/rules/periodic_records.dart' show PeriodState, PeriodType;
 import '../../domain/rules/receipt_diy_rules.dart'
     show BillLocationInfo, parseRecordImages;
 import '../../domain/rules/record_keypad_calc.dart' show maxKeypadAmountMinor;
+import '../../domain/rules/reconciliation.dart' show BalanceAdjustEditMode;
 import '../../domain/rules/reimburse_overview.dart';
 import '../../domain/rules/savings_plan.dart'
     show SavingsCycleType, SavingsPlanExtra, SavingsPlanStatus, SavingsPlanType;
@@ -588,7 +590,7 @@ const List<McpToolSpec> mcpToolCatalog = <McpToolSpec>[
     name: 'update_record',
     title: '编辑已有账单',
     description:
-        '按 record_id 在单事务内原子修改普通账单的金额（实付/实收净额）、分类、账户、备注、时间或统计开关并重算账户余额差额；自动拦截分期、存钱、定存、借贷与预收支结算关联单。',
+        '按 record_id 在单事务内原子修改普通账单的金额（实付/实收净额）、分类、账户、备注、时间或统计开关，或修改独立余额变更（type=4）的有符号非零差额、时间与备注并重算账户余额；自动拦截分期、存钱、定存（含定存关联平账单）、借贷与预收支结算关联单。',
     tier: McpToolTier.full,
     readOnlyHint: false,
     destructiveHint: false,
@@ -604,7 +606,8 @@ const List<McpToolSpec> mcpToolCatalog = <McpToolSpec>[
         'type': <String, Object?>{'type': 'string'},
         'amount': <String, Object?>{
           'type': 'string',
-          'description': '修改后的实付/实收净额或转出金额字符串（上限 88888888888.00）。',
+          'description':
+              '修改后的实付/实收净额或转出金额字符串（独立余额变更 type=4 支持带正负号的非零差额，如 "+150.00" 或 "-30.50"；上限 88888888888.00）。',
         },
         'target_amount': <String, Object?>{
           'type': 'string',
@@ -4694,6 +4697,13 @@ final class McpToolDispatcher {
     if (existing == null) {
       throw Failure(FailureCode.validation, '找不到待编辑的账单：$recordId');
     }
+    if (existing.type == RecordType.balanceAdjust) {
+      return _toolUpdateBalanceAdjustInTx(
+        existing: existing,
+        args: args,
+        commandId: commandId,
+      );
+    }
     if (!_editableRecordTypes.contains(existing.type)) {
       throw Failure(
         FailureCode.validation,
@@ -5563,6 +5573,203 @@ final class McpToolDispatcher {
           ? '***'
           : Money.minor(
               updated?.moneyMinor ?? money.storageMinor,
+              savedCurrency,
+            ).decimal,
+      if (hideUpdateMoney) 'money_hidden': true,
+      'remark': updated?.remark ?? remark,
+    };
+  }
+
+  Future<Map<String, Object?>> _toolUpdateBalanceAdjustInTx({
+    required LedgerRecord existing,
+    required Map<String, Object?> args,
+    required String commandId,
+  }) async {
+    await _ensureRecordNotPlanLocked(existing, actionLabel: '修改');
+
+    final assets = await _queries.getAssets();
+    final assetById = <int, Asset>{for (final a in assets) a.id: a};
+    final links = await _queries.getAssetBooks();
+
+    await _ensureRecordTreeNoHiddenAssets(
+      existing,
+      assetById,
+      actionLabel: '修改',
+    );
+
+    final targetAssetId = effectiveBalanceAdjustAssetId(
+      existing.fromAssetId,
+      existing.assetId,
+    );
+    final targetAsset = targetAssetId == noRef
+        ? null
+        : assetById[targetAssetId];
+    if (targetAsset == null) {
+      throw const Failure(FailureCode.validation, '余额变更记录缺少有效关联账户');
+    }
+    if (targetAsset.type == AssetType.debt) {
+      throw const Failure(FailureCode.validation, '借贷账户不支持余额变更编辑');
+    }
+
+    if (args.containsKey('type') && args['type'] != null) {
+      final parsedType = _parseQueryRecordType(args['type']);
+      if (parsedType != RecordType.balanceAdjust) {
+        throw const Failure(FailureCode.validation, '余额变更记录不支持修改账单类型');
+      }
+    }
+
+    if (_optRefStr(args['category'], 'category') != null) {
+      throw const Failure(FailureCode.validation, '余额变更记录不支持设置分类');
+    }
+    if (_optRefStr(args['to_asset'], 'to_asset') != null) {
+      throw const Failure(FailureCode.validation, '余额变更记录不支持设置转入账户');
+    }
+    if (_optMoneyInputStr(args['target_amount'], 'target_amount') != null) {
+      throw const Failure(FailureCode.validation, '余额变更记录不支持 target_amount 参数');
+    }
+    if (args['fee_from_target'] != null) {
+      throw const Failure(FailureCode.validation, '余额变更记录不支持手续费参数');
+    }
+    final discRaw = _optMoneyInputStr(args['discount'], 'discount');
+    if (discRaw != null &&
+        _parseStrictMoney(discRaw, fieldName: 'discount').storageMinor >
+            BigInt.zero) {
+      throw const Failure(FailureCode.validation, '余额变更记录不支持设置优惠');
+    }
+    final feeRaw = _optMoneyInputStr(args['fee'], 'fee');
+    if (feeRaw != null &&
+        _parseStrictMoney(feeRaw, fieldName: 'fee').storageMinor >
+            BigInt.zero) {
+      throw const Failure(FailureCode.validation, '余额变更记录不支持设置手续费');
+    }
+
+    for (final field in const <String>['asset', 'from_asset']) {
+      final explicitRef = _optRefStr(args[field], field);
+      if (explicitRef != null &&
+          explicitRef != '${targetAsset.id}' &&
+          explicitRef != targetAsset.name) {
+        throw const Failure(FailureCode.validation, '余额变更记录不支持更换所属账户');
+      }
+    }
+
+    final bookArg = _optRefStr(args['book'], 'book');
+    final book = args.containsKey('book') && bookArg != null
+        ? await _resolveBook(bookArg)
+        : (await _queries.getBook(existing.accountBookId) ??
+              await _resolveBook(null));
+    final visibleInTargetBook = _filterAssetsForBook(
+      assets,
+      links,
+      book.id,
+    ).map((a) => a.id).toSet();
+
+    final hasAmountArg = args.containsKey('amount') && args['amount'] != null;
+    if (hasAmountArg && targetAsset.status == AssetStatus.settled) {
+      throw Failure(
+        FailureCode.validation,
+        '已结清账户“${targetAsset.name}”的历史余额变更记录禁止修改金额',
+      );
+    }
+    if ((hasAmountArg || book.id != existing.accountBookId) &&
+        !visibleInTargetBook.contains(targetAssetId)) {
+      throw Failure(
+        FailureCode.validation,
+        '账户“${targetAsset.name}”未绑定到账本“${book.name}”，禁止跨账本扣减或入账',
+      );
+    }
+
+    final primaryCurrency =
+        normalizeCurrency(targetAsset.currency) ?? baseCurrency;
+    if (args.containsKey('currency') && args['currency'] != null) {
+      final rawCurr = _reqRawString(args['currency'], 'currency');
+      final explicitCurr = normalizeCurrency(rawCurr);
+      if (explicitCurr == null) {
+        throw Failure(
+          FailureCode.validation,
+          'INVALID_ARGUMENT: 无效的币种代码：$rawCurr',
+        );
+      }
+      if (explicitCurr != primaryCurrency) {
+        throw Failure(
+          FailureCode.validation,
+          'INVALID_ARGUMENT: 参数 currency ($explicitCurr) 与目标账户币种 ($primaryCurrency) 不一致',
+        );
+      }
+    }
+
+    final signedMoney = hasAmountArg
+        ? _parseSignedNonZeroMoney(
+            args['amount'],
+            fieldName: 'amount',
+            currency: primaryCurrency,
+          )
+        : Money.minor(existing.moneyMinor, primaryCurrency);
+
+    final List<String>? tagIds = args.containsKey('tags')
+        ? await _resolveTagRefs(args['tags'])
+        : null;
+    final recordTimeMs =
+        args.containsKey('record_time') && args['record_time'] != null
+        ? _parseTimestampOrNow(args['record_time'], fieldName: 'record_time')
+        : existing.recordTime;
+    final String remark;
+    if (args.containsKey('remark')) {
+      if (args['remark'] == null) {
+        remark = '';
+      } else {
+        remark = validateMcpSafeText(
+          _reqRawString(args['remark'], 'remark'),
+          fieldName: 'remark',
+          maxLength: 2000,
+          allowEmpty: true,
+          allowNewlines: true,
+        );
+      }
+    } else {
+      remark = existing.remark;
+    }
+    final excludeBudget = _optBool(args['exclude_budget'], 'exclude_budget');
+    final excludeExIn = _optBool(args['exclude_ex_in'], 'exclude_ex_in');
+
+    await _ledger.updateBalanceAdjustment(
+      commandId: commandId,
+      recordId: existing.recordId,
+      mode: BalanceAdjustEditMode.signedDelta,
+      signedDelta: signedMoney,
+      recordTime: recordTimeMs,
+      remark: remark,
+      bookId: book.id,
+      tagIds: tagIds,
+      excludeBudget: excludeBudget,
+      excludeExIn: excludeExIn,
+    );
+
+    final updated = await _queries.getRecord(existing.recordId);
+    final savedCurrency = updated != null
+        ? _resolveRecordPrimaryCurrency(updated, assetById)
+        : primaryCurrency;
+    final settings = await _loadAppSettings();
+    final displayPrefs = await _loadAssetDisplayPrefs();
+    final hideUpdateMoney =
+        settings.hideAssetMoney ||
+        (updated != null &&
+            _isRecordMoneyMasked(
+              updated,
+              settings,
+              displayPrefs,
+              assetById: assetById,
+            ));
+    return <String, Object?>{
+      'record_id': existing.recordId,
+      'updated': true,
+      'currency': savedCurrency,
+      'money_minor': hideUpdateMoney
+          ? null
+          : (updated?.moneyMinor ?? signedMoney.storageMinor).toString(),
+      'money_decimal': hideUpdateMoney
+          ? '***'
+          : Money.minor(
+              updated?.moneyMinor ?? signedMoney.storageMinor,
               savedCurrency,
             ).decimal,
       if (hideUpdateMoney) 'money_hidden': true,
@@ -7017,6 +7224,38 @@ final class McpToolDispatcher {
       throw Failure(FailureCode.validation, '金额参数 $fieldName 不能为负数');
     }
     if (parsed.storageMinor > maxKeypadAmountMinor) {
+      throw Failure(
+        FailureCode.validation,
+        '金额参数 $fieldName 不能超过 88888888888.00',
+      );
+    }
+    return parsed;
+  }
+
+  Money _parseSignedNonZeroMoney(
+    Object? raw, {
+    required String fieldName,
+    String currency = baseCurrency,
+  }) {
+    if (raw == null) {
+      throw Failure(FailureCode.validation, '缺少金额参数：$fieldName');
+    }
+    final rawText = _optMoneyInputStr(raw, fieldName);
+    if (rawText == null) {
+      throw Failure(FailureCode.validation, '缺少金额参数：$fieldName');
+    }
+    var text = rawText.trim().replaceAll(',', '');
+    if (text.startsWith('+')) {
+      text = text.substring(1).trim();
+      if (text.isEmpty || text.startsWith('+') || text.startsWith('-')) {
+        throw Failure(FailureCode.validation, '金额参数 $fieldName 格式无效');
+      }
+    }
+    final parsed = Money.parse(text, currency: currency);
+    if (parsed.storageMinor == BigInt.zero) {
+      throw const Failure(FailureCode.validation, '变更差额不能为 0，若无需此次平账可直接删除该记录');
+    }
+    if (parsed.storageMinor.abs() > maxKeypadAmountMinor) {
       throw Failure(
         FailureCode.validation,
         '金额参数 $fieldName 不能超过 88888888888.00',

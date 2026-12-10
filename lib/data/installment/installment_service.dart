@@ -392,6 +392,7 @@ final class InstallmentService {
         remainderIn: inst.remainderIn,
         startDateMs: inst.startDate,
         creditedPeriods: credited,
+        extra: extra,
       );
       final item = schedule[targetPeriod - 1];
       final isEarlySettleRepost =
@@ -448,6 +449,7 @@ final class InstallmentService {
           remainderIn: inst.remainderIn,
           startDateMs: inst.startDate,
           creditedPeriods: newCredited,
+          extra: extra,
         );
         final progress = computeInstallmentProgress(
           schedule: updatedSchedule,
@@ -455,6 +457,7 @@ final class InstallmentService {
           chargeMinor: inst.chargeMinor,
           startDateMs: inst.startDate,
           currentNextPeriod: inst.nextPeriod,
+          extra: extra,
         );
 
         await (db.update(
@@ -556,6 +559,14 @@ final class InstallmentService {
       return (postedCount: 0, recordIds: const <String>[], skipped: true);
     }
 
+    final InstallmentExtra extra;
+    try {
+      extra = InstallmentExtra.parse(inst.exi);
+      extra.periodOverrides;
+    } on Failure {
+      return (postedCount: 0, recordIds: const <String>[], skipped: true);
+    }
+
     final creditedSet = parseCreditedPeriods(
       inst.credited,
       maxPeriod: inst.periods,
@@ -570,6 +581,7 @@ final class InstallmentService {
       remainderIn: inst.remainderIn,
       startDateMs: inst.startDate,
       creditedPeriods: creditedSet,
+      extra: extra,
     );
 
     var cursor = advanceNextPeriod(
@@ -577,6 +589,7 @@ final class InstallmentService {
       periods: inst.periods,
       creditedPeriods: creditedSet,
       startDateMs: inst.startDate,
+      extra: extra,
     );
 
     var postedCount = 0;
@@ -618,6 +631,7 @@ final class InstallmentService {
         periods: inst.periods,
         creditedPeriods: creditedSet,
         startDateMs: inst.startDate,
+        extra: extra,
       );
     }
 
@@ -634,6 +648,7 @@ final class InstallmentService {
         remainderIn: inst.remainderIn,
         startDateMs: inst.startDate,
         creditedPeriods: creditedSet,
+        extra: extra,
       );
       final progress = computeInstallmentProgress(
         schedule: updatedSchedule,
@@ -641,6 +656,7 @@ final class InstallmentService {
         chargeMinor: inst.chargeMinor,
         startDateMs: inst.startDate,
         currentNextPeriod: cursor.nextPeriod,
+        extra: extra,
       );
 
       await (db.update(
@@ -892,7 +908,199 @@ final class InstallmentService {
     (_) {},
   );
 
+  /// Manually overrides planned principal, fee, and planned date of uncredited
+  /// [period], absorbing any amount delta into the last remaining unlocked
+  /// period and syncing credit-card liability in one transaction
+  /// (`docs/modules/installment.md` R8).
+  Future<void> overridePeriod({
+    required String commandId,
+    required int installmentId,
+    required int period,
+    required Money principal,
+    required Money fee,
+    required int plannedDateMs,
+  }) => _command(
+    commandId,
+    [
+      'installment-override-period-v1',
+      installmentId,
+      period,
+      principal.toJson(),
+      fee.toJson(),
+      plannedDateMs,
+    ],
+    () async {
+      if (principal.scale != Money.ledgerScale ||
+          fee.scale != Money.ledgerScale) {
+        throw const Failure(FailureCode.scaleMismatch, '分期金额须为两位小数');
+      }
+      final inst = await _requireInstallment(installmentId);
+      final extra = InstallmentExtra.parse(inst.exi);
+      final credited = parseCreditedPeriods(
+        inst.credited,
+        maxPeriod: inst.periods,
+      );
+      final livePeriods = await _livePeriodsForInstallment(inst.id);
+
+      final result = applyInstallmentPeriodOverride(
+        installmentId: inst.id,
+        principalMinor: inst.principalMinor,
+        periods: inst.periods,
+        chargeMinor: inst.chargeMinor,
+        chargeWay: inst.chargeWay,
+        calWay: inst.calWay,
+        remainderIn: inst.remainderIn,
+        startDateMs: inst.startDate,
+        creditedPeriods: credited,
+        livePeriods: livePeriods,
+        extra: extra,
+        period: period,
+        newPrincipalMinor: principal.storageMinor,
+        newFeeMinor: fee.storageMinor,
+        newPlannedDateMs: plannedDateMs,
+        currentNextPeriod: inst.nextPeriod,
+      );
+      final nextExi = result.extra.encode();
+      await (db.update(
+        db.installments,
+      )..where((t) => t.id.equals(inst.id))).write(
+        InstallmentsCompanion(
+          exi: Value(nextExi),
+          nextPeriod: Value(result.progress.nextPeriod),
+          nextPeriodDate: Value(result.progress.nextPeriodDateMs),
+        ),
+      );
+      await _syncCreditAssetByLiveRecordsInTx(
+        inst,
+        credited,
+        overrideExi: nextExi,
+      );
+      return '$installmentId';
+    },
+    (_) {},
+  );
+
+  /// Resets uncredited [period] back to its R1/R2 default schedule and syncs
+  /// credit-card liability in one transaction (`docs/modules/installment.md` R8).
+  Future<void> resetPeriodOverride({
+    required String commandId,
+    required int installmentId,
+    required int period,
+  }) => _command(
+    commandId,
+    ['installment-reset-period-override-v1', installmentId, period],
+    () async {
+      final inst = await _requireInstallment(installmentId);
+      final extra = InstallmentExtra.parse(inst.exi);
+      final credited = parseCreditedPeriods(
+        inst.credited,
+        maxPeriod: inst.periods,
+      );
+      final livePeriods = await _livePeriodsForInstallment(inst.id);
+
+      final result = resetSingleInstallmentPeriodOverride(
+        installmentId: inst.id,
+        principalMinor: inst.principalMinor,
+        periods: inst.periods,
+        chargeMinor: inst.chargeMinor,
+        chargeWay: inst.chargeWay,
+        calWay: inst.calWay,
+        remainderIn: inst.remainderIn,
+        startDateMs: inst.startDate,
+        creditedPeriods: credited,
+        livePeriods: livePeriods,
+        extra: extra,
+        period: period,
+        currentNextPeriod: inst.nextPeriod,
+      );
+      final nextExi = result.extra.encode();
+      await (db.update(
+        db.installments,
+      )..where((t) => t.id.equals(inst.id))).write(
+        InstallmentsCompanion(
+          exi: Value(nextExi),
+          nextPeriod: Value(result.progress.nextPeriod),
+          nextPeriodDate: Value(result.progress.nextPeriodDateMs),
+        ),
+      );
+      await _syncCreditAssetByLiveRecordsInTx(
+        inst,
+        credited,
+        overrideExi: nextExi,
+      );
+      return '$installmentId';
+    },
+    (_) {},
+  );
+
+  /// Resets all uncredited periods of [installmentId] back to R1/R2 default
+  /// schedule while preserving posted historical periods and conserving total
+  /// principal & fee (`docs/modules/installment.md` R8).
+  Future<void> resetAllUncreditedOverrides({
+    required String commandId,
+    required int installmentId,
+  }) => _command(
+    commandId,
+    ['installment-reset-all-overrides-v1', installmentId],
+    () async {
+      final inst = await _requireInstallment(installmentId);
+      final extra = InstallmentExtra.parse(inst.exi);
+      final credited = parseCreditedPeriods(
+        inst.credited,
+        maxPeriod: inst.periods,
+      );
+      final livePeriods = await _livePeriodsForInstallment(inst.id);
+
+      final result = resetAllUncreditedInstallmentOverrides(
+        installmentId: inst.id,
+        principalMinor: inst.principalMinor,
+        periods: inst.periods,
+        chargeMinor: inst.chargeMinor,
+        chargeWay: inst.chargeWay,
+        calWay: inst.calWay,
+        remainderIn: inst.remainderIn,
+        startDateMs: inst.startDate,
+        creditedPeriods: credited,
+        livePeriods: livePeriods,
+        extra: extra,
+        currentNextPeriod: inst.nextPeriod,
+      );
+      final nextExi = result.extra.encode();
+      await (db.update(
+        db.installments,
+      )..where((t) => t.id.equals(inst.id))).write(
+        InstallmentsCompanion(
+          exi: Value(nextExi),
+          nextPeriod: Value(result.progress.nextPeriod),
+          nextPeriodDate: Value(result.progress.nextPeriodDateMs),
+        ),
+      );
+      await _syncCreditAssetByLiveRecordsInTx(
+        inst,
+        credited,
+        overrideExi: nextExi,
+      );
+      return '$installmentId';
+    },
+    (_) {},
+  );
+
   // ---- internal helpers ----
+
+  Future<Set<int>> _livePeriodsForInstallment(int instId) async {
+    final liveRows = await db
+        .customSelect(
+          'SELECT installment FROM record WHERE installment LIKE ?',
+          variables: [Variable.withString('$instId-%')],
+        )
+        .get();
+    return <int>{
+      for (final row in liveRows)
+        if (parseInstallmentRecordKey(row.read<String?>('installment'))
+            case final p? when p.installmentId == instId)
+          p.period,
+    };
+  }
 
   Future<Installment> _requireInstallment(int id) async {
     final inst = await (db.select(

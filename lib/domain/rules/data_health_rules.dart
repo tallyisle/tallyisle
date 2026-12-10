@@ -843,6 +843,117 @@ DataHealthReport evaluateDataHealth({
     }
   }
 
+  // Pre-validate installment JSON (`exi` / `credited`) and `exi.ov` period
+  // override conservation invariants so malformed or externally tampered
+  // installments are always surfaced and never produce bogus credit repairs.
+  final invalidInstallmentIds = <int>{};
+  final installmentHealthIssues = <DataHealthIssue>[];
+  if (installments != null) {
+    final reportedAuxInstIds = <int>{
+      for (final aux in auxJsonRows)
+        if (aux.table == 'installment' && !_isValidJsonMapText(aux.rawJson))
+          if (int.tryParse(aux.rowKey.replaceFirst('id=', '')) case final id?)
+            id,
+    };
+    for (final inst in installments) {
+      final boundAid = inst.assetId != noRef ? inst.assetId : null;
+      try {
+        if (inst.periods < 1) {
+          throw const Failure(FailureCode.corruptData, '分期期数无效');
+        }
+        final credited = parseCreditedPeriods(
+          inst.credited,
+          maxPeriod: inst.periods,
+        );
+        final extra = InstallmentExtra.parse(inst.exi);
+        extra.principalCounted;
+        extra.interestCounted;
+        extra.settledEarly;
+        extra.settledAt;
+        extra.settledPeriod;
+        extra.settledPrincipalMinor;
+        extra.settledFeeMinor;
+        extra.waivedFeeMinor;
+        extra.settledMergedPeriods;
+        final overrides = extra.periodOverrides;
+
+        if (overrides.isNotEmpty) {
+          final outOfRange = overrides.keys.any(
+            (p) => p < 1 || p > inst.periods,
+          );
+          final negativeOverride = overrides.values.any(
+            (ov) =>
+                (ov.principalMinor != null &&
+                    ov.principalMinor! < BigInt.zero) ||
+                (ov.feeMinor != null && ov.feeMinor! < BigInt.zero),
+          );
+          final schedule = buildInstallmentSchedule(
+            installmentId: inst.id,
+            principalMinor: inst.principalMinor,
+            periods: inst.periods,
+            chargeMinor: inst.chargeMinor,
+            chargeWay: inst.chargeWay,
+            calWay: inst.calWay,
+            remainderIn: inst.remainderIn,
+            startDateMs: inst.startDate,
+            creditedPeriods: credited,
+            extra: extra,
+          );
+          var sumP = BigInt.zero;
+          var sumF = BigInt.zero;
+          for (final item in schedule) {
+            sumP += item.principalMinor;
+            sumF += item.feeMinor;
+          }
+          var hasDateInversion = false;
+          if (overrides.values.any((ov) => ov.plannedDateMs != null)) {
+            for (var i = 1; i < schedule.length; i++) {
+              if (schedule[i].plannedDateMs < schedule[i - 1].plannedDateMs) {
+                hasDateInversion = true;
+                break;
+              }
+            }
+          }
+          if (outOfRange ||
+              negativeOverride ||
+              sumP != inst.principalMinor ||
+              sumF != inst.chargeMinor ||
+              hasDateInversion) {
+            invalidInstallmentIds.add(inst.id);
+            installmentHealthIssues.add(
+              DataHealthIssue(
+                kind: DataHealthIssueKind.malformedJson,
+                severity: DataHealthSeverity.error,
+                title: '分期计划「${inst.name}」期次覆盖数据异常',
+                description:
+                    'installment(id=${inst.id}).exi.ov 存在期号越界、负数金额、计划日期倒挂或全期本息和与分期总额不守恒。',
+                repairable: false,
+                planId: inst.id,
+                assetId: boundAid,
+              ),
+            );
+          }
+        }
+      } on Failure {
+        invalidInstallmentIds.add(inst.id);
+        if (!reportedAuxInstIds.contains(inst.id)) {
+          installmentHealthIssues.add(
+            DataHealthIssue(
+              kind: DataHealthIssueKind.malformedJson,
+              severity: DataHealthSeverity.error,
+              title: '分期计划「${inst.name}」扩展 JSON 损坏',
+              description:
+                  'installment(id=${inst.id}) 的 exi 或 credited 格式损坏无法解析。',
+              repairable: false,
+              planId: inst.id,
+              assetId: boundAid,
+            ),
+          );
+        }
+      }
+    }
+  }
+
   for (final asset in sortedAssets) {
     final curr = normalizeCurrency(asset.currency) ?? effectiveRates.base;
 
@@ -1042,9 +1153,12 @@ DataHealthReport evaluateDataHealth({
           final cardInstallments = installments
               .where((inst) => inst.assetId == asset.id)
               .toList(growable: false);
-          if (cardInstallments.isNotEmpty ||
-              (parsedCi.installments != null &&
-                  parsedCi.installments!.isNotEmpty)) {
+          if (!cardInstallments.any(
+                (inst) => invalidInstallmentIds.contains(inst.id),
+              ) &&
+              (cardInstallments.isNotEmpty ||
+                  (parsedCi.installments != null &&
+                      parsedCi.installments!.isNotEmpty))) {
             final livePeriodsByInst = <int, Set<int>>{};
             for (final r in records) {
               final parsedKey = parseInstallmentRecordKey(r.installment);
@@ -1412,8 +1526,9 @@ DataHealthReport evaluateDataHealth({
     }
   }
 
-  // 5b. Check early-settled installment surviving settlement record (`P1-5`).
+  // 5b. Check installment JSON/override health and early-settled surviving record (`P1-5`).
   if (installments != null) {
+    issues.addAll(installmentHealthIssues);
     final allLivePeriodsByInst = <int, Set<int>>{};
     for (final r in records) {
       final parsedKey = parseInstallmentRecordKey(r.installment);
@@ -1424,6 +1539,7 @@ DataHealthReport evaluateDataHealth({
       }
     }
     for (final inst in installments) {
+      if (invalidInstallmentIds.contains(inst.id)) continue;
       try {
         final extra = InstallmentExtra.parse(inst.exi);
         final sp = extra.settledPeriod;
@@ -1443,7 +1559,7 @@ DataHealthReport evaluateDataHealth({
           );
         }
       } on Failure {
-        // Malformed `exi` is already reported by auxiliary/credit checks.
+        // Already surfaced in `installmentHealthIssues`.
       }
     }
   }

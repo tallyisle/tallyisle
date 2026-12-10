@@ -6,6 +6,7 @@ import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/asset_overview.dart';
 import 'package:tallyisle/domain/rules/credit_cycle.dart'
     show calculateCardDisplayBalance;
+import 'package:tallyisle/domain/rules/data_health_rules.dart';
 import 'package:tallyisle/domain/rules/installment_rules.dart';
 
 void main() {
@@ -574,5 +575,671 @@ void main() {
         throwsA(isA<Failure>()),
       );
     });
+  });
+
+  group('R8 single-period manual override (exi.ov), conservation & DataHealth', () {
+    test(
+      'InstallmentExtra.periodOverrides JSON round-trip, empty omission, unknown raw preservation & corrupt ov rejection',
+      () {
+        final empty = InstallmentExtra();
+        expect(empty.encode(), isNull);
+
+        // Empty InstallmentPeriodOverride entry is automatically pruned on encode
+        final emptyEntry = InstallmentExtra({'cb': true})
+          ..periodOverrides = {2: const InstallmentPeriodOverride()};
+        expect(emptyEntry.encode()!.contains('"ov"'), isFalse);
+
+        final d2 = DateTime(2026, 4, 20).millisecondsSinceEpoch;
+        final ex = InstallmentExtra.parse('{"custom_ext":"keep","cb":true}')
+          ..periodOverrides = {
+            6: InstallmentPeriodOverride(
+              principalMinor: m(16465),
+              feeMinor: m(432),
+            ),
+            2: InstallmentPeriodOverride(
+              principalMinor: m(16867),
+              feeMinor: m(600),
+              plannedDateMs: d2,
+            ),
+          };
+        final encoded = ex.encode();
+        final reparsed = InstallmentExtra.parse(encoded);
+        expect(reparsed.raw['custom_ext'], 'keep');
+        expect(reparsed.principalCounted, isTrue);
+        expect(reparsed.periodOverrides.keys.toList(), [2, 6]);
+        expect(reparsed.periodOverrides[2]!.principalMinor, m(16867));
+        expect(reparsed.periodOverrides[2]!.feeMinor, m(600));
+        expect(reparsed.periodOverrides[2]!.plannedDateMs, d2);
+        expect(reparsed.periodOverrides[6]!.principalMinor, m(16465));
+        expect(reparsed.periodOverrides[6]!.feeMinor, m(432));
+        expect(reparsed.periodOverrides[6]!.plannedDateMs, isNull);
+
+        for (final badJson in <String>[
+          '{"ov":[]}',
+          '{"ov":{"0":{"p":"100"}}}',
+          '{"ov":{"-1":{"p":"100"}}}',
+          '{"ov":{"abc":{"p":"100"}}}',
+          '{"ov":{"1":"bad"}}',
+          '{"ov":{"1":{"p":"-1"}}}',
+          '{"ov":{"1":{"f":-5}}}',
+          '{"ov":{"1":{"p":12.34}}}',
+          '{"ov":{"1":{"d":"2026-04-20"}}}',
+        ]) {
+          expect(
+            () => InstallmentExtra.parse(badJson),
+            throwsA(
+              isA<Failure>().having(
+                (f) => f.code,
+                'code',
+                FailureCode.corruptData,
+              ),
+            ),
+            reason: 'Expected corruptData for $badJson',
+          );
+        }
+      },
+    );
+
+    test(
+      'Golden vectors: middle-period override absorbed by last unlocked, last-period override absorbed by second-to-last, multi-period cumulative overrides & single reset',
+      () {
+        final startMs = DateTime(2026, 3, 15).millisecondsSinceEpoch;
+
+        // 1. Middle period (k=2) override absorbed by period 6; non-midnight timestamp normalized to local 00:00:00.000
+        final res2 = applyInstallmentPeriodOverride(
+          installmentId: 10,
+          principalMinor: m(100000), // 1000.00 -> [16667*5, 16665]
+          periods: 6,
+          chargeMinor: m(3100), // 31.00 -> [517*5, 515]
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[],
+          extra: InstallmentExtra(),
+          period: 2,
+          newPrincipalMinor: m(16867), // +200
+          newFeeMinor: m(600), // +83
+          newPlannedDateMs: DateTime(
+            2026,
+            4,
+            20,
+            15,
+            42,
+            19,
+          ).millisecondsSinceEpoch,
+        );
+        expect(res2.absorberPeriod, 6);
+        expect(res2.schedule.map((e) => e.principalMinor).toList(), [
+          m(16667),
+          m(16867),
+          m(16667),
+          m(16667),
+          m(16667),
+          m(16465),
+        ]);
+        expect(res2.schedule.map((e) => e.feeMinor).toList(), [
+          m(517),
+          m(600),
+          m(517),
+          m(517),
+          m(517),
+          m(432),
+        ]);
+        expect(
+          res2.schedule[1].plannedDateMs,
+          DateTime(2026, 4, 20).millisecondsSinceEpoch,
+        );
+        expect(res2.schedule[1].isOverridden, isTrue);
+        expect(res2.schedule[1].isPrincipalOverridden, isTrue);
+        expect(res2.schedule[1].isFeeOverridden, isTrue);
+        expect(res2.schedule[1].isDateOverridden, isTrue);
+        expect(res2.schedule[5].isOverridden, isTrue);
+        expect(res2.schedule[0].isOverridden, isFalse);
+        expect(res2.progress.remainingPrincipalMinor, m(100000));
+        expect(res2.progress.remainingFeeMinor, m(3100));
+
+        // 2. Cumulative override on period 3 (+300 principal) preserves period 2 override and absorbs cumulatively in period 6
+        final res2And3 = applyInstallmentPeriodOverride(
+          installmentId: 10,
+          principalMinor: m(100000),
+          periods: 6,
+          chargeMinor: m(3100),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[],
+          extra: res2.extra,
+          period: 3,
+          newPrincipalMinor: m(16967), // +300
+          newFeeMinor: m(517),
+          newPlannedDateMs: DateTime(2026, 5, 15).millisecondsSinceEpoch,
+        );
+        expect(res2And3.absorberPeriod, 6);
+        expect(res2And3.schedule.map((e) => e.principalMinor).toList(), [
+          m(16667),
+          m(16867),
+          m(16967),
+          m(16667),
+          m(16667),
+          m(16165), // 16665 - 200 - 300
+        ]);
+
+        // 3. Reset period 2 only -> period 2 returns to default 16667 & Apr 15, period 3 stays 16967, period 6 becomes 16365
+        final afterReset2 = resetSingleInstallmentPeriodOverride(
+          installmentId: 10,
+          principalMinor: m(100000),
+          periods: 6,
+          chargeMinor: m(3100),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[],
+          extra: res2And3.extra,
+          period: 2,
+        );
+        expect(afterReset2.schedule[1].principalMinor, m(16667));
+        expect(afterReset2.schedule[1].feeMinor, m(517));
+        expect(
+          afterReset2.schedule[1].plannedDateMs,
+          DateTime(2026, 4, 15).millisecondsSinceEpoch,
+        );
+        expect(afterReset2.schedule[1].isOverridden, isFalse);
+        expect(afterReset2.schedule[2].principalMinor, m(16967));
+        expect(afterReset2.schedule[5].principalMinor, m(16365));
+        expect(afterReset2.schedule[5].feeMinor, m(515));
+
+        // Reset period 3 as well -> period 6 returns to exact default, so `ov` is completely pruned!
+        final afterReset3 = resetSingleInstallmentPeriodOverride(
+          installmentId: 10,
+          principalMinor: m(100000),
+          periods: 6,
+          chargeMinor: m(3100),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[],
+          extra: afterReset2.extra,
+          period: 3,
+        );
+        expect(afterReset3.extra.periodOverrides, isEmpty);
+        expect(afterReset3.extra.encode(), isNull);
+
+        // 4. Editing the last unlocked period (k=6) automatically uses period 5 as absorber!
+        final resLast = applyInstallmentPeriodOverride(
+          installmentId: 10,
+          principalMinor: m(100000),
+          periods: 6,
+          chargeMinor: m(3100),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[],
+          extra: InstallmentExtra(),
+          period: 6,
+          newPrincipalMinor: m(16000), // -665 -> period 5 absorbs +665 = 17332
+          newFeeMinor: m(400), // -115 -> period 5 absorbs +115 = 632
+          newPlannedDateMs: DateTime(2026, 8, 15).millisecondsSinceEpoch,
+        );
+        expect(resLast.absorberPeriod, 5);
+        expect(resLast.schedule[4].principalMinor, m(17332));
+        expect(resLast.schedule[4].feeMinor, m(632));
+        expect(resLast.schedule[5].principalMinor, m(16000));
+        expect(resLast.schedule[5].feeMinor, m(400));
+      },
+    );
+
+    test(
+      'post-credit resetAllUncreditedInstallmentOverrides conserves totals and clamps around out-of-order locked dates',
+      () {
+        final startMs = DateTime(2026, 3, 15).millisecondsSinceEpoch;
+        // Override period 2 to 180.00 principal (+13.33) & 6.00 fee (+0.83), and move date to 2026-05-20;
+        // move period 3 date to 2026-05-25 so monotonic order holds before posting.
+        var step = applyInstallmentPeriodOverride(
+          installmentId: 11,
+          principalMinor: m(100000),
+          periods: 6,
+          chargeMinor: m(3100),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[],
+          extra: InstallmentExtra(),
+          period: 3,
+          newPrincipalMinor: m(16667),
+          newFeeMinor: m(517),
+          newPlannedDateMs: DateTime(2026, 5, 25).millisecondsSinceEpoch,
+        );
+        step = applyInstallmentPeriodOverride(
+          installmentId: 11,
+          principalMinor: m(100000),
+          periods: 6,
+          chargeMinor: m(3100),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[],
+          extra: step.extra,
+          period: 2,
+          newPrincipalMinor: m(18000),
+          newFeeMinor: m(600),
+          newPlannedDateMs: DateTime(2026, 5, 20).millisecondsSinceEpoch,
+        );
+        // Also override period 4 principal so there are multiple uncredited overrides
+        step = applyInstallmentPeriodOverride(
+          installmentId: 11,
+          principalMinor: m(100000),
+          periods: 6,
+          chargeMinor: m(3100),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[],
+          extra: step.extra,
+          period: 4,
+          newPrincipalMinor: m(17000),
+          newFeeMinor: m(517),
+          newPlannedDateMs: DateTime(2026, 6, 15).millisecondsSinceEpoch,
+        );
+
+        // Now periods 1 and 2 have been posted (`creditedPeriods = [1, 2]`)!
+        // Period 2 is locked at principal 18000, fee 600, date 2026-05-20 (which is AFTER period 3's default 2026-05-15!).
+        final resetAll = resetAllUncreditedInstallmentOverrides(
+          installmentId: 11,
+          principalMinor: m(100000),
+          periods: 6,
+          chargeMinor: m(3100),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[1, 2],
+          livePeriods: const <int>{1, 2},
+          extra: step.extra,
+        );
+
+        expect(resetAll.schedule.map((e) => e.principalMinor).toList(), [
+          m(16667),
+          m(18000), // locked posted period 2 untouched!
+          m(16667),
+          m(16667), // period 4 restored to default!
+          m(16667),
+          m(
+            15332,
+          ), // period 6 absorbs locked period 2's +1333 delta so total == 100000!
+        ]);
+        expect(resetAll.schedule.map((e) => e.feeMinor).toList(), [
+          m(517),
+          m(600),
+          m(517),
+          m(517),
+          m(517),
+          m(432),
+        ]);
+        // Period 3 default date (2026-05-15) was clamped to locked period 2's 2026-05-20 to preserve monotonicity!
+        expect(
+          resetAll.schedule[2].plannedDateMs,
+          DateTime(2026, 5, 20).millisecondsSinceEpoch,
+        );
+        for (var i = 1; i < resetAll.schedule.length; i++) {
+          expect(
+            resetAll.schedule[i].plannedDateMs >=
+                resetAll.schedule[i - 1].plannedDateMs,
+            isTrue,
+          );
+        }
+      },
+    );
+
+    test(
+      'boundary guards: negative absorber, single-unlocked-period amount lock + date edit, monotonic date range & advanceNextPeriod',
+      () {
+        final startMs = DateTime(2026, 3, 15).millisecondsSinceEpoch;
+        final baseSchedule = buildInstallmentSchedule(
+          installmentId: 12,
+          principalMinor: m(30000),
+          periods: 3,
+          chargeMinor: m(300),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+        );
+
+        // Allowed date ranges
+        final r1 = computeInstallmentPeriodAllowedDateRange(
+          schedule: baseSchedule,
+          period: 1,
+        );
+        expect(r1.minDate, DateTime(2000, 1, 1));
+        expect(r1.maxDate, DateTime(2026, 4, 15));
+
+        final r2 = computeInstallmentPeriodAllowedDateRange(
+          schedule: baseSchedule,
+          period: 2,
+        );
+        expect(r2.minDate, DateTime(2026, 3, 15));
+        expect(r2.maxDate, DateTime(2026, 5, 15));
+
+        final r3 = computeInstallmentPeriodAllowedDateRange(
+          schedule: baseSchedule,
+          period: 3,
+        );
+        expect(r3.minDate, DateTime(2026, 4, 15));
+        expect(r3.maxDate, DateTime(2100, 12, 31));
+
+        // Date inversion (< prev or > next) rejected
+        expect(
+          () => applyInstallmentPeriodOverride(
+            installmentId: 12,
+            principalMinor: m(30000),
+            periods: 3,
+            chargeMinor: m(300),
+            chargeWay: InstallmentChargeWay.perPeriod,
+            calWay: InstallmentCalWay.halfUp2,
+            remainderIn: InstallmentRemainderIn.lastPeriod,
+            startDateMs: startMs,
+            creditedPeriods: const <int>[],
+            extra: InstallmentExtra(),
+            period: 2,
+            newPrincipalMinor: m(10000),
+            newFeeMinor: m(100),
+            newPlannedDateMs: DateTime(2026, 3, 14).millisecondsSinceEpoch,
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.validation,
+            ),
+          ),
+        );
+        expect(
+          () => applyInstallmentPeriodOverride(
+            installmentId: 12,
+            principalMinor: m(30000),
+            periods: 3,
+            chargeMinor: m(300),
+            chargeWay: InstallmentChargeWay.perPeriod,
+            calWay: InstallmentCalWay.halfUp2,
+            remainderIn: InstallmentRemainderIn.lastPeriod,
+            startDateMs: startMs,
+            creditedPeriods: const <int>[],
+            extra: InstallmentExtra(),
+            period: 2,
+            newPrincipalMinor: m(10000),
+            newFeeMinor: m(100),
+            newPlannedDateMs: DateTime(2026, 5, 16).millisecondsSinceEpoch,
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.validation,
+            ),
+          ),
+        );
+
+        // Absorber would become negative (period 2 principal = 200.01 > 100.00 + 100.00 = 200.00) -> rejected
+        expect(
+          () => applyInstallmentPeriodOverride(
+            installmentId: 12,
+            principalMinor: m(30000),
+            periods: 3,
+            chargeMinor: m(300),
+            chargeWay: InstallmentChargeWay.perPeriod,
+            calWay: InstallmentCalWay.halfUp2,
+            remainderIn: InstallmentRemainderIn.lastPeriod,
+            startDateMs: startMs,
+            creditedPeriods: const <int>[1],
+            livePeriods: const <int>{1},
+            extra: InstallmentExtra(),
+            period: 2,
+            newPrincipalMinor: m(20001),
+            newFeeMinor: m(100),
+            newPlannedDateMs: DateTime(2026, 4, 15).millisecondsSinceEpoch,
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.validation,
+            ),
+          ),
+        );
+
+        // Editing locked period -> rejected
+        expect(
+          () => applyInstallmentPeriodOverride(
+            installmentId: 12,
+            principalMinor: m(30000),
+            periods: 3,
+            chargeMinor: m(300),
+            chargeWay: InstallmentChargeWay.perPeriod,
+            calWay: InstallmentCalWay.halfUp2,
+            remainderIn: InstallmentRemainderIn.lastPeriod,
+            startDateMs: startMs,
+            creditedPeriods: const <int>[1],
+            livePeriods: const <int>{1},
+            extra: InstallmentExtra(),
+            period: 1,
+            newPrincipalMinor: m(9000),
+            newFeeMinor: m(100),
+            newPlannedDateMs: DateTime(2026, 3, 15).millisecondsSinceEpoch,
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.validation,
+            ),
+          ),
+        );
+
+        // Only 1 unlocked period remaining (periods 1 & 2 locked): amount change rejected, date change allowed!
+        expect(
+          () => applyInstallmentPeriodOverride(
+            installmentId: 12,
+            principalMinor: m(30000),
+            periods: 3,
+            chargeMinor: m(300),
+            chargeWay: InstallmentChargeWay.perPeriod,
+            calWay: InstallmentCalWay.halfUp2,
+            remainderIn: InstallmentRemainderIn.lastPeriod,
+            startDateMs: startMs,
+            creditedPeriods: const <int>[1, 2],
+            livePeriods: const <int>{1, 2},
+            extra: InstallmentExtra(),
+            period: 3,
+            newPrincipalMinor: m(9999),
+            newFeeMinor: m(100),
+            newPlannedDateMs: DateTime(2026, 5, 15).millisecondsSinceEpoch,
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.validation,
+            ),
+          ),
+        );
+
+        final lastDateOnly = applyInstallmentPeriodOverride(
+          installmentId: 12,
+          principalMinor: m(30000),
+          periods: 3,
+          chargeMinor: m(300),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[1, 2],
+          livePeriods: const <int>{1, 2},
+          extra: InstallmentExtra(),
+          period: 3,
+          newPrincipalMinor: m(10000),
+          newFeeMinor: m(100),
+          newPlannedDateMs: DateTime(2026, 5, 28).millisecondsSinceEpoch,
+        );
+        expect(lastDateOnly.absorberPeriod, isNull);
+        expect(
+          lastDateOnly.progress.nextPeriodDateMs,
+          DateTime(2026, 5, 28).millisecondsSinceEpoch,
+        );
+        final cursor = advanceNextPeriod(
+          currentNextPeriod: 2,
+          periods: 3,
+          creditedPeriods: const <int>[1, 2],
+          startDateMs: startMs,
+          extra: lastDateOnly.extra,
+        );
+        expect(cursor.nextPeriod, 3);
+        expect(
+          cursor.nextPeriodDateMs,
+          DateTime(2026, 5, 28).millisecondsSinceEpoch,
+        );
+      },
+    );
+
+    test(
+      'evaluateDataHealth validates installment.exi.ov conservation & date monotonicity across ordinary and credit accounts',
+      () {
+        final startMs = DateTime(2026, 3, 15).millisecondsSinceEpoch;
+        final validOverride = applyInstallmentPeriodOverride(
+          installmentId: 2,
+          principalMinor: m(30000),
+          periods: 3,
+          chargeMinor: m(300),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[],
+          extra: InstallmentExtra(),
+          period: 1,
+          newPrincipalMinor: m(12000),
+          newFeeMinor: m(100),
+          newPlannedDateMs: startMs,
+        );
+
+        final assets = <HealthAssetRow>[
+          HealthAssetRow(
+            id: 1,
+            name: '储蓄卡',
+            type: AssetType.normal,
+            subType: -1,
+            status: AssetStatus.active,
+            balanceMinor: m(100000),
+            initMoneyMinor: m(100000),
+          ),
+          HealthAssetRow(
+            id: 2,
+            name: '信用卡',
+            type: AssetType.credit,
+            subType: 0,
+            status: AssetStatus.active,
+            balanceMinor: BigInt.zero,
+            initMoneyMinor: m(2000000),
+            creditInfo: syncCreditInfoInstallment(
+              currentCreditInfoJson: (CreditInfo()..billDay = 10).encode(),
+              installmentId: 2,
+              remainingPrincipalMinor: m(30000),
+              remainingFeeMinor: m(300),
+              isFinished: false,
+            ),
+          ),
+        ];
+
+        // 1. Valid conserving override -> healthy!
+        final healthyReport = evaluateDataHealth(
+          books: const [HealthBookRow(id: 1, name: '默认账本')],
+          assets: assets,
+          categories: const [],
+          tags: const [],
+          tagRecords: const [],
+          records: const [],
+          installments: [
+            HealthInstallmentRow(
+              id: 2,
+              name: '信用卡分期',
+              assetId: 2,
+              principalMinor: m(30000),
+              periods: 3,
+              chargeMinor: m(300),
+              chargeWay: InstallmentChargeWay.perPeriod,
+              remainderIn: InstallmentRemainderIn.lastPeriod,
+              calWay: InstallmentCalWay.halfUp2,
+              startDate: startMs,
+              nextPeriod: 1,
+              exi: validOverride.extra.encode(),
+            ),
+          ],
+          rates: RateTable(const {'CNY': '1'}),
+          nowMs: startMs + 1000,
+        );
+        expect(healthyReport.isHealthy, isTrue);
+
+        // 2. Tampered non-conserving ov on ordinary account & inverted date ov on credit card -> malformedJson!
+        final tamperedReport = evaluateDataHealth(
+          books: const [HealthBookRow(id: 1, name: '默认账本')],
+          assets: assets,
+          categories: const [],
+          tags: const [],
+          tagRecords: const [],
+          records: const [],
+          installments: [
+            HealthInstallmentRow(
+              id: 1,
+              name: '储蓄卡篡改分期',
+              assetId: 1,
+              principalMinor: m(30000),
+              periods: 3,
+              chargeMinor: m(300),
+              chargeWay: InstallmentChargeWay.perPeriod,
+              remainderIn: InstallmentRemainderIn.lastPeriod,
+              calWay: InstallmentCalWay.halfUp2,
+              startDate: startMs,
+              nextPeriod: 1,
+              exi: '{"ov":{"1":{"p":"15000"}}}', // sum becomes 35000 != 30000!
+            ),
+            HealthInstallmentRow(
+              id: 2,
+              name: '信用卡倒挂分期',
+              assetId: 2,
+              principalMinor: m(30000),
+              periods: 3,
+              chargeMinor: m(300),
+              chargeWay: InstallmentChargeWay.perPeriod,
+              remainderIn: InstallmentRemainderIn.lastPeriod,
+              calWay: InstallmentCalWay.halfUp2,
+              startDate: startMs,
+              nextPeriod: 1,
+              exi:
+                  '{"ov":{"2":{"d":${DateTime(2026, 2, 1).millisecondsSinceEpoch}}}}', // < period 1 date!
+            ),
+          ],
+          rates: RateTable(const {'CNY': '1'}),
+          nowMs: startMs + 1000,
+        );
+        final jsonIssues = tamperedReport.issues
+            .where((i) => i.kind == DataHealthIssueKind.malformedJson)
+            .toList();
+        expect(jsonIssues, hasLength(2));
+        // Must NOT emit bogus creditInstallmentDrift repair patch when exi is corrupt!
+        expect(
+          tamperedReport.issues.where(
+            (i) => i.kind == DataHealthIssueKind.creditInstallmentDrift,
+          ),
+          isEmpty,
+        );
+      },
+    );
   });
 }

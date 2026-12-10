@@ -40,6 +40,8 @@ import '../../domain/rules/installment_rules.dart'
         parseInstallmentRecordKey,
         syncCreditInfoInstallment;
 import '../../domain/rules/record_keypad_calc.dart' show maxKeypadAmountMinor;
+import '../../domain/rules/reconciliation.dart'
+    show BalanceAdjustEditMode, ReconRecord, evaluateBalanceAdjustEdit;
 import '../../domain/rules/receipt_diy_rules.dart'
     show DiyToolbarConfig, encodeRecordImages, prefKeyRecordDiyToolbar;
 import '../../domain/rules/template_card_rules.dart' show TemplateExtra;
@@ -1309,6 +1311,226 @@ final class LedgerService {
       return id;
     },
     (id) => id.isEmpty ? null : id,
+  );
+
+  /// Updates an existing standalone `type = 4` (`RecordType.balanceAdjust`)
+  /// record in one atomic transaction (`docs/modules/core-ledger-flow.md` R7).
+  ///
+  /// - Supports both [BalanceAdjustEditMode.targetBalance] (recalculating
+  ///   `newDiffMinor` from `B_before(recordTime)` under the exact
+  ///   `(record_time DESC, record_id DESC)` reconciliation order) and
+  ///   [BalanceAdjustEditMode.signedDelta].
+  /// - Blocks fixed-deposit Mode B1 linked adjustments (`adjust_record_id`),
+  ///   savings-plan links, installment records, debt accounts, and `0` delta.
+  /// - Preserves foreign-currency `extra_info.curr` on non-amount edits so
+  ///   exchange-rate changes never drift historical `curr.bm`, and recomputes
+  ///   signed `billSnapshot` when `newDiffMinor != old.moneyMinor`.
+  Future<String> updateBalanceAdjustment({
+    required String commandId,
+    required String recordId,
+    required BalanceAdjustEditMode mode,
+    Money? targetBalance,
+    Money? signedDelta,
+    required int recordTime,
+    String remark = '',
+    int? bookId,
+    List<String>? tagIds,
+    bool? excludeBudget,
+    bool? excludeExIn,
+  }) => _command(
+    commandId,
+    [
+      'update-balance-adjust-v1',
+      recordId,
+      mode.name,
+      targetBalance?.toJson(),
+      signedDelta?.toJson(),
+      recordTime,
+      remark,
+      bookId,
+      tagIds,
+      excludeBudget,
+      excludeExIn,
+    ],
+    () async {
+      if (recordTime.abs() > 8640000000000000) {
+        throw const Failure(FailureCode.validation, '记账时间超出有效范围');
+      }
+      if (remark.length > 2000) {
+        throw const Failure(FailureCode.validation, '备注过长');
+      }
+      switch (mode) {
+        case BalanceAdjustEditMode.targetBalance:
+          if (targetBalance == null) {
+            throw const Failure(FailureCode.validation, '请填写调整后的余额');
+          }
+          if (targetBalance.scale != Money.ledgerScale) {
+            throw const Failure(FailureCode.scaleMismatch, '金额须为两位小数');
+          }
+        case BalanceAdjustEditMode.signedDelta:
+          if (signedDelta == null) {
+            throw const Failure(FailureCode.validation, '请填写变更差额');
+          }
+          if (signedDelta.scale != Money.ledgerScale) {
+            throw const Failure(FailureCode.scaleMismatch, '金额须为两位小数');
+          }
+      }
+
+      final old = await _liveRecord(recordId);
+      if (old.type != RecordType.balanceAdjust) {
+        throw const Failure(FailureCode.validation, '该记录不是余额变更流水');
+      }
+      if (isInstallmentGeneratedRecord(old.installment)) {
+        throw const Failure(FailureCode.validation, '分期生成的账单不支持直接编辑，请前往分期详情管理');
+      }
+      if (await findSavingsPlanIdForRecord(db, old.recordId) != null) {
+        throw const Failure(
+          FailureCode.validation,
+          '存钱计划生成的转账账单不支持直接编辑，请前往存钱计划管理',
+        );
+      }
+      if (await findFixedDepositHostForRecord(db, old.recordId) != null) {
+        throw const Failure(
+          FailureCode.validation,
+          '定期存款关联账单不支持直接编辑，请前往定期存款管理',
+        );
+      }
+
+      final assetId = effectiveBalanceAdjustAssetId(
+        old.fromAssetId,
+        old.assetId,
+      );
+      if (assetId == noRef || assetId <= 0) {
+        throw const Failure(FailureCode.validation, '余额变更记录缺少关联账户');
+      }
+      final asset = await _asset(assetId);
+      if (asset.type == AssetType.debt) {
+        throw const Failure(FailureCode.validation, '借贷账户不支持直接余额变更');
+      }
+
+      final targetBookId = bookId ?? old.accountBookId;
+      final book = await (db.select(
+        db.accountBooks,
+      )..where((t) => t.id.equals(targetBookId))).getSingleOrNull();
+      if (book == null) {
+        throw const Failure(FailureCode.validation, '账本不存在');
+      }
+      if (targetBookId != old.accountBookId &&
+          !await isAssetVisibleInBook(db, assetId, targetBookId)) {
+        throw const Failure(FailureCode.validation, '所选账户未绑定到目标账本');
+      }
+      if (tagIds != null) {
+        await _validateTags(tagIds);
+      }
+
+      final BigInt newDiffMinor;
+      if (mode == BalanceAdjustEditMode.targetBalance) {
+        final liveRows =
+            await (db.select(db.records)..where(
+                  (t) =>
+                      t.assetId.equals(assetId) |
+                      t.fromAssetId.equals(assetId) |
+                      t.toAssetId.equals(assetId),
+                ))
+                .get();
+        final reconRecords = <ReconRecord>[
+          for (final r in liveRows)
+            ReconRecord(
+              id: r.recordId,
+              type: r.type,
+              subType: r.subType,
+              moneyMinor: r.moneyMinor,
+              discountMinor: r.discountMinor,
+              recordTime: r.recordTime,
+              assetId: r.assetId,
+              fromAssetId: r.fromAssetId,
+              toAssetId: r.toAssetId,
+              currency: RecordExtra.parse(r.extraInfo).currency,
+            ),
+        ];
+        final evaluated = evaluateBalanceAdjustEdit(
+          accountId: assetId,
+          accountCurrency: asset.currency,
+          fixedDepositInfo: asset.fixedDepositInfo,
+          currentAssetBalanceMinor: asset.balanceMinor,
+          editingRecordId: old.recordId,
+          oldDiffMinor: old.moneyMinor,
+          targetRecordTimeMs: recordTime,
+          accountRecords: reconRecords,
+          mode: BalanceAdjustEditMode.targetBalance,
+          targetBalanceMinor: targetBalance!.storageMinor,
+        );
+        newDiffMinor = evaluated.newDiffMinor;
+      } else {
+        newDiffMinor = signedDelta!.storageMinor;
+      }
+
+      if (newDiffMinor == BigInt.zero) {
+        throw const Failure(
+          FailureCode.validation,
+          '变更差额不能为 0，若无需此次平账可直接删除该记录',
+        );
+      }
+      if (newDiffMinor.abs() > maxKeypadAmountMinor) {
+        throw const Failure(FailureCode.validation, '金额不能超过 88888888888.00');
+      }
+
+      final ac = normalizeCurrency(asset.currency) ?? baseCurrency;
+      final extra = RecordExtra.parse(old.extraInfo);
+      final oldSnap = extra.currency;
+      if (ac == baseCurrency) {
+        extra.currency = null;
+      } else if (newDiffMinor == old.moneyMinor &&
+          oldSnap != null &&
+          oldSnap.isValid &&
+          normalizeCurrency(oldSnap.assetCode) == ac &&
+          normalizeCurrency(oldSnap.sourceCode) == ac) {
+        // Preserve historical currency snapshot on time/remark/tag-only edits.
+      } else {
+        final rates = await _loadRates();
+        extra.currency = billSnapshot(
+          source: ac,
+          sourceMinor: newDiffMinor,
+          account: ac,
+          assetMinor: newDiffMinor,
+          rates: rates,
+          strict: true,
+        );
+      }
+
+      final updatedCompanion = RecordsCompanion(
+        type: const Value(RecordType.balanceAdjust),
+        subType: Value(old.subType),
+        moneyMinor: Value(newDiffMinor),
+        remark: Value(remark),
+        recordTime: Value(recordTime),
+        recordCatId: const Value(noRef),
+        assetId: const Value(noRef),
+        fromAssetId: Value(assetId),
+        toAssetId: const Value(noRef),
+        accountBookId: Value(targetBookId),
+        excludeBudget: Value(excludeBudget ?? old.excludeBudget),
+        excludeExIn: Value(excludeExIn ?? old.excludeExIn),
+        extraInfo: Value(extra.encode()),
+      );
+
+      final afterFact = _factsOfCompanion(updatedCompanion);
+      await _applyNet(netEffects(before: [factsOf(old)], after: [afterFact]));
+      await _touchAssets([afterFact]);
+      await (db.update(
+        db.records,
+      )..where((t) => t.recordId.equals(old.recordId))).write(updatedCompanion);
+
+      if (tagIds != null) {
+        final cleanedTags = <String>[
+          for (final t in tagIds)
+            if (t.trim().isNotEmpty) t.trim(),
+        ];
+        await _replaceTags(old.recordId, cleanedTags);
+      }
+      return old.recordId;
+    },
+    (id) => id,
   );
 
   /// Adds a refund to an expense/income/reimbursable bill (ledger-catalog §1/§4):

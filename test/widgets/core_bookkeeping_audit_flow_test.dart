@@ -24,9 +24,11 @@ import 'package:tallyisle/data/deposit/fixed_deposit_service.dart';
 import 'package:tallyisle/data/installment/installment_service.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/data/savings/savings_service.dart';
+import 'package:tallyisle/data/settings/app_settings_service.dart';
 import 'package:tallyisle/domain/ledger/asset_json.dart';
 import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/app_settings_rules.dart';
 import 'package:tallyisle/domain/rules/asset_overview.dart';
 import 'package:tallyisle/domain/rules/auto_map_rules.dart';
 import 'package:tallyisle/domain/rules/currency_rates.dart';
@@ -2058,6 +2060,368 @@ void main() {
       expect(find.text('优惠 ¥5.00'), findsOneWidget);
 
       await cleanUp();
+    },
+  );
+
+  testWidgets(
+    'Standalone balanceAdjust (type=4) dual-mode recalculation editor: mobile 360x640@1.35x RecordDetailPage & desktop 1280x800 HomePage right-click/hover vs fixed-deposit Mode B1 lock',
+    (tester) async {
+      // 1. Mobile narrow viewport 360x640 @ 1.35x text scale
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      var closed = false;
+      Future<void> cleanUp() async {
+        if (closed) return;
+        closed = true;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(db.close);
+      }
+
+      try {
+        final ledger = LedgerService(db);
+        final now = DateTime.now();
+        final t1 = DateTime(
+          now.year,
+          now.month,
+          1,
+          10,
+          0,
+        ).millisecondsSinceEpoch;
+        final t2 = DateTime(
+          now.year,
+          now.month,
+          1,
+          12,
+          0,
+        ).millisecondsSinceEpoch;
+        final t3 = DateTime(
+          now.year,
+          now.month,
+          1,
+          14,
+          0,
+        ).millisecondsSinceEpoch;
+
+        late final int fundId;
+        late final int creditId;
+        late final String fundAdjId;
+        late final String creditAdjId;
+        late final String fdAdjId;
+
+        await tester.runAsync(() async {
+          await AppSettingsService(db).saveSettings(
+            commandId: 'enable-home-ba',
+            settings: AppSettings.defaults.copyWith(
+              showBalanceChangeRecordOnHome: true,
+            ),
+          );
+
+          fundId = await ledger.createAsset(
+            commandId: 'ba-ui-fund',
+            name: '招行储蓄卡',
+            initial: Money.parse('1000.00'),
+          );
+          fundAdjId = (await ledger.adjustBalance(
+            commandId: 'ba-ui-fund-adj',
+            assetId: fundId,
+            target: Money.parse('1050.00'), // +50.00
+            bookId: defaultBookId,
+            recordTime: t1,
+            remark: '储蓄卡盘点',
+          ))!;
+          await ledger.saveRecord(
+            commandId: 'ba-ui-fund-exp',
+            draft: RecordDraft(
+              type: RecordType.expense,
+              money: Money.parse('200.00'),
+              bookId: defaultBookId,
+              recordTime: t2,
+              categoryId: 1,
+              assetId: fundId,
+            ),
+          );
+
+          // Fixed-deposit Mode B1 linked type=4 adjustment on fundId (+2000.00 at t3)
+          await FixedDepositService(db).createDeposit(
+            commandId: 'ba-ui-fd',
+            draft: FixedDepositDraft(
+              targetAssetId: fundId,
+              fromAssetId: noRef,
+              updateAssetBalance: true,
+              principal: Money.parse('2000.00'),
+              annualRate: DecimalValue.parse('2.10'),
+              periodUnit: DepositPeriodUnit.year,
+              periodCount: 1,
+              depositDate: t3,
+              bookId: defaultBookId,
+            ),
+          );
+          final fundRow = await (db.select(
+            db.assets,
+          )..where((t) => t.id.equals(fundId))).getSingle();
+          fdAdjId = decodeFixedDepositList(
+            fundRow.fixedDepositInfo,
+          ).single.adjustRecordId!;
+
+          // Credit card: standalone adjustment -300.00 (debt 300.00) at t1, expense 100.00 at t2 -> -400.00
+          creditId = await ledger.createAsset(
+            commandId: 'ba-ui-cc',
+            name: '招行信用卡',
+            type: AssetType.credit,
+            initial: Money.zero(),
+            limit: Money.parse('30000.00'),
+          );
+          creditAdjId = (await ledger.adjustBalance(
+            commandId: 'ba-ui-cc-adj',
+            assetId: creditId,
+            target: Money.parse('-300.00'),
+            bookId: defaultBookId,
+            recordTime: t1,
+            remark: '信用卡对账',
+          ))!;
+          await ledger.saveRecord(
+            commandId: 'ba-ui-cc-exp',
+            draft: RecordDraft(
+              type: RecordType.expense,
+              money: Money.parse('100.00'),
+              bookId: defaultBookId,
+              recordTime: t2,
+              categoryId: 1,
+              assetId: creditId,
+            ),
+          );
+        });
+
+        // A) Mobile RecordDetailPage on credit card standalone type=4: shows `edit`, hides `duplicate`
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [
+              databaseProvider.overrideWith((ref) async => db),
+              autoBillBridgeProvider.overrideWithValue(
+                InMemoryAutoBillBridge(),
+              ),
+              appWidgetBridgeProvider.overrideWithValue(
+                InMemoryAppWidgetBridge(),
+              ),
+            ],
+            child: DesktopAdaptiveScope(
+              isDesktop: false,
+              child: MaterialApp(
+                builder: (context, child) => MediaQuery(
+                  data: MediaQuery.of(
+                    context,
+                  ).copyWith(textScaler: const TextScaler.linear(1.35)),
+                  child: child!,
+                ),
+                home: RecordDetailPage(recordId: creditAdjId),
+              ),
+            ),
+          ),
+        );
+        await settle(tester);
+
+        expect(find.byKey(const Key('edit')), findsOneWidget);
+        expect(find.byKey(const Key('duplicate')), findsNothing);
+
+        await tester.ensureVisible(find.byKey(const Key('edit')));
+        await tester.tap(find.byKey(const Key('edit')));
+        await settle(tester);
+
+        expect(
+          find.byKey(const Key('balance_adjust_editor_sheet')),
+          findsOneWidget,
+        );
+        expect(find.text('调后欠款'), findsOneWidget);
+        expect(find.text('变更差额'), findsOneWidget);
+        // Initial target debt at t1 is 300.00
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('balance_adjust_target_input')),
+              )
+              .controller!
+              .text,
+          '300.00',
+        );
+
+        // Update target debt to 450.00 -> live preview updates immediately
+        await tester.enterText(
+          find.byKey(const Key('balance_adjust_target_input')),
+          '450.00',
+        );
+        await tester.pump();
+        expect(
+          find.textContaining('平账差额：-¥300.00 → -¥450.00 · 当前账户状态将变为 欠款 550.00'),
+          findsOneWidget,
+        );
+
+        // Seamless mode switch to `变更差额` transfers 450.00 into delta input!
+        await tester.tap(find.text('变更差额'));
+        await settle(tester);
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('balance_adjust_delta_input')),
+              )
+              .controller!
+              .text,
+          '450.00',
+        );
+
+        // In-place datetime picker (zero stacked modal)
+        final dtField = find.byKey(const Key('balance_adjust_datetime_field'));
+        await tester.ensureVisible(dtField);
+        await tester.tap(dtField);
+        await settle(tester);
+        expect(
+          find.byKey(const Key('balance_adjust_datetime_picker_panel')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('balance_adjust_editor_sheet')),
+          findsNothing,
+        );
+        await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+        await settle(tester);
+        expect(
+          find.byKey(const Key('balance_adjust_editor_sheet')),
+          findsOneWidget,
+        );
+
+        final saveBtn = find.byKey(const Key('balance_adjust_save_button'));
+        await tester.ensureVisible(saveBtn);
+        await tester.tap(saveBtn);
+        await settle(tester);
+
+        final ccAfter = await tester.runAsync(
+          () => (db.select(
+            db.assets,
+          )..where((t) => t.id.equals(creditId))).getSingle(),
+        );
+        expect(ccAfter!.balanceMinor, BigInt.from(-55000));
+
+        // B) Fixed-deposit Mode B1 linked type=4 record in RecordDetailPage: `edit` is HIDDEN, `view-fixed-deposit` is SHOWN!
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [
+              databaseProvider.overrideWith((ref) async => db),
+              autoBillBridgeProvider.overrideWithValue(
+                InMemoryAutoBillBridge(),
+              ),
+              appWidgetBridgeProvider.overrideWithValue(
+                InMemoryAppWidgetBridge(),
+              ),
+            ],
+            child: DesktopAdaptiveScope(
+              isDesktop: false,
+              child: MaterialApp(home: RecordDetailPage(recordId: fdAdjId)),
+            ),
+          ),
+        );
+        await settle(tester);
+        expect(find.byKey(const Key('edit')), findsNothing);
+        expect(find.byKey(const Key('view-fixed-deposit')), findsOneWidget);
+
+        // C) Desktop 1280x800 HomePage: right-click & hover on standalone vs fixed-deposit Mode B1 type=4 records
+        tester.view.physicalSize = const Size(1280, 800);
+        final router = buildRouter();
+        addTearDown(router.dispose);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [
+              databaseProvider.overrideWith((ref) async => db),
+              autoBillBridgeProvider.overrideWithValue(
+                InMemoryAutoBillBridge(),
+              ),
+              appWidgetBridgeProvider.overrideWithValue(
+                InMemoryAppWidgetBridge(),
+              ),
+            ],
+            child: DesktopAdaptiveScope(
+              isDesktop: true,
+              child: MaterialApp.router(routerConfig: router),
+            ),
+          ),
+        );
+        await settle(tester);
+
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        addTearDown(mouse.removePointer);
+        await mouse.addPointer(location: Offset.zero);
+        await tester.pump();
+
+        // Fixed-deposit Mode B1 linked type=4: no hover edit button, right-click hides `编辑` and disables `删除`
+        final fdTile = find.byKey(Key('record-$fdAdjId'));
+        await tester.ensureVisible(fdTile);
+        await mouse.moveTo(tester.getCenter(fdTile));
+        await settle(tester);
+        expect(find.byKey(Key('record-hover-edit-$fdAdjId')), findsNothing);
+
+        await tester.tap(fdTile, buttons: kSecondaryMouseButton);
+        await settle(tester);
+        expect(find.text('编辑'), findsNothing);
+        final fdDeleteItem = tester.widget<PopupMenuItem<Object?>>(
+          find.ancestor(
+            of: find.text('删除').last,
+            matching: find.byWidgetPredicate((w) => w is PopupMenuItem),
+          ),
+        );
+        expect(fdDeleteItem.enabled, isFalse);
+        Navigator.of(tester.element(fdTile)).pop();
+        await settle(tester);
+
+        // Standalone type=4 on fund account: hover edit button shown, right-click `编辑` opens BalanceAdjustEditorSheet!
+        final fundAdjTile = find.byKey(Key('record-$fundAdjId'));
+        await tester.ensureVisible(fundAdjTile);
+        await mouse.moveTo(tester.getCenter(fundAdjTile));
+        await settle(tester);
+        expect(find.byKey(Key('record-hover-edit-$fundAdjId')), findsOneWidget);
+
+        await tester.tap(fundAdjTile, buttons: kSecondaryMouseButton);
+        await settle(tester);
+        expect(find.text('复制再记一笔'), findsNothing);
+        await tester.tap(find.text('编辑').last);
+        await settle(tester);
+
+        expect(
+          find.byKey(const Key('balance_adjust_editor_sheet')),
+          findsOneWidget,
+        );
+        expect(find.text('调后余额'), findsOneWidget);
+        // Enter target balance 1200.00 at t1 (beforeBalance=1000 -> newDiff=+200, current=1000+200-200+2000=3000.00)
+        await tester.enterText(
+          find.byKey(const Key('balance_adjust_target_input')),
+          '1200.00',
+        );
+        await tester.pump();
+        expect(
+          find.textContaining('平账差额：+¥50.00 → +¥200.00 · 当前账户余额将变为 ¥3000.00'),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const Key('balance_adjust_save_button')));
+        await settle(tester);
+
+        final fundAfter = await tester.runAsync(
+          () => (db.select(
+            db.assets,
+          )..where((t) => t.id.equals(fundId))).getSingle(),
+        );
+        expect(fundAfter!.balanceMinor, BigInt.from(300000));
+      } finally {
+        await cleanUp();
+      }
     },
   );
 }

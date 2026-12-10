@@ -55,6 +55,11 @@ final class AssetDelta {
 int effectiveReimburseAssetId(int fromAssetId, int assetId) =>
     fromAssetId != noRef ? fromAssetId : assetId;
 
+/// Resolves the target account of a `type = 4` balance-adjustment record,
+/// falling back to legacy migrated `asset_id` when `from_asset_id == -1`.
+int effectiveBalanceAdjustAssetId(int fromAssetId, int assetId) =>
+    fromAssetId != noRef ? fromAssetId : assetId;
+
 /// Balance effect of one stored record on ordinary account balances.
 ///
 /// Debt account (asset.type=4) balances are recomputed by the debt module from
@@ -92,7 +97,10 @@ List<AssetDelta> balanceEffects(EntryFacts r) {
       // Use assetAmount (`curr.am ?? money`) for cross-currency consistency.
       add(effectiveReimburseAssetId(r.fromAssetId, r.assetId), -amount);
     case RecordType.balanceAdjust:
-      add(r.fromAssetId, r.moneyMinor);
+      add(
+        effectiveBalanceAdjustAssetId(r.fromAssetId, r.assetId),
+        r.moneyMinor,
+      );
     case RecordType.borrowIn:
     case RecordType.collect:
       add(r.toAssetId, r.moneyMinor); // funding account receives

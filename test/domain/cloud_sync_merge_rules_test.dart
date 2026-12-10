@@ -2879,5 +2879,426 @@ void main() {
         );
       },
     );
+
+    test(
+      'installment exi.ov overrides & standalone balanceAdjust (type=4) edits: non-overlapping 3-way merge conservation vs concurrent conflict guards',
+      () {
+        final startMs = DateTime(2026, 3, 15).millisecondsSinceEpoch;
+        final p1DateMs = startMs;
+        final p2DateMs = DateTime(2026, 4, 15).millisecondsSinceEpoch;
+        final p3OverrideDateMs = DateTime(2026, 5, 22).millisecondsSinceEpoch;
+
+        final baseExtra = InstallmentExtra()
+          ..principalCounted = true
+          ..interestCounted = true;
+        final instBase = <String, Object?>{
+          'id': 8,
+          'name': '相机6期分期',
+          'cat_id': 1,
+          'principal_minor': '60000', // 600.00 -> 100.00 * 6
+          'periods': 6,
+          'charge_minor': '3000', // 30.00 -> 5.00 * 6
+          'charge_way': InstallmentChargeWay.perPeriod,
+          'remainder_in': InstallmentRemainderIn.lastPeriod,
+          'cal_way': InstallmentCalWay.halfUp2,
+          'start_date': startMs,
+          'asset_id': 2,
+          'next_period': 2,
+          'next_period_date': p2DateMs,
+          'credited': '[1]',
+          'book_id': 1,
+          'exclude_budget': false,
+          'exclude_ex_in': false,
+          'create_date': startMs,
+          'tags': null,
+          'images': null,
+          'exi': baseExtra.encode(),
+        };
+        final ccBaseInfo = syncCreditInfoInstallment(
+          currentCreditInfoJson:
+              (CreditInfo()
+                    ..billDay = 10
+                    ..repaymentDay = 28)
+                  .encode(),
+          installmentId: 8,
+          remainingPrincipalMinor: BigInt.from(50000),
+          remainingFeeMinor: BigInt.from(2500),
+          isFinished: false,
+          principalCounted: true,
+          interestCounted: true,
+        );
+        final ccBase = <String, Object?>{
+          'id': 2,
+          'name': '招行信用卡',
+          'balance_minor': '-10500', // period 1 posted (-100 - 5)
+          'type': AssetType.credit,
+          'sub_type': 0,
+          'create_date': 1000,
+          'sort': 2,
+          'icon': 'credit_card',
+          'remark': null,
+          'init_money_minor': '3000000',
+          'is_default': false,
+          'is_effective_asset': 1,
+          'used_times': 2,
+          'color': null,
+          'status': AssetStatus.active,
+          'extra_info': null,
+          'loan_info': null,
+          'credit_info': ccBaseInfo,
+          'fixed_deposit_info': null,
+          'group_name': null,
+          'currency': 'CNY',
+        };
+        final p1Recs = <Map<String, Object?>>[
+          _record(
+            id: 'inst8-p1',
+            moneyMinor: 10000,
+            assetId: 2,
+            recordTime: p1DateMs,
+            installment: formatInstallmentRecordKey(8, 1),
+          ),
+          _record(
+            id: 'inst8-f1',
+            type: RecordType.fee,
+            subType: RecordDirection.expense,
+            moneyMinor: 500,
+            catId: noRef,
+            assetId: 2,
+            recordTime: p1DateMs,
+            installment: formatInstallmentRecordKey(8, 1),
+          ),
+        ];
+
+        final base = _seedTables(
+          assets: <Map<String, Object?>>[
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 100000,
+              balMinor: 105000, // 1000.00 + 50.00 legacy adj
+            ),
+            ccBase,
+          ],
+          installments: <Map<String, Object?>>[instBase],
+          records: <Map<String, Object?>>[
+            ...p1Recs,
+            // Legacy balanceAdjust on asset 1 with from_asset_id == noRef, asset_id == 1
+            _record(
+              id: 'legacy-adj-1',
+              type: RecordType.balanceAdjust,
+              subType: RecordDirection.none,
+              moneyMinor: 5000,
+              catId: noRef,
+              assetId: 1,
+              fromAssetId: noRef,
+              recordTime: startMs,
+            ),
+          ],
+        );
+
+        // 1. Local overrides period 5 (+2000 principal -> 12000, period 6 -> 8000) & period 3 date,
+        //    AND edits standalone balanceAdjust on asset 1 from +50.00 to +120.00 (normalizing from_asset_id=1, asset_id=-1).
+        var ovRes = applyInstallmentPeriodOverride(
+          installmentId: 8,
+          principalMinor: BigInt.from(60000),
+          periods: 6,
+          chargeMinor: BigInt.from(3000),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[1],
+          livePeriods: const <int>{1},
+          extra: baseExtra,
+          period: 5,
+          newPrincipalMinor: BigInt.from(12000),
+          newFeeMinor: BigInt.from(500),
+          newPlannedDateMs: DateTime(2026, 7, 15).millisecondsSinceEpoch,
+          currentNextPeriod: 2,
+        );
+        ovRes = applyInstallmentPeriodOverride(
+          installmentId: 8,
+          principalMinor: BigInt.from(60000),
+          periods: 6,
+          chargeMinor: BigInt.from(3000),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[1],
+          livePeriods: const <int>{1},
+          extra: ovRes.extra,
+          period: 3,
+          newPrincipalMinor: BigInt.from(10000),
+          newFeeMinor: BigInt.from(500),
+          newPlannedDateMs: p3OverrideDateMs,
+          currentNextPeriod: 2,
+        );
+
+        final localNonOverlap = _seedTables(
+          assets: <Map<String, Object?>>[
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 100000,
+              balMinor: 112000, // 1000.00 + 120.00 edited adj
+            ),
+            ccBase,
+          ],
+          installments: <Map<String, Object?>>[
+            <String, Object?>{...instBase, 'exi': ovRes.extra.encode()},
+          ],
+          records: <Map<String, Object?>>[
+            ...p1Recs,
+            _record(
+              id: 'legacy-adj-1',
+              type: RecordType.balanceAdjust,
+              subType: RecordDirection.none,
+              moneyMinor: 12000,
+              catId: noRef,
+              assetId: noRef,
+              fromAssetId: 1,
+              recordTime: startMs + 500,
+              remark: '编辑后平账',
+            ),
+          ],
+        );
+
+        // Manual override of exi.ov is NOT auto-derived!
+        expect(
+          isLocalDiffAutoDerivedOnly(
+            baseLocalDiff: buildBaseLocalDiffRepresentation(
+              baseTables: base,
+              localTables: localNonOverlap,
+            ),
+            localTables: localNonOverlap,
+          ),
+          isFalse,
+        );
+
+        // Remote posts untouched period 2 on credit card 2 (does NOT touch asset 1!)
+        final remotePostedP2 = _seedTables(
+          assets: <Map<String, Object?>>[
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 100000,
+              balMinor: 105000,
+            ),
+            <String, Object?>{
+              ...ccBase,
+              'balance_minor': '-21000',
+              'credit_info': syncCreditInfoInstallment(
+                currentCreditInfoJson: ccBaseInfo,
+                installmentId: 8,
+                remainingPrincipalMinor: BigInt.from(40000),
+                remainingFeeMinor: BigInt.from(2000),
+                isFinished: false,
+                principalCounted: true,
+                interestCounted: true,
+              ),
+            },
+          ],
+          installments: <Map<String, Object?>>[
+            <String, Object?>{
+              ...instBase,
+              'credited': '[1,2]',
+              'next_period': 3,
+              'next_period_date': DateTime(2026, 5, 15).millisecondsSinceEpoch,
+            },
+          ],
+          records: <Map<String, Object?>>[
+            ...p1Recs,
+            _record(
+              id: 'legacy-adj-1',
+              type: RecordType.balanceAdjust,
+              subType: RecordDirection.none,
+              moneyMinor: 5000,
+              catId: noRef,
+              assetId: 1,
+              fromAssetId: noRef,
+              recordTime: startMs,
+            ),
+            _record(
+              id: 'inst8-p2',
+              moneyMinor: 10000,
+              assetId: 2,
+              recordTime: p2DateMs,
+              installment: formatInstallmentRecordKey(8, 2),
+            ),
+            _record(
+              id: 'inst8-f2',
+              type: RecordType.fee,
+              subType: RecordDirection.expense,
+              moneyMinor: 500,
+              catId: noRef,
+              assetId: 2,
+              recordTime: p2DateMs,
+              installment: formatInstallmentRecordKey(8, 2),
+            ),
+          ],
+        );
+
+        final mergedClean = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: base,
+            localTables: localNonOverlap,
+          ),
+          localTables: localNonOverlap,
+          remoteTables: remotePostedP2,
+          nowMs: p2DateMs + 10000,
+        );
+        expect(mergedClean.merged, isTrue, reason: mergedClean.abortReason);
+
+        final mergedAssets = {
+          for (final a in mergedClean.mergedTables!['asset']!)
+            a['id'] as int: a,
+        };
+        // Asset 1 has edited +120.00 balanceAdjust -> 1120.00 (112000 minor)!
+        expect(mergedAssets[1]!['balance_minor'], 112000);
+        // Credit card 2 has periods 1 & 2 posted (-210.00) and remaining uncredited 400.00 + 20.00 = 420.00!
+        expect(mergedAssets[2]!['balance_minor'], -21000);
+        final mergedCi = CreditInfo.parse(
+          mergedAssets[2]!['credit_info'] as String?,
+        );
+        expect(mergedCi.installments!.single.principal, BigInt.from(40000));
+        expect(mergedCi.installments!.single.interest, BigInt.from(2000));
+
+        // Step D3 recomputed next_period_date using Local's period 3 date override!
+        final mergedInst = mergedClean.mergedTables!['installment']!.single;
+        expect(mergedInst['credited'], '[1,2]');
+        expect(mergedInst['next_period'], 3);
+        expect(mergedInst['next_period_date'], p3OverrideDateMs);
+        final mergedOv = InstallmentExtra.parse(
+          mergedInst['exi'] as String?,
+        ).periodOverrides;
+        expect(mergedOv[5]!.principalMinor, BigInt.from(12000));
+        expect(mergedOv[6]!.principalMinor, BigInt.from(8000));
+
+        // 2. Concurrent conflict A: Local overrides period 2 amount while Remote posts period 2 -> ABORTS!
+        final ovP2Amt = applyInstallmentPeriodOverride(
+          installmentId: 8,
+          principalMinor: BigInt.from(60000),
+          periods: 6,
+          chargeMinor: BigInt.from(3000),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[1],
+          livePeriods: const <int>{1},
+          extra: baseExtra,
+          period: 2,
+          newPrincipalMinor: BigInt.from(15000),
+          newFeeMinor: BigInt.from(500),
+          newPlannedDateMs: p2DateMs,
+          currentNextPeriod: 2,
+        );
+        final localOvP2Amt = _seedTables(
+          assets: base['asset'],
+          installments: <Map<String, Object?>>[
+            <String, Object?>{...instBase, 'exi': ovP2Amt.extra.encode()},
+          ],
+          records: base['record'],
+        );
+        final abortAmt = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: base,
+            localTables: localOvP2Amt,
+          ),
+          localTables: localOvP2Amt,
+          remoteTables: remotePostedP2,
+          nowMs: p2DateMs + 10000,
+        );
+        expect(abortAmt.merged, isFalse);
+
+        // 3. Concurrent conflict B: Local overrides ONLY period 2 planned date while Remote posts period 2 -> ABORTS!
+        final ovP2Date = applyInstallmentPeriodOverride(
+          installmentId: 8,
+          principalMinor: BigInt.from(60000),
+          periods: 6,
+          chargeMinor: BigInt.from(3000),
+          chargeWay: InstallmentChargeWay.perPeriod,
+          calWay: InstallmentCalWay.halfUp2,
+          remainderIn: InstallmentRemainderIn.lastPeriod,
+          startDateMs: startMs,
+          creditedPeriods: const <int>[1],
+          livePeriods: const <int>{1},
+          extra: baseExtra,
+          period: 2,
+          newPrincipalMinor: BigInt.from(10000),
+          newFeeMinor: BigInt.from(500),
+          newPlannedDateMs: DateTime(2026, 4, 25).millisecondsSinceEpoch,
+          currentNextPeriod: 2,
+        );
+        final localOvP2Date = _seedTables(
+          assets: base['asset'],
+          installments: <Map<String, Object?>>[
+            <String, Object?>{
+              ...instBase,
+              'next_period_date': DateTime(2026, 4, 25).millisecondsSinceEpoch,
+              'exi': ovP2Date.extra.encode(),
+            },
+          ],
+          records: base['record'],
+        );
+        final abortDate = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: base,
+            localTables: localOvP2Date,
+          ),
+          localTables: localOvP2Date,
+          remoteTables: remotePostedP2,
+          nowMs: p2DateMs + 10000,
+        );
+        expect(abortDate.merged, isFalse);
+
+        // Reverse direction (Local posted P2, Remote overrode P2 date) -> ALSO ABORTS!
+        final abortRev = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: base,
+            localTables: remotePostedP2,
+          ),
+          localTables: remotePostedP2,
+          remoteTables: localOvP2Date,
+          nowMs: p2DateMs + 10000,
+        );
+        expect(abortRev.merged, isFalse);
+
+        // 4. Concurrent conflict C: Local edits standalone balanceAdjust on asset 1 while Remote spends on asset 1 -> ABORTS!
+        final remoteSpendAsset1 = _seedTables(
+          assets: <Map<String, Object?>>[
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 100000,
+              balMinor: 102000,
+            ),
+            ccBase,
+          ],
+          installments: base['installment'],
+          records: <Map<String, Object?>>[
+            ...base['record']!,
+            _record(
+              id: 'r-spend-1',
+              moneyMinor: 3000,
+              assetId: 1,
+              recordTime: p2DateMs,
+            ),
+          ],
+        );
+        final abortAdjSameAsset = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: base,
+            localTables: localNonOverlap,
+          ),
+          localTables: localNonOverlap,
+          remoteTables: remoteSpendAsset1,
+          nowMs: p2DateMs + 10000,
+        );
+        expect(abortAdjSameAsset.merged, isFalse);
+      },
+    );
   });
 }

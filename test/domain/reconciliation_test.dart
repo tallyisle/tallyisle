@@ -1,7 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/domain/ledger/effects.dart';
 import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/fixed_deposit.dart';
 import 'package:tallyisle/domain/rules/reconciliation.dart';
 import 'package:tallyisle/features/assets/asset_detail_page.dart';
 
@@ -1357,6 +1359,361 @@ void main() {
         expect(group.newestRecordId, 'usd-r2');
         expect(group.newestTimeMs, t2);
         expect(group.oldestTimeMs, t1);
+      },
+    );
+  });
+
+  group('Standalone balance adjustment edit recalculation (core-ledger-flow.md R7)', () {
+    List<ReconRecord> sortReconDesc(Iterable<ReconRecord> list) {
+      final copy = [...list];
+      copy.sort((a, b) {
+        final tc = b.recordTime.compareTo(a.recordTime);
+        return tc != 0 ? tc : b.id.compareTo(a.id);
+      });
+      return copy;
+    }
+
+    test(
+      'effectiveBalanceAdjustAssetId aligns balanceEffects & recordForwardDelta for canonical and legacy asset_id rows',
+      () {
+        expect(effectiveBalanceAdjustAssetId(accountA, noRef), accountA);
+        expect(effectiveBalanceAdjustAssetId(noRef, accountB), accountB);
+        expect(effectiveBalanceAdjustAssetId(noRef, noRef), noRef);
+
+        final legacyFacts = EntryFacts(
+          type: RecordType.balanceAdjust,
+          moneyMinor: y(125),
+          fromAssetId: noRef,
+          assetId: accountB,
+        );
+        final legacyRecon = ReconRecord(
+          id: 'legacy-adj',
+          type: RecordType.balanceAdjust,
+          moneyMinor: y(125),
+          fromAssetId: noRef,
+          assetId: accountB,
+        );
+        final fxDeltas = balanceEffects(legacyFacts);
+        expect(fxDeltas.single.assetId, accountB);
+        expect(fxDeltas.single.minor, y(125));
+        expect(
+          recordForwardDelta(record: legacyRecon, accountId: accountB),
+          y(125),
+        );
+      },
+    );
+
+    test(
+      'Fund account golden vector: targetBalance & signedDelta edits in-place, moving across earlier/later bills, and same-ms record_id tie-breaker',
+      () {
+        // Timeline on accountA (starting balance 1000.00):
+        // t=1000 ('r-exp-1'): expense -100.00 -> after = 900.00
+        // t=2000 ('r-inc-1'): income +300.00  -> after = 1200.00
+        // t=3000 ('r-adj'):   balanceAdjust +50.00 -> after = 1250.00
+        // t=4000 ('r-exp-2'): expense -200.00 -> after = 1050.00
+        // t=5000 ('r-inc-2'): income +80.00   -> current = 1130.00
+        final rExp1 = ReconRecord(
+          id: 'r-exp-1',
+          type: RecordType.expense,
+          moneyMinor: y(100),
+          assetId: accountA,
+          recordTime: 1000,
+        );
+        final rInc1 = ReconRecord(
+          id: 'r-inc-1',
+          type: RecordType.income,
+          moneyMinor: y(300),
+          assetId: accountA,
+          recordTime: 2000,
+        );
+        final rAdj = ReconRecord(
+          id: 'r-adj',
+          type: RecordType.balanceAdjust,
+          moneyMinor: y(50),
+          fromAssetId: accountA,
+          recordTime: 3000,
+        );
+        final rExp2 = ReconRecord(
+          id: 'r-exp-2',
+          type: RecordType.expense,
+          moneyMinor: y(200),
+          assetId: accountA,
+          recordTime: 4000,
+        );
+        final rInc2 = ReconRecord(
+          id: 'r-inc-2',
+          type: RecordType.income,
+          moneyMinor: y(80),
+          assetId: accountA,
+          recordTime: 5000,
+        );
+        final all = sortReconDesc([rExp1, rInc1, rAdj, rExp2, rInc2]);
+        final initialCurrent = y(1130);
+
+        final initialRecon = computeReconciliationBalances(
+          currentBalance: initialCurrent,
+          accountId: accountA,
+          records: all,
+        );
+        expect(initialRecon['r-exp-1'], y(900));
+        expect(initialRecon['r-inc-1'], y(1200));
+        expect(initialRecon['r-adj'], y(1250));
+        expect(initialRecon['r-exp-2'], y(1050));
+        expect(initialRecon['r-inc-2'], y(1130));
+
+        // 1. In-place targetBalance edit at t=3000: set target balance T = 1500.00
+        // Before balance at t=3000 is 1200.00 -> newDiff = +300.00 (+250.00 shift)
+        final editInPlace = evaluateBalanceAdjustEdit(
+          accountId: accountA,
+          currentAssetBalanceMinor: initialCurrent,
+          editingRecordId: 'r-adj',
+          oldDiffMinor: y(50),
+          targetRecordTimeMs: 3000,
+          accountRecords: all,
+          mode: BalanceAdjustEditMode.targetBalance,
+          targetBalanceMinor: y(1500),
+        );
+        expect(editInPlace.beforeBalanceAtTargetTimeMinor, y(1200));
+        expect(editInPlace.newDiffMinor, y(300));
+        expect(editInPlace.afterBalanceAtTargetTimeMinor, y(1500));
+        expect(editInPlace.projectedCurrentBalanceMinor, y(1380));
+
+        final afterInPlaceRecords = sortReconDesc([
+          rExp1,
+          rInc1,
+          ReconRecord(
+            id: 'r-adj',
+            type: RecordType.balanceAdjust,
+            moneyMinor: editInPlace.newDiffMinor,
+            fromAssetId: accountA,
+            recordTime: 3000,
+          ),
+          rExp2,
+          rInc2,
+        ]);
+        final reconInPlace = computeReconciliationBalances(
+          currentBalance: editInPlace.projectedCurrentBalanceMinor,
+          accountId: accountA,
+          records: afterInPlaceRecords,
+        );
+        // Pre-adjustment balances strictly invariant!
+        expect(reconInPlace['r-exp-1'], y(900));
+        expect(reconInPlace['r-inc-1'], y(1200));
+        // Adjustment point equals exact target T = 1500.00; subsequent rows shift by +250.00!
+        expect(reconInPlace['r-adj'], y(1500));
+        expect(reconInPlace['r-exp-2'], y(1300));
+        expect(reconInPlace['r-inc-2'], y(1380));
+
+        // 2. Move timestamp EARLIER to t'=1500 (between r-exp-1 [900] and r-inc-1 [+300]) with targetBalance T = 1000.00:
+        // Before balance at t'=1500 must be 900.00 -> newDiff = +100.00!
+        final editMoveEarlier = evaluateBalanceAdjustEdit(
+          accountId: accountA,
+          currentAssetBalanceMinor: initialCurrent,
+          editingRecordId: 'r-adj',
+          oldDiffMinor: y(50),
+          targetRecordTimeMs: 1500,
+          accountRecords: all,
+          mode: BalanceAdjustEditMode.targetBalance,
+          targetBalanceMinor: y(1000),
+        );
+        expect(editMoveEarlier.beforeBalanceAtTargetTimeMinor, y(900));
+        expect(editMoveEarlier.newDiffMinor, y(100));
+        expect(editMoveEarlier.projectedCurrentBalanceMinor, y(1180));
+
+        final reconMovedEarlier = computeReconciliationBalances(
+          currentBalance: editMoveEarlier.projectedCurrentBalanceMinor,
+          accountId: accountA,
+          records: sortReconDesc([
+            rExp1,
+            rInc1,
+            ReconRecord(
+              id: 'r-adj',
+              type: RecordType.balanceAdjust,
+              moneyMinor: editMoveEarlier.newDiffMinor,
+              fromAssetId: accountA,
+              recordTime: 1500,
+            ),
+            rExp2,
+            rInc2,
+          ]),
+        );
+        expect(reconMovedEarlier['r-exp-1'], y(900)); // Pre-t' unchanged!
+        expect(reconMovedEarlier['r-adj'], y(1000)); // Exact T!
+        expect(reconMovedEarlier['r-inc-1'], y(1300));
+        expect(reconMovedEarlier['r-exp-2'], y(1100));
+        expect(reconMovedEarlier['r-inc-2'], y(1180));
+
+        // 3. Same-millisecond tie-breaker (`record_time == 4000`):
+        // 'r-adj' < 'r-exp-2' lexicographically, so in DESC order 'r-exp-2' is NEWER than 'r-adj'!
+        // Therefore at t'=4000, r-exp-2 (-200) is STILL after r-adj, so beforeBalanceAtTarget == 1200.00!
+        final tieOlderId = evaluateBalanceAdjustEdit(
+          accountId: accountA,
+          currentAssetBalanceMinor: initialCurrent,
+          editingRecordId: 'r-adj',
+          oldDiffMinor: y(50),
+          targetRecordTimeMs: 4000,
+          accountRecords: all,
+          mode: BalanceAdjustEditMode.targetBalance,
+          targetBalanceMinor: y(1200),
+        );
+        expect(tieOlderId.beforeBalanceAtTargetTimeMinor, y(1200));
+        expect(tieOlderId.newDiffMinor, BigInt.zero);
+
+        // Conversely, if editing record has id 'z-adj' > 'r-exp-2' at t'=4000, 'z-adj' is NEWER than 'r-exp-2',
+        // so r-exp-2 (-200) is already included in beforeBalance (1200 - 200 = 1000.00)!
+        final allWithZ = sortReconDesc([
+          rExp1,
+          rInc1,
+          ReconRecord(
+            id: 'z-adj',
+            type: RecordType.balanceAdjust,
+            moneyMinor: y(50),
+            fromAssetId: accountA,
+            recordTime: 3000,
+          ),
+          rExp2,
+          rInc2,
+        ]);
+        final tieNewerId = evaluateBalanceAdjustEdit(
+          accountId: accountA,
+          currentAssetBalanceMinor: initialCurrent,
+          editingRecordId: 'z-adj',
+          oldDiffMinor: y(50),
+          targetRecordTimeMs: 4000,
+          accountRecords: allWithZ,
+          mode: BalanceAdjustEditMode.signedDelta,
+          signedDeltaMinor: -y(40),
+        );
+        expect(tieNewerId.beforeBalanceAtTargetTimeMinor, y(1000));
+        expect(tieNewerId.afterBalanceAtTargetTimeMinor, y(960));
+        expect(tieNewerId.projectedCurrentBalanceMinor, y(1040));
+      },
+    );
+
+    test(
+      'Credit card negative/surplus balances, foreign-currency USD transfers & recordless Mode B1 fixedDepositInfo parity',
+      () {
+        // A) Credit card: started at 0, expense -300 at t=1000, balanceAdjust -100 at t=2000 (after = -400),
+        // repayment transfer +150 at t=3000 -> currentBalance = -250.00 (欠款 250.00).
+        final ccExp = ReconRecord(
+          id: 'cc-exp',
+          type: RecordType.expense,
+          moneyMinor: y(300),
+          assetId: accountB,
+          recordTime: 1000,
+        );
+        final ccAdj = ReconRecord(
+          id: 'cc-adj',
+          type: RecordType.balanceAdjust,
+          moneyMinor: -y(100),
+          fromAssetId: accountB,
+          recordTime: 2000,
+        );
+        final ccRepay = ReconRecord(
+          id: 'cc-repay',
+          type: RecordType.transfer,
+          moneyMinor: y(150),
+          fromAssetId: accountA,
+          toAssetId: accountB,
+          recordTime: 3000,
+        );
+        final ccRecords = [ccRepay, ccAdj, ccExp];
+
+        // Edit cc-adj target balance at t=2000 to debt 500.00 (`targetBalanceMinor = -500.00`):
+        // beforeBalance at t=2000 is -300.00 -> newDiff = -200.00, current becomes -350.00!
+        final ccRes = evaluateBalanceAdjustEdit(
+          accountId: accountB,
+          currentAssetBalanceMinor: -y(250),
+          editingRecordId: 'cc-adj',
+          oldDiffMinor: -y(100),
+          targetRecordTimeMs: 2000,
+          accountRecords: ccRecords,
+          mode: BalanceAdjustEditMode.targetBalance,
+          targetBalanceMinor: -y(500),
+        );
+        expect(ccRes.beforeBalanceAtTargetTimeMinor, -y(300));
+        expect(ccRes.newDiffMinor, -y(200));
+        expect(ccRes.afterBalanceAtTargetTimeMinor, -y(500));
+        expect(ccRes.projectedCurrentBalanceMinor, -y(350));
+
+        // B) USD account with later cross-currency transfer + recordless Mode B1 deposit anchor
+        final usdAdj = ReconRecord(
+          id: 'usd-adj',
+          type: RecordType.balanceAdjust,
+          moneyMinor: y(20),
+          fromAssetId: accountA,
+          recordTime: 1000,
+        );
+        final fxIn = ReconRecord(
+          id: 'fx-in',
+          type: RecordType.transfer,
+          moneyMinor: y(720), // CNY source
+          fromAssetId: accountB,
+          toAssetId: accountA,
+          recordTime: 2000,
+          currency: CurrencySnapshot(
+            sourceCode: 'CNY',
+            sourceGross: y(720),
+            baseCode: 'CNY',
+            baseAmount: y(720),
+            assetCode: 'USD',
+            assetNet: y(100), // +100.00 USD on accountA
+          ),
+        );
+        final recordlessFd = FixedDepositItem(
+          moneyMinor: y(50),
+          fromAssetId: noRef,
+          updateAssetBalance:
+              true, // legacy recordless Mode B1 (+50.00 USD at t=3000)
+          annualRate: DecimalValue.parse('0.03'),
+          periodUnit: DepositPeriodUnit.year,
+          periodCount: 1,
+          depositDate: 3000,
+          dueDate: 31536003000,
+          expectedIncomeMinor: y(1.5),
+          currency: 'USD',
+          assetCurrency: 'USD',
+          assetMoneyMinor: y(50),
+          baseCurrency: 'CNY',
+          baseMoneyMinor: y(360),
+          status: FixedDepositStatus.running,
+        );
+        final fdJson = encodeFixedDepositList([recordlessFd]);
+        // Suppose initial USD balance was 200, +20 adj (220), +100 fxIn (320), +50 recordlessFd -> current = 370.00 USD
+        final usdRes = evaluateBalanceAdjustEdit(
+          accountId: accountA,
+          accountCurrency: 'USD',
+          fixedDepositInfo: fdJson,
+          currentAssetBalanceMinor: y(370),
+          editingRecordId: 'usd-adj',
+          oldDiffMinor: y(20),
+          targetRecordTimeMs: 1000,
+          accountRecords: [fxIn, usdAdj],
+          mode: BalanceAdjustEditMode.targetBalance,
+          targetBalanceMinor: y(250),
+        );
+        expect(usdRes.beforeBalanceAtTargetTimeMinor, y(200));
+        expect(usdRes.newDiffMinor, y(50));
+        expect(usdRes.projectedCurrentBalanceMinor, y(400));
+
+        final usdRecon = computeReconciliationBalances(
+          currentBalance: usdRes.projectedCurrentBalanceMinor,
+          accountId: accountA,
+          accountCurrency: 'USD',
+          fixedDepositInfo: fdJson,
+          records: [
+            fxIn,
+            ReconRecord(
+              id: 'usd-adj',
+              type: RecordType.balanceAdjust,
+              moneyMinor: usdRes.newDiffMinor,
+              fromAssetId: accountA,
+              recordTime: 1000,
+            ),
+          ],
+        );
+        expect(usdRecon['usd-adj'], y(250));
+        expect(usdRecon['fx-in'], y(350)); // +50 recordlessFd at t=3000 -> 400!
       },
     );
   });

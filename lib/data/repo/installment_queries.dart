@@ -17,6 +17,7 @@ final class InstallmentSummaryView {
   });
 
   factory InstallmentSummaryView.fromRow(Installment row) {
+    final extra = InstallmentExtra.parse(row.exi);
     final credited = parseCreditedPeriods(row.credited, maxPeriod: row.periods);
     final schedule = buildInstallmentSchedule(
       installmentId: row.id,
@@ -28,6 +29,7 @@ final class InstallmentSummaryView {
       remainderIn: row.remainderIn,
       startDateMs: row.startDate,
       creditedPeriods: credited,
+      extra: extra,
     );
     final progress = computeInstallmentProgress(
       schedule: schedule,
@@ -35,12 +37,13 @@ final class InstallmentSummaryView {
       chargeMinor: row.chargeMinor,
       startDateMs: row.startDate,
       currentNextPeriod: row.nextPeriod,
+      extra: extra,
     );
     return InstallmentSummaryView(
       installment: row,
       schedule: schedule,
       progress: progress,
-      extra: InstallmentExtra.parse(row.exi),
+      extra: extra,
     );
   }
 
