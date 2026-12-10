@@ -2,10 +2,13 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/core/failure.dart';
 import 'package:tallyisle/core/money.dart';
+import 'package:tallyisle/data/catalog/currency_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/domain/ledger/asset_json.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/credit_cycle.dart';
+import 'package:tallyisle/features/assets/credit_providers.dart';
 
 Money m(String s) => Money.parse(s);
 
@@ -315,7 +318,38 @@ void main() {
       );
       expect((await load(primaryId)).status, AssetStatus.hidden);
 
-      // Restore both, then delete unused primaryId -> cascades clearing subId.share_amt_asset!
+      // Symmetric guard: block reactivating supplementary card while primary card is still hidden/settled!
+      await expectLater(
+        ledger.setAssetStatus(
+          commandId: cmd(),
+          assetId: subId,
+          status: AssetStatus.active,
+        ),
+        throwsA(
+          isA<Failure>()
+              .having((f) => f.code, 'code', FailureCode.validation)
+              .having((f) => f.message, 'message', contains('主卡')),
+        ),
+      );
+      await ledger.setAssetStatus(
+        commandId: cmd(),
+        assetId: primaryId,
+        status: AssetStatus.settled,
+      );
+      await expectLater(
+        ledger.setAssetStatus(
+          commandId: cmd(),
+          assetId: subId,
+          status: AssetStatus.active,
+        ),
+        throwsA(
+          isA<Failure>()
+              .having((f) => f.code, 'code', FailureCode.validation)
+              .having((f) => f.message, 'message', contains('主卡')),
+        ),
+      );
+
+      // Restore both (primary first, then supplementary), then delete unused primaryId -> cascades clearing subId.share_amt_asset!
       await ledger.setAssetStatus(
         commandId: cmd(),
         assetId: primaryId,
@@ -331,6 +365,120 @@ void main() {
         CreditInfo.parse((await load(subId)).creditInfo).sharedLimitAssetId,
         isNull,
       );
+    },
+  );
+
+  test(
+    'multi-currency USD FIFO credit card receiving cross-currency CNY repayment transfer with non-zero discount_minor preserves cent-exact conservation',
+    () async {
+      await CurrencyService(db).saveCurrency(
+        commandId: cmd(),
+        code: 'USD',
+        name: '美元',
+        symbol: r'$',
+        price: '7.20',
+      );
+      final cnyBankId = await ledger.createAsset(
+        commandId: cmd(),
+        name: '人民币储蓄卡',
+        initial: m('10000.00'),
+      );
+      final fifoInfo = CreditInfo()
+        ..billDay = 10
+        ..repaymentDay = 25
+        ..billDayCounted = true
+        ..allocationMode = CreditDebtAllocationMode.fifo;
+      final usdCardId = await ledger.createAsset(
+        commandId: cmd(),
+        name: '美元FIFO信用卡',
+        type: AssetType.credit,
+        currency: 'USD',
+        limit: m('5000.00'),
+        initial: m('0.00'),
+        creditInfo: fifoInfo.encode(),
+      );
+
+      // Period 4 (03-11..04-10, issued): swipe $100.00 USD
+      await ledger.saveRecord(
+        commandId: cmd(),
+        draft: RecordDraft(
+          bookId: 1,
+          type: RecordType.expense,
+          money: m('100.00'),
+          assetId: usdCardId,
+          categoryId: 1,
+          recordTime: DateTime(2026, 3, 20, 12).millisecondsSinceEpoch,
+          remark: 'Period 4 USD swipe',
+        ),
+      );
+      // Period 5 (04-11..05-10, unissued): swipe $60.00 USD
+      await ledger.saveRecord(
+        commandId: cmd(),
+        draft: RecordDraft(
+          bookId: 1,
+          type: RecordType.expense,
+          money: m('60.00'),
+          assetId: usdCardId,
+          categoryId: 1,
+          recordTime: DateTime(2026, 4, 15, 12).millisecondsSinceEpoch,
+          remark: 'Period 5 USD swipe',
+        ),
+      );
+      // Cross-currency repayment from CNY bank -> USD card:
+      // actualOut = 700.00 CNY + discount = 20.00 CNY -> grossOut = 720.00 CNY == $100.00 USD!
+      await ledger.saveRecord(
+        commandId: cmd(),
+        draft: RecordDraft(
+          bookId: 1,
+          type: RecordType.transfer,
+          money: m('700.00'),
+          discount: m('20.00'),
+          fromAssetId: cnyBankId,
+          toAssetId: usdCardId,
+          recordTime: DateTime(2026, 4, 18, 12).millisecondsSinceEpoch,
+          remark: 'CNY discounted FX repayment',
+        ),
+      );
+
+      final updatedCard = await load(usdCardId);
+      // -$100 - $60 + $100 = -$60.00 (-6000 minor)
+      expect(updatedCard.balanceMinor, BigInt.from(-6000));
+
+      final rawRows = await db.select(db.records).get();
+      final mapped = rawRows.map(toCreditCardRecord).toList(growable: false);
+      var effectsSum = BigInt.zero;
+      for (final r in mapped) {
+        effectsSum += r.forwardBalanceDeltaForCard(usdCardId);
+      }
+      expect(effectsSum, updatedCard.balanceMinor);
+
+      final today = DateTime(2026, 4, 20);
+      final allocated = allocateAllCreditStatements(
+        creditInfo: fifoInfo,
+        cardBalanceMinor: updatedCard.balanceMinor,
+        records: mapped,
+        cardId: usdCardId,
+        today: today,
+        cardCreateDateMs: updatedCard.createDate,
+      );
+      var totalRemaining = BigInt.zero;
+      for (final item in allocated) {
+        expect(item.repaidAmount + item.remainingAmount, item.statementAmount);
+        totalRemaining += item.remainingAmount;
+      }
+      expect(totalRemaining, BigInt.from(6000));
+
+      // Period 4 ($100 issued) is 100% paid off by FIFO; Period 5 ($60 unissued) retains $60 remaining!
+      final p4 = allocated.singleWhere(
+        (i) => i.period.year == 2026 && i.period.periodIndex == 4,
+      );
+      final p5 = allocated.singleWhere(
+        (i) => i.period.year == 2026 && i.period.periodIndex == 5,
+      );
+      expect(p4.repaidAmount, BigInt.from(10000));
+      expect(p4.remainingAmount, BigInt.zero);
+      expect(p5.repaidAmount, BigInt.zero);
+      expect(p5.remainingAmount, BigInt.from(6000));
     },
   );
 }

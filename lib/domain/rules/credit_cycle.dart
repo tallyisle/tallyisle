@@ -726,24 +726,6 @@ AnnualFeeProgress evaluateAnnualFeeProgress({
     for (final r in recordsList) r.id: r,
   };
 
-  BigInt sumMerchantRefunds(CreditCardRecord parent) {
-    final links = parent.relations?.refunds?.children;
-    if (links == null || links.isEmpty) return BigInt.zero;
-    var sum = BigInt.zero;
-    for (final link in links) {
-      final child = recordsById[link.billId];
-      if (child != null &&
-          (child.assetId == cardId ||
-              child.fromAssetId == cardId ||
-              child.toAssetId == cardId)) {
-        sum += child.amountForCard(cardId).abs();
-      } else {
-        sum += link.amount.abs();
-      }
-    }
-    return sum;
-  }
-
   var swipedCount = 0;
   var swipedAmountMinor = BigInt.zero;
 
@@ -762,7 +744,7 @@ AnnualFeeProgress evaluateAnnualFeeProgress({
       if (amt < BigInt.zero) {
         swipedAmountMinor -= amt.abs();
       } else if (amt > BigInt.zero) {
-        final net = amt - sumMerchantRefunds(r);
+        final net = amt - sumLinkedCardRefunds(r, recordsById, cardId);
         if (net > BigInt.zero) {
           swipedCount += 1;
           swipedAmountMinor += net;
@@ -777,7 +759,7 @@ AnnualFeeProgress evaluateAnnualFeeProgress({
           : r.assetId;
       if (payerId != cardId) continue;
       final amt = r.amountForCard(cardId).abs();
-      final net = amt - sumMerchantRefunds(r);
+      final net = amt - sumLinkedCardRefunds(r, recordsById, cardId);
       if (net > BigInt.zero) {
         swipedCount += 1;
         swipedAmountMinor += net;

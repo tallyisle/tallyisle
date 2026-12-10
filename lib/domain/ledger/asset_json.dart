@@ -367,6 +367,16 @@ final class AnnualFeeConfig {
       for (final e in json.entries) '${e.key}': e.value,
     };
 
+    final rawRule = map['rule'];
+    if (rawRule != null) {
+      if (rawRule is! String) throw _corrupt;
+      final trimmedRule = rawRule.trim();
+      if (trimmedRule.isEmpty || trimmedRule == 'none') {
+        return null;
+      }
+    }
+    final isLegacyUnruled = rawRule == null;
+
     final feeMinor = _minor(map['fee']) ?? BigInt.zero;
     final targetAmountMinor = _minor(map['amt']) ?? BigInt.zero;
     if (feeMinor < BigInt.zero || targetAmountMinor < BigInt.zero) {
@@ -374,29 +384,51 @@ final class AnnualFeeConfig {
     }
 
     int? parsedCount;
+    String? matchedCountKey;
     for (final key in const <String>['cnt', 'times', 'count', 'num']) {
       if (map[key] != null) {
         parsedCount = _intOrDecimalString(map[key]);
+        matchedCountKey = key;
         break;
       }
     }
-    final targetCount = parsedCount ?? 0;
+    var targetCount = parsedCount ?? 0;
+    if (isLegacyUnruled && matchedCountKey != 'cnt' && targetCount == -1) {
+      targetCount = 0;
+    }
     if (targetCount < 0) throw _corrupt;
 
-    final cycleMonth = _intOrDecimalString(map['cm'] ?? map['month']) ?? 1;
+    int? rawMonth;
+    final hasExplicitCm = map['cm'] != null;
+    if (hasExplicitCm) {
+      rawMonth = _intOrDecimalString(map['cm']);
+    } else if (map['month'] != null) {
+      rawMonth = _intOrDecimalString(map['month']);
+      if (isLegacyUnruled && (rawMonth == 0 || rawMonth == unsetDay)) {
+        rawMonth = 1;
+      }
+    }
+    final cycleMonth = rawMonth ?? 1;
     if (cycleMonth < 1 || cycleMonth > 12) throw _corrupt;
-    final cycleDay = _intOrDecimalString(map['cd'] ?? map['day']) ?? 1;
+
+    int? rawDay;
+    final hasExplicitCd = map['cd'] != null;
+    if (hasExplicitCd) {
+      rawDay = _intOrDecimalString(map['cd']);
+    } else if (map['day'] != null) {
+      rawDay = _intOrDecimalString(map['day']);
+      if (isLegacyUnruled && (rawDay == 0 || rawDay == unsetDay)) {
+        rawDay = 1;
+      }
+    }
+    final cycleDay = rawDay ?? 1;
     if (cycleDay < 1 || cycleDay > maxAnnualFeeCycleDayForMonth(cycleMonth)) {
       throw _corrupt;
     }
 
-    final rawRule = map['rule'];
     final AnnualFeeWaiverRule resolvedRule;
     if (rawRule != null) {
-      if (rawRule is! String) throw _corrupt;
-      switch (rawRule.trim()) {
-        case '' || 'none':
-          return null;
+      switch ((rawRule as String).trim()) {
         case 'count':
           if (targetCount <= 0) throw _corrupt;
           resolvedRule = AnnualFeeWaiverRule.count;

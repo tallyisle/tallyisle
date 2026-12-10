@@ -3,6 +3,7 @@ import 'package:tallyisle/core/failure.dart';
 import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/domain/ledger/asset_json.dart';
+import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/ledger/record_relations.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/asset_overview.dart';
@@ -2416,6 +2417,256 @@ void main() {
         expect(waived.remainingCount, 0);
         expect(waived.remainingAmountMinor, BigInt.zero);
         expect(waived.progressBasisPoints, 10000);
+      },
+    );
+
+    test(
+      'Feb-29 custom cycle rolls cleanly across leap/non-leap boundaries (2025-02-27 -> 2025-02-28 and 2028-02-28 -> 2028-02-29) without gap or overlap',
+      () {
+        final cfg = AnnualFeeConfig(
+          rule: AnnualFeeWaiverRule.count,
+          feeMinor: y(300),
+          targetCount: 6,
+          cycleMonth: 2,
+          cycleDay: 29,
+        );
+
+        final p2025Feb27 = evaluateAnnualFeeProgress(
+          config: cfg,
+          cardId: 1,
+          allCardRecords: const [],
+          today: DateTime(2025, 2, 27),
+        );
+        expect(p2025Feb27.cycleStart, DateTime(2024, 2, 29));
+        expect(p2025Feb27.cycleEnd, DateTime(2025, 2, 27));
+        expect(p2025Feb27.nextFeeDate, DateTime(2025, 2, 28));
+
+        final p2025Feb28 = evaluateAnnualFeeProgress(
+          config: cfg,
+          cardId: 1,
+          allCardRecords: const [],
+          today: DateTime(2025, 2, 28),
+        );
+        expect(p2025Feb28.cycleStart, DateTime(2025, 2, 28));
+        expect(p2025Feb28.cycleEnd, DateTime(2026, 2, 27));
+        expect(p2025Feb28.nextFeeDate, DateTime(2026, 2, 28));
+
+        // Leap year 2028: on 2028-02-28 active cycle has not yet rolled over to 02-29
+        final p2028Feb28 = evaluateAnnualFeeProgress(
+          config: cfg,
+          cardId: 1,
+          allCardRecords: const [],
+          today: DateTime(2028, 2, 28),
+        );
+        expect(p2028Feb28.cycleStart, DateTime(2027, 2, 28));
+        expect(p2028Feb28.cycleEnd, DateTime(2028, 2, 28));
+        expect(p2028Feb28.nextFeeDate, DateTime(2028, 2, 29));
+
+        final p2028Feb29 = evaluateAnnualFeeProgress(
+          config: cfg,
+          cardId: 1,
+          allCardRecords: const [],
+          today: DateTime(2028, 2, 29),
+        );
+        expect(p2028Feb29.cycleStart, DateTime(2028, 2, 29));
+        expect(p2028Feb29.cycleEnd, DateTime(2029, 2, 27));
+        expect(p2028Feb29.nextFeeDate, DateTime(2029, 2, 28));
+      },
+    );
+
+    test(
+      'cross-currency LinkedBill refund on external CNY account uses parent USD assetAmount (with billId dedup) and legacy pre-rule ann_fee sentinels pass evaluateDataHealth',
+      () {
+        const usdCardId = 960;
+        final usdSnap = CurrencySnapshot(
+          sourceCode: 'USD',
+          sourceGross: y(100),
+          assetCode: 'USD',
+          assetNet: y(100),
+          baseCode: 'CNY',
+          baseAmount: y(720),
+        );
+        // Migrated USD $100 swipe with partial $20 refund received into CNY cash account (lbm=144.00 CNY, ac='USD', am=20.00 USD, duplicated in dirty array)
+        final usdSwipe = CreditCardRecord(
+          id: 'USD_SWIPE_100',
+          recordTime: DateTime(2026, 4, 5, 10).millisecondsSinceEpoch,
+          type: RecordType.expense,
+          moneyMinor: y(100),
+          assetId: usdCardId,
+          currencySnapshot: usdSnap,
+          relations: RecordRelations({
+            'lrefundi': {
+              'rfbinfo': [
+                {
+                  'lbid': 'CASH_RF_CNY',
+                  'lbm': '${y(144)}',
+                  'ac': 'USD',
+                  'am': '${y(20)}',
+                },
+                {
+                  'lbid': 'CASH_RF_CNY',
+                  'lbm': '${y(144)}',
+                  'ac': 'USD',
+                  'am': '${y(20)}',
+                },
+              ],
+            },
+          }),
+        );
+        final cashRefundChild = CreditCardRecord(
+          id: 'CASH_RF_CNY',
+          recordTime: DateTime(2026, 4, 6, 10).millisecondsSinceEpoch,
+          type: RecordType.expense,
+          moneyMinor: -y(144),
+          assetId: 1, // CNY cash account, not usdCardId
+          relations: RecordRelations({
+            'lrefundi': {'rfobid': 'USD_SWIPE_100'},
+          }),
+        );
+
+        final cfg = AnnualFeeConfig(
+          rule: AnnualFeeWaiverRule.amount,
+          feeMinor: y(100),
+          targetAmountMinor: y(80),
+        );
+        final progress = evaluateAnnualFeeProgress(
+          config: cfg,
+          cardId: usdCardId,
+          allCardRecords: [usdSwipe, cashRefundChild],
+          today: DateTime(2026, 6, 1),
+        );
+        // Net swipe must be $100 - $20 = $80 (not $100 - 144 CNY -> 0!)
+        expect(progress.swipedCount, 1);
+        expect(progress.swipedAmountMinor, y(80));
+        expect(progress.isWaived, isTrue);
+
+        // Legacy pre-rule ann_fee with 0/-1 unset sentinels and disabled {rule:'none', cm:0, cd:0} parse without corruptData
+        expect(
+          AssetExtra.parse(
+            '{"ann_fee":{"rule":"none","cm":0,"cd":0,"cnt":0}}',
+          ).annualFee,
+          isNull,
+        );
+        expect(
+          AssetExtra.parse(
+            '{"ann_fee":{"amt":"0","fee":"0","month":0,"day":0,"times":-1}}',
+          ).annualFee,
+          isNull,
+        );
+        final legacyActive = AssetExtra.parse(
+          '{"ann_fee":{"amt":"20000","fee":"1850","month":-1,"day":0,"times":-1}}',
+        ).annualFee;
+        expect(legacyActive, isNotNull);
+        expect(legacyActive!.rule, AnnualFeeWaiverRule.amount);
+        expect(legacyActive.cycleMonth, 1);
+        expect(legacyActive.cycleDay, 1);
+
+        final health = evaluateDataHealth(
+          books: const [HealthBookRow(id: 1, name: '默认账本')],
+          assets: [
+            HealthAssetRow(
+              id: 1,
+              name: '历史储蓄卡',
+              type: AssetType.normal,
+              status: AssetStatus.active,
+              currency: 'CNY',
+              balanceMinor: BigInt.zero,
+              initMoneyMinor: BigInt.zero,
+              extraInfo:
+                  '{"ann_fee":{"amt":"0","fee":"0","month":0,"day":0,"times":0}}',
+            ),
+            HealthAssetRow(
+              id: 2,
+              name: '历史信用卡',
+              type: AssetType.credit,
+              status: AssetStatus.active,
+              currency: 'CNY',
+              balanceMinor: BigInt.zero,
+              initMoneyMinor: y(10000),
+              creditInfo: '{"bill_day":10,"repayment_day":25}',
+              extraInfo:
+                  '{"ann_fee":{"amt":"20000","fee":"1850","month":-1,"day":-1}}',
+            ),
+          ],
+          categories: const [],
+          tags: const [],
+          tagRecords: const [],
+          records: const [],
+          nowMs: 1776225600000,
+        );
+        expect(health.errorCount, 0);
+      },
+    );
+
+    test(
+      'statement allocation ignores non-target account records and aligns legacy fromAssetId fee / toAssetId reimburseReceipt deltas in FIFO mode',
+      () {
+        const cardA = 971;
+        const cardB = 972;
+        final fifoInfo = CreditInfo()
+          ..billDay = 10
+          ..repaymentDay = 25
+          ..billDayCounted = true
+          ..allocationMode = CreditDebtAllocationMode.fifo;
+        final defaultInfo = CreditInfo()
+          ..billDay = 10
+          ..repaymentDay = 25
+          ..billDayCounted = true;
+
+        // Card A has issued Period 4 (03-11..04-10) debt: 500 expense + 5 legacy fee (fromAssetId=cardA, assetId=noRef) = -505.00 balance.
+        // Mixed list also includes Card B's Period 5 expense of 505.00 and a cross-role reimbursable paid by Card B (fromAssetId=cardB, assetId=cardA).
+        final mixedRecords = <CreditCardRecord>[
+          CreditCardRecord(
+            id: 'A_EXP_500',
+            recordTime: DateTime(2026, 3, 20, 10).millisecondsSinceEpoch,
+            type: RecordType.expense,
+            moneyMinor: y(500),
+            assetId: cardA,
+          ),
+          CreditCardRecord(
+            id: 'A_LEGACY_FEE_5',
+            recordTime: DateTime(2026, 3, 21, 10).millisecondsSinceEpoch,
+            type: RecordType.fee,
+            moneyMinor: y(5),
+            assetId: noRef,
+            fromAssetId: cardA,
+          ),
+          CreditCardRecord(
+            id: 'B_EXP_505_NOISE',
+            recordTime: DateTime(2026, 4, 18, 10).millisecondsSinceEpoch,
+            type: RecordType.expense,
+            moneyMinor: y(505),
+            assetId: cardB,
+          ),
+          CreditCardRecord(
+            id: 'B_REIMB_LEGACY_COL_NOISE',
+            recordTime: DateTime(2026, 4, 19, 10).millisecondsSinceEpoch,
+            type: RecordType.reimbursable,
+            moneyMinor: y(300),
+            assetId: cardA,
+            fromAssetId: cardB,
+          ),
+        ];
+
+        for (final info in [defaultInfo, fifoInfo]) {
+          final stmts = calculateCreditStatements(
+            creditInfo: info,
+            cardBalanceMinor: -y(505),
+            records: mixedRecords,
+            cardId: cardA,
+            selectedYear: 2026,
+            today: DateTime(2026, 4, 20),
+          );
+          final p4 = stmts.singleWhere((s) => s.period.periodIndex == 4);
+          final p5 = stmts.singleWhere((s) => s.period.periodIndex == 5);
+          expect(p4.statementAmount, y(505));
+          expect(p4.remainingAmount, y(505));
+          expect(p4.repaidAmount, BigInt.zero);
+          expect(p4.billCount, 2);
+          expect(p5.statementAmount, BigInt.zero);
+          expect(p5.remainingAmount, BigInt.zero);
+          expect(p5.billCount, 0);
+        }
       },
     );
   });

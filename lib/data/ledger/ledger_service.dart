@@ -1163,6 +1163,27 @@ final class LedgerService {
     }.contains(status)) {
       throw const Failure(FailureCode.validation, '账户状态无效');
     }
+    if (status == AssetStatus.active && asset.type == AssetType.credit) {
+      int? primaryId;
+      try {
+        primaryId = CreditInfo.parse(asset.creditInfo).sharedLimitAssetId;
+      } on Failure {
+        primaryId = null;
+      }
+      if (primaryId != null && primaryId > 0 && primaryId != assetId) {
+        final primary = await (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(primaryId!))).getSingleOrNull();
+        if (primary != null &&
+            primary.type == AssetType.credit &&
+            primary.status != AssetStatus.active) {
+          throw const Failure(
+            FailureCode.validation,
+            '该附属卡绑定的共享额度主卡已隐藏或已结清，请先恢复主卡或解绑共享额度',
+          );
+        }
+      }
+    }
     if (status != AssetStatus.active && asset.type == AssetType.credit) {
       final activeCreditPeers =
           await (db.select(db.assets)..where(

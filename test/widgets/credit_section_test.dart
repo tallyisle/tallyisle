@@ -18,6 +18,7 @@ import 'package:tallyisle/domain/rules/credit_cycle.dart';
 import 'package:tallyisle/features/assets/asset_detail_page.dart';
 import 'package:tallyisle/features/assets/asset_editor_page.dart';
 import 'package:tallyisle/features/assets/credit_providers.dart';
+import 'package:tallyisle/features/calendar/calendar_page.dart';
 import 'package:tallyisle/features/common/catalog_icons.dart';
 import 'package:tallyisle/features/common/tally_form_fields.dart';
 
@@ -1339,6 +1340,186 @@ void main() {
         find.byKey(const Key('credit-annual-fee-progress-bar')),
       );
       expect(barAfterHide.value, 0.0);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'switching overpaid card (balance > 0) from FIFO back to newestFirst under per-account hiddenAmountAssetIds hides pending banner, clears calendar badge, and zeroes annual fee amount bar without leaking surplus',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final container = ProviderContainer(
+        overrides: [databaseProvider.overrideWith((ref) async => db)],
+      );
+      addTearDown(container.dispose);
+
+      Future<void> settle() async {
+        for (var i = 0; i < 12; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+      }
+
+      Widget wrap(Widget child) => UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: ThemeData(
+            colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
+            useMaterial3: true,
+          ),
+          home: child,
+        ),
+      );
+
+      final ledger = LedgerService(db);
+      final now = DateTime.now();
+      final cashId = (await tester.runAsync(
+        () => ledger.createAsset(
+          commandId: 'cmd-surplus-cash',
+          name: '还款储蓄卡',
+          initial: Money.parse('20000.00'),
+        ),
+      ))!;
+
+      final fifoInfo = CreditInfo()
+        ..billDay = 10
+        ..repaymentDay = 25
+        ..billDayCounted = true
+        ..allocationMode = CreditDebtAllocationMode.fifo;
+      final feeExtra = AssetExtra()
+        ..annualFee = AnnualFeeConfig(
+          rule: AnnualFeeWaiverRule.amount,
+          feeMinor: BigInt.from(20000),
+          targetAmountMinor: BigInt.from(100000),
+        );
+      final cardId = (await tester.runAsync(
+        () => ledger.createAsset(
+          commandId: 'cmd-surplus-card',
+          name: '溢存切换卡',
+          type: AssetType.credit,
+          limit: Money.parse('20000.00'),
+          initial: Money.zero(),
+          creditInfo: fifoInfo.encode(),
+          extraInfo: feeExtra.encode(),
+        ),
+      ))!;
+
+      // Swipe 1200.00 (> 1000.00 annual fee waiver target!) then over-repay 1500.00 -> balance = +300.00 (> 0)
+      await tester.runAsync(() async {
+        await ledger.saveRecord(
+          commandId: 'cmd-surplus-swipe',
+          draft: RecordDraft(
+            bookId: 1,
+            type: RecordType.expense,
+            money: Money.parse('1200.00'),
+            assetId: cardId,
+            categoryId: 1,
+            recordTime: DateTime(
+              now.year,
+              now.month,
+              1,
+              10,
+            ).millisecondsSinceEpoch,
+            remark: '达标刷卡',
+          ),
+        );
+        await ledger.saveRecord(
+          commandId: 'cmd-surplus-overrepay',
+          draft: RecordDraft(
+            bookId: 1,
+            type: RecordType.transfer,
+            money: Money.parse('1500.00'),
+            fromAssetId: cashId,
+            toAssetId: cardId,
+            recordTime: DateTime(
+              now.year,
+              now.month,
+              2,
+              10,
+            ).millisecondsSinceEpoch,
+            remark: '溢存多还',
+          ),
+        );
+        // Enable per-account hiddenAmountAssetIds ONLY on cardId (global hide is OFF)
+        await db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: prefKeyAssetListDisplayPrefs,
+                value: AssetListDisplayPrefs(
+                  hiddenAmountAssetIds: [cardId],
+                ).encode(),
+              ),
+            );
+      });
+
+      // Switch cardId from FIFO back to newestFirst via updateAsset
+      final defaultInfo = CreditInfo.parse(fifoInfo.encode())
+        ..allocationMode = CreditDebtAllocationMode.newestFirst;
+      await tester.runAsync(
+        () => ledger.updateAsset(
+          commandId: 'cmd-surplus-switch-default',
+          assetId: cardId,
+          name: '溢存切换卡',
+          countedInNetWorth: true,
+          creditInfo: defaultInfo.encode(),
+          extraInfo: feeExtra.encode(),
+        ),
+      );
+
+      final updatedCard = (await tester.runAsync(
+        () => (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(cardId))).getSingle(),
+      ))!;
+      expect(updatedCard.balanceMinor, BigInt.from(30000));
+      expect(
+        CreditInfo.parse(updatedCard.creditInfo).allocationMode,
+        CreditDebtAllocationMode.newestFirst,
+      );
+
+      // 1. AssetDetailPage: under per-account hiddenAmountAssetIds, does NOT reveal '当前溢存款' or '已达标免年费' or non-zero bar!
+      await tester.pumpWidget(wrap(AssetDetailPage(assetId: cardId)));
+      await settle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('当前溢存款'), findsNothing);
+      expect(find.text('当前欠款'), findsOneWidget);
+      expect(find.byKey(const Key('credit-pending-banner')), findsNothing);
+      final feeCard = find.byKey(const Key('credit-annual-fee-card'));
+      expect(feeCard, findsOneWidget);
+      expect(
+        find.descendant(of: feeCard, matching: find.text('已达标免年费')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: feeCard, matching: find.text('已免除本期年费')),
+        findsNothing,
+      );
+      final bar = tester.widget<LinearProgressIndicator>(
+        find.byKey(const Key('credit-annual-fee-progress-bar')),
+      );
+      expect(bar.value, 0.0);
+
+      // 2. CalendarPage: zero pending repayment badge ('还') for overpaid card
+      await tester.pumpWidget(wrap(const CalendarPage()));
+      await settle();
+      expect(tester.takeException(), isNull);
+      expect(
+        container.read(
+          calendarPendingRepaymentDaysProvider((
+            year: now.year,
+            month: now.month,
+          )),
+        ),
+        isEmpty,
+      );
+      expect(find.text('还'), findsNothing);
 
       await tester.pumpWidget(const SizedBox());
       await settle();

@@ -820,12 +820,20 @@ final class CreditCardRecord {
     switch (type) {
       case RecordType.expense:
       case RecordType.installmentPrincipal:
-      case RecordType.fee:
         return assetId == cardId ? -netAmt : BigInt.zero;
+      case RecordType.fee:
+        final feeAssetId = (assetId != null && assetId != noRef)
+            ? assetId
+            : fromAssetId;
+        return feeAssetId == cardId ? -netAmt : BigInt.zero;
       case RecordType.income:
-      case RecordType.reimburseReceipt:
       case RecordType.depositInterest:
         return assetId == cardId ? netAmt : BigInt.zero;
+      case RecordType.reimburseReceipt:
+        final receiptAssetId = (assetId != null && assetId != noRef)
+            ? assetId
+            : toAssetId;
+        return receiptAssetId == cardId ? netAmt : BigInt.zero;
       case RecordType.transfer:
         if (fromAssetId == toAssetId) return BigInt.zero;
         if (fromAssetId == cardId) {
@@ -1193,6 +1201,63 @@ CreditStatementPeriod currentCreditPeriodForToday({
 bool _touchesCard(CreditCardRecord r, int cardId) =>
     r.assetId == cardId || r.fromAssetId == cardId || r.toAssetId == cardId;
 
+bool _recordTargetsCard(CreditCardRecord r, int cardId) {
+  switch (r.type) {
+    case RecordType.expense:
+    case RecordType.income:
+    case RecordType.reimburseDiff:
+    case RecordType.billInstallment:
+    case RecordType.installmentPrincipal:
+    case RecordType.depositInterest:
+      return r.assetId == cardId;
+    case RecordType.fee:
+      final feeAssetId = (r.assetId != null && r.assetId != noRef)
+          ? r.assetId
+          : r.fromAssetId;
+      return feeAssetId == cardId;
+    case RecordType.reimburseReceipt:
+      final receiptAssetId = (r.assetId != null && r.assetId != noRef)
+          ? r.assetId
+          : r.toAssetId;
+      return receiptAssetId == cardId;
+    case RecordType.transfer:
+      return r.fromAssetId != r.toAssetId &&
+          (r.fromAssetId == cardId || r.toAssetId == cardId);
+    case RecordType.reimbursable:
+    case RecordType.balanceAdjust:
+      final targetId = (r.fromAssetId != null && r.fromAssetId != noRef)
+          ? r.fromAssetId
+          : r.assetId;
+      return targetId == cardId;
+    case RecordType.borrowIn:
+    case RecordType.collect:
+      return r.toAssetId == cardId || r.fromAssetId == cardId;
+    case RecordType.lendOut:
+    case RecordType.repay:
+      return r.fromAssetId == cardId;
+    case RecordType.debtInterest:
+      if (r.subType == RecordDirection.expense) return r.fromAssetId == cardId;
+      if (r.subType == RecordDirection.income) return r.toAssetId == cardId;
+      return false;
+    case RecordType.advanceIncome:
+    case RecordType.advanceExpense:
+      return false;
+    default:
+      return _touchesCard(r, cardId);
+  }
+}
+
+BigInt _linkedFallbackMinorForParent(CreditCardRecord parent, LinkedBill link) {
+  if (link.assetAmount != null) {
+    final parentAc = normalizeCurrency(parent.currencySnapshot?.assetCode);
+    final linkAc = normalizeCurrency(link.assetCode);
+    if (parentAc == null || linkAc == null || linkAc == parentAc) {
+      return link.assetAmount!.abs();
+    }
+  }
+  return link.amount.abs();
+}
+
 BigInt sumLinkedCardRefunds(
   CreditCardRecord r,
   Map<String, CreditCardRecord> recordsById,
@@ -1201,9 +1266,12 @@ BigInt sumLinkedCardRefunds(
 }) {
   final links = r.relations?.refunds?.children;
   if (links == null || links.isEmpty) return BigInt.zero;
+  final seenBillIds = <String>{};
   var sum = BigInt.zero;
   for (final link in links) {
-    final child = recordsById[link.billId];
+    final billId = link.billId.trim();
+    if (billId.isNotEmpty && !seenBillIds.add(billId)) continue;
+    final child = recordsById[link.billId] ?? recordsById[billId];
     if (samePeriodOnly != null) {
       if (child != null &&
           _touchesCard(child, cardId) &&
@@ -1215,7 +1283,7 @@ BigInt sumLinkedCardRefunds(
     if (child != null && _touchesCard(child, cardId)) {
       sum += child.amountForCard(cardId).abs();
     } else {
-      sum += link.amount.abs();
+      sum += _linkedFallbackMinorForParent(r, link);
     }
   }
   return sum;
@@ -1229,12 +1297,18 @@ BigInt _sumLinkedCardReimbursements(
 }) {
   final links = r.relations?.reimbursements?.children;
   if (links == null || links.isEmpty) return BigInt.zero;
+  final seenBillIds = <String>{};
   var sum = BigInt.zero;
   for (final link in links) {
-    final child = recordsById[link.billId];
+    final billId = link.billId.trim();
+    if (billId.isNotEmpty && !seenBillIds.add(billId)) continue;
+    final child = recordsById[link.billId] ?? recordsById[billId];
     if (samePeriodOnly != null) {
+      final childReceiptId = (child?.assetId != null && child?.assetId != noRef)
+          ? child?.assetId
+          : child?.toAssetId;
       if (child != null &&
-          child.assetId == cardId &&
+          childReceiptId == cardId &&
           samePeriodOnly.contains(child.recordTime)) {
         sum += child.amountForCard(cardId).abs();
       }
@@ -1243,7 +1317,7 @@ BigInt _sumLinkedCardReimbursements(
     if (child != null && _touchesCard(child, cardId)) {
       sum += child.amountForCard(cardId).abs();
     } else {
-      sum += link.amount.abs();
+      sum += _linkedFallbackMinorForParent(r, link);
     }
   }
   return sum;
@@ -1275,6 +1349,7 @@ calculatePeriodStatementKernel({
 
   for (final r in recordsInWindow) {
     if (!period.contains(r.recordTime)) continue;
+    if (!_recordTargetsCard(r, cardId)) continue;
 
     if (r.type == RecordType.transfer && r.toAssetId == cardId) {
       continue;
@@ -1497,6 +1572,7 @@ _calculateFifoPeriodObligation({
 
   for (final r in recordsInPeriod) {
     if (!period.contains(r.recordTime)) continue;
+    if (!_recordTargetsCard(r, cardId)) continue;
 
     if (r.type == RecordType.transfer && r.toAssetId == cardId) {
       continue;
@@ -1736,6 +1812,10 @@ List<CreditStatementItem> sharedAllocateAllCreditStatements({
   final recordsById = <String, CreditCardRecord>{
     for (final r in recordsList) r.id: r,
   };
+  final cardRecordsList = <CreditCardRecord>[
+    for (final r in recordsList)
+      if (_recordTargetsCard(r, cardId)) r,
+  ];
   final mode = creditInfo.allocationMode;
 
   var minYear = today.year - 1;
@@ -1743,7 +1823,7 @@ List<CreditStatementItem> sharedAllocateAllCreditStatements({
     minYear = minIncludeYear;
   }
   int? earliestRecordMs;
-  for (final r in recordsList) {
+  for (final r in cardRecordsList) {
     if (earliestRecordMs == null || r.recordTime < earliestRecordMs) {
       earliestRecordMs = r.recordTime;
     }
@@ -1811,7 +1891,7 @@ List<CreditStatementItem> sharedAllocateAllCreditStatements({
     (_) => <CreditCardRecord>[],
     growable: false,
   );
-  for (final r in recordsList) {
+  for (final r in cardRecordsList) {
     final idx = _findContainingPeriodIndex(allPeriods, r.recordTime);
     if (idx >= 0) {
       bucketed[idx].add(r);
