@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../core/failure.dart';
 import '../../domain/model/codes.dart';
@@ -12,6 +13,7 @@ import '../db/failures.dart';
 import '../repo/ledger_queries.dart' show statEntryOf;
 
 final BigInt _maxBudgetSqliteInt64 = BigInt.parse('9223372036854775807');
+const _budgetUuid = Uuid();
 
 /// Mutating write service for budgets (docs/modules/budget.md R1, R4, R6..R8, ADR-009).
 final class BudgetService {
@@ -361,11 +363,9 @@ final class BudgetService {
               final nextBaseMinor = sumBaseMinor > currentExtra.baseMinor
                   ? sumBaseMinor
                   : currentExtra.baseMinor;
-              final updatedExtra = BudgetExtra(
-                autoCopy: currentExtra.autoCopy,
-                forward: currentExtra.forward,
-                baseMinor: nextBaseMinor,
-              ).toJsonString();
+              final updatedExtra = currentExtra
+                  .copyWith(baseMinor: nextBaseMinor)
+                  .toJsonString();
 
               await (db.update(
                 db.budgets,
@@ -384,6 +384,240 @@ final class BudgetService {
       (id) => int.parse(id),
     );
   }
+
+  /// Creates or updates a special budget (`budget_type == 3`, `record_cat_id == -1`)
+  /// with an immutable unique `sp_<12hex>` `section`, strictly isolated from
+  /// regular period budgets and R7 total budget upscaling.
+  Future<int> upsertSpecialBudget({
+    required String commandId,
+    required int bookId,
+    int? budgetId,
+    required String name,
+    required BigInt amountMinor,
+    required String startDate,
+    String? endDate,
+    List<int> categoryIds = const <int>[],
+    List<String> tagIds = const <String>[],
+    String? remark,
+    bool archived = false,
+  }) {
+    final trimmedName = name.trim();
+    if (trimmedName.isEmpty) {
+      throw const Failure(FailureCode.validation, '请输入专项名称');
+    }
+    if (trimmedName.runes.length > 40) {
+      throw const Failure(FailureCode.validation, '专项名称不能超过 40 个字');
+    }
+    if (amountMinor <= BigInt.zero) {
+      throw const Failure(FailureCode.validation, '预算金额须大于 0');
+    }
+    if (amountMinor > _maxBudgetSqliteInt64) {
+      throw const Failure(FailureCode.validation, '预算金额超出系统上限');
+    }
+    final normStart = normalizeSpecialBudgetDate(startDate);
+    if (normStart == null) {
+      throw const Failure(FailureCode.validation, '请选择有效的开始日期');
+    }
+    String? normEnd;
+    if (endDate != null && endDate.trim().isNotEmpty) {
+      normEnd = normalizeSpecialBudgetDate(endDate);
+      if (normEnd == null) {
+        throw const Failure(FailureCode.validation, '请选择有效的截止日期');
+      }
+      if (normEnd.compareTo(normStart) < 0) {
+        throw const Failure(FailureCode.validation, '截止日期不能早于开始日期');
+      }
+    }
+    if (categoryIds.any((id) => id <= 0)) {
+      throw const Failure(FailureCode.validation, '分类无效');
+    }
+    final cleanCatIds = categoryIds.toSet().toList()..sort();
+    final seenTagIds = <String>{};
+    final cleanTagIds = <String>[];
+    for (final rawTag in tagIds) {
+      final t = rawTag.trim();
+      if (t.isNotEmpty && seenTagIds.add(t)) {
+        cleanTagIds.add(t);
+      }
+    }
+    final trimmedRemark = remark?.trim() ?? '';
+    final effectiveRemark = trimmedRemark.isEmpty ? null : trimmedRemark;
+
+    return _command(
+      commandId,
+      [
+        'budget-upsert-special-v1',
+        bookId,
+        budgetId,
+        trimmedName,
+        amountMinor.toString(),
+        normStart,
+        normEnd,
+        cleanCatIds,
+        cleanTagIds,
+        effectiveRemark,
+        archived,
+      ],
+      () async {
+        final book = await (db.select(
+          db.accountBooks,
+        )..where((t) => t.id.equals(bookId))).getSingleOrNull();
+        if (book == null) {
+          throw const Failure(FailureCode.validation, '账本不存在');
+        }
+
+        Budget? existing;
+        SpecialBudgetMeta? existingMeta;
+        if (budgetId != null) {
+          existing = await (db.select(
+            db.budgets,
+          )..where((t) => t.id.equals(budgetId))).getSingleOrNull();
+          if (existing == null ||
+              existing.budgetType != BudgetTypeCode.special) {
+            throw const Failure(FailureCode.validation, '专项预算不存在');
+          }
+          if (existing.bookId != bookId) {
+            throw const Failure(FailureCode.validation, '专项预算不属于当前账本');
+          }
+          existingMeta = SpecialBudgetMeta.fromBudgetRow(
+            extraInfo: existing.extraInfo,
+            remark: existing.remark,
+            section: existing.section,
+          );
+        }
+
+        if (cleanCatIds.isNotEmpty) {
+          final cats = await (db.select(
+            db.recordCategories,
+          )..where((t) => t.id.isIn(cleanCatIds))).get();
+          if (cats.length != cleanCatIds.length) {
+            throw const Failure(FailureCode.validation, '存在无效或已删除的分类');
+          }
+          for (final cat in cats) {
+            if (cat.accountBookId != bookId) {
+              throw const Failure(FailureCode.validation, '所选分类不属于当前账本');
+            }
+            if (cat.type != RecordDirection.expense) {
+              throw const Failure(FailureCode.validation, '专项预算仅支持选择支出分类');
+            }
+          }
+        }
+
+        if (cleanTagIds.isNotEmpty) {
+          final previouslyStoredTags =
+              existingMeta?.tagIds.toSet() ?? const <String>{};
+          final newlySelectedTags = <String>[
+            for (final tid in cleanTagIds)
+              if (!previouslyStoredTags.contains(tid)) tid,
+          ];
+          if (newlySelectedTags.isNotEmpty) {
+            final dbTags = await (db.select(
+              db.tags,
+            )..where((t) => t.tagId.isIn(newlySelectedTags))).get();
+            if (dbTags.length != newlySelectedTags.length) {
+              throw const Failure(FailureCode.validation, '所选标签不存在');
+            }
+          }
+        }
+
+        String resolvedSection = existing?.section.trim() ?? '';
+        if (resolvedSection.isEmpty) {
+          while (true) {
+            final candidate =
+                'sp_${_budgetUuid.v4().replaceAll('-', '').substring(0, 12)}';
+            final dup =
+                await (db.select(db.budgets)
+                      ..where((t) => t.section.equals(candidate))
+                      ..limit(1))
+                    .getSingleOrNull();
+            if (dup == null) {
+              resolvedSection = candidate;
+              break;
+            }
+          }
+        }
+
+        final meta = SpecialBudgetMeta(
+          name: trimmedName,
+          startDate: normStart,
+          endDate: normEnd,
+          categoryIds: cleanCatIds,
+          tagIds: cleanTagIds,
+          archived: archived,
+          raw: existingMeta?.raw ?? const <String, Object?>{},
+        );
+
+        final existingRow = existing;
+        if (existingRow != null) {
+          await (db.update(
+            db.budgets,
+          )..where((t) => t.id.equals(existingRow.id))).write(
+            BudgetsCompanion(
+              amountMinor: Value(amountMinor),
+              section: Value(resolvedSection),
+              remark: Value(effectiveRemark),
+              extraInfo: Value(meta.toJsonString()),
+            ),
+          );
+          return existingRow.id.toString();
+        } else {
+          final maxIdRow = await db
+              .customSelect('SELECT MAX(id) AS m FROM budget')
+              .getSingleOrNull();
+          final newId = ((maxIdRow?.data['m'] as int?) ?? 0) + 1;
+
+          await db
+              .into(db.budgets)
+              .insert(
+                BudgetsCompanion.insert(
+                  id: Value(newId),
+                  budgetType: BudgetTypeCode.special,
+                  recordCatId: -1,
+                  amountMinor: amountMinor,
+                  bookId: bookId,
+                  section: resolvedSection,
+                  sort: const Value(0),
+                  createDate: _now(),
+                  remark: Value(effectiveRemark),
+                  extraInfo: Value(meta.toJsonString()),
+                ),
+              );
+          return newId.toString();
+        }
+      },
+      (id) => int.parse(id),
+    );
+  }
+
+  /// Archives or unarchives an existing special budget (`budget_type == 3`).
+  Future<void> setSpecialBudgetArchived({
+    required String commandId,
+    required int budgetId,
+    required bool archived,
+  }) => _command(
+    commandId,
+    ['budget-archive-special-v1', budgetId, archived],
+    () async {
+      final existing = await (db.select(
+        db.budgets,
+      )..where((t) => t.id.equals(budgetId))).getSingleOrNull();
+      if (existing == null || existing.budgetType != BudgetTypeCode.special) {
+        throw const Failure(FailureCode.validation, '专项预算不存在');
+      }
+      final meta = SpecialBudgetMeta.fromBudgetRow(
+        extraInfo: existing.extraInfo,
+        remark: existing.remark,
+        section: existing.section,
+      );
+      await (db.update(db.budgets)..where((t) => t.id.equals(budgetId))).write(
+        BudgetsCompanion(
+          extraInfo: Value(meta.copyWith(archived: archived).toJsonString()),
+        ),
+      );
+      return budgetId.toString();
+    },
+    (_) {},
+  );
 
   /// Physically deletes a budget row.
   Future<void> deleteBudget({
@@ -421,11 +655,13 @@ final class BudgetService {
           ? currentPeriod.yearlySection
           : currentPeriod.monthlySection;
 
-      // Check if currentSection has ANY budgets
+      // Check if currentSection has ANY regular period budgets (exclude special budgets)
       final existingCurrent =
           await (db.select(db.budgets)..where(
                 (t) =>
-                    t.bookId.equals(bookId) & t.section.equals(currentSection),
+                    t.bookId.equals(bookId) &
+                    t.section.equals(currentSection) &
+                    t.budgetType.equals(BudgetTypeCode.special).not(),
               ))
               .get();
       if (existingCurrent.isNotEmpty) {
@@ -440,10 +676,13 @@ final class BudgetService {
           ? prevPeriod.yearlySection
           : prevPeriod.monthlySection;
 
-      // Query budgets from previous period
+      // Query regular period budgets from previous period (exclude special budgets)
       final prevBudgets =
           await (db.select(db.budgets)..where(
-                (t) => t.bookId.equals(bookId) & t.section.equals(prevSection),
+                (t) =>
+                    t.bookId.equals(bookId) &
+                    t.section.equals(prevSection) &
+                    t.budgetType.equals(BudgetTypeCode.special).not(),
               ))
               .get();
 
@@ -561,11 +800,7 @@ final class BudgetService {
           );
         }
 
-        final newExtra = BudgetExtra(
-          autoCopy: true,
-          forward: extra.forward,
-          baseMinor: extra.baseMinor,
-        ).toJsonString();
+        final newExtra = extra.copyWith(autoCopy: true).toJsonString();
 
         await db
             .into(db.budgets)
@@ -659,11 +894,7 @@ final class BudgetService {
             totalBudget.extraInfo,
             fallbackAmountMinor: totalBudget.amountMinor,
           );
-          final updatedExtra = BudgetExtra(
-            autoCopy: currentExtra.autoCopy,
-            forward: currentExtra.forward,
-            baseMinor: currentExtra.baseMinor,
-          ).toJsonString();
+          final updatedExtra = currentExtra.toJsonString();
 
           await (db.update(
             db.budgets,

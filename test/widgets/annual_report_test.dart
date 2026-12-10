@@ -1,14 +1,24 @@
 import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tallyisle/app/adaptive.dart';
 import 'package:tallyisle/app/providers.dart';
+import 'package:tallyisle/core/failure.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/repo/annual_report_queries.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/annual_report.dart';
 import 'package:tallyisle/features/common/tally_card.dart';
+import 'package:tallyisle/features/receipt/receipt_diy_providers.dart';
 import 'package:tallyisle/features/stats/annual_report_page.dart';
+import 'package:tallyisle/features/stats/annual_report_poster_dialog.dart';
+import 'package:tallyisle/platform/files.dart';
 
 void main() {
   Future<void> settle(WidgetTester tester) async {
@@ -403,6 +413,363 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       await settle(tester);
       await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'AnnualReportPoster: mobile 360x640 @ 1.2x zero overflow, 380dp capture width, Light/Dark toggle, saveBytes & shareBytes',
+    (tester) async {
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        tester.platformDispatcher.clearTextScaleFactorTestValue();
+      });
+
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.2;
+
+      final db = AppDatabase(NativeDatabase.memory());
+      var dbClosed = false;
+      Future<void> disposeDb() async {
+        if (dbClosed) return;
+        dbClosed = true;
+        await tester.pumpWidget(const SizedBox());
+        await settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(db.close);
+      }
+
+      addTearDown(disposeDb);
+
+      await db
+          .into(db.assets)
+          .insert(
+            AssetsCompanion.insert(
+              id: const Value(21),
+              name: '招商储蓄卡',
+              balanceMinor: BigInt.from(800000),
+              initMoneyMinor: BigInt.from(800000),
+              type: 1,
+              createDate: 1700000000000,
+            ),
+          );
+      await db
+          .into(db.records)
+          .insert(
+            RecordsCompanion.insert(
+              recordId: 'poster-exp-1',
+              type: RecordType.expense,
+              moneyMinor: BigInt.from(25600),
+              discountMinor: Value(BigInt.from(1250)),
+              accountBookId: 1,
+              assetId: const Value(21),
+              recordCatId: const Value(1), // 餐饮
+              recordTime: DateTime(2026, 3, 18, 12, 30).millisecondsSinceEpoch,
+            ),
+          );
+      await db
+          .into(db.records)
+          .insert(
+            RecordsCompanion.insert(
+              recordId: 'poster-inc-1',
+              type: RecordType.income,
+              moneyMinor: BigInt.from(98000),
+              accountBookId: 1,
+              assetId: const Value(21),
+              recordCatId: const Value(13), // 工资
+              recordTime: DateTime(2026, 3, 25, 9, 0).millisecondsSinceEpoch,
+            ),
+          );
+
+      final fakePng = Uint8List.fromList(<int>[0x89, 0x50, 0x4E, 0x47]);
+      double? capturedBoundaryWidth;
+      String? savedName;
+      String? savedMime;
+      Uint8List? savedBytes;
+      String? sharedName;
+      String? sharedMime;
+      String? sharedSubject;
+      Uint8List? sharedBytes;
+
+      final fileAccess = FileAccess(
+        onSaveBytes: (name, bytes, mime) async {
+          savedName = name;
+          savedBytes = bytes;
+          savedMime = mime;
+        },
+        onShareBytes: (name, bytes, mime, subject) async {
+          sharedName = name;
+          sharedBytes = bytes;
+          sharedMime = mime;
+          sharedSubject = subject;
+        },
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            receiptFileAccessProvider.overrideWithValue(fileAccess),
+            annualPosterPngCapturerProvider.overrideWithValue((
+              boundaryKey,
+            ) async {
+              final ro = boundaryKey.currentContext?.findRenderObject();
+              expect(ro, isA<RenderRepaintBoundary>());
+              capturedBoundaryWidth = (ro! as RenderRepaintBoundary).size.width;
+              return fakePng;
+            }),
+          ],
+          child: DesktopAdaptiveScope(
+            isDesktop: false,
+            child: MaterialApp(
+              theme: ThemeData(
+                colorScheme: ColorScheme.fromSeed(
+                  seedColor: const Color(0xFF138EAA),
+                  brightness: Brightness.light,
+                ),
+                useMaterial3: true,
+              ),
+              home: const AnnualReportPage(initialYear: 2026),
+            ),
+          ),
+        ),
+      );
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      final pill = tester.widget<TallyTopBarPill>(
+        find.byKey(const Key('annual-report-book-filter-chip')),
+      );
+      expect(pill.maxWidth, 132.0);
+
+      final exportBtn = find.byKey(
+        const Key('annual-report-export-poster-button'),
+      );
+      expect(exportBtn, findsOneWidget);
+      await tester.tap(exportBtn);
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      expect(find.byType(AnnualReportPosterDialog), findsOneWidget);
+      expect(find.byType(AnnualReportPosterCard), findsOneWidget);
+      expect(find.text('2026 年度财务报告'), findsOneWidget);
+      expect(find.text('2026.01.01 - 2026.12.31'), findsOneWidget);
+      expect(
+        find.byKey(const Key('annual-poster-brand-stamp')),
+        findsOneWidget,
+      );
+      expect(find.text('帐屿 · TallyIsle'), findsOneWidget);
+      expect(find.byType(Divider), findsNothing);
+
+      // Default theme follows ambient Light brightness (#FAF9F5).
+      BoxDecoration posterDecoration() =>
+          tester
+                  .widget<Container>(
+                    find.byKey(const Key('annual-poster-card-root')),
+                  )
+                  .decoration!
+              as BoxDecoration;
+      expect(
+        posterDecoration().color,
+        AnnualReportPosterCard.lightBackgroundColor,
+      );
+
+      // Switch to Dark appearance (#121518).
+      final themeToggle = find.byKey(const Key('annual-poster-theme-toggle'));
+      expect(themeToggle, findsOneWidget);
+      await tester.tap(
+        find.descendant(of: themeToggle, matching: find.text('深色')),
+      );
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(
+        posterDecoration().color,
+        AnnualReportPosterCard.darkBackgroundColor,
+      );
+
+      // Save poster PNG: captures exact 380dp logical RepaintBoundary width.
+      await tester.tap(find.byKey(const Key('annual-poster-save-btn')));
+      await settle(tester);
+      expect(capturedBoundaryWidth, kAnnualPosterLogicalWidth);
+      expect(savedName, 'tallyisle_annual_report_2026.png');
+      expect(savedMime, 'image/png');
+      expect(savedBytes, fakePng);
+      expect(
+        find.byKey(const Key('annual-poster-feedback-text')),
+        findsOneWidget,
+      );
+      expect(
+        find.text('年度长图已保存：tallyisle_annual_report_2026.png'),
+        findsOneWidget,
+      );
+
+      // Share poster PNG on mobile.
+      expect(find.byKey(const Key('annual-poster-share-btn')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('annual-poster-share-btn')));
+      await settle(tester);
+      expect(sharedName, 'tallyisle_annual_report_2026.png');
+      expect(sharedMime, 'image/png');
+      expect(sharedSubject, '帐屿 2026 年度财务报告');
+      expect(sharedBytes, fakePng);
+      expect(find.text('已调起系统分享'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('annual-poster-close-btn')));
+      await settle(tester);
+      expect(find.byType(AnnualReportPosterDialog), findsNothing);
+
+      await disposeDb();
+    },
+  );
+
+  testWidgets(
+    'AnnualReportPoster: desktop 1280x800 @ 1.2x hides unavailable share button, supports Esc close and silent FailureCode.cancelled',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        tester.platformDispatcher.clearTextScaleFactorTestValue();
+      });
+
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.2;
+
+      final db = AppDatabase(NativeDatabase.memory());
+      var dbClosed = false;
+      Future<void> disposeDb() async {
+        if (dbClosed) return;
+        dbClosed = true;
+        await tester.pumpWidget(const SizedBox());
+        await settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(db.close);
+      }
+
+      addTearDown(disposeDb);
+
+      try {
+        final desktopFileAccess = FileAccess(
+          onSaveBytes: (_, _, _) async {
+            throw const Failure(FailureCode.cancelled, '已取消保存');
+          },
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              databaseProvider.overrideWith((ref) async => db),
+              receiptFileAccessProvider.overrideWithValue(desktopFileAccess),
+              annualPosterPngCapturerProvider.overrideWithValue(
+                (_) async => Uint8List.fromList(<int>[1, 2, 3, 4]),
+              ),
+            ],
+            child: DesktopAdaptiveScope(
+              isDesktop: true,
+              child: MaterialApp(
+                theme: ThemeData(
+                  colorScheme: ColorScheme.fromSeed(
+                    seedColor: const Color(0xFF138EAA),
+                    brightness: Brightness.dark,
+                  ),
+                  useMaterial3: true,
+                ),
+                home: const AnnualReportPage(initialYear: 2026),
+              ),
+            ),
+          ),
+        );
+        await settle(tester);
+        expect(tester.takeException(), isNull);
+
+        final pill = tester.widget<TallyTopBarPill>(
+          find.byKey(const Key('annual-report-book-filter-chip')),
+        );
+        expect(pill.maxWidth, 148.0);
+
+        await tester.tap(
+          find.byKey(const Key('annual-report-export-poster-button')),
+        );
+        await settle(tester);
+        expect(tester.takeException(), isNull);
+        expect(find.byType(AnnualReportPosterDialog), findsOneWidget);
+
+        // Default brightness follows ambient Dark theme.
+        final decoration =
+            tester
+                    .widget<Container>(
+                      find.byKey(const Key('annual-poster-card-root')),
+                    )
+                    .decoration!
+                as BoxDecoration;
+        expect(decoration.color, AnnualReportPosterCard.darkBackgroundColor);
+
+        // Desktop hides share button when share capability is unavailable.
+        expect(find.byKey(const Key('annual-poster-save-btn')), findsOneWidget);
+        expect(find.byKey(const Key('annual-poster-share-btn')), findsNothing);
+
+        // Empty book report renders gracefully with zero fake data & hides Account/Discount card.
+        expect(find.text('本年度暂无有效收支记录'), findsOneWidget);
+        expect(find.text('暂无支出分类数据'), findsOneWidget);
+        expect(find.text('账户与优惠'), findsNothing);
+
+        // User cancels save -> FailureCode.cancelled handled silently (no error or fake success).
+        await tester.tap(find.byKey(const Key('annual-poster-save-btn')));
+        await settle(tester);
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const Key('annual-poster-feedback-text')),
+          findsNothing,
+        );
+
+        // Escape key closes the poster preview dialog cleanly.
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await settle(tester);
+        expect(find.byType(AnnualReportPosterDialog), findsNothing);
+
+        await disposeDb();
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
+
+  testWidgets(
+    'AnnualReportPosterCard renders custom startDay period, empty state and desktop CJK fallback cleanly',
+    (tester) async {
+      final emptyCustom = AnnualReportResult.empty(year: 2026, startDay: 15);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: SizedBox(
+                width: kAnnualPosterLogicalWidth,
+                child: AnnualReportPosterCard(
+                  data: emptyCustom,
+                  scopeLabel: '全部账本',
+                  brightness: Brightness.light,
+                  seedColor: const Color(0xFF138EAA),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.text('2026 年度财务报告'), findsOneWidget);
+      expect(find.text('全部账本'), findsOneWidget);
+      expect(find.text('2026.01.15 - 2027.01.14'), findsOneWidget);
+      expect(find.text('本年度暂无有效收支记录'), findsOneWidget);
+      expect(find.text('帐屿 · TallyIsle'), findsOneWidget);
+      expect(find.text('账户与优惠'), findsNothing);
+
+      final stampStyle = tester
+          .widget<Text>(find.byKey(const Key('annual-poster-brand-stamp')))
+          .style;
+      expect(stampStyle?.fontFamilyFallback, desktopCjkFontFallback);
     },
   );
 }

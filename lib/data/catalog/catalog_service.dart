@@ -13,6 +13,7 @@ import '../../domain/rules/budget_rules.dart'
     show
         BudgetExtra,
         BudgetTypeCode,
+        SpecialBudgetMeta,
         computeMergedCategoryTargetBudget,
         sumCategoryTreeBudgets;
 import '../../domain/rules/installment_rules.dart'
@@ -606,7 +607,14 @@ final class CatalogService {
           )
           .getSingle();
       final autoMapRefs = await _countAutoMapCategoryRefs(affectedSet);
-      final totalRefs = ((refCountRow.data['c'] as int?) ?? 0) + autoMapRefs;
+      final specialBudgetRefs = await _countSpecialBudgetCategoryRefs(
+        bookId: cat.accountBookId,
+        affectedIds: affectedSet,
+      );
+      final totalRefs =
+          ((refCountRow.data['c'] as int?) ?? 0) +
+          autoMapRefs +
+          specialBudgetRefs;
 
       if (totalRefs > 0 || targetCategoryId != null) {
         if (targetCategoryId == null) {
@@ -684,14 +692,20 @@ final class CatalogService {
     required List<int> affectedIds,
     required int targetCategoryId,
   }) async {
+    final affectedSet = affectedIds.toSet();
+    await migrateSpecialBudgetCategoriesAtomic(
+      db,
+      bookId: deletedRootCategory.accountBookId,
+      affectedIds: affectedSet,
+      targetCategoryId: targetCategoryId,
+    );
+
     final sourceBudgets =
         await (db.select(db.budgets)
               ..where((t) => t.recordCatId.isIn(affectedIds))
               ..orderBy([(t) => OrderingTerm.asc(t.id)]))
             .get();
     if (sourceBudgets.isEmpty) return;
-
-    final affectedSet = affectedIds.toSet();
     final bookCats =
         await (db.select(db.recordCategories)..where(
               (t) => t.accountBookId.equals(deletedRootCategory.accountBookId),
@@ -931,11 +945,7 @@ final class CatalogService {
               BudgetsCompanion(
                 amountMinor: Value(nextTotalAmt),
                 extraInfo: Value(
-                  BudgetExtra(
-                    autoCopy: tExtra.autoCopy,
-                    forward: tExtra.forward,
-                    baseMinor: nextBase,
-                  ).toJsonString(),
+                  tExtra.copyWith(baseMinor: nextBase).toJsonString(),
                 ),
               ),
             );
@@ -985,6 +995,32 @@ final class CatalogService {
         );
       }
     }
+  }
+
+  Future<int> _countSpecialBudgetCategoryRefs({
+    required int bookId,
+    required Set<int> affectedIds,
+  }) async {
+    if (affectedIds.isEmpty) return 0;
+    final rows =
+        await (db.select(db.budgets)..where(
+              (t) =>
+                  t.bookId.equals(bookId) &
+                  t.budgetType.equals(BudgetTypeCode.special),
+            ))
+            .get();
+    var count = 0;
+    for (final row in rows) {
+      final meta = SpecialBudgetMeta.fromBudgetRow(
+        extraInfo: row.extraInfo,
+        remark: row.remark,
+        section: row.section,
+      );
+      if (meta.categoryIds.any(affectedIds.contains)) {
+        count++;
+      }
+    }
+    return count;
   }
 
   Future<int> _countAutoMapCategoryRefs(Set<int> affectedIds) async {
@@ -1302,6 +1338,41 @@ int? _extractDraftCategoryId(String rawJson) {
   } on FormatException {
     return null;
   }
+}
+
+/// Rewrites `extra_info.cat_ids` on same-book `budget_type == 3` rows when
+/// migrating [affectedIds] -> [targetCategoryId], deduplicating and sorting
+/// the resulting category IDs. Returns the number of special budget rows updated.
+Future<int> migrateSpecialBudgetCategoriesAtomic(
+  AppDatabase db, {
+  required int bookId,
+  required Set<int> affectedIds,
+  required int targetCategoryId,
+}) async {
+  if (affectedIds.isEmpty) return 0;
+  final rows =
+      await (db.select(db.budgets)..where(
+            (t) =>
+                t.bookId.equals(bookId) &
+                t.budgetType.equals(BudgetTypeCode.special),
+          ))
+          .get();
+  var updatedCount = 0;
+  for (final row in rows) {
+    final meta = SpecialBudgetMeta.fromBudgetRow(
+      extraInfo: row.extraInfo,
+      remark: row.remark,
+      section: row.section,
+    );
+    final migrated = meta.migrateCategories(affectedIds, targetCategoryId);
+    if (migrated != null) {
+      await (db.update(db.budgets)..where((t) => t.id.equals(row.id))).write(
+        BudgetsCompanion(extraInfo: Value(migrated.toJsonString())),
+      );
+      updatedCount++;
+    }
+  }
+  return updatedCount;
 }
 
 /// Migrates `auto_map` rule `mapCategoryId` and draft `categoryId` references

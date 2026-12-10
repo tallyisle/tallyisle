@@ -14,6 +14,7 @@ import 'package:tallyisle/data/budget/budget_service.dart';
 import 'package:tallyisle/data/catalog/catalog_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
+import 'package:tallyisle/data/settings/app_settings_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/billing_period.dart';
 import 'package:tallyisle/domain/rules/budget_rules.dart';
@@ -754,6 +755,357 @@ void main() {
           expect(find.byKey(const Key('calendar-add-for-day')), findsNothing);
         }
       }
+
+      await cleanUp();
+    },
+  );
+
+  testWidgets(
+    'CalendarPage lunar & holiday display settings toggle persists and renders zero-overflow 3-baseline cells on 360x640 @ 1.2x/1.35x (6-row month with 还 badge & large expense) and 1280x800 desktop split',
+    (tester) async {
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      var closed = false;
+      Future<void> cleanUp() async {
+        if (closed) return;
+        closed = true;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(db.close);
+      }
+
+      addTearDown(cleanUp);
+
+      final ledger = LedgerService(db);
+      final settingsSvc = AppSettingsService(db);
+
+      // Seed accounts + credit card with repayment day = 3 ("还" badge on Mar 3, 2026 元宵)
+      // and March 2026 records (6-row month: Mar 1, 2026 is Sunday -> 6 leading blanks + 31 = 37 cells = 6 rows).
+      await tester.runAsync(() async {
+        final cashId = await ledger.createAsset(
+          commandId: 'lunar-test-cash',
+          name: '主力储蓄卡',
+          initial: Money.parse('500000.00'),
+        );
+        final walletId = await ledger.createAsset(
+          commandId: 'lunar-test-wallet',
+          name: '零钱包',
+          initial: Money.parse('2000.00'),
+        );
+        await db
+            .into(db.assets)
+            .insert(
+              AssetsCompanion.insert(
+                name: '招行白金卡',
+                balanceMinor: BigInt.from(-12888888),
+                initMoneyMinor: BigInt.from(20000000),
+                type: AssetType.credit,
+                creditInfo: const Value('{"bill_day":15,"repayment_day":3}'),
+                createDate: 1700000000000,
+              ),
+            );
+        await db
+            .into(db.assets)
+            .insert(
+              AssetsCompanion.insert(
+                name: '工行信用卡',
+                balanceMinor: BigInt.from(-250000),
+                initMoneyMinor: BigInt.from(10000000),
+                type: AssetType.credit,
+                creditInfo: const Value('{"bill_day":10,"repayment_day":25}'),
+                createDate: 1700000000001,
+              ),
+            );
+        final cats = await (db.select(
+          db.recordCategories,
+        )..where((t) => t.accountBookId.equals(1))).get();
+        final diningCat = cats.firstWhere((c) => c.name == '餐饮');
+
+        // 2026-03-03 (元宵 + "还" badge + large expense -128888.88)
+        await ledger.saveRecord(
+          commandId: 'lunar-test-huge-exp',
+          draft: RecordDraft(
+            type: RecordType.expense,
+            money: Money.parse('128888.88'),
+            bookId: 1,
+            recordTime: DateTime(2026, 3, 3, 12).millisecondsSinceEpoch,
+            categoryId: diningCat.id,
+            assetId: cashId,
+            remark: '元宵大额采购',
+          ),
+        );
+        // 2026-03-05 (惊蛰 + net-zero transfer dot indicator)
+        await ledger.saveRecord(
+          commandId: 'lunar-test-transfer',
+          draft: RecordDraft(
+            type: RecordType.transfer,
+            money: Money.parse('500.00'),
+            bookId: 1,
+            recordTime: DateTime(2026, 3, 5, 10).millisecondsSinceEpoch,
+            fromAssetId: cashId,
+            toAssetId: walletId,
+            remark: '零钱周转',
+          ),
+        );
+      });
+
+      final now = DateTime.now();
+      final march2026Offset = (2026 - now.year) * 12 + (3 - now.month);
+
+      Widget buildCalendarTestApp({
+        required bool isDesktop,
+        required double textScale,
+        required ThemeMode themeMode,
+        required ValueChanged<ProviderContainer> onContainer,
+      }) {
+        final router = _buildStatsTestRouter(
+          initialLocation: '/calendar',
+          withDesktopSidebarFrame: false,
+        );
+        return ProviderScope(
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: DesktopAdaptiveScope(
+            isDesktop: isDesktop,
+            child: Builder(
+              builder: (scopeCtx) {
+                onContainer(ProviderScope.containerOf(scopeCtx, listen: false));
+                return MaterialApp.router(
+                  debugShowCheckedModeBanner: false,
+                  localizationsDelegates: const [
+                    GlobalMaterialLocalizations.delegate,
+                    GlobalWidgetsLocalizations.delegate,
+                    GlobalCupertinoLocalizations.delegate,
+                  ],
+                  supportedLocales: const [
+                    Locale('zh', 'CN'),
+                    Locale('en', 'US'),
+                  ],
+                  locale: const Locale('zh', 'CN'),
+                  theme: ThemeData(
+                    useMaterial3: true,
+                    colorSchemeSeed: const Color(0xFF138EAA),
+                    brightness: Brightness.light,
+                  ),
+                  darkTheme: ThemeData(
+                    useMaterial3: true,
+                    colorSchemeSeed: const Color(0xFF138EAA),
+                    brightness: Brightness.dark,
+                  ),
+                  themeMode: themeMode,
+                  builder: (context, child) => MediaQuery(
+                    data: MediaQuery.of(
+                      context,
+                    ).copyWith(textScaler: TextScaler.linear(textScale)),
+                    child: child!,
+                  ),
+                  routerConfig: router,
+                );
+              },
+            ),
+          ),
+        );
+      }
+
+      // 1. Mobile 360x640 @ 1.2x: default OFF -> toggle ON via settings sheet -> verify persistence & layout
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+
+      late ProviderContainer container;
+      await tester.pumpWidget(
+        buildCalendarTestApp(
+          isDesktop: false,
+          textScale: 1.2,
+          themeMode: ThemeMode.light,
+          onContainer: (c) => container = c,
+        ),
+      );
+      await _settle(tester);
+      container
+          .read(calendarMonthOffsetProvider.notifier)
+          .setOffset(march2026Offset);
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+
+      // Default OFF: no lunar subtitles rendered yet.
+      expect(
+        find.byKey(const Key('calendar_display_settings_button')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('calendar-lunar-3')), findsNothing);
+
+      // Open settings sheet and enable "显示农历与节假日".
+      await tester.tap(
+        find.byKey(const Key('calendar_display_settings_button')),
+      );
+      await _settle(tester);
+      expect(find.text('日历显示设置'), findsOneWidget);
+      expect(find.text('显示农历与节假日'), findsOneWidget);
+      final switchFinder = find.byKey(
+        const Key('setting_show_calendar_lunar_switch'),
+      );
+      expect(switchFinder, findsOneWidget);
+      await tester.tap(switchFinder);
+      await _settle(tester);
+
+      // Dismiss bottom sheet by tapping barrier (top edge).
+      await tester.tapAt(const Offset(10, 10));
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+
+      final savedOn = (await tester.runAsync(settingsSvc.getSettings))!;
+      expect(savedOn.showCalendarLunar, isTrue);
+
+      void expectRepayBadgeClearOfDayAndLunar(int day) {
+        final cellFinder = find.byKey(Key('calendar-cell-$day'));
+        final repayTextFinder = find.descendant(
+          of: cellFinder,
+          matching: find.text('还'),
+        );
+        final repayContainerRect = tester.getRect(
+          find
+              .ancestor(of: repayTextFinder, matching: find.byType(Container))
+              .first,
+        );
+        final dayTextRect = tester.getRect(
+          find.descendant(of: cellFinder, matching: find.text('$day')),
+        );
+        final lunarSubtitleRect = tester.getRect(
+          find.byKey(Key('calendar-lunar-$day')),
+        );
+        expect(
+          dayTextRect.right,
+          lessThanOrEqualTo(repayContainerRect.left),
+          reason: 'day $day text must stay strictly left of "还" badge',
+        );
+        expect(
+          dayTextRect.overlaps(repayContainerRect),
+          isFalse,
+          reason: 'day $day text must not overlap "还" badge',
+        );
+        expect(
+          repayContainerRect.bottom,
+          lessThanOrEqualTo(lunarSubtitleRect.top + 1),
+          reason: '"还" badge must sit clear of day $day lunar subtitle',
+        );
+      }
+
+      // Verify lunar subtitles, festival highlight, solar term, "还" badge, and large expense on 6-row March 2026!
+      expect(find.byKey(const Key('calendar-lunar-3')), findsOneWidget);
+      expect(find.text('元宵'), findsOneWidget);
+      expect(find.text('惊蛰'), findsOneWidget);
+      expect(find.text('还'), findsNWidgets(2));
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('calendar-cell-3')),
+          matching: find.text('-128888.88'),
+        ),
+        findsOneWidget,
+      );
+
+      // Verify 1-digit (3) and 2-digit (25) repayment days have zero collision with "还" badge at 360x640 @ 1.2x.
+      expectRepayBadgeClearOfDayAndLunar(3);
+      expectRepayBadgeClearOfDayAndLunar(25);
+
+      // Select 2-digit repayment day 25 and verify clearance holds even with selected 1.5dp border.
+      await tester.tap(find.byKey(const Key('calendar-cell-25')));
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expectRepayBadgeClearOfDayAndLunar(25);
+
+      // Select day 3 (元宵 + huge expense) and verify mobile header includes full lunar detail with zero overflow.
+      await tester.tap(find.byKey(const Key('calendar-cell-3')));
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.text('3月3日 周二 · 正月十五 元宵'), findsOneWidget);
+
+      // Select day 20 (二月初二 龙抬头 · 春分) and verify overlap detail in header.
+      await tester.tap(find.byKey(const Key('calendar-cell-20')));
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.text('3月20日 周五 · 二月初二 龙抬头 · 春分'), findsOneWidget);
+
+      // 2. Extreme narrow mobile 360x640 @ 1.35x textScale in Dark mode on the same 6-row month
+      await tester.pumpWidget(
+        buildCalendarTestApp(
+          isDesktop: false,
+          textScale: 1.35,
+          themeMode: ThemeMode.dark,
+          onContainer: (c) => container = c,
+        ),
+      );
+      await _settle(tester);
+      container
+          .read(calendarMonthOffsetProvider.notifier)
+          .setOffset(march2026Offset);
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('calendar-cell-3')));
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.text('元宵'), findsOneWidget);
+      expect(find.text('还'), findsNWidgets(2));
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('calendar-cell-3')),
+          matching: find.text('-128888.88'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('3月3日 周二 · 正月十五 元宵'), findsOneWidget);
+      // Verify 1-digit (selected 3) and 2-digit (unselected & selected 25) clearance at 360x640 @ 1.35x!
+      expectRepayBadgeClearOfDayAndLunar(3);
+      expectRepayBadgeClearOfDayAndLunar(25);
+      await tester.tap(find.byKey(const Key('calendar-cell-25')));
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expectRepayBadgeClearOfDayAndLunar(25);
+
+      // 3. Desktop split view 1280x800 with lunar enabled + toggle back OFF
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+
+      await tester.pumpWidget(
+        buildCalendarTestApp(
+          isDesktop: true,
+          textScale: 1.0,
+          themeMode: ThemeMode.light,
+          onContainer: (c) => container = c,
+        ),
+      );
+      await _settle(tester);
+      container
+          .read(calendarMonthOffsetProvider.notifier)
+          .setOffset(march2026Offset);
+      await _settle(tester);
+      expect(find.byKey(const Key('calendar-desktop-split')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('calendar-cell-3')));
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('calendar-lunar-3')), findsOneWidget);
+      expect(find.text('2026年3月3日 周二 · 正月十五 元宵'), findsOneWidget);
+
+      // Toggle lunar OFF via desktop centered dialog and verify clean reversion.
+      await tester.tap(
+        find.byKey(const Key('calendar_display_settings_button')),
+      );
+      await _settle(tester);
+      await tester.tap(
+        find.byKey(const Key('setting_show_calendar_lunar_switch')),
+      );
+      await _settle(tester);
+      await tester.tap(find.byType(CloseButton));
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+
+      final savedOff = (await tester.runAsync(settingsSvc.getSettings))!;
+      expect(savedOff.showCalendarLunar, isFalse);
+      expect(find.byKey(const Key('calendar-lunar-3')), findsNothing);
+      expect(find.text('2026年3月3日 周二'), findsOneWidget);
 
       await cleanUp();
     },

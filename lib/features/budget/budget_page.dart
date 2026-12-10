@@ -17,6 +17,7 @@ import '../common/year_month_picker_dialog.dart';
 import '../records/record_detail_page.dart';
 import 'budget_providers.dart';
 import 'budget_widgets.dart';
+import 'special_budget_editor_page.dart';
 
 const _uuid = Uuid();
 
@@ -32,6 +33,7 @@ class BudgetPage extends ConsumerStatefulWidget {
 
 class _BudgetPageState extends ConsumerState<BudgetPage> {
   final _commandIds = CommandIds();
+  bool _showArchivedSpecialBudgets = false;
 
   @override
   void initState() {
@@ -406,6 +408,20 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
     });
   }
 
+  void _openSpecialBudgetEditor(
+    BuildContext context, {
+    required int bookId,
+    Budget? existing,
+  }) {
+    pushDesktopModalOrMaterialRoute<int?>(
+      context,
+      maxWidth: 560,
+      maxHeight: 720,
+      barrierDismissible: true,
+      child: SpecialBudgetEditorPage(bookId: bookId, existing: existing),
+    );
+  }
+
   void _openDrilldown(
     BuildContext context, {
     required String title,
@@ -414,6 +430,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
     required BigInt amountMinor,
     required BigInt usedMinor,
     required bool isSaving,
+    SpecialBudgetRangeKey? customRecordRange,
   }) {
     pushDesktopModalOrMaterialRoute<void>(
       context,
@@ -427,6 +444,181 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
         amountMinor: amountMinor,
         usedMinor: usedMinor,
         isSaving: isSaving,
+        customRecordRange: customRecordRange,
+      ),
+    );
+  }
+
+  Widget _buildSpecialBudgetRow(
+    BuildContext context,
+    SpecialBudgetDetail detail, {
+    required ColorScheme colorScheme,
+    required Color semanticRed,
+    required Color semanticGreen,
+  }) {
+    final usage = detail.usage;
+    final isOver = usage.isOverspent;
+    final percent = usage.percent;
+    final progress = (percent / 100.0).clamp(0.0, 1.0);
+    final String? statusPillLabel = detail.meta.archived
+        ? '已归档'
+        : (detail.isEnded ? '已结束' : null);
+
+    return Padding(
+      key: Key('special_budget_card_${detail.budget.id}'),
+      padding: const EdgeInsets.only(top: 4),
+      child: ListTile(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+        onTap: () => _openDrilldown(
+          context,
+          title: '${detail.meta.name}明细',
+          matchedRecordIds: usage.matchedRecordIds,
+          periodLabel: detail.scopeSummary,
+          amountMinor: detail.budget.amountMinor,
+          usedMinor: usage.displayUsedMinor,
+          isSaving: false,
+          customRecordRange: (
+            bookId: detail.budget.bookId,
+            startMs: detail.rangeStartMs,
+            endMs: detail.rangeEndMs,
+          ),
+        ),
+        title: Row(
+          children: [
+            Expanded(
+              child: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      detail.meta.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  if (statusPillLabel != null) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 1.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        statusPillLabel,
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TextStyle(
+                          fontSize: 11,
+                          height: 1.2,
+                          fontWeight: FontWeight.w500,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 120),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: Text(
+                  '¥${formatMinor(detail.budget.amountMinor)}',
+                  maxLines: 1,
+                ),
+              ),
+            ),
+          ],
+        ),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const SizedBox(height: 3),
+            Text(
+              detail.scopeSummary,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                color: detail.allTagsDeleted
+                    ? colorScheme.error
+                    : colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(3),
+              child: LinearProgressIndicator(
+                value: progress,
+                minHeight: 6,
+                backgroundColor: colorScheme.surfaceContainerHighest,
+                valueColor: AlwaysStoppedAnimation<Color>(
+                  isOver ? colorScheme.error : colorScheme.primary,
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '已用: ${formatCurrencyMinor(usage.displayUsedMinor)} (${percent.toStringAsFixed(1)}%)',
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        isOver
+                            ? '超支: ¥${formatMinor(-usage.remainingMinor)}'
+                            : '剩余: ¥${formatMinor(usage.remainingMinor)}',
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: isOver ? semanticRed : semanticGreen,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        trailing: IconButton(
+          key: Key('edit_special_budget_button_${detail.budget.id}'),
+          tooltip: '编辑专项预算',
+          visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.more_vert, size: 20),
+          onPressed: () => _openSpecialBudgetEditor(
+            context,
+            bookId: detail.budget.bookId,
+            existing: detail.budget,
+          ),
+        ),
       ),
     );
   }
@@ -527,6 +719,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
     final modeAsync = ref.watch(budgetModeProvider);
     final periodAsync = ref.watch(budgetPeriodProvider);
     final overviewAsync = ref.watch(budgetOverviewProvider);
+    final specialOverviewAsync = ref.watch(specialBudgetsOverviewProvider);
     final bookIdAsync = ref.watch(currentBookIdProvider);
     final currentBook = ref.watch(currentBookProvider).value;
     final budgetOffset = ref.watch(budgetOffsetProvider);
@@ -1222,6 +1415,172 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                         ),
                       ),
                     ),
+
+                    // 4. Special budgets (project / trip, independent of monthly/yearly offset)
+                    Card(
+                      key: const Key('special_budget_section_card'),
+                      elevation: 0,
+                      surfaceTintColor: Colors.transparent,
+                      clipBehavior: Clip.antiAlias,
+                      color: sectionColor,
+                      margin: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                              ),
+                              child: Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      '专项预算',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.titleMedium
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                    ),
+                                  ),
+                                  TextButton.icon(
+                                    key: const Key('add_special_budget_button'),
+                                    onPressed: () async {
+                                      final resolvedBookId =
+                                          bookIdAsync.value ??
+                                          await (await ref.read(
+                                            queriesProvider.future,
+                                          )).getCurrentBookId();
+                                      if (!context.mounted) return;
+                                      _openSpecialBudgetEditor(
+                                        context,
+                                        bookId: resolvedBookId,
+                                      );
+                                    },
+                                    icon: const Icon(Icons.add, size: 18),
+                                    label: const Text('添加'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            specialOverviewAsync.when(
+                              loading: () => const Padding(
+                                padding: EdgeInsets.all(24),
+                                child: Center(
+                                  child: SizedBox(
+                                    width: 20,
+                                    height: 20,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              error: (e, _) => Padding(
+                                padding: const EdgeInsets.all(16),
+                                child: Text(
+                                  safeMessage(e),
+                                  style: TextStyle(color: colorScheme.error),
+                                ),
+                              ),
+                              data: (specialOverview) {
+                                final activeItems = specialOverview.activeItems;
+                                final archivedItems =
+                                    specialOverview.archivedItems;
+                                final showArchived =
+                                    _showArchivedSpecialBudgets &&
+                                    archivedItems.isNotEmpty;
+
+                                if (activeItems.isEmpty &&
+                                    archivedItems.isEmpty) {
+                                  return Padding(
+                                    padding: const EdgeInsets.all(24),
+                                    child: Center(
+                                      child: Text(
+                                        '暂无专项预算',
+                                        style: TextStyle(
+                                          color: colorScheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }
+
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    if (activeItems.isEmpty && !showArchived)
+                                      Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                          16,
+                                          20,
+                                          16,
+                                          8,
+                                        ),
+                                        child: Center(
+                                          child: Text(
+                                            '暂无进行中的专项预算',
+                                            style: TextStyle(
+                                              color:
+                                                  colorScheme.onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    for (final item in activeItems)
+                                      _buildSpecialBudgetRow(
+                                        context,
+                                        item,
+                                        colorScheme: colorScheme,
+                                        semanticRed: semanticRed,
+                                        semanticGreen: semanticGreen,
+                                      ),
+                                    if (showArchived)
+                                      for (final item in archivedItems)
+                                        _buildSpecialBudgetRow(
+                                          context,
+                                          item,
+                                          colorScheme: colorScheme,
+                                          semanticRed: semanticRed,
+                                          semanticGreen: semanticGreen,
+                                        ),
+                                    if (archivedItems.isNotEmpty)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 6),
+                                        child: Center(
+                                          child: TextButton(
+                                            key: const Key(
+                                              'toggle_archived_special_budgets_button',
+                                            ),
+                                            onPressed: () => setState(
+                                              () =>
+                                                  _showArchivedSpecialBudgets =
+                                                      !showArchived,
+                                            ),
+                                            child: Text(
+                                              showArchived
+                                                  ? '收起已归档'
+                                                  : '查看已归档 (${archivedItems.length})',
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                     const SizedBox(height: 24),
                   ],
                 );
@@ -1252,6 +1611,7 @@ class BudgetDrilldownPage extends ConsumerWidget {
     required this.usedMinor,
     this.isSaving = false,
     this.onRecordTap,
+    this.customRecordRange,
   });
 
   final String title;
@@ -1261,13 +1621,17 @@ class BudgetDrilldownPage extends ConsumerWidget {
   final BigInt usedMinor;
   final bool isSaving;
   final void Function(String recordId)? onRecordTap;
+  final SpecialBudgetRangeKey? customRecordRange;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final periodRecordsAsync = ref.watch(budgetPeriodRecordsProvider);
+    final rangeKey = customRecordRange;
+    final periodRecordsAsync = rangeKey != null
+        ? ref.watch(specialBudgetRangeRecordsProvider(rangeKey))
+        : ref.watch(budgetPeriodRecordsProvider);
     final bookIdAsync = ref.watch(currentBookIdProvider);
     final categoriesAsync = ref.watch(
-      categoriesProvider(bookIdAsync.value ?? 1),
+      categoriesProvider(rangeKey?.bookId ?? bookIdAsync.value ?? 1),
     );
 
     final theme = Theme.of(context);
@@ -1313,6 +1677,8 @@ class BudgetDrilldownPage extends ConsumerWidget {
                       children: [
                         Text(
                           periodLabel,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 13,
                             color: colorScheme.onSurfaceVariant,

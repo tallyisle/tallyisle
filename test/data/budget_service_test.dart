@@ -1,14 +1,21 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/core/failure.dart';
+import 'package:tallyisle/data/automation/mcp_tool_dispatcher.dart';
+import 'package:tallyisle/data/automation/widget_snapshot_service.dart';
 import 'package:tallyisle/data/budget/budget_service.dart';
+import 'package:tallyisle/data/catalog/catalog_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/repo/budget_queries.dart';
+import 'package:tallyisle/data/tools/category_transfer_service.dart';
 import 'package:tallyisle/domain/ledger/record_relations.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/billing_period.dart';
 import 'package:tallyisle/domain/rules/budget_rules.dart';
+import 'package:tallyisle/domain/rules/mcp_rules.dart';
 
 void main() {
   late AppDatabase db;
@@ -362,6 +369,319 @@ void main() {
           expect(
             periodRecords.map((r) => r.recordId),
             containsAll(['R12', 'R16']),
+          );
+        },
+      );
+
+      test(
+        'upsertSpecialBudget validates inputs, stays strictly isolated from R7 and auto-carryover/WidgetSnapshotService, cascades category migration, guards tag deletion, and exposes MCP special_budgets',
+        () async {
+          final catalogService = CatalogService(db);
+          final transferService = CategoryTransferService(db);
+
+          final tagTripId = await catalogService.createTag(
+            commandId: cmd(),
+            name: '日本旅行',
+          );
+          final book2Id = await catalogService.createBook(
+            commandId: cmd(),
+            name: '副账本',
+          );
+          final book2Cat = (await (db.select(
+            db.recordCategories,
+          )..where((t) => t.accountBookId.equals(book2Id))).get()).first;
+
+          // Validation checks
+          expect(
+            () => budgetService.upsertSpecialBudget(
+              commandId: cmd(),
+              bookId: 1,
+              name: '   ',
+              amountMinor: y(1000),
+              startDate: '2026-05-01',
+            ),
+            throwsA(isA<Failure>()),
+          );
+          expect(
+            () => budgetService.upsertSpecialBudget(
+              commandId: cmd(),
+              bookId: 1,
+              name: 'A' * 41,
+              amountMinor: y(1000),
+              startDate: '2026-05-01',
+            ),
+            throwsA(isA<Failure>()),
+          );
+          expect(
+            () => budgetService.upsertSpecialBudget(
+              commandId: cmd(),
+              bookId: 1,
+              name: '旅行',
+              amountMinor: BigInt.zero,
+              startDate: '2026-05-01',
+            ),
+            throwsA(isA<Failure>()),
+          );
+          expect(
+            () => budgetService.upsertSpecialBudget(
+              commandId: cmd(),
+              bookId: 1,
+              name: '旅行',
+              amountMinor: y(1000),
+              startDate: '2026-05-10',
+              endDate: '2026-05-01',
+            ),
+            throwsA(isA<Failure>()),
+          );
+          // Income category (400) rejected
+          expect(
+            () => budgetService.upsertSpecialBudget(
+              commandId: cmd(),
+              bookId: 1,
+              name: '旅行',
+              amountMinor: y(1000),
+              startDate: '2026-05-01',
+              categoryIds: const [400],
+            ),
+            throwsA(isA<Failure>()),
+          );
+          // Category belonging to another book rejected
+          expect(
+            () => budgetService.upsertSpecialBudget(
+              commandId: cmd(),
+              bookId: 1,
+              name: '旅行',
+              amountMinor: y(1000),
+              startDate: '2026-05-01',
+              categoryIds: [book2Cat.id],
+            ),
+            throwsA(isA<Failure>()),
+          );
+          // Non-existent tag rejected
+          expect(
+            () => budgetService.upsertSpecialBudget(
+              commandId: cmd(),
+              bookId: 1,
+              name: '旅行',
+              amountMinor: y(1000),
+              startDate: '2026-05-01',
+              tagIds: const ['no-such-tag'],
+            ),
+            throwsA(isA<Failure>()),
+          );
+
+          // Set a regular May 2026 total budget of 2,000.00 (acopy = true)
+          await budgetService.upsertTotalBudget(
+            commandId: cmd(),
+            bookId: 1,
+            section: '2026-5',
+            amountMinor: y(2000),
+            autoCopy: true,
+          );
+
+          // Create a 30,000.00 special budget -> MUST NOT trigger R7 total upscale!
+          final createCmd = cmd();
+          final spId = await budgetService.upsertSpecialBudget(
+            commandId: createCmd,
+            bookId: 1,
+            name: '五一关西行',
+            amountMinor: y(30000),
+            startDate: '2026-05-01',
+            endDate: '2026-05-05',
+            categoryIds: const [100, 101],
+            tagIds: [tagTripId],
+            remark: '机酒与餐饮',
+          );
+          // Idempotent retry returns same ID
+          expect(
+            await budgetService.upsertSpecialBudget(
+              commandId: createCmd,
+              bookId: 1,
+              name: '五一关西行',
+              amountMinor: y(30000),
+              startDate: '2026-05-01',
+              endDate: '2026-05-05',
+              categoryIds: const [100, 101],
+              tagIds: [tagTripId],
+              remark: '机酒与餐饮',
+            ),
+            spId,
+          );
+
+          final mayRegular = await budgetQueries.getBudgets(1, '2026-5');
+          expect(mayRegular, hasLength(1));
+          expect(mayRegular.single.amountMinor, y(2000));
+
+          final specials = await budgetQueries.getSpecialBudgets(1);
+          expect(specials, hasLength(1));
+          final origSection = specials.single.section;
+          expect(origSection, matches(RegExp(r'^sp_[0-9a-f]{12}$')));
+
+          // Update preserves immutable `sp_<12hex>` section
+          await budgetService.upsertSpecialBudget(
+            commandId: cmd(),
+            bookId: 1,
+            budgetId: spId,
+            name: '五一关西深度游',
+            amountMinor: y(32000),
+            startDate: '2026-05-01',
+            endDate: '2026-05-06',
+            categoryIds: const [100, 101],
+            tagIds: [tagTripId],
+            remark: '增加一日京都',
+          );
+          final updatedSp = (await budgetQueries.getSpecialBudgets(1)).single;
+          expect(updatedSp.section, origSection);
+          expect(updatedSp.amountMinor, y(32000));
+
+          // Even if a legacy imported `budget_type == 3` row has `section == '2026-6'`,
+          // it must NOT appear in `getBudgets(1, '2026-6')` and must NOT block June auto-carryover or WidgetSnapshotService!
+          await db
+              .into(db.budgets)
+              .insert(
+                BudgetsCompanion.insert(
+                  id: const Value(999),
+                  budgetType: BudgetTypeCode.special,
+                  recordCatId: -1,
+                  amountMinor: y(8800),
+                  bookId: 1,
+                  section: '2026-6',
+                  createDate: 1000,
+                  remark: const Value('旧版导入专项'),
+                ),
+              );
+          expect(await budgetQueries.getBudgets(1, '2026-6'), isEmpty);
+
+          final widgetSnap = await WidgetSnapshotService(
+            db,
+          ).computeCurrentSnapshot(now: DateTime(2026, 6, 2, 10));
+          expect(widgetSnap.budgetRemainingMinor, y(2000));
+          expect(await budgetQueries.getBudgets(1, '2026-6'), hasLength(1));
+          await budgetService.deleteBudget(commandId: cmd(), budgetId: 999);
+
+          // Category migration cascade:
+          // 1) CategoryTransferService.migrateCategoryBills migrates 101 -> 300 and deduplicates
+          await transferService.migrateCategoryBills(
+            commandId: cmd(),
+            sourceCategoryId: 101,
+            targetCategoryId: 300,
+          );
+          var spMeta = SpecialBudgetMeta.fromBudgetRow(
+            extraInfo: (await budgetQueries.getSpecialBudgets(
+              1,
+            )).single.extraInfo,
+          );
+          expect(spMeta.categoryIds, [100, 300]);
+
+          // 2) CatalogService.deleteCategory on category 100 (which has ZERO bills and ZERO regular budgets, ONLY special budget cat_ids!)
+          // MUST require targetCategoryId, and when migrating 100 -> 300 deduplicates [100, 300] -> [300]!
+          expect(
+            () => catalogService.deleteCategory(
+              commandId: cmd(),
+              categoryId: 100,
+            ),
+            throwsA(isA<Failure>()),
+          );
+          await catalogService.deleteCategory(
+            commandId: cmd(),
+            categoryId: 100,
+            targetCategoryId: 300,
+          );
+          spMeta = SpecialBudgetMeta.fromBudgetRow(
+            extraInfo: (await budgetQueries.getSpecialBudgets(
+              1,
+            )).single.extraInfo,
+          );
+          expect(spMeta.categoryIds, [300]);
+
+          // Insert one tagged bill (500.00) and one untagged bill (900.00) in range
+          final may2Ms = DateTime(2026, 5, 2, 12).millisecondsSinceEpoch;
+          await db
+              .into(db.records)
+              .insert(
+                RecordsCompanion.insert(
+                  recordId: 'rec_tagged_trip',
+                  type: RecordType.expense,
+                  moneyMinor: y(500),
+                  recordTime: may2Ms,
+                  accountBookId: 1,
+                  recordCatId: const Value(300),
+                ),
+              );
+          await db
+              .into(db.tagRecords)
+              .insert(
+                TagRecordsCompanion.insert(
+                  tagId: tagTripId,
+                  recordId: 'rec_tagged_trip',
+                ),
+              );
+          await db
+              .into(db.records)
+              .insert(
+                RecordsCompanion.insert(
+                  recordId: 'rec_untagged_daily',
+                  type: RecordType.expense,
+                  moneyMinor: y(900),
+                  recordTime: may2Ms + 1000,
+                  accountBookId: 1,
+                  recordCatId: const Value(300),
+                ),
+              );
+
+          // MCP get_budgets returns `special_budgets` summary with used = 500.00 (1 bill)
+          final mcp = McpToolDispatcher(db);
+          Future<Map<String, Object?>> callGetBudgets() async {
+            final rpcRes = await mcp.dispatchDecoded(<String, Object?>{
+              'jsonrpc': '2.0',
+              'id': 1,
+              'method': 'tools/call',
+              'params': <String, Object?>{
+                'name': 'get_budgets',
+                'arguments': const <String, Object?>{'section': '2026-5'},
+              },
+            }, permissionTier: McpPermissionTier.readOnly);
+            final result = rpcRes!['result'] as Map<String, Object?>;
+            expect(result['isError'], isFalse);
+            final content = result['content'] as List<Object?>;
+            final text =
+                (content.single as Map<String, Object?>)['text'] as String;
+            return jsonDecode(text) as Map<String, Object?>;
+          }
+
+          final mcpResBeforeDel = await callGetBudgets();
+          final mcpSpecials =
+              mcpResBeforeDel['special_budgets'] as List<Object?>;
+          expect(mcpSpecials, hasLength(1));
+          final mcpSp0 = mcpSpecials.single as Map<String, Object?>;
+          expect(mcpSp0['name'], '五一关西深度游');
+          expect(mcpSp0['used_minor'], y(500).toString());
+          expect(mcpSp0['bill_count'], 1);
+
+          // Deleting tagTripId must NOT wipe `tag_ids` to `[]` (must match 0 bills, NOT 900+500!)
+          await catalogService.deleteTag(commandId: cmd(), tagId: tagTripId);
+          final mcpResAfterTagDel = await callGetBudgets();
+          final mcpSpAfter =
+              (mcpResAfterTagDel['special_budgets'] as List<Object?>).single
+                  as Map<String, Object?>;
+          expect(mcpSpAfter['tag_ids'], [tagTripId]);
+          expect(mcpSpAfter['used_minor'], '0');
+          expect(mcpSpAfter['bill_count'], 0);
+          expect(mcpSpAfter['scope_summary'].toString(), contains('原关联标签已删除'));
+
+          // Archiving works cleanly even when old tag was deleted
+          await budgetService.setSpecialBudgetArchived(
+            commandId: cmd(),
+            budgetId: spId,
+            archived: true,
+          );
+          expect(
+            SpecialBudgetMeta.fromBudgetRow(
+              extraInfo: (await budgetQueries.getSpecialBudgets(
+                1,
+              )).single.extraInfo,
+            ).archived,
+            isTrue,
           );
         },
       );

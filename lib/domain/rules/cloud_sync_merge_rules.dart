@@ -1103,6 +1103,7 @@ bool isLocalDiffAutoDerivedOnly({
   for (final b in localTables['budget'] ?? const <Map<String, Object?>>[]) {
     final key = extractSyncTableRowKey('budget', b);
     if (budgetDiff.containsBaseKey(key)) continue;
+    if (_asInt(b['budget_type']) == BudgetTypeCode.special) return false;
     final extra = BudgetExtra.fromJson(
       _asNullableString(b['extra_info']),
       fallbackAmountMinor: _asMinor(b['amount_minor']),
@@ -1743,9 +1744,15 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
     if (id > maxBudgetId) maxBudgetId = id;
   }
 
-  String budgetSlotKey(Map<String, Object?> b) =>
-      '${_asInt(b['book_id'], 1)}|${b['section'] ?? ''}|'
-      '${_asInt(b['budget_type'])}|${_asInt(b['record_cat_id'], noRef)}';
+  String budgetSlotKey(Map<String, Object?> b) {
+    final bType = _asInt(b['budget_type']);
+    final rawSec = '${b['section'] ?? ''}'.trim();
+    final effectiveSec = (bType == BudgetTypeCode.special && rawSec.isEmpty)
+        ? 'sp_legacy_${_asInt(b['id'])}'
+        : rawSec;
+    return '${_asInt(b['book_id'], 1)}|$effectiveSec|'
+        '$bType|${_asInt(b['record_cat_id'], noRef)}';
+  }
 
   final remoteAddedBudgetsBySlot = <String, Map<String, Object?>>{};
   final remoteAddedBudgetIds = <int>{};
@@ -1760,6 +1767,7 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
   for (final lb in localBudgets) {
     final id = _asInt(lb['id']);
     if (budgetBaseDiff.containsBaseKey(id)) continue;
+    final isSpecial = _asInt(lb['budget_type']) == BudgetTypeCode.special;
     final slot = budgetSlotKey(lb);
     final lExtra = BudgetExtra.fromJson(
       _asNullableString(lb['extra_info']),
@@ -1767,11 +1775,14 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
     );
     final rb = remoteAddedBudgetsBySlot[slot];
     if (rb != null) {
+      final rIsSpecial = _asInt(rb['budget_type']) == BudgetTypeCode.special;
       final rExtra = BudgetExtra.fromJson(
         _asNullableString(rb['extra_info']),
         fallbackAmountMinor: _asMinor(rb['amount_minor']),
       );
-      if (lExtra.autoCopy &&
+      if (!isSpecial &&
+          !rIsSpecial &&
+          lExtra.autoCopy &&
           rExtra.autoCopy &&
           lExtra.forward == rExtra.forward &&
           lExtra.baseMinor == rExtra.baseMinor) {
@@ -1788,7 +1799,7 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
       droppedLocalBudgetIds.add(id);
       continue;
     }
-    if (lExtra.autoCopy) {
+    if (!isSpecial && lExtra.autoCopy) {
       recomputeBudgetBookSections.add((
         _asInt(lb['book_id'], 1),
         '${lb['section'] ?? ''}',
@@ -1802,6 +1813,7 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
   for (final rb in remoteBudgets) {
     final id = _asInt(rb['id']);
     if (budgetBaseDiff.containsBaseKey(id)) continue;
+    if (_asInt(rb['budget_type']) == BudgetTypeCode.special) continue;
     final rExtra = BudgetExtra.fromJson(
       _asNullableString(rb['extra_info']),
       fallbackAmountMinor: _asMinor(rb['amount_minor']),
@@ -3274,6 +3286,7 @@ void _recomputeForwardBudgetsAndR7Upscale({
   final budgetsByCanonicalBookSection =
       <(int, String), List<Map<String, Object?>>>{};
   for (final b in mergedBudgets.values) {
+    if (_asInt(b['budget_type']) == BudgetTypeCode.special) continue;
     final bookId = _asInt(b['book_id'], 1);
     final rawSec = '${b['section'] ?? ''}';
     final pair = (bookId, rawSec);
@@ -3450,11 +3463,9 @@ void _recomputeForwardBudgetsAndR7Upscale({
         final nextBase = treeBaseSumMinor > curExtra.baseMinor
             ? treeBaseSumMinor
             : curExtra.baseMinor;
-        totalRow['extra_info'] = BudgetExtra(
-          autoCopy: curExtra.autoCopy,
-          forward: curExtra.forward,
-          baseMinor: nextBase,
-        ).toJsonString();
+        totalRow['extra_info'] = curExtra
+            .copyWith(baseMinor: nextBase)
+            .toJsonString();
       }
     }
   }
@@ -3694,7 +3705,19 @@ Set<String> _collectChildForeignKeyViolations(
     if (!bookIds.contains(bid)) {
       out.add('budget|book|$bid');
     }
-    if (bType != BudgetTypeCode.total && cid > 0) {
+    if (bType == BudgetTypeCode.special) {
+      final meta = SpecialBudgetMeta.fromBudgetRow(
+        extraInfo: _asNullableString(b['extra_info']),
+        remark: _asNullableString(b['remark']),
+        section: _asNullableString(b['section']),
+      );
+      for (final spCatId in meta.categoryIds) {
+        final catBook = categoryBookById[spCatId];
+        if (catBook == null || catBook != bid) {
+          out.add('budget|special_cat|$bid|$spCatId');
+        }
+      }
+    } else if (bType != BudgetTypeCode.total && cid > 0) {
       final catBook = categoryBookById[cid];
       if (catBook == null || catBook != bid) {
         out.add('budget|cat|$bid|$cid');

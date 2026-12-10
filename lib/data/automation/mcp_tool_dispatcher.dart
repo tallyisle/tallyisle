@@ -40,6 +40,7 @@ import '../catalog/catalog_service.dart';
 import '../db/database.dart';
 import '../db/failures.dart';
 import '../ledger/ledger_service.dart';
+import '../repo/budget_queries.dart';
 import '../repo/ledger_queries.dart';
 import '../tools/note_service.dart';
 import '../tools/wish_service.dart';
@@ -2962,7 +2963,8 @@ final class McpToolDispatcher {
               ..where(
                 (t) =>
                     t.bookId.equals(book.id) &
-                    t.section.equals(normalizedSection),
+                    t.section.equals(normalizedSection) &
+                    t.budgetType.equals(BudgetTypeCode.special).not(),
               )
               ..orderBy([
                 (t) => OrderingTerm.asc(t.budgetType),
@@ -3092,6 +3094,169 @@ final class McpToolDispatcher {
       }
     }
 
+    final specialRows =
+        await (db.select(db.budgets)
+              ..where(
+                (t) =>
+                    t.bookId.equals(book.id) &
+                    t.budgetType.equals(BudgetTypeCode.special),
+              )
+              ..orderBy([
+                (t) => OrderingTerm.asc(t.sort),
+                (t) => OrderingTerm.desc(t.createDate),
+                (t) => OrderingTerm.desc(t.id),
+              ]))
+            .get();
+
+    final specialBudgets = <Map<String, Object?>>[];
+    if (specialRows.isNotEmpty) {
+      final metas = <SpecialBudgetMeta>[
+        for (final spRow in specialRows)
+          SpecialBudgetMeta.fromBudgetRow(
+            extraInfo: spRow.extraInfo,
+            remark: spRow.remark,
+            section: spRow.section,
+          ),
+      ];
+      int? minStartMs;
+      var unboundedStart = false;
+      int? maxEndMs;
+      var unboundedEnd = false;
+      for (final m in metas) {
+        final sMs = specialBudgetStartMs(m.startDate);
+        if (sMs == null) {
+          unboundedStart = true;
+        } else if (!unboundedStart &&
+            (minStartMs == null || sMs < minStartMs)) {
+          minStartMs = sMs;
+        }
+        final eMs = specialBudgetEndMs(m.endDate);
+        if (eMs == null) {
+          unboundedEnd = true;
+        } else if (!unboundedEnd && (maxEndMs == null || eMs > maxEndMs)) {
+          maxEndMs = eMs;
+        }
+      }
+      final effectiveStartMs = unboundedStart ? null : minStartMs;
+      final effectiveEndMs = unboundedEnd ? null : maxEndMs;
+
+      final rangeRecords =
+          await (db.select(db.records)..where((t) {
+                Expression<bool> pred =
+                    t.accountBookId.equals(book.id) &
+                    t.type.isNotIn(<int>[
+                      RecordType.balanceAdjust,
+                      RecordType.reimburseReceipt,
+                    ]);
+                if (effectiveStartMs != null) {
+                  pred =
+                      pred &
+                      t.recordTime.isBiggerOrEqualValue(effectiveStartMs);
+                }
+                if (effectiveEndMs != null) {
+                  pred =
+                      pred & t.recordTime.isSmallerOrEqualValue(effectiveEndMs);
+                }
+                return pred;
+              }))
+              .get();
+
+      final tagRows = await BudgetQueries(db).getRecordTagIdsForBookRange(
+        book.id,
+        startMs: effectiveStartMs,
+        endMs: effectiveEndMs,
+      );
+      final dbTags = await db.select(db.tags).get();
+      final tagNodes = <BudgetTagNode>[
+        for (final t in dbTags)
+          BudgetTagNode(
+            tagId: t.tagId,
+            name: t.name,
+            parentTagId: t.parentTagId,
+            isGroup: t.parent == 1,
+          ),
+      ];
+      final assets = await _queries.getAssets();
+      final assetCurrencyById = <int, String?>{
+        for (final a in assets) a.id: a.currency,
+      };
+      final currencies = await _queries.getCurrencies();
+      final rates = RateTable.usable([
+        for (final c in currencies)
+          (code: c.code, rateToAnchor: c.rateToAnchor),
+      ]);
+      final specialInputs = <SpecialBudgetRecordInput>[
+        for (final r in rangeRecords)
+          SpecialBudgetRecordInput(
+            recordId: r.recordId,
+            recordTimeMs: r.recordTime,
+            recordCatId: r.recordCatId,
+            tagIds: tagRows[r.recordId] ?? const <String>{},
+            entry: statEntryOf(r),
+            bookedCurrency:
+                assetCurrencyById[r.fromAssetId != noRef
+                    ? r.fromAssetId
+                    : r.assetId],
+          ),
+      ];
+      final catNamesById = <int, String>{for (final c in dbCats) c.id: c.name};
+      final todayKey = formatSpecialBudgetDateKey(
+        DateTime.fromMillisecondsSinceEpoch(db.nowMs()).toLocal(),
+      );
+
+      for (var i = 0; i < specialRows.length; i++) {
+        final spRow = specialRows[i];
+        final meta = metas[i];
+        final usage = computeSpecialBudgetUsage(
+          amountMinor: spRow.amountMinor,
+          budgetId: spRow.id,
+          startDate: meta.startDate,
+          endDate: meta.endDate,
+          categoryIds: meta.categoryIds,
+          tagIds: meta.tagIds,
+          allCategories: catNodes,
+          allTags: tagNodes,
+          records: specialInputs,
+          rates: rates,
+        );
+        final bp = usage.amountMinor <= BigInt.zero
+            ? (usage.displayUsedMinor > BigInt.zero ? 10000 : 0)
+            : divideRounded(
+                usage.displayUsedMinor * BigInt.from(10000),
+                usage.amountMinor,
+                RoundingMode.halfUp,
+              ).toInt();
+        specialBudgets.add(<String, Object?>{
+          'budget_id': spRow.id,
+          'budget_type': BudgetTypeCode.special,
+          'section': spRow.section,
+          'name': meta.name,
+          'start_date': meta.startDate,
+          'end_date': meta.endDate,
+          'category_ids': meta.categoryIds,
+          'tag_ids': meta.tagIds,
+          'archived': meta.archived,
+          'is_ended': isSpecialBudgetEnded(meta, todayDateKey: todayKey),
+          'scope_summary': formatSpecialBudgetScopeSummary(
+            meta: meta,
+            categoryNamesById: catNamesById,
+            allTags: tagNodes,
+          ),
+          'remark': spRow.remark,
+          'amount_minor': usage.amountMinor.toString(),
+          'amount_decimal': Money.minor(usage.amountMinor).decimal,
+          'used_minor': usage.displayUsedMinor.toString(),
+          'used_decimal': Money.minor(usage.displayUsedMinor).decimal,
+          'remaining_minor': usage.remainingMinor.toString(),
+          'remaining_decimal': Money.minor(usage.remainingMinor).decimal,
+          'is_overspent': usage.isOverspent,
+          'usage_basis_points': bp,
+          'usage_percent_text': formatBasisPoints(bp),
+          'bill_count': usage.billCount,
+        });
+      }
+    }
+
     return <String, Object?>{
       'book_id': book.id,
       'book_name': book.name,
@@ -3101,6 +3266,7 @@ final class McpToolDispatcher {
       'period_end_date': _formatDate(period.end),
       'total_budget': totalMap,
       'category_budgets': catBudgets,
+      'special_budgets': specialBudgets,
     };
   });
 

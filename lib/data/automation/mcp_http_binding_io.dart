@@ -357,6 +357,30 @@ final class _IoMcpHttpBinding implements McpHttpBinding {
 
       if (!bodyFullyConsumed) {
         final socket = await res.detachSocket(writeHeaders: true);
+        StreamSubscription<List<int>>? drainSub;
+        Timer? killTimer;
+        if (activeBodySub == null) {
+          var drainedBytes = 0;
+          try {
+            drainSub = socket.listen(
+              (chunk) {
+                drainedBytes += chunk.length;
+                if (drainedBytes > maxMcpRequestBodyBytes * 2) {
+                  killTimer?.cancel();
+                  unawaited(drainSub?.cancel());
+                  socket.destroy();
+                }
+              },
+              onError: (_) {
+                killTimer?.cancel();
+              },
+              onDone: () {
+                killTimer?.cancel();
+              },
+              cancelOnError: false,
+            );
+          } catch (_) {}
+        }
         if (payloadBytes.isNotEmpty) {
           socket.add(payloadBytes);
         }
@@ -365,13 +389,17 @@ final class _IoMcpHttpBinding implements McpHttpBinding {
         try {
           await activeBodySub?.cancel();
         } catch (_) {}
-        final killTimer = Timer(
-          const Duration(milliseconds: 200),
-          socket.destroy,
-        );
-        unawaited(
-          socket.done.whenComplete(killTimer.cancel).catchError((Object _) {}),
-        );
+        killTimer = Timer(const Duration(milliseconds: 200), () {
+          unawaited(drainSub?.cancel());
+          socket.destroy();
+        });
+        if (drainSub == null) {
+          unawaited(
+            socket.done
+                .whenComplete(killTimer.cancel)
+                .catchError((Object _) {}),
+          );
+        }
       } else {
         if (payloadBytes.isNotEmpty) {
           res.add(payloadBytes);

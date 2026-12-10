@@ -287,6 +287,11 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     budgetOverviewProvider,
     resolvedRecordBudgetHintProvider,
     recordBudgetHintProvider,
+    specialBudgetsByBookProvider,
+    specialBudgetRangeRecordsProvider,
+    specialBudgetRecordTagIdsProvider,
+    specialBudgetAllTagsProvider,
+    specialBudgetsOverviewProvider,
     // Data health & settings
     dataHealthReportProvider,
     appSettingsProvider,

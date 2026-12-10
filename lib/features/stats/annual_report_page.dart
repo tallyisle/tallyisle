@@ -12,6 +12,7 @@ import '../common/desktop_modal_page.dart';
 import '../common/year_month_picker_dialog.dart';
 import '../records/record_detail_page.dart';
 import '../budget/budget_widgets.dart' show tonalCardColor;
+import 'annual_report_poster_dialog.dart';
 import 'annual_report_providers.dart';
 
 /// Active year notifier for [AnnualReportPage] (`/stats/annual`), synced with
@@ -138,75 +139,107 @@ class _AnnualReportPageState extends ConsumerState<AnnualReportPage> {
       );
     }
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('年度统计', maxLines: 1, overflow: TextOverflow.ellipsis),
-        actions: [
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.only(right: 12),
-              child: TallyTopBarPill(
-                key: const Key('annual-report-book-filter-chip'),
-                label: _allBooks ? '全部账本' : (currentBook?.name ?? '当前账本'),
-                highlighted: _allBooks,
-                onTap: () => setState(() => _allBooks = !_allBooks),
-              ),
-            ),
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          // Year Picker & Tab Switcher Bar
-          _buildTopControls(selectedYear),
+    final isPopupModal = isCenteredModalPopupRoute(context);
+    final scopeLabel = _allBooks ? '全部账本' : (currentBook?.name ?? '当前账本');
+    final pillMaxWidth = MediaQuery.sizeOf(context).width < 400 ? 132.0 : 148.0;
+    final loadedReport = reportAsync.hasValue ? reportAsync.value : null;
 
-          // Content Area: Synced 2-page PageView (年度账单 ⇄ 年度报告)
-          Expanded(
-            child: PageView(
-              key: const Key('annual-report-tab-pageview'),
-              controller: _tabPageController,
-              scrollBehavior: ScrollConfiguration.of(context).copyWith(
-                dragDevices: const <PointerDeviceKind>{
-                  PointerDeviceKind.touch,
-                  PointerDeviceKind.mouse,
-                  PointerDeviceKind.trackpad,
-                  PointerDeviceKind.stylus,
-                  PointerDeviceKind.invertedStylus,
-                },
-              ),
-              onPageChanged: (index) {
-                if (_activeTab != index) {
-                  setState(() => _activeTab = index);
-                }
-              },
-              children: [
-                reportAsync.when(
-                  loading: () =>
-                      const Center(child: CircularProgressIndicator()),
-                  error: (err, _) => ErrorView(err),
-                  data: (report) => _YearlyBillView(
-                    key: const Key('annual-report-bill-view'),
-                    data: report,
-                    sortDescending: _sortDescending,
-                    onToggleSort: () {
-                      setState(() => _sortDescending = !_sortDescending);
-                    },
-                  ),
-                ),
-                reportAsync.when(
-                  loading: () =>
-                      const Center(child: CircularProgressIndicator()),
-                  error: (err, _) => ErrorView(err),
-                  data: (report) => _AnnualReportHighlightView(
-                    key: const Key('annual-report-highlight-view'),
-                    data: report,
-                    onRecordTap: handleRecordTap,
-                  ),
-                ),
-              ],
-            ),
+    return DesktopModalEscapeScope(
+      enabled: isPopupModal,
+      child: Scaffold(
+        appBar: AppBar(
+          automaticallyImplyLeading: !isPopupModal,
+          title: const Text(
+            '年度统计',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
-        ],
+          actions: buildModalAppBarActions(
+            context,
+            isModal: isPopupModal,
+            actions: [
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 4),
+                  child: TallyTopBarPill(
+                    key: const Key('annual-report-book-filter-chip'),
+                    label: scopeLabel,
+                    maxWidth: pillMaxWidth,
+                    highlighted: _allBooks,
+                    onTap: () => setState(() => _allBooks = !_allBooks),
+                  ),
+                ),
+              ),
+              TallyAppBarIconButton(
+                key: const Key('annual-report-export-poster-button'),
+                tooltip: '导出年度长图',
+                icon: const Icon(Icons.image_outlined),
+                onPressed: loadedReport != null
+                    ? () => showAnnualReportPosterDialog(
+                        context,
+                        data: loadedReport,
+                        scopeLabel: scopeLabel,
+                      )
+                    : null,
+              ),
+              if (!isPopupModal)
+                const SizedBox(width: kTallyAppBarActionsTrailingGap),
+            ],
+          ),
+        ),
+        body: Column(
+          children: [
+            // Year Picker & Tab Switcher Bar
+            _buildTopControls(selectedYear),
+
+            // Content Area: Synced 2-page PageView (年度账单 ⇄ 年度报告)
+            Expanded(
+              child: PageView(
+                key: const Key('annual-report-tab-pageview'),
+                controller: _tabPageController,
+                scrollBehavior: ScrollConfiguration.of(context).copyWith(
+                  dragDevices: const <PointerDeviceKind>{
+                    PointerDeviceKind.touch,
+                    PointerDeviceKind.mouse,
+                    PointerDeviceKind.trackpad,
+                    PointerDeviceKind.stylus,
+                    PointerDeviceKind.invertedStylus,
+                  },
+                ),
+                onPageChanged: (index) {
+                  if (_activeTab != index) {
+                    setState(() => _activeTab = index);
+                  }
+                },
+                children: [
+                  reportAsync.when(
+                    loading: () =>
+                        const Center(child: CircularProgressIndicator()),
+                    error: (err, _) => ErrorView(err),
+                    data: (report) => _YearlyBillView(
+                      key: const Key('annual-report-bill-view'),
+                      data: report,
+                      sortDescending: _sortDescending,
+                      onToggleSort: () {
+                        setState(() => _sortDescending = !_sortDescending);
+                      },
+                    ),
+                  ),
+                  reportAsync.when(
+                    loading: () =>
+                        const Center(child: CircularProgressIndicator()),
+                    error: (err, _) => ErrorView(err),
+                    data: (report) => _AnnualReportHighlightView(
+                      key: const Key('annual-report-highlight-view'),
+                      data: report,
+                      onRecordTap: handleRecordTap,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

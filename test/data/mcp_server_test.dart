@@ -2575,7 +2575,22 @@ void main() {
         });
         expect(missingDel['isError'], isTrue);
 
-        // Insert a legacy special non-total row (`budgetType: special, recordCatId: -1`) and verify get_budgets does NOT match all categories!
+        // Insert an unlinked category row (`budgetType: savingCategory, recordCatId: -1`) and a legacy special row (`budgetType: special, recordCatId: -1`):
+        // - unlinked category row stays in `category_budgets` with `category_id: null, used_minor: '0'` (never wildcard-matching top-level categories)
+        // - special budget row is isolated into `special_budgets` (never leaking into `category_budgets`)
+        await db
+            .into(db.budgets)
+            .insert(
+              BudgetsCompanion.insert(
+                id: const Value(999000),
+                bookId: 1,
+                budgetType: BudgetTypeCode.savingCategory,
+                recordCatId: noRef,
+                amountMinor: BigInt.from(30000),
+                section: '2026-11',
+                createDate: 1,
+              ),
+            );
         await db
             .into(db.budgets)
             .insert(
@@ -2597,11 +2612,21 @@ void main() {
         );
         final catBudgets = (budgetsView['category_budgets']! as List)
             .cast<Map<String, Object?>>();
-        final specialRow = catBudgets.firstWhere(
+        final unlinkedCatRow = catBudgets.firstWhere(
+          (b) => b['budget_id'] == 999000,
+        );
+        expect(unlinkedCatRow['category_id'], isNull);
+        expect(unlinkedCatRow['used_minor'], '0');
+        expect(catBudgets.any((b) => b['budget_id'] == 999001), isFalse);
+
+        final specialBudgets = (budgetsView['special_budgets']! as List)
+            .cast<Map<String, Object?>>();
+        final specialRow = specialBudgets.firstWhere(
           (b) => b['budget_id'] == 999001,
         );
-        expect(specialRow['category_id'], isNull);
-        expect(specialRow['used_minor'], '0');
+        expect(specialRow['name'], '专项储蓄预算');
+        expect(specialRow['start_date'], '2026-11-01');
+        expect(specialRow['end_date'], '2026-11-30');
 
         // 4. JSON-RPC Batch > 20 cap & maxResponseBodyBytes cap
         final hugeBatch = List<Map<String, Object?>>.generate(

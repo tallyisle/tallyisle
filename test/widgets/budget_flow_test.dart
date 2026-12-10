@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/data/budget/budget_service.dart';
+import 'package:tallyisle/data/catalog/catalog_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/domain/ledger/record_relations.dart';
 import 'package:tallyisle/domain/model/codes.dart';
@@ -703,6 +704,304 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       await settle(tester);
       await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'Special budgets flow on 360x640 @ 1.2x mobile and 1280x800 desktop: create with unselected defaults, multi-select categories/tags, period-independent visibility, zero R7 upscale, custom-range drilldown, archive toggle, and delete',
+    (tester) async {
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        tester.platformDispatcher.clearTextScaleFactorTestValue();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+
+      final budgetSvc = BudgetService(db);
+      final catalogSvc = CatalogService(db);
+      final now = DateTime.now();
+      final curPeriod = BillingPeriod.containing(now, 1);
+
+      // Set a small regular monthly total budget of 1,000.00
+      await budgetSvc.upsertTotalBudget(
+        commandId: 'sp-flow-reg-tot',
+        bookId: 1,
+        section: curPeriod.monthlySection,
+        amountMinor: BigInt.from(100000),
+      );
+
+      final tripTagId = await catalogSvc.createTag(
+        commandId: 'sp-flow-tag-1',
+        name: '日本旅行',
+      );
+
+      // Insert a cross-month bill OUTSIDE current month (next year May 2, 2027)
+      // plus an untagged bill on the same day that should NOT match the tag-scoped special budget
+      final targetStart = DateTime(now.year + 1, 5, 1);
+      final targetBillTime = DateTime(now.year + 1, 5, 2, 14, 30);
+      await db
+          .into(db.records)
+          .insert(
+            RecordsCompanion.insert(
+              recordId: 'SP_TRIP_BILL_1',
+              type: RecordType.expense,
+              moneyMinor: BigInt.from(128000), // 1280.00
+              recordTime: targetBillTime.millisecondsSinceEpoch,
+              accountBookId: 1,
+              recordCatId: const Value(1), // 餐饮
+              remark: const Value('新干线与怀石料理'),
+            ),
+          );
+      await db
+          .into(db.tagRecords)
+          .insert(
+            TagRecordsCompanion.insert(
+              tagId: tripTagId,
+              recordId: 'SP_TRIP_BILL_1',
+            ),
+          );
+      await db
+          .into(db.records)
+          .insert(
+            RecordsCompanion.insert(
+              recordId: 'SP_UNTAGGED_OUT',
+              type: RecordType.expense,
+              moneyMinor: BigInt.from(50000),
+              recordTime: targetBillTime.millisecondsSinceEpoch + 1000,
+              accountBookId: 1,
+              recordCatId: const Value(1),
+              remark: const Value('未打标支出'),
+            ),
+          );
+
+      // 1. Start on 360x640 @ 1.2x mobile narrow screen
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.2;
+
+      await tester.pumpWidget(buildApp(const BudgetPage(), db));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      final listFinder = find.byType(Scrollable).first;
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('special_budget_section_card')),
+        220,
+        scrollable: listFinder,
+      );
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.text('专项预算'), findsOneWidget);
+      expect(find.text('暂无专项预算'), findsOneWidget);
+
+      // Verify single-layer card rule: special_budget_section_card has zero ancestor Card
+      expect(
+        find.ancestor(
+          of: find.byKey(const Key('special_budget_section_card')),
+          matching: find.byType(Card),
+        ),
+        findsNothing,
+      );
+
+      // 2. Tap `+ 添加` -> opens full-screen SpecialBudgetEditorPage on mobile
+      await tester.tap(find.byKey(const Key('add_special_budget_button')));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const Key('special_budget_editor_page')),
+        findsOneWidget,
+      );
+      // Verify unselected empty defaults per UI_GUIDE
+      expect(find.text('请选择'), findsOneWidget);
+      expect(find.text('不限'), findsOneWidget);
+      expect(find.text('全部分类'), findsOneWidget);
+      expect(find.text('不限标签'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('special_budget_name_input')),
+        '关西旅行',
+      );
+      await tester.enterText(
+        find.byKey(const Key('special_budget_amount_input')),
+        '5000.00',
+      );
+
+      // Submitting before picking start date shows friendly validation message
+      await tester.tap(find.byKey(const Key('save_special_budget_button')));
+      await settle(tester);
+      expect(find.text('请选择开始日期'), findsOneWidget);
+
+      // Pick start date via TallyDateFormField -> custom bottom sheet (zero native showDatePicker)
+      await tester.tap(
+        find.byKey(const Key('special_budget_start_date_field')),
+      );
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      // Confirm in Tally date picker sheet
+      await tester.tap(find.text('完成'));
+      await settle(tester);
+      expect(find.text('请选择'), findsNothing);
+
+      // Also pick end date, then test `onClear` button resets back to `'不限'`
+      await tester.tap(find.byKey(const Key('special_budget_end_date_field')));
+      await settle(tester);
+      await tester.tap(find.text('完成'));
+      await settle(tester);
+      expect(
+        find.byKey(const Key('clear_special_budget_end_date')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('clear_special_budget_end_date')));
+      await settle(tester);
+      expect(find.text('不限'), findsOneWidget);
+
+      // Multi-select expense category 1 (餐饮) via TallyMultiSelectField
+      await tester.tap(
+        find.byKey(const Key('special_budget_categories_field')),
+      );
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byKey(const Key('special_budget_cat_option_1')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('tally-multiselect-confirm-btn')));
+      await settle(tester);
+
+      // Multi-select tag `#日本旅行` via TallyMultiSelectField
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('special_budget_tags_field')),
+        120,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const Key('special_budget_editor_page')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.tap(find.byKey(const Key('special_budget_tags_field')));
+      await settle(tester);
+      await tester.tap(find.byKey(Key('special_budget_tag_option_$tripTagId')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('tally-multiselect-confirm-btn')));
+      await settle(tester);
+      expect(find.text('#日本旅行'), findsOneWidget);
+
+      // Save special budget (open-ended from today -> covers targetStart next year!)
+      await tester.tap(find.byKey(const Key('save_special_budget_button')));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('budget_page')), findsOneWidget);
+
+      // Update start/end date explicitly to next year's May 1 ~ May 5 via service to verify exact closed range summary & drilldown
+      final spRows = await (db.select(
+        db.budgets,
+      )..where((t) => t.budgetType.equals(BudgetTypeCode.special))).get();
+      expect(spRows, hasLength(1));
+      final spId = spRows.single.id;
+      final yNext = targetStart.year;
+      await budgetSvc.upsertSpecialBudget(
+        commandId: 'sp-flow-adjust-dates',
+        bookId: 1,
+        budgetId: spId,
+        name: '关西旅行',
+        amountMinor: BigInt.from(500000),
+        startDate: '$yNext-05-01',
+        endDate: '$yNext-05-05',
+        categoryIds: const [1],
+        tagIds: [tripTagId],
+      );
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      // Verify regular total budget remained 1,000.00 (NOT upscaled to 5,000.00!)
+      final regRows = await (db.select(
+        db.budgets,
+      )..where((t) => t.budgetType.equals(BudgetTypeCode.total))).get();
+      expect(regRows.single.amountMinor, BigInt.from(100000));
+
+      await tester.scrollUntilVisible(
+        find.byKey(Key('special_budget_card_$spId')),
+        200,
+        scrollable: listFinder,
+      );
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(
+        tester.widget(find.byKey(Key('special_budget_card_$spId'))),
+        isNot(isA<Card>()),
+      );
+      expect(
+        find.text('$yNext-05-01 ~ $yNext-05-05 · 餐饮 · #日本旅行'),
+        findsOneWidget,
+      );
+      expect(find.text('已用: ¥1280.00 (25.6%)'), findsOneWidget);
+      expect(find.text('剩余: ¥3720.00'), findsOneWidget);
+
+      // Stepping to previous month OR switching to Yearly budget mode keeps the special budget visible!
+      await tester.tap(find.byKey(const Key('budget_period_prev')));
+      await settle(tester);
+      expect(find.byKey(Key('special_budget_card_$spId')), findsOneWidget);
+
+      // 3. Switch to 1280x800 desktop viewport: drilldown & edit open centered modals
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.0;
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      // Tap special budget row -> opens BudgetDrilldownPage showing SP_TRIP_BILL_1 (and NOT SP_UNTAGGED_OUT)
+      await tester.tap(find.byKey(Key('special_budget_card_$spId')));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('budget_drilldown_page')), findsOneWidget);
+      expect(find.text('关西旅行明细'), findsOneWidget);
+      expect(
+        find.byKey(const Key('drilldown_bill_SP_TRIP_BILL_1')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('drilldown_bill_SP_UNTAGGED_OUT')),
+        findsNothing,
+      );
+      // Close desktop drilldown modal via top-right CloseButton
+      await tester.tap(find.byType(CloseButton));
+      await settle(tester);
+
+      // 4. Open editor on desktop via trailing more_vert -> archive -> toggle archived -> delete
+      await tester.tap(find.byKey(Key('edit_special_budget_button_$spId')));
+      await settle(tester);
+      expect(
+        find.byKey(const Key('desktop-modal-dialog-surface')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('special_budget_archived_switch')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('save_special_budget_button')));
+      await settle(tester);
+
+      expect(find.text('暂无进行中的专项预算'), findsOneWidget);
+      expect(find.text('查看已归档 (1)'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const Key('toggle_archived_special_budgets_button')),
+      );
+      await settle(tester);
+      expect(find.text('已归档'), findsOneWidget);
+      expect(find.text('收起已归档'), findsOneWidget);
+
+      // Edit archived item and delete with confirmation
+      await tester.tap(find.byKey(Key('edit_special_budget_button_$spId')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('delete_special_budget_button')));
+      await settle(tester);
+      expect(find.text('删除专项预算？'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, '删除'));
+      await settle(tester);
+
+      expect(find.text('暂无专项预算'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.runAsync(db.close);
     },
   );
 }

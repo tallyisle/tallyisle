@@ -2573,5 +2573,168 @@ void main() {
         expect(editVsRollover.merged, isFalse);
       },
     );
+
+    test(
+      'merges concurrent offline special budgets (budget_type = 3) with colliding auto-increment PKs without false slot conflict or R7 total upscale',
+      () {
+        final regularTotal = <String, Object?>{
+          'id': 1,
+          'budget_type': BudgetTypeCode.total,
+          'record_cat_id': noRef,
+          'amount_minor': '200000', // 2000.00
+          'book_id': 1,
+          'section': '2026-05',
+          'sort': 0,
+          'create_date': 1000,
+          'remark': null,
+          'extra_info': BudgetExtra(
+            autoCopy: true,
+            forward: false,
+            baseMinor: BigInt.from(200000),
+          ).toJsonString(),
+        };
+        final existingSpecial = <String, Object?>{
+          'id': 2,
+          'budget_type': BudgetTypeCode.special,
+          'record_cat_id': noRef,
+          'amount_minor': '100000',
+          'book_id': 1,
+          'section': 'sp_000011112222',
+          'sort': 0,
+          'create_date': 1100,
+          'remark': '备婚专项',
+          'extra_info': SpecialBudgetMeta(
+            name: '备婚',
+            startDate: '2026-01-01',
+            endDate: '2026-10-01',
+            categoryIds: const [1],
+          ).toJsonString(),
+        };
+
+        final base = _seedTables(
+          budgets: <Map<String, Object?>>[regularTotal, existingSpecial],
+        );
+
+        // Local archives existingSpecial (id=2) AND creates a new special budget (id=3, 50000.00)
+        final localNewSpecial = <String, Object?>{
+          'id': 3,
+          'budget_type': BudgetTypeCode.special,
+          'record_cat_id': noRef,
+          'amount_minor': '5000000', // 50,000.00 (>> regularTotal 2,000.00)
+          'book_id': 1,
+          'section': 'sp_aaaa1111bbbb',
+          'sort': 0,
+          'create_date': 2000,
+          'remark': '关西五日游',
+          'extra_info': SpecialBudgetMeta(
+            name: '日本旅行',
+            startDate: '2026-05-01',
+            endDate: '2026-05-05',
+            categoryIds: const [1],
+            tagIds: const ['deleted-tag-ok'],
+          ).toJsonString(),
+        };
+        final local = _seedTables(
+          budgets: <Map<String, Object?>>[
+            regularTotal,
+            <String, Object?>{
+              ...existingSpecial,
+              'extra_info': SpecialBudgetMeta(
+                name: '备婚',
+                startDate: '2026-01-01',
+                endDate: '2026-10-01',
+                categoryIds: const [1],
+                archived: true,
+              ).toJsonString(),
+            },
+            localNewSpecial,
+          ],
+        );
+
+        // Verify adding a special budget is NEVER dismissed as pure auto-evolution
+        final onlyAddedSpecialLocal = _seedTables(
+          budgets: <Map<String, Object?>>[
+            regularTotal,
+            existingSpecial,
+            localNewSpecial,
+          ],
+        );
+        expect(
+          isLocalDiffAutoDerivedOnly(
+            baseLocalDiff: buildBaseLocalDiffRepresentation(
+              baseTables: base,
+              localTables: onlyAddedSpecialLocal,
+            ),
+            localTables: onlyAddedSpecialLocal,
+          ),
+          isFalse,
+        );
+
+        // Remote concurrently creates a DIFFERENT special budget with colliding PK id=3!
+        final remoteNewSpecial = <String, Object?>{
+          'id': 3,
+          'budget_type': BudgetTypeCode.special,
+          'record_cat_id': noRef,
+          'amount_minor': '8000000', // 80,000.00
+          'book_id': 1,
+          'section': 'sp_cccc2222dddd',
+          'sort': 0,
+          'create_date': 2050,
+          'remark': '硬装预算',
+          'extra_info': SpecialBudgetMeta(
+            name: '客厅装修',
+            startDate: '2026-05-01',
+          ).toJsonString(),
+        };
+        final remote = _seedTables(
+          budgets: <Map<String, Object?>>[
+            regularTotal,
+            existingSpecial,
+            remoteNewSpecial,
+          ],
+        );
+
+        final res = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: base,
+            localTables: local,
+          ),
+          localTables: local,
+          remoteTables: remote,
+          nowMs: DateTime(2026, 5, 2).millisecondsSinceEpoch,
+        );
+        expect(res.merged, isTrue, reason: res.abortReason);
+
+        final mergedBudgets = res.mergedTables!['budget']!;
+        expect(mergedBudgets, hasLength(4));
+
+        // Regular total budget MUST stay 2,000.00 (zero R7 upscale from 50k/80k special budgets!)
+        final mergedTotal = mergedBudgets.singleWhere(
+          (b) => b['budget_type'] == BudgetTypeCode.total,
+        );
+        expect('${mergedTotal['amount_minor']}', '200000');
+
+        // Both concurrent special budgets survive with distinct primary keys, plus archived edit on id=2!
+        final specials = mergedBudgets
+            .where((b) => b['budget_type'] == BudgetTypeCode.special)
+            .toList();
+        expect(specials, hasLength(3));
+        expect(specials.map((b) => b['id']).toSet(), hasLength(3));
+        expect(specials.map((b) => b['section']).toSet(), {
+          'sp_000011112222',
+          'sp_aaaa1111bbbb',
+          'sp_cccc2222dddd',
+        });
+        final mergedArchived = specials.singleWhere(
+          (b) => b['section'] == 'sp_000011112222',
+        );
+        expect(
+          SpecialBudgetMeta.fromBudgetRow(
+            extraInfo: mergedArchived['extra_info'] as String?,
+          ).archived,
+          isTrue,
+        );
+      },
+    );
   });
 }

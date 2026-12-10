@@ -5,17 +5,22 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../app/adaptive.dart';
 import '../../app/providers.dart';
 import '../../data/db/database.dart';
 import '../../domain/model/codes.dart';
+import '../../domain/rules/app_settings_rules.dart';
 import '../../domain/rules/calendar.dart';
 import '../../domain/rules/income_expense.dart';
+import '../../domain/rules/lunar_calendar.dart';
 import '../common/catalog_icons.dart';
 import '../common/common.dart';
 import '../common/year_month_picker_dialog.dart';
 import '../records/record_labels.dart';
+
+const _uuid = Uuid();
 
 class CalendarPage extends ConsumerStatefulWidget {
   const CalendarPage({super.key});
@@ -43,6 +48,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
   static const int _kBasePage = 12000;
   static const Duration _trackpadCooldown = Duration(milliseconds: 320);
 
+  final _commandIds = CommandIds();
   int _selectedDay = DateTime.now().day;
   late final _SyncedPageController _pageController;
   bool? _lastExpandedDesktop;
@@ -191,6 +197,57 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
     }
   }
 
+  void _showCalendarDisplaySettingsSheet(BuildContext context) {
+    final pageContext = context;
+    showTallyAdaptiveSheetOrDialog<void>(
+      context: context,
+      maxDialogWidth: 440,
+      builder: (_) => Consumer(
+        builder: (sheetCtx, ref, _) {
+          final settingsAsync = ref.watch(appSettingsProvider);
+          final settings = settingsAsync.value ?? AppSettings.defaults;
+          return TallyModalScaffold(
+            title: '日历显示设置',
+            body: TallySettingsCard(
+              children: [
+                TallySwitchRow(
+                  switchKey: const Key('setting_show_calendar_lunar_switch'),
+                  title: '显示农历与节假日',
+                  value: settings.showCalendarLunar,
+                  onChanged: !settingsAsync.hasValue
+                      ? null
+                      : (val) async {
+                          try {
+                            final svc = await ref.read(
+                              appSettingsServiceProvider.future,
+                            );
+                            await svc.saveSettings(
+                              commandId: _commandIds.forPayload([
+                                'calendar-lunar',
+                                val,
+                                _uuid.v4(),
+                              ]),
+                              settings: settings.copyWith(
+                                showCalendarLunar: val,
+                              ),
+                            );
+                          } catch (e) {
+                            if (pageContext.mounted) {
+                              ScaffoldMessenger.of(pageContext).showSnackBar(
+                                SnackBar(content: Text(safeMessage(e))),
+                              );
+                            }
+                          }
+                        },
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   static int _rowCountForMonth(CalendarMonth month) {
     final leadingBlanks = (month.firstWeekday - 1) % 7;
     final totalCells = leadingBlanks + month.daysInMonth;
@@ -201,22 +258,45 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
     BuildContext context, {
     required int rowCount,
     required bool isDesktopPane,
+    bool showLunar = false,
   }) {
     final viewportHeight = MediaQuery.sizeOf(context).height;
     final textScale = MediaQuery.textScalerOf(
       context,
     ).scale(1.0).clamp(1.0, 1.35);
+    if (!showLunar) {
+      if (isDesktopPane) {
+        final baseDesktopHeight = viewportHeight < 740 ? 52.0 : 58.0;
+        return (baseDesktopHeight * textScale).clamp(48.0, 68.0);
+      }
+      if (DesktopAdaptive.useAdaptiveWorkspace(context) &&
+          viewportHeight < 680) {
+        final maxCompactGridHeight = (viewportHeight - 385.0).clamp(
+          180.0,
+          224.0,
+        );
+        return (maxCompactGridHeight / rowCount).clamp(32.0, 40.0);
+      }
+      final baseCellHeight = viewportHeight < 700 ? 46.0 : 54.0;
+      final maxGridHeight = (viewportHeight - 305.0).clamp(192.0, 390.0);
+      return (baseCellHeight * textScale).clamp(42.0, maxGridHeight / rowCount);
+    }
+
     if (isDesktopPane) {
-      final baseDesktopHeight = viewportHeight < 740 ? 52.0 : 58.0;
-      return (baseDesktopHeight * textScale).clamp(48.0, 68.0);
+      final baseDesktopHeight = viewportHeight < 740 ? 60.0 : 66.0;
+      return (baseDesktopHeight * textScale).clamp(58.0, 74.0);
     }
     if (DesktopAdaptive.useAdaptiveWorkspace(context) && viewportHeight < 680) {
-      final maxCompactGridHeight = (viewportHeight - 385.0).clamp(180.0, 224.0);
-      return (maxCompactGridHeight / rowCount).clamp(32.0, 40.0);
+      final maxCompactGridHeight = (viewportHeight - 345.0).clamp(210.0, 258.0);
+      return (maxCompactGridHeight / rowCount).clamp(38.0, 48.0);
     }
-    final baseCellHeight = viewportHeight < 700 ? 46.0 : 54.0;
-    final maxGridHeight = (viewportHeight - 305.0).clamp(192.0, 390.0);
-    return (baseCellHeight * textScale).clamp(42.0, maxGridHeight / rowCount);
+    final baseCellHeight = viewportHeight < 700 ? 54.0 : 62.0;
+    final maxGridHeight = (viewportHeight - 285.0).clamp(222.0, 420.0);
+    final maxCellHeight = maxGridHeight / rowCount;
+    return (baseCellHeight * textScale).clamp(
+      math.min(48.0, maxCellHeight),
+      maxCellHeight,
+    );
   }
 
   @override
@@ -245,6 +325,9 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
     final bookId = ref.watch(currentBookIdProvider).value ?? 1;
     final categories = ref.watch(categoriesProvider(bookId)).value ?? const [];
     final assets = ref.watch(assetsProvider).value ?? const <Asset>[];
+    final showLunar = ref.watch(
+      appSettingsProvider.select((v) => v.value?.showCalendarLunar ?? false),
+    );
 
     final clampedSelectedDay = _selectedDay.clamp(1, month.daysInMonth);
     if (clampedSelectedDay != _selectedDay) {
@@ -290,6 +373,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
             activeOffset: activeOffset,
             assets: assets,
             clampedSelectedDay: clampedSelectedDay,
+            showLunar: showLunar,
           ),
         ),
         Expanded(
@@ -305,6 +389,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
                   summariesAsync,
                   clampedSelectedDay,
                   selectedDayNoonMs: selectedDayNoonMs,
+                  showLunar: showLunar,
                 ),
                 Expanded(
                   child: _buildSelectedDayRecords(
@@ -331,6 +416,13 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
             onPressed: _resetToToday,
             child: const Text('今天'),
           ),
+          TallyAppBarIconButton(
+            key: const Key('calendar_display_settings_button'),
+            tooltip: '日历显示设置',
+            icon: const Icon(Icons.tune_rounded),
+            onPressed: () => _showCalendarDisplaySettingsSheet(context),
+          ),
+          const SizedBox(width: kTallyAppBarActionsTrailingGap),
         ],
       ),
       body: isExpandedDesktop
@@ -355,6 +447,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
                             assets: assets,
                             clampedSelectedDay: clampedSelectedDay,
                             isDesktopPane: true,
+                            showLunar: showLunar,
                           ),
                         ),
                       ),
@@ -373,6 +466,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
                               summariesAsync,
                               clampedSelectedDay,
                               selectedDayNoonMs,
+                              showLunar: showLunar,
                             ),
                             Expanded(
                               child: _buildSelectedDayRecords(
@@ -436,6 +530,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
     required List<Asset> assets,
     required int clampedSelectedDay,
     bool isDesktopPane = false,
+    bool showLunar = false,
   }) {
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -450,6 +545,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
           assets: assets,
           clampedSelectedDay: clampedSelectedDay,
           isDesktopPane: isDesktopPane,
+          showLunar: showLunar,
         ),
         const SizedBox(height: 4),
       ],
@@ -463,6 +559,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
     required List<Asset> assets,
     required int clampedSelectedDay,
     bool isDesktopPane = false,
+    bool showLunar = false,
   }) {
     final bookId = ref.watch(currentBookIdProvider).value ?? 1;
     final assetBooks =
@@ -472,6 +569,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
       context,
       rowCount: activeRowCount,
       isDesktopPane: isDesktopPane,
+      showLunar: showLunar,
     );
     final activeGridHeight = activeRowCount * activeCellHeight;
 
@@ -533,6 +631,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
                 pageOffset: pageOffset,
                 isActivePage: isActivePage,
                 isDesktopPane: isDesktopPane,
+                showLunar: showLunar,
               );
             },
           ),
@@ -716,6 +815,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
     required int pageOffset,
     required bool isActivePage,
     bool isDesktopPane = false,
+    bool showLunar = false,
   }) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
@@ -733,6 +833,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
       context,
       rowCount: rowCount,
       isDesktopPane: isDesktopPane,
+      showLunar: showLunar,
     );
 
     return LayoutBuilder(
@@ -769,6 +870,9 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
               final cellIncomeColor = isSelected
                   ? (isDark ? Colors.green.shade200 : Colors.green.shade900)
                   : incomeColor;
+              final lunarInfo = showLunar
+                  ? resolveLunarDay(month.year, month.month, day)
+                  : null;
 
               return InkWell(
                 key: isActivePage
@@ -799,142 +903,171 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
                       if (hasRepayBadge)
                         Positioned(
                           top: 1,
-                          right: 2,
+                          right: showLunar ? 1 : 2,
                           child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 2,
-                              vertical: 0.5,
-                            ),
+                            padding: showLunar
+                                ? const EdgeInsets.symmetric(
+                                    horizontal: 1.5,
+                                    vertical: 0.5,
+                                  )
+                                : const EdgeInsets.symmetric(
+                                    horizontal: 2,
+                                    vertical: 0.5,
+                                  ),
                             decoration: BoxDecoration(
                               color: scheme.error,
                               borderRadius: BorderRadius.circular(3),
                             ),
                             child: Text(
                               '还',
+                              textScaler: showLunar
+                                  ? TextScaler.noScaling
+                                  : null,
                               style: TextStyle(
                                 color: scheme.onError,
-                                fontSize: 8,
+                                fontSize: showLunar ? 7.5 : 8,
                                 height: 1.1,
                                 fontWeight: FontWeight.bold,
                               ),
                             ),
                           ),
                         ),
-                      // Day content (detailed view: day number + daily amounts)
+                      // Day content
                       Padding(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 2,
                           vertical: 1,
                         ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Flexible(
-                              child: FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Text(
-                                  '$day',
-                                  textAlign: TextAlign.center,
-                                  maxLines: 1,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    height: 1.15,
-                                    fontWeight: isToday || isSelected
-                                        ? FontWeight.bold
-                                        : FontWeight.normal,
-                                    color: isSelected
-                                        ? scheme.onPrimaryContainer
-                                        : null,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 1),
-                            // Detailed view: expense
-                            if (summary != null &&
-                                summary.incomeExpense.expense != BigInt.zero)
-                              Flexible(
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: ConstrainedBox(
-                                    constraints: const BoxConstraints(
-                                      maxWidth: 64,
-                                    ),
-                                    child: Text(
-                                      summary.incomeExpense.expense.isNegative
-                                          ? '+${formatMinor(-summary.incomeExpense.expense)}'
-                                          : '-${formatMinor(summary.incomeExpense.expense)}',
-                                      textAlign: TextAlign.center,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 9,
-                                        height: 1.1,
-                                        color:
-                                            summary
-                                                .incomeExpense
-                                                .expense
-                                                .isNegative
-                                            ? cellIncomeColor
-                                            : cellExpenseColor,
-                                        fontWeight: FontWeight.w500,
+                        child: showLunar
+                            ? _buildLunarDayCellContent(
+                                day: day,
+                                isToday: isToday,
+                                isSelected: isSelected,
+                                isActivePage: isActivePage,
+                                hasRepayBadge: hasRepayBadge,
+                                lunarInfo: lunarInfo,
+                                summary: summary,
+                                scheme: scheme,
+                                cellExpenseColor: cellExpenseColor,
+                                cellIncomeColor: cellIncomeColor,
+                              )
+                            : Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Flexible(
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        '$day',
+                                        textAlign: TextAlign.center,
+                                        maxLines: 1,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          height: 1.15,
+                                          fontWeight: isToday || isSelected
+                                              ? FontWeight.bold
+                                              : FontWeight.normal,
+                                          color: isSelected
+                                              ? scheme.onPrimaryContainer
+                                              : null,
+                                        ),
                                       ),
                                     ),
                                   ),
-                                ),
-                              )
-                            // Detailed view: income
-                            else if (summary != null &&
-                                summary.incomeExpense.income != BigInt.zero)
-                              Flexible(
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: ConstrainedBox(
-                                    constraints: const BoxConstraints(
-                                      maxWidth: 64,
-                                    ),
-                                    child: Text(
-                                      summary.incomeExpense.income.isNegative
-                                          ? '-${formatMinor(-summary.incomeExpense.income)}'
-                                          : '+${formatMinor(summary.incomeExpense.income)}',
-                                      textAlign: TextAlign.center,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 9,
-                                        height: 1.1,
-                                        color:
+                                  const SizedBox(height: 1),
+                                  // Detailed view: expense
+                                  if (summary != null &&
+                                      summary.incomeExpense.expense !=
+                                          BigInt.zero)
+                                    Flexible(
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: ConstrainedBox(
+                                          constraints: const BoxConstraints(
+                                            maxWidth: 64,
+                                          ),
+                                          child: Text(
                                             summary
-                                                .incomeExpense
-                                                .income
-                                                .isNegative
-                                            ? cellExpenseColor
-                                            : cellIncomeColor,
-                                        fontWeight: FontWeight.w500,
+                                                    .incomeExpense
+                                                    .expense
+                                                    .isNegative
+                                                ? '+${formatMinor(-summary.incomeExpense.expense)}'
+                                                : '-${formatMinor(summary.incomeExpense.expense)}',
+                                            textAlign: TextAlign.center,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 9,
+                                              height: 1.1,
+                                              color:
+                                                  summary
+                                                      .incomeExpense
+                                                      .expense
+                                                      .isNegative
+                                                  ? cellIncomeColor
+                                                  : cellExpenseColor,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    )
+                                  // Detailed view: income
+                                  else if (summary != null &&
+                                      summary.incomeExpense.income !=
+                                          BigInt.zero)
+                                    Flexible(
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: ConstrainedBox(
+                                          constraints: const BoxConstraints(
+                                            maxWidth: 64,
+                                          ),
+                                          child: Text(
+                                            summary
+                                                    .incomeExpense
+                                                    .income
+                                                    .isNegative
+                                                ? '-${formatMinor(-summary.incomeExpense.income)}'
+                                                : '+${formatMinor(summary.incomeExpense.income)}',
+                                            textAlign: TextAlign.center,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 9,
+                                              height: 1.1,
+                                              color:
+                                                  summary
+                                                      .incomeExpense
+                                                      .income
+                                                      .isNegative
+                                                  ? cellExpenseColor
+                                                  : cellIncomeColor,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    )
+                                  // Records present but amounts net to 0 (e.g. transfers, excludeExIn)
+                                  else if (summary != null &&
+                                      summary.hasRecords)
+                                    Center(
+                                      child: Container(
+                                        width: 4,
+                                        height: 4,
+                                        decoration: BoxDecoration(
+                                          color: isSelected
+                                              ? scheme.onPrimaryContainer
+                                                    .withValues(alpha: 0.7)
+                                              : scheme.outline,
+                                          shape: BoxShape.circle,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ),
-                              )
-                            // Records present but amounts net to 0 (e.g. transfers, excludeExIn)
-                            else if (summary != null && summary.hasRecords)
-                              Center(
-                                child: Container(
-                                  width: 4,
-                                  height: 4,
-                                  decoration: BoxDecoration(
-                                    color: isSelected
-                                        ? scheme.onPrimaryContainer.withValues(
-                                            alpha: 0.7,
-                                          )
-                                        : scheme.outline,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
+                                ],
                               ),
-                          ],
-                        ),
                       ),
                     ],
                   ),
@@ -947,13 +1080,149 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
     );
   }
 
+  Widget _buildLunarDayCellContent({
+    required int day,
+    required bool isToday,
+    required bool isSelected,
+    required bool isActivePage,
+    required bool hasRepayBadge,
+    required LunarDayInfo? lunarInfo,
+    required CalendarDailySummary<LedgerRecord>? summary,
+    required ColorScheme scheme,
+    required Color cellExpenseColor,
+    required Color cellIncomeColor,
+  }) {
+    final Widget bottomContent;
+    if (summary != null && summary.incomeExpense.expense != BigInt.zero) {
+      final isNeg = summary.incomeExpense.expense.isNegative;
+      bottomContent = FittedBox(
+        fit: BoxFit.scaleDown,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 64),
+          child: Text(
+            isNeg
+                ? '+${formatMinor(-summary.incomeExpense.expense)}'
+                : '-${formatMinor(summary.incomeExpense.expense)}',
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 8.5,
+              height: 1.05,
+              color: isNeg ? cellIncomeColor : cellExpenseColor,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+      );
+    } else if (summary != null && summary.incomeExpense.income != BigInt.zero) {
+      final isNeg = summary.incomeExpense.income.isNegative;
+      bottomContent = FittedBox(
+        fit: BoxFit.scaleDown,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 64),
+          child: Text(
+            isNeg
+                ? '-${formatMinor(-summary.incomeExpense.income)}'
+                : '+${formatMinor(summary.incomeExpense.income)}',
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 8.5,
+              height: 1.05,
+              color: isNeg ? cellExpenseColor : cellIncomeColor,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+      );
+    } else if (summary != null && summary.hasRecords) {
+      bottomContent = Center(
+        child: Container(
+          width: 4,
+          height: 4,
+          decoration: BoxDecoration(
+            color: isSelected
+                ? scheme.onPrimaryContainer.withValues(alpha: 0.7)
+                : scheme.outline,
+            shape: BoxShape.circle,
+          ),
+        ),
+      );
+    } else {
+      bottomContent = const SizedBox.shrink();
+    }
+
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Flexible(
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: hasRepayBadge ? 10.5 : 0),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                '$day',
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.05,
+                  fontWeight: isToday || isSelected
+                      ? FontWeight.bold
+                      : FontWeight.normal,
+                  color: isSelected ? scheme.onPrimaryContainer : null,
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 0.5),
+        Flexible(
+          child: lunarInfo == null
+              ? const SizedBox(height: 9)
+              : FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    lunarInfo.cellLabel,
+                    key: isActivePage ? Key('calendar-lunar-$day') : null,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 8.5,
+                      height: 1.05,
+                      fontWeight: lunarInfo.isHighlight
+                          ? FontWeight.w600
+                          : FontWeight.w400,
+                      color: lunarInfo.isHighlight
+                          ? (isSelected
+                                ? scheme.onPrimaryContainer
+                                : scheme.primary)
+                          : (isSelected
+                                ? scheme.onPrimaryContainer.withValues(
+                                    alpha: 0.78,
+                                  )
+                                : scheme.onSurfaceVariant),
+                    ),
+                  ),
+                ),
+        ),
+        const SizedBox(height: 0.5),
+        Flexible(child: SizedBox(height: 10, child: bottomContent)),
+      ],
+    );
+  }
+
   Widget _buildDesktopSelectedDayHeader(
     BuildContext context,
     CalendarMonth month,
     AsyncValue<Map<int, CalendarDailySummary<LedgerRecord>>> summariesAsync,
     int selectedDay,
-    int selectedDayNoonMs,
-  ) {
+    int selectedDayNoonMs, {
+    bool showLunar = false,
+  }) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final expenseColor = isDark ? Colors.red.shade300 : Colors.red.shade700;
@@ -961,6 +1230,12 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
     final dayDt = DateTime(month.year, month.month, selectedDay);
     const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
     final weekdayName = weekdays[(dayDt.weekday - 1) % 7];
+    final lunarInfo = showLunar
+        ? resolveLunarDay(month.year, month.month, selectedDay)
+        : null;
+    final headerTitle = lunarInfo != null
+        ? '${month.year}年${month.month}月$selectedDay日 $weekdayName · ${lunarInfo.headerDetailLabel}'
+        : '${month.year}年${month.month}月$selectedDay日 $weekdayName';
 
     final summary =
         summariesAsync.value?[selectedDay]?.incomeExpense ?? IncomeExpense.zero;
@@ -977,7 +1252,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  '${month.year}年${month.month}月$selectedDay日 $weekdayName',
+                  headerTitle,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.titleMedium?.copyWith(
@@ -1034,6 +1309,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
     AsyncValue<Map<int, CalendarDailySummary<LedgerRecord>>> summariesAsync,
     int selectedDay, {
     required int selectedDayNoonMs,
+    bool showLunar = false,
   }) {
     final theme = Theme.of(context);
     final showCompactAddButton = DesktopAdaptive.useCenteredModalDialog(
@@ -1045,57 +1321,85 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
     final dayDt = DateTime(month.year, month.month, selectedDay);
     const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
     final weekdayName = weekdays[(dayDt.weekday - 1) % 7];
+    final lunarInfo = showLunar
+        ? resolveLunarDay(month.year, month.month, selectedDay)
+        : null;
+    final headerTitle = lunarInfo != null
+        ? '${month.month}月$selectedDay日 $weekdayName · ${lunarInfo.headerDetailLabel}'
+        : '${month.month}月$selectedDay日 $weekdayName';
 
     final summary =
         summariesAsync.value?[selectedDay]?.incomeExpense ?? IncomeExpense.zero;
     final hasDaySummary =
         summary.expense != BigInt.zero || summary.income != BigInt.zero;
 
+    final summaryRow = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (summary.expense != BigInt.zero)
+          Text(
+            '支出 ${formatCurrencyMinor(summary.expense)}',
+            maxLines: 1,
+            style: TextStyle(fontSize: 12, color: expenseColor),
+          ),
+        if (summary.expense != BigInt.zero && summary.income != BigInt.zero)
+          const SizedBox(width: 8),
+        if (summary.income != BigInt.zero)
+          Text(
+            '收入 ${formatCurrencyMinor(summary.income)}',
+            maxLines: 1,
+            style: TextStyle(fontSize: 12, color: incomeColor),
+          ),
+      ],
+    );
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Row(
         children: [
-          Flexible(
-            flex: hasDaySummary ? 0 : 1,
-            child: Text(
-              '${month.month}月$selectedDay日 $weekdayName',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-          if (hasDaySummary) ...[
-            const SizedBox(width: 8),
+          if (showLunar && hasDaySummary)
             Expanded(
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (summary.expense != BigInt.zero)
-                        Text(
-                          '支出 ${formatCurrencyMinor(summary.expense)}',
-                          maxLines: 1,
-                          style: TextStyle(fontSize: 12, color: expenseColor),
-                        ),
-                      if (summary.expense != BigInt.zero &&
-                          summary.income != BigInt.zero)
-                        const SizedBox(width: 8),
-                      if (summary.income != BigInt.zero)
-                        Text(
-                          '收入 ${formatCurrencyMinor(summary.income)}',
-                          maxLines: 1,
-                          style: TextStyle(fontSize: 12, color: incomeColor),
-                        ),
-                    ],
-                  ),
+              child: Text(
+                headerTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            )
+          else
+            Flexible(
+              flex: hasDaySummary ? 0 : 1,
+              child: Text(
+                headerTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.bold,
                 ),
               ),
             ),
+          if (hasDaySummary) ...[
+            const SizedBox(width: 8),
+            if (showLunar)
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: showCompactAddButton ? 180 : 132,
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: summaryRow,
+                ),
+              )
+            else
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: FittedBox(fit: BoxFit.scaleDown, child: summaryRow),
+                ),
+              ),
           ] else if (showCompactAddButton)
             const Spacer(),
           if (showCompactAddButton) ...[

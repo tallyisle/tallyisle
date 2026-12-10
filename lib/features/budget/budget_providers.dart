@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show OrderingTerm;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
@@ -7,6 +8,7 @@ import '../../data/repo/budget_queries.dart';
 import '../../data/repo/ledger_queries.dart' show statEntryOf;
 import '../../domain/model/codes.dart';
 import '../../domain/rules/app_settings_rules.dart';
+import '../../domain/rules/asset_overview.dart' show RateTable;
 import '../../domain/rules/billing_period.dart';
 import '../../domain/rules/budget_rules.dart';
 
@@ -532,4 +534,301 @@ final recordBudgetHintProvider =
         resolvedRecordBudgetHintProvider(query).future,
       );
       return resolved?.usage;
+    });
+
+/// Query key for book-scoped custom date range record & tag streams.
+typedef SpecialBudgetRangeKey = ({int bookId, int? startMs, int? endMs});
+
+/// Direct SQLite stream of special budgets (`budget_type == 3`) for a book.
+/// Only awaits `budgetQueriesProvider.future` (zero `StreamProvider.future`).
+final specialBudgetsByBookProvider = StreamProvider.family<List<Budget>, int>((
+  ref,
+  bookId,
+) async* {
+  final q = await ref.watch(budgetQueriesProvider.future);
+  yield* q.watchSpecialBudgets(bookId);
+});
+
+/// Direct SQLite stream of book records within optional `[startMs, endMs]`.
+/// Only awaits `budgetQueriesProvider.future` (zero `StreamProvider.future`).
+final specialBudgetRangeRecordsProvider =
+    StreamProvider.family<List<LedgerRecord>, SpecialBudgetRangeKey>((
+      ref,
+      key,
+    ) async* {
+      final q = await ref.watch(budgetQueriesProvider.future);
+      yield* q.watchBudgetRangeRecords(
+        key.bookId,
+        startMs: key.startMs,
+        endMs: key.endMs,
+      );
+    });
+
+/// Direct SQLite stream of `record_id -> Set<tag_id>` for a book range.
+/// Only awaits `budgetQueriesProvider.future` (zero `StreamProvider.future`).
+final specialBudgetRecordTagIdsProvider =
+    StreamProvider.family<Map<String, Set<String>>, SpecialBudgetRangeKey>((
+      ref,
+      key,
+    ) async* {
+      final q = await ref.watch(budgetQueriesProvider.future);
+      yield* q.watchRecordTagIdsForBookRange(
+        key.bookId,
+        startMs: key.startMs,
+        endMs: key.endMs,
+      );
+    });
+
+/// Direct SQLite stream of all tags ordered by `sort ASC, tagId ASC`.
+/// Only awaits `databaseProvider.future` (zero `StreamProvider.future`).
+final specialBudgetAllTagsProvider = StreamProvider<List<Tag>>((ref) async* {
+  final db = await ref.watch(databaseProvider.future);
+  final query = db.select(db.tags)
+    ..orderBy([
+      (t) => OrderingTerm.asc(t.sort),
+      (t) => OrderingTerm.asc(t.tagId),
+    ]);
+  yield* query.watch();
+});
+
+/// Resolved presentation and usage details for a single special budget row.
+final class SpecialBudgetDetail {
+  const SpecialBudgetDetail({
+    required this.budget,
+    required this.meta,
+    required this.usage,
+    required this.scopeSummary,
+    required this.periodLabel,
+    required this.isEnded,
+    required this.allTagsDeleted,
+    required this.rangeStartMs,
+    required this.rangeEndMs,
+  });
+
+  final Budget budget;
+  final SpecialBudgetMeta meta;
+  final BudgetUsage usage;
+  final String scopeSummary;
+  final String periodLabel;
+  final bool isEnded;
+  final bool allTagsDeleted;
+  final int? rangeStartMs;
+  final int? rangeEndMs;
+}
+
+/// Complete reactive special budgets overview for the active book.
+final class SpecialBudgetsOverview {
+  const SpecialBudgetsOverview({
+    required this.bookId,
+    required this.activeItems,
+    required this.archivedItems,
+  });
+
+  final int bookId;
+  final List<SpecialBudgetDetail> activeItems;
+  final List<SpecialBudgetDetail> archivedItems;
+
+  bool get isEmpty => activeItems.isEmpty && archivedItems.isEmpty;
+}
+
+/// Synchronous reactive combiner for special budgets (`budget_type == 3`),
+/// watching all streams via `ref.watch(...)` with zero `StreamProvider.future`
+/// pause hazards.
+final specialBudgetsOverviewProvider =
+    Provider<AsyncValue<SpecialBudgetsOverview>>((ref) {
+      final bookIdAsync = ref.watch(currentBookIdProvider);
+      if (bookIdAsync.hasError) {
+        return AsyncValue.error(bookIdAsync.error!, bookIdAsync.stackTrace!);
+      }
+      if (bookIdAsync.isLoading) {
+        return const AsyncValue.loading();
+      }
+      final bookId = bookIdAsync.value!;
+
+      final specialRowsAsync = ref.watch(specialBudgetsByBookProvider(bookId));
+      if (specialRowsAsync.hasError) {
+        return AsyncValue.error(
+          specialRowsAsync.error!,
+          specialRowsAsync.stackTrace!,
+        );
+      }
+      if (specialRowsAsync.isLoading) {
+        return const AsyncValue.loading();
+      }
+      final specialRows = specialRowsAsync.value!;
+      if (specialRows.isEmpty) {
+        return AsyncValue.data(
+          SpecialBudgetsOverview(
+            bookId: bookId,
+            activeItems: const <SpecialBudgetDetail>[],
+            archivedItems: const <SpecialBudgetDetail>[],
+          ),
+        );
+      }
+
+      final metas = <SpecialBudgetMeta>[
+        for (final row in specialRows)
+          SpecialBudgetMeta.fromBudgetRow(
+            extraInfo: row.extraInfo,
+            remark: row.remark,
+            section: row.section,
+          ),
+      ];
+
+      int? minStartMs;
+      var unboundedStart = false;
+      int? maxEndMs;
+      var unboundedEnd = false;
+      for (final m in metas) {
+        final sMs = specialBudgetStartMs(m.startDate);
+        if (sMs == null) {
+          unboundedStart = true;
+        } else if (!unboundedStart &&
+            (minStartMs == null || sMs < minStartMs)) {
+          minStartMs = sMs;
+        }
+        final eMs = specialBudgetEndMs(m.endDate);
+        if (eMs == null) {
+          unboundedEnd = true;
+        } else if (!unboundedEnd && (maxEndMs == null || eMs > maxEndMs)) {
+          maxEndMs = eMs;
+        }
+      }
+      final rangeKey = (
+        bookId: bookId,
+        startMs: unboundedStart ? null : minStartMs,
+        endMs: unboundedEnd ? null : maxEndMs,
+      );
+
+      final recordsAsync = ref.watch(
+        specialBudgetRangeRecordsProvider(rangeKey),
+      );
+      final recordTagsAsync = ref.watch(
+        specialBudgetRecordTagIdsProvider(rangeKey),
+      );
+      final categoriesAsync = ref.watch(_budgetBookCategoriesProvider(bookId));
+      final tagsAsync = ref.watch(specialBudgetAllTagsProvider);
+      final assetsAsync = ref.watch(assetsProvider);
+      final currenciesAsync = ref.watch(currenciesProvider);
+
+      for (final a in <AsyncValue<Object?>>[
+        recordsAsync,
+        recordTagsAsync,
+        categoriesAsync,
+        tagsAsync,
+        assetsAsync,
+        currenciesAsync,
+      ]) {
+        if (a.hasError) {
+          return AsyncValue.error(a.error!, a.stackTrace!);
+        }
+      }
+
+      if (recordsAsync.isLoading ||
+          recordTagsAsync.isLoading ||
+          categoriesAsync.isLoading ||
+          tagsAsync.isLoading ||
+          assetsAsync.isLoading) {
+        return const AsyncValue.loading();
+      }
+
+      final records = recordsAsync.value!;
+      final recordTags = recordTagsAsync.value!;
+      final categories = categoriesAsync.value!;
+      final allTags = tagsAsync.value!;
+      final assets = assetsAsync.value!;
+      final currencies = currenciesAsync.value ?? const <Currency>[];
+
+      final rates = RateTable.usable([
+        for (final c in currencies)
+          (code: c.code, rateToAnchor: c.rateToAnchor),
+      ]);
+      final assetCurrencyById = <int, String?>{
+        for (final a in assets) a.id: a.currency,
+      };
+      final catNodes = <BudgetCategoryNode>[
+        for (final c in categories)
+          BudgetCategoryNode(
+            id: c.id,
+            name: c.name,
+            icon: c.icon,
+            type: c.type,
+            parentCatId: c.parentCatId,
+          ),
+      ];
+      final catNamesById = <int, String>{
+        for (final c in categories) c.id: c.name,
+      };
+      final tagNodes = <BudgetTagNode>[
+        for (final t in allTags)
+          BudgetTagNode(
+            tagId: t.tagId,
+            name: t.name,
+            parentTagId: t.parentTagId,
+            isGroup: t.parent == 1,
+          ),
+      ];
+      final inputs = <SpecialBudgetRecordInput>[
+        for (final r in records)
+          SpecialBudgetRecordInput(
+            recordId: r.recordId,
+            recordTimeMs: r.recordTime,
+            recordCatId: r.recordCatId,
+            tagIds: recordTags[r.recordId] ?? const <String>{},
+            entry: statEntryOf(r),
+            bookedCurrency:
+                assetCurrencyById[r.fromAssetId != noRef
+                    ? r.fromAssetId
+                    : r.assetId],
+          ),
+      ];
+
+      final todayKey = formatSpecialBudgetDateKey(DateTime.now());
+      final activeItems = <SpecialBudgetDetail>[];
+      final archivedItems = <SpecialBudgetDetail>[];
+
+      for (var i = 0; i < specialRows.length; i++) {
+        final row = specialRows[i];
+        final meta = metas[i];
+        final usage = computeSpecialBudgetUsage(
+          amountMinor: row.amountMinor,
+          budgetId: row.id,
+          startDate: meta.startDate,
+          endDate: meta.endDate,
+          categoryIds: meta.categoryIds,
+          tagIds: meta.tagIds,
+          allCategories: catNodes,
+          allTags: tagNodes,
+          records: inputs,
+          rates: rates,
+        );
+        final detail = SpecialBudgetDetail(
+          budget: row,
+          meta: meta,
+          usage: usage,
+          scopeSummary: formatSpecialBudgetScopeSummary(
+            meta: meta,
+            categoryNamesById: catNamesById,
+            allTags: tagNodes,
+          ),
+          periodLabel: formatSpecialBudgetPeriodLabel(meta),
+          isEnded: isSpecialBudgetEnded(meta, todayDateKey: todayKey),
+          allTagsDeleted: areAllSpecialBudgetTagsDeleted(meta.tagIds, tagNodes),
+          rangeStartMs: specialBudgetStartMs(meta.startDate),
+          rangeEndMs: specialBudgetEndMs(meta.endDate),
+        );
+        if (meta.archived) {
+          archivedItems.add(detail);
+        } else {
+          activeItems.add(detail);
+        }
+      }
+
+      return AsyncValue.data(
+        SpecialBudgetsOverview(
+          bookId: bookId,
+          activeItems: List<SpecialBudgetDetail>.unmodifiable(activeItems),
+          archivedItems: List<SpecialBudgetDetail>.unmodifiable(archivedItems),
+        ),
+      );
     });

@@ -150,7 +150,9 @@ final class WidgetSnapshotService {
         await (db.select(db.budgets)
               ..where(
                 (t) =>
-                    t.bookId.equals(book.id) & t.section.equals(budgetSection),
+                    t.bookId.equals(book.id) &
+                    t.section.equals(budgetSection) &
+                    t.budgetType.equals(BudgetTypeCode.special).not(),
               )
               ..limit(1))
             .get();

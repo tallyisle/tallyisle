@@ -18,19 +18,22 @@ export '../../domain/rules/receipt_diy_rules.dart';
 
 typedef ReceiptPngCapturer = Future<Uint8List> Function(GlobalKey boundaryKey);
 
-Future<Uint8List> defaultCaptureRepaintBoundaryPng(
-  GlobalKey boundaryKey,
-) async {
+Future<Uint8List> captureRepaintBoundaryPng(
+  GlobalKey boundaryKey, {
+  double pixelRatio = 2.0,
+  String notReadyMessage = '小票画布尚未就绪，请稍后重试',
+  String encodeFailedMessage = '生成小票 PNG 图片失败',
+}) async {
   final ctx = boundaryKey.currentContext;
   final renderObject = ctx?.findRenderObject();
   if (renderObject is! RenderRepaintBoundary) {
-    throw const Failure(FailureCode.storageUnavailable, '小票画布尚未就绪，请稍后重试');
+    throw Failure(FailureCode.storageUnavailable, notReadyMessage);
   }
-  final ui.Image image = await renderObject.toImage(pixelRatio: 2.0);
+  final ui.Image image = await renderObject.toImage(pixelRatio: pixelRatio);
   try {
     final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
     if (byteData == null || byteData.lengthInBytes == 0) {
-      throw const Failure(FailureCode.storageUnavailable, '生成小票 PNG 图片失败');
+      throw Failure(FailureCode.storageUnavailable, encodeFailedMessage);
     }
     return byteData.buffer.asUint8List(
       byteData.offsetInBytes,
@@ -41,12 +44,25 @@ Future<Uint8List> defaultCaptureRepaintBoundaryPng(
   }
 }
 
+Future<Uint8List> defaultCaptureRepaintBoundaryPng(GlobalKey boundaryKey) =>
+    captureRepaintBoundaryPng(boundaryKey);
+
 final receiptFileAccessProvider = Provider<FileAccess>(
   (ref) => const FileAccess(),
 );
 
 final receiptPngCapturerProvider = Provider<ReceiptPngCapturer>(
   (ref) => defaultCaptureRepaintBoundaryPng,
+);
+
+final annualPosterPngCapturerProvider = Provider<ReceiptPngCapturer>(
+  (ref) =>
+      (key) => captureRepaintBoundaryPng(
+        key,
+        pixelRatio: 2.5,
+        notReadyMessage: '年度长图画布尚未就绪，请稍后重试',
+        encodeFailedMessage: '生成年度长图 PNG 失败',
+      ),
 );
 
 final diyToolbarConfigProvider = StreamProvider<DiyToolbarConfig>((ref) async* {

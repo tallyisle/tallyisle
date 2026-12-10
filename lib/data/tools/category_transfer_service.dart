@@ -13,7 +13,8 @@ import '../../domain/rules/budget_rules.dart'
         sumCategoryTreeBudgets;
 import '../../domain/rules/category_transfer_rules.dart';
 import '../../platform/files.dart';
-import '../catalog/catalog_service.dart' show migrateAutoMapCategoriesAtomic;
+import '../catalog/catalog_service.dart'
+    show migrateAutoMapCategoriesAtomic, migrateSpecialBudgetCategoriesAtomic;
 import '../db/database.dart';
 import '../db/failures.dart';
 
@@ -453,6 +454,12 @@ final class CategoryTransferService {
       }
 
       final affectedSet = affectedIds.toSet();
+      final migratedSpecialBudgets = await migrateSpecialBudgetCategoriesAtomic(
+        db,
+        bookId: bookId,
+        affectedIds: affectedSet,
+        targetCategoryId: targetCategoryId,
+      );
       final bookCats = await (db.select(
         db.recordCategories,
       )..where((t) => t.accountBookId.equals(bookId))).get();
@@ -728,11 +735,7 @@ final class CategoryTransferService {
                 BudgetsCompanion(
                   amountMinor: Value(nextTotalAmt),
                   extraInfo: Value(
-                    BudgetExtra(
-                      autoCopy: tExtra.autoCopy,
-                      forward: tExtra.forward,
-                      baseMinor: nextBase,
-                    ).toJsonString(),
+                    tExtra.copyWith(baseMinor: nextBase).toJsonString(),
                   ),
                 ),
               );
@@ -817,7 +820,7 @@ final class CategoryTransferService {
 
       return CategoryMigrationResult(
         migratedRecordCount: migratedRecords,
-        migratedBudgetCount: srcBudgets.length,
+        migratedBudgetCount: srcBudgets.length + migratedSpecialBudgets,
         migratedPeriodCount: migratedPeriods,
         migratedTemplateCount: migratedTemplates,
         migratedInstallmentCount: migratedInstallments,

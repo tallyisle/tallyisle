@@ -357,6 +357,7 @@ final class AppSettings {
     this.showBadgeDots = true,
     this.launchToQuickRecord = false,
     this.showPeriodicCatchUpBanner = false,
+    this.showCalendarLunar = false,
     this.sidebarPinnedRoutes,
   });
 
@@ -399,6 +400,10 @@ final class AppSettings {
   /// summary banner on Home / Periodic pages (`docs/modules/periodic-records.md`).
   final bool showPeriodicCatchUpBanner;
 
+  /// Whether the calendar grid shows offline Chinese lunar dates, 24 solar
+  /// terms, and festival/holiday subtitles (`docs/modules/calendar.md`).
+  final bool showCalendarLunar;
+
   /// User-customized left sidebar pinned module routes (`null` = follow
   /// platform defaults via [effectiveSidebarPinnedRoutes]; non-null, including
   /// `[]`, = explicit user customization).
@@ -434,6 +439,7 @@ final class AppSettings {
       showBadgeDots: showBadgeDots,
       launchToQuickRecord: launchToQuickRecord,
       showPeriodicCatchUpBanner: showPeriodicCatchUpBanner,
+      showCalendarLunar: showCalendarLunar,
       sidebarPinnedRoutes: sidebarPinnedRoutes == null
           ? null
           : normalizeSidebarPinnedRoutes(sidebarPinnedRoutes),
@@ -453,6 +459,7 @@ final class AppSettings {
     bool? showBadgeDots,
     bool? launchToQuickRecord,
     bool? showPeriodicCatchUpBanner,
+    bool? showCalendarLunar,
     List<String>? sidebarPinnedRoutes,
     bool clearSidebarPinnedRoutes = false,
   }) => AppSettings(
@@ -473,6 +480,7 @@ final class AppSettings {
     launchToQuickRecord: launchToQuickRecord ?? this.launchToQuickRecord,
     showPeriodicCatchUpBanner:
         showPeriodicCatchUpBanner ?? this.showPeriodicCatchUpBanner,
+    showCalendarLunar: showCalendarLunar ?? this.showCalendarLunar,
     sidebarPinnedRoutes: clearSidebarPinnedRoutes
         ? null
         : (sidebarPinnedRoutes != null
@@ -493,6 +501,7 @@ final class AppSettings {
     'showBadgeDots': showBadgeDots,
     'launchToQuickRecord': launchToQuickRecord,
     'showPeriodicCatchUpBanner': showPeriodicCatchUpBanner,
+    'showCalendarLunar': showCalendarLunar,
     if (sidebarPinnedRoutes != null)
       'sidebarPinnedRoutes': List<String>.of(sidebarPinnedRoutes!),
   };
@@ -523,6 +532,10 @@ final class AppSettings {
     final rawShowPeriodicCatchUpBanner = decoded['showPeriodicCatchUpBanner'];
     final showPeriodicCatchUpBanner = rawShowPeriodicCatchUpBanner is bool
         ? rawShowPeriodicCatchUpBanner
+        : false;
+    final rawShowCalendarLunar = decoded['showCalendarLunar'];
+    final showCalendarLunar = rawShowCalendarLunar is bool
+        ? rawShowCalendarLunar
         : false;
     final rawSidebarPinnedRoutes = decoded['sidebarPinnedRoutes'];
 
@@ -567,6 +580,7 @@ final class AppSettings {
       showBadgeDots: showBadgeDots,
       launchToQuickRecord: launchToQuickRecord,
       showPeriodicCatchUpBanner: showPeriodicCatchUpBanner,
+      showCalendarLunar: showCalendarLunar,
       sidebarPinnedRoutes: parsedPinnedRoutes,
     );
   }
@@ -588,6 +602,7 @@ final class AppSettings {
           showBadgeDots == other.showBadgeDots &&
           launchToQuickRecord == other.launchToQuickRecord &&
           showPeriodicCatchUpBanner == other.showPeriodicCatchUpBanner &&
+          showCalendarLunar == other.showCalendarLunar &&
           _stringListsEqual(sidebarPinnedRoutes, other.sidebarPinnedRoutes);
 
   @override
@@ -604,6 +619,7 @@ final class AppSettings {
     showBadgeDots,
     launchToQuickRecord,
     showPeriodicCatchUpBanner,
+    showCalendarLunar,
     sidebarPinnedRoutes == null ? null : Object.hashAll(sidebarPinnedRoutes!),
   );
 }

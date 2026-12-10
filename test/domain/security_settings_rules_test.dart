@@ -589,6 +589,7 @@ void main() {
       expect(AppSettings.defaults.showBadgeDots, isTrue);
       expect(AppSettings.defaults.launchToQuickRecord, isFalse);
       expect(AppSettings.defaults.showPeriodicCatchUpBanner, isFalse);
+      expect(AppSettings.defaults.showCalendarLunar, isFalse);
 
       const custom = AppSettings(
         showBalanceChangeRecordOnHome: true,
@@ -600,10 +601,12 @@ void main() {
         showBadgeDots: false,
         launchToQuickRecord: true,
         showPeriodicCatchUpBanner: true,
+        showCalendarLunar: true,
       );
       expect(custom.toJson()['showBadgeDots'], isFalse);
       expect(custom.toJson()['launchToQuickRecord'], isTrue);
       expect(custom.toJson()['showPeriodicCatchUpBanner'], isTrue);
+      expect(custom.toJson()['showCalendarLunar'], isTrue);
       expect(custom.validated(), custom);
       expect(AppSettings.parse(custom.encode()), custom);
       expect(AppSettings.parse(custom.encode()).hashCode, custom.hashCode);
@@ -627,19 +630,25 @@ void main() {
             .showPeriodicCatchUpBanner,
         isFalse,
       );
+      expect(custom.copyWith(showCalendarLunar: false), isNot(equals(custom)));
+      expect(
+        custom.copyWith(showCalendarLunar: false).showCalendarLunar,
+        isFalse,
+      );
       expect(AppSettings.parse(null), AppSettings.defaults);
 
-      // Legacy JSON without `showBadgeDots`, `launchToQuickRecord`, or `showPeriodicCatchUpBanner` falls back seamlessly.
+      // Legacy JSON without `showBadgeDots`, `launchToQuickRecord`, `showPeriodicCatchUpBanner`, or `showCalendarLunar` falls back seamlessly.
       const legacyJson =
           '{"showBalanceChangeRecordOnHome":true,"showHomeAssetSummaryBanner":false,"showHomeBudgetCard":true,"showRecordBudgetHint":true,"recordBudgetHintMode":"auto","defaultRecordType":0,"themeMode":"system","themeSeedHex":"138EAA","hideAssetMoney":false}';
       final parsedLegacy = AppSettings.parse(legacyJson);
       expect(parsedLegacy.showBadgeDots, isTrue);
       expect(parsedLegacy.launchToQuickRecord, isFalse);
       expect(parsedLegacy.showPeriodicCatchUpBanner, isFalse);
+      expect(parsedLegacy.showCalendarLunar, isFalse);
       expect(parsedLegacy.showBalanceChangeRecordOnHome, isTrue);
       expect(parsedLegacy.showHomeAssetSummaryBanner, isFalse);
 
-      // Non-boolean `showPeriodicCatchUpBanner` defaults safely to false.
+      // Non-boolean `showPeriodicCatchUpBanner` and `showCalendarLunar` default safely to false.
       expect(
         AppSettings.parse(
           '{"showPeriodicCatchUpBanner":"yes"}',
@@ -650,6 +659,14 @@ void main() {
         AppSettings.parse(
           '{"showPeriodicCatchUpBanner":1}',
         ).showPeriodicCatchUpBanner,
+        isFalse,
+      );
+      expect(
+        AppSettings.parse('{"showCalendarLunar":"yes"}').showCalendarLunar,
+        isFalse,
+      );
+      expect(
+        AppSettings.parse('{"showCalendarLunar":1}').showCalendarLunar,
         isFalse,
       );
 
