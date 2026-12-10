@@ -17,6 +17,7 @@ import 'package:tallyisle/data/reminder/reminder_service.dart';
 import 'package:tallyisle/data/repo/ledger_queries.dart';
 import 'package:tallyisle/domain/rules/cloud_sync_rules.dart';
 import 'package:tallyisle/domain/rules/tally_backup.dart';
+import 'package:tallyisle/domain/rules/tally_backup_crypto.dart';
 import 'package:tallyisle/platform/files.dart';
 import 'package:tallyisle/platform/notifications.dart';
 
@@ -1418,4 +1419,569 @@ void main() {
       );
     },
   );
+
+  group('Optional .tally passphrase encryption & 4-channel boundary isolation (R7)', () {
+    test(
+      'enforces encrypted manual/export/share/auto/cloud-archive channels, O(1) header listing, throttle digest reset, raw exportExistingBackup, and plainconverter backward compatibility',
+      () async {
+        final tempRoot = await Directory.systemTemp.createTemp(
+          'tally_enc_service_',
+        );
+        final server = await _LoopbackWebDavServer.start();
+        var now = 1796900000000;
+        final db = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
+        addTearDown(() async {
+          await server.close();
+          await db.close();
+          if (await tempRoot.exists()) {
+            await tempRoot.delete(recursive: true);
+          }
+        });
+
+        await _seedAll22Tables(db);
+        final sandboxDir = Directory(p.join(tempRoot.path, 'sandbox_bk'));
+        final extDir = Directory(p.join(tempRoot.path, 'ext_bk'))
+          ..createSync(recursive: true);
+        final attDir = Directory(p.join(tempRoot.path, 'att'))
+          ..createSync(recursive: true);
+        final jpgBytes = Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 1, 2, 3]);
+        final pngBytes = Uint8List.fromList(<int>[
+          0x89,
+          0x50,
+          0x4E,
+          0x47,
+          4,
+          5,
+        ]);
+        await File(
+          p.join(attDir.path, '7a8b9c0d1e2f.jpg'),
+        ).writeAsBytes(jpgBytes);
+        await File(p.join(attDir.path, 'nested', 'e3f1a2b4c5d6.png'))
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(pngBytes);
+
+        final savedExports = <String, Uint8List>{};
+        final sharedExports = <String, Uint8List>{};
+        final fileAccess = FileAccess(
+          onSaveBytes: (name, bytes, _) async {
+            savedExports[name] = Uint8List.fromList(bytes);
+          },
+          onShareBytes: (name, bytes, _, _) async {
+            sharedExports[name] = Uint8List.fromList(bytes);
+          },
+          onPickBackupDirectory: (_) async => ExternalBackupDirBinding(
+            mode: ExternalBackupDirMode.path,
+            locator: extDir.path,
+            displayPath: extDir.path,
+            boundAtMs: now,
+          ),
+        );
+
+        final service = TallyBackupService(
+          db,
+          reminderService: ReminderService(
+            db,
+            scheduler: InMemoryReminderScheduler(),
+          ),
+          localBackupsDirectoryProvider: () async => sandboxDir,
+          attachmentsDirectoryProvider: () async => attDir,
+          fileAccess: fileAccess,
+        );
+
+        await service.saveWebDavConfig(
+          WebDavConfig(
+            serverUrl: server.baseUrl,
+            username: server.expectedUser,
+            password: server.expectedPass,
+            remoteDirectory: '/TallyEncArchive',
+            keepCount: 10,
+            autoBackupEnabled: true,
+          ),
+        );
+        await service.setCloudBackend(CloudBackendType.webdav);
+        await service.saveLocalAutoBackupPolicy(
+          const LocalAutoBackupPolicy(backupOnStartup: true, keepCount: 10),
+        );
+
+        // 1. Default disabled policy: all channels produce standard unencrypted v1 ZIP .tally
+        final initialStatus = await service.watchBackupEncryptionStatus().first;
+        expect(initialStatus.enabled, isFalse);
+        expect((await service.getBackupEncryptionConfig()).enabled, isFalse);
+
+        final plainAuto = await service.runLocalAutoBackupForTrigger(
+          AutoTriggerSource.startup,
+        );
+        expect(plainAuto, isNotNull);
+        expect(plainAuto!.isEncrypted, isFalse);
+
+        now += 1000;
+        final plainLocal = await service.createLocalBackup(
+          customFileName: 'backup_20261201_080000.tally',
+        );
+        expect(plainLocal.isEncrypted, isFalse);
+        expect(plainLocal.manifest, isNotNull);
+        final plainLocalBytes = await service.readLocalBackupBytes(
+          plainLocal.fileName,
+        );
+        expect(isEncryptedTallyBytes(plainLocalBytes), isFalse);
+        expect(ZipArchive.decode(plainLocalBytes)['manifest.json'], isNotNull);
+
+        final plainExportName = await service.exportBackupToSaveLocation(
+          fileAccess: fileAccess,
+        );
+        final plainShareName = await service.shareBackup(
+          fileAccess: fileAccess,
+        );
+        expect(isEncryptedTallyBytes(savedExports[plainExportName]!), isFalse);
+        expect(isEncryptedTallyBytes(sharedExports[plainShareName]!), isFalse);
+
+        final plainCloud = await service.uploadBackupToWebDav(
+          customFileName: 'backup_20261201_080100.tally',
+        );
+        expect(plainCloud.isEncrypted, isFalse);
+        expect(
+          isEncryptedTallyBytes(
+            server.files['/dav/TallyEncArchive/backup_20261201_080100.tally']!,
+          ),
+          isFalse,
+        );
+
+        // Both local & cloud throttle digests now report NO data change
+        expect(await service.hasLocalDataChangedForLocalBackup(), isFalse);
+        expect(await service.hasLocalDataChanged(), isFalse);
+
+        // 2. Enable passphrase encryption -> atomically clears both throttle digests!
+        const pass1 = '岛屿安全口令-2026!';
+        now += 60000;
+        await service.enableOrUpdateBackupEncryption(pass1);
+        expect(
+          (await service.watchBackupEncryptionStatus().first).enabled,
+          isTrue,
+        );
+        expect(await service.hasLocalDataChangedForLocalBackup(), isTrue);
+        expect(await service.hasLocalDataChanged(), isTrue);
+
+        // Bind external directory (migrates existing plain files)
+        await service.bindExternalBackupDirectory();
+
+        // Auto local backup & 24h silent cloud auto-backup immediately emit encrypted archives without new ledger writes!
+        now += 60000;
+        final encAutoLocal = await service.runLocalAutoBackupForTrigger(
+          AutoTriggerSource.startup,
+        );
+        expect(encAutoLocal, isNotNull);
+        expect(encAutoLocal!.isEncrypted, isTrue);
+        expect(
+          isEncryptedTallyBytes(
+            await service.readLocalBackupBytes(encAutoLocal.fileName),
+          ),
+          isTrue,
+        );
+
+        now += 25 * 60 * 60 * 1000;
+        final encAutoCloud = await service.runSilentAutoBackupIfNeeded();
+        expect(encAutoCloud, isNotNull);
+        expect(encAutoCloud!.isEncrypted, isTrue);
+        final encAutoCloudBytes =
+            server.files['/dav/TallyEncArchive/${encAutoCloud.fileName}']!;
+        expect(isEncryptedTallyBytes(encAutoCloudBytes), isTrue);
+
+        // Manual local backup, Save-As export, and OS share also emit TALLYENC archives
+        now += 60000;
+        final encManualTs = now;
+        final encLocal = await service.createLocalBackup(
+          customFileName: 'backup_20261201_090000.tally',
+        );
+        expect(encLocal.isEncrypted, isTrue);
+        expect(encLocal.manifest, isNull);
+        expect(encLocal.modifiedAtMs, encManualTs);
+        final encLocalBytes = await service.readLocalBackupBytes(
+          encLocal.fileName,
+        );
+        expect(isEncryptedTallyBytes(encLocalBytes), isTrue);
+        expect(() => ZipArchive.decode(encLocalBytes), throwsA(isA<Failure>()));
+
+        final encExportName = await service.exportBackupToSaveLocation(
+          fileAccess: fileAccess,
+        );
+        final encShareName = await service.shareBackup(fileAccess: fileAccess);
+        expect(isEncryptedTallyBytes(savedExports[encExportName]!), isTrue);
+        expect(isEncryptedTallyBytes(sharedExports[encShareName]!), isTrue);
+
+        // O(1) external path directory listing distinguishes encrypted vs plain archives accurately
+        final listedExt = await service.listLocalBackups();
+        final listedEncItem = listedExt.firstWhere(
+          (e) => e.fileName == 'backup_20261201_090000.tally',
+        );
+        expect(listedEncItem.isEncrypted, isTrue);
+        expect(listedEncItem.manifest, isNull);
+        expect(listedEncItem.modifiedAtMs, encManualTs);
+
+        final listedPlainItem = listedExt.firstWhere(
+          (e) => e.fileName == 'backup_20261201_080000.tally',
+        );
+        expect(listedPlainItem.isEncrypted, isFalse);
+        expect(listedPlainItem.manifest, isNotNull);
+
+        // exportExistingBackup outputs exact raw bytes as-is (no double-encryption on encrypted, no encryption added to plain)
+        await service.exportExistingBackup(
+          fileName: 'backup_20261201_090000.tally',
+          isCloud: false,
+          fileAccess: fileAccess,
+        );
+        expect(
+          savedExports['backup_20261201_090000.tally'],
+          equals(encLocalBytes),
+        );
+        await service.exportExistingBackup(
+          fileName: 'backup_20261201_080000.tally',
+          isCloud: false,
+          fileAccess: fileAccess,
+        );
+        expect(
+          savedExports['backup_20261201_080000.tally'],
+          equals(plainLocalBytes),
+        );
+
+        // Updating passphrase resets throttle digests again
+        expect(await service.hasLocalDataChangedForLocalBackup(), isFalse);
+        await service.enableOrUpdateBackupEncryption('NewPassphrase-7788');
+        expect(await service.hasLocalDataChangedForLocalBackup(), isTrue);
+
+        // Disabling passphrase strips `"passphrase"` completely from ti_preference JSON
+        await service.disableBackupEncryption();
+        expect(
+          (await service.watchBackupEncryptionStatus().first).enabled,
+          isFalse,
+        );
+        final prefRow =
+            await (db.select(db.preferences)
+                  ..where((t) => t.key.equals(prefKeyBackupEncryptionConfig)))
+                .getSingle();
+        expect(prefRow.value.contains('passphrase'), isFalse);
+        expect(prefRow.value.contains('NewPassphrase'), isFalse);
+        expect(prefRow.value.contains(pass1), isFalse);
+
+        // Subsequent backups revert to plain v1 ZIP, and converter-style plain v1 archive still restores seamlessly
+        final postDisable = await service.createLocalBackup(
+          customFileName: 'backup_20261203_100000.tally',
+        );
+        expect(postDisable.isEncrypted, isFalse);
+        expect(
+          isEncryptedTallyBytes(
+            await service.readLocalBackupBytes(postDisable.fileName),
+          ),
+          isFalse,
+        );
+
+        final restoredPlain = await service.restoreFromBytes(plainLocalBytes);
+        expect(restoredPlain.noteCount, 3);
+      },
+    );
+
+    test(
+      'keeps sync/revisions/*, .sync_base/*, sync conflict_*.tally, and pre-restore conflict_*.tally strictly unencrypted while encrypting 24h sync auto-archive backup_*.tally, and guarantees zero DB/conflict side-effects on wrong passphrase or tampered ciphertext',
+      () async {
+        final tempRoot = await Directory.systemTemp.createTemp(
+          'tally_enc_4channel_',
+        );
+        final server = await _LoopbackWebDavServer.start();
+        var now = 1797000000000;
+        final dbA = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
+        final dbB = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
+        addTearDown(() async {
+          await server.close();
+          await dbA.close();
+          await dbB.close();
+          if (await tempRoot.exists()) {
+            await tempRoot.delete(recursive: true);
+          }
+        });
+
+        await _seedAll22Tables(dbA);
+        final bkDirA = Directory(p.join(tempRoot.path, 'bk_a'));
+        final attDirA = Directory(p.join(tempRoot.path, 'att_a'))
+          ..createSync(recursive: true);
+        final bkDirB = Directory(p.join(tempRoot.path, 'bk_b'));
+        final attDirB = Directory(p.join(tempRoot.path, 'att_b'))
+          ..createSync(recursive: true);
+
+        await File(
+          p.join(attDirA.path, '7a8b9c0d1e2f.jpg'),
+        ).writeAsBytes(<int>[0xFF, 0xD8, 0xFF, 9]);
+        await File(p.join(attDirA.path, 'nested', 'e3f1a2b4c5d6.png'))
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(<int>[0x89, 0x50, 0x4E, 0x47, 8]);
+
+        final svcA = TallyBackupService(
+          dbA,
+          reminderService: ReminderService(
+            dbA,
+            scheduler: InMemoryReminderScheduler(),
+          ),
+          localBackupsDirectoryProvider: () async => bkDirA,
+          attachmentsDirectoryProvider: () async => attDirA,
+        );
+        final svcB = TallyBackupService(
+          dbB,
+          reminderService: ReminderService(
+            dbB,
+            scheduler: InMemoryReminderScheduler(),
+          ),
+          localBackupsDirectoryProvider: () async => bkDirB,
+          attachmentsDirectoryProvider: () async => attDirB,
+        );
+
+        final davCfg = WebDavConfig(
+          serverUrl: server.baseUrl,
+          username: server.expectedUser,
+          password: server.expectedPass,
+          remoteDirectory: '/TallySyncBoundary',
+          autoBackupEnabled: true,
+        );
+        await svcA.saveWebDavConfig(davCfg);
+        await svcB.saveWebDavConfig(davCfg);
+        await svcA.saveCloudSyncSettings(
+          const CloudSyncSettings(
+            backend: CloudBackendType.webdav,
+            explicitBackend: true,
+            deviceId: 'devA',
+            deviceName: 'Device A',
+            autoArchiveBackupEnabled: true,
+          ),
+        );
+        await svcB.saveCloudSyncSettings(
+          const CloudSyncSettings(
+            backend: CloudBackendType.webdav,
+            explicitBackend: true,
+            deviceId: 'devB',
+            deviceName: 'Device B',
+            autoArchiveBackupEnabled: false,
+          ),
+        );
+
+        // Device A enables passphrase A; Device B enables a DIFFERENT passphrase B!
+        const passA = 'DeviceA-Pass-2026';
+        const passB = 'CompletelyDifferent-DeviceB';
+        await svcA.enableOrUpdateBackupEncryption(passA);
+        await svcB.enableOrUpdateBackupEncryption(passB);
+
+        // 1. Device A pushes r1 with autoArchiveBackupEnabled = true:
+        // - sync/revisions/db_r1_*.tally MUST be plain unencrypted ZIP!
+        // - local .sync_base/*.tally MUST be plain unencrypted ZIP!
+        // - 24h auto-archive backup_*.tally in cloud root MUST be encrypted TALLYENC!
+        final pushA = await svcA.syncNow();
+        expect(pushA.status, CloudSyncStatus.pushed);
+        expect(pushA.revision, 1);
+
+        final syncRevPaths = server.files.keys
+            .where(
+              (k) =>
+                  k.startsWith('/dav/TallySyncBoundary/sync/revisions/db_r1'),
+            )
+            .toList();
+        expect(syncRevPaths, hasLength(1));
+        final syncRevBytes = server.files[syncRevPaths.single]!;
+        expect(isEncryptedTallyBytes(syncRevBytes), isFalse);
+        expect(ZipArchive.decode(syncRevBytes)['database.json'], isNotNull);
+
+        final syncBaseDirA = Directory('${attDirA.path}.sync_base');
+        expect(await syncBaseDirA.exists(), isTrue);
+        final baseTallyFiles = syncBaseDirA
+            .listSync()
+            .whereType<File>()
+            .where((f) => f.path.endsWith('.tally'))
+            .toList();
+        expect(baseTallyFiles, isNotEmpty);
+        for (final bf in baseTallyFiles) {
+          expect(isEncryptedTallyBytes(bf.readAsBytesSync()), isFalse);
+        }
+
+        final cloudArchivePaths = server.files.keys
+            .where((k) => p.posix.basename(k).startsWith('backup_'))
+            .toList();
+        expect(cloudArchivePaths, hasLength(1));
+        expect(
+          isEncryptedTallyBytes(server.files[cloudArchivePaths.single]!),
+          isTrue,
+        );
+
+        // 2. Device B pulls r1 seamlessly despite having a completely different backup passphrase!
+        final pullB = await svcB.syncNow();
+        expect(pullB.status, CloudSyncStatus.pulled);
+        expect(pullB.revision, 1);
+        expect(await dbB.select(dbB.notes).get(), hasLength(3));
+
+        // 3. Device A & Device B modify the SAME note Row ID=1 concurrently -> sync conflict:
+        // Both local and remote `conflict_*.tally` MUST be plain unencrypted v1 .tally!
+        now += 10000;
+        await (dbB.update(dbB.notes)..where((n) => n.id.equals(1))).write(
+          NotesCompanion(
+            content: const Value('Device B 修改便签 1'),
+            updateTime: Value(now),
+          ),
+        );
+        expect((await svcB.syncNow()).revision, 2);
+
+        now += 5000;
+        await (dbA.update(dbA.notes)..where((n) => n.id.equals(1))).write(
+          NotesCompanion(
+            content: const Value('Device A 并发冲突修改便签 1'),
+            updateTime: Value(now),
+          ),
+        );
+        final conflictRes = await svcA.syncNow();
+        expect(conflictRes.status, CloudSyncStatus.conflict);
+        expect(conflictRes.conflictBackupFileName, isNotNull);
+
+        final localConflictBytes = await svcA.readLocalBackupBytes(
+          conflictRes.conflictBackupFileName!,
+        );
+        expect(isEncryptedTallyBytes(localConflictBytes), isFalse);
+        expect(
+          ZipArchive.decode(localConflictBytes)['manifest.json'],
+          isNotNull,
+        );
+
+        final remoteConflictPaths = server.files.keys
+            .where((k) => p.posix.basename(k).startsWith('conflict_'))
+            .toList();
+        expect(remoteConflictPaths, isNotEmpty);
+        for (final rcp in remoteConflictPaths) {
+          expect(isEncryptedTallyBytes(server.files[rcp]!), isFalse);
+        }
+
+        // 4. Create an encrypted backup on Device A, then test zero-side-effect errors + atomic restore on Device B
+        final encMetaA = await svcA.createLocalBackup(
+          customFileName: 'backup_20261205_120000.tally',
+        );
+        final encBytesA = await svcA.readLocalBackupBytes(encMetaA.fileName);
+        expect(isEncryptedTallyBytes(encBytesA), isTrue);
+
+        // Add unbacked-up sentinel note on Device B so any premature pre-restore protection archiving would be caught
+        now += 20000;
+        await dbB
+            .into(dbB.notes)
+            .insert(
+              NotesCompanion.insert(
+                id: const Value(999),
+                title: const Value('B 未备份哨兵便签'),
+                content: '密码错误或篡改时绝不能被清库或生成垃圾冲突包',
+                createTime: now,
+                updateTime: now,
+              ),
+            );
+        expect(await svcB.listLocalBackups(), isEmpty);
+
+        // (a) Calling restoreFromBytes without passphrase -> authRequired, 0 DB changes, 0 conflict_*.tally
+        await expectLater(
+          svcB.restoreFromBytes(encBytesA),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.authRequired,
+            ),
+          ),
+        );
+        expect(await dbB.select(dbB.notes).get(), hasLength(4));
+        expect(await svcB.listLocalBackups(), isEmpty);
+
+        // (b) Wrong passphrase -> authRequired, 0 DB changes, 0 conflict_*.tally
+        await expectLater(
+          svcB.decryptAndVerifyBackupBytes(
+            encBytesA,
+            passphrase: 'Wrong-Passphrase-000',
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.authRequired,
+            ),
+          ),
+        );
+        await expectLater(
+          svcB.restoreFromBytes(encBytesA, passphrase: 'Wrong-Passphrase-000'),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.authRequired,
+            ),
+          ),
+        );
+        expect(await dbB.select(dbB.notes).get(), hasLength(4));
+        expect(await svcB.listLocalBackups(), isEmpty);
+
+        // (c) Tampered ciphertext with RIGHT passphrase -> corruptData, 0 DB changes, 0 conflict_*.tally
+        final tamperedEnc = Uint8List.fromList(encBytesA);
+        tamperedEnc[tamperedEnc.length - 25] ^= 0x01;
+        await expectLater(
+          svcB.decryptAndVerifyBackupBytes(tamperedEnc, passphrase: passA),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.corruptData,
+            ),
+          ),
+        );
+        await expectLater(
+          svcB.restoreFromBytes(tamperedEnc, passphrase: passA),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.corruptData,
+            ),
+          ),
+        );
+        expect(await dbB.select(dbB.notes).get(), hasLength(4));
+        expect(await svcB.listLocalBackups(), isEmpty);
+
+        // (d) Valid passphrase via pre-decrypt -> restoreFromBytes:
+        // - Pre-restore protection archive `conflict_*.tally` saved on Device B MUST be plain unencrypted v1 .tally!
+        // - All 22 tables (including > 2^53 BigInt asset balance) & attachments restore intact!
+        // - Device B's local `backup_encryption_config` (`passB`) in `ti_preference` is preserved untouched!
+        final preVerifiedPlain = await svcB.decryptAndVerifyBackupBytes(
+          encBytesA,
+          passphrase: passA,
+        );
+        expect(isEncryptedTallyBytes(preVerifiedPlain), isFalse);
+        await svcB.restoreFromBytes(
+          preVerifiedPlain,
+          sourceFileName: encMetaA.fileName,
+        );
+
+        final bLocalBackupsAfterRestore = await svcB.listLocalBackups();
+        expect(bLocalBackupsAfterRestore, hasLength(1));
+        expect(
+          bLocalBackupsAfterRestore.single.fileName,
+          startsWith('conflict_'),
+        );
+        expect(bLocalBackupsAfterRestore.single.isEncrypted, isFalse);
+        final bProtectionBytes = await svcB.readLocalBackupBytes(
+          bLocalBackupsAfterRestore.single.fileName,
+        );
+        expect(isEncryptedTallyBytes(bProtectionBytes), isFalse);
+
+        final notesAfterRestore = await dbB.select(dbB.notes).get();
+        expect(notesAfterRestore, hasLength(3));
+        expect(
+          notesAfterRestore.firstWhere((n) => n.id == 1).content,
+          'Device A 并发冲突修改便签 1',
+        );
+        final asset10 = await (dbB.select(
+          dbB.assets,
+        )..where((a) => a.id.equals(10))).getSingle();
+        expect(asset10.balanceMinor, BigInt.parse('9007199254740999'));
+        expect(
+          await File(p.join(attDirB.path, '7a8b9c0d1e2f.jpg')).exists(),
+          isTrue,
+        );
+        expect((await svcB.getBackupEncryptionConfig()).passphrase, passB);
+      },
+    );
+  });
 }

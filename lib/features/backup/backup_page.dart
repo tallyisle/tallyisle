@@ -20,9 +20,11 @@ import '../../domain/model/codes.dart' show AssetStatus;
 import '../../domain/rules/cloud_sync_merge_rules.dart';
 import '../../domain/rules/cloud_sync_rules.dart';
 import '../../domain/rules/tally_backup.dart';
+import '../../domain/rules/tally_backup_crypto.dart';
 import '../../platform/files.dart';
 import '../common/common.dart';
 import 'backup_history_sheet.dart';
+import 'backup_passphrase_sheet.dart';
 import 'backup_providers.dart';
 import 'post_restore_refresh.dart';
 import 's3_config_page.dart';
@@ -783,6 +785,21 @@ class _BackupPageState extends ConsumerState<BackupPage>
     }
   }
 
+  void _updateRestoreBusy(
+    bool busy, {
+    String? label,
+    int transferred = 0,
+    int total = 0,
+  }) {
+    if (!mounted) return;
+    setState(() {
+      _busy = busy;
+      _progressLabel = busy ? label : null;
+      _transferredBytes = busy ? transferred : 0;
+      _totalBytes = busy ? total : 0;
+    });
+  }
+
   Future<void> _handleImportAndRestore() async {
     final fileAccess = ref.read(backupFileAccessProvider);
     final SelectedBytes selected;
@@ -801,44 +818,17 @@ class _BackupPageState extends ConsumerState<BackupPage>
     }
 
     if (!mounted) return;
-    final ok = await confirm(
-      context,
-      title: '确认从文件恢复？',
-      message: '将先校验「${selected.name}」完整性，校验通过后覆盖当前全部账务与配置数据。',
-      ok: '确认恢复',
-    );
-    if (!ok || !mounted) return;
-
-    setState(() {
-      _busy = true;
-      _progressLabel = '正在校验并恢复备份…';
-      _transferredBytes = 0;
-      _totalBytes = 0;
-    });
     try {
-      final service = await ref.read(tallyBackupServiceProvider.future);
-      TallyManifest manifest;
-      try {
-        manifest = await service.restoreFromBytes(
-          selected.bytes,
-          sourceFileName: selected.name,
-        );
-      } catch (e) {
-        if (!isRestoreProtectionArchiveFailure(e) || !mounted) rethrow;
-        final forceOk = await confirm(
-          context,
-          title: '保护包保存失败，仍要强制恢复？',
-          message: '${safeMessage(e)}\n\n如选择“强制覆盖”，当前本机未备份的增量数据将无法找回。',
-          ok: '强制覆盖',
-        );
-        if (!forceOk || !mounted) return;
-        manifest = await service.restoreFromBytes(
-          selected.bytes,
-          sourceFileName: selected.name,
-          allowOverwriteWithoutProtection: true,
-        );
-      }
-      if (!mounted) return;
+      final manifest = await runUnifiedBackupRestoreFlow(
+        context: context,
+        ref: ref,
+        fileName: selected.name,
+        preloadedBytes: selected.bytes,
+        plainConfirmTitle: '确认从文件恢复？',
+        plainConfirmMessage: '将先校验「${selected.name}」完整性，校验通过后覆盖当前全部账务与配置数据。',
+        onBusyChanged: _updateRestoreBusy,
+      );
+      if (manifest == null || !mounted) return;
       setState(_clearPendingConflict);
       await _refreshAfterRestore();
       _showMessage(
@@ -850,13 +840,6 @@ class _BackupPageState extends ConsumerState<BackupPage>
       );
     } catch (e) {
       _showMessage(safeMessage(e));
-    } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _progressLabel = null;
-        });
-      }
     }
   }
 
@@ -872,40 +855,18 @@ class _BackupPageState extends ConsumerState<BackupPage>
   }
 
   Future<void> _handleRestoreLocalItem(BackupFileMetadata item) async {
-    final ok = await confirm(
-      context,
-      title: '确认恢复此本地备份？',
-      message: '将校验「${item.fileName}」完整性并覆盖当前全部账务、便签与配置数据。',
-      ok: '确认恢复',
-    );
-    if (!ok || !mounted) return;
-
-    setState(() {
-      _busy = true;
-      _progressLabel = '正在恢复本地备份…';
-      _transferredBytes = 0;
-      _totalBytes = 0;
-    });
     try {
-      final service = await ref.read(tallyBackupServiceProvider.future);
-      TallyManifest manifest;
-      try {
-        manifest = await service.restoreLocalBackup(item.fileName);
-      } catch (e) {
-        if (!isRestoreProtectionArchiveFailure(e) || !mounted) rethrow;
-        final forceOk = await confirm(
-          context,
-          title: '保护包保存失败，仍要强制恢复？',
-          message: '${safeMessage(e)}\n\n如选择“强制覆盖”，当前本机未备份的增量数据将无法找回。',
-          ok: '强制覆盖',
-        );
-        if (!forceOk || !mounted) return;
-        manifest = await service.restoreLocalBackup(
-          item.fileName,
-          allowOverwriteWithoutProtection: true,
-        );
-      }
-      if (!mounted) return;
+      final manifest = await runUnifiedBackupRestoreFlow(
+        context: context,
+        ref: ref,
+        fileName: item.fileName,
+        knownUnencryptedLocalWithManifest:
+            item.manifest != null && !item.isEncrypted,
+        plainConfirmTitle: '确认恢复此本地备份？',
+        plainConfirmMessage: '将校验「${item.fileName}」完整性并覆盖当前全部账务、便签与配置数据。',
+        onBusyChanged: _updateRestoreBusy,
+      );
+      if (manifest == null || !mounted) return;
       setState(_clearPendingConflict);
       await _refreshAfterRestore();
       _showMessage(
@@ -917,13 +878,6 @@ class _BackupPageState extends ConsumerState<BackupPage>
       );
     } catch (e) {
       _showMessage(safeMessage(e));
-    } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _progressLabel = null;
-        });
-      }
     }
   }
 
@@ -1037,56 +991,18 @@ class _BackupPageState extends ConsumerState<BackupPage>
     CloudBackendType activeBackend,
   ) async {
     final backendTitle = activeBackend == CloudBackendType.s3 ? 'S3' : 'WebDAV';
-    final ok = await confirm(
-      context,
-      title: '确认从 $backendTitle 恢复？',
-      message: '将下载「${item.fileName}」至隔离暂存区完成哈希校验，再原子替换当前数据。',
-      ok: '确认恢复',
-    );
-    if (!ok || !mounted) return;
-
-    setState(() {
-      _busy = true;
-      _progressLabel = '正在下载并校验远端备份…';
-      _transferredBytes = 0;
-      _totalBytes = item.sizeBytes;
-    });
     try {
-      final service = await ref.read(tallyBackupServiceProvider.future);
-      TallyManifest manifest;
-      try {
-        manifest = await service.restoreActiveCloudBackup(
-          item.fileName,
-          onProgress: (received, total) {
-            if (!mounted) return;
-            setState(() {
-              _transferredBytes = received;
-              _totalBytes = total;
-            });
-          },
-        );
-      } catch (e) {
-        if (!isRestoreProtectionArchiveFailure(e) || !mounted) rethrow;
-        final forceOk = await confirm(
-          context,
-          title: '保护包保存失败，仍要强制恢复？',
-          message: '${safeMessage(e)}\n\n如选择“强制覆盖”，当前本机未备份的增量数据将无法找回。',
-          ok: '强制覆盖',
-        );
-        if (!forceOk || !mounted) return;
-        manifest = await service.restoreActiveCloudBackup(
-          item.fileName,
-          allowOverwriteWithoutProtection: true,
-          onProgress: (received, total) {
-            if (!mounted) return;
-            setState(() {
-              _transferredBytes = received;
-              _totalBytes = total;
-            });
-          },
-        );
-      }
-      if (!mounted) return;
+      final manifest = await runUnifiedBackupRestoreFlow(
+        context: context,
+        ref: ref,
+        fileName: item.fileName,
+        isCloud: true,
+        expectedSizeBytes: item.sizeBytes,
+        plainConfirmTitle: '确认从 $backendTitle 恢复？',
+        plainConfirmMessage: '将下载「${item.fileName}」至隔离暂存区完成哈希校验，再原子替换当前数据。',
+        onBusyChanged: _updateRestoreBusy,
+      );
+      if (manifest == null || !mounted) return;
       setState(_clearPendingConflict);
       await _refreshAfterRestore();
       _showMessage(
@@ -1098,13 +1014,6 @@ class _BackupPageState extends ConsumerState<BackupPage>
       );
     } catch (e) {
       _showMessage(safeMessage(e));
-    } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _progressLabel = null;
-        });
-      }
     }
   }
 
@@ -1347,6 +1256,12 @@ class _BackupPageState extends ConsumerState<BackupPage>
         ref.watch(externalBackupNeedsRebindProvider).value ?? false;
     final backoffState = ref.watch(syncBackoffStateProvider);
     final lastBackupAsync = ref.watch(lastBackupAtMsProvider);
+    final encryptionStatus = ref
+        .watch(backupEncryptionStatusProvider)
+        .maybeWhen(
+          data: (s) => s,
+          orElse: () => BackupEncryptionStatus.disabled,
+        );
     final fileAccess = ref.watch(backupFileAccessProvider);
 
     final davConfig = davConfigAsync.maybeWhen(
@@ -1548,6 +1463,17 @@ class _BackupPageState extends ConsumerState<BackupPage>
                                           foregroundColor:
                                               scheme.onSurfaceVariant,
                                         ),
+                                        if (encryptionStatus.enabled)
+                                          _TonalPill(
+                                            key: const Key(
+                                              'backup_encryption_status_pill',
+                                            ),
+                                            label: '口令加密',
+                                            backgroundColor:
+                                                scheme.secondaryContainer,
+                                            foregroundColor:
+                                                scheme.onSecondaryContainer,
+                                          ),
                                       ],
                                     ),
                                     const SizedBox(height: 4),
@@ -1933,6 +1859,10 @@ class _BackupPageState extends ConsumerState<BackupPage>
                                                 const ConflictBackupBadge(),
                                                 const SizedBox(width: 6),
                                               ],
+                                              if (item.isEncrypted) ...[
+                                                const EncryptedBackupBadge(),
+                                                const SizedBox(width: 6),
+                                              ],
                                               Expanded(
                                                 child: Text(
                                                   item.fileName,
@@ -2248,6 +2178,10 @@ class _BackupPageState extends ConsumerState<BackupPage>
                                                     const ConflictBackupBadge(),
                                                     const SizedBox(width: 6),
                                                   ],
+                                                  if (item.isEncrypted) ...[
+                                                    const EncryptedBackupBadge(),
+                                                    const SizedBox(width: 6),
+                                                  ],
                                                   Expanded(
                                                     child: Text(
                                                       item.fileName,
@@ -2461,6 +2395,12 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
         .maybeWhen(data: (c) => c, orElse: S3Config.unconfigured);
     final syncSettings = _readSyncSettings(ref, davConfig);
     final localPolicy = _readLocalPolicy(ref);
+    final encryptionStatus = ref
+        .watch(backupEncryptionStatusProvider)
+        .maybeWhen(
+          data: (s) => s,
+          orElse: () => BackupEncryptionStatus.disabled,
+        );
     final serviceSyncing =
         ref.watch(cloudSyncInProgressProvider).value ?? false;
     final effectiveBusy = isPageBusy || serviceSyncing;
@@ -2497,36 +2437,62 @@ class _BackupStrategySettingsSheet extends ConsumerWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           // 1. 备份内容与入口
-          TallySettingsSection(
+          TallySettingsSection.cards(
             title: effectiveIsDesktop ? '备份内容' : '备份内容与入口',
-            children: [
-              TallySwitchRow(
-                switchKey: const Key('include_attachments_switch'),
-                title: '包含账单图片附件',
-                value: effectiveIncludeAttachments,
-                enabled: !effectiveBusy,
-                onChanged: effectiveBusy ? null : onToggleIncludeAttachments,
+            cards: [
+              TallySettingsCard(
+                children: [
+                  TallySwitchRow(
+                    switchKey: const Key('include_attachments_switch'),
+                    title: '包含账单图片附件',
+                    value: effectiveIncludeAttachments,
+                    enabled: !effectiveBusy,
+                    onChanged: effectiveBusy
+                        ? null
+                        : onToggleIncludeAttachments,
+                  ),
+                  if (!effectiveIsDesktop) ...[
+                    TallySwitchRow(
+                      switchKey: const Key(
+                        'backup_show_home_quick_entry_switch',
+                      ),
+                      title: '明细页顶栏快捷按钮',
+                      value: syncSettings.showHomeQuickEntry,
+                      enabled: !effectiveBusy,
+                      onChanged: effectiveBusy
+                          ? null
+                          : (v) => onUpdateQuickEntryVisibility(showHome: v),
+                    ),
+                    TallySwitchRow(
+                      switchKey: const Key('backup_show_me_quick_entry_switch'),
+                      title: '更多页顶部快捷卡片',
+                      value: syncSettings.showMeQuickEntry,
+                      enabled: !effectiveBusy,
+                      onChanged: effectiveBusy
+                          ? null
+                          : (v) => onUpdateQuickEntryVisibility(showMe: v),
+                    ),
+                  ],
+                ],
               ),
-              if (!effectiveIsDesktop) ...[
-                TallySwitchRow(
-                  switchKey: const Key('backup_show_home_quick_entry_switch'),
-                  title: '明细页顶栏快捷按钮',
-                  value: syncSettings.showHomeQuickEntry,
-                  enabled: !effectiveBusy,
-                  onChanged: effectiveBusy
-                      ? null
-                      : (v) => onUpdateQuickEntryVisibility(showHome: v),
-                ),
-                TallySwitchRow(
-                  switchKey: const Key('backup_show_me_quick_entry_switch'),
-                  title: '更多页顶部快捷卡片',
-                  value: syncSettings.showMeQuickEntry,
-                  enabled: !effectiveBusy,
-                  onChanged: effectiveBusy
-                      ? null
-                      : (v) => onUpdateQuickEntryVisibility(showMe: v),
-                ),
-              ],
+              TallySettingsCard(
+                children: [
+                  TallyValueNavRow(
+                    rowKey: const Key('backup_encryption_selector'),
+                    title: '备份口令加密',
+                    value: encryptionStatus.enabled ? '已开启' : '已关闭',
+                    valueTone: encryptionStatus.enabled
+                        ? TallyValueTone.primary
+                        : TallyValueTone.neutral,
+                    enabled: !effectiveBusy,
+                    subPageBuilder: (_) => TallyInlineSubPage(
+                      id: 'backup-encryption',
+                      title: '备份口令加密',
+                      builder: (_) => const BackupEncryptionSubPage(),
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
           const SizedBox(height: 16),

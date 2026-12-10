@@ -20,6 +20,7 @@ import '../../domain/rules/cloud_sync_rules.dart';
 import '../../domain/rules/online_rate_rules.dart';
 import '../../domain/rules/s3_sigv4_rules.dart';
 import '../../domain/rules/tally_backup.dart';
+import '../../domain/rules/tally_backup_crypto.dart';
 import '../../platform/files.dart';
 import '../automation/auto_bill_service.dart'
     show prefKeyAutoBillRecentCaptures;
@@ -45,6 +46,92 @@ const String restoreProtectionArchiveErrorPrefix = '恢复前生成本机未备�
 bool isRestoreProtectionArchiveFailure(Object error) =>
     error is Failure &&
     error.message.startsWith(restoreProtectionArchiveErrorPrefix);
+
+Future<({TallyManifest? manifest, int? createdAtMs, bool isEncrypted})>
+_inspectLocalBackupFileHeader(File file) async {
+  final raf = await file.open(mode: FileMode.read);
+  try {
+    final totalLen = await raf.length();
+    if (totalLen >= encryptedEnvelopePrefixBytes) {
+      final prefix16 = await raf.read(encryptedEnvelopePrefixBytes);
+      if (prefix16.length == encryptedEnvelopePrefixBytes &&
+          isEncryptedTallyBytes(prefix16)) {
+        int? createdAtMs;
+        try {
+          final headerLen =
+              ((prefix16[12] << 24) |
+                  (prefix16[13] << 16) |
+                  (prefix16[14] << 8) |
+                  prefix16[15]) &
+              0xFFFFFFFF;
+          if (headerLen >= 2 &&
+              headerLen <= maxEncryptedEnvelopeHeaderBytes &&
+              totalLen >=
+                  encryptedEnvelopePrefixBytes +
+                      headerLen +
+                      minInnerTallyZipBytes +
+                      backupPoly1305TagByteLength) {
+            final headerBody = await raf.read(headerLen);
+            if (headerBody.length == headerLen) {
+              final fullHeader =
+                  Uint8List(encryptedEnvelopePrefixBytes + headerLen)
+                    ..setRange(0, encryptedEnvelopePrefixBytes, prefix16)
+                    ..setRange(
+                      encryptedEnvelopePrefixBytes,
+                      encryptedEnvelopePrefixBytes + headerLen,
+                      headerBody,
+                    );
+              createdAtMs = inspectEncryptedTallyEnvelope(
+                fullHeader,
+                requirePayloadPresent: false,
+              ).createdAtMs;
+            }
+          }
+        } catch (_) {}
+        return (manifest: null, createdAtMs: createdAtMs, isEncrypted: true);
+      }
+    }
+  } finally {
+    await raf.close();
+  }
+
+  final manifestEntry = await ZipArchive.readSingleEntryFromFile(
+    file,
+    tallyManifestFileName,
+  );
+  if (manifestEntry != null) {
+    final decoded = jsonDecode(utf8.decode(manifestEntry.bytes));
+    if (decoded is Map<String, Object?>) {
+      final manifest = TallyManifest.fromJson(decoded);
+      return (
+        manifest: manifest,
+        createdAtMs: manifest.createdAtMs,
+        isEncrypted: false,
+      );
+    }
+  }
+  return (manifest: null, createdAtMs: null, isEncrypted: false);
+}
+
+({TallyManifest? manifest, int? createdAtMs, bool isEncrypted})
+_inspectBackupBytesHeader(Uint8List bytes) {
+  if (isEncryptedTallyBytes(bytes)) {
+    int? createdAtMs;
+    try {
+      createdAtMs = inspectEncryptedTallyEnvelope(bytes).createdAtMs;
+    } catch (_) {}
+    return (manifest: null, createdAtMs: createdAtMs, isEncrypted: true);
+  }
+  TallyManifest? manifest;
+  try {
+    manifest = extractTallyManifestOnly(bytes);
+  } catch (_) {}
+  return (
+    manifest: manifest,
+    createdAtMs: manifest?.createdAtMs,
+    isEncrypted: false,
+  );
+}
 
 class _LocalWriteRaceRetrySignal implements Exception {
   const _LocalWriteRaceRetrySignal();
@@ -107,17 +194,13 @@ final class LocalDirectoryBackupTarget implements BackupTarget {
       final stat = await entity.stat();
       if (stat.size <= 0) continue;
       TallyManifest? manifest;
+      int? headerCreatedAtMs;
+      var isEncrypted = false;
       try {
-        final manifestEntry = await ZipArchive.readSingleEntryFromFile(
-          entity,
-          tallyManifestFileName,
-        );
-        if (manifestEntry != null) {
-          final decoded = jsonDecode(utf8.decode(manifestEntry.bytes));
-          if (decoded is Map<String, Object?>) {
-            manifest = TallyManifest.fromJson(decoded);
-          }
-        }
+        final inspected = await _inspectLocalBackupFileHeader(entity);
+        manifest = inspected.manifest;
+        headerCreatedAtMs = inspected.createdAtMs;
+        isEncrypted = inspected.isEncrypted;
       } catch (_) {
         // Keep listing resilient even if a file is corrupted; restore will report exact error.
       }
@@ -126,8 +209,11 @@ final class LocalDirectoryBackupTarget implements BackupTarget {
           fileName: name,
           sizeBytes: stat.size,
           modifiedAtMs:
-              manifest?.createdAtMs ?? stat.modified.millisecondsSinceEpoch,
+              headerCreatedAtMs ??
+              manifest?.createdAtMs ??
+              stat.modified.millisecondsSinceEpoch,
           manifest: manifest,
+          isEncrypted: isEncrypted,
         ),
       );
     }
@@ -158,18 +244,15 @@ final class LocalDirectoryBackupTarget implements BackupTarget {
       throw const Failure(FailureCode.storageUnavailable, '写入本地备份文件失败');
     }
 
-    TallyManifest? manifest;
-    try {
-      manifest = extractTallyManifestOnly(bytes);
-    } catch (_) {}
-
+    final inspected = _inspectBackupBytesHeader(bytes);
     final stat = await finalFile.stat();
     return BackupFileMetadata(
       fileName: cleanName,
       sizeBytes: stat.size,
       modifiedAtMs:
-          manifest?.createdAtMs ?? stat.modified.millisecondsSinceEpoch,
-      manifest: manifest,
+          inspected.createdAtMs ?? stat.modified.millisecondsSinceEpoch,
+      manifest: inspected.manifest,
+      isEncrypted: inspected.isEncrypted,
     );
   });
 
@@ -239,21 +322,19 @@ final class ExternalDirectoryBackupTarget implements BackupTarget {
       }
 
       TallyManifest? manifest;
+      int? headerCreatedAtMs;
+      var isEncrypted = false;
       try {
         if (binding.mode == ExternalBackupDirMode.path &&
             !fileAccess.hasCustomDirectoryReadHandler) {
-          final manifestEntry = await LocalDirectoryBackupTarget._runRootIo(
-            () => ZipArchive.readSingleEntryFromFile(
+          final inspected = await LocalDirectoryBackupTarget._runRootIo(
+            () => _inspectLocalBackupFileHeader(
               File(p.join(binding.locator, name)),
-              tallyManifestFileName,
             ),
           );
-          if (manifestEntry != null) {
-            final decoded = jsonDecode(utf8.decode(manifestEntry.bytes));
-            if (decoded is Map<String, Object?>) {
-              manifest = TallyManifest.fromJson(decoded);
-            }
-          }
+          manifest = inspected.manifest;
+          headerCreatedAtMs = inspected.createdAtMs;
+          isEncrypted = inspected.isEncrypted;
         }
         // Note: For SAF / Bookmark / Ohos channels without random-access seek,
         // NEVER read & inflate full multi-hundred-MB `.tally` archives during
@@ -270,8 +351,10 @@ final class ExternalDirectoryBackupTarget implements BackupTarget {
         BackupFileMetadata(
           fileName: name,
           sizeBytes: entry.sizeBytes,
-          modifiedAtMs: manifest?.createdAtMs ?? fallbackTs,
+          modifiedAtMs:
+              headerCreatedAtMs ?? manifest?.createdAtMs ?? fallbackTs,
           manifest: manifest,
+          isEncrypted: isEncrypted,
         ),
       );
     }
@@ -294,17 +377,14 @@ final class ExternalDirectoryBackupTarget implements BackupTarget {
     await fileAccess.writeExternalDirectoryFile(binding, cleanName, bytes);
     onProgress?.call(bytes.length, bytes.length);
 
-    TallyManifest? manifest;
-    try {
-      manifest = extractTallyManifestOnly(bytes);
-    } catch (_) {}
-
+    final inspected = _inspectBackupBytesHeader(bytes);
     final fallbackNow = _nowMs?.call() ?? DateTime.now().millisecondsSinceEpoch;
     return BackupFileMetadata(
       fileName: cleanName,
       sizeBytes: bytes.length,
-      modifiedAtMs: manifest?.createdAtMs ?? fallbackNow,
-      manifest: manifest,
+      modifiedAtMs: inspected.createdAtMs ?? fallbackNow,
+      manifest: inspected.manifest,
+      isEncrypted: inspected.isEncrypted,
     );
   }
 
@@ -344,6 +424,7 @@ final class TallyBackupService {
     this.maxInlineConflictAttachmentBytes =
         defaultMaxInlineConflictAttachmentBytes,
     this.isolateOffloadRowThreshold = defaultIsolateOffloadRowThreshold,
+    this.backupKdfIterations = defaultBackupKdfIterations,
   }) : hasCustomLocalDirOverride = localBackupsDirectoryProvider != null,
        _localBackupsDirProvider =
            localBackupsDirectoryProvider ?? _defaultBackupsDirectory,
@@ -362,6 +443,7 @@ final class TallyBackupService {
   FutureOr<void> Function()? beforeAttachmentSwapFinalizeForTest;
   int maxInlineConflictAttachmentBytes;
   int isolateOffloadRowThreshold;
+  int backupKdfIterations;
 
   late final LocalDirectoryBackupTarget localTarget =
       LocalDirectoryBackupTarget(_localBackupsDirProvider);
@@ -972,6 +1054,90 @@ final class TallyBackupService {
             ),
           ),
     );
+  }
+
+  /// Reactive stream of passphrase-free [BackupEncryptionStatus] from
+  /// `ti_preference` (`backup_encryption_config`).
+  Stream<BackupEncryptionStatus> watchBackupEncryptionStatus() =>
+      (db.select(db.preferences)
+            ..where((t) => t.key.equals(prefKeyBackupEncryptionConfig)))
+          .watchSingleOrNull()
+          .map((row) => BackupEncryptionConfig.parse(row?.value).status)
+          .distinct();
+
+  /// Reads the local-only [BackupEncryptionConfig] from `ti_preference`.
+  Future<BackupEncryptionConfig> getBackupEncryptionConfig() async {
+    final row = await guardDatabase(
+      () =>
+          (db.select(db.preferences)
+                ..where((t) => t.key.equals(prefKeyBackupEncryptionConfig)))
+              .getSingleOrNull(),
+    );
+    return BackupEncryptionConfig.parse(row?.value);
+  }
+
+  /// Enables local `.tally` backup encryption or updates the active passphrase,
+  /// clearing local & cloud auto-backup throttle digests in the same
+  /// transaction so the next scheduled/idle/lifecycle auto-backup immediately
+  /// emits an archive under the new encryption policy (`docs/modules/backup-webdav.md` R7).
+  Future<BackupEncryptionStatus> enableOrUpdateBackupEncryption(
+    String passphrase,
+  ) async {
+    validateBackupPassphrase(passphrase);
+    final updated = BackupEncryptionConfig(
+      enabled: true,
+      passphrase: passphrase,
+      updatedAtMs: _nowMs(),
+    );
+    await guardDatabase(
+      () => db.transaction(() async {
+        await db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: prefKeyBackupEncryptionConfig,
+                value: updated.encode(),
+              ),
+            );
+        await (db.delete(db.preferences)..where(
+              (t) => t.key.isIn(const <String>[
+                prefKeyLocalAutoBackupLastSha256,
+                prefKeyLastBackupDataSha256,
+              ]),
+            ))
+            .go();
+      }),
+    );
+    return updated.status;
+  }
+
+  /// Disables local `.tally` backup encryption for subsequent backups and wipes
+  /// the stored passphrase from `ti_preference` (`backup_encryption_config`).
+  Future<BackupEncryptionStatus> disableBackupEncryption() async {
+    final updated = BackupEncryptionConfig(
+      enabled: false,
+      updatedAtMs: _nowMs(),
+    );
+    await guardDatabase(
+      () => db.transaction(() async {
+        await db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: prefKeyBackupEncryptionConfig,
+                value: updated.encode(),
+              ),
+            );
+        await (db.delete(db.preferences)..where(
+              (t) => t.key.isIn(const <String>[
+                prefKeyLocalAutoBackupLastSha256,
+                prefKeyLastBackupDataSha256,
+              ]),
+            ))
+            .go();
+      }),
+    );
+    return updated.status;
   }
 
   /// Reactive stream of [ExternalBackupDirBinding] from `ti_preference`.
@@ -1963,12 +2129,17 @@ final class TallyBackupService {
   }
 
   /// Exports all 22 business tables (and optional attachments) into `.tally`
-  /// ZIP bytes in memory (§2.2, R1, R2, R3, §6.3), offloading JSON/ZIP/SHA-256
-  /// work to a background isolate when row count `>= 1000`.
+  /// archive bytes in memory (§2.2, R1, R2, R3, R7, §6.3), offloading
+  /// JSON/ZIP/SHA-256 and optional `TALLYENC` encryption to a background
+  /// isolate.
   Future<PackedTallyBackup> createBackupBytes({
     bool? includeAttachments,
+    bool encryptIfConfigured = true,
   }) async {
     await _ensureSandboxSelfHealedOnce();
+    final encConfig = encryptIfConfigured
+        ? await getBackupEncryptionConfig()
+        : BackupEncryptionConfig.disabled;
     final bool withAttachments;
     if (includeAttachments != null) {
       withAttachments = includeAttachments;
@@ -1990,11 +2161,24 @@ final class TallyBackupService {
         ? await _collectLocalAttachments(allowedPaths: referencedPaths)
         : const <String, Uint8List>{};
 
-    return _packArchiveOffloaded(
+    final createdAtMs = _nowMs();
+    final innerPacked = await _packArchiveOffloaded(
       tables: tables,
       attachments: attachments,
-      createdAtMs: _nowMs(),
+      createdAtMs: createdAtMs,
       includeAttachments: withAttachments,
+    );
+    if (!encConfig.isActive) {
+      return innerPacked;
+    }
+    final encryptedBytes = await _encryptArchiveBytesOffloaded(
+      plainZipBytes: innerPacked.bytes,
+      passphrase: encConfig.passphrase,
+      createdAtMs: createdAtMs,
+    );
+    return PackedTallyBackup(
+      bytes: encryptedBytes,
+      manifest: innerPacked.manifest,
     );
   }
 
@@ -2380,8 +2564,29 @@ final class TallyBackupService {
     throw const Failure(FailureCode.storageUnavailable, '当前平台不支持导出文件');
   }
 
+  /// Reads raw bytes of a local `.tally` backup without holding [_runExclusive],
+  /// enabling upfront `TALLYENC` header inspection and Isolate pre-decryption.
+  Future<Uint8List> readLocalBackupBytes(
+    String fileName, {
+    BackupProgressCallback? onProgress,
+  }) async {
+    final clean = _validateSafeBackupFileName(fileName);
+    final resolved = await _resolveActiveLocalTarget();
+    return resolved.target.readBackup(clean, onProgress: onProgress);
+  }
+
+  /// Decrypts [encryptedBytes] with [passphrase] and verifies the inner `.tally`
+  /// manifest, database SHA-256, table counts, and embedded attachment hashes
+  /// in a background isolate WITHOUT holding [_runExclusive].
+  Future<Uint8List> decryptAndVerifyBackupBytes(
+    Uint8List encryptedBytes, {
+    required String passphrase,
+  }) =>
+      _decryptAndVerifyArchiveOffloaded(encryptedBytes, passphrase: passphrase);
+
   Future<TallyManifest> restoreLocalBackup(
     String fileName, {
+    String? passphrase,
     bool allowOverwriteWithoutProtection = false,
   }) async {
     final clean = _validateSafeBackupFileName(fileName);
@@ -2391,6 +2596,7 @@ final class TallyBackupService {
       return _restoreFromBytesUnlocked(
         bytes,
         sourceFileName: clean,
+        passphrase: passphrase,
         protectUnbackedUpLocalDelta: true,
         allowOverwriteWithoutProtection: allowOverwriteWithoutProtection,
       );
@@ -2401,6 +2607,7 @@ final class TallyBackupService {
   /// 3-stage safe restore pipeline.
   Future<TallyManifest> restoreFromFilePicker({
     required FileAccess fileAccess,
+    String? passphrase,
     bool allowOverwriteWithoutProtection = false,
   }) async {
     final selected = await fileAccess.pickBytes(
@@ -2409,6 +2616,7 @@ final class TallyBackupService {
     return restoreFromBytes(
       selected.bytes,
       sourceFileName: selected.name,
+      passphrase: passphrase,
       protectUnbackedUpLocalDelta: true,
       allowOverwriteWithoutProtection: allowOverwriteWithoutProtection,
     );
@@ -2483,11 +2691,13 @@ final class TallyBackupService {
       onProgress: onProgress,
     );
     await _recordCompletedBackupState(packed.manifest.createdAtMs);
+    final encrypted = isEncryptedTallyBytes(packed.bytes);
     return BackupFileMetadata(
       fileName: uploaded.fileName,
       sizeBytes: uploaded.sizeBytes,
       modifiedAtMs: uploaded.modifiedAtMs,
-      manifest: packed.manifest,
+      manifest: encrypted ? null : packed.manifest,
+      isEncrypted: encrypted,
     );
   }
 
@@ -2537,11 +2747,13 @@ final class TallyBackupService {
       onProgress: onProgress,
     );
     await _recordCompletedBackupState(packed.manifest.createdAtMs);
+    final encrypted = isEncryptedTallyBytes(packed.bytes);
     return BackupFileMetadata(
       fileName: uploaded.fileName,
       sizeBytes: uploaded.sizeBytes,
       modifiedAtMs: uploaded.modifiedAtMs,
-      manifest: packed.manifest,
+      manifest: encrypted ? null : packed.manifest,
+      isEncrypted: encrypted,
     );
   }
 
@@ -2570,10 +2782,63 @@ final class TallyBackupService {
     };
   });
 
+  /// Downloads raw bytes of a historical `.tally` backup from the active cloud
+  /// target WITHOUT holding [_runExclusive], so encrypted cloud backups are
+  /// downloaded at most once across in-memory passphrase retries.
+  Future<Uint8List> downloadActiveCloudBackupBytes(
+    String fileName, {
+    BackupProgressCallback? onProgress,
+  }) async {
+    final clean = _validateSafeBackupFileName(fileName);
+    final settings = await getCloudSyncSettings();
+    return switch (settings.backend) {
+      CloudBackendType.s3 => (await getS3Target()).readBackup(
+        clean,
+        onProgress: onProgress,
+      ),
+      CloudBackendType.webdav => (await getWebDavTarget()).readBackup(
+        clean,
+        onProgress: onProgress,
+      ),
+      CloudBackendType.none => throw const Failure(
+        FailureCode.validation,
+        '云存储通道未启用',
+      ),
+    };
+  }
+
+  /// Restores pre-downloaded (and, if originally `TALLYENC`, pre-decrypted)
+  /// cloud backup bytes while retaining active remote attachment hydration.
+  Future<TallyManifest> restoreDownloadedCloudBackupBytes(
+    Uint8List plainOrDecryptedBytes, {
+    required String sourceFileName,
+    String? passphrase,
+    bool allowOverwriteWithoutProtection = false,
+  }) async {
+    final clean = _validateSafeBackupFileName(sourceFileName);
+    return _runExclusive(() async {
+      final settings = await getCloudSyncSettings();
+      final CloudSyncObjectStore? store = switch (settings.backend) {
+        CloudBackendType.s3 => await getS3Target(),
+        CloudBackendType.webdav => await getWebDavTarget(),
+        CloudBackendType.none => null,
+      };
+      return _restoreFromBytesUnlocked(
+        plainOrDecryptedBytes,
+        sourceFileName: clean,
+        passphrase: passphrase,
+        explicitHydrationStore: store,
+        protectUnbackedUpLocalDelta: true,
+        allowOverwriteWithoutProtection: allowOverwriteWithoutProtection,
+      );
+    });
+  }
+
   /// Downloads a remote `.tally` backup from WebDAV and executes the 3-stage
   /// atomic restore (R5).
   Future<TallyManifest> restoreWebDavBackup(
     String fileName, {
+    String? passphrase,
     BackupProgressCallback? onProgress,
     bool allowOverwriteWithoutProtection = false,
   }) async {
@@ -2584,6 +2849,7 @@ final class TallyBackupService {
       return _restoreFromBytesUnlocked(
         bytes,
         sourceFileName: clean,
+        passphrase: passphrase,
         explicitHydrationStore: target,
         protectUnbackedUpLocalDelta: true,
         allowOverwriteWithoutProtection: allowOverwriteWithoutProtection,
@@ -2595,6 +2861,7 @@ final class TallyBackupService {
   /// atomic restore (R5).
   Future<TallyManifest> restoreS3Backup(
     String fileName, {
+    String? passphrase,
     BackupProgressCallback? onProgress,
     bool allowOverwriteWithoutProtection = false,
   }) async {
@@ -2605,6 +2872,7 @@ final class TallyBackupService {
       return _restoreFromBytesUnlocked(
         bytes,
         sourceFileName: clean,
+        passphrase: passphrase,
         explicitHydrationStore: target,
         protectUnbackedUpLocalDelta: true,
         allowOverwriteWithoutProtection: allowOverwriteWithoutProtection,
@@ -2615,6 +2883,7 @@ final class TallyBackupService {
   /// Downloads and restores a historical `.tally` backup from the active cloud target.
   Future<TallyManifest> restoreActiveCloudBackup(
     String fileName, {
+    String? passphrase,
     BackupProgressCallback? onProgress,
     bool allowOverwriteWithoutProtection = false,
   }) async {
@@ -2622,11 +2891,13 @@ final class TallyBackupService {
     return switch (settings.backend) {
       CloudBackendType.s3 => restoreS3Backup(
         fileName,
+        passphrase: passphrase,
         onProgress: onProgress,
         allowOverwriteWithoutProtection: allowOverwriteWithoutProtection,
       ),
       CloudBackendType.webdav => restoreWebDavBackup(
         fileName,
+        passphrase: passphrase,
         onProgress: onProgress,
         allowOverwriteWithoutProtection: allowOverwriteWithoutProtection,
       ),
@@ -4712,6 +4983,14 @@ final class TallyBackupService {
         createdAtMs: nowMs,
         includeAttachments: includeArchiveAttachments,
       );
+      final encConfig = await getBackupEncryptionConfig();
+      final bytesToUpload = encConfig.isActive
+          ? await _encryptArchiveBytesOffloaded(
+              plainZipBytes: archivePack.bytes,
+              passphrase: encConfig.passphrase,
+              createdAtMs: nowMs,
+            )
+          : archivePack.bytes;
       final existingCloudNames = await cloudBackupTarget.listBackups().then(
         (items) => items.map((e) => e.fileName),
         onError: (_) => const <String>[],
@@ -4722,7 +5001,7 @@ final class TallyBackupService {
       );
       final archived = await cloudBackupTarget.writeBackup(
         archiveFileName,
-        archivePack.bytes,
+        bytesToUpload,
       );
       await _recordCompletedBackupState(nowMs);
       return archived.fileName;
@@ -6737,6 +7016,7 @@ final class TallyBackupService {
   Future<TallyManifest> restoreFromBytes(
     Uint8List archiveBytes, {
     String? sourceFileName,
+    String? passphrase,
     bool protectUnbackedUpLocalDelta = true,
     bool allowOverwriteWithoutProtection = false,
     Future<void> Function()? beforeRestoreTransactionForTest,
@@ -6745,6 +7025,7 @@ final class TallyBackupService {
     () => _restoreFromBytesUnlocked(
       archiveBytes,
       sourceFileName: sourceFileName,
+      passphrase: passphrase,
       protectUnbackedUpLocalDelta: protectUnbackedUpLocalDelta,
       allowOverwriteWithoutProtection: allowOverwriteWithoutProtection,
       beforeRestoreTransactionForTest: beforeRestoreTransactionForTest,
@@ -6755,12 +7036,24 @@ final class TallyBackupService {
   Future<TallyManifest> _restoreFromBytesUnlocked(
     Uint8List archiveBytes, {
     String? sourceFileName,
+    String? passphrase,
     CloudSyncObjectStore? explicitHydrationStore,
     bool protectUnbackedUpLocalDelta = true,
     bool allowOverwriteWithoutProtection = false,
     Future<void> Function()? beforeRestoreTransactionForTest,
     void Function()? beforeTransactionCommitForTest,
   }) async {
+    Uint8List effectiveZipBytes = archiveBytes;
+    if (isEncryptedTallyBytes(archiveBytes)) {
+      if (passphrase == null || passphrase.isEmpty) {
+        throw const Failure(FailureCode.authRequired, '此备份受口令保护，请输入备份口令后恢复');
+      }
+      effectiveZipBytes = await _decryptArchiveBytesOffloaded(
+        archiveBytes,
+        passphrase: passphrase,
+      );
+    }
+
     final stagingDir = await LocalDirectoryBackupTarget._runRootIo(
       () => Directory.systemTemp.createTemp('tally_restore_staging_'),
     );
@@ -6769,7 +7062,7 @@ final class TallyBackupService {
     try {
       final stagedStage1 = await LocalDirectoryBackupTarget._runRootIo(
         () async {
-          final zip = ZipArchive.decode(archiveBytes);
+          final zip = ZipArchive.decode(effectiveZipBytes);
           final canonicalStagingRoot = await stagingDir.resolveSymbolicLinks();
           final rawAttEntries = <String, Uint8List>{};
           for (final entry in zip.entries) {
@@ -7561,6 +7854,88 @@ final class TallyBackupService {
       bytes: res.transferableBytes.materialize().asUint8List(),
       manifest: res.manifest,
     );
+  }
+
+  static TransferableTypedData _encryptArchiveStatic(
+    TransferableTypedData plainTransfer,
+    String passphrase,
+    int createdAtMs,
+    String appVersion,
+    int iterations,
+  ) {
+    final encrypted = encryptTallyArchiveBytes(
+      plainZipBytes: plainTransfer.materialize().asUint8List(),
+      passphrase: passphrase,
+      createdAtMs: createdAtMs,
+      appVersion: appVersion,
+      iterations: iterations,
+    );
+    return TransferableTypedData.fromList(<Uint8List>[encrypted]);
+  }
+
+  Future<Uint8List> _encryptArchiveBytesOffloaded({
+    required Uint8List plainZipBytes,
+    required String passphrase,
+    required int createdAtMs,
+  }) async {
+    final ver = appVersion;
+    final iters = backupKdfIterations;
+    final transfer = TransferableTypedData.fromList(<Uint8List>[plainZipBytes]);
+    final res = await LocalDirectoryBackupTarget._runRootIo(
+      () => Isolate.run(
+        () => _encryptArchiveStatic(
+          transfer,
+          passphrase,
+          createdAtMs,
+          ver,
+          iters,
+        ),
+      ),
+    );
+    return res.materialize().asUint8List();
+  }
+
+  static TransferableTypedData _decryptArchiveStatic(
+    TransferableTypedData encTransfer,
+    String passphrase,
+    bool verifyInnerArchive,
+  ) {
+    final plain = decryptTallyArchiveBytes(
+      encryptedBytes: encTransfer.materialize().asUint8List(),
+      passphrase: passphrase,
+    );
+    if (verifyInnerArchive) {
+      unpackAndVerifyTallyArchive(plain);
+    }
+    return TransferableTypedData.fromList(<Uint8List>[plain]);
+  }
+
+  Future<Uint8List> _decryptArchiveBytesOffloaded(
+    Uint8List encryptedBytes, {
+    required String passphrase,
+  }) async {
+    final transfer = TransferableTypedData.fromList(<Uint8List>[
+      encryptedBytes,
+    ]);
+    final res = await LocalDirectoryBackupTarget._runRootIo(
+      () =>
+          Isolate.run(() => _decryptArchiveStatic(transfer, passphrase, false)),
+    );
+    return res.materialize().asUint8List();
+  }
+
+  Future<Uint8List> _decryptAndVerifyArchiveOffloaded(
+    Uint8List encryptedBytes, {
+    required String passphrase,
+  }) async {
+    final transfer = TransferableTypedData.fromList(<Uint8List>[
+      encryptedBytes,
+    ]);
+    final res = await LocalDirectoryBackupTarget._runRootIo(
+      () =>
+          Isolate.run(() => _decryptArchiveStatic(transfer, passphrase, true)),
+    );
+    return res.materialize().asUint8List();
   }
 
   static VerifiedTallyArchive _unpackArchiveStatic(

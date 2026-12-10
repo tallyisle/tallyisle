@@ -3,14 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/adaptive.dart';
 import '../../core/failure.dart';
-import '../../data/backup/tally_backup_service.dart'
-    show isRestoreProtectionArchiveFailure;
 import '../../data/backup/webdav_client.dart';
 import '../../domain/rules/cloud_sync_rules.dart';
 import '../../domain/rules/tally_backup.dart';
 import '../../platform/files.dart';
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
+import 'backup_passphrase_sheet.dart';
 import 'backup_providers.dart';
 import 'post_restore_refresh.dart';
 
@@ -256,47 +255,30 @@ class _BackupHistoryManagementDialogState
   }
 
   Future<void> _handleSingleRestore(BackupFileMetadata item) async {
-    final ok = await confirm(
-      context,
-      title: _isCloud ? '确认从 $_cloudBackendTitle 恢复？' : '确认恢复此本地备份？',
-      message: _isCloud
-          ? '将下载「${item.fileName}」至隔离暂存区完成哈希校验，再原子替换当前数据。'
-          : '将校验「${item.fileName}」完整性并覆盖当前全部账务、便签与配置数据。',
-      ok: '确认恢复',
-    );
-    if (!ok || !mounted) return;
-
-    setState(() {
-      _busy = true;
-      _busyText = _isCloud ? '正在下载并校验远端备份…' : '正在恢复本地备份…';
-    });
     try {
-      final service = await ref.read(tallyBackupServiceProvider.future);
-      TallyManifest manifest;
-      try {
-        manifest = _isCloud
-            ? await service.restoreActiveCloudBackup(item.fileName)
-            : await service.restoreLocalBackup(item.fileName);
-      } catch (e) {
-        if (!isRestoreProtectionArchiveFailure(e) || !mounted) rethrow;
-        final forceOk = await confirm(
-          context,
-          title: '保护包保存失败，仍要强制恢复？',
-          message: '${safeMessage(e)}\n\n如选择“强制覆盖”，当前本机未备份的增量数据将无法找回。',
-          ok: '强制覆盖',
-        );
-        if (!forceOk || !mounted) return;
-        manifest = _isCloud
-            ? await service.restoreActiveCloudBackup(
-                item.fileName,
-                allowOverwriteWithoutProtection: true,
-              )
-            : await service.restoreLocalBackup(
-                item.fileName,
-                allowOverwriteWithoutProtection: true,
-              );
-      }
-      if (!mounted) return;
+      final manifest = await runUnifiedBackupRestoreFlow(
+        context: context,
+        ref: ref,
+        fileName: item.fileName,
+        isCloud: _isCloud,
+        expectedSizeBytes: item.sizeBytes,
+        knownUnencryptedLocalWithManifest:
+            !_isCloud && item.manifest != null && !item.isEncrypted,
+        plainConfirmTitle: _isCloud
+            ? '确认从 $_cloudBackendTitle 恢复？'
+            : '确认恢复此本地备份？',
+        plainConfirmMessage: _isCloud
+            ? '将下载「${item.fileName}」至隔离暂存区完成哈希校验，再原子替换当前数据。'
+            : '将校验「${item.fileName}」完整性并覆盖当前全部账务、便签与配置数据。',
+        onBusyChanged: (busy, {label, transferred = 0, total = 0}) {
+          if (!mounted) return;
+          setState(() {
+            _busy = busy;
+            _busyText = busy ? label : null;
+          });
+        },
+      );
+      if (manifest == null || !mounted) return;
       await invalidateAllAfterDatabaseReplace(ref);
       if (!mounted) return;
       _closeWithOutcome(
@@ -306,13 +288,6 @@ class _BackupHistoryManagementDialogState
       );
     } catch (e) {
       _showSnack(safeMessage(e));
-    } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _busyText = null;
-        });
-      }
     }
   }
 
@@ -806,6 +781,13 @@ class _BackupHistoryManagementDialogState
                                                           children: [
                                                             if (isConflict) ...[
                                                               const ConflictBackupBadge(),
+                                                              const SizedBox(
+                                                                width: 6,
+                                                              ),
+                                                            ],
+                                                            if (item
+                                                                .isEncrypted) ...[
+                                                              const EncryptedBackupBadge(),
                                                               const SizedBox(
                                                                 width: 6,
                                                               ),

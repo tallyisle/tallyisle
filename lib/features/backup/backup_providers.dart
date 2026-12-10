@@ -7,6 +7,7 @@ import '../../data/backup/s3_client.dart';
 import '../../data/backup/tally_backup_service.dart';
 import '../../data/backup/webdav_client.dart';
 import '../../domain/rules/cloud_sync_rules.dart';
+import '../../domain/rules/tally_backup_crypto.dart';
 import '../../platform/files.dart';
 import '../reminder/reminder_providers.dart';
 
@@ -65,6 +66,13 @@ final localAutoBackupPolicyProvider = StreamProvider<LocalAutoBackupPolicy>((
 ) async* {
   final service = await ref.watch(tallyBackupServiceProvider.future);
   yield* service.watchLocalAutoBackupPolicy();
+});
+
+final backupEncryptionStatusProvider = StreamProvider<BackupEncryptionStatus>((
+  ref,
+) async* {
+  final service = await ref.watch(tallyBackupServiceProvider.future);
+  yield* service.watchBackupEncryptionStatus();
 });
 
 final externalBackupDirBindingProvider =

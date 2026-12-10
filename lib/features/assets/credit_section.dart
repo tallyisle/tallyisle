@@ -417,43 +417,28 @@ class _CreditSectionState extends ConsumerState<CreditSection> {
     required DateTime today,
   }) {
     if (_userToggledPeriods) return _expandedPeriods;
-    if (selectedYear != today.year) return const <int>{};
     final active = currentCreditPeriodForToday(creditInfo: info, today: today);
-    if (active.year == selectedYear) {
-      final activeItem = statements
-          .where((s) => s.period.periodIndex == active.periodIndex)
-          .firstOrNull;
-      final activeIsEmpty =
-          activeItem != null &&
-          activeItem.billCount == 0 &&
-          activeItem.statementAmount == BigInt.zero;
-      if (activeIsEmpty) {
-        final latestNonEmpty = visible
-            .where(
-              (s) =>
-                  s.period.periodIndex < active.periodIndex &&
-                  (s.billCount > 0 || s.statementAmount > BigInt.zero),
-            )
-            .firstOrNull;
-        if (latestNonEmpty != null) {
-          return <int>{latestNonEmpty.period.periodIndex};
-        }
-      }
-      return <int>{active.periodIndex};
-    }
-    final latestNonEmpty = visible
-        .where((s) => s.billCount > 0 || s.statementAmount > BigInt.zero)
+    if (selectedYear != active.year) return const <int>{};
+    final activeItem = statements
+        .where((s) => s.period.periodIndex == active.periodIndex)
         .firstOrNull;
-    if (latestNonEmpty != null) {
-      return <int>{latestNonEmpty.period.periodIndex};
+    final activeIsEmpty =
+        activeItem != null &&
+        activeItem.billCount == 0 &&
+        activeItem.statementAmount == BigInt.zero;
+    if (activeIsEmpty) {
+      final latestNonEmpty = visible
+          .where(
+            (s) =>
+                s.period.periodIndex < active.periodIndex &&
+                (s.billCount > 0 || s.statementAmount > BigInt.zero),
+          )
+          .firstOrNull;
+      if (latestNonEmpty != null) {
+        return <int>{latestNonEmpty.period.periodIndex};
+      }
     }
-    if (visible.isNotEmpty) {
-      return <int>{visible.first.period.periodIndex};
-    }
-    if (statements.isNotEmpty) {
-      return <int>{statements.first.period.periodIndex};
-    }
-    return const <int>{};
+    return <int>{active.periodIndex};
   }
 
   void _togglePeriod(int periodIndex, Set<int> currentEffective) {

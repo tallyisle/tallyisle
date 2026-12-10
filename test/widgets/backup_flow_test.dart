@@ -16,7 +16,9 @@ import 'package:tallyisle/data/backup/webdav_client.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/reminder/reminder_service.dart';
 import 'package:tallyisle/domain/rules/cloud_sync_rules.dart';
+import 'package:tallyisle/domain/rules/tally_backup_crypto.dart';
 import 'package:tallyisle/features/backup/backup_page.dart';
+import 'package:tallyisle/features/backup/backup_passphrase_sheet.dart';
 import 'package:tallyisle/features/backup/backup_providers.dart';
 import 'package:tallyisle/features/backup/mobile_sync_backup_quick_sheet.dart';
 import 'package:tallyisle/features/backup/s3_config_page.dart';
@@ -31,6 +33,7 @@ final class _WidgetTestWebDavServer {
 
   final HttpServer _server;
   final Map<String, Uint8List> files = <String, Uint8List>{};
+  final Map<String, int> getCountsByPath = <String, int>{};
   final Set<String> collections = <String>{'/dav'};
 
   String get baseUrl => 'http://127.0.0.1:${_server.port}/dav';
@@ -122,6 +125,7 @@ final class _WidgetTestWebDavServer {
         if (data == null) {
           req.response.statusCode = HttpStatus.notFound;
         } else {
+          getCountsByPath[path] = (getCountsByPath[path] ?? 0) + 1;
           req.response.statusCode = HttpStatus.ok;
           req.response.contentLength = data.length;
           req.response.add(data);
@@ -1401,6 +1405,590 @@ void main() {
       }
 
       await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'BackupEncryptionSubPage lifecycle, 口令加密 status pill, 已加密 badge, local/import/WebDAV single-GET passphrase retry restore, reset & disable',
+    (tester) async {
+      HttpOverrides.global = null;
+      late final AppDatabase db;
+      await tester.runAsync(() async {
+        db = AppDatabase(NativeDatabase.memory());
+      });
+      final scheduler = InMemoryReminderScheduler();
+      final tempRoot = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('tally_widget_enc_flow_'),
+      ))!;
+      final server = (await tester.runAsync(_WidgetTestWebDavServer.start))!;
+
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox());
+        await scheduler.dispose();
+        await tester.runAsync(server.close);
+        await tester.runAsync(db.close);
+        await tester.runAsync(() async {
+          if (await tempRoot.exists()) {
+            await tempRoot.delete(recursive: true);
+          }
+        });
+      });
+
+      final localDir = Directory(p.join(tempRoot.path, 'local'));
+      final attDir = Directory(p.join(tempRoot.path, 'att'));
+
+      await tester.runAsync(() async {
+        await db
+            .into(db.notes)
+            .insert(
+              NotesCompanion.insert(
+                title: const Value('口令加密便签'),
+                content: '受保护的核心账本数据',
+                createTime: 5000,
+                updateTime: 5000,
+              ),
+            );
+        final svc = TallyBackupService(
+          db,
+          reminderService: ReminderService(db, scheduler: scheduler),
+          localBackupsDirectoryProvider: () async => localDir,
+          attachmentsDirectoryProvider: () async => attDir,
+        );
+        await svc.saveWebDavConfig(
+          WebDavConfig(
+            serverUrl: server.baseUrl,
+            username: 'dav_user',
+            password: 'dav_password',
+            remoteDirectory: '/TallyEnc',
+            keepCount: 20,
+          ),
+        );
+        await svc.setCloudBackend(CloudBackendType.webdav);
+        server.collections.add('/dav/TallyEnc');
+      });
+
+      Uint8List? exportedBytes;
+      Uint8List? pickedImportBytes;
+      final fakeFileAccess = FileAccess(
+        onSaveBytes: (_, bytes, _) async {
+          exportedBytes = Uint8List.fromList(bytes);
+        },
+        onPickBytes: (_) async =>
+            SelectedBytes('external_encrypted.tally', pickedImportBytes!),
+      );
+
+      await tester.pumpWidget(
+        buildApp(
+          db: db,
+          localDir: localDir,
+          attDir: attDir,
+          fileAccess: fakeFileAccess,
+          scheduler: scheduler,
+        ),
+      );
+      await settle(tester);
+
+      // 1. Default unencrypted state: no `口令加密` pill on backup_status_strip
+      expect(
+        find.byKey(const Key('backup_encryption_status_pill')),
+        findsNothing,
+      );
+
+      // Open strategy sheet -> Section 1 has `backup_encryption_selector` (`已关闭`)
+      await tester.tap(
+        find.byKey(const Key('backup_open_strategy_sheet_button')),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('backup_strategy_sheet')), findsOneWidget);
+      expect(
+        find.byKey(const Key('backup_encryption_selector')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('backup_encryption_selector')),
+          matching: find.text('已关闭'),
+        ),
+        findsOneWidget,
+      );
+
+      // Push inline BackupEncryptionSubPage (zero stacked modals!)
+      await tester.tap(find.byKey(const Key('backup_encryption_selector')));
+      await settle(tester);
+      expect(
+        find.byKey(const Key('backup_encryption_form_subpage')),
+        findsOneWidget,
+      );
+      expect(
+        find.byType(Dialog).evaluate().length +
+            find.byType(BottomSheet).evaluate().length,
+        1,
+      );
+
+      // Save button is disabled before acknowledging local-only risk checkbox
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const Key('backup_encryption_save_button')),
+            )
+            .onPressed,
+        isNull,
+      );
+
+      await tester.tap(find.byKey(const Key('backup_encryption_ack_row')));
+      await settle(tester);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const Key('backup_encryption_save_button')),
+            )
+            .onPressed,
+        isNotNull,
+      );
+
+      // Validation checks: < 6 chars, leading/trailing spaces, mismatch
+      await tester.enterText(
+        find.byKey(const Key('backup_passphrase_input')),
+        '12345',
+      );
+      await tester.enterText(
+        find.byKey(const Key('backup_passphrase_confirm_input')),
+        '12345',
+      );
+      await tester.tap(find.byKey(const Key('backup_encryption_save_button')));
+      await settle(tester);
+      expect(find.text('口令长度需不少于 6 位'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('backup_passphrase_input')),
+        ' MySecret99! ',
+      );
+      await tester.enterText(
+        find.byKey(const Key('backup_passphrase_confirm_input')),
+        ' MySecret99! ',
+      );
+      await tester.tap(find.byKey(const Key('backup_encryption_save_button')));
+      await settle(tester);
+      expect(find.text('口令首尾请勿包含空格'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('backup_passphrase_input')),
+        'MySecret99!',
+      );
+      await tester.enterText(
+        find.byKey(const Key('backup_passphrase_confirm_input')),
+        'MySecret88!',
+      );
+      await tester.tap(find.byKey(const Key('backup_encryption_save_button')));
+      await settle(tester);
+      expect(find.text('两次输入的口令不一致'), findsOneWidget);
+
+      // Valid matching passphrase -> saves & pops back to strategy root
+      await tester.enterText(
+        find.byKey(const Key('backup_passphrase_confirm_input')),
+        'MySecret99!',
+      );
+      await tester.tap(find.byKey(const Key('backup_encryption_save_button')));
+      await settle(tester);
+      expect(
+        find.byKey(const Key('backup_encryption_form_subpage')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('backup_encryption_selector')),
+          matching: find.text('已开启'),
+        ),
+        findsOneWidget,
+      );
+
+      // Re-enter BackupEncryptionSubPage -> summary state NEVER echoes passphrase!
+      await tester.tap(find.byKey(const Key('backup_encryption_selector')));
+      await settle(tester);
+      expect(
+        find.byKey(const Key('backup_encryption_summary_subpage')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('MySecret99!'), findsNothing);
+      await tester.tap(find.byKey(kTallyInlineBackButtonKey));
+      await settle(tester);
+
+      // Close strategy sheet -> `口令加密` pill appears on backup_status_strip
+      Navigator.of(
+        tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+      ).pop();
+      await settle(tester);
+      expect(
+        find.byKey(const Key('backup_encryption_status_pill')),
+        findsOneWidget,
+      );
+      expect(find.text('口令加密'), findsOneWidget);
+
+      // 2. Create local backup, export file, and upload WebDAV cloud backup -> all encrypted!
+      final createLocalBtn = find.byKey(
+        const Key('local_backup_create_button'),
+      );
+      await tester.ensureVisible(createLocalBtn);
+      await settle(tester);
+      await tester.tap(createLocalBtn);
+      await settle(tester);
+      expect(find.byType(EncryptedBackupBadge), findsOneWidget);
+      expect(find.text('已加密'), findsOneWidget);
+
+      final exportBtn = find.byKey(const Key('local_backup_export_button'));
+      await tester.ensureVisible(exportBtn);
+      await settle(tester);
+      await tester.tap(exportBtn);
+      await settle(tester);
+      expect(exportedBytes, isNotNull);
+      expect(isEncryptedTallyBytes(exportedBytes!), isTrue);
+      pickedImportBytes = exportedBytes;
+
+      final webdavUploadBtn = find.byKey(const Key('webdav_backup_now_button'));
+      await tester.ensureVisible(webdavUploadBtn);
+      await settle(tester);
+      await tester.tap(webdavUploadBtn);
+      await settle(tester);
+      expect(server.files, hasLength(1));
+      final remotePath = server.files.keys.single;
+      final remoteFileName = p.posix.basename(remotePath);
+      expect(isEncryptedTallyBytes(server.files[remotePath]!), isTrue);
+
+      // 3. Reset passphrase directly without asking for old passphrase -> 'NewPass2027#'
+      await tester.ensureVisible(
+        find.byKey(const Key('backup_open_strategy_sheet_button')),
+      );
+      await settle(tester);
+      await tester.tap(
+        find.byKey(const Key('backup_open_strategy_sheet_button')),
+      );
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('backup_encryption_selector')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('backup_encryption_reset_row')));
+      await settle(tester);
+      expect(find.text('新备份口令'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const Key('backup_passphrase_input')),
+        'NewPass2027#',
+      );
+      await tester.enterText(
+        find.byKey(const Key('backup_passphrase_confirm_input')),
+        'NewPass2027#',
+      );
+      await tester.tap(find.byKey(const Key('backup_encryption_ack_row')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('backup_encryption_save_button')));
+      await settle(tester);
+      Navigator.of(
+        tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+      ).pop();
+      await settle(tester);
+
+      // 4. Wipe DB notes -> restore local encrypted item (created with 'MySecret99!'):
+      // Entering new passphrase fails inline while keeping sheet open; original passphrase succeeds!
+      await tester.runAsync(() => db.delete(db.notes).go());
+      expect(await tester.runAsync(() => db.select(db.notes).get()), isEmpty);
+
+      final localRestoreBtn = find.widgetWithText(TextButton, '恢复').first;
+      await tester.ensureVisible(localRestoreBtn);
+      await settle(tester);
+      await tester.tap(localRestoreBtn);
+      await settle(tester);
+
+      expect(
+        find.byKey(const Key('encrypted_backup_passphrase_sheet')),
+        findsOneWidget,
+      );
+      expect(find.text('解锁并恢复备份'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('restore_passphrase_input')),
+        'NewPass2027#',
+      );
+      await tester.tap(
+        find.byKey(const Key('restore_passphrase_submit_button')),
+      );
+      await settle(tester);
+      // Sheet stays open with exact inline error and DB remains untouched
+      expect(
+        find.byKey(const Key('encrypted_backup_passphrase_sheet')),
+        findsOneWidget,
+      );
+      expect(find.text('口令不正确，请检查后重试'), findsOneWidget);
+      expect(await tester.runAsync(() => db.select(db.notes).get()), isEmpty);
+
+      await tester.enterText(
+        find.byKey(const Key('restore_passphrase_input')),
+        'MySecret99!',
+      );
+      await tester.tap(
+        find.byKey(const Key('restore_passphrase_submit_button')),
+      );
+      await settle(tester);
+      expect(
+        find.byKey(const Key('encrypted_backup_passphrase_sheet')),
+        findsNothing,
+      );
+      final afterLocalRestore = await tester.runAsync(
+        () => db.select(db.notes).get(),
+      );
+      expect(afterLocalRestore, hasLength(1));
+      expect(afterLocalRestore!.single.content, '受保护的核心账本数据');
+
+      // 5. External file import (`导入恢复`) with encrypted `.tally`
+      await tester.runAsync(() => db.delete(db.notes).go());
+      final importBtn = find.byKey(const Key('local_backup_import_button'));
+      await tester.ensureVisible(importBtn);
+      await settle(tester);
+      await tester.tap(importBtn);
+      await settle(tester);
+      expect(
+        find.byKey(const Key('encrypted_backup_passphrase_sheet')),
+        findsOneWidget,
+      );
+      await tester.enterText(
+        find.byKey(const Key('restore_passphrase_input')),
+        'MySecret99!',
+      );
+      await tester.tap(
+        find.byKey(const Key('restore_passphrase_submit_button')),
+      );
+      await settle(tester);
+      expect(
+        await tester.runAsync(() => db.select(db.notes).get()),
+        hasLength(1),
+      );
+
+      // 6. WebDAV cloud encrypted restore: wrong passphrase -> inline retry -> right passphrase
+      // MUST perform strictly ONE HTTP GET download!
+      await tester.runAsync(() => db.delete(db.notes).go());
+      server.getCountsByPath.clear();
+
+      final cloudRestoreBtn = find.byKey(Key('webdav_restore_$remoteFileName'));
+      await tester.ensureVisible(cloudRestoreBtn);
+      await settle(tester);
+      await tester.tap(cloudRestoreBtn);
+      await settle(tester);
+      expect(find.text('确认从 WebDAV 恢复？'), findsOneWidget);
+      await tester.tap(find.text('确认恢复'));
+      await settle(tester);
+
+      expect(
+        find.byKey(const Key('encrypted_backup_passphrase_sheet')),
+        findsOneWidget,
+      );
+      expect(server.getCountsByPath[remotePath], 1);
+
+      // Wrong attempt 1 -> zero extra HTTP GET!
+      await tester.enterText(
+        find.byKey(const Key('restore_passphrase_input')),
+        'wrong-pass-attempt',
+      );
+      await tester.tap(
+        find.byKey(const Key('restore_passphrase_submit_button')),
+      );
+      await settle(tester);
+      expect(find.text('口令不正确，请检查后重试'), findsOneWidget);
+      expect(server.getCountsByPath[remotePath], 1);
+
+      // Correct attempt 2 -> restores without re-downloading!
+      await tester.enterText(
+        find.byKey(const Key('restore_passphrase_input')),
+        'MySecret99!',
+      );
+      await tester.tap(
+        find.byKey(const Key('restore_passphrase_submit_button')),
+      );
+      await settle(tester);
+      expect(server.getCountsByPath[remotePath], 1);
+      expect(
+        await tester.runAsync(() => db.select(db.notes).get()),
+        hasLength(1),
+      );
+
+      // 7. Confirmed disable removes status pill while keeping old encrypted archive restorable
+      await tester.ensureVisible(
+        find.byKey(const Key('backup_open_strategy_sheet_button')),
+      );
+      await settle(tester);
+      await tester.tap(
+        find.byKey(const Key('backup_open_strategy_sheet_button')),
+      );
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('backup_encryption_selector')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('backup_encryption_disable_row')));
+      await settle(tester);
+      expect(find.text('关闭备份口令加密？'), findsOneWidget);
+      await tester.tap(find.text('确认关闭'));
+      await settle(tester);
+      Navigator.of(
+        tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+      ).pop();
+      await settle(tester);
+      expect(
+        find.byKey(const Key('backup_encryption_status_pill')),
+        findsNothing,
+      );
+      expect(find.byType(EncryptedBackupBadge), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'BackupEncryptionSubPage and EncryptedBackupPassphraseSheet have zero overflow, zero Divider, and proper mobile/desktop chrome across 360x640 @ 1.2x/1.35x and 1280x800 / 420x600',
+    (tester) async {
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      tester.view.devicePixelRatio = 1.0;
+
+      late final AppDatabase db;
+      await tester.runAsync(() async {
+        db = AppDatabase(NativeDatabase.memory());
+      });
+      final scheduler = InMemoryReminderScheduler();
+      final tempRoot = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('tally_widget_enc_geom_'),
+      ))!;
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox());
+        await scheduler.dispose();
+        await tester.runAsync(db.close);
+        await tester.runAsync(() async {
+          if (await tempRoot.exists()) {
+            await tempRoot.delete(recursive: true);
+          }
+        });
+      });
+
+      final localDir = Directory(p.join(tempRoot.path, 'local'));
+      final attDir = Directory(p.join(tempRoot.path, 'att'));
+      await tester.runAsync(() async {
+        final svc = TallyBackupService(
+          db,
+          reminderService: ReminderService(db, scheduler: scheduler),
+          localBackupsDirectoryProvider: () async => localDir,
+          attachmentsDirectoryProvider: () async => attDir,
+        );
+        await svc.enableOrUpdateBackupEncryption('GeomSecret2026!');
+        await svc.createLocalBackup(
+          customFileName: 'backup_20261210_180000.tally',
+        );
+      });
+
+      final probes = <({Size size, bool isDesktop, double scale})>[
+        (size: const Size(360, 640), isDesktop: false, scale: 1.2),
+        (size: const Size(360, 640), isDesktop: false, scale: 1.35),
+        (size: const Size(1280, 800), isDesktop: true, scale: 1.0),
+        (size: const Size(420, 600), isDesktop: true, scale: 1.0),
+      ];
+
+      for (final probe in probes) {
+        tester.view.physicalSize = probe.size;
+        await tester.pumpWidget(
+          ProviderScope(
+            key: ValueKey<String>(
+              'enc_geom_${probe.size.width}x${probe.size.height}_${probe.scale}_${probe.isDesktop}',
+            ),
+            retry: (_, _) => null,
+            overrides: [
+              desktopModeOverrideProvider.overrideWithValue(probe.isDesktop),
+              databaseProvider.overrideWith((ref) async => db),
+              reminderSchedulerProvider.overrideWithValue(scheduler),
+              backupFileAccessProvider.overrideWithValue(const FileAccess()),
+              backupLocalDirectoryOverrideProvider.overrideWithValue(
+                () async => localDir,
+              ),
+              backupAttachmentsDirectoryOverrideProvider.overrideWithValue(
+                () async => attDir,
+              ),
+            ],
+            child: DesktopAdaptiveScope(
+              isDesktop: probe.isDesktop,
+              child: MediaQuery(
+                data: MediaQueryData(
+                  size: probe.size,
+                  textScaler: TextScaler.linear(probe.scale),
+                ),
+                child: const MaterialApp(home: BackupPage()),
+              ),
+            ),
+          ),
+        );
+        await settle(tester);
+        expect(tester.takeException(), isNull, reason: 'BackupPage @ $probe');
+        expect(find.byType(Divider), findsNothing);
+
+        // 1. Open strategy sheet -> BackupEncryptionSubPage (summary + reset form)
+        await tester.tap(
+          find.byKey(const Key('backup_open_strategy_sheet_button')),
+        );
+        await settle(tester);
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'Strategy root @ $probe',
+        );
+        await tester.tap(find.byKey(const Key('backup_encryption_selector')));
+        await settle(tester);
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'Encryption summary @ $probe',
+        );
+        expect(find.byType(Divider), findsNothing);
+
+        await tester.tap(find.byKey(const Key('backup_encryption_reset_row')));
+        await settle(tester);
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'Encryption reset form @ $probe',
+        );
+        expect(find.byType(Divider), findsNothing);
+        Navigator.of(
+          tester.element(find.byKey(const Key('backup_strategy_sheet'))),
+        ).pop();
+        await settle(tester);
+
+        // 2. Open EncryptedBackupPassphraseSheet via local encrypted restore button
+        final restoreBtn = find.widgetWithText(TextButton, '恢复').first;
+        await tester.ensureVisible(restoreBtn);
+        await settle(tester);
+        await tester.tap(restoreBtn);
+        await settle(tester);
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'Passphrase sheet @ $probe',
+        );
+        expect(
+          find.byKey(const Key('encrypted_backup_passphrase_sheet')),
+          findsOneWidget,
+        );
+        expect(find.byType(Divider), findsNothing);
+
+        if (probe.isDesktop) {
+          expect(find.byType(CloseButton), findsOneWidget);
+        } else {
+          expect(find.byType(CloseButton), findsNothing);
+        }
+
+        await tester.tap(
+          find.byKey(const Key('restore_passphrase_cancel_button')),
+        );
+        await settle(tester);
+      }
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
     },
   );
 }

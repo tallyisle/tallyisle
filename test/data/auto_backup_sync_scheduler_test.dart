@@ -22,6 +22,7 @@ import 'package:tallyisle/domain/rules/cloud_sync_rules.dart';
 import 'package:tallyisle/domain/rules/s3_sigv4_rules.dart';
 import 'package:tallyisle/domain/rules/smart_bill_nlp_rules.dart';
 import 'package:tallyisle/domain/rules/tally_backup.dart';
+import 'package:tallyisle/domain/rules/tally_backup_crypto.dart';
 import 'package:tallyisle/platform/auto_bill_bridge.dart';
 import 'package:tallyisle/platform/notifications.dart';
 
@@ -1270,6 +1271,177 @@ void main() {
         expect(secondProbe?.status, CloudSyncStatus.pushed);
         expect(secondProbe?.revision, 2);
         expect(await service.getLastCloudScheduleCheckAtMs(), now);
+      },
+    );
+
+    test(
+      'encrypts scheduler idle/exit local auto-backups and S3 cloud archive backups with TALLYENC while keeping S3 sync/revisions/* plain v1 .tally',
+      () async {
+        final s3 = await _SchedulerSigV4S3Server.start();
+        addTearDown(s3.close);
+
+        final tempRoot = await Directory.systemTemp.createTemp(
+          'scheduler_enc_isolation_',
+        );
+        addTearDown(() async {
+          if (await tempRoot.exists()) await tempRoot.delete(recursive: true);
+        });
+
+        var now = 1795500000000;
+        final db = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
+        addTearDown(db.close);
+
+        final service = TallyBackupService(
+          db,
+          reminderService: ReminderService(
+            db,
+            scheduler: InMemoryReminderScheduler(),
+          ),
+          localBackupsDirectoryProvider: () async =>
+              Directory(p.join(tempRoot.path, 'local_bk')),
+          attachmentsDirectoryProvider: () async =>
+              Directory(p.join(tempRoot.path, 'att')),
+        );
+
+        await db.select(db.accountBooks).get();
+        await service.saveS3Config(s3.buildConfig());
+        await service.setCloudBackend(CloudBackendType.s3);
+        await service.setAutoArchiveBackupEnabled(false);
+
+        const schedPass = 'Scheduler-S3-Pass-2026';
+        await service.enableOrUpdateBackupEncryption(schedPass);
+
+        await service.updateCloudSyncTriggers(syncOnIdle: true, idleMinutes: 1);
+        await service.saveLocalAutoBackupPolicy(
+          const LocalAutoBackupPolicy(
+            backupOnIdle: true,
+            idleMinutes: 1,
+            keepCount: 5,
+          ),
+        );
+
+        final cloudOutcomes = <CloudSyncOutcome>[];
+        final localCreated = <BackupFileMetadata>[];
+        final scheduler = BackupSyncScheduler(
+          service: service,
+          nowMs: () => now,
+          onCloudSyncOutcome: cloudOutcomes.add,
+          onLocalBackupCreated: localCreated.add,
+          idleTimerDurationBuilder: (_) => const Duration(milliseconds: 90),
+        );
+        addTearDown(scheduler.dispose);
+        await scheduler.start();
+
+        final ledger = LedgerService(db);
+        now += 2000;
+        await ledger.saveRecord(
+          commandId: 'enc-idle-rec-1',
+          draft: RecordDraft(
+            bookId: 1,
+            type: RecordType.expense,
+            money: Money.parse('36.80'),
+            recordTime: now,
+            categoryId: 1,
+            remark: '加密静置自动备份与免密云同步',
+          ),
+        );
+
+        await _waitUntil(
+          () =>
+              cloudOutcomes.isNotEmpty &&
+              localCreated.isNotEmpty &&
+              !service.isSyncInProgress &&
+              !db.isBackupOrExternalWriteInFlight,
+          reason: 'Expected idle S3 sync push and encrypted local auto-backup',
+        );
+
+        // Local idle auto-backup is TALLYENC encrypted
+        expect(localCreated.single.isEncrypted, isTrue);
+        final idleLocalBytes = await service.readLocalBackupBytes(
+          localCreated.single.fileName,
+        );
+        expect(isEncryptedTallyBytes(idleLocalBytes), isTrue);
+        final decryptedIdleZip = decryptTallyArchiveBytes(
+          encryptedBytes: idleLocalBytes,
+          passphrase: schedPass,
+        );
+        expect(
+          unpackAndVerifyTallyArchive(decryptedIdleZip).manifest.recordCount,
+          1,
+        );
+
+        // S3 sync revision `sync/revisions/db_r1_*.tally` is strictly UNENCRYPTED!
+        final r1Keys = s3.objects.keys
+            .where((k) => k.startsWith('TallyIsle/sync/revisions/db_r1'))
+            .toList();
+        expect(r1Keys, hasLength(1));
+        expect(isEncryptedTallyBytes(s3.objects[r1Keys.single]!), isFalse);
+
+        // Mobile exit (`onAppPaused`) also emits encrypted local backup + plain S3 sync revision r2
+        await service.saveLocalAutoBackupPolicy(
+          const LocalAutoBackupPolicy(backupOnExit: true, keepCount: 5),
+        );
+        await service.updateCloudSyncTriggers(
+          syncOnIdle: false,
+          syncOnExit: true,
+        );
+        now += 5000;
+        await ledger.saveRecord(
+          commandId: 'enc-exit-rec-2',
+          draft: RecordDraft(
+            bookId: 1,
+            type: RecordType.expense,
+            money: Money.parse('18.20'),
+            recordTime: now,
+            categoryId: 1,
+            remark: '退出自动加密备份',
+          ),
+        );
+        await scheduler.onAppPaused();
+
+        final localAfterPause = await service.listLocalBackups();
+        expect(localAfterPause, hasLength(2));
+        for (final meta in localAfterPause) {
+          expect(meta.isEncrypted, isTrue);
+          expect(
+            isEncryptedTallyBytes(
+              await service.readLocalBackupBytes(meta.fileName),
+            ),
+            isTrue,
+          );
+        }
+        final r2Keys = s3.objects.keys
+            .where((k) => k.startsWith('TallyIsle/sync/revisions/db_r2'))
+            .toList();
+        expect(r2Keys, hasLength(1));
+        expect(isEncryptedTallyBytes(s3.objects[r2Keys.single]!), isFalse);
+
+        // Manual S3 cloud historical archive upload & single-download memory-verified restore
+        final s3Meta = await service.uploadBackupToS3(
+          customFileName: 'backup_20261208_150000.tally',
+        );
+        expect(s3Meta.isEncrypted, isTrue);
+        final s3ObjBytes =
+            s3.objects['TallyIsle/backup_20261208_150000.tally']!;
+        expect(isEncryptedTallyBytes(s3ObjBytes), isTrue);
+
+        await db.delete(db.records).go();
+        expect(await db.select(db.records).get(), isEmpty);
+
+        s3.getCountsByKey.clear();
+        final downloadedS3 = await service.downloadActiveCloudBackupBytes(
+          s3Meta.fileName,
+        );
+        final verifiedS3Plain = await service.decryptAndVerifyBackupBytes(
+          downloadedS3,
+          passphrase: schedPass,
+        );
+        await service.restoreDownloadedCloudBackupBytes(
+          verifiedS3Plain,
+          sourceFileName: s3Meta.fileName,
+        );
+        expect(s3.getCountsByKey['TallyIsle/backup_20261208_150000.tally'], 1);
+        expect(await db.select(db.records).get(), hasLength(2));
       },
     );
   });

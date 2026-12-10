@@ -7,6 +7,7 @@ import '../../core/failure.dart';
 import '../../domain/rules/cloud_sync_rules.dart';
 import '../../domain/rules/s3_sigv4_rules.dart';
 import '../../domain/rules/tally_backup.dart';
+import '../../domain/rules/tally_backup_crypto.dart';
 import '../../platform/files.dart';
 import 's3_client.dart';
 
@@ -20,12 +21,14 @@ final class BackupFileMetadata {
     required this.sizeBytes,
     required this.modifiedAtMs,
     this.manifest,
+    this.isEncrypted = false,
   });
 
   final String fileName;
   final int sizeBytes;
   final int modifiedAtMs;
   final TallyManifest? manifest;
+  final bool isEncrypted;
 
   BackupRetentionItem toRetentionItem() =>
       BackupRetentionItem(fileName: fileName, modifiedAtMs: modifiedAtMs);
@@ -895,6 +898,7 @@ final class WebDavClient {
       fileName: cleanName,
       sizeBytes: bytes.length,
       modifiedAtMs: ts,
+      isEncrypted: isEncryptedTallyBytes(bytes),
     );
   });
 

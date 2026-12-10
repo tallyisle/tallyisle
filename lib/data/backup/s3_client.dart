@@ -7,6 +7,7 @@ import '../../core/failure.dart';
 import '../../domain/rules/cloud_sync_rules.dart';
 import '../../domain/rules/s3_sigv4_rules.dart';
 import '../../domain/rules/tally_backup.dart';
+import '../../domain/rules/tally_backup_crypto.dart';
 import '../../platform/files.dart';
 import 'webdav_client.dart';
 
@@ -1251,6 +1252,7 @@ final class S3BackupTarget implements BackupTarget, CloudSyncObjectStore {
       fileName: cleanName,
       sizeBytes: bytes.length,
       modifiedAtMs: ts,
+      isEncrypted: isEncryptedTallyBytes(bytes),
     );
   }
 
