@@ -1,15 +1,10 @@
 import 'package:drift/drift.dart';
 
-import '../../core/failure.dart';
-import '../../domain/ledger/effects.dart' show effectiveReimburseAssetId;
-import '../../domain/ledger/record_extra.dart';
 import '../../domain/model/codes.dart';
-import '../../domain/rules/asset_overview.dart'
-    show RateTable, normalizeCurrency;
-import '../../domain/rules/currency_rates.dart' show baseCurrency;
+import '../../domain/rules/asset_overview.dart' show RateTable;
 import '../../domain/rules/income_expense.dart';
+import '../../domain/rules/search_filter_rules.dart';
 import '../db/database.dart';
-import 'ledger_queries.dart';
 
 /// Escapes special pattern characters (`\`, `%`, `_`) for SQLite `LIKE ... ESCAPE '\'`.
 String escapeSqlLike(String input) {
@@ -22,7 +17,8 @@ String escapeSqlLike(String input) {
 /// Filter criteria for bill search (docs/modules/stats-overview-and-search.md R3, R4).
 final class SearchFilter {
   const SearchFilter({
-    required this.bookId,
+    this.bookId,
+    this.bookIds,
     this.startMs,
     this.endMs,
     this.type,
@@ -36,7 +32,14 @@ final class SearchFilter {
     this.offset = 0,
   });
 
-  final int bookId;
+  /// Optional single account book ID (backward-compatible shorthand).
+  /// Ignored when [bookIds] is non-null; when both [bookId] and [bookIds] are
+  /// `null`, the query spans all account books.
+  final int? bookId;
+
+  /// Optional set of account book IDs. When non-null, matches
+  /// `account_book_id IN (bookIds)` (an empty set matches no records).
+  final Set<int>? bookIds;
   final int? startMs;
   final int? endMs;
 
@@ -81,6 +84,9 @@ final class SearchFilter {
 
   SearchFilter copyWith({
     int? bookId,
+    bool clearBookId = false,
+    Set<int>? bookIds,
+    bool clearBookIds = false,
     int? startMs,
     bool clearStartMs = false,
     int? endMs,
@@ -103,7 +109,8 @@ final class SearchFilter {
     int? offset,
   }) {
     return SearchFilter(
-      bookId: bookId ?? this.bookId,
+      bookId: clearBookId ? null : (bookId ?? this.bookId),
+      bookIds: clearBookIds ? null : (bookIds ?? this.bookIds),
       startMs: clearStartMs ? null : (startMs ?? this.startMs),
       endMs: clearEndMs ? null : (endMs ?? this.endMs),
       type: clearType ? null : (type ?? this.type),
@@ -128,6 +135,7 @@ final class SearchFilter {
       other is SearchFilter &&
           runtimeType == other.runtimeType &&
           bookId == other.bookId &&
+          _setEquals(bookIds, other.bookIds) &&
           startMs == other.startMs &&
           endMs == other.endMs &&
           type == other.type &&
@@ -143,6 +151,7 @@ final class SearchFilter {
   @override
   int get hashCode => Object.hash(
     bookId,
+    bookIds == null ? null : Object.hashAllUnordered(bookIds!),
     startMs,
     endMs,
     type,
@@ -174,8 +183,16 @@ final class SearchQueries {
   }) {
     final query = db.select(db.records);
     query.where((t) {
-      Expression<bool> predicate =
-          t.accountBookId.equals(filter.bookId) & t.type.equals(15).not();
+      Expression<bool> predicate = t.type.equals(15).not();
+      if (filter.bookIds != null) {
+        if (filter.bookIds!.isEmpty) {
+          predicate = predicate & const Constant(false);
+        } else {
+          predicate = predicate & t.accountBookId.isIn(filter.bookIds!);
+        }
+      } else if (filter.bookId != null) {
+        predicate = predicate & t.accountBookId.equals(filter.bookId!);
+      }
 
       if (filter.startMs != null) {
         predicate =
@@ -241,42 +258,23 @@ final class SearchQueries {
     return query;
   }
 
-  static BigInt _baseAbsoluteMinor(
-    LedgerRecord r,
-    Map<int, Asset> assetsById,
-    RateTable rates,
-  ) {
-    try {
-      final snap = RecordExtra.parse(r.extraInfo).currency;
-      if (snap != null && snap.isValid) {
-        if (snap.baseAmount != null) {
-          return snap.baseAmount!.abs();
-        }
-        final code =
-            normalizeCurrency(snap.assetCode) ??
-            normalizeCurrency(snap.sourceCode) ??
-            baseCurrency;
-        final rawMinor = (snap.assetNet ?? r.moneyMinor).abs();
-        return rates.convert(rawMinor, code, baseCurrency).abs();
-      }
-    } on Failure {
-      // Fall back to account currency below if `extra_info` is unreadable.
-    }
-    final int aid = switch (r.type) {
-      RecordType.transfer || RecordType.balanceAdjust => r.fromAssetId,
-      RecordType.reimbursable => effectiveReimburseAssetId(
-        r.fromAssetId,
-        r.assetId,
-      ),
-      _ =>
-        r.assetId != noRef
-            ? r.assetId
-            : (r.fromAssetId != noRef ? r.fromAssetId : r.toAssetId),
+  Future<
+    ({Map<int, String?> assetCurrencies, RateTable rates, String baseCode})
+  >
+  _loadCurrencyContext() async {
+    final assets = await db.select(db.assets).get();
+    final currencies = await db.select(db.currencies).get();
+    final baseCode = resolveSearchBaseCurrencyCode([
+      for (final c in currencies)
+        (code: c.code, symbol: c.symbol, anchorCode: c.anchorCode),
+    ]);
+    final rates = RateTable.usable([
+      for (final c in currencies) (code: c.code, rateToAnchor: c.rateToAnchor),
+    ], base: baseCode);
+    final assetCurrencies = <int, String?>{
+      for (final a in assets) a.id: a.currency,
     };
-    final ac = aid == noRef
-        ? baseCurrency
-        : (normalizeCurrency(assetsById[aid]?.currency) ?? baseCurrency);
-    return rates.convert(r.moneyMinor.abs(), ac, baseCurrency).abs();
+    return (assetCurrencies: assetCurrencies, rates: rates, baseCode: baseCode);
   }
 
   Future<List<LedgerRecord>> _applyAmountFilterAndPagination(
@@ -291,16 +289,22 @@ final class SearchQueries {
     }
     if (rows.isEmpty) return const <LedgerRecord>[];
 
-    final assets = await db.select(db.assets).get();
-    final assetsById = <int, Asset>{for (final a in assets) a.id: a};
-    final currencies = await db.select(db.currencies).get();
-    final rates = RateTable.usable([
-      for (final c in currencies) (code: c.code, rateToAnchor: c.rateToAnchor),
-    ]);
+    final ctx = await _loadCurrencyContext();
 
     final matched = <LedgerRecord>[];
     for (final r in rows) {
-      final absBase = _baseAbsoluteMinor(r, assetsById, rates);
+      final absBase = resolveRecordSearchCurrencyDisplay(
+        type: r.type,
+        moneyMinor: r.moneyMinor,
+        discountMinor: r.discountMinor,
+        extraInfo: r.extraInfo,
+        assetId: r.assetId,
+        fromAssetId: r.fromAssetId,
+        toAssetId: r.toAssetId,
+        assetCurrenciesById: ctx.assetCurrencies,
+        rates: ctx.rates,
+        baseCode: ctx.baseCode,
+      ).baseMinor;
       if (minM != null && absBase < minM) continue;
       if (maxM != null && absBase > maxM) continue;
       matched.add(r);
@@ -356,8 +360,96 @@ final class SearchQueries {
   Stream<List<LedgerRecord>> watchAllRecords(SearchFilter filter) =>
       watchRecords(filter, paginate: false);
 
-  /// Watch income/expense summary of all records matching [filter].
-  Stream<IncomeExpense> watchSummary(SearchFilter filter) => watchAllRecords(
-    filter,
-  ).map((records) => aggregateIncomeExpense(records.map(statEntryOf)));
+  /// Compute base-currency income/expense summary for all records matching
+  /// [filter], converting legacy foreign-account records without `extra_info.curr`
+  /// via [RateTable.convert] (`HALF_UP`).
+  Future<IncomeExpense> getSummary(SearchFilter filter) async {
+    final records = await getRecords(filter, paginate: false);
+    if (records.isEmpty) return IncomeExpense.zero;
+    final ctx = await _loadCurrencyContext();
+    return aggregateIncomeExpense(
+      records.map(
+        (r) => statEntryWithRateFallback(
+          type: r.type,
+          subType: r.subType,
+          moneyMinor: r.moneyMinor,
+          discountMinor: r.discountMinor,
+          extraInfo: r.extraInfo,
+          relInfo: r.relInfo,
+          installment: r.installment,
+          excludeExIn: r.excludeExIn,
+          excludeBudget: r.excludeBudget,
+          assetId: r.assetId,
+          fromAssetId: r.fromAssetId,
+          toAssetId: r.toAssetId,
+          assetCurrenciesById: ctx.assetCurrencies,
+          rates: ctx.rates,
+          baseCode: ctx.baseCode,
+        ),
+      ),
+      target: ctx.baseCode,
+    );
+  }
+
+  /// Watch income/expense summary of all records matching [filter], reacting to
+  /// record, category, tag, asset currency, and exchange rate updates.
+  Stream<IncomeExpense> watchSummary(SearchFilter filter) => db
+      .customSelect(
+        'SELECT 1',
+        readsFrom: {
+          db.records,
+          db.recordCategories,
+          db.tagRecords,
+          db.assets,
+          db.currencies,
+        },
+      )
+      .watch()
+      .asyncMap((_) => getSummary(filter));
+
+  /// Watch all categories across every account book, ordered by `(sort, id)`.
+  Stream<List<RecordCategory>> watchAllCategories() =>
+      (db.select(db.recordCategories)..orderBy([
+            (c) => OrderingTerm.asc(c.sort),
+            (c) => OrderingTerm.asc(c.id),
+          ]))
+          .watch();
+
+  /// Fetch all `record_id -> List<Tag>` associations in one batch query.
+  Future<Map<String, List<Tag>>> getAllRecordTagsMap() async {
+    final tags =
+        await (db.select(db.tags)..orderBy([
+              (t) => OrderingTerm.asc(t.sort),
+              (t) => OrderingTerm.asc(t.tagId),
+            ]))
+            .get();
+    if (tags.isEmpty) return const <String, List<Tag>>{};
+    final tagById = <String, Tag>{for (final t in tags) t.tagId: t};
+    final tagOrder = <String, int>{
+      for (var i = 0; i < tags.length; i++) tags[i].tagId: i,
+    };
+    final links = await db.select(db.tagRecords).get();
+    final map = <String, List<Tag>>{};
+    for (final link in links) {
+      final tag = tagById[link.tagId];
+      if (tag == null) continue;
+      final list = map.putIfAbsent(link.recordId, () => <Tag>[]);
+      if (!list.any((existing) => existing.tagId == tag.tagId)) {
+        list.add(tag);
+      }
+    }
+    for (final list in map.values) {
+      list.sort(
+        (a, b) => (tagOrder[a.tagId] ?? 0).compareTo(tagOrder[b.tagId] ?? 0),
+      );
+    }
+    return map;
+  }
+
+  /// Watch all `record_id -> List<Tag>` associations via a single shared
+  /// subscription, avoiding per-row N+1 queries on search results.
+  Stream<Map<String, List<Tag>>> watchAllRecordTagsMap() => db
+      .customSelect('SELECT 1', readsFrom: {db.tags, db.tagRecords})
+      .watch()
+      .asyncMap((_) => getAllRecordTagsMap());
 }

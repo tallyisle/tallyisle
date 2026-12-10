@@ -20,6 +20,7 @@ final class ReimburseBillInput {
     this.relInfo,
     this.extraInfo,
     this.fallbackCurrencyCode,
+    this.tagIds = const <String>[],
   });
 
   final String recordId;
@@ -35,6 +36,7 @@ final class ReimburseBillInput {
   final String? relInfo;
   final String? extraInfo;
   final String? fallbackCurrencyCode;
+  final List<String> tagIds;
 }
 
 /// Pure input fact for a live `type == RecordType.reimburseReceipt` (`15`) bill.
@@ -72,6 +74,7 @@ final class ReimburseBillItem {
     required this.originMinor,
     required this.reimbursedMinor,
     required List<String> receiptIds,
+    List<String> tagIds = const <String>[],
   }) : remainingMinor = originMinor > reimbursedMinor
            ? originMinor - reimbursedMinor
            : BigInt.zero,
@@ -81,7 +84,8 @@ final class ReimburseBillItem {
        isSettled = reimbursedMinor >= originMinor,
        isPartial =
            reimbursedMinor > BigInt.zero && reimbursedMinor < originMinor,
-       receiptIds = List<String>.unmodifiable(receiptIds);
+       receiptIds = List<String>.unmodifiable(receiptIds),
+       tagIds = List<String>.unmodifiable(tagIds);
 
   final String recordId;
   final int bookId;
@@ -99,6 +103,7 @@ final class ReimburseBillItem {
   final bool isSettled;
   final bool isPartial;
   final List<String> receiptIds;
+  final List<String> tagIds;
 }
 
 /// Aggregated overview across all scoped reimbursable bills.
@@ -325,6 +330,7 @@ ReimburseOverview computeReimburseOverview(
       originMinor: effectiveOriginMinor,
       reimbursedMinor: reimbursedMinor,
       receiptIds: receiptIds,
+      tagIds: bill.tagIds,
     );
 
     totalOriginMinor += toBase(item.originMinor, item.currencyCode);
@@ -387,4 +393,303 @@ String _resolveCurrencyCode({
   final sc = normalizeCurrency(snap?.sourceCode);
   if (sc != null) return sc;
   return normalizeCurrency(baseCurrencyCode) ?? 'CNY';
+}
+
+/// Synthetic filter token matching reimbursable bills that carry no tags.
+const String kReimburseUntaggedFilterToken = '__untagged__';
+
+/// Pure domain metadata for a tag or parent tag group (`docs/modules/reimburse-center.md` R5).
+final class ReimburseTagMeta {
+  const ReimburseTagMeta({
+    required this.tagId,
+    required this.name,
+    this.parentTagId,
+    this.isGroup = false,
+    this.color,
+    this.sort = 0,
+    this.hidden = false,
+  });
+
+  final String tagId;
+  final String name;
+  final String? parentTagId;
+  final bool isGroup;
+  final String? color;
+  final int sort;
+  final bool hidden;
+
+  /// Normalized parent tag ID (`null` for root/standalone tags).
+  String? get normalizedParentTagId {
+    final p = parentTagId?.trim();
+    if (p == null || p.isEmpty || p == '-1') return null;
+    return p;
+  }
+}
+
+/// One candidate option in the reimbursement tag/project multi-select filter.
+final class ReimburseTagOptionStat {
+  const ReimburseTagOptionStat({
+    required this.token,
+    required this.label,
+    required this.shortLabel,
+    this.subtitle,
+    this.colorHex,
+    required this.pendingCount,
+    required this.settledCount,
+    this.isUntagged = false,
+    this.isGroup = false,
+    this.enabled = true,
+    this.searchKeywords,
+  });
+
+  final String token;
+  final String label;
+  final String shortLabel;
+  final String? subtitle;
+  final String? colorHex;
+  final int pendingCount;
+  final int settledCount;
+  final bool isUntagged;
+  final bool isGroup;
+  final bool enabled;
+  final String? searchKeywords;
+
+  int get totalCount => pendingCount + settledCount;
+}
+
+String? _formatReimburseTagSubtitle(int pendingCount, int settledCount) {
+  if (pendingCount > 0 && settledCount > 0) {
+    return '待报 $pendingCount 笔 · 已报 $settledCount 笔';
+  }
+  if (pendingCount > 0) {
+    return '待报 $pendingCount 笔';
+  }
+  if (settledCount > 0) {
+    return '已报 $settledCount 笔';
+  }
+  return null;
+}
+
+int _compareTagMetaOrder(ReimburseTagMeta a, ReimburseTagMeta b) {
+  final bySort = a.sort.compareTo(b.sort);
+  if (bySort != 0) return bySort;
+  return a.tagId.compareTo(b.tagId);
+}
+
+/// Computes prioritized tag/group/untagged filter options and bill counts from
+/// the book-scoped (pre-tag-filter) [overview] and all [tags].
+///
+/// Ordering (`docs/modules/reimburse-center.md` R5):
+/// 1. `'无标签'` ([kReimburseUntaggedFilterToken]), enabled when there is at
+///    least one untagged bill or it is already present in [selectedTokens].
+/// 2. Used tags / parent tag groups (`pendingCount + settledCount > 0`,
+///    including hidden tags still attached to a scoped bill): `pendingCount > 0`
+///    first, then `pendingCount DESC`, `totalCount DESC`, `sort ASC`, `tagId ASC`.
+/// 3. Remaining unused active tags (`!hidden`, or already in [selectedTokens]),
+///    in hierarchical order (parent group followed by `parent · child`).
+List<ReimburseTagOptionStat> computeReimburseTagOptionStats({
+  required ReimburseOverview overview,
+  required Iterable<ReimburseTagMeta> tags,
+  Set<String> selectedTokens = const <String>{},
+}) {
+  final tagById = <String, ReimburseTagMeta>{};
+  for (final t in tags) {
+    tagById[t.tagId] = t;
+  }
+
+  final childrenByParentId = <String, List<ReimburseTagMeta>>{};
+  final rootTags = <ReimburseTagMeta>[];
+  for (final t in tagById.values) {
+    final pid = t.normalizedParentTagId;
+    if (pid != null && pid != t.tagId && tagById.containsKey(pid)) {
+      childrenByParentId.putIfAbsent(pid, () => <ReimburseTagMeta>[]).add(t);
+    } else {
+      rootTags.add(t);
+    }
+  }
+  rootTags.sort(_compareTagMetaOrder);
+  for (final children in childrenByParentId.values) {
+    children.sort(_compareTagMetaOrder);
+  }
+
+  final untaggedPendingIds = <String>{};
+  final untaggedSettledIds = <String>{};
+  final pendingIdsByTag = <String, Set<String>>{};
+  final settledIdsByTag = <String, Set<String>>{};
+
+  void recordBucket(
+    List<ReimburseBillItem> items,
+    Set<String> untaggedSink,
+    Map<String, Set<String>> byTagSink,
+  ) {
+    for (final item in items) {
+      if (item.tagIds.isEmpty) {
+        untaggedSink.add(item.recordId);
+        continue;
+      }
+      for (final tid in item.tagIds) {
+        final meta = tagById[tid];
+        if (meta == null) continue;
+        byTagSink.putIfAbsent(tid, () => <String>{}).add(item.recordId);
+        final pid = meta.normalizedParentTagId;
+        if (pid != null && pid != tid && tagById.containsKey(pid)) {
+          byTagSink.putIfAbsent(pid, () => <String>{}).add(item.recordId);
+        }
+      }
+    }
+  }
+
+  recordBucket(overview.pendingItems, untaggedPendingIds, pendingIdsByTag);
+  recordBucket(overview.settledItems, untaggedSettledIds, settledIdsByTag);
+
+  final result = <ReimburseTagOptionStat>[];
+
+  // 1. Fixed first item: '无标签'.
+  final untaggedPending = untaggedPendingIds.length;
+  final untaggedSettled = untaggedSettledIds.length;
+  result.add(
+    ReimburseTagOptionStat(
+      token: kReimburseUntaggedFilterToken,
+      label: '无标签',
+      shortLabel: '无标签',
+      subtitle: _formatReimburseTagSubtitle(untaggedPending, untaggedSettled),
+      pendingCount: untaggedPending,
+      settledCount: untaggedSettled,
+      isUntagged: true,
+      enabled:
+          untaggedPending + untaggedSettled > 0 ||
+          selectedTokens.contains(kReimburseUntaggedFilterToken),
+      searchKeywords: '无标签 未标记',
+    ),
+  );
+
+  ReimburseTagOptionStat buildTagOption(
+    ReimburseTagMeta meta, {
+    required int pendingCount,
+    required int settledCount,
+  }) {
+    final pid = meta.normalizedParentTagId;
+    final parent = (pid != null && pid != meta.tagId) ? tagById[pid] : null;
+    final label = parent != null ? '${parent.name} · ${meta.name}' : meta.name;
+    final colorHex = (meta.color != null && meta.color!.trim().isNotEmpty)
+        ? meta.color
+        : parent?.color;
+    final isGroup = meta.isGroup || childrenByParentId.containsKey(meta.tagId);
+    return ReimburseTagOptionStat(
+      token: meta.tagId,
+      label: label,
+      shortLabel: meta.name,
+      subtitle: _formatReimburseTagSubtitle(pendingCount, settledCount),
+      colorHex: colorHex,
+      pendingCount: pendingCount,
+      settledCount: settledCount,
+      isGroup: isGroup,
+      enabled: true,
+      searchKeywords: parent != null
+          ? '${parent.name} ${meta.name}'
+          : meta.name,
+    );
+  }
+
+  // 2. Used tags / parent tag groups (pendingCount + settledCount > 0).
+  final usedEntries = <({ReimburseTagMeta meta, int pending, int settled})>[];
+  final usedIds = <String>{};
+  for (final meta in tagById.values) {
+    final pCount = pendingIdsByTag[meta.tagId]?.length ?? 0;
+    final sCount = settledIdsByTag[meta.tagId]?.length ?? 0;
+    if (pCount + sCount > 0) {
+      usedIds.add(meta.tagId);
+      usedEntries.add((meta: meta, pending: pCount, settled: sCount));
+    }
+  }
+  usedEntries.sort((a, b) {
+    final aHasPending = a.pending > 0 ? 1 : 0;
+    final bHasPending = b.pending > 0 ? 1 : 0;
+    if (aHasPending != bHasPending) {
+      return bHasPending.compareTo(aHasPending);
+    }
+    final byPending = b.pending.compareTo(a.pending);
+    if (byPending != 0) return byPending;
+    final byTotal = (b.pending + b.settled).compareTo(a.pending + a.settled);
+    if (byTotal != 0) return byTotal;
+    return _compareTagMetaOrder(a.meta, b.meta);
+  });
+  for (final entry in usedEntries) {
+    result.add(
+      buildTagOption(
+        entry.meta,
+        pendingCount: entry.pending,
+        settledCount: entry.settled,
+      ),
+    );
+  }
+
+  // 3. Remaining unused active tags in hierarchical parent -> children order.
+  for (final root in rootTags) {
+    if (!usedIds.contains(root.tagId) &&
+        (!root.hidden || selectedTokens.contains(root.tagId))) {
+      result.add(buildTagOption(root, pendingCount: 0, settledCount: 0));
+    }
+    final children = childrenByParentId[root.tagId];
+    if (children != null) {
+      for (final child in children) {
+        if (!usedIds.contains(child.tagId) &&
+            (!child.hidden || selectedTokens.contains(child.tagId))) {
+          result.add(buildTagOption(child, pendingCount: 0, settledCount: 0));
+        }
+      }
+    }
+  }
+
+  return List<ReimburseTagOptionStat>.unmodifiable(result);
+}
+
+/// Filters [bills] by [selectedTokens] via OR semantics, expanding any selected
+/// parent tag group to include all of its child tag IDs.
+List<ReimburseBillInput> filterReimburseBillsByTags(
+  Iterable<ReimburseBillInput> bills, {
+  required Set<String> selectedTokens,
+  required Iterable<ReimburseTagMeta> tags,
+}) {
+  if (selectedTokens.isEmpty) {
+    return List<ReimburseBillInput>.of(bills);
+  }
+
+  final includeUntagged = selectedTokens.contains(
+    kReimburseUntaggedFilterToken,
+  );
+  final baseTagIds = <String>{
+    for (final token in selectedTokens)
+      if (token != kReimburseUntaggedFilterToken) token,
+  };
+
+  final effectiveTagIds = <String>{...baseTagIds};
+  if (baseTagIds.isNotEmpty) {
+    final childrenByParentId = <String, List<String>>{};
+    for (final t in tags) {
+      final pid = t.normalizedParentTagId;
+      if (pid != null && pid != t.tagId) {
+        childrenByParentId.putIfAbsent(pid, () => <String>[]).add(t.tagId);
+      }
+    }
+    for (final tid in baseTagIds) {
+      final children = childrenByParentId[tid];
+      if (children != null) {
+        effectiveTagIds.addAll(children);
+      }
+    }
+  }
+
+  return bills
+      .where((bill) {
+        if (includeUntagged && bill.tagIds.isEmpty) {
+          return true;
+        }
+        if (effectiveTagIds.isNotEmpty &&
+            bill.tagIds.any(effectiveTagIds.contains)) {
+          return true;
+        }
+        return false;
+      })
+      .toList(growable: false);
 }

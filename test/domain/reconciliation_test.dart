@@ -1064,4 +1064,300 @@ void main() {
       },
     );
   });
+
+  group('Contiguous reimbursement receipt folding (reconciliation.md R5)', () {
+    test('empty list returns empty entries', () {
+      final entries = groupContiguousReimburseReceipts<ReconRecord>(
+        records: const [],
+        getId: (r) => r.id,
+        getType: (r) => r.type,
+        getRecordTime: (r) => r.recordTime,
+        getForwardDelta: (r) =>
+            recordForwardDelta(record: r, accountId: accountA),
+      );
+      expect(entries, isEmpty);
+    });
+
+    test('isolated single type=15 receipt stays unfolded as single entry', () {
+      final t1 = DateTime(2026, 12, 5, 9, 15).millisecondsSinceEpoch;
+      final t2 = DateTime(2026, 12, 8, 18, 0).millisecondsSinceEpoch;
+      final t3 = DateTime(2026, 12, 9, 12, 30).millisecondsSinceEpoch;
+
+      final records = [
+        ReconRecord(
+          id: 'exp-new',
+          type: RecordType.expense,
+          moneyMinor: y(30),
+          assetId: accountA,
+          recordTime: t3,
+        ),
+        ReconRecord(
+          id: 'reimb-solo',
+          type: RecordType.reimburseReceipt,
+          moneyMinor: y(80),
+          assetId: accountA,
+          recordTime: t2,
+        ),
+        ReconRecord(
+          id: 'exp-old',
+          type: RecordType.expense,
+          moneyMinor: y(50),
+          assetId: accountA,
+          recordTime: t1,
+        ),
+      ];
+
+      final entries = groupContiguousReimburseReceipts<ReconRecord>(
+        records: records,
+        getId: (r) => r.id,
+        getType: (r) => r.type,
+        getRecordTime: (r) => r.recordTime,
+        getForwardDelta: (r) =>
+            recordForwardDelta(record: r, accountId: accountA),
+      );
+
+      expect(entries.length, 3);
+      expect(entries[0], isA<AccountFlowSingleEntry<ReconRecord>>());
+      expect(entries[1], isA<AccountFlowSingleEntry<ReconRecord>>());
+      expect(entries[2], isA<AccountFlowSingleEntry<ReconRecord>>());
+      expect(
+        (entries[1] as AccountFlowSingleEntry<ReconRecord>).record.id,
+        'reimb-solo',
+      );
+    });
+
+    test(
+      'contiguous >= 2 type=15 receipts fold with exact totalDeltaMinor and monotonic running balance closure',
+      () {
+        final tOld = DateTime(2026, 12, 5, 9, 15).millisecondsSinceEpoch;
+        final tReimb1 = DateTime(2026, 12, 8, 18, 0).millisecondsSinceEpoch;
+        final tReimb2 = DateTime(2026, 12, 8, 18, 0).millisecondsSinceEpoch;
+        final tReimb3 = DateTime(2026, 12, 8, 18, 0).millisecondsSinceEpoch;
+        final tNew = DateTime(2026, 12, 9, 12, 30).millisecondsSinceEpoch;
+
+        // Ordered newest-first: record_time DESC, record_id DESC
+        // Current balance = 1170.00
+        // Before exp-new (-30): 1200.00
+        // Before r3 (+120): 1080.00
+        // Before r2 (+80): 1000.00
+        // Before r1 (+50): 950.00 (== B_after of exp-old)
+        final records = [
+          ReconRecord(
+            id: 'exp-new',
+            type: RecordType.expense,
+            moneyMinor: y(30),
+            assetId: accountA,
+            recordTime: tNew,
+          ),
+          ReconRecord(
+            id: 'r3',
+            type: RecordType.reimburseReceipt,
+            moneyMinor: y(120),
+            assetId: accountA,
+            recordTime: tReimb3,
+          ),
+          ReconRecord(
+            id: 'r2',
+            type: RecordType.reimburseReceipt,
+            moneyMinor: y(80),
+            assetId: accountA,
+            recordTime: tReimb2,
+          ),
+          ReconRecord(
+            id: 'r1',
+            type: RecordType.reimburseReceipt,
+            moneyMinor: y(50),
+            assetId: accountA,
+            recordTime: tReimb1,
+          ),
+          ReconRecord(
+            id: 'exp-old',
+            type: RecordType.expense,
+            moneyMinor: y(50),
+            assetId: accountA,
+            recordTime: tOld,
+          ),
+        ];
+
+        final balances = computeReconciliationBalances(
+          currentBalance: y(1170),
+          accountId: accountA,
+          accountCurrency: 'CNY',
+          records: records,
+        );
+
+        final entries = groupContiguousReimburseReceipts<ReconRecord>(
+          records: records,
+          getId: (r) => r.id,
+          getType: (r) => r.type,
+          getRecordTime: (r) => r.recordTime,
+          getForwardDelta: (r) => recordForwardDelta(
+            record: r,
+            accountId: accountA,
+            accountCurrency: 'CNY',
+          ),
+        );
+
+        expect(entries.length, 3);
+        expect(entries[0], isA<AccountFlowSingleEntry<ReconRecord>>());
+        expect(
+          entries[1],
+          isA<AccountFlowReimburseReceiptFoldGroup<ReconRecord>>(),
+        );
+        expect(entries[2], isA<AccountFlowSingleEntry<ReconRecord>>());
+
+        final group =
+            entries[1] as AccountFlowReimburseReceiptFoldGroup<ReconRecord>;
+        expect(group.groupKey, 'reimb-fold-r3');
+        expect(group.newestRecordId, 'r3');
+        expect(group.records.map((r) => r.id).toList(), ['r3', 'r2', 'r1']);
+        expect(group.totalDeltaMinor, y(250));
+        expect(group.newestTimeMs, tReimb3);
+        expect(group.oldestTimeMs, tReimb1);
+
+        // Strict monotonic step closure:
+        // B_after(exp-old) + group.totalDeltaMinor == B_after(group.newestRecordId)
+        // B_after(group.newestRecordId) - 30 == B_after(exp-new)
+        expect(balances['exp-old'], y(950));
+        expect(balances[group.newestRecordId], y(1200));
+        expect(balances['exp-new'], y(1170));
+        expect(
+          balances['exp-old']! + group.totalDeltaMinor,
+          balances[group.newestRecordId],
+        );
+        expect(balances[group.newestRecordId]! - y(30), balances['exp-new']);
+      },
+    );
+
+    test(
+      'non-15 record breaks contiguous run into separate groups and never pulls across transactions',
+      () {
+        final base = DateTime(2026, 12, 10, 10).millisecondsSinceEpoch;
+        final records = [
+          ReconRecord(
+            id: 'r-top-2',
+            type: RecordType.reimburseReceipt,
+            moneyMinor: y(40),
+            assetId: accountA,
+            recordTime: base + 5000,
+          ),
+          ReconRecord(
+            id: 'r-top-1',
+            type: RecordType.reimburseReceipt,
+            moneyMinor: y(60),
+            assetId: accountA,
+            recordTime: base + 4000,
+          ),
+          ReconRecord(
+            id: 'mid-exp',
+            type: RecordType.expense,
+            moneyMinor: y(25),
+            assetId: accountA,
+            recordTime: base + 3000,
+          ),
+          ReconRecord(
+            id: 'r-bot-2',
+            type: RecordType.reimburseReceipt,
+            moneyMinor: y(70),
+            assetId: accountA,
+            recordTime: base + 2000,
+          ),
+          ReconRecord(
+            id: 'r-bot-1',
+            type: RecordType.reimburseReceipt,
+            moneyMinor: y(30),
+            assetId: accountA,
+            recordTime: base + 1000,
+          ),
+        ];
+
+        final entries = groupContiguousReimburseReceipts<ReconRecord>(
+          records: records,
+          getId: (r) => r.id,
+          getType: (r) => r.type,
+          getRecordTime: (r) => r.recordTime,
+          getForwardDelta: (r) =>
+              recordForwardDelta(record: r, accountId: accountA),
+        );
+
+        expect(entries.length, 3);
+        final topGroup =
+            entries[0] as AccountFlowReimburseReceiptFoldGroup<ReconRecord>;
+        final midEntry = entries[1] as AccountFlowSingleEntry<ReconRecord>;
+        final botGroup =
+            entries[2] as AccountFlowReimburseReceiptFoldGroup<ReconRecord>;
+
+        expect(topGroup.groupKey, 'reimb-fold-r-top-2');
+        expect(topGroup.totalDeltaMinor, y(100));
+        expect(topGroup.newestTimeMs, base + 5000);
+        expect(topGroup.oldestTimeMs, base + 4000);
+        expect(midEntry.record.id, 'mid-exp');
+        expect(botGroup.groupKey, 'reimb-fold-r-bot-2');
+        expect(botGroup.totalDeltaMinor, y(100));
+        expect(botGroup.newestTimeMs, base + 2000);
+        expect(botGroup.oldestTimeMs, base + 1000);
+      },
+    );
+
+    test(
+      'foreign-currency reimbursement receipts sum exact account-currency deltas via CurrencySnapshot',
+      () {
+        final t1 = DateTime(2026, 12, 1, 9, 0).millisecondsSinceEpoch;
+        final t2 = DateTime(2026, 12, 3, 14, 0).millisecondsSinceEpoch;
+
+        final records = [
+          ReconRecord(
+            id: 'usd-r2',
+            type: RecordType.reimburseReceipt,
+            moneyMinor: y(720),
+            assetId: accountA,
+            recordTime: t2,
+            currency: CurrencySnapshot(
+              sourceCode: 'CNY',
+              sourceGross: y(720),
+              baseCode: 'CNY',
+              baseAmount: y(720),
+              assetCode: 'USD',
+              assetNet: y(100),
+            ),
+          ),
+          ReconRecord(
+            id: 'usd-r1',
+            type: RecordType.reimburseReceipt,
+            moneyMinor: y(360),
+            assetId: accountA,
+            recordTime: t1,
+            currency: CurrencySnapshot(
+              sourceCode: 'CNY',
+              sourceGross: y(360),
+              baseCode: 'CNY',
+              baseAmount: y(360),
+              assetCode: 'USD',
+              assetNet: y(50),
+            ),
+          ),
+        ];
+
+        final entries = groupContiguousReimburseReceipts<ReconRecord>(
+          records: records,
+          getId: (r) => r.id,
+          getType: (r) => r.type,
+          getRecordTime: (r) => r.recordTime,
+          getForwardDelta: (r) => recordForwardDelta(
+            record: r,
+            accountId: accountA,
+            accountCurrency: 'USD',
+          ),
+        );
+
+        expect(entries.length, 1);
+        final group =
+            entries.single as AccountFlowReimburseReceiptFoldGroup<ReconRecord>;
+        expect(group.totalDeltaMinor, y(150));
+        expect(group.newestRecordId, 'usd-r2');
+        expect(group.newestTimeMs, t2);
+        expect(group.oldestTimeMs, t1);
+      },
+    );
+  });
 }

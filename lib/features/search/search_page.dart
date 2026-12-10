@@ -9,11 +9,32 @@ import '../../core/money.dart';
 import '../../data/db/database.dart';
 import '../../data/repo/search_queries.dart';
 import '../../domain/model/codes.dart';
+import '../../domain/rules/asset_overview.dart' show RateTable;
+import '../../domain/rules/debt_rules.dart' show isDebtVisibleInBook;
 import '../../domain/rules/income_expense.dart';
+import '../../domain/rules/search_filter_rules.dart';
 import '../common/catalog_icons.dart';
 import '../common/common.dart';
 import '../records/record_labels.dart';
 import '../stats/tag_stats_page.dart' show TagColorDot;
+
+/// Direct stream of all categories across every account book so cross-book
+/// search filters and result rows resolve true names, icons, and colors.
+final _searchAllCategoriesProvider = StreamProvider<List<RecordCategory>>((
+  ref,
+) async* {
+  final db = await ref.watch(databaseProvider.future);
+  yield* SearchQueries(db).watchAllCategories();
+});
+
+/// Batch stream of `record_id -> List<Tag>` across the database so search
+/// result rows render `#标签名` badges without per-row N+1 subscriptions.
+final _searchRecordTagsMapProvider = StreamProvider<Map<String, List<Tag>>>((
+  ref,
+) async* {
+  final db = await ref.watch(databaseProvider.future);
+  yield* SearchQueries(db).watchAllRecordTagsMap();
+});
 
 class SearchPage extends ConsumerStatefulWidget {
   const SearchPage({super.key});
@@ -27,9 +48,11 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   final _minMoneyController = TextEditingController();
   final _maxMoneyController = TextEditingController();
 
+  bool _allBooksScope = false;
+  final Set<int> _selectedBookIds = <int>{};
   int? _selectedType;
-  final Set<int> _selectedCategoryIds = {};
-  final Set<String> _selectedTagIds = {};
+  final Set<String> _selectedCategoryKeys = <String>{};
+  final Set<String> _selectedTagIds = <String>{};
   int? _selectedAssetId;
   DateTime? _startDate;
   DateTime? _endDate;
@@ -56,11 +79,13 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
   void _resetFilters() {
     setState(() {
+      _allBooksScope = false;
+      _selectedBookIds.clear();
       _keywordController.clear();
       _minMoneyController.clear();
       _maxMoneyController.clear();
       _selectedType = null;
-      _selectedCategoryIds.clear();
+      _selectedCategoryKeys.clear();
       _selectedTagIds.clear();
       _selectedAssetId = null;
       _startDate = null;
@@ -69,12 +94,15 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     });
   }
 
-  bool get _hasActiveFilters =>
+  bool _hasPanelFilters({
+    required Set<String> effectiveSelectedCategoryKeys,
+    required int? effectiveAssetId,
+  }) =>
       _keywordController.text.trim().isNotEmpty ||
       _selectedType != null ||
-      _selectedCategoryIds.isNotEmpty ||
+      effectiveSelectedCategoryKeys.isNotEmpty ||
       _selectedTagIds.isNotEmpty ||
-      _selectedAssetId != null ||
+      effectiveAssetId != null ||
       _startDate != null ||
       _endDate != null ||
       _minMoneyController.text.trim().isNotEmpty ||
@@ -96,23 +124,208 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     return expanded;
   }
 
+  Future<void> _pickBookScope(
+    BuildContext context, {
+    required List<AccountBook> books,
+    required int currentBookId,
+    required Set<int> activeBookIds,
+  }) async {
+    if (books.isEmpty) return;
+    final picked = await showTallyMultiSelectSheetOrDialog<int>(
+      context: context,
+      title: '选择账本范围',
+      initialValues: Set<int>.of(activeBookIds),
+      searchHintText: '搜索账本…',
+      options: [
+        for (final b in books)
+          TallySelectOption<int>(
+            value: b.id,
+            label: b.name,
+            subtitle: b.id == currentBookId ? '当前账本' : null,
+            optionKey: Key('search-book-option-${b.id}'),
+          ),
+      ],
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _limit = 50;
+      if (picked.isEmpty) {
+        _allBooksScope = false;
+        _selectedBookIds.clear();
+      } else if (books.length > 1 && picked.length >= books.length) {
+        _allBooksScope = true;
+        _selectedBookIds.clear();
+      } else if (picked.length == 1 && picked.single == currentBookId) {
+        _allBooksScope = false;
+        _selectedBookIds.clear();
+      } else {
+        _allBooksScope = false;
+        _selectedBookIds
+          ..clear()
+          ..addAll(picked);
+      }
+    });
+  }
+
+  List<Asset> _filterVisibleAssets(
+    List<Asset> assets,
+    List<AssetBook> assetBooks,
+    Set<int> activeBookIds,
+  ) {
+    final bound = <int, Set<int>>{};
+    for (final link in assetBooks) {
+      bound.putIfAbsent(link.assetId, () => <int>{}).add(link.bookId);
+    }
+    bool visibleInBook(Asset a, int bookId) => a.type == AssetType.debt
+        ? isDebtVisibleInBook(
+            boundBookIds: bound[a.id] ?? const <int>{},
+            queryBookId: bookId,
+          )
+        : (bound[a.id] == null || bound[a.id]!.contains(bookId));
+    return <Asset>[
+      for (final a in assets)
+        if (activeBookIds.any((bid) => visibleInBook(a, bid))) a,
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
-    final bookId = ref.watch(currentBookIdProvider).value ?? 1;
-    final categories = ref.watch(categoriesProvider(bookId)).value ?? const [];
+    final currentBookId = ref.watch(currentBookIdProvider).value ?? 1;
+    final books = ref.watch(booksProvider).value ?? const <AccountBook>[];
+    final allCategories =
+        ref.watch(_searchAllCategoriesProvider).value ??
+        ref.watch(categoriesProvider(currentBookId)).value ??
+        const <RecordCategory>[];
     final assets = ref.watch(assetsProvider).value ?? const <Asset>[];
+    final assetBooks =
+        ref.watch(assetBooksProvider).value ?? const <AssetBook>[];
     final allTags = ref.watch(tagsProvider).value ?? const <Tag>[];
+    final recordTagsMap =
+        ref.watch(_searchRecordTagsMapProvider).value ??
+        const <String, List<Tag>>{};
+    final currencies =
+        ref.watch(currenciesProvider).value ?? const <Currency>[];
+
+    final allBookIds = <int>{for (final b in books) b.id};
+    final bookNamesById = <int, String>{for (final b in books) b.id: b.name};
+    final currentBookName = bookNamesById[currentBookId] ?? '日常账本';
+
+    final Set<int> activeBookIds;
+    final bool isAllBooks;
+    if (_allBooksScope) {
+      isAllBooks = true;
+      activeBookIds = allBookIds.isEmpty ? <int>{currentBookId} : allBookIds;
+    } else if (_selectedBookIds.isEmpty) {
+      isAllBooks = false;
+      activeBookIds = <int>{currentBookId};
+    } else {
+      final validSelected = books.isEmpty
+          ? Set<int>.of(_selectedBookIds)
+          : _selectedBookIds.where(allBookIds.contains).toSet();
+      if (validSelected.isEmpty) {
+        isAllBooks = false;
+        activeBookIds = <int>{currentBookId};
+      } else if (books.length > 1 && validSelected.length >= books.length) {
+        isAllBooks = true;
+        activeBookIds = allBookIds;
+      } else {
+        isAllBooks = false;
+        activeBookIds = validSelected;
+      }
+    }
+
+    final bool isDefaultCurrentBookOnly =
+        !isAllBooks &&
+        activeBookIds.length == 1 &&
+        activeBookIds.single == currentBookId;
+    final String scopePillLabel;
+    final bool scopePillHighlighted;
+    if (isAllBooks) {
+      scopePillLabel = '全部账本';
+      scopePillHighlighted = true;
+    } else if (isDefaultCurrentBookOnly) {
+      scopePillLabel = currentBookName;
+      scopePillHighlighted = false;
+    } else if (activeBookIds.length == 1) {
+      scopePillLabel = bookNamesById[activeBookIds.single] ?? '账本';
+      scopePillHighlighted = true;
+    } else {
+      scopePillLabel = '${activeBookIds.length} 个账本';
+      scopePillHighlighted = true;
+    }
+
+    final visibleAssets = _filterVisibleAssets(
+      assets,
+      assetBooks,
+      activeBookIds,
+    );
+    final effectiveAssetId =
+        _selectedAssetId != null &&
+            visibleAssets.any((a) => a.id == _selectedAssetId)
+        ? _selectedAssetId
+        : null;
+
+    final mergedCategoryOptions = buildMergedSearchCategoryGroups(
+      categories: [
+        for (final c in allCategories)
+          SearchCategoryInput(
+            id: c.id,
+            bookId: c.accountBookId,
+            name: c.name,
+            type: c.type,
+            parentCatId: c.parentCatId,
+            isHide: c.isHide,
+            sort: c.sort,
+            icon: c.icon,
+            colorFill: c.colorFill,
+          ),
+      ],
+      activeBookIds: activeBookIds,
+      bookNamesById: bookNamesById,
+      currentBookId: currentBookId,
+      orderedBookIds: [for (final b in books) b.id],
+      selectedType: _selectedType,
+    );
+    final validCategoryKeys = <String>{
+      for (final opt in mergedCategoryOptions) opt.key,
+    };
+    final effectiveSelectedCategoryKeys = _selectedCategoryKeys.intersection(
+      validCategoryKeys,
+    );
+    final effectiveCategoryIds = resolveSelectedSearchCategoryIds(
+      mergedCategoryOptions,
+      effectiveSelectedCategoryKeys,
+    );
+
+    final currencyMetas = <SearchCurrencyMeta>[
+      for (final c in currencies)
+        (code: c.code, symbol: c.symbol, anchorCode: c.anchorCode),
+    ];
+    final baseCurrencyCode = resolveSearchBaseCurrencyCode(currencyMetas);
+    final baseCurrencySymbol = resolveSearchBaseCurrencySymbol(
+      currencyMetas,
+      baseCurrencyCode,
+    );
+    final rates = RateTable.usable([
+      for (final c in currencies) (code: c.code, rateToAnchor: c.rateToAnchor),
+    ], base: baseCurrencyCode);
+    final assetCurrenciesById = <int, String?>{
+      for (final a in assets) a.id: a.currency,
+    };
 
     final filter = SearchFilter(
-      bookId: bookId,
+      bookId: isAllBooks
+          ? null
+          : (activeBookIds.length == 1 ? activeBookIds.single : null),
+      bookIds: isAllBooks
+          ? null
+          : (activeBookIds.length > 1 ? Set<int>.of(activeBookIds) : null),
       keyword: _keywordController.text.trim().isEmpty
           ? null
           : _keywordController.text.trim(),
       type: _selectedType,
-      categoryIds: _selectedCategoryIds.isEmpty
-          ? null
-          : Set.of(_selectedCategoryIds),
-      assetId: _selectedAssetId,
+      categoryIds: effectiveCategoryIds,
+      assetId: effectiveAssetId,
       tagIds: _buildEffectiveTagIds(allTags),
       startMs: _startDate?.millisecondsSinceEpoch,
       endMs: _endDate == null
@@ -136,6 +349,13 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     final summaryAsync = ref.watch(searchSummaryProvider(filter));
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final pillMaxWidth = screenWidth < 420 ? 92.0 : 148.0;
+    final hasPanelFilters = _hasPanelFilters(
+      effectiveSelectedCategoryKeys: effectiveSelectedCategoryKeys,
+      effectiveAssetId: effectiveAssetId,
+    );
+
     final scaffold = Scaffold(
       appBar: AppBar(
         titleSpacing: 0,
@@ -167,16 +387,41 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           onChanged: (_) => setState(() {}),
         ),
         actions: [
-          IconButton(
+          Padding(
+            padding: const EdgeInsets.only(right: 2),
+            child: Center(
+              child: TallyTopBarPill(
+                key: const Key('search-book-scope-pill'),
+                label: scopePillLabel,
+                labelKey: const Key('search-book-scope-label'),
+                highlighted: scopePillHighlighted,
+                maxWidth: pillMaxWidth,
+                onTap: () => _pickBookScope(
+                  context,
+                  books: books,
+                  currentBookId: currentBookId,
+                  activeBookIds: activeBookIds,
+                ),
+              ),
+            ),
+          ),
+          TallyAppBarIconButton(
             key: const Key('search-batch-action'),
             tooltip: '批量操作',
             icon: const Icon(Icons.checklist_rtl_outlined),
-            onPressed: () => context.push('/records/batch?bookId=$bookId'),
+            onPressed: () {
+              final targetBookId = activeBookIds.length == 1
+                  ? activeBookIds.single
+                  : (activeBookIds.contains(currentBookId)
+                        ? currentBookId
+                        : activeBookIds.first);
+              context.push('/records/batch?bookId=$targetBookId');
+            },
           ),
-          IconButton(
+          TallyAppBarIconButton(
             key: const Key('search-filter-toggle'),
             icon: Badge(
-              isLabelVisible: _hasActiveFilters,
+              isLabelVisible: hasPanelFilters,
               child: Icon(
                 _filterExpanded ? Icons.filter_list_off : Icons.filter_list,
               ),
@@ -184,14 +429,27 @@ class _SearchPageState extends ConsumerState<SearchPage> {
             tooltip: _filterExpanded ? '收起筛选' : '展开筛选',
             onPressed: () => setState(() => _filterExpanded = !_filterExpanded),
           ),
+          const SizedBox(width: kTallyAppBarActionsTrailingGap),
         ],
       ),
       body: () {
         final column = Column(
           children: [
             if (_filterExpanded)
-              _buildFilterPanel(context, categories, assets, allTags),
-            _buildSummaryBar(context, summaryAsync),
+              _buildFilterPanel(
+                context,
+                mergedCategoryOptions: mergedCategoryOptions,
+                effectiveSelectedCategoryKeys: effectiveSelectedCategoryKeys,
+                visibleAssets: visibleAssets,
+                effectiveAssetId: effectiveAssetId,
+                allTags: allTags,
+                baseCurrencySymbol: baseCurrencySymbol,
+              ),
+            _buildSummaryBar(
+              context,
+              summaryAsync,
+              baseCurrencySymbol: baseCurrencySymbol,
+            ),
             Expanded(
               child: recordsAsync.when(
                 data: (records) {
@@ -203,8 +461,15 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                       ..._buildGroupedRecords(
                         context,
                         records,
-                        categories,
+                        allCategories,
                         assets,
+                        bookNamesById: bookNamesById,
+                        recordTagsMap: recordTagsMap,
+                        assetCurrenciesById: assetCurrenciesById,
+                        rates: rates,
+                        baseCurrencyCode: baseCurrencyCode,
+                        baseCurrencySymbol: baseCurrencySymbol,
+                        isCrossBook: activeBookIds.length > 1,
                         truncated: records.length >= _limit,
                       ),
                       if (records.length >= _limit)
@@ -270,11 +535,14 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   }
 
   Widget _buildFilterPanel(
-    BuildContext context,
-    List<RecordCategory> categories,
-    List<Asset> assets,
-    List<Tag> allTags,
-  ) {
+    BuildContext context, {
+    required List<MergedSearchCategoryOption> mergedCategoryOptions,
+    required Set<String> effectiveSelectedCategoryKeys,
+    required List<Asset> visibleAssets,
+    required int? effectiveAssetId,
+    required List<Tag> allTags,
+    required String baseCurrencySymbol,
+  }) {
     final theme = Theme.of(context);
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final selectableTags = allTags
@@ -404,20 +672,21 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               ),
               const SizedBox(height: 8),
 
-              // Account & Category selectors
+              // Account & Multi-Category selectors
               Row(
                 children: [
                   Expanded(
                     child: TallySelectField<int?>(
+                      key: const Key('search-account-field'),
                       label: '账户',
-                      value: _selectedAssetId,
+                      value: effectiveAssetId,
                       isDense: !isDesktop,
                       options: [
                         const TallySelectOption<int?>(
                           value: null,
                           label: '所有账户',
                         ),
-                        for (final a in assets)
+                        for (final a in visibleAssets)
                           TallySelectOption<int?>(value: a.id, label: a.name),
                       ],
                       onChanged: (val) =>
@@ -426,26 +695,37 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: TallySelectField<int?>(
+                    child: TallyMultiSelectField<String>(
+                      key: const Key('search-categories-field'),
                       label: '分类',
-                      value: _selectedCategoryIds.length == 1
-                          ? _selectedCategoryIds.first
-                          : null,
+                      placeholder: '所有分类',
+                      searchHintText: '搜索分类…',
                       isDense: !isDesktop,
+                      values: effectiveSelectedCategoryKeys,
                       options: [
-                        const TallySelectOption<int?>(
-                          value: null,
-                          label: '所有分类',
-                        ),
-                        for (final c in categories)
-                          TallySelectOption<int?>(value: c.id, label: c.name),
+                        for (final opt in mergedCategoryOptions)
+                          TallySelectOption<String>(
+                            value: opt.key,
+                            label: opt.label,
+                            subtitle: opt.subtitle,
+                            searchKeywords: opt.searchKeywords,
+                            optionKey: Key('search-category-option-${opt.key}'),
+                            leading: CategoryIconAvatar(
+                              iconKey: opt.iconKey,
+                              parentIconKey: opt.parentIconKey,
+                              colorHex: opt.colorHex,
+                              name: opt.displayName,
+                              type: opt.type,
+                              size: 28,
+                              selected: false,
+                            ),
+                          ),
                       ],
-                      onChanged: (val) {
-                        setState(() {
-                          _selectedCategoryIds.clear();
-                          if (val != null) _selectedCategoryIds.add(val);
-                        });
-                      },
+                      onChanged: (picked) => setState(() {
+                        _selectedCategoryKeys
+                          ..clear()
+                          ..addAll(picked);
+                      }),
                     ),
                   ),
                 ],
@@ -492,19 +772,19 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                         decimal: true,
                       ),
                       decoration: isDesktop
-                          ? const InputDecoration(
+                          ? InputDecoration(
                               hintText: '最低金额',
-                              prefixText: '¥ ',
-                              contentPadding: EdgeInsets.symmetric(
+                              prefixText: '$baseCurrencySymbol ',
+                              contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 12,
                                 vertical: 12,
                               ),
                             )
-                          : const InputDecoration(
+                          : InputDecoration(
                               hintText: '最低金额',
                               isDense: true,
-                              prefixText: '¥ ',
-                              contentPadding: EdgeInsets.symmetric(
+                              prefixText: '$baseCurrencySymbol ',
+                              contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 8,
                                 vertical: 8,
                               ),
@@ -523,19 +803,19 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                         decimal: true,
                       ),
                       decoration: isDesktop
-                          ? const InputDecoration(
+                          ? InputDecoration(
                               hintText: '最高金额',
-                              prefixText: '¥ ',
-                              contentPadding: EdgeInsets.symmetric(
+                              prefixText: '$baseCurrencySymbol ',
+                              contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 12,
                                 vertical: 12,
                               ),
                             )
-                          : const InputDecoration(
+                          : InputDecoration(
                               hintText: '最高金额',
                               isDense: true,
-                              prefixText: '¥ ',
-                              contentPadding: EdgeInsets.symmetric(
+                              prefixText: '$baseCurrencySymbol ',
+                              contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 8,
                                 vertical: 8,
                               ),
@@ -567,8 +847,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
   Widget _buildSummaryBar(
     BuildContext context,
-    AsyncValue<IncomeExpense> summaryAsync,
-  ) {
+    AsyncValue<IncomeExpense> summaryAsync, {
+    required String baseCurrencySymbol,
+  }) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final summary = summaryAsync.value ?? IncomeExpense.zero;
@@ -590,20 +871,23 @@ class _SearchPageState extends ConsumerState<SearchPage> {
             _summaryColumn(
               context,
               '支出',
-              formatMinor(summary.expense),
+              formatCurrencyMinor(summary.expense, baseCurrencySymbol),
               isDark ? Colors.red.shade300 : Colors.red.shade700,
+              valueKey: const Key('search-summary-expense'),
             ),
             _summaryColumn(
               context,
               '收入',
-              formatMinor(summary.income),
+              formatCurrencyMinor(summary.income, baseCurrencySymbol),
               isDark ? Colors.green.shade300 : Colors.green.shade700,
+              valueKey: const Key('search-summary-income'),
             ),
             _summaryColumn(
               context,
               '结余',
-              formatMinor(summary.balance),
+              formatCurrencyMinor(summary.balance, baseCurrencySymbol),
               theme.textTheme.bodyMedium?.color,
+              valueKey: const Key('search-summary-balance'),
             ),
           ],
         ),
@@ -614,9 +898,10 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   Widget _summaryColumn(
     BuildContext context,
     String label,
-    String amount,
-    Color? color,
-  ) {
+    String formattedAmount,
+    Color? color, {
+    Key? valueKey,
+  }) {
     final labelColor = Theme.of(context).colorScheme.onSurfaceVariant;
     return Expanded(
       child: Padding(
@@ -629,13 +914,15 @@ class _SearchPageState extends ConsumerState<SearchPage> {
             FittedBox(
               fit: BoxFit.scaleDown,
               child: Text(
-                '¥$amount',
+                formattedAmount,
+                key: valueKey,
                 maxLines: 1,
                 softWrap: false,
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.bold,
                   color: color,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
             ),
@@ -650,19 +937,28 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     List<LedgerRecord> records,
     List<RecordCategory> categories,
     List<Asset> assets, {
+    required Map<int, String> bookNamesById,
+    required Map<String, List<Tag>> recordTagsMap,
+    required Map<int, String?> assetCurrenciesById,
+    required RateTable rates,
+    required String baseCurrencyCode,
+    required String baseCurrencySymbol,
+    required bool isCrossBook,
     required bool truncated,
   }) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final groups = groupRecordsByDay(records);
+    final categoriesById = <int, RecordCategory>{
+      for (final c in categories) c.id: c,
+    };
 
     Widget tile(LedgerRecord r) {
       final label = recordLabel(r, categories, assets);
-      final cat = r.recordCatId == noRef
-          ? null
-          : categories.where((c) => c.id == r.recordCatId).firstOrNull;
+      final cat = r.recordCatId == noRef ? null : categoriesById[r.recordCatId];
       final parentCat = (cat != null && cat.parentCatId != noRef)
-          ? categories.where((c) => c.id == cat.parentCatId).firstOrNull
+          ? categoriesById[cat.parentCatId]
           : null;
       final catDisplayName = cat == null
           ? null
@@ -674,6 +970,112 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       final isRefund =
           (r.type == RecordType.expense || r.type == RecordType.income) &&
           r.moneyMinor < BigInt.zero;
+
+      final bookPrefix = isCrossBook ? bookNamesById[r.accountBookId] : null;
+      final subtitleText = (bookPrefix != null && bookPrefix.isNotEmpty)
+          ? (label.subtitle.isEmpty
+                ? bookPrefix
+                : '$bookPrefix · ${label.subtitle}')
+          : label.subtitle;
+      final recordTags = recordTagsMap[r.recordId] ?? const <Tag>[];
+
+      Widget? subtitleWidget;
+      if (subtitleText.isNotEmpty && recordTags.isEmpty) {
+        subtitleWidget = Text(
+          subtitleText,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        );
+      } else if (subtitleText.isNotEmpty || recordTags.isNotEmpty) {
+        subtitleWidget = Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (subtitleText.isNotEmpty)
+              Text(
+                subtitleText,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            for (final t in recordTags)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(
+                  color: scheme.secondaryContainer.withValues(alpha: 0.7),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  '#${t.name}',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: scheme.onSecondaryContainer,
+                  ),
+                ),
+              ),
+          ],
+        );
+      }
+
+      final currencyDisplay = resolveRecordSearchCurrencyDisplay(
+        type: r.type,
+        moneyMinor: r.moneyMinor,
+        discountMinor: r.discountMinor,
+        extraInfo: r.extraInfo,
+        assetId: r.assetId,
+        fromAssetId: r.fromAssetId,
+        toAssetId: r.toAssetId,
+        assetCurrenciesById: assetCurrenciesById,
+        rates: rates,
+        baseCode: baseCurrencyCode,
+      );
+      final amountStyle = TextStyle(
+        color: r.type == RecordType.income
+            ? (isDark ? Colors.green.shade300 : Colors.green.shade700)
+            : null,
+        fontWeight: FontWeight.w600,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      );
+      final Widget trailingWidget = currencyDisplay.showBaseEquivalent
+          ? ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 148),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      label.amount,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: amountStyle,
+                    ),
+                  ),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      '≈ $baseCurrencySymbol${formatMinor(currencyDisplay.baseMinor)}',
+                      key: Key('search-record-base-eq-${r.recordId}'),
+                      maxLines: 1,
+                      softWrap: false,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          : Text(label.amount, style: amountStyle);
+
       return ListTile(
         key: Key('search-record-${r.recordId}'),
         leading: RecordTypeIconAvatar(
@@ -686,30 +1088,51 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           categoryColor: catColor,
         ),
         title: Text(label.title),
-        subtitle: label.subtitle.isEmpty ? null : Text(label.subtitle),
-        trailing: Text(
-          label.amount,
-          style: TextStyle(
-            color: r.type == RecordType.income
-                ? (isDark ? Colors.green.shade300 : Colors.green.shade700)
-                : null,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
+        subtitle: subtitleWidget,
+        trailing: trailingWidget,
         onTap: () => context.push('/record/${r.recordId}'),
       );
     }
 
     return <Widget>[
       for (var i = 0; i < groups.length; i++)
-        TallyDailyRecordCard(
-          day: groups[i].day,
-          records: groups[i].records,
-          // A paginated result may cut the oldest day short; never show a
-          // partial subtotal for it.
-          showSubtotal: !(truncated && i == groups.length - 1),
-          children: [for (final r in groups[i].records) tile(r)],
-        ),
+        () {
+          final showSubtotal = !(truncated && i == groups.length - 1);
+          final IncomeExpense? daySummary = showSubtotal
+              ? aggregateIncomeExpense(
+                  groups[i].records.map(
+                    (r) => statEntryWithRateFallback(
+                      type: r.type,
+                      subType: r.subType,
+                      moneyMinor: r.moneyMinor,
+                      discountMinor: r.discountMinor,
+                      extraInfo: r.extraInfo,
+                      relInfo: r.relInfo,
+                      installment: r.installment,
+                      excludeExIn: r.excludeExIn,
+                      excludeBudget: r.excludeBudget,
+                      assetId: r.assetId,
+                      fromAssetId: r.fromAssetId,
+                      toAssetId: r.toAssetId,
+                      assetCurrenciesById: assetCurrenciesById,
+                      rates: rates,
+                      baseCode: baseCurrencyCode,
+                    ),
+                  ),
+                  target: baseCurrencyCode,
+                )
+              : null;
+          return TallyDailyRecordCard(
+            day: groups[i].day,
+            records: groups[i].records,
+            // A paginated result may cut the oldest day short; never show a
+            // partial subtotal for it.
+            showSubtotal: showSubtotal,
+            summaryOverride: daySummary,
+            currencySymbol: baseCurrencySymbol,
+            children: [for (final r in groups[i].records) tile(r)],
+          );
+        }(),
     ];
   }
 }

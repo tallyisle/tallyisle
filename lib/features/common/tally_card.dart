@@ -346,6 +346,8 @@ class TallyDailyRecordCard extends StatelessWidget {
     required this.children,
     this.margin = kTallyDailyCardMargin,
     this.showSubtotal = true,
+    this.summaryOverride,
+    this.currencySymbol,
   });
 
   final DateTime day;
@@ -362,13 +364,24 @@ class TallyDailyRecordCard extends StatelessWidget {
   /// (e.g. a paginated search result), so a partial sum is never shown.
   final bool showSubtotal;
 
+  /// Optional precomputed daily summary (e.g. converted with `RateTable`
+  /// fallback). Falls back to `aggregateIncomeExpense(records.map(statEntryOf))`
+  /// when `null`.
+  final IncomeExpense? summaryOverride;
+
+  /// Optional base currency symbol for subtotal display (defaults to `'¥'`).
+  final String? currencySymbol;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final summary = showSubtotal
-        ? aggregateIncomeExpense(records.map(statEntryOf))
+        ? (summaryOverride ?? aggregateIncomeExpense(records.map(statEntryOf)))
         : IncomeExpense.zero;
+    final symbol = (currencySymbol != null && currencySymbol!.isNotEmpty)
+        ? currencySymbol!
+        : '¥';
     final subtotalStyle = theme.textTheme.labelMedium?.copyWith(
       color: scheme.onSurfaceVariant,
     );
@@ -402,7 +415,7 @@ class TallyDailyRecordCard extends StatelessWidget {
                     Padding(
                       padding: const EdgeInsets.only(left: 10),
                       child: Text(
-                        '支 ${formatCurrencyMinor(summary.expense)}',
+                        '支 ${formatCurrencyMinor(summary.expense, symbol)}',
                         key: Key('daily-card-expense-$dayKey'),
                         maxLines: 1,
                         style: subtotalStyle,
@@ -412,7 +425,7 @@ class TallyDailyRecordCard extends StatelessWidget {
                     Padding(
                       padding: const EdgeInsets.only(left: 10),
                       child: Text(
-                        '收 ${formatCurrencyMinor(summary.income)}',
+                        '收 ${formatCurrencyMinor(summary.income, symbol)}',
                         key: Key('daily-card-income-$dayKey'),
                         maxLines: 1,
                         style: subtotalStyle,

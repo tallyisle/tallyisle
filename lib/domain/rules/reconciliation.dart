@@ -586,3 +586,104 @@ filterVisibleFundMonthlyStatements({
 
   return (visible: visible, hiddenEmptyCount: hiddenEmptyCount);
 }
+
+/// Display entry inside a single natural-month or credit-statement flow list
+/// (`docs/modules/reconciliation.md` R5).
+sealed class AccountFlowDisplayEntry<T> {
+  const AccountFlowDisplayEntry();
+}
+
+/// An un-folded single transaction row (including an isolated single
+/// `type = 15` reimbursement receipt).
+final class AccountFlowSingleEntry<T> extends AccountFlowDisplayEntry<T> {
+  const AccountFlowSingleEntry({required this.record});
+
+  final T record;
+}
+
+/// A contiguous run of `>= 2` reimbursement receipt records (`type = 15`)
+/// folded into a single summary row while preserving running-balance step
+/// continuity.
+final class AccountFlowReimburseReceiptFoldGroup<T>
+    extends AccountFlowDisplayEntry<T> {
+  const AccountFlowReimburseReceiptFoldGroup({
+    required this.groupKey,
+    required this.records,
+    required this.totalDeltaMinor,
+    required this.newestRecordId,
+    required this.newestTimeMs,
+    required this.oldestTimeMs,
+  });
+
+  final String groupKey;
+  final List<T> records;
+  final BigInt totalDeltaMinor;
+  final String newestRecordId;
+  final int newestTimeMs;
+  final int oldestTimeMs;
+}
+
+/// Scans a single natural month's or single credit statement period's [records]
+/// (ordered newest-first: `record_time DESC, record_id DESC`) and folds every
+/// contiguous run of `>= 2` `RecordType.reimburseReceipt` (`type = 15`) records
+/// into an [AccountFlowReimburseReceiptFoldGroup].
+///
+/// - An isolated single `type = 15` record (run length `== 1`) remains an
+///   [AccountFlowSingleEntry].
+/// - Any non-`15` record immediately breaks the run so receipts are never
+///   pulled across intermediate transactions, preserving monotonic running
+///   balance step continuity (`B_before_group + totalDeltaMinor == B_after`).
+List<AccountFlowDisplayEntry<T>> groupContiguousReimburseReceipts<T>({
+  required List<T> records,
+  required String Function(T) getId,
+  required int Function(T) getType,
+  required int Function(T) getRecordTime,
+  required BigInt Function(T) getForwardDelta,
+}) {
+  if (records.isEmpty) return const [];
+
+  final entries = <AccountFlowDisplayEntry<T>>[];
+  var run = <T>[];
+  var runDelta = BigInt.zero;
+
+  void flushRun() {
+    if (run.isEmpty) return;
+    if (run.length == 1) {
+      entries.add(AccountFlowSingleEntry<T>(record: run.single));
+    } else {
+      final newest = run.first;
+      final newestId = getId(newest);
+      var newestTimeMs = getRecordTime(newest);
+      var oldestTimeMs = newestTimeMs;
+      for (var i = 1; i < run.length; i++) {
+        final t = getRecordTime(run[i]);
+        if (t > newestTimeMs) newestTimeMs = t;
+        if (t < oldestTimeMs) oldestTimeMs = t;
+      }
+      entries.add(
+        AccountFlowReimburseReceiptFoldGroup<T>(
+          groupKey: 'reimb-fold-$newestId',
+          records: List<T>.unmodifiable(run),
+          totalDeltaMinor: runDelta,
+          newestRecordId: newestId,
+          newestTimeMs: newestTimeMs,
+          oldestTimeMs: oldestTimeMs,
+        ),
+      );
+    }
+    run = <T>[];
+    runDelta = BigInt.zero;
+  }
+
+  for (final record in records) {
+    if (getType(record) == RecordType.reimburseReceipt) {
+      run.add(record);
+      runDelta += getForwardDelta(record);
+    } else {
+      flushRun();
+      entries.add(AccountFlowSingleEntry<T>(record: record));
+    }
+  }
+  flushRun();
+  return entries;
+}

@@ -23,6 +23,7 @@ import '../common/desktop_modal_page.dart';
 import '../records/desktop_record_editor_dialog.dart';
 import '../records/record_detail_page.dart';
 import '../records/record_editor_page.dart';
+import '../stats/tag_stats_page.dart' show TagColorDot;
 import 'reimburse_providers.dart';
 
 final _maxReimburseAmount = Money.parse('88888888888.00');
@@ -79,7 +80,7 @@ int _composeRecordTimeMs(DateTime selectedDate, DateTime now) {
   ).millisecondsSinceEpoch;
 }
 
-/// Dedicated Reimbursement Management Center (`报销管理`, `docs/modules/reimburse-center.md` R1..R4).
+/// Dedicated Reimbursement Management Center (`报销管理`, `docs/modules/reimburse-center.md` R1..R5).
 class ReimbursePage extends ConsumerStatefulWidget {
   const ReimbursePage({super.key, this.onRecordTap});
 
@@ -166,6 +167,72 @@ class _ReimbursePageState extends ConsumerState<ReimbursePage>
   void _toggleScope() {
     ref.read(reimburseScopeAllBooksProvider.notifier).toggle();
     setState(_selectedIds.clear);
+  }
+
+  String _resolveTagFilterPillLabel(
+    Set<String> selectedTokens,
+    ReimburseViewData? viewData,
+  ) {
+    if (selectedTokens.isEmpty) return '全部标签';
+    if (selectedTokens.length == 1) {
+      final token = selectedTokens.first;
+      if (token == kReimburseUntaggedFilterToken) return '无标签';
+      final tagName = viewData?.tagById[token]?.name;
+      if (tagName != null && tagName.isNotEmpty) {
+        return '#$tagName';
+      }
+      if (viewData != null) {
+        for (final opt in viewData.tagFilterOptions) {
+          if (opt.token == token) {
+            return '#${opt.shortLabel}';
+          }
+        }
+      }
+      return '1 个标签';
+    }
+    return '${selectedTokens.length} 个标签';
+  }
+
+  Future<void> _openTagFilterSheet(ReimburseViewData? viewData) async {
+    if (viewData == null) return;
+    final cs = Theme.of(context).colorScheme;
+    final options = <TallySelectOption<String>>[
+      for (final stat in viewData.tagFilterOptions)
+        TallySelectOption<String>(
+          value: stat.token,
+          label: stat.label,
+          subtitle: stat.subtitle,
+          enabled: stat.enabled,
+          searchKeywords: stat.searchKeywords,
+          optionKey: Key(
+            stat.isUntagged
+                ? 'reimburse-tag-opt-untagged'
+                : 'reimburse-tag-opt-${stat.token}',
+          ),
+          leading: stat.isUntagged
+              ? Icon(
+                  Icons.label_off_outlined,
+                  size: 16,
+                  color: cs.onSurfaceVariant,
+                )
+              : SizedBox(
+                  width: 16,
+                  child: Center(
+                    child: TagColorDot(colorHex: stat.colorHex, size: 10),
+                  ),
+                ),
+        ),
+    ];
+    final picked = await showTallyMultiSelectSheetOrDialog<String>(
+      context: context,
+      title: '按标签 / 项目筛选',
+      options: options,
+      initialValues: viewData.selectedTagTokens,
+      searchHintText: '搜索标签或项目…',
+      modalKey: const Key('reimburse-tag-filter-sheet'),
+    );
+    if (picked == null || !mounted) return;
+    ref.read(reimburseSelectedTagTokensProvider.notifier).setTokens(picked);
   }
 
   void _toggleBatchMode() {
@@ -340,10 +407,18 @@ class _ReimbursePageState extends ConsumerState<ReimbursePage>
   @override
   Widget build(BuildContext context) {
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final pillMaxWidth = screenWidth < 420 ? 94.0 : 148.0;
     final allBooks = ref.watch(reimburseScopeAllBooksProvider);
+    final watchedTagTokens = ref.watch(reimburseSelectedTagTokensProvider);
     final watchedBookName = ref.watch(currentBookProvider).value?.name;
     final viewAsync = ref.watch(reimburseViewProvider);
     final viewData = viewAsync.value;
+    final activeTagTokens = viewData?.selectedTagTokens ?? watchedTagTokens;
+    final tagFilterLabel = _resolveTagFilterPillLabel(
+      activeTagTokens,
+      viewData,
+    );
     final currentBookName =
         viewData?.currentBookName ?? watchedBookName ?? '当前账本';
     final showBatchBar =
@@ -359,11 +434,25 @@ class _ReimbursePageState extends ConsumerState<ReimbursePage>
           Center(
             child: Padding(
               padding: EdgeInsets.only(right: isDesktop ? 4 : 12),
-              child: TallyTopBarPill(
-                key: const Key('reimburse-scope-toggle'),
-                label: allBooks ? '全部账本' : currentBookName,
-                highlighted: allBooks,
-                onTap: _toggleScope,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TallyTopBarPill(
+                    key: const Key('reimburse-tag-filter-pill'),
+                    label: tagFilterLabel,
+                    highlighted: activeTagTokens.isNotEmpty,
+                    maxWidth: pillMaxWidth,
+                    onTap: () => unawaited(_openTagFilterSheet(viewData)),
+                  ),
+                  const SizedBox(width: 6),
+                  TallyTopBarPill(
+                    key: const Key('reimburse-scope-toggle'),
+                    label: allBooks ? '全部账本' : currentBookName,
+                    highlighted: allBooks,
+                    maxWidth: pillMaxWidth,
+                    onTap: _toggleScope,
+                  ),
+                ],
               ),
             ),
           ),
@@ -469,10 +558,12 @@ class _ReimbursePageState extends ConsumerState<ReimbursePage>
     if (rows.isEmpty) {
       return _EmptyReimburseState(
         icon: Icons.receipt_long_outlined,
-        title: '暂无待报销账单',
-        subtitle: view.allBooksScope
-            ? '所有账本下均无待报销支出，垫付费用后可在此统一跟进回款'
-            : '记账时选择「报销」类型，待报销支出会自动汇总到这里',
+        title: view.hasTagFilter ? '当前标签筛选下暂无待报销账单' : '暂无待报销账单',
+        subtitle: view.hasTagFilter
+            ? '可调整顶部标签筛选或切换账本范围查看其他待报销支出'
+            : (view.allBooksScope
+                  ? '所有账本下均无待报销支出，垫付费用后可在此统一跟进回款'
+                  : '记账时选择「报销」类型，待报销支出会自动汇总到这里'),
       );
     }
 
@@ -567,10 +658,12 @@ class _ReimbursePageState extends ConsumerState<ReimbursePage>
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final rows = view.settledRows;
     if (rows.isEmpty) {
-      return const _EmptyReimburseState(
+      return _EmptyReimburseState(
         icon: Icons.task_alt_rounded,
-        title: '暂无已报销账单',
-        subtitle: '完成报销入账的记录会归档到这里，方便随时核对收款凭证',
+        title: view.hasTagFilter ? '当前标签筛选下暂无已报销账单' : '暂无已报销账单',
+        subtitle: view.hasTagFilter
+            ? '可调整顶部标签筛选或切换账本范围查看其他已报销记录'
+            : '完成报销入账的记录会归档到这里，方便随时核对收款凭证',
       );
     }
 
@@ -810,24 +903,34 @@ class _PendingBillCard extends StatelessWidget {
                         color: cs.onSurfaceVariant,
                       ),
                     ),
-                    if (item.isPartial) ...[
+                    if (item.isPartial || row.tags.isNotEmpty) ...[
                       const SizedBox(height: 5),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: cs.tertiaryContainer.withValues(alpha: 0.7),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          '已报 $sym${formatMinor(item.reimbursedMinor)}',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: cs.onTertiaryContainer,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          if (item.isPartial)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: cs.tertiaryContainer.withValues(
+                                  alpha: 0.7,
+                                ),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                '已报 $sym${formatMinor(item.reimbursedMinor)}',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: cs.onTertiaryContainer,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          for (final t in row.tags) _ReimburseTagBadge(tag: t),
+                        ],
                       ),
                     ],
                   ],
@@ -1002,6 +1105,7 @@ class _SettledBillCard extends StatelessWidget {
                               ),
                             ),
                           ),
+                        for (final t in row.tags) _ReimburseTagBadge(tag: t),
                       ],
                     ),
                   ],
@@ -1036,6 +1140,33 @@ class _SettledBillCard extends StatelessWidget {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ReimburseTagBadge extends StatelessWidget {
+  const _ReimburseTagBadge({required this.tag});
+
+  final Tag tag;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: cs.secondaryContainer.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        '#${tag.name}',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.labelSmall?.copyWith(
+          color: cs.onSecondaryContainer,
         ),
       ),
     );

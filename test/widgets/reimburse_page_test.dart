@@ -16,6 +16,7 @@ import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/features/common/tally_button.dart';
 import 'package:tallyisle/features/common/tally_card.dart';
 import 'package:tallyisle/features/reimburse/reimburse_page.dart';
+import 'package:tallyisle/features/stats/tag_stats_page.dart' show TagColorDot;
 
 void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
@@ -797,6 +798,405 @@ void main() {
             .data,
         '¥72.00',
       );
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester, 4);
+    },
+  );
+
+  testWidgets(
+    'docs/modules/reimburse-center.md R5: tag/group/untagged filter syncs totals, #tag badges, empty states, and filtered batch select-all on 360x640',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      final ledger = LedgerService(db);
+      final catalog = CatalogService(db);
+
+      final bankId = await ledger.createAsset(
+        commandId: 'r5-bank',
+        name: '招商储蓄卡',
+        initial: Money.parse('2000.00'),
+      );
+      final catId = await firstExpenseCategoryId(db, 1);
+
+      // Tag hierarchy: 差旅项目 (group) -> 上海出差, 酒店住宿; standalone: 客户招待, 闲置标签
+      final tripGroupId = await catalog.createTag(
+        commandId: 'r5-tag-group',
+        name: '差旅项目',
+        isGroup: true,
+        color: '#1E88E5',
+        sort: 1,
+      );
+      final shanghaiTagId = await catalog.createTag(
+        commandId: 'r5-tag-sh',
+        name: '上海出差',
+        parentTagId: tripGroupId,
+        color: '#00897B',
+        sort: 2,
+      );
+      final hotelTagId = await catalog.createTag(
+        commandId: 'r5-tag-hotel',
+        name: '酒店住宿',
+        parentTagId: tripGroupId,
+        sort: 3,
+      );
+      final clientTagId = await catalog.createTag(
+        commandId: 'r5-tag-client',
+        name: '客户招待',
+        color: '#FB8C00',
+        sort: 4,
+      );
+      final unusedTagId = await catalog.createTag(
+        commandId: 'r5-tag-unused',
+        name: '闲置标签',
+        sort: 5,
+      );
+
+      // Bill 1: Pending ¥100 carrying BOTH child tags of 差旅项目
+      final bill1Id = await ledger.saveRecord(
+        commandId: 'r5-b1',
+        draft: RecordDraft(
+          type: RecordType.reimbursable,
+          money: Money.parse('100.00'),
+          bookId: 1,
+          recordTime: DateTime(2026, 12, 5, 9).millisecondsSinceEpoch,
+          categoryId: catId,
+          fromAssetId: bankId,
+          remark: '虹桥机票',
+          tagIds: [shanghaiTagId, hotelTagId],
+        ),
+      );
+      // Bill 2: Pending ¥60 carrying 酒店住宿
+      final bill2Id = await ledger.saveRecord(
+        commandId: 'r5-b2',
+        draft: RecordDraft(
+          type: RecordType.reimbursable,
+          money: Money.parse('60.00'),
+          bookId: 1,
+          recordTime: DateTime(2026, 12, 6, 10).millisecondsSinceEpoch,
+          categoryId: catId,
+          fromAssetId: bankId,
+          remark: '陆家嘴酒店',
+          tagIds: [hotelTagId],
+        ),
+      );
+      // Bill 3: Settled ¥40 carrying 上海出差
+      final bill3Id = await ledger.saveRecord(
+        commandId: 'r5-b3',
+        draft: RecordDraft(
+          type: RecordType.reimbursable,
+          money: Money.parse('40.00'),
+          bookId: 1,
+          recordTime: DateTime(2026, 12, 4, 11).millisecondsSinceEpoch,
+          categoryId: catId,
+          fromAssetId: bankId,
+          remark: '机场地铁',
+          tagIds: [shanghaiTagId],
+        ),
+      );
+      await ledger.addReimbursement(
+        commandId: 'r5-b3-rec',
+        originId: bill3Id,
+        amount: Money.parse('40.00'),
+        assetId: bankId,
+        recordTime: DateTime(2026, 12, 4, 18).millisecondsSinceEpoch,
+      );
+      // Bill 4: Pending ¥80 carrying 客户招待
+      final bill4Id = await ledger.saveRecord(
+        commandId: 'r5-b4',
+        draft: RecordDraft(
+          type: RecordType.reimbursable,
+          money: Money.parse('80.00'),
+          bookId: 1,
+          recordTime: DateTime(2026, 12, 7, 12).millisecondsSinceEpoch,
+          categoryId: catId,
+          fromAssetId: bankId,
+          remark: '商务晚宴',
+          tagIds: [clientTagId],
+        ),
+      );
+      // Bill 5: Pending ¥30 untagged
+      await ledger.saveRecord(
+        commandId: 'r5-b5',
+        draft: RecordDraft(
+          type: RecordType.reimbursable,
+          money: Money.parse('30.00'),
+          bookId: 1,
+          recordTime: DateTime(2026, 12, 8, 13).millisecondsSinceEpoch,
+          categoryId: catId,
+          fromAssetId: bankId,
+          remark: '零散快递',
+        ),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: const MaterialApp(home: ReimbursePage()),
+        ),
+      );
+      await settle(tester);
+
+      // 1. Narrow screen 360dp top-bar dual pills: maxWidth == 94, no overflow
+      expect(tester.takeException(), isNull);
+      final tagPill = tester.widget<TallyTopBarPill>(
+        find.byKey(const Key('reimburse-tag-filter-pill')),
+      );
+      final scopePill = tester.widget<TallyTopBarPill>(
+        find.byKey(const Key('reimburse-scope-toggle')),
+      );
+      expect(tagPill.label, '全部标签');
+      expect(tagPill.highlighted, isFalse);
+      expect(tagPill.maxWidth, 94.0);
+      expect(scopePill.maxWidth, 94.0);
+
+      // Unfiltered totals: 100 + 60 + 80 + 30 = 270.00 (4 pending), 40.00 settled
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('reimburse-pending-total')))
+            .data,
+        '¥270.00',
+      );
+      expect(find.text('待报销 (4)'), findsOneWidget);
+      expect(find.text('已报销 (1)'), findsOneWidget);
+
+      // Card #tag badges rendered on pending bills
+      expect(find.text('#上海出差'), findsOneWidget);
+      expect(find.text('#酒店住宿'), findsNWidgets(2));
+      expect(find.text('#客户招待'), findsOneWidget);
+
+      // Settled tab also renders #tag badge
+      await tester.tap(find.byKey(const Key('reimburse-tab-settled')));
+      await settle(tester);
+      expect(find.text('机场地铁'), findsOneWidget);
+      expect(find.text('#上海出差'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('reimburse-tab-pending')));
+      await settle(tester);
+
+      // 2. Open tag filter sheet -> verify prioritized ordering, counts & TagColorDot
+      await tester.tap(find.byKey(const Key('reimburse-tag-filter-pill')));
+      await settle(tester);
+      expect(find.text('按标签 / 项目筛选'), findsOneWidget);
+      expect(find.byType(TagColorDot), findsWidgets);
+
+      final untaggedY = tester
+          .getTopLeft(find.byKey(const Key('reimburse-tag-opt-untagged')))
+          .dy;
+      final groupY = tester
+          .getTopLeft(find.byKey(Key('reimburse-tag-opt-$tripGroupId')))
+          .dy;
+      final unusedY = tester
+          .getTopLeft(find.byKey(Key('reimburse-tag-opt-$unusedTagId')))
+          .dy;
+      expect(untaggedY, lessThan(groupY));
+      expect(groupY, lessThan(unusedY));
+      // Parent group deduplicated count: 2 pending (bill1 + bill2) & 1 settled (bill3)
+      expect(find.text('待报 2 笔 · 已报 1 笔'), findsOneWidget);
+
+      // Select parent tag group '差旅项目' -> expands to 上海出差 + 酒店住宿
+      await tester.tap(find.byKey(Key('reimburse-tag-opt-$tripGroupId')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('tally-multiselect-confirm-btn')));
+      await settle(tester);
+
+      final pillAfterGroup = tester.widget<TallyTopBarPill>(
+        find.byKey(const Key('reimburse-tag-filter-pill')),
+      );
+      expect(pillAfterGroup.label, '#差旅项目');
+      expect(pillAfterGroup.highlighted, isTrue);
+      // Totals sync to 100 + 60 = 160.00 (2 pending), 40.00 (1 settled)
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('reimburse-pending-total')))
+            .data,
+        '¥160.00',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('reimburse-pending-count')))
+            .data,
+        '2 笔',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('reimburse-settled-total')))
+            .data,
+        '¥40.00',
+      );
+      expect(find.text('虹桥机票'), findsOneWidget);
+      expect(find.text('陆家嘴酒店'), findsOneWidget);
+      expect(find.text('商务晚宴'), findsNothing);
+      expect(find.text('零散快递'), findsNothing);
+
+      // 3. Batch mode + 全选 only selects filtered 2 bills (¥160.00), then changing
+      // tag filter to 客户招待 prunes stale selection!
+      await tester.tap(find.byKey(const Key('reimburse-batch-toggle')));
+      await settle(tester, 6);
+      await tester.tap(find.byKey(const Key('reimburse-batch-select-all')));
+      await tester.pump();
+      expect(find.text('已选 2 笔 · 合计 ¥160.00'), findsOneWidget);
+
+      // Switch tag filter to 客户招待 while in batch mode -> stale bill1/bill2 pruned
+      await tester.tap(find.byKey(const Key('reimburse-tag-filter-pill')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('tally-multiselect-clear-btn')));
+      await tester.pump();
+      await tester.tap(find.byKey(Key('reimburse-tag-opt-$clientTagId')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('tally-multiselect-confirm-btn')));
+      await settle(tester);
+
+      expect(find.text('已选 0 笔 · 合计 ¥0.00'), findsOneWidget);
+      expect(find.byKey(Key('reimburse-select-$bill4Id')), findsOneWidget);
+      expect(find.byKey(Key('reimburse-select-$bill1Id')), findsNothing);
+      expect(find.byKey(Key('reimburse-select-$bill2Id')), findsNothing);
+
+      // Select all under 客户招待 (1 bill, ¥80.00) and batch reimburse it!
+      await tester.tap(find.byKey(const Key('reimburse-batch-select-all')));
+      await tester.pump();
+      expect(find.text('已选 1 笔 · 合计 ¥80.00'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('reimburse-batch-submit')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('reimburse-batch-confirm')));
+      await settle(tester);
+
+      // Now 客户招待 has 0 pending -> contextual empty state appears!
+      expect(find.text('当前标签筛选下暂无待报销账单'), findsOneWidget);
+      expect(find.text('待报销 (0)'), findsOneWidget);
+      expect(find.text('已报销 (1)'), findsOneWidget);
+
+      // 4. Filter by '无标签' -> shows only 零散快递 (¥30.00), settled tab shows contextual empty state
+      await tester.tap(find.byKey(const Key('reimburse-tag-filter-pill')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('tally-multiselect-clear-btn')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('reimburse-tag-opt-untagged')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('tally-multiselect-confirm-btn')));
+      await settle(tester);
+
+      final untaggedPill = tester.widget<TallyTopBarPill>(
+        find.byKey(const Key('reimburse-tag-filter-pill')),
+      );
+      expect(untaggedPill.label, '无标签');
+      expect(untaggedPill.highlighted, isTrue);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('reimburse-pending-total')))
+            .data,
+        '¥30.00',
+      );
+      expect(find.text('零散快递'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('reimburse-tab-settled')));
+      await settle(tester);
+      expect(find.text('当前标签筛选下暂无已报销账单'), findsOneWidget);
+
+      // 5. Multi-select (>= 2 tokens) -> pill displays '2 个标签'
+      await tester.tap(find.byKey(const Key('reimburse-tag-filter-pill')));
+      await settle(tester);
+      await tester.tap(find.byKey(Key('reimburse-tag-opt-$shanghaiTagId')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('tally-multiselect-confirm-btn')));
+      await settle(tester);
+
+      final multiPill = tester.widget<TallyTopBarPill>(
+        find.byKey(const Key('reimburse-tag-filter-pill')),
+      );
+      expect(multiPill.label, '2 个标签');
+      expect(multiPill.highlighted, isTrue);
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester, 4);
+    },
+  );
+
+  testWidgets(
+    'docs/modules/reimburse-center.md R5: desktop 1280x800 renders wider dual pills and centered tag filter dialog cleanly',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      final catalog = CatalogService(db);
+      final tagId = await catalog.createTag(
+        commandId: 'r5-desktop-tag',
+        name: '季度会议',
+        color: '#8E24AA',
+      );
+      final ledger = LedgerService(db);
+      final catId = await firstExpenseCategoryId(db, 1);
+      await ledger.saveRecord(
+        commandId: 'r5-desktop-bill',
+        draft: RecordDraft(
+          type: RecordType.reimbursable,
+          money: Money.parse('220.00'),
+          bookId: 1,
+          recordTime: DateTime(2026, 12, 9, 14).millisecondsSinceEpoch,
+          categoryId: catId,
+          remark: '会场租用',
+          tagIds: [tagId],
+        ),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: const DesktopAdaptiveScope(
+            isDesktop: true,
+            child: MaterialApp(home: ReimbursePage()),
+          ),
+        ),
+      );
+      await settle(tester);
+
+      final tagPill = tester.widget<TallyTopBarPill>(
+        find.byKey(const Key('reimburse-tag-filter-pill')),
+      );
+      final scopePill = tester.widget<TallyTopBarPill>(
+        find.byKey(const Key('reimburse-scope-toggle')),
+      );
+      expect(tagPill.maxWidth, 148.0);
+      expect(scopePill.maxWidth, 148.0);
+      expect(find.text('#季度会议'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('reimburse-tag-filter-pill')));
+      await settle(tester);
+      expect(find.byType(Dialog), findsOneWidget);
+      expect(find.text('按标签 / 项目筛选'), findsOneWidget);
+      expect(find.text('待报 1 笔'), findsOneWidget);
+
+      await tester.tap(find.byKey(Key('reimburse-tag-opt-$tagId')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('tally-multiselect-confirm-btn')));
+      await settle(tester);
+
+      expect(
+        tester
+            .widget<TallyTopBarPill>(
+              find.byKey(const Key('reimburse-tag-filter-pill')),
+            )
+            .label,
+        '#季度会议',
+      );
+      expect(tester.takeException(), isNull);
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester, 4);

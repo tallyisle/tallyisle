@@ -737,4 +737,265 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     },
   );
+
+  testWidgets(
+    'credit statement accordion folds contiguous >= 2 reimburse receipts at 360x640 @ 1.2x with exact recon debt label, privacy masking, and flat expand/collapse without arrows or dividers',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final container = ProviderContainer(
+        overrides: [databaseProvider.overrideWith((ref) async => db)],
+      );
+
+      final ledger = await container.read(ledgerServiceProvider.future);
+      final now = DateTime.now();
+      final info = CreditInfo()
+        ..billDay = 10
+        ..repaymentDay = 28
+        ..billDayCounted = true;
+
+      final cardId = await ledger.createAsset(
+        commandId: 'cmd-crd-reimb-fold',
+        name: '招行差旅白',
+        type: AssetType.credit,
+        limit: Money.parse('20000.00'),
+        initial: -Money.parse('500.00'),
+        creditInfo: info.encode(),
+      );
+      final payerId = await ledger.createAsset(
+        commandId: 'cmd-crd-reimb-payer',
+        name: '垫付储蓄卡',
+        initial: Money.parse('5000.00'),
+      );
+
+      final activePeriod = currentCreditPeriodForToday(
+        creditInfo: info,
+        today: now,
+      );
+      final tExp = DateTime(
+        activePeriod.start.year,
+        activePeriod.start.month,
+        activePeriod.start.day,
+        10,
+        0,
+      ).millisecondsSinceEpoch;
+      final tBatch = DateTime(
+        activePeriod.start.year,
+        activePeriod.start.month,
+        activePeriod.start.day,
+        14,
+        30,
+      ).millisecondsSinceEpoch;
+
+      final orig1 = await ledger.saveRecord(
+        commandId: 'crd-reimb-orig-1',
+        draft: RecordDraft(
+          bookId: 1,
+          type: RecordType.reimbursable,
+          money: Money.parse('120.00'),
+          fromAssetId: payerId,
+          recordTime: tExp - 2000,
+          categoryId: 1,
+          remark: '差旅机票',
+        ),
+      );
+      final orig2 = await ledger.saveRecord(
+        commandId: 'crd-reimb-orig-2',
+        draft: RecordDraft(
+          bookId: 1,
+          type: RecordType.reimbursable,
+          money: Money.parse('80.00'),
+          fromAssetId: payerId,
+          recordTime: tExp - 1000,
+          categoryId: 1,
+          remark: '差旅打车',
+        ),
+      );
+
+      // Active credit cycle: -200.00 expense (balance -700.00), then +120.00 & +80.00 reimburse receipts (balance -500.00)
+      await ledger.saveRecord(
+        commandId: 'crd-fold-exp',
+        draft: RecordDraft(
+          bookId: 1,
+          type: RecordType.expense,
+          money: Money.parse('200.00'),
+          assetId: cardId,
+          recordTime: tExp,
+          categoryId: 1,
+          remark: '本期日常消费',
+        ),
+      );
+      final batchReceiptIds = await ledger.addReimbursementsBatch(
+        commandId: 'crd-fold-reimb-batch',
+        items: [
+          (originId: orig1, amount: Money.parse('120.00')),
+          (originId: orig2, amount: Money.parse('80.00')),
+        ],
+        assetId: cardId,
+        recordTime: tBatch,
+        remark: '出差报销',
+      );
+      final sortedBatchIds = List<String>.from(batchReceiptIds)
+        ..sort((a, b) => b.compareTo(a));
+      final newestBatchId = sortedBatchIds.first;
+
+      Future<void> settle() async {
+        for (var i = 0; i < 10; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+      }
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: ThemeData(
+              colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
+              useMaterial3: true,
+            ),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: const TextScaler.linear(1.2)),
+              child: child ?? const SizedBox.shrink(),
+            ),
+            home: AssetDetailPage(assetId: cardId),
+          ),
+        ),
+      );
+      await settle();
+
+      if (activePeriod.year != now.year) {
+        await tester.tap(find.byKey(const Key('statement-year-next')));
+        await settle();
+      }
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(Divider), findsNothing);
+      expect(find.byIcon(Icons.expand_less), findsNothing);
+      expect(find.byIcon(Icons.expand_less_rounded), findsNothing);
+      expect(find.byIcon(Icons.expand_more), findsNothing);
+      expect(find.byIcon(Icons.expand_more_rounded), findsNothing);
+
+      final collapsedKey = Key('reimb-fold-collapsed-$newestBatchId');
+      final expandedKey = Key('reimb-fold-expanded-$newestBatchId');
+      await tester.ensureVisible(find.byKey(collapsedKey));
+      await settle();
+      expect(find.byKey(collapsedKey), findsOneWidget);
+      expect(find.byKey(expandedKey), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(collapsedKey),
+          matching: find.text('2 笔'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(collapsedKey),
+          matching: find.text('+200.00'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(collapsedKey),
+          matching: find.textContaining('出差报销'),
+        ),
+        findsOneWidget,
+      );
+
+      // Enable reconciliation mode -> collapsed tile shows credit debt '欠款 500.00'
+      await tester.tap(find.byKey(const Key('reconciliation-switch')));
+      await settle();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.descendant(
+          of: find.byKey(collapsedKey),
+          matching: find.text('欠款 500.00'),
+        ),
+        findsOneWidget,
+      );
+
+      // Privacy hiding masks collapsed credit running balance to '***'
+      await AppSettingsService(db).saveSettings(
+        commandId: 'crd-fold-hide-money',
+        settings: AppSettings.defaults.copyWith(hideAssetMoney: true),
+      );
+      await settle();
+      expect(
+        find.descendant(
+          of: find.byKey(collapsedKey),
+          matching: find.text('***'),
+        ),
+        findsOneWidget,
+      );
+      await AppSettingsService(db).saveSettings(
+        commandId: 'crd-fold-show-money',
+        settings: AppSettings.defaults.copyWith(hideAssetMoney: false),
+      );
+      await settle();
+      expect(
+        find.descendant(
+          of: find.byKey(collapsedKey),
+          matching: find.text('欠款 500.00'),
+        ),
+        findsOneWidget,
+      );
+
+      // Tap collapsed row -> expands flat in-place without arrows or dividers
+      await tester.ensureVisible(find.byKey(collapsedKey));
+      await settle();
+      await tester.tap(find.byKey(collapsedKey));
+      await settle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(Divider), findsNothing);
+      expect(find.byIcon(Icons.expand_less), findsNothing);
+      expect(find.byIcon(Icons.expand_less_rounded), findsNothing);
+      expect(find.byIcon(Icons.expand_more), findsNothing);
+      expect(find.byIcon(Icons.expand_more_rounded), findsNothing);
+      expect(find.byKey(collapsedKey), findsNothing);
+      expect(find.byKey(expandedKey), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(expandedKey),
+          matching: find.text('收起 2 笔'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(expandedKey),
+          matching: find.text('合计 +200.00'),
+        ),
+        findsOneWidget,
+      );
+      for (final id in sortedBatchIds) {
+        expect(find.byKey(Key('flow-record-$id')), findsOneWidget);
+      }
+
+      // Tap expanded header -> collapses back
+      await tester.ensureVisible(find.byKey(expandedKey));
+      await settle();
+      await tester.tap(find.byKey(expandedKey));
+      await settle();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(collapsedKey), findsOneWidget);
+      expect(find.byKey(expandedKey), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
 }

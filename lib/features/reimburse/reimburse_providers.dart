@@ -30,6 +30,27 @@ final reimburseScopeAllBooksProvider =
       ReimburseScopeAllBooksNotifier.new,
     );
 
+/// Selected tag / parent-tag-group / untagged filter tokens for `ReimbursePage`.
+/// Empty set means no tag filter (`全部标签`).
+final class ReimburseTagFilterNotifier extends Notifier<Set<String>> {
+  @override
+  Set<String> build() => const <String>{};
+
+  void setTokens(Set<String> tokens) {
+    state = Set<String>.unmodifiable(tokens);
+  }
+
+  void clear() {
+    if (state.isEmpty) return;
+    state = const <String>{};
+  }
+}
+
+final reimburseSelectedTagTokensProvider =
+    NotifierProvider<ReimburseTagFilterNotifier, Set<String>>(
+      ReimburseTagFilterNotifier.new,
+    );
+
 /// Direct SQLite stream of all `type IN (3, 15)` records (reimbursable bills
 /// and reimbursement receipts). Only awaits `databaseProvider.future` so it
 /// never suffers from `StreamProvider.future` pause hazards.
@@ -61,6 +82,29 @@ final reimburseAllCategoriesProvider = StreamProvider<List<RecordCategory>>((
   final query = db.select(db.recordCategories)
     ..orderBy([(c) => OrderingTerm.asc(c.sort), (c) => OrderingTerm.asc(c.id)]);
   yield* query.watch();
+});
+
+/// Direct SQLite stream of all tags ordered by `sort ASC, tagId ASC`.
+/// Only awaits `databaseProvider.future` so it never suffers from
+/// `StreamProvider.future` pause hazards.
+final reimburseAllTagsProvider = StreamProvider<List<Tag>>((ref) async* {
+  final db = await ref.watch(databaseProvider.future);
+  final query = db.select(db.tags)
+    ..orderBy([
+      (t) => OrderingTerm.asc(t.sort),
+      (t) => OrderingTerm.asc(t.tagId),
+    ]);
+  yield* query.watch();
+});
+
+/// Direct SQLite stream of all `tag_record` associations.
+/// Only awaits `databaseProvider.future` so it never suffers from
+/// `StreamProvider.future` pause hazards.
+final reimburseTagRecordsProvider = StreamProvider<List<TagRecord>>((
+  ref,
+) async* {
+  final db = await ref.watch(databaseProvider.future);
+  yield* db.select(db.tagRecords).watch();
 });
 
 /// Picks the default receiving funding account (`status != settled` and
@@ -109,6 +153,7 @@ final class ReimburseBillRowView {
     required this.fundingAsset,
     required this.bookName,
     required this.currencySymbol,
+    this.tags = const <Tag>[],
   });
 
   final ReimburseBillItem item;
@@ -121,6 +166,7 @@ final class ReimburseBillRowView {
   final Asset? fundingAsset;
   final String bookName;
   final String currencySymbol;
+  final List<Tag> tags;
 }
 
 /// Complete reactive view model consumed by `ReimbursePage`.
@@ -137,6 +183,9 @@ final class ReimburseViewData {
     required this.eligibleReceivingAssets,
     required this.assetBooks,
     required this.defaultReceivingAssetId,
+    this.selectedTagTokens = const <String>{},
+    this.tagFilterOptions = const <ReimburseTagOptionStat>[],
+    this.tagById = const <String, Tag>{},
   });
 
   final bool allBooksScope;
@@ -150,18 +199,26 @@ final class ReimburseViewData {
   final List<Asset> eligibleReceivingAssets;
   final List<AssetBook> assetBooks;
   final int defaultReceivingAssetId;
+  final Set<String> selectedTagTokens;
+  final List<ReimburseTagOptionStat> tagFilterOptions;
+  final Map<String, Tag> tagById;
+
+  bool get hasTagFilter => selectedTagTokens.isNotEmpty;
 }
 
 /// Synchronous reactive combiner watching all required SQLite streams via
 /// `ref.watch(...)` with zero `.future` pause hazards on `StreamProvider`s.
 final reimburseViewProvider = Provider<AsyncValue<ReimburseViewData>>((ref) {
   final allBooksScope = ref.watch(reimburseScopeAllBooksProvider);
+  final selectedTagTokens = ref.watch(reimburseSelectedTagTokensProvider);
   final currentBookIdAsync = ref.watch(currentBookIdProvider);
   final booksAsync = ref.watch(booksProvider);
   final assetsAsync = ref.watch(assetsProvider);
   final currenciesAsync = ref.watch(currenciesProvider);
   final recordsAsync = ref.watch(reimburseRawRecordsProvider);
   final categoriesAsync = ref.watch(reimburseAllCategoriesProvider);
+  final tagsAsync = ref.watch(reimburseAllTagsProvider);
+  final tagRecordsAsync = ref.watch(reimburseTagRecordsProvider);
 
   for (final asyncVal in <AsyncValue<Object?>>[
     currentBookIdAsync,
@@ -170,6 +227,8 @@ final reimburseViewProvider = Provider<AsyncValue<ReimburseViewData>>((ref) {
     currenciesAsync,
     recordsAsync,
     categoriesAsync,
+    tagsAsync,
+    tagRecordsAsync,
   ]) {
     if (asyncVal.hasError) {
       return AsyncValue.error(asyncVal.error!, asyncVal.stackTrace!);
@@ -180,7 +239,9 @@ final reimburseViewProvider = Provider<AsyncValue<ReimburseViewData>>((ref) {
       booksAsync.isLoading ||
       assetsAsync.isLoading ||
       recordsAsync.isLoading ||
-      categoriesAsync.isLoading) {
+      categoriesAsync.isLoading ||
+      tagsAsync.isLoading ||
+      tagRecordsAsync.isLoading) {
     return const AsyncValue.loading();
   }
 
@@ -190,10 +251,41 @@ final reimburseViewProvider = Provider<AsyncValue<ReimburseViewData>>((ref) {
   final currencies = currenciesAsync.value ?? const <Currency>[];
   final allRecords = recordsAsync.value!;
   final categories = categoriesAsync.value!;
+  final allTags = tagsAsync.value!;
+  final allTagRecords = tagRecordsAsync.value!;
 
   final bookById = <int, AccountBook>{for (final b in books) b.id: b};
   final assetById = <int, Asset>{for (final a in assets) a.id: a};
   final catById = <int, RecordCategory>{for (final c in categories) c.id: c};
+  final tagById = <String, Tag>{for (final t in allTags) t.tagId: t};
+  final tagMetas = <ReimburseTagMeta>[
+    for (final t in allTags)
+      ReimburseTagMeta(
+        tagId: t.tagId,
+        name: t.name,
+        parentTagId: t.parentTagId,
+        isGroup: t.parent == 1,
+        color: t.color,
+        sort: t.sort,
+        hidden: t.hidden,
+      ),
+  ];
+
+  final tagsByRecordId = <String, List<Tag>>{};
+  for (final tr in allTagRecords) {
+    final tag = tagById[tr.tagId];
+    if (tag == null) continue;
+    tagsByRecordId.putIfAbsent(tr.recordId, () => <Tag>[]).add(tag);
+  }
+  for (final list in tagsByRecordId.values) {
+    if (list.length > 1) {
+      list.sort((a, b) {
+        final bySort = a.sort.compareTo(b.sort);
+        if (bySort != 0) return bySort;
+        return a.tagId.compareTo(b.tagId);
+      });
+    }
+  }
 
   var baseCurrencyCode = 'CNY';
   final symbolByCode = <String, String>{'CNY': '¥'};
@@ -227,6 +319,7 @@ final reimburseViewProvider = Provider<AsyncValue<ReimburseViewData>>((ref) {
         continue;
       }
       final fundingId = r.fromAssetId != noRef ? r.fromAssetId : r.assetId;
+      final billTags = tagsByRecordId[r.recordId] ?? const <Tag>[];
       scopedBills.add(
         ReimburseBillInput(
           recordId: r.recordId,
@@ -242,6 +335,7 @@ final reimburseViewProvider = Provider<AsyncValue<ReimburseViewData>>((ref) {
           relInfo: r.relInfo,
           extraInfo: r.extraInfo,
           fallbackCurrencyCode: assetById[fundingId]?.currency,
+          tagIds: <String>[for (final t in billTags) t.tagId],
         ),
       );
     }
@@ -251,12 +345,40 @@ final reimburseViewProvider = Provider<AsyncValue<ReimburseViewData>>((ref) {
     for (final c in currencies) (code: c.code, rateToAnchor: c.rateToAnchor),
   ]);
 
-  final overview = computeReimburseOverview(
+  final effectiveSelectedTokens = <String>{
+    for (final token in selectedTagTokens)
+      if (token == kReimburseUntaggedFilterToken || tagById.containsKey(token))
+        token,
+  };
+
+  final unfilteredOverview = computeReimburseOverview(
     scopedBills,
     liveReceipts: liveReceipts,
     baseCurrencyCode: baseCurrencyCode,
     rates: rates,
   );
+  final tagFilterOptions = computeReimburseTagOptionStats(
+    overview: unfilteredOverview,
+    tags: tagMetas,
+    selectedTokens: effectiveSelectedTokens,
+  );
+
+  final ReimburseOverview overview;
+  if (effectiveSelectedTokens.isEmpty) {
+    overview = unfilteredOverview;
+  } else {
+    final filteredBills = filterReimburseBillsByTags(
+      scopedBills,
+      selectedTokens: effectiveSelectedTokens,
+      tags: tagMetas,
+    );
+    overview = computeReimburseOverview(
+      filteredBills,
+      liveReceipts: liveReceipts,
+      baseCurrencyCode: baseCurrencyCode,
+      rates: rates,
+    );
+  }
 
   ReimburseBillRowView buildRowView(ReimburseBillItem item) {
     final cat = item.categoryId == noRef ? null : catById[item.categoryId];
@@ -285,6 +407,10 @@ final reimburseViewProvider = Provider<AsyncValue<ReimburseViewData>>((ref) {
     final currencySymbol =
         symbolByCode[item.currencyCode] ??
         defaultCurrencySymbol(item.currencyCode);
+    final billTags = <Tag>[
+      for (final tid in item.tagIds)
+        if (tagById[tid] case final t?) t,
+    ];
 
     return ReimburseBillRowView(
       item: item,
@@ -297,6 +423,7 @@ final reimburseViewProvider = Provider<AsyncValue<ReimburseViewData>>((ref) {
       fundingAsset: fundingAsset,
       bookName: bookName,
       currencySymbol: currencySymbol,
+      tags: List<Tag>.unmodifiable(billTags),
     );
   }
 
@@ -318,6 +445,9 @@ final reimburseViewProvider = Provider<AsyncValue<ReimburseViewData>>((ref) {
       eligibleReceivingAssets: eligibleAssets,
       assetBooks: assetBooks,
       defaultReceivingAssetId: pickDefaultReceivingAssetId(eligibleAssets),
+      selectedTagTokens: Set<String>.unmodifiable(effectiveSelectedTokens),
+      tagFilterOptions: tagFilterOptions,
+      tagById: Map<String, Tag>.unmodifiable(tagById),
     ),
   );
 });

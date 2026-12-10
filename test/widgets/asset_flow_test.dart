@@ -7,7 +7,9 @@ import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
+import 'package:tallyisle/data/settings/app_settings_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/app_settings_rules.dart';
 import 'package:tallyisle/features/common/catalog_icons.dart';
 
 void main() {
@@ -914,6 +916,335 @@ void main() {
         // Brand-new / all-empty year keeps current month expanded with gentle empty text
         expect(find.text('暂无账单明细'), findsOneWidget);
       }
+
+      await tester.pumpWidget(const SizedBox());
+      await settle();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'fund monthly accordion folds contiguous >= 2 reimburse receipts, keeps isolated single receipt unfolded, preserves recon running balance & privacy masking, expands flat in-place without arrows or dividers',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final container = ProviderContainer(
+        overrides: [databaseProvider.overrideWith((ref) async => db)],
+      );
+
+      final service = await container.read(ledgerServiceProvider.future);
+      final fundId = await service.createAsset(
+        commandId: 'reimb-fold-fund',
+        name: '差旅收款卡',
+        initial: Money.parse('1000.00'),
+      );
+      final payerId = await service.createAsset(
+        commandId: 'reimb-fold-payer',
+        name: '垫付备付卡',
+        initial: Money.parse('5000.00'),
+      );
+      final bookId = await (db.select(
+        db.accountBooks,
+      )..limit(1)).getSingle().then((b) => b.id);
+      final expCat = (await (db.select(
+        db.recordCategories,
+      )..where((t) => t.type.equals(RecordType.expense))).get()).first;
+
+      final now = DateTime.now();
+      final day1 = DateTime(now.year, now.month, 1);
+      final tOld = DateTime(
+        day1.year,
+        day1.month,
+        day1.day,
+        9,
+        15,
+      ).millisecondsSinceEpoch;
+      final tBatch = DateTime(
+        day1.year,
+        day1.month,
+        day1.day,
+        18,
+        0,
+      ).millisecondsSinceEpoch;
+      final tNew = DateTime(
+        day1.year,
+        day1.month,
+        day1.day,
+        20,
+        0,
+      ).millisecondsSinceEpoch;
+      final tSolo = DateTime(
+        day1.year,
+        day1.month,
+        day1.day,
+        21,
+        0,
+      ).millisecondsSinceEpoch;
+
+      // 1. Create 4 reimbursable origins paid by payerId (keeps fundId timeline clean)
+      final orig1 = await service.saveRecord(
+        commandId: 'reimb-orig-1',
+        draft: RecordDraft(
+          type: RecordType.reimbursable,
+          money: Money.parse('50.00'),
+          fromAssetId: payerId,
+          recordTime: tOld - 4000,
+          categoryId: expCat.id,
+          bookId: bookId,
+          remark: '高铁票',
+        ),
+      );
+      final orig2 = await service.saveRecord(
+        commandId: 'reimb-orig-2',
+        draft: RecordDraft(
+          type: RecordType.reimbursable,
+          money: Money.parse('80.00'),
+          fromAssetId: payerId,
+          recordTime: tOld - 3000,
+          categoryId: expCat.id,
+          bookId: bookId,
+          remark: '打车费',
+        ),
+      );
+      final orig3 = await service.saveRecord(
+        commandId: 'reimb-orig-3',
+        draft: RecordDraft(
+          type: RecordType.reimbursable,
+          money: Money.parse('120.00'),
+          fromAssetId: payerId,
+          recordTime: tOld - 2000,
+          categoryId: expCat.id,
+          bookId: bookId,
+          remark: '酒店住宿',
+        ),
+      );
+      final origSolo = await service.saveRecord(
+        commandId: 'reimb-orig-solo',
+        draft: RecordDraft(
+          type: RecordType.reimbursable,
+          money: Money.parse('40.00'),
+          fromAssetId: payerId,
+          recordTime: tOld - 1000,
+          categoryId: expCat.id,
+          bookId: bookId,
+          remark: '单笔补贴',
+        ),
+      );
+
+      // 2. Fund account timeline:
+      //    tOld:  expense -50.00 -> 950.00
+      //    tBatch: 3 contiguous reimburse receipts (+50, +80, +120 = +250.00) -> 1200.00
+      //    tNew:  expense -30.00 -> 1170.00
+      //    tSolo: isolated single reimburse receipt (+40.00) -> 1210.00
+      await service.saveRecord(
+        commandId: 'fund-exp-old',
+        draft: RecordDraft(
+          type: RecordType.expense,
+          money: Money.parse('50.00'),
+          assetId: fundId,
+          recordTime: tOld,
+          categoryId: expCat.id,
+          bookId: bookId,
+          remark: '地铁出行',
+        ),
+      );
+      final batchReceiptIds = await service.addReimbursementsBatch(
+        commandId: 'fund-reimb-batch',
+        items: [
+          (originId: orig1, amount: Money.parse('50.00')),
+          (originId: orig2, amount: Money.parse('80.00')),
+          (originId: orig3, amount: Money.parse('120.00')),
+        ],
+        assetId: fundId,
+        recordTime: tBatch,
+        remark: '上海差旅',
+      );
+      await service.saveRecord(
+        commandId: 'fund-exp-new',
+        draft: RecordDraft(
+          type: RecordType.expense,
+          money: Money.parse('30.00'),
+          assetId: fundId,
+          recordTime: tNew,
+          categoryId: expCat.id,
+          bookId: bookId,
+          remark: '工作午餐',
+        ),
+      );
+      final soloReceiptId = await service.addReimbursement(
+        commandId: 'fund-reimb-solo',
+        originId: origSolo,
+        amount: Money.parse('40.00'),
+        assetId: fundId,
+        recordTime: tSolo,
+        remark: '单笔餐补',
+      );
+
+      // Determine newest batch receipt ID under (record_time DESC, record_id DESC)
+      final sortedBatchIds = List<String>.from(batchReceiptIds)
+        ..sort((a, b) => b.compareTo(a));
+      final newestBatchId = sortedBatchIds.first;
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const TallyIsleApp(),
+        ),
+      );
+
+      Future<void> settle() async {
+        for (var i = 0; i < 10; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+      }
+
+      await settle();
+      await tester.tap(find.text('资产'));
+      await settle();
+      await tester.tap(find.text('差旅收款卡'));
+      await settle();
+
+      // Visual guards: zero overflow, zero Divider, zero expand arrows
+      expect(tester.takeException(), isNull);
+      expect(find.byType(Divider), findsNothing);
+      expect(find.byIcon(Icons.expand_less), findsNothing);
+      expect(find.byIcon(Icons.expand_less_rounded), findsNothing);
+      expect(find.byIcon(Icons.expand_more), findsNothing);
+      expect(find.byIcon(Icons.expand_more_rounded), findsNothing);
+
+      // Isolated single type=15 receipt stays unfolded with its normal tile key
+      expect(find.byKey(Key('flow-record-$soloReceiptId')), findsOneWidget);
+
+      // Contiguous 3-receipt batch is collapsed by default
+      final collapsedKey = Key('reimb-fold-collapsed-$newestBatchId');
+      final expandedKey = Key('reimb-fold-expanded-$newestBatchId');
+      await tester.ensureVisible(find.byKey(collapsedKey));
+      await settle();
+      expect(find.byKey(collapsedKey), findsOneWidget);
+      expect(find.byKey(expandedKey), findsNothing);
+      for (final id in sortedBatchIds) {
+        expect(find.byKey(Key('flow-record-$id')), findsNothing);
+      }
+      expect(
+        find.descendant(
+          of: find.byKey(collapsedKey),
+          matching: find.text('3 笔'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(collapsedKey),
+          matching: find.text('+250.00'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(collapsedKey),
+          matching: find.textContaining('上海差旅'),
+        ),
+        findsOneWidget,
+      );
+
+      // Enable reconciliation mode -> collapsed row shows exact post-group balance 1200.00!
+      await tester.tap(find.byKey(const Key('reconciliation-switch')));
+      await settle();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.descendant(
+          of: find.byKey(collapsedKey),
+          matching: find.text('余额：1200.00'),
+        ),
+        findsOneWidget,
+      );
+
+      // Privacy hiding masks collapsed running balance to 余额：***
+      await AppSettingsService(db).saveSettings(
+        commandId: 'reimb-fold-hide-money',
+        settings: AppSettings.defaults.copyWith(hideAssetMoney: true),
+      );
+      await settle();
+      expect(
+        find.descendant(
+          of: find.byKey(collapsedKey),
+          matching: find.text('余额：***'),
+        ),
+        findsOneWidget,
+      );
+      await AppSettingsService(db).saveSettings(
+        commandId: 'reimb-fold-show-money',
+        settings: AppSettings.defaults.copyWith(hideAssetMoney: false),
+      );
+      await settle();
+      expect(
+        find.descendant(
+          of: find.byKey(collapsedKey),
+          matching: find.text('余额：1200.00'),
+        ),
+        findsOneWidget,
+      );
+
+      // Tap collapsed row -> expands flat in-place with clickable header + 3 child tiles
+      await tester.ensureVisible(find.byKey(collapsedKey));
+      await settle();
+      await tester.tap(find.byKey(collapsedKey));
+      await settle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(Divider), findsNothing);
+      expect(find.byIcon(Icons.expand_less), findsNothing);
+      expect(find.byIcon(Icons.expand_less_rounded), findsNothing);
+      expect(find.byIcon(Icons.expand_more), findsNothing);
+      expect(find.byIcon(Icons.expand_more_rounded), findsNothing);
+
+      expect(find.byKey(collapsedKey), findsNothing);
+      expect(find.byKey(expandedKey), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(expandedKey),
+          matching: find.text('收起 3 笔'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(expandedKey),
+          matching: find.text('合计 +250.00'),
+        ),
+        findsOneWidget,
+      );
+      for (final id in sortedBatchIds) {
+        expect(find.byKey(Key('flow-record-$id')), findsOneWidget);
+      }
+
+      // Tap a child receipt row -> navigates to record detail page (/record/:id)
+      final firstChild = find.byKey(Key('flow-record-$newestBatchId'));
+      await tester.ensureVisible(firstChild);
+      await settle();
+      await tester.tap(firstChild);
+      await settle();
+      expect(find.text('账单详情'), findsOneWidget);
+      expect(find.byKey(const Key('detail-amount')), findsOneWidget);
+
+      // Navigate back -> tap expanded header -> collapses back to summary row
+      await tester.tap(find.byType(BackButton));
+      await settle();
+      await tester.ensureVisible(find.byKey(expandedKey));
+      await settle();
+      await tester.tap(find.byKey(expandedKey));
+      await settle();
+      expect(find.byKey(collapsedKey), findsOneWidget);
+      expect(find.byKey(expandedKey), findsNothing);
 
       await tester.pumpWidget(const SizedBox());
       await settle();
