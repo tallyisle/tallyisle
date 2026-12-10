@@ -1983,5 +1983,151 @@ void main() {
         expect((await svcB.getBackupEncryptionConfig()).passphrase, passB);
       },
     );
+
+    test(
+      'retains isEncrypted badge across SAF external directory & WebDAV listings, prunes deleted keys, and flags truncated 8..15B TALLYENC prefixes consistently',
+      () async {
+        final tempRoot = await Directory.systemTemp.createTemp(
+          'tally_enc_saf_cloud_list_',
+        );
+        final server = await _LoopbackWebDavServer.start();
+        var now = 1797200000000;
+        final db = AppDatabase(NativeDatabase.memory(), nowMs: () => now);
+        addTearDown(() async {
+          await server.close();
+          await db.close();
+          if (await tempRoot.exists()) {
+            await tempRoot.delete(recursive: true);
+          }
+        });
+
+        await _seedAll22Tables(db);
+        final sandboxDir = Directory(p.join(tempRoot.path, 'sandbox'))
+          ..createSync(recursive: true);
+        final attDir = Directory(p.join(tempRoot.path, 'att'))
+          ..createSync(recursive: true);
+        await File(
+          p.join(attDir.path, '7a8b9c0d1e2f.jpg'),
+        ).writeAsBytes(<int>[0xFF, 0xD8, 0xFF, 1]);
+        await File(p.join(attDir.path, 'nested', 'e3f1a2b4c5d6.png'))
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(<int>[0x89, 0x50, 0x4E, 0x47, 2]);
+
+        // 1. Truncated 10-byte "TALLYENC\x01\x00" file in local directory is flagged isEncrypted: true
+        await File(
+          p.join(sandboxDir.path, 'backup_truncated.tally'),
+        ).writeAsBytes(<int>[...ascii.encode(tallyEncryptedMagic), 0x01, 0x00]);
+
+        final safStore = <String, Uint8List>{};
+        final safFileAccess = FileAccess(
+          onPickBackupDirectory: (_) async => ExternalBackupDirBinding(
+            mode: ExternalBackupDirMode.androidSafTree,
+            locator: 'content://com.android.externalstorage/tree/primary:Tally',
+            displayPath: '内部存储/Tally',
+            boundAtMs: now,
+          ),
+          onCheckDirectoryAccessible: (_) async => true,
+          onListDirectoryFiles: (_) async => <ExternalBackupFileEntry>[
+            for (final e in safStore.entries)
+              ExternalBackupFileEntry(
+                fileName: e.key,
+                sizeBytes: e.value.length,
+                modifiedAtMs: now,
+              ),
+          ],
+          onWriteDirectoryFile: (_, name, bytes) async {
+            safStore[name] = Uint8List.fromList(bytes);
+          },
+          onReadDirectoryFile: (_, name) async {
+            final data = safStore[name];
+            if (data == null) {
+              throw const Failure(FailureCode.storageUnavailable, 'SAF 文件不存在');
+            }
+            return Uint8List.fromList(data);
+          },
+          onDeleteDirectoryFile: (_, name) async {
+            safStore.remove(name);
+          },
+        );
+
+        final svc = TallyBackupService(
+          db,
+          reminderService: ReminderService(
+            db,
+            scheduler: InMemoryReminderScheduler(),
+          ),
+          localBackupsDirectoryProvider: () async => sandboxDir,
+          attachmentsDirectoryProvider: () async => attDir,
+          fileAccess: safFileAccess,
+        );
+
+        final sandboxListed = await svc.listLocalBackups();
+        expect(
+          sandboxListed
+              .firstWhere((e) => e.fileName == 'backup_truncated.tally')
+              .isEncrypted,
+          isTrue,
+        );
+        await svc.deleteLocalBackup('backup_truncated.tally');
+
+        await svc.saveWebDavConfig(
+          WebDavConfig(
+            serverUrl: server.baseUrl,
+            username: server.expectedUser,
+            password: server.expectedPass,
+            remoteDirectory: '/SafCloudEnc',
+          ),
+        );
+        await svc.setCloudBackend(CloudBackendType.webdav);
+        await svc.enableOrUpdateBackupEncryption('SafCloudPass2026!');
+        await svc.bindExternalBackupDirectory();
+
+        final safEnc = await svc.createLocalBackup(
+          customFileName: 'backup_20261209_100000.tally',
+        );
+        final davEnc = await svc.uploadBackupToWebDav(
+          customFileName: 'backup_20261209_100500.tally',
+        );
+        expect(safEnc.isEncrypted, isTrue);
+        expect(davEnc.isEncrypted, isTrue);
+
+        // Even after disabling encryption (which omits passphrase), SAF & WebDAV listings still identify historical encrypted archives!
+        await svc.disableBackupEncryption();
+        final plainSaf = await svc.createLocalBackup(
+          customFileName: 'backup_20261209_110000.tally',
+        );
+        expect(plainSaf.isEncrypted, isFalse);
+
+        final listedSaf = await svc.listLocalBackups();
+        expect(
+          listedSaf
+              .firstWhere((e) => e.fileName == 'backup_20261209_100000.tally')
+              .isEncrypted,
+          isTrue,
+        );
+        expect(
+          listedSaf
+              .firstWhere((e) => e.fileName == 'backup_20261209_110000.tally')
+              .isEncrypted,
+          isFalse,
+        );
+
+        final listedDav = await svc.listWebDavBackups();
+        expect(
+          listedDav
+              .firstWhere((e) => e.fileName == 'backup_20261209_100500.tally')
+              .isEncrypted,
+          isTrue,
+        );
+
+        // Deleting removes keys cleanly from knownEncryptedFiles
+        await svc.deleteLocalBackup('backup_20261209_100000.tally');
+        await svc.deleteWebDavBackup('backup_20261209_100500.tally');
+        expect(
+          (await svc.getBackupEncryptionConfig()).knownEncryptedFiles,
+          isEmpty,
+        );
+      },
+    );
   });
 }

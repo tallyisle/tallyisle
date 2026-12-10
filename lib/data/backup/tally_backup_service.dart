@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data' show ByteData, Endian;
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:drift/drift.dart';
@@ -52,42 +53,45 @@ _inspectLocalBackupFileHeader(File file) async {
   final raf = await file.open(mode: FileMode.read);
   try {
     final totalLen = await raf.length();
-    if (totalLen >= encryptedEnvelopePrefixBytes) {
-      final prefix16 = await raf.read(encryptedEnvelopePrefixBytes);
-      if (prefix16.length == encryptedEnvelopePrefixBytes &&
-          isEncryptedTallyBytes(prefix16)) {
+    if (totalLen >= tallyEncryptedMagic.length) {
+      final prefixToRead = totalLen < encryptedEnvelopePrefixBytes
+          ? totalLen
+          : encryptedEnvelopePrefixBytes;
+      final prefix = await raf.read(prefixToRead);
+      if (isEncryptedTallyBytes(prefix)) {
         int? createdAtMs;
-        try {
-          final headerLen =
-              ((prefix16[12] << 24) |
-                  (prefix16[13] << 16) |
-                  (prefix16[14] << 8) |
-                  prefix16[15]) &
-              0xFFFFFFFF;
-          if (headerLen >= 2 &&
-              headerLen <= maxEncryptedEnvelopeHeaderBytes &&
-              totalLen >=
-                  encryptedEnvelopePrefixBytes +
-                      headerLen +
-                      minInnerTallyZipBytes +
-                      backupPoly1305TagByteLength) {
-            final headerBody = await raf.read(headerLen);
-            if (headerBody.length == headerLen) {
-              final fullHeader =
-                  Uint8List(encryptedEnvelopePrefixBytes + headerLen)
-                    ..setRange(0, encryptedEnvelopePrefixBytes, prefix16)
-                    ..setRange(
-                      encryptedEnvelopePrefixBytes,
-                      encryptedEnvelopePrefixBytes + headerLen,
-                      headerBody,
-                    );
-              createdAtMs = inspectEncryptedTallyEnvelope(
-                fullHeader,
-                requirePayloadPresent: false,
-              ).createdAtMs;
+        if (prefix.length == encryptedEnvelopePrefixBytes) {
+          try {
+            final headerLen = ByteData.sublistView(
+              prefix,
+              12,
+              16,
+            ).getUint32(0, Endian.big);
+            if (headerLen >= 2 &&
+                headerLen <= maxEncryptedEnvelopeHeaderBytes &&
+                totalLen >=
+                    encryptedEnvelopePrefixBytes +
+                        headerLen +
+                        minInnerTallyZipBytes +
+                        backupPoly1305TagByteLength) {
+              final headerBody = await raf.read(headerLen);
+              if (headerBody.length == headerLen) {
+                final fullHeader =
+                    Uint8List(encryptedEnvelopePrefixBytes + headerLen)
+                      ..setRange(0, encryptedEnvelopePrefixBytes, prefix)
+                      ..setRange(
+                        encryptedEnvelopePrefixBytes,
+                        encryptedEnvelopePrefixBytes + headerLen,
+                        headerBody,
+                      );
+                createdAtMs = inspectEncryptedTallyEnvelope(
+                  fullHeader,
+                  requirePayloadPresent: false,
+                ).createdAtMs;
+              }
             }
-          }
-        } catch (_) {}
+          } catch (_) {}
+        }
         return (manifest: null, createdAtMs: createdAtMs, isEncrypted: true);
       }
     }
@@ -1076,6 +1080,102 @@ final class TallyBackupService {
     return BackupEncryptionConfig.parse(row?.value);
   }
 
+  static String _localEncryptedScopeKey(String fileName) => 'local:$fileName';
+
+  static String _cloudEncryptedScopeKey(
+    String targetFingerprint,
+    String fileName,
+  ) => 'cloud:$targetFingerprint:$fileName';
+
+  Future<void> _recordKnownEncryptedPresence({
+    required String scopedKey,
+    required bool isEncrypted,
+  }) async {
+    await guardDatabase(
+      () => db.transaction(() async {
+        final row =
+            await (db.select(db.preferences)
+                  ..where((t) => t.key.equals(prefKeyBackupEncryptionConfig)))
+                .getSingleOrNull();
+        final current = BackupEncryptionConfig.parse(row?.value);
+        final next = isEncrypted
+            ? current.withRecordedEncryptedFile(scopedKey)
+            : current.withoutRecordedEncryptedFiles(<String>[scopedKey]);
+        if (next.knownEncryptedFiles.length ==
+                current.knownEncryptedFiles.length &&
+            (!isEncrypted ||
+                (current.knownEncryptedFiles.isNotEmpty &&
+                    current.knownEncryptedFiles.last == scopedKey))) {
+          return;
+        }
+        await db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: prefKeyBackupEncryptionConfig,
+                value: next.encode(),
+              ),
+            );
+      }),
+    );
+  }
+
+  Future<void> _removeKnownEncryptedScopeKeys(
+    Iterable<String> scopedKeys,
+  ) async {
+    final keys = scopedKeys.toList();
+    if (keys.isEmpty) return;
+    await guardDatabase(
+      () => db.transaction(() async {
+        final row =
+            await (db.select(db.preferences)
+                  ..where((t) => t.key.equals(prefKeyBackupEncryptionConfig)))
+                .getSingleOrNull();
+        if (row == null) return;
+        final current = BackupEncryptionConfig.parse(row.value);
+        final next = current.withoutRecordedEncryptedFiles(keys);
+        if (next.knownEncryptedFiles.length ==
+            current.knownEncryptedFiles.length) {
+          return;
+        }
+        await db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: prefKeyBackupEncryptionConfig,
+                value: next.encode(),
+              ),
+            );
+      }),
+    );
+  }
+
+  Future<List<BackupFileMetadata>> _enrichBackupItemsWithKnownEncryption(
+    List<BackupFileMetadata> items, {
+    required String Function(String fileName) scopeKeyFor,
+  }) async {
+    if (items.isEmpty) return items;
+    final cfg = await getBackupEncryptionConfig();
+    if (cfg.knownEncryptedFiles.isEmpty) return items;
+    final known = Set<String>.from(cfg.knownEncryptedFiles);
+    return <BackupFileMetadata>[
+      for (final item in items)
+        if (!item.isEncrypted &&
+            item.manifest == null &&
+            !isConflictBackupFileName(item.fileName) &&
+            known.contains(scopeKeyFor(item.fileName)))
+          BackupFileMetadata(
+            fileName: item.fileName,
+            sizeBytes: item.sizeBytes,
+            modifiedAtMs: item.modifiedAtMs,
+            manifest: item.manifest,
+            isEncrypted: true,
+          )
+        else
+          item,
+    ];
+  }
+
   /// Enables local `.tally` backup encryption or updates the active passphrase,
   /// clearing local & cloud auto-backup throttle digests in the same
   /// transaction so the next scheduled/idle/lifecycle auto-backup immediately
@@ -1084,13 +1184,20 @@ final class TallyBackupService {
     String passphrase,
   ) async {
     validateBackupPassphrase(passphrase);
-    final updated = BackupEncryptionConfig(
-      enabled: true,
-      passphrase: passphrase,
-      updatedAtMs: _nowMs(),
-    );
+    late BackupEncryptionConfig updated;
     await guardDatabase(
       () => db.transaction(() async {
+        final existingRow =
+            await (db.select(db.preferences)
+                  ..where((t) => t.key.equals(prefKeyBackupEncryptionConfig)))
+                .getSingleOrNull();
+        final prev = BackupEncryptionConfig.parse(existingRow?.value);
+        updated = BackupEncryptionConfig(
+          enabled: true,
+          passphrase: passphrase,
+          updatedAtMs: _nowMs(),
+          knownEncryptedFiles: prev.knownEncryptedFiles,
+        );
         await db
             .into(db.preferences)
             .insertOnConflictUpdate(
@@ -1114,12 +1221,19 @@ final class TallyBackupService {
   /// Disables local `.tally` backup encryption for subsequent backups and wipes
   /// the stored passphrase from `ti_preference` (`backup_encryption_config`).
   Future<BackupEncryptionStatus> disableBackupEncryption() async {
-    final updated = BackupEncryptionConfig(
-      enabled: false,
-      updatedAtMs: _nowMs(),
-    );
+    late BackupEncryptionConfig updated;
     await guardDatabase(
       () => db.transaction(() async {
+        final existingRow =
+            await (db.select(db.preferences)
+                  ..where((t) => t.key.equals(prefKeyBackupEncryptionConfig)))
+                .getSingleOrNull();
+        final prev = BackupEncryptionConfig.parse(existingRow?.value);
+        updated = BackupEncryptionConfig(
+          enabled: false,
+          updatedAtMs: _nowMs(),
+          knownEncryptedFiles: prev.knownEncryptedFiles,
+        );
         await db
             .into(db.preferences)
             .insertOnConflictUpdate(
@@ -1313,6 +1427,12 @@ final class TallyBackupService {
                     bytes,
                   ),
                 );
+                if (isEncryptedTallyBytes(bytes)) {
+                  await _recordKnownEncryptedPresence(
+                    scopedKey: _localEncryptedScopeKey(destName),
+                    isEncrypted: true,
+                  );
+                }
                 existingDest.add(destName);
                 existingDestByLower[destName.toLowerCase()] = destName;
               } catch (_) {
@@ -1447,6 +1567,12 @@ final class TallyBackupService {
               bytes,
             ),
           );
+          if (isEncryptedTallyBytes(bytes)) {
+            await _recordKnownEncryptedPresence(
+              scopedKey: _localEncryptedScopeKey(destName),
+              isEncrypted: true,
+            );
+          }
           existingExtNames.add(destName);
           existingExtByLower[destName.toLowerCase()] = destName;
           verifiedInExternal = true;
@@ -2211,6 +2337,10 @@ final class TallyBackupService {
       customFileName: customFileName,
       onProgress: onProgress,
     );
+    await _recordKnownEncryptedPresence(
+      scopedKey: _localEncryptedScopeKey(result.saved.fileName),
+      isEncrypted: result.saved.isEncrypted,
+    );
     await _recordCompletedLocalBackupState(packed.manifest.createdAtMs);
     await _pruneBackupsOnTargetIfNeeded(
       target: result.targetUsed,
@@ -2309,9 +2439,14 @@ final class TallyBackupService {
       ),
       keepCount: policy.keepCount,
     );
+    final prunedKeys = <String>[];
     for (final name in toPrune) {
       if (name == protectedFileName) continue;
       await target.deleteBackup(name);
+      prunedKeys.add(_localEncryptedScopeKey(name));
+    }
+    if (prunedKeys.isNotEmpty) {
+      await _removeKnownEncryptedScopeKeys(prunedKeys);
     }
   }
 
@@ -2429,15 +2564,21 @@ final class TallyBackupService {
 
   Future<List<BackupFileMetadata>> listLocalBackups() async {
     final resolved = await _resolveActiveLocalTarget();
+    List<BackupFileMetadata> items;
     if (resolved.externalBinding != null) {
       try {
-        return await resolved.target.listBackups();
+        items = await resolved.target.listBackups();
       } catch (_) {
         await _setExternalBackupNeedsRebindIfChanged(true);
-        return localTarget.listBackups();
+        items = await localTarget.listBackups();
       }
+    } else {
+      items = await localTarget.listBackups();
     }
-    return localTarget.listBackups();
+    return _enrichBackupItemsWithKnownEncryption(
+      items,
+      scopeKeyFor: _localEncryptedScopeKey,
+    );
   }
 
   Future<void> deleteLocalBackup(String fileName) async {
@@ -2505,6 +2646,9 @@ final class TallyBackupService {
       return count;
     });
 
+    await _removeKnownEncryptedScopeKeys(
+      cleanNames.map(_localEncryptedScopeKey),
+    );
     final cursor = await getSyncCursor();
     final conflictName = cursor.lastConflictFileName?.trim();
     if (conflictName != null &&
@@ -2572,7 +2716,17 @@ final class TallyBackupService {
   }) async {
     final clean = _validateSafeBackupFileName(fileName);
     final resolved = await _resolveActiveLocalTarget();
-    return resolved.target.readBackup(clean, onProgress: onProgress);
+    final bytes = await resolved.target.readBackup(
+      clean,
+      onProgress: onProgress,
+    );
+    if (isEncryptedTallyBytes(bytes)) {
+      await _recordKnownEncryptedPresence(
+        scopedKey: _localEncryptedScopeKey(clean),
+        isEncrypted: true,
+      );
+    }
+    return bytes;
   }
 
   /// Decrypts [encryptedBytes] with [passphrase] and verifies the inner `.tally`
@@ -2625,13 +2779,23 @@ final class TallyBackupService {
   /// Lists remote `.tally` backups on WebDAV (`PROPFIND Depth: 1`).
   Future<List<BackupFileMetadata>> listWebDavBackups() async {
     final target = await getWebDavTarget();
-    return target.listBackups();
+    final items = await target.listBackups();
+    return _enrichBackupItemsWithKnownEncryption(
+      items,
+      scopeKeyFor: (name) =>
+          _cloudEncryptedScopeKey(target.targetFingerprint, name),
+    );
   }
 
   /// Lists remote `.tally` backups on S3 (`GET ?list-type=2`).
   Future<List<BackupFileMetadata>> listS3Backups() async {
     final target = await getS3Target();
-    return target.listBackups();
+    final items = await target.listBackups();
+    return _enrichBackupItemsWithKnownEncryption(
+      items,
+      scopeKeyFor: (name) =>
+          _cloudEncryptedScopeKey(target.targetFingerprint, name),
+    );
   }
 
   /// Lists historical `.tally` backups on the currently active cloud backend.
@@ -2641,7 +2805,15 @@ final class TallyBackupService {
         target.capability.state != CapabilityState.available) {
       return const <BackupFileMetadata>[];
     }
-    return target.listBackups();
+    final items = await target.listBackups();
+    if (target is CloudSyncObjectStore) {
+      final fp = (target as CloudSyncObjectStore).targetFingerprint;
+      return _enrichBackupItemsWithKnownEncryption(
+        items,
+        scopeKeyFor: (name) => _cloudEncryptedScopeKey(fp, name),
+      );
+    }
+    return items;
   }
 
   /// Packs a `.tally` backup and uploads it to WebDAV via two-phase atomic
@@ -2692,6 +2864,13 @@ final class TallyBackupService {
     );
     await _recordCompletedBackupState(packed.manifest.createdAtMs);
     final encrypted = isEncryptedTallyBytes(packed.bytes);
+    await _recordKnownEncryptedPresence(
+      scopedKey: _cloudEncryptedScopeKey(
+        target.targetFingerprint,
+        uploaded.fileName,
+      ),
+      isEncrypted: encrypted,
+    );
     return BackupFileMetadata(
       fileName: uploaded.fileName,
       sizeBytes: uploaded.sizeBytes,
@@ -2748,6 +2927,13 @@ final class TallyBackupService {
     );
     await _recordCompletedBackupState(packed.manifest.createdAtMs);
     final encrypted = isEncryptedTallyBytes(packed.bytes);
+    await _recordKnownEncryptedPresence(
+      scopedKey: _cloudEncryptedScopeKey(
+        target.targetFingerprint,
+        uploaded.fileName,
+      ),
+      isEncrypted: encrypted,
+    );
     return BackupFileMetadata(
       fileName: uploaded.fileName,
       sizeBytes: uploaded.sizeBytes,
@@ -2791,20 +2977,33 @@ final class TallyBackupService {
   }) async {
     final clean = _validateSafeBackupFileName(fileName);
     final settings = await getCloudSyncSettings();
-    return switch (settings.backend) {
-      CloudBackendType.s3 => (await getS3Target()).readBackup(
-        clean,
-        onProgress: onProgress,
-      ),
-      CloudBackendType.webdav => (await getWebDavTarget()).readBackup(
-        clean,
-        onProgress: onProgress,
-      ),
+    final (Uint8List bytes, String fp) = switch (settings.backend) {
+      CloudBackendType.s3 => await () async {
+        final target = await getS3Target();
+        return (
+          await target.readBackup(clean, onProgress: onProgress),
+          target.targetFingerprint,
+        );
+      }(),
+      CloudBackendType.webdav => await () async {
+        final target = await getWebDavTarget();
+        return (
+          await target.readBackup(clean, onProgress: onProgress),
+          target.targetFingerprint,
+        );
+      }(),
       CloudBackendType.none => throw const Failure(
         FailureCode.validation,
         '云存储通道未启用',
       ),
     };
+    if (isEncryptedTallyBytes(bytes)) {
+      await _recordKnownEncryptedPresence(
+        scopedKey: _cloudEncryptedScopeKey(fp, clean),
+        isEncrypted: true,
+      );
+    }
+    return bytes;
   }
 
   /// Restores pre-downloaded (and, if originally `TALLYENC`, pre-decrypted)
@@ -2938,6 +3137,9 @@ final class TallyBackupService {
       final target = await getWebDavTarget();
       await target.deleteBackup(clean);
       await _markCloudConflictRefLockDeletedBestEffort(target, clean);
+      await _removeKnownEncryptedScopeKeys(<String>[
+        _cloudEncryptedScopeKey(target.targetFingerprint, clean),
+      ]);
     });
   }
 
@@ -2948,6 +3150,9 @@ final class TallyBackupService {
       final target = await getS3Target();
       await target.deleteBackup(clean);
       await _markCloudConflictRefLockDeletedBestEffort(target, clean);
+      await _removeKnownEncryptedScopeKeys(<String>[
+        _cloudEncryptedScopeKey(target.targetFingerprint, clean),
+      ]);
     });
   }
 
@@ -2997,6 +3202,11 @@ final class TallyBackupService {
       await _markCloudConflictRefLockDeletedBestEffort(store, name);
       deleted++;
     }
+    await _removeKnownEncryptedScopeKeys(
+      cleanNames.map(
+        (n) => _cloudEncryptedScopeKey(store.targetFingerprint, n),
+      ),
+    );
     return deleted;
   }
 
@@ -5003,6 +5213,14 @@ final class TallyBackupService {
         archiveFileName,
         bytesToUpload,
       );
+      if (cloudBackupTarget is CloudSyncObjectStore) {
+        final fp =
+            (cloudBackupTarget as CloudSyncObjectStore).targetFingerprint;
+        await _recordKnownEncryptedPresence(
+          scopedKey: _cloudEncryptedScopeKey(fp, archived.fileName),
+          isEncrypted: isEncryptedTallyBytes(bytesToUpload),
+        );
+      }
       await _recordCompletedBackupState(nowMs);
       return archived.fileName;
     } catch (_) {

@@ -757,6 +757,22 @@ void main() {
         expectFailureCode(truncated, FailureCode.corruptData);
         final appended = Uint8List.fromList(<int>[...validEnc, 0x00]);
         expectFailureCode(appended, FailureCode.corruptData);
+
+        // 13. Forbidden business metadata / secret keys in outer header_json -> corruptData
+        for (final forbiddenKey in const <String>[
+          'table_counts',
+          'files_checksum',
+          'database_sha256',
+          'passphrase',
+        ]) {
+          expectFailureCode(
+            rebuildWithHeaderJson(<String, Object?>{
+              ...baseJson,
+              forbiddenKey: 'leaked',
+            }),
+            FailureCode.corruptData,
+          );
+        }
       },
     );
   });
@@ -840,6 +856,45 @@ void main() {
           BackupEncryptionConfig.parse(
             '{"enabled":true,"passphrase":"123"}',
           ).isActive,
+          isFalse,
+        );
+
+        // Bounded knownEncryptedFiles FIFO retention & passphrase omission when disabled
+        var tracked = activeCfg;
+        for (var i = 0; i < maxKnownEncryptedBackupEntries + 10; i++) {
+          tracked = tracked.withRecordedEncryptedFile('local:backup_$i.tally');
+        }
+        expect(
+          tracked.knownEncryptedFiles.length,
+          maxKnownEncryptedBackupEntries,
+        );
+        expect(tracked.knownEncryptedFiles.first, 'local:backup_10.tally');
+        expect(
+          tracked.knownEncryptedFiles.last,
+          'local:backup_${maxKnownEncryptedBackupEntries + 9}.tally',
+        );
+        final disabledWithKnown = BackupEncryptionConfig(
+          enabled: false,
+          passphrase: 'must-be-omitted',
+          updatedAtMs: 555,
+          knownEncryptedFiles: tracked.knownEncryptedFiles,
+        );
+        final encodedDisabledWithKnown = disabledWithKnown.encode();
+        expect(encodedDisabledWithKnown.contains('passphrase'), isFalse);
+        expect(encodedDisabledWithKnown.contains('must-be-omitted'), isFalse);
+        final reparsedKnown = BackupEncryptionConfig.parse(
+          encodedDisabledWithKnown,
+        );
+        expect(reparsedKnown.isActive, isFalse);
+        expect(
+          reparsedKnown.knownEncryptedFiles.length,
+          maxKnownEncryptedBackupEntries,
+        );
+        final prunedKnown = reparsedKnown.withoutRecordedEncryptedFiles(
+          const <String>['local:backup_10.tally'],
+        );
+        expect(
+          prunedKnown.knownEncryptedFiles.contains('local:backup_10.tally'),
           isFalse,
         );
       },

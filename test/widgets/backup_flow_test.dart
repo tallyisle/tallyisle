@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -17,6 +18,7 @@ import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/reminder/reminder_service.dart';
 import 'package:tallyisle/domain/rules/cloud_sync_rules.dart';
 import 'package:tallyisle/domain/rules/tally_backup_crypto.dart';
+import 'package:tallyisle/features/backup/backup_history_sheet.dart';
 import 'package:tallyisle/features/backup/backup_page.dart';
 import 'package:tallyisle/features/backup/backup_passphrase_sheet.dart';
 import 'package:tallyisle/features/backup/backup_providers.dart';
@@ -155,14 +157,26 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 60));
       final busyBackup = find
-          .byKey(const Key('webdav_transfer_progress'))
+          .byKey(const Key('webdav_transfer_progress'), skipOffstage: false)
           .evaluate()
           .isNotEmpty;
       final busyConfig = find
-          .byKey(const Key('webdav_config_busy'))
+          .byKey(const Key('webdav_config_busy'), skipOffstage: false)
           .evaluate()
           .isNotEmpty;
-      if (!busyBackup && !busyConfig && i >= 6) {
+      final busyLinear = find
+          .byType(LinearProgressIndicator, skipOffstage: false)
+          .evaluate()
+          .isNotEmpty;
+      final busyVerifying = find
+          .text('校验中…', skipOffstage: false)
+          .evaluate()
+          .isNotEmpty;
+      if (!busyBackup &&
+          !busyConfig &&
+          !busyLinear &&
+          !busyVerifying &&
+          i >= 6) {
         break;
       }
     }
@@ -1726,6 +1740,13 @@ void main() {
         find.byKey(const Key('restore_passphrase_submit_button')),
       );
       await settle(tester);
+      while (db.isBackupOrExternalWriteInFlight) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      await settle(tester);
       expect(
         find.byKey(const Key('encrypted_backup_passphrase_sheet')),
         findsNothing,
@@ -1831,7 +1852,8 @@ void main() {
         find.byKey(const Key('backup_encryption_status_pill')),
         findsNothing,
       );
-      expect(find.byType(EncryptedBackupBadge), findsOneWidget);
+      // Both the local encrypted backup AND the WebDAV cloud encrypted backup retain their 已加密 badge!
+      expect(find.byType(EncryptedBackupBadge), findsNWidgets(2));
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);
@@ -1984,6 +2006,395 @@ void main() {
           find.byKey(const Key('restore_passphrase_cancel_button')),
         );
         await settle(tester);
+      }
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'blocks mobile swipe-down dismissal while 校验中…, handles SAF encrypted restore with concurrent mid-sheet DB write archiving conflict_*.tally, BackupHistoryManagementDialog restore, and corrupt TALLYENC headers without stuck busy state',
+    (tester) async {
+      HttpOverrides.global = null;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+
+      // 1. Mobile swipe-down dismissal lock while `_verifying == true` ('校验中…')
+      final verifyCompleter = Completer<Uint8List>();
+      Uint8List? unlockOutcome = Uint8List(0);
+      var unlockCompleted = false;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => Column(
+                children: [
+                  FilledButton(
+                    key: const Key('open_unlock_sheet_probe'),
+                    onPressed: () async {
+                      unlockOutcome = await showEncryptedBackupPassphraseSheet(
+                        ctx,
+                        fileName: 'backup_20261210_200000.tally',
+                        onDecryptAndVerify: (_) => verifyCompleter.future,
+                      );
+                      unlockCompleted = true;
+                    },
+                    child: const Text('打开解锁'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // Verify idle downward fling dismisses cleanly when NOT verifying
+      await tester.tap(find.byKey(const Key('open_unlock_sheet_probe')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('encrypted_backup_passphrase_sheet')),
+        findsOneWidget,
+      );
+      await tester.fling(
+        find.byKey(const Key('encrypted_backup_passphrase_sheet')),
+        const Offset(0, 320),
+        1200,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('encrypted_backup_passphrase_sheet')),
+        findsNothing,
+      );
+      expect(unlockCompleted, isTrue);
+      expect(unlockOutcome, isNull);
+
+      // Re-open, trigger verification ('校验中…'), and attempt downward fling + popRoute -> MUST STAY OPEN!
+      unlockCompleted = false;
+      await tester.tap(find.byKey(const Key('open_unlock_sheet_probe')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('restore_passphrase_input')),
+        'ValidPass123',
+      );
+      await tester.tap(
+        find.byKey(const Key('restore_passphrase_submit_button')),
+      );
+      await tester.pump();
+      expect(find.text('校验中…'), findsOneWidget);
+
+      await tester.fling(
+        find.byKey(const Key('encrypted_backup_passphrase_sheet')),
+        const Offset(0, 360),
+        1500,
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.binding.handlePopRoute();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        find.byKey(const Key('encrypted_backup_passphrase_sheet')),
+        findsOneWidget,
+      );
+      expect(unlockCompleted, isFalse);
+
+      verifyCompleter.complete(Uint8List.fromList(const <int>[1, 2, 3, 4]));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('encrypted_backup_passphrase_sheet')),
+        findsNothing,
+      );
+      expect(unlockCompleted, isTrue);
+      expect(
+        unlockOutcome,
+        equals(Uint8List.fromList(const <int>[1, 2, 3, 4])),
+      );
+
+      // 2. SAF (`androidSafTree`) encrypted backup + concurrent mid-sheet DB write + BackupHistoryManagementDialog + corrupt header guards
+      late final AppDatabase db;
+      await tester.runAsync(() async {
+        db = AppDatabase(NativeDatabase.memory());
+      });
+      final scheduler = InMemoryReminderScheduler();
+      final tempRoot = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('tally_widget_enc_saf_adv_'),
+      ))!;
+      final server = (await tester.runAsync(_WidgetTestWebDavServer.start))!;
+
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox());
+        await scheduler.dispose();
+        await tester.runAsync(server.close);
+        await tester.runAsync(db.close);
+        await tester.runAsync(() async {
+          if (await tempRoot.exists()) {
+            await tempRoot.delete(recursive: true);
+          }
+        });
+      });
+
+      final localDir = Directory(p.join(tempRoot.path, 'sandbox'));
+      final attDir = Directory(p.join(tempRoot.path, 'att'));
+      final safFiles = <String, Uint8List>{};
+      Uint8List pickedCorruptBytes = Uint8List(0);
+
+      final safFileAccess = FileAccess(
+        onPickBytes: (_) async =>
+            SelectedBytes('corrupt_external.tally', pickedCorruptBytes),
+        onPickBackupDirectory: (_) async => const ExternalBackupDirBinding(
+          mode: ExternalBackupDirMode.androidSafTree,
+          locator: 'content://com.android.externalstorage/tree/primary:SafBk',
+          displayPath: '内部存储/SafBk',
+          boundAtMs: 1797000000000,
+        ),
+        onCheckDirectoryAccessible: (_) async => true,
+        onListDirectoryFiles: (_) async => <ExternalBackupFileEntry>[
+          for (final e in safFiles.entries)
+            ExternalBackupFileEntry(
+              fileName: e.key,
+              sizeBytes: e.value.length,
+              modifiedAtMs: 1797000000000,
+            ),
+        ],
+        onWriteDirectoryFile: (_, name, bytes) async {
+          safFiles[name] = Uint8List.fromList(bytes);
+        },
+        onReadDirectoryFile: (_, name) async =>
+            Uint8List.fromList(safFiles[name]!),
+        onDeleteDirectoryFile: (_, name) async {
+          safFiles.remove(name);
+        },
+      );
+
+      const safPass = 'SafSecret-2026!';
+      await tester.runAsync(() async {
+        await db
+            .into(db.notes)
+            .insert(
+              NotesCompanion.insert(
+                id: const Value(10),
+                title: const Value('SAF 原始加密便签'),
+                content: 'SAF 归档快照内容',
+                createTime: 1000,
+                updateTime: 1000,
+              ),
+            );
+        final svc = TallyBackupService(
+          db,
+          reminderService: ReminderService(db, scheduler: scheduler),
+          localBackupsDirectoryProvider: () async => localDir,
+          attachmentsDirectoryProvider: () async => attDir,
+          fileAccess: safFileAccess,
+        );
+        await svc.saveWebDavConfig(
+          WebDavConfig(
+            serverUrl: server.baseUrl,
+            username: 'dav_user',
+            password: 'dav_password',
+            remoteDirectory: '/AdvEnc',
+          ),
+        );
+        await svc.setCloudBackend(CloudBackendType.webdav);
+        server.collections.add('/dav/AdvEnc');
+        await svc.enableOrUpdateBackupEncryption(safPass);
+        await svc.bindExternalBackupDirectory();
+        await svc.createLocalBackup(
+          customFileName: 'backup_20261210_190000.tally',
+        );
+      });
+
+      await tester.pumpWidget(
+        buildApp(
+          db: db,
+          localDir: localDir,
+          attDir: attDir,
+          fileAccess: safFileAccess,
+          scheduler: scheduler,
+        ),
+      );
+      await settle(tester);
+
+      // SAF item renders `已加密` badge in BackupPage inline list!
+      expect(find.byType(EncryptedBackupBadge), findsOneWidget);
+
+      // Open unlock sheet for SAF encrypted backup, then perform a CONCURRENT DB write while sheet is open!
+      final safRestoreBtn = find.byKey(
+        const Key('local_restore_backup_20261210_190000.tally'),
+      );
+      await tester.ensureVisible(safRestoreBtn);
+      await settle(tester);
+      await tester.tap(safRestoreBtn);
+      await settle(tester);
+      expect(
+        find.byKey(const Key('encrypted_backup_passphrase_sheet')),
+        findsOneWidget,
+      );
+
+      await tester.runAsync(() async {
+        await db
+            .into(db.notes)
+            .insert(
+              NotesCompanion.insert(
+                id: const Value(777),
+                title: const Value('弹窗打开期间并发写入'),
+                content: '必须被自动归档至免密 conflict_*.tally 保护包',
+                createTime: 9000,
+                updateTime: 9000,
+              ),
+            );
+      });
+
+      await tester.enterText(
+        find.byKey(const Key('restore_passphrase_input')),
+        safPass,
+      );
+      await tester.tap(
+        find.byKey(const Key('restore_passphrase_submit_button')),
+      );
+      await settle(tester);
+      while (db.isBackupOrExternalWriteInFlight) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      await settle(tester);
+      expect(
+        find.byKey(const Key('encrypted_backup_passphrase_sheet')),
+        findsNothing,
+      );
+
+      // Concurrent delta was preserved in an UNENCRYPTED conflict_*.tally inside SAF directory, and DB restored cleanly!
+      final conflictNames = safFiles.keys
+          .where((k) => k.startsWith('conflict_'))
+          .toList();
+      expect(conflictNames, hasLength(1));
+      expect(isEncryptedTallyBytes(safFiles[conflictNames.single]!), isFalse);
+      final notesAfterConcurrentRestore = await tester.runAsync(
+        () => db.select(db.notes).get(),
+      );
+      expect(notesAfterConcurrentRestore!.map((n) => n.id), equals(<int>[10]));
+
+      // 3. BackupHistoryManagementDialog (`查看全部 / 批量管理`) restores encrypted SAF archive smoothly
+      await tester.runAsync(() => db.delete(db.notes).go());
+      final viewAllLocalBtn = find.byKey(
+        const Key('open_all_local_backups_button'),
+      );
+      await tester.ensureVisible(viewAllLocalBtn);
+      await settle(tester);
+      await tester.tap(viewAllLocalBtn);
+      await settle(tester);
+      expect(
+        find.byKey(const Key('backup_history_management_dialog')),
+        findsOneWidget,
+      );
+      expect(find.byType(ConflictBackupBadge), findsWidgets);
+      expect(find.byType(EncryptedBackupBadge), findsWidgets);
+
+      await tester.tap(
+        find.byKey(
+          const Key('backup_history_restore_backup_20261210_190000.tally'),
+        ),
+      );
+      await settle(tester);
+      expect(
+        find.byKey(const Key('encrypted_backup_passphrase_sheet')),
+        findsOneWidget,
+      );
+      await tester.enterText(
+        find.byKey(const Key('restore_passphrase_input')),
+        safPass,
+      );
+      await tester.tap(
+        find.byKey(const Key('restore_passphrase_submit_button')),
+      );
+      await settle(tester);
+      while (db.isBackupOrExternalWriteInFlight) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      await settle(tester);
+      expect(
+        find.byKey(const Key('backup_history_management_dialog')),
+        findsNothing,
+      );
+      expect(
+        await tester.runAsync(() => db.select(db.notes).get()),
+        hasLength(1),
+      );
+
+      // 4. Corrupted / truncated / oversized / future-version TALLYENC headers via external import & cloud restore clean up busy state cleanly
+      final corruptPayloads = <Uint8List>[
+        // Truncated 12B "TALLYENC" header
+        Uint8List.fromList(<int>[
+          ...ascii.encode(tallyEncryptedMagic),
+          0x01,
+          0x00,
+          0x00,
+          0x00,
+        ]),
+        // Oversized header_length = 16385
+        () {
+          final b = Uint8List(64)
+            ..setRange(0, 8, ascii.encode(tallyEncryptedMagic))
+            ..[8] = 0x01;
+          ByteData.sublistView(b, 12, 16).setUint32(0, 16385, Endian.big);
+          return b;
+        }(),
+        // Future envelope_version = 2
+        Uint8List(64)
+          ..setRange(0, 8, ascii.encode(tallyEncryptedMagic))
+          ..[8] = 0x02,
+      ];
+
+      final importBtn = find.byKey(const Key('local_backup_import_button'));
+      await tester.ensureVisible(importBtn);
+      await settle(tester);
+      for (final badBytes in corruptPayloads) {
+        pickedCorruptBytes = badBytes;
+        await tester.tap(importBtn);
+        await settle(tester);
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const Key('encrypted_backup_passphrase_sheet')),
+          findsNothing,
+        );
+        expect(find.byType(LinearProgressIndicator), findsNothing);
+      }
+
+      // Corrupted TALLYENC downloaded from WebDAV also cleans up progress indicator cleanly
+      server.files['/dav/AdvEnc/backup_20261210_210000.tally'] =
+          corruptPayloads[1];
+      final refreshDavBtn = find.byKey(const Key('webdav_refresh_button'));
+      if (refreshDavBtn.evaluate().isNotEmpty) {
+        await tester.ensureVisible(refreshDavBtn);
+        await settle(tester);
+        await tester.tap(refreshDavBtn);
+        await settle(tester);
+      }
+      final badCloudRestoreBtn = find.byKey(
+        const Key('webdav_restore_backup_20261210_210000.tally'),
+      );
+      if (badCloudRestoreBtn.evaluate().isNotEmpty) {
+        await tester.ensureVisible(badCloudRestoreBtn);
+        await settle(tester);
+        await tester.tap(badCloudRestoreBtn);
+        await settle(tester);
+        await tester.tap(find.text('确认恢复'));
+        await settle(tester);
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const Key('encrypted_backup_passphrase_sheet')),
+          findsNothing,
+        );
+        expect(find.byType(LinearProgressIndicator), findsNothing);
       }
 
       await tester.pumpWidget(const SizedBox());

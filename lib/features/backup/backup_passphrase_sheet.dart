@@ -122,8 +122,11 @@ class _BackupEncryptionSubPageState
       await service.enableOrUpdateBackupEncryption(primary);
       if (!mounted) return;
       ref.invalidate(backupEncryptionStatusProvider);
-      _resetForm();
-      _editingPassphrase = false;
+      setState(() {
+        _saving = false;
+        _resetForm();
+        _editingPassphrase = false;
+      });
       _showSnack(isReset ? '已更新备份加密口令' : '已开启备份口令加密');
       TallyInlineStackScope.maybeOf(context)?.pop();
     } catch (e) {
@@ -150,8 +153,11 @@ class _BackupEncryptionSubPageState
       await service.disableBackupEncryption();
       if (!mounted) return;
       ref.invalidate(backupEncryptionStatusProvider);
-      _resetForm();
-      _editingPassphrase = false;
+      setState(() {
+        _saving = false;
+        _resetForm();
+        _editingPassphrase = false;
+      });
       _showSnack('已关闭备份口令加密');
       TallyInlineStackScope.maybeOf(context)?.pop();
     } catch (e) {
@@ -219,6 +225,8 @@ class _BackupEncryptionSubPageState
               autofocus: true,
               enabled: !_saving,
               obscureText: !_revealPrimary,
+              autocorrect: false,
+              enableSuggestions: false,
               textInputAction: TextInputAction.next,
               onChanged: (_) {
                 if (_primaryError != null) {
@@ -251,6 +259,8 @@ class _BackupEncryptionSubPageState
               controller: _confirmController,
               enabled: !_saving,
               obscureText: !_revealConfirm,
+              autocorrect: false,
+              enableSuggestions: false,
               textInputAction: TextInputAction.done,
               onChanged: (_) {
                 if (_confirmError != null) {
@@ -392,6 +402,7 @@ Future<Uint8List?> showEncryptedBackupPassphraseSheet(
   return showTallyAdaptiveSheetOrDialog<Uint8List>(
     context: context,
     maxDialogWidth: 440,
+    enableDrag: false,
     builder: (_) => _EncryptedBackupPassphraseSheet(
       fileName: fileName,
       onDecryptAndVerify: onDecryptAndVerify,
@@ -464,81 +475,93 @@ class _EncryptedBackupPassphraseSheetState
 
     return PopScope(
       canPop: !_verifying,
-      child: TallyModalScaffold(
-        key: const Key('encrypted_backup_passphrase_sheet'),
-        title: '解锁并恢复备份',
-        showDialogCloseButton: !_verifying,
-        body: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              '「${widget.fileName}」受口令保护，验证通过后将覆盖当前账本数据（本机未备份改动会自动另存保护）。',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: scheme.onSurfaceVariant,
-                height: 1.45,
-              ),
-            ),
-            const SizedBox(height: 14),
-            TextField(
-              key: const Key('restore_passphrase_input'),
-              controller: _controller,
-              autofocus: true,
-              enabled: !_verifying,
-              obscureText: !_reveal,
-              textInputAction: TextInputAction.done,
-              onChanged: (_) {
-                if (_errorText != null) {
-                  setState(() => _errorText = null);
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onVerticalDragEnd: _verifying
+            ? null
+            : (details) {
+                if ((details.primaryVelocity ?? 0) > 280) {
+                  Navigator.of(context).maybePop();
                 }
               },
-              onSubmitted: (_) => _submit(),
-              decoration: InputDecoration(
-                labelText: '备份口令',
-                hintText: '请输入创建备份时设置的口令',
-                errorText: _errorText,
-                errorMaxLines: 2,
-                suffixIcon: IconButton(
-                  key: const Key('restore_passphrase_visibility_toggle'),
-                  tooltip: _reveal ? '隐藏口令' : '显示口令',
-                  onPressed: _verifying
-                      ? null
-                      : () => setState(() => _reveal = !_reveal),
-                  icon: Icon(
-                    _reveal
-                        ? Icons.visibility_off_outlined
-                        : Icons.visibility_outlined,
-                    size: 20,
+        child: TallyModalScaffold(
+          key: const Key('encrypted_backup_passphrase_sheet'),
+          title: '解锁并恢复备份',
+          showDialogCloseButton: !_verifying,
+          body: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '「${widget.fileName}」受口令保护，验证通过后将覆盖当前账本数据（本机未备份改动会自动另存保护）。',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  height: 1.45,
+                ),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                key: const Key('restore_passphrase_input'),
+                controller: _controller,
+                autofocus: true,
+                enabled: !_verifying,
+                obscureText: !_reveal,
+                autocorrect: false,
+                enableSuggestions: false,
+                textInputAction: TextInputAction.done,
+                onChanged: (_) {
+                  if (_errorText != null) {
+                    setState(() => _errorText = null);
+                  }
+                },
+                onSubmitted: (_) => _submit(),
+                decoration: InputDecoration(
+                  labelText: '备份口令',
+                  hintText: '请输入创建备份时设置的口令',
+                  errorText: _errorText,
+                  errorMaxLines: 2,
+                  suffixIcon: IconButton(
+                    key: const Key('restore_passphrase_visibility_toggle'),
+                    tooltip: _reveal ? '隐藏口令' : '显示口令',
+                    onPressed: _verifying
+                        ? null
+                        : () => setState(() => _reveal = !_reveal),
+                    icon: Icon(
+                      _reveal
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      size: 20,
+                    ),
                   ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TallySoftButton(
+              key: const Key('restore_passphrase_cancel_button'),
+              onPressed: _verifying
+                  ? null
+                  : () => Navigator.of(context).pop(null),
+              child: const FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text('取消', maxLines: 1, softWrap: false),
+              ),
+            ),
+            FilledButton(
+              key: const Key('restore_passphrase_submit_button'),
+              onPressed: _verifying ? null : _submit,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  _verifying ? '校验中…' : '解密并恢复',
+                  maxLines: 1,
+                  softWrap: false,
                 ),
               ),
             ),
           ],
         ),
-        actions: [
-          TallySoftButton(
-            key: const Key('restore_passphrase_cancel_button'),
-            onPressed: _verifying
-                ? null
-                : () => Navigator.of(context).pop(null),
-            child: const FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text('取消', maxLines: 1, softWrap: false),
-            ),
-          ),
-          FilledButton(
-            key: const Key('restore_passphrase_submit_button'),
-            onPressed: _verifying ? null : _submit,
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                _verifying ? '校验中…' : '解密并恢复',
-                maxLines: 1,
-                softWrap: false,
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }
@@ -645,7 +668,13 @@ Future<TallyManifest?> runUnifiedBackupRestoreFlow({
                 passphrase: passphrase,
               ),
         );
-        if (decrypted == null || !context.mounted) return null;
+        if (decrypted == null || !context.mounted) {
+          ref
+            ..invalidate(activeCloudBackupsProvider)
+            ..invalidate(webDavBackupsProvider)
+            ..invalidate(s3BackupsProvider);
+          return null;
+        }
         plainBytes = decrypted;
         onBusyChanged(true, label: '正在恢复远端备份…');
       } else {
@@ -714,7 +743,12 @@ Future<TallyManifest?> runUnifiedBackupRestoreFlow({
           passphrase: passphrase,
         ),
       );
-      if (decrypted == null || !context.mounted) return null;
+      if (decrypted == null || !context.mounted) {
+        if (preloadedBytes == null) {
+          ref.invalidate(localBackupsProvider);
+        }
+        return null;
+      }
       plainBytes = decrypted;
     } else {
       if (!context.mounted) return null;

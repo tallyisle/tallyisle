@@ -112,6 +112,10 @@ final class BackupEncryptionStatus {
   int get hashCode => Object.hash(enabled, updatedAtMs);
 }
 
+/// Maximum bounded entries retained in [BackupEncryptionConfig.knownEncryptedFiles]
+/// for O(1) `已加密` badge attribution on SAF/Bookmark/HarmonyOS & remote listings.
+const int maxKnownEncryptedBackupEntries = 400;
+
 /// Local-only backup encryption policy stored in `ti_preference`
 /// (`backup_encryption_config`).
 ///
@@ -121,6 +125,7 @@ final class BackupEncryptionConfig {
     this.enabled = false,
     this.passphrase = '',
     this.updatedAtMs = 0,
+    this.knownEncryptedFiles = const <String>[],
   });
 
   static const BackupEncryptionConfig disabled = BackupEncryptionConfig();
@@ -128,6 +133,7 @@ final class BackupEncryptionConfig {
   final bool enabled;
   final String passphrase;
   final int updatedAtMs;
+  final List<String> knownEncryptedFiles;
 
   bool get isActive => enabled && passphrase.isNotEmpty;
 
@@ -136,18 +142,84 @@ final class BackupEncryptionConfig {
     updatedAtMs: isActive ? updatedAtMs : 0,
   );
 
+  BackupEncryptionConfig withRecordedEncryptedFile(String scopedKey) {
+    final clean = scopedKey.trim();
+    if (clean.isEmpty) return this;
+    final next = <String>[
+      for (final item in knownEncryptedFiles)
+        if (item != clean) item,
+      clean,
+    ];
+    final trimmed = next.length > maxKnownEncryptedBackupEntries
+        ? next.sublist(next.length - maxKnownEncryptedBackupEntries)
+        : next;
+    return BackupEncryptionConfig(
+      enabled: enabled,
+      passphrase: passphrase,
+      updatedAtMs: updatedAtMs,
+      knownEncryptedFiles: List<String>.unmodifiable(trimmed),
+    );
+  }
+
+  BackupEncryptionConfig withoutRecordedEncryptedFiles(
+    Iterable<String> scopedKeys,
+  ) {
+    final removeSet = <String>{
+      for (final k in scopedKeys)
+        if (k.trim().isNotEmpty) k.trim(),
+    };
+    if (removeSet.isEmpty || knownEncryptedFiles.isEmpty) return this;
+    final next = <String>[
+      for (final item in knownEncryptedFiles)
+        if (!removeSet.contains(item)) item,
+    ];
+    if (next.length == knownEncryptedFiles.length) return this;
+    return BackupEncryptionConfig(
+      enabled: enabled,
+      passphrase: passphrase,
+      updatedAtMs: updatedAtMs,
+      knownEncryptedFiles: List<String>.unmodifiable(next),
+    );
+  }
+
   Map<String, Object> toJson() {
     if (!isActive) {
-      return <String, Object>{'enabled': false, 'updatedAtMs': updatedAtMs};
+      return <String, Object>{
+        'enabled': false,
+        'updatedAtMs': updatedAtMs,
+        if (knownEncryptedFiles.isNotEmpty)
+          'knownEncryptedFiles': knownEncryptedFiles,
+      };
     }
     return <String, Object>{
       'enabled': true,
       'passphrase': passphrase,
       'updatedAtMs': updatedAtMs,
+      if (knownEncryptedFiles.isNotEmpty)
+        'knownEncryptedFiles': knownEncryptedFiles,
     };
   }
 
   String encode() => jsonEncode(toJson());
+
+  static List<String> _parseKnownEncryptedFiles(Object? rawList) {
+    if (rawList is! List) return const <String>[];
+    final seen = <String>{};
+    final deduped = <String>[];
+    for (final entry in rawList) {
+      if (entry is String) {
+        final clean = entry.trim();
+        if (clean.isNotEmpty && clean.length <= 512 && seen.add(clean)) {
+          deduped.add(clean);
+        }
+      }
+    }
+    if (deduped.isEmpty) return const <String>[];
+    final bounded = deduped.length > maxKnownEncryptedBackupEntries
+        ? deduped.sublist(deduped.length - maxKnownEncryptedBackupEntries)
+        : deduped;
+    return List<String>.unmodifiable(bounded);
+  }
 
   static BackupEncryptionConfig parse(String? raw) {
     if (raw == null || raw.trim().isEmpty) return disabled;
@@ -163,20 +235,36 @@ final class BackupEncryptionConfig {
     final updatedAtMs = (updatedAtRaw is int && updatedAtRaw >= 0)
         ? updatedAtRaw
         : 0;
+    final knownEncrypted = _parseKnownEncryptedFiles(
+      decoded['knownEncryptedFiles'],
+    );
     if (enabled != true) {
-      return BackupEncryptionConfig(enabled: false, updatedAtMs: updatedAtMs);
+      return BackupEncryptionConfig(
+        enabled: false,
+        updatedAtMs: updatedAtMs,
+        knownEncryptedFiles: knownEncrypted,
+      );
     }
     final passphrase = decoded['passphrase'];
-    if (passphrase is! String) return disabled;
+    if (passphrase is! String) {
+      return BackupEncryptionConfig(
+        enabled: false,
+        knownEncryptedFiles: knownEncrypted,
+      );
+    }
     try {
       validateBackupPassphrase(passphrase);
     } on Failure {
-      return disabled;
+      return BackupEncryptionConfig(
+        enabled: false,
+        knownEncryptedFiles: knownEncrypted,
+      );
     }
     return BackupEncryptionConfig(
       enabled: true,
       passphrase: passphrase,
       updatedAtMs: updatedAtMs,
+      knownEncryptedFiles: knownEncrypted,
     );
   }
 }
@@ -1480,6 +1568,12 @@ TallyEncryptedEnvelopeHeader inspectEncryptedTallyEnvelope(
     throw _corruptEncryptedBackupFailure;
   }
   if (decoded is! Map<String, Object?>) {
+    throw _corruptEncryptedBackupFailure;
+  }
+  if (decoded.containsKey('table_counts') ||
+      decoded.containsKey('files_checksum') ||
+      decoded.containsKey('database_sha256') ||
+      decoded.containsKey('passphrase')) {
     throw _corruptEncryptedBackupFailure;
   }
 

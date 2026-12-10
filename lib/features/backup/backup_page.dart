@@ -313,6 +313,7 @@ class BackupPage extends ConsumerStatefulWidget {
 class _BackupPageState extends ConsumerState<BackupPage>
     with WidgetsBindingObserver {
   bool _busy = false;
+  bool _restoreFlowInFlight = false;
   String? _progressLabel;
   int _transferredBytes = 0;
   int _totalBytes = 0;
@@ -801,45 +802,51 @@ class _BackupPageState extends ConsumerState<BackupPage>
   }
 
   Future<void> _handleImportAndRestore() async {
-    final fileAccess = ref.read(backupFileAccessProvider);
-    final SelectedBytes selected;
+    if (_busy || _restoreFlowInFlight) return;
+    _restoreFlowInFlight = true;
     try {
-      selected = await fileAccess.pickBytes(
-        allowedExtensions: const <String>['tally', 'tallyzip', 'zip'],
-      );
-    } on Failure catch (e) {
-      if (e.code != FailureCode.cancelled) {
-        _showMessage(e.message);
+      final fileAccess = ref.read(backupFileAccessProvider);
+      final SelectedBytes selected;
+      try {
+        selected = await fileAccess.pickBytes(
+          allowedExtensions: const <String>['tally', 'tallyzip', 'zip'],
+        );
+      } on Failure catch (e) {
+        if (e.code != FailureCode.cancelled) {
+          _showMessage(e.message);
+        }
+        return;
+      } catch (e) {
+        _showMessage(safeMessage(e));
+        return;
       }
-      return;
-    } catch (e) {
-      _showMessage(safeMessage(e));
-      return;
-    }
 
-    if (!mounted) return;
-    try {
-      final manifest = await runUnifiedBackupRestoreFlow(
-        context: context,
-        ref: ref,
-        fileName: selected.name,
-        preloadedBytes: selected.bytes,
-        plainConfirmTitle: '确认从文件恢复？',
-        plainConfirmMessage: '将先校验「${selected.name}」完整性，校验通过后覆盖当前全部账务与配置数据。',
-        onBusyChanged: _updateRestoreBusy,
-      );
-      if (manifest == null || !mounted) return;
-      setState(_clearPendingConflict);
-      await _refreshAfterRestore();
-      _showMessage(
-        _formatRestoreDoneMessage(
-          prefix: '恢复完成',
-          totalRows: manifest.totalRows,
-          missingAttachments: manifest.missingHydratedAttachmentCount,
-        ),
-      );
-    } catch (e) {
-      _showMessage(safeMessage(e));
+      if (!mounted) return;
+      try {
+        final manifest = await runUnifiedBackupRestoreFlow(
+          context: context,
+          ref: ref,
+          fileName: selected.name,
+          preloadedBytes: selected.bytes,
+          plainConfirmTitle: '确认从文件恢复？',
+          plainConfirmMessage: '将先校验「${selected.name}」完整性，校验通过后覆盖当前全部账务与配置数据。',
+          onBusyChanged: _updateRestoreBusy,
+        );
+        if (manifest == null || !mounted) return;
+        setState(_clearPendingConflict);
+        await _refreshAfterRestore();
+        _showMessage(
+          _formatRestoreDoneMessage(
+            prefix: '恢复完成',
+            totalRows: manifest.totalRows,
+            missingAttachments: manifest.missingHydratedAttachmentCount,
+          ),
+        );
+      } catch (e) {
+        _showMessage(safeMessage(e));
+      }
+    } finally {
+      _restoreFlowInFlight = false;
     }
   }
 
@@ -855,6 +862,8 @@ class _BackupPageState extends ConsumerState<BackupPage>
   }
 
   Future<void> _handleRestoreLocalItem(BackupFileMetadata item) async {
+    if (_busy || _restoreFlowInFlight) return;
+    _restoreFlowInFlight = true;
     try {
       final manifest = await runUnifiedBackupRestoreFlow(
         context: context,
@@ -878,6 +887,8 @@ class _BackupPageState extends ConsumerState<BackupPage>
       );
     } catch (e) {
       _showMessage(safeMessage(e));
+    } finally {
+      _restoreFlowInFlight = false;
     }
   }
 
@@ -990,6 +1001,8 @@ class _BackupPageState extends ConsumerState<BackupPage>
     BackupFileMetadata item,
     CloudBackendType activeBackend,
   ) async {
+    if (_busy || _restoreFlowInFlight) return;
+    _restoreFlowInFlight = true;
     final backendTitle = activeBackend == CloudBackendType.s3 ? 'S3' : 'WebDAV';
     try {
       final manifest = await runUnifiedBackupRestoreFlow(
@@ -1014,6 +1027,8 @@ class _BackupPageState extends ConsumerState<BackupPage>
       );
     } catch (e) {
       _showMessage(safeMessage(e));
+    } finally {
+      _restoreFlowInFlight = false;
     }
   }
 

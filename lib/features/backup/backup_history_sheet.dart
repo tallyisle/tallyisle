@@ -159,6 +159,7 @@ class _BackupHistoryManagementDialogState
   final Set<String> _selectedNames = <String>{};
   final Set<String> _deletedLocalNames = <String>{};
   bool _busy = false;
+  bool _restoreFlowInFlight = false;
   String? _busyText;
 
   bool get _isCloud => widget.source == BackupHistorySource.cloud;
@@ -255,6 +256,8 @@ class _BackupHistoryManagementDialogState
   }
 
   Future<void> _handleSingleRestore(BackupFileMetadata item) async {
+    if (_busy || _restoreFlowInFlight) return;
+    _restoreFlowInFlight = true;
     try {
       final manifest = await runUnifiedBackupRestoreFlow(
         context: context,
@@ -288,6 +291,8 @@ class _BackupHistoryManagementDialogState
       );
     } catch (e) {
       _showSnack(safeMessage(e));
+    } finally {
+      _restoreFlowInFlight = false;
     }
   }
 
