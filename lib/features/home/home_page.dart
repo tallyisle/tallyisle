@@ -1,5 +1,6 @@
 import 'dart:async' show unawaited;
 
+import 'package:drift/drift.dart' show Variable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,6 +21,7 @@ import '../../domain/rules/asset_overview.dart';
 import '../../domain/rules/batch_edit_rules.dart'
     show isAdvanceSettlementChildRecord, isInstallmentGeneratedRecord;
 import '../../domain/rules/billing_period.dart';
+import '../../domain/rules/debt_rules.dart' show LoanInfo;
 import '../../domain/rules/fixed_deposit.dart' show decodeFixedDepositList;
 import '../../domain/rules/income_expense.dart';
 import '../../domain/rules/installment_rules.dart'
@@ -80,12 +82,33 @@ bool isDesktopHomeRecordDeletable(
   bool isEarlySettledInstallment = false,
   bool hasSavingsLink = false,
   bool hasFixedDepositLink = false,
+  bool isDeductionSettledDepositPrincipal = false,
 }) {
   return !isGeneratedTransferFeeRecord(r) &&
       !hasSiblingInstallment &&
       !isEarlySettledInstallment &&
       !hasSavingsLink &&
-      !hasFixedDepositLink;
+      !hasFixedDepositLink &&
+      !isDeductionSettledDepositPrincipal;
+}
+
+bool _isPrincipalRecordOfDepositSet(
+  LedgerRecord r,
+  Set<int> deductionSettledDepositAssetIds,
+) {
+  if (deductionSettledDepositAssetIds.isEmpty) return false;
+  if (r.type != RecordType.borrowIn &&
+      r.type != RecordType.lendOut &&
+      r.type != RecordType.repay &&
+      r.type != RecordType.collect) {
+    return false;
+  }
+  return (r.fromAssetId != noRef &&
+          deductionSettledDepositAssetIds.contains(r.fromAssetId)) ||
+      (r.toAssetId != noRef &&
+          deductionSettledDepositAssetIds.contains(r.toAssetId)) ||
+      (r.assetId != noRef &&
+          deductionSettledDepositAssetIds.contains(r.assetId));
 }
 
 bool canDuplicateRecord(
@@ -692,7 +715,8 @@ class _HomeBodyState extends ConsumerState<_HomeBody> {
     final categories = bookId == null
         ? const <RecordCategory>[]
         : ref.watch(categoriesProvider(bookId)).value ?? const [];
-    final assets = ref.watch(assetsProvider).value ?? const <Asset>[];
+    final assetsAsync = ref.watch(assetsProvider);
+    final assets = assetsAsync.value ?? const <Asset>[];
     final settings =
         ref.watch(appSettingsProvider).value ?? AppSettings.defaults;
     final draftCount = ref.watch(autoBillDraftCountProvider);
@@ -878,6 +902,7 @@ typedef _DesktopRecordLocks = ({
   Set<String> advanceOriginsWithChildren,
   Set<String> siblingInstallmentKeys,
   Map<int, int?> earlySettledInstallments,
+  Set<int> deductionSettledDepositAssetIds,
 });
 
 const _emptyDesktopRecordLocks = (
@@ -885,6 +910,7 @@ const _emptyDesktopRecordLocks = (
   advanceOriginsWithChildren: <String>{},
   siblingInstallmentKeys: <String>{},
   earlySettledInstallments: <int, int?>{},
+  deductionSettledDepositAssetIds: <int>{},
 );
 
 final desktopRecordLocksProvider = StreamProvider<_DesktopRecordLocks>((
@@ -894,7 +920,12 @@ final desktopRecordLocksProvider = StreamProvider<_DesktopRecordLocks>((
   yield* db
       .customSelect(
         'SELECT 1',
-        readsFrom: {db.records, db.moneySavePlanRecords, db.installments},
+        readsFrom: {
+          db.records,
+          db.moneySavePlanRecords,
+          db.installments,
+          db.assets,
+        },
       )
       .watch()
       .asyncMap((_) async {
@@ -929,6 +960,30 @@ final desktopRecordLocksProvider = StreamProvider<_DesktopRecordLocks>((
             continue;
           }
         }
+        final settledDepositIds = <int>{};
+        final debtRows = await db
+            .customSelect(
+              'SELECT id, loan_info FROM asset '
+              'WHERE type = ?1 AND status = ?2 '
+              "AND loan_info IS NOT NULL AND TRIM(loan_info) != ''",
+              variables: [
+                Variable.withInt(AssetType.debt),
+                Variable.withInt(AssetStatus.settled),
+              ],
+            )
+            .get();
+        for (final row in debtRows) {
+          try {
+            final info = LoanInfo.parse(row.read<String?>('loan_info'));
+            if (info.isDeposit &&
+                (info.deductionRecordId != null ||
+                    info.deductionMinor != null)) {
+              settledDepositIds.add(row.read<int>('id'));
+            }
+          } on Failure {
+            continue;
+          }
+        }
         return (
           savingsRecordIds: {
             for (final row in savRows) row.read<String>('record_id').trim(),
@@ -942,6 +997,7 @@ final desktopRecordLocksProvider = StreamProvider<_DesktopRecordLocks>((
             for (final row in instRows) row.read<String>('installment').trim(),
           },
           earlySettledInstallments: earlySettled,
+          deductionSettledDepositAssetIds: settledDepositIds,
         );
       });
 });
@@ -990,7 +1046,8 @@ class _DesktopHomeBodyState extends ConsumerState<_DesktopHomeBody> {
     final categories = bookId == null
         ? const <RecordCategory>[]
         : ref.watch(categoriesProvider(bookId)).value ?? const [];
-    final assets = ref.watch(assetsProvider).value ?? const <Asset>[];
+    final assetsAsync = ref.watch(assetsProvider);
+    final assets = assetsAsync.value ?? const <Asset>[];
     final locks = ref.exists(databaseProvider)
         ? (ref.watch(desktopRecordLocksProvider).value ??
               _emptyDesktopRecordLocks)
@@ -1112,7 +1169,8 @@ class _DesktopHomeBodyState extends ConsumerState<_DesktopHomeBody> {
                   value,
                   categories,
                   assets,
-                  locks,
+                  hasLoadedAssets: assetsAsync.hasValue,
+                  locks: locks,
                 ),
               ),
               const SliverToBoxAdapter(child: SizedBox(height: 64)),
@@ -1131,11 +1189,26 @@ class _DesktopHomeBodyState extends ConsumerState<_DesktopHomeBody> {
     BuildContext context,
     List<LedgerRecord> records,
     List<RecordCategory> categories,
-    List<Asset> assets,
-    _DesktopRecordLocks locks,
-  ) {
+    List<Asset> assets, {
+    required bool hasLoadedAssets,
+    required _DesktopRecordLocks locks,
+  }) {
     final fdRecordIds = <String>{};
+    final deductionSettledDepositIds = hasLoadedAssets
+        ? <int>{}
+        : <int>{...locks.deductionSettledDepositAssetIds};
     for (final a in assets) {
+      if (a.type == AssetType.debt && a.status == AssetStatus.settled) {
+        try {
+          final info = LoanInfo.parse(a.loanInfo);
+          if (info.isDeposit &&
+              (info.deductionRecordId != null || info.deductionMinor != null)) {
+            deductionSettledDepositIds.add(a.id);
+          }
+        } on Object {
+          // Ignore malformed JSON on display path.
+        }
+      }
       final raw = a.fixedDepositInfo;
       if (raw == null || raw.trim().isEmpty) continue;
       try {
@@ -1191,6 +1264,11 @@ class _DesktopHomeBodyState extends ConsumerState<_DesktopHomeBody> {
                         r.installment!.trim(),
                       ),
                   isEarlySettledInstallment: isEarlySettled,
+                  isDeductionSettledDepositPrincipal:
+                      _isPrincipalRecordOfDepositSet(
+                        r,
+                        deductionSettledDepositIds,
+                      ),
                   onOpenDetail: () => widget.onOpenRecordDetail(r.recordId),
                   onDelete: () => widget.onDeleteRecord(r),
                 );
@@ -1487,6 +1565,7 @@ class _DesktopHomeRecordTile extends ConsumerStatefulWidget {
     this.hasAdvanceChildren = false,
     this.hasSiblingInstallment = false,
     this.isEarlySettledInstallment = false,
+    this.isDeductionSettledDepositPrincipal = false,
     required this.onOpenDetail,
     required this.onDelete,
   });
@@ -1503,6 +1582,7 @@ class _DesktopHomeRecordTile extends ConsumerStatefulWidget {
   final bool hasAdvanceChildren;
   final bool hasSiblingInstallment;
   final bool isEarlySettledInstallment;
+  final bool isDeductionSettledDepositPrincipal;
   final VoidCallback onOpenDetail;
   final Future<void> Function() onDelete;
 
@@ -1540,6 +1620,8 @@ class _DesktopHomeRecordTileState
       isEarlySettledInstallment: widget.isEarlySettledInstallment,
       hasSavingsLink: widget.hasSavingsLink,
       hasFixedDepositLink: widget.hasFixedDepositLink,
+      isDeductionSettledDepositPrincipal:
+          widget.isDeductionSettledDepositPrincipal,
     );
     final overlay =
         Overlay.of(context).context.findRenderObject() as RenderBox?;

@@ -32,6 +32,17 @@ const _uuid = Uuid();
 
 enum _DetailMenuAction { edit, recalibrate, settle, reopen, delete }
 
+bool _isDeductionSettledDepositPrincipalRow(
+  DebtDetailView view,
+  LedgerRecord rec,
+) {
+  if (rec.type == RecordType.debtInterest) return false;
+  if (view.debt.status != AssetStatus.settled) return false;
+  final info = view.metrics.loanInfo;
+  return info.isDeposit &&
+      (info.deductionRecordId != null || info.deductionMinor != null);
+}
+
 /// Detail page for one lending/borrowing project (`docs/modules/debt.md` R1..R5).
 class DebtDetailPage extends ConsumerStatefulWidget {
   const DebtDetailPage({super.key, required this.debtId});
@@ -259,6 +270,7 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
     DebtDetailView view,
     LedgerRecord rec,
   ) async {
+    if (_isDeductionSettledDepositPrincipalRow(view, rec)) return;
     final isDeposit =
         view.debt.subType == AssetType.debtLend &&
         view.metrics.loanInfo.isDeposit;
@@ -870,6 +882,10 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
             ? debtCurr
             : (view.accountCurrencies[fundingId] ?? baseCurrency));
     final showCurrTag = fundingCurr != debtCurr;
+    final isLockedDepositPrincipal = _isDeductionSettledDepositPrincipalRow(
+      view,
+      rec,
+    );
     final metaText = [
       dateStr,
       fundingName,
@@ -918,12 +934,13 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
               hideRecord ? '***' : formatMinor(displayMinor),
               style: Theme.of(context).textTheme.titleMedium,
             ),
-            IconButton(
-              key: Key('delete_debt_record_${rec.recordId}'),
-              tooltip: '删除流水',
-              icon: const Icon(Icons.delete_outline, size: 20),
-              onPressed: () => _deleteSingleRecord(view, rec),
-            ),
+            if (!isLockedDepositPrincipal)
+              IconButton(
+                key: Key('delete_debt_record_${rec.recordId}'),
+                tooltip: '删除流水',
+                icon: const Icon(Icons.delete_outline, size: 20),
+                onPressed: () => _deleteSingleRecord(view, rec),
+              ),
           ],
         ),
       ),
@@ -2001,6 +2018,7 @@ class _EditRecordDialog extends ConsumerStatefulWidget {
 }
 
 class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
+  late final BigInt _initialMinor;
   late final TextEditingController _amountCtrl;
   final _fundingAmountCtrl = TextEditingController();
   late final TextEditingController _discountCtrl;
@@ -2035,6 +2053,7 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
                   currSnap!.assetDiscount! > BigInt.zero
               ? currSnap.assetDiscount!
               : null);
+    _initialMinor = initialMinor;
     _amountCtrl = TextEditingController(text: formatMinor(initialMinor));
     _discountCtrl = TextEditingController(
       text: initialDiscount != null ? formatMinor(initialDiscount) : '',
@@ -2119,6 +2138,10 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
 
     final debtCurr =
         normalizeCurrency(widget.view.debt.currency) ?? baseCurrency;
+    final isAmountLocked = _isDeductionSettledDepositPrincipalRow(
+      widget.view,
+      widget.rec,
+    );
     final hasInitialInActive =
         widget.initialFundingId == noRef ||
         widget.fundingAccounts.any((a) => a.id == widget.initialFundingId);
@@ -2154,11 +2177,16 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
           TextField(
             key: const Key('edit_debt_record_amount_input'),
             controller: _amountCtrl,
-            enabled: !_submitting,
+            enabled: !_submitting && !isAmountLocked,
+            readOnly: isAmountLocked,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             inputFormatters: debtAmountInputFormatters,
             onChanged: (_) => setState(() {}),
-            decoration: InputDecoration(labelText: '金额 ($debtCurr)'),
+            decoration: InputDecoration(
+              labelText: '金额 ($debtCurr)',
+              helperText: isAmountLocked ? '该押金已按扣损支出结清，如需修改金额请先重新开启' : null,
+              helperMaxLines: 2,
+            ),
           ),
           const SizedBox(height: 12),
           TallySelectField<int>(
@@ -2269,10 +2297,9 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
                     _dialogError = null;
                   });
                   try {
-                    final amt = parseDebtAmount(
-                      _amountCtrl.text,
-                      currency: debtCurr,
-                    );
+                    final amt = isAmountLocked
+                        ? Money.minor(_initialMinor, debtCurr)
+                        : parseDebtAmount(_amountCtrl.text, currency: debtCurr);
                     Money? explicitFundingAmount;
                     if (crossCurrency &&
                         !showDiscount &&

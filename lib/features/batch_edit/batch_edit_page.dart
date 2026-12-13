@@ -3,11 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/adaptive.dart';
 import '../../app/providers.dart';
+import '../../core/failure.dart';
 import '../../data/db/database.dart';
 import '../../domain/ledger/effects.dart' show effectiveReimburseAssetId;
 import '../../domain/ledger/record_extra.dart';
 import '../../domain/ledger/record_relations.dart';
 import '../../domain/model/codes.dart';
+import '../../domain/rules/debt_rules.dart' show LoanInfo;
 import '../../domain/rules/installment_rules.dart'
     show parseInstallmentRecordKey;
 import '../automation/automation_providers.dart'
@@ -69,6 +71,21 @@ class _BatchEditPageState extends ConsumerState<BatchEditPage> {
       ? '无账户'
       : (assets.where((a) => a.id == id).firstOrNull?.name ?? '已删除账户');
 
+  static bool _isDepositAsset(List<Asset> assets, int id) {
+    if (id == noRef) return false;
+    final hit = assets.where((a) => a.id == id).firstOrNull;
+    if (hit == null ||
+        hit.type != AssetType.debt ||
+        hit.subType != AssetType.debtLend) {
+      return false;
+    }
+    try {
+      return LoanInfo.parse(hit.loanInfo).isDeposit;
+    } on Failure {
+      return false;
+    }
+  }
+
   static (String title, String subtitle, String amount) _describeRecord(
     LedgerRecord r,
     List<RecordCategory> cats,
@@ -94,7 +111,12 @@ class _BatchEditPageState extends ConsumerState<BatchEditPage> {
         !isInstallmentGeneratedRecord(r.installment);
     final catPart = requiredCategoryTypeForRecord(r.type) != null
         ? _catTitle(cats, r.recordCatId)
-        : (RecordType.names[r.type] ?? '账单');
+        : (r.type == RecordType.lendOut && _isDepositAsset(assets, r.toAssetId)
+              ? '交押金'
+              : (r.type == RecordType.collect &&
+                        _isDepositAsset(assets, r.fromAssetId)
+                    ? '退押金'
+                    : (RecordType.names[r.type] ?? '账单')));
     final title = isRefund ? '退款 · $catPart' : catPart;
 
     final int effectiveAsset = r.type == RecordType.reimbursable
@@ -125,6 +147,23 @@ class _BatchEditPageState extends ConsumerState<BatchEditPage> {
     return (title, subtitle, '$sign$rawAmt');
   }
 
+  static bool _isDeductionSettledDepositPrincipal(
+    LedgerRecord r,
+    BatchPlanLockSet planLocks,
+  ) {
+    final lockedDeposits = planLocks.deductionSettledDepositAssetIds;
+    if (lockedDeposits.isEmpty) return false;
+    if (r.type != RecordType.borrowIn &&
+        r.type != RecordType.lendOut &&
+        r.type != RecordType.repay &&
+        r.type != RecordType.collect) {
+      return false;
+    }
+    return (r.fromAssetId != noRef && lockedDeposits.contains(r.fromAssetId)) ||
+        (r.toAssetId != noRef && lockedDeposits.contains(r.toAssetId)) ||
+        (r.assetId != noRef && lockedDeposits.contains(r.assetId));
+  }
+
   String? _planDeleteLockReason(LedgerRecord r, BatchPlanLockSet planLocks) {
     final instKey = parseInstallmentRecordKey(r.installment);
     if (instKey != null &&
@@ -139,6 +178,9 @@ class _BatchEditPageState extends ConsumerState<BatchEditPage> {
     }
     if (planLocks.fixedDepositRecordIds.contains(r.recordId)) {
       return '定期存款关联账单不支持直接删除，请前往定期存款详情管理';
+    }
+    if (_isDeductionSettledDepositPrincipal(r, planLocks)) {
+      return '该押金已按扣损支出结清，请先重新开启后再删除本金流水';
     }
     return null;
   }
@@ -251,6 +293,7 @@ class _BatchEditPageState extends ConsumerState<BatchEditPage> {
                 assets: assets,
                 tags: tags,
                 selectedRecords: selectedRecords,
+                depositDeductionRecordIds: planLocks.depositDeductionRecordIds,
                 isDialog: true,
               ),
             ),
@@ -267,6 +310,7 @@ class _BatchEditPageState extends ConsumerState<BatchEditPage> {
               assets: assets,
               tags: tags,
               selectedRecords: selectedRecords,
+              depositDeductionRecordIds: planLocks.depositDeductionRecordIds,
             ),
           );
     if (patch == null || !patch.hasChanges || !mounted) return;
@@ -661,6 +705,7 @@ class _BatchEditConfigSheet extends ConsumerStatefulWidget {
     required this.assets,
     required this.tags,
     required this.selectedRecords,
+    this.depositDeductionRecordIds = const <String>{},
     this.isDialog = false,
   });
 
@@ -669,6 +714,7 @@ class _BatchEditConfigSheet extends ConsumerStatefulWidget {
   final List<Asset> assets;
   final List<Tag> tags;
   final List<LedgerRecord> selectedRecords;
+  final Set<String> depositDeductionRecordIds;
   final bool isDialog;
 
   @override
@@ -710,14 +756,22 @@ class _BatchEditConfigSheetState extends ConsumerState<_BatchEditConfigSheet> {
     return common;
   }
 
-  bool get _canEditAsset => widget.selectedRecords.every(
-    (r) =>
-        batchEditableAssetSlot(
-          type: r.type,
-          relations: RecordRelations.parse(r.relInfo),
-        ) !=
-        BatchAssetSlot.unsupported,
+  bool get _hasDepositDeductionRecord => widget.selectedRecords.any(
+    (r) => widget.depositDeductionRecordIds.contains(r.recordId),
   );
+
+  bool get _canEditAsset =>
+      !_hasDepositDeductionRecord &&
+      widget.selectedRecords.every(
+        (r) =>
+            batchEditableAssetSlot(
+              type: r.type,
+              relations: RecordRelations.parse(r.relInfo),
+              installment: r.installment,
+              extra: RecordExtra.parse(r.extraInfo),
+            ) !=
+            BatchAssetSlot.unsupported,
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -871,7 +925,13 @@ class _BatchEditConfigSheetState extends ConsumerState<_BatchEditConfigSheet> {
         key: const Key('batch-toggle-asset'),
         contentPadding: EdgeInsets.zero,
         title: const Text('统一修改账户'),
-        subtitle: _canEditAsset ? null : const Text('所选账单包含转账或借贷记录，不可统一改账户'),
+        subtitle: _canEditAsset
+            ? null
+            : Text(
+                _hasDepositDeductionRecord
+                    ? '所选账单包含押金扣损记录，不可关联资金账户'
+                    : '所选账单包含转账或借贷记录，不可统一改账户',
+              ),
         value: _editAsset && _canEditAsset,
         onChanged: !_canEditAsset
             ? null

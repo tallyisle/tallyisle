@@ -1038,6 +1038,16 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
           },
         ),
       );
+      if (bumpedPrioritized &&
+          effectiveCaptureId != null &&
+          !_initialCloudAndFxSyncPending &&
+          !_cloudAndFxStepInProgress &&
+          !_syncRunning &&
+          !_deferredCapturedEvents.any(
+            (e) => e.captureId?.trim() == effectiveCaptureId,
+          )) {
+        _suppressedNotificationCaptureIds.remove(effectiveCaptureId);
+      }
       if (!_disposed && mounted && !bumpedPrioritized) {
         ref.read(pendingAutoBillDraftOpenProvider.notifier).bumpIfPending();
       }
@@ -1205,12 +1215,41 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       final suppressPrompt =
           evCid != null &&
           evCid.isNotEmpty &&
-          _suppressedNotificationCaptureIds.remove(evCid);
-      await service.ingestCapturedEvent(
-        event,
-        index: _capturedEventSeq++,
-        suppressPrompt: suppressPrompt,
-      );
+          _suppressedNotificationCaptureIds.contains(evCid);
+      if (suppressPrompt) {
+        final backupSvc = await ref.read(tallyBackupServiceProvider.future);
+        if (_disposed ||
+            !mounted ||
+            _isBackgroundedLifecycle ||
+            _backgroundLifecycleEpoch != startBgEpoch ||
+            sw.elapsedMilliseconds >= 1000 ||
+            await _isAppLockedNow() ||
+            _disposed ||
+            !mounted ||
+            _isBackgroundedLifecycle ||
+            _backgroundLifecycleEpoch != startBgEpoch ||
+            sw.elapsedMilliseconds >= 1000 ||
+            _initialCloudAndFxSyncPending ||
+            _cloudAndFxStepInProgress) {
+          return false;
+        }
+        await backupSvc.runInBackgroundCaptureScope(
+          () => service.ingestCapturedEvent(
+            event,
+            index: _capturedEventSeq++,
+            forceDraftOnly: true,
+            suppressPrompt: true,
+            allowAiFallback: false,
+          ),
+        );
+        _suppressedNotificationCaptureIds.remove(evCid);
+      } else {
+        await service.ingestCapturedEvent(
+          event,
+          index: _capturedEventSeq++,
+          suppressPrompt: false,
+        );
+      }
       if (!_disposed && mounted) {
         ref.read(pendingAutoBillDraftOpenProvider.notifier).bumpIfPending();
       }
@@ -1220,7 +1259,10 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     }
   }
 
-  Future<void> _handleCapturedEvent(CapturedPaymentEvent event) async {
+  Future<void> _handleCapturedEvent(
+    CapturedPaymentEvent event, {
+    bool retainSuppressedCaptureId = false,
+  }) async {
     if (_disposed || !mounted) return;
     if (await _isAppLockedNow() ||
         _initialCloudAndFxSyncPending ||
@@ -1259,6 +1301,9 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
           index: _capturedEventSeq++,
           suppressPrompt: suppressPrompt,
         );
+      }
+      if (suppressPrompt && !retainSuppressedCaptureId) {
+        _suppressedNotificationCaptureIds.remove(evCid);
       }
       if (!_disposed && mounted) {
         ref.read(pendingAutoBillDraftOpenProvider.notifier).bumpIfPending();
@@ -1415,7 +1460,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
           }
         }
         for (final ev in <CapturedPaymentEvent>[...prioritized, ...remaining]) {
-          await _handleCapturedEvent(ev);
+          await _handleCapturedEvent(ev, retainSuppressedCaptureId: true);
         }
       }
       if (await _isAppLockedNow()) return;

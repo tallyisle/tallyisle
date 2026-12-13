@@ -1555,4 +1555,188 @@ void main() {
       await db.close();
     },
   );
+
+  testWidgets(
+    'DebtDetailPage hides delete button and locks principal amount read-only on deduction-settled deposit while keeping funding account, date/time, and remark editable until reopened',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.35;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        tester.platformDispatcher.clearTextScaleFactorTestValue();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final ledger = LedgerService(db);
+      final debtSvc = DebtService(db);
+
+      final bankA = await ledger.createAsset(
+        commandId: 'ddp-lock-bank-a',
+        name: '招商储蓄卡',
+        initial: Money.parse('8000.00'),
+      );
+      final bankB = await ledger.createAsset(
+        commandId: 'ddp-lock-bank-b',
+        name: '建设储蓄卡',
+        initial: Money.parse('5000.00'),
+      );
+      final expCat = (await db.select(db.recordCategories).get()).firstWhere(
+        (c) => c.accountBookId == 1 && c.type == RecordType.expense,
+      );
+      final tStart = DateTime(2026, 11, 5, 10, 0).millisecondsSinceEpoch;
+      final depId = await debtSvc.createDebt(
+        commandId: 'ddp-lock-dep-create',
+        subType: AssetType.debtLend,
+        name: '公寓租房押金',
+        principal: Money.parse('3000.00'),
+        bookId: 1,
+        startDate: tStart,
+        fundingAssetId: bankA,
+        countedInNetWorth: false,
+        isDeposit: true,
+      );
+      await debtSvc.settleDeposit(
+        commandId: 'ddp-lock-dep-settle',
+        debtId: depId,
+        refundPrincipal: Money.parse('2600.00'),
+        operateDate: tStart + 86400000,
+        bookId: 1,
+        fundingAssetId: bankA,
+        recordDiffAsExpense: true,
+        expenseCategoryId: expCat.id,
+        remark: '墙面修补扣损',
+      );
+
+      final principalRecs =
+          await (db.select(db.records)..where(
+                (t) => t.fromAssetId.equals(depId) | t.toAssetId.equals(depId),
+              ))
+              .get();
+      final payRec = principalRecs.singleWhere(
+        (r) => r.type == RecordType.lendOut,
+      );
+      final refundRec = principalRecs.singleWhere(
+        (r) => r.type == RecordType.collect,
+      );
+
+      await tester.pumpWidget(buildApp(DebtDetailPage(debtId: depId), db));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      // 1. Both principal rows hide `delete_debt_record_<id>` while deduction-settled!
+      expect(
+        find.byKey(Key('delete_debt_record_${payRec.recordId}')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(Key('delete_debt_record_${refundRec.recordId}')),
+        findsNothing,
+      );
+
+      // 2. Tap `交押金` row -> opens _EditRecordDialog with read-only principal amount,
+      // while funding account, date/time, and remark remain editable!
+      final payRowFinder = find.byKey(Key('debt_record_${payRec.recordId}'));
+      await tester.scrollUntilVisible(
+        payRowFinder,
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
+      await tester.tap(payRowFinder);
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      final amountField = tester.widget<TextField>(
+        find.byKey(const Key('edit_debt_record_amount_input')),
+      );
+      expect(amountField.enabled, isFalse);
+      expect(amountField.readOnly, isTrue);
+      expect(amountField.controller?.text, '3000.00');
+      expect(find.text('该押金已按扣损支出结清，如需修改金额请先重新开启'), findsOneWidget);
+      expect(
+        tester
+            .widget<Widget>(
+              find.byKey(const Key('edit_debt_record_date_field')),
+            )
+            .key,
+        isNotNull,
+      );
+
+      // Switch funding account from 招商储蓄卡 (bankA) to 建设储蓄卡 (bankB) & edit remark
+      await tester.tap(
+        find.byKey(const Key('edit_debt_record_funding_selector')),
+      );
+      await settle(tester);
+      await tester.tap(find.text('建设储蓄卡').last);
+      await settle(tester);
+      final remarkFinder = find.byKey(
+        const Key('edit_debt_record_remark_input'),
+      );
+      await tester.ensureVisible(remarkFinder);
+      await tester.enterText(remarkFinder, '押金改由建行卡扣款');
+      await settle(tester);
+      final saveFinder = find.byKey(
+        const Key('confirm_edit_debt_record_button'),
+      );
+      await tester.ensureVisible(saveFinder);
+      await tester.tap(saveFinder);
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      // Balances conserved: bankA had -3000 + 2600 = 7600 -> reversing -3000 restores to 10600;
+      // bankB had 5000 -> applying -3000 updates to 2000; principal stays 3000.00!
+      final updatedPay = await (db.select(
+        db.records,
+      )..where((t) => t.recordId.equals(payRec.recordId))).getSingle();
+      expect(updatedPay.moneyMinor, BigInt.from(300000));
+      expect(updatedPay.fromAssetId, bankB);
+      expect(updatedPay.remark, '押金改由建行卡扣款');
+      final assetsAfter = await db.select(db.assets).get();
+      expect(
+        assetsAfter.singleWhere((a) => a.id == bankA).balanceMinor,
+        BigInt.from(1060000),
+      );
+      expect(
+        assetsAfter.singleWhere((a) => a.id == bankB).balanceMinor,
+        BigInt.from(200000),
+      );
+
+      // 3. Reopen the deposit -> delete buttons reappear & principal amount becomes editable!
+      await tester.tap(find.byKey(const Key('debt_detail_menu')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('debt_menu_reopen')));
+      await settle(tester);
+      await tester.tap(find.text('重新开启').last);
+      await settle(tester);
+
+      await tester.scrollUntilVisible(
+        find.byKey(Key('debt_record_${payRec.recordId}')),
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
+      expect(
+        find.byKey(Key('delete_debt_record_${payRec.recordId}')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(Key('delete_debt_record_${refundRec.recordId}')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(Key('debt_record_${payRec.recordId}')));
+      await settle(tester);
+      final unlockedAmountField = tester.widget<TextField>(
+        find.byKey(const Key('edit_debt_record_amount_input')),
+      );
+      expect(unlockedAmountField.enabled, isTrue);
+      expect(unlockedAmountField.readOnly, isFalse);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await db.close();
+    },
+  );
 }

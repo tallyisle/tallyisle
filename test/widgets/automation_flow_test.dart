@@ -9,7 +9,11 @@ import 'dart:io'
         InternetAddress;
 
 import 'package:drift/drift.dart'
-    show BooleanExpressionOperators, Value, driftRuntimeOptions;
+    show
+        BooleanExpressionOperators,
+        TableUpdateQuery,
+        Value,
+        driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
@@ -24,6 +28,7 @@ import 'package:tallyisle/app/app.dart';
 import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/automation/auto_bill_service.dart';
+import 'package:tallyisle/data/automation/ocr_service.dart';
 import 'package:tallyisle/data/backup/tally_backup_service.dart';
 import 'package:tallyisle/data/backup/webdav_client.dart';
 import 'package:tallyisle/data/db/database.dart';
@@ -3807,4 +3812,291 @@ void main() {
       await closeUnlockCleanly();
     },
   );
+
+  testWidgets(
+    'Live foreground notification tap (?captureId=) forces KEY_DRAFT without auto-confirming on both liveCapturedEventHandler and onCapturedEvent stream, and consumes suppressed captureId',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final tempRoot = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('ti_live_fg_ft_'),
+      );
+      final localDir = Directory('${tempRoot!.path}/backups');
+      final attDir = Directory('${tempRoot.path}/attachments');
+      final db = AppDatabase(NativeDatabase.memory());
+      final autoBridge = InMemoryAutoBillBridge(
+        notificationListenerStatus:
+            const AutoBillPermissionStatus.notificationListener(enabled: true),
+      );
+      final widgetBridge = InMemoryAppWidgetBridge();
+      final reminderScheduler = InMemoryReminderScheduler();
+      final spyAi = _SpyAiBillParserClient();
+
+      var closed = false;
+      Future<void> closeLiveFgCleanly() async {
+        if (closed) return;
+        closed = true;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(() async {
+          await reminderScheduler.dispose();
+          await autoBridge.dispose();
+          await widgetBridge.dispose();
+          await db.close();
+          if (await tempRoot.exists()) {
+            await tempRoot.delete(recursive: true);
+          }
+        });
+      }
+
+      addTearDown(closeLiveFgCleanly);
+
+      await tester.runAsync(() async {
+        await localDir.create(recursive: true);
+        await attDir.create(recursive: true);
+        final ledger = LedgerService(db);
+        final walletId = await ledger.createAsset(
+          commandId: 'live-fg-wallet',
+          name: '微信零钱',
+          initial: Money.parse('1000.00'),
+        );
+        final foodCat =
+            (await (db.select(db.recordCategories)..where(
+                      (c) =>
+                          c.accountBookId.equals(1) &
+                          c.type.equals(RecordType.expense),
+                    ))
+                    .get())
+                .first;
+        final autoSvc = AutoBillService(db, bridge: autoBridge);
+        await autoSvc.saveSettings(
+          commandId: 'live-fg-settings',
+          settings: const AutoBillSettings(
+            autoConfirmMatchedRules: true,
+            captureStrictness: AutoBillCaptureStrictness.relaxed,
+          ),
+        );
+        await autoSvc.saveAiParserConfig(
+          commandId: 'live-fg-ai-cfg',
+          config: const AiBillParserConfig(
+            enabled: true,
+            baseUrl: 'https://api.example.com/v1',
+            apiKey: 'sk-live-fg-test',
+            model: 'gpt-test',
+            fallbackOnly: true,
+          ),
+        );
+        await autoSvc.saveRule(
+          commandId: 'live-fg-rule',
+          key: '前台熟店奶茶',
+          info: AutoMapInfo(
+            recordType: RecordType.expense,
+            mapCategoryId: foodCat.id,
+            mapAssetId: walletId,
+            bookId: 1,
+            allowAutoConfirm: true,
+          ),
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            autoBillBridgeProvider.overrideWithValue(autoBridge),
+            aiBillParserClientProvider.overrideWithValue(spyAi),
+            appWidgetBridgeProvider.overrideWithValue(widgetBridge),
+            reminderSchedulerProvider.overrideWithValue(reminderScheduler),
+            backupLocalDirectoryOverrideProvider.overrideWithValue(
+              () async => localDir,
+            ),
+            backupAttachmentsDirectoryOverrideProvider.overrideWithValue(
+              () async => attDir,
+            ),
+          ],
+          child: const TallyIsleApp(),
+        ),
+      );
+      await settle(tester, 12);
+      expect(tester.takeException(), isNull);
+      expect(autoBridge.liveCapturedEventHandler, isNotNull);
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(TallyIsleApp)),
+      );
+      final backupSvcFuture = container.read(tallyBackupServiceProvider.future);
+      await settle(tester, 2);
+      final backupSvc = await backupSvcFuture;
+      var sawBackgroundScopeDuringLiveDraftWrite = false;
+      final autoMapSub = db
+          .tableUpdates(TableUpdateQuery.onTable(db.autoMaps))
+          .listen((_) {
+            if (backupSvc.isInBackgroundCaptureScope) {
+              sawBackgroundScopeDuringLiveDraftWrite = true;
+            }
+          });
+      addTearDown(autoMapSub.cancel);
+
+      // 1. Live foreground MethodChannel `liveCapturedEventHandler` path:
+      // Tapping `?captureId=cap-live-handler` followed by live `onCapturedEvent`
+      // MUST queue `KEY_DRAFT` (`forceDraftOnly: true, allowAiFallback: false`)
+      // inside `runInBackgroundCaptureScope` and open `_ConfirmDraftPanel`
+      // instead of auto-confirming into `record`!
+      reminderScheduler.simulateNotificationTap(
+        route: '/automation/auto-bill?captureId=cap-live-handler',
+      );
+      await settle(tester, 6);
+
+      final handledLiveFuture = autoBridge.liveCapturedEventHandler!(
+        const CapturedPaymentEvent(
+          captureId: 'cap-live-handler',
+          packageName: 'com.tencent.mm',
+          rawText: '微信支付\n前台熟店奶茶\n-¥19.00',
+          capturedAtMs: 1762881000000,
+          channel: 'notification',
+        ),
+      );
+      await settle(tester, 8);
+      expect(await handledLiveFuture, isTrue);
+
+      expect(await tester.runAsync(() => db.select(db.records).get()), isEmpty);
+      expect(autoBridge.prompts, isEmpty);
+      expect(sawBackgroundScopeDuringLiveDraftWrite, isTrue);
+      expect(spyAi.calls, 0);
+      expect(
+        find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+        findsOneWidget,
+      );
+      expect(find.text('19.00'), findsWidgets);
+
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+          matching: find.text('取消'),
+        ),
+      );
+      await settle(tester);
+
+      // Clicked live notification with unparseable fallback text MUST respect
+      // `allowAiFallback: false` (0 external AI calls):
+      reminderScheduler.simulateNotificationTap(
+        route: '/automation/auto-bill?captureId=cap-live-no-ai',
+      );
+      await settle(tester, 4);
+      final noAiHandledFuture = autoBridge.liveCapturedEventHandler!(
+        const CapturedPaymentEvent(
+          captureId: 'cap-live-no-ai',
+          packageName: 'com.tencent.mm',
+          rawText: '服务通知\n普通文本不含金额无离线解析结果',
+          capturedAtMs: 1762881030000,
+          channel: 'notification',
+        ),
+      );
+      await settle(tester, 6);
+      expect(await noAiHandledFuture, isTrue);
+      expect(spyAi.calls, 0);
+
+      // 2. Foreground `onCapturedEvent` stream (`_handleCapturedEvent` outside
+      // `_consumeUnlockedExternalInputs`): queues `KEY_DRAFT`, opens
+      // `_ConfirmDraftPanel`, AND consumes `cap-stream-fg` from
+      // `_suppressedNotificationCaptureIds`!
+      reminderScheduler.simulateNotificationTap(
+        route: '/automation/auto-bill?captureId=cap-stream-fg',
+      );
+      await settle(tester, 6);
+
+      autoBridge.simulateCapturedEvent(
+        const CapturedPaymentEvent(
+          captureId: 'cap-stream-fg',
+          packageName: 'com.tencent.mm',
+          rawText: '微信支付\n前台熟店奶茶\n-¥23.50',
+          capturedAtMs: 1762881060000,
+          channel: 'notification',
+        ),
+      );
+      await settle(tester, 10);
+
+      expect(await tester.runAsync(() => db.select(db.records).get()), isEmpty);
+      expect(autoBridge.prompts, isEmpty);
+      expect(
+        find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+        findsOneWidget,
+      );
+      expect(find.text('23.50'), findsWidgets);
+
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+          matching: find.text('取消'),
+        ),
+      );
+      await settle(tester);
+
+      // Verify both `cap-live-handler` and `cap-stream-fg` were consumed from
+      // `_suppressedNotificationCaptureIds`: later unrelated captures (>60s
+      // outside the 15s dedup window) reusing those IDs auto-confirm normally!
+      final secondLiveFuture = autoBridge.liveCapturedEventHandler!(
+        const CapturedPaymentEvent(
+          captureId: 'cap-live-handler',
+          packageName: 'com.tencent.mm',
+          rawText: '微信支付\n前台熟店奶茶\n-¥31.00',
+          capturedAtMs: 1762881200000,
+          channel: 'notification',
+        ),
+      );
+      await settle(tester, 8);
+      expect(await secondLiveFuture, isTrue);
+      autoBridge.simulateCapturedEvent(
+        const CapturedPaymentEvent(
+          captureId: 'cap-stream-fg',
+          packageName: 'com.tencent.mm',
+          rawText: '微信支付\n前台熟店奶茶\n-¥42.00',
+          capturedAtMs: 1762881300000,
+          channel: 'notification',
+        ),
+      );
+      await settle(tester, 10);
+
+      final autoConfirmedRecords = await tester.runAsync(
+        () => db.select(db.records).get(),
+      );
+      expect(
+        autoConfirmedRecords!.map((r) => r.moneyMinor).toSet(),
+        equals({BigInt.from(3100), BigInt.from(4200)}),
+      );
+
+      await closeLiveFgCleanly();
+    },
+  );
+}
+
+final class _SpyAiBillParserClient implements AiBillParserClient {
+  int calls = 0;
+
+  @override
+  Future<List<SmartBillParseResult>> parseText(
+    String text, {
+    required AiBillParserConfig config,
+    required int nowMs,
+    List<String> categoryNames = const [],
+    List<String> assetNames = const [],
+  }) async {
+    calls++;
+    return parseAiBillJsonResponse(
+      '{"bills":[{"type":"expense","amount":"88.00","remark":"AI兜底"}]}',
+      nowMs: nowMs,
+    );
+  }
+
+  @override
+  Future<String> transcribeImage(
+    Uint8List imageBytes, {
+    required AiBillParserConfig config,
+    String? fileName,
+  }) async => 'AI识图\n88.00';
 }

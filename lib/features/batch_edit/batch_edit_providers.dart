@@ -8,6 +8,7 @@ import '../../data/tools/batch_record_service.dart';
 import '../../domain/ledger/record_extra.dart';
 import '../../domain/ledger/record_relations.dart';
 import '../../domain/model/codes.dart';
+import '../../domain/rules/debt_rules.dart' show LoanInfo;
 import '../../domain/rules/fixed_deposit.dart' show decodeFixedDepositList;
 import '../../domain/rules/installment_rules.dart' show InstallmentExtra;
 
@@ -51,6 +52,8 @@ typedef BatchPlanLockSet = ({
   Set<String> fixedDepositRecordIds,
   Set<String> advanceOriginsWithChildren,
   Map<int, int?> earlySettledInstallments,
+  Set<int> deductionSettledDepositAssetIds,
+  Set<String> depositDeductionRecordIds,
 });
 
 const BatchPlanLockSet emptyBatchPlanLockSet = (
@@ -58,6 +61,8 @@ const BatchPlanLockSet emptyBatchPlanLockSet = (
   fixedDepositRecordIds: <String>{},
   advanceOriginsWithChildren: <String>{},
   earlySettledInstallments: <int, int?>{},
+  deductionSettledDepositAssetIds: <int>{},
+  depositDeductionRecordIds: <String>{},
 );
 
 /// Watches plan-linked record IDs (`money_save_plan_record`, `fixed_deposit_info`,
@@ -158,11 +163,41 @@ final batchPlanLockSetProvider = StreamProvider<BatchPlanLockSet>((ref) async* {
           }
         }
 
+        final deductionSettledDepositIds = <int>{};
+        final depositDeductionRecIds = <String>{};
+        final debtRows = await db
+            .customSelect(
+              'SELECT id, status, loan_info FROM asset '
+              'WHERE type = ? AND loan_info IS NOT NULL '
+              "AND TRIM(loan_info) != ''",
+              variables: [Variable.withInt(AssetType.debt)],
+            )
+            .get();
+        for (final row in debtRows) {
+          try {
+            final info = LoanInfo.parse(row.read<String?>('loan_info'));
+            final dedRid = info.deductionRecordId;
+            if (dedRid != null && dedRid.trim().isNotEmpty) {
+              depositDeductionRecIds.add(dedRid.trim());
+            }
+            if (row.read<int>('status') == AssetStatus.settled &&
+                info.isDeposit &&
+                (info.deductionRecordId != null ||
+                    info.deductionMinor != null)) {
+              deductionSettledDepositIds.add(row.read<int>('id'));
+            }
+          } on Failure {
+            continue;
+          }
+        }
+
         return (
           savingsRecordIds: savingsIds,
           fixedDepositRecordIds: depositIds,
           advanceOriginsWithChildren: advOrigins,
           earlySettledInstallments: earlySettled,
+          deductionSettledDepositAssetIds: deductionSettledDepositIds,
+          depositDeductionRecordIds: depositDeductionRecIds,
         );
       });
 });

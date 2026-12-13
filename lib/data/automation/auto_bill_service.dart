@@ -2009,14 +2009,15 @@ final class AutoBillService {
     final out = <AutoBillIngestOutcome>[];
     for (var i = 0; i < events.length; i++) {
       final ev = events[i];
+      final isSuppressed = suppressedIndices.contains(i);
       out.add(
         await _ingestCapturedEventInternal(
           ev,
           index: i,
           settings: settings,
-          forceDraftOnly: forceDraftOnly,
-          suppressPrompt: suppressedIndices.contains(i),
-          allowAiFallback: allowAiFallback,
+          forceDraftOnly: forceDraftOnly || isSuppressed,
+          suppressPrompt: isSuppressed,
+          allowAiFallback: allowAiFallback && !isSuppressed,
         ),
       );
       if (prioritizedCount > 0 && i == prioritizedCount - 1) {

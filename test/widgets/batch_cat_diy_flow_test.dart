@@ -2,7 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/drift.dart'
+    show BooleanExpressionOperators, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/gestures.dart' show kLongPressTimeout;
 import 'package:flutter/material.dart';
@@ -16,11 +17,13 @@ import 'package:tallyisle/data/catalog/catalog_queries.dart';
 import 'package:tallyisle/data/catalog/catalog_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/db/seed.dart';
+import 'package:tallyisle/data/debt/debt_service.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/data/settings/app_settings_service.dart';
 import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/app_settings_rules.dart';
+import 'package:tallyisle/domain/rules/debt_rules.dart';
 import 'package:tallyisle/features/attachments/attachment_providers.dart';
 import 'package:tallyisle/features/batch_edit/batch_edit_page.dart';
 import 'package:tallyisle/features/category_transfer/category_transfer_page.dart';
@@ -896,6 +899,182 @@ void main() {
       await tester.tap(find.byKey(const Key('receipt-share-btn')));
       await settle(tester);
       expect(sharedPngName, startsWith('receipt_20260920_'));
+
+      await unmountCleanly(tester);
+    },
+  );
+
+  testWidgets(
+    'BatchEditPage blocks batch-delete pre-dialog on deduction-settled deposit principals and disables account switch on deposit deduction expense bills',
+    (tester) async {
+      late final AppDatabase db;
+      await tester.runAsync(() async {
+        db = AppDatabase(NativeDatabase.memory());
+      });
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(db.close);
+      });
+
+      final catalog = CatalogService(db);
+      final queries = CatalogQueries(db);
+      final ledger = LedgerService(db);
+      final debtSvc = DebtService(db);
+
+      late int depId;
+      late String payRecId;
+      late String refundRecId;
+      late String dedRecId;
+      late String normalRecId;
+      late String tagId;
+
+      await tester.runAsync(() async {
+        final bankId = await ledger.createAsset(
+          commandId: 'be-dep-bank',
+          name: '招商储蓄卡',
+          initial: Money.parse('6000.00'),
+        );
+        tagId = await catalog.createTag(commandId: 'be-dep-tag', name: '退租标签');
+        final cats = await queries.watchCategories(defaultBookId).first;
+        final expCat = cats.firstWhere((c) => c.type == RecordType.expense);
+        final tStart = DateTime(2026, 8, 10, 9, 0).millisecondsSinceEpoch;
+
+        depId = await debtSvc.createDebt(
+          commandId: 'be-dep-create',
+          subType: AssetType.debtLend,
+          name: '合租房押金',
+          principal: Money.parse('2000.00'),
+          bookId: defaultBookId,
+          startDate: tStart,
+          fundingAssetId: bankId,
+          countedInNetWorth: false,
+          isDeposit: true,
+        );
+        dedRecId = await debtSvc.settleDeposit(
+          commandId: 'be-dep-settle',
+          debtId: depId,
+          refundPrincipal: Money.parse('1750.00'),
+          operateDate: tStart + 86400000,
+          bookId: defaultBookId,
+          fundingAssetId: bankId,
+          recordDiffAsExpense: true,
+          expenseCategoryId: expCat.id,
+          remark: '空调清洗扣损',
+        );
+        final principals =
+            await (db.select(db.records)..where(
+                  (t) =>
+                      t.fromAssetId.equals(depId) | t.toAssetId.equals(depId),
+                ))
+                .get();
+        payRecId = principals
+            .singleWhere((r) => r.type == RecordType.lendOut)
+            .recordId;
+        refundRecId = principals
+            .singleWhere((r) => r.type == RecordType.collect)
+            .recordId;
+
+        normalRecId = await ledger.saveRecord(
+          commandId: 'be-dep-normal',
+          draft: RecordDraft(
+            type: RecordType.expense,
+            money: Money.parse('45.00'),
+            recordTime: tStart + 172800000,
+            bookId: defaultBookId,
+            categoryId: expCat.id,
+            assetId: bankId,
+            remark: '日常晚餐',
+          ),
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: const MaterialApp(home: BatchEditPage()),
+        ),
+      );
+      await settle(tester);
+
+      // Deposit principal rows display `交押金` / `退押金`
+      expect(find.text('交押金'), findsOneWidget);
+      expect(find.text('退押金'), findsOneWidget);
+
+      // 1. Selecting a principal record of a deduction-settled deposit and tapping
+      // `批量删除` pre-checks `_planDeleteLockReason` BEFORE popping the confirm dialog!
+      await tester.tap(find.byKey(Key('batch-item-$payRecId')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('batch-delete-btn')));
+      await settle(tester);
+      expect(find.text('确认批量删除'), findsNothing);
+      expect(find.text('该押金已按扣损支出结清，请先重新开启后再删除本金流水'), findsOneWidget);
+      clearSnacks(tester, BatchEditPage);
+      await tester.pump();
+
+      // Same pre-check block on `退押金` principal record
+      await tester.tap(find.byKey(Key('batch-item-$payRecId')));
+      await tester.tap(find.byKey(Key('batch-item-$refundRecId')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('batch-delete-btn')));
+      await settle(tester);
+      expect(find.text('确认批量删除'), findsNothing);
+      expect(find.text('该押金已按扣损支出结清，请先重新开启后再删除本金流水'), findsOneWidget);
+      clearSnacks(tester, BatchEditPage);
+      await tester.pump();
+
+      // 2. Selecting `ded_rid` (alongside a normal expense bill) opens `_BatchEditConfigSheet`
+      // with `统一修改账户` disabled (`onChanged == null`), while tags/category remain editable!
+      await tester.tap(find.byKey(Key('batch-item-$refundRecId')));
+      await tester.tap(find.byKey(Key('batch-item-$dedRecId')));
+      await tester.tap(find.byKey(Key('batch-item-$normalRecId')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('batch-open-edit-btn')));
+      await settle(tester);
+
+      final assetToggle = tester.widget<SwitchListTile>(
+        find.byKey(const Key('batch-toggle-asset')),
+      );
+      expect(assetToggle.onChanged, isNull);
+      expect(find.text('所选账单包含押金扣损记录，不可关联资金账户'), findsOneWidget);
+
+      // Adding a tag to both bills succeeds cleanly
+      final addTagsPicker = find.byKey(const Key('batch-add-tags-picker'));
+      await tester.ensureVisible(addTagsPicker);
+      await tester.tap(addTagsPicker);
+      await settle(tester);
+      await tester.tap(find.byKey(Key('batch-add-tag-$tagId')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('tally-multiselect-confirm-btn')));
+      await settle(tester);
+      final applyBtn = find.byKey(const Key('batch-apply-edit-btn'));
+      await tester.ensureVisible(applyBtn);
+      await tester.tap(applyBtn);
+      await settle(tester);
+      clearSnacks(tester, BatchEditPage);
+      await tester.pump();
+
+      // 3. Batch-deleting `ded_rid` itself IS allowed and strips `ded_rid`/`ded_m`,
+      // after which principal records are no longer delete-locked!
+      await tester.tap(find.byKey(Key('batch-item-$dedRecId')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('batch-delete-btn')));
+      await settle(tester);
+      expect(find.text('确认批量删除'), findsOneWidget);
+      await tester.tap(find.text('确认删除'));
+      await settle(tester);
+      clearSnacks(tester, BatchEditPage);
+      await tester.pump();
+
+      final depAfter = await tester.runAsync(
+        () => (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(depId))).getSingle(),
+      );
+      final infoAfter = LoanInfo.parse(depAfter!.loanInfo);
+      expect(infoAfter.deductionRecordId, isNull);
+      expect(infoAfter.deductionMinor, isNull);
 
       await unmountCleanly(tester);
     },

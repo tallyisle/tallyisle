@@ -394,7 +394,7 @@ void main() {
   );
 
   testWidgets(
-    'P1-5 & P1-6: Desktop HomePage context menu disables delete on early-settled (incl. legacy null settledPeriod), savings check-in, and FD bills while keeping normal bills deletable',
+    'P1-5 & P1-6: Desktop HomePage context menu disables delete on early-settled (incl. legacy null settledPeriod), savings check-in, FD bills, and deduction-settled deposit principals while keeping deduction & normal bills deletable',
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
     (tester) async {
       tester.view.physicalSize = const Size(1280, 900);
@@ -417,11 +417,16 @@ void main() {
       final instSvc = InstallmentService(db);
       final savSvc = SavingsService(db);
       final fdSvc = FixedDepositService(db);
+      final debtSvc = DebtService(db);
 
       late String earlySettledRecId;
       late String legacyEarlyInstRecId;
       late String savingsTransferRecId;
       late String fdTransferRecId;
+      late int depositDebtId;
+      late String depositPayRecId;
+      late String depositRefundRecId;
+      late String depositDeductionRecId;
       late String normalExpenseRecId;
 
       await tester.runAsync(() async {
@@ -560,7 +565,45 @@ void main() {
           fdHostRow.fixedDepositInfo,
         ).single.transferRecordId!;
 
-        // 5. Normal deletable expense bill
+        // 5. Deduction-settled deposit: principal records (`交押金` / `退押金`) locked,
+        // deduction expense record (`ded_rid`) deletable!
+        depositDebtId = await debtSvc.createDebt(
+          commandId: 'hm-dep-create',
+          subType: AssetType.debtLend,
+          name: '桌面租房押金',
+          principal: Money.parse('2000.00'),
+          bookId: defaultBookId,
+          startDate: anchorMs - 800,
+          fundingAssetId: cashId,
+          countedInNetWorth: false,
+          isDeposit: true,
+        );
+        depositDeductionRecId = await debtSvc.settleDeposit(
+          commandId: 'hm-dep-settle',
+          debtId: depositDebtId,
+          refundPrincipal: Money.parse('1800.00'),
+          operateDate: anchorMs - 500,
+          bookId: defaultBookId,
+          fundingAssetId: cashId,
+          recordDiffAsExpense: true,
+          expenseCategoryId: foodCat.id,
+          remark: '退租水电扣损',
+        );
+        final depPrincipals =
+            await (db.select(db.records)..where(
+                  (t) =>
+                      t.fromAssetId.equals(depositDebtId) |
+                      t.toAssetId.equals(depositDebtId),
+                ))
+                .get();
+        depositPayRecId = depPrincipals
+            .singleWhere((r) => r.type == RecordType.lendOut)
+            .recordId;
+        depositRefundRecId = depPrincipals
+            .singleWhere((r) => r.type == RecordType.collect)
+            .recordId;
+
+        // 6. Normal deletable expense bill
         normalExpenseRecId = await ledger.saveRecord(
           commandId: 'hm-normal-exp',
           draft: RecordDraft(
@@ -614,7 +657,21 @@ void main() {
       expect(await checkDeleteMenuEnabled(legacyEarlyInstRecId), isFalse);
       expect(await checkDeleteMenuEnabled(savingsTransferRecId), isFalse);
       expect(await checkDeleteMenuEnabled(fdTransferRecId), isFalse);
+      expect(await checkDeleteMenuEnabled(depositPayRecId), isFalse);
+      expect(await checkDeleteMenuEnabled(depositRefundRecId), isFalse);
+      expect(await checkDeleteMenuEnabled(depositDeductionRecId), isTrue);
       expect(await checkDeleteMenuEnabled(normalExpenseRecId), isTrue);
+
+      // Reopening the deposit removes the deduction bill and unlocks principal deletion!
+      await tester.runAsync(
+        () => debtSvc.reopenDebt(
+          commandId: 'hm-dep-reopen',
+          debtId: depositDebtId,
+        ),
+      );
+      await settle(tester);
+      expect(await checkDeleteMenuEnabled(depositPayRecId), isTrue);
+      expect(await checkDeleteMenuEnabled(depositRefundRecId), isTrue);
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);
