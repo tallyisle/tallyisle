@@ -8,7 +8,8 @@ import 'dart:io'
         HttpStatus,
         InternetAddress;
 
-import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
+import 'package:drift/drift.dart'
+    show BooleanExpressionOperators, Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
@@ -28,6 +29,7 @@ import 'package:tallyisle/data/backup/webdav_client.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/data/reminder/reminder_service.dart';
+import 'package:tallyisle/data/settings/app_lock_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/app_settings_rules.dart'
     show AppSettings, appSettingsPreferenceKey;
@@ -50,9 +52,11 @@ import 'package:tallyisle/features/common/common.dart';
 import 'package:tallyisle/features/home/home_page.dart';
 import 'package:tallyisle/features/records/record_editor_page.dart';
 import 'package:tallyisle/features/reminder/reminder_providers.dart';
+import 'package:tallyisle/features/security/app_lock_providers.dart';
 import 'package:tallyisle/domain/rules/reminder_rules.dart';
 import 'package:tallyisle/platform/app_widgets.dart';
 import 'package:tallyisle/platform/auto_bill_bridge.dart';
+import 'package:tallyisle/platform/biometrics.dart';
 import 'package:tallyisle/platform/files.dart';
 import 'package:tallyisle/platform/notifications.dart';
 import 'package:tallyisle/platform/speech_bridge.dart';
@@ -3634,6 +3638,145 @@ void main() {
       });
 
       await closeCleanly();
+    },
+  );
+
+  testWidgets(
+    'Unlocking App Lock with deferred ?captureId= notification tap awaits fast-track forceDraftOnly ingest before general auto-confirm catch-up',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final tempRoot = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('ti_unlock_ft_'),
+      );
+      final localDir = Directory('${tempRoot!.path}/backups');
+      final attDir = Directory('${tempRoot.path}/attachments');
+      final db = AppDatabase(NativeDatabase.memory());
+      final autoBridge = InMemoryAutoBillBridge(
+        notificationListenerStatus:
+            const AutoBillPermissionStatus.notificationListener(enabled: true),
+      );
+      final widgetBridge = InMemoryAppWidgetBridge();
+      final reminderScheduler = InMemoryReminderScheduler();
+      final bio = InMemoryBiometricAuthenticator();
+
+      var closed = false;
+      Future<void> closeUnlockCleanly() async {
+        if (closed) return;
+        closed = true;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(() async {
+          await reminderScheduler.dispose();
+          await autoBridge.dispose();
+          await widgetBridge.dispose();
+          await db.close();
+          if (await tempRoot.exists()) {
+            await tempRoot.delete(recursive: true);
+          }
+        });
+      }
+
+      addTearDown(closeUnlockCleanly);
+
+      await tester.runAsync(() async {
+        await localDir.create(recursive: true);
+        await attDir.create(recursive: true);
+        final ledger = LedgerService(db);
+        final walletId = await ledger.createAsset(
+          commandId: 'unlock-ft-wallet',
+          name: '微信零钱',
+          initial: Money.parse('1000.00'),
+        );
+        final foodCat =
+            (await (db.select(db.recordCategories)..where(
+                      (c) =>
+                          c.accountBookId.equals(1) &
+                          c.type.equals(RecordType.expense),
+                    ))
+                    .get())
+                .first;
+        final autoSvc = AutoBillService(db, bridge: autoBridge);
+        await autoSvc.saveSettings(
+          commandId: 'unlock-ft-settings',
+          settings: const AutoBillSettings(autoConfirmMatchedRules: true),
+        );
+        await autoSvc.saveRule(
+          commandId: 'unlock-ft-rule',
+          key: '解锁秒开咖啡',
+          info: AutoMapInfo(
+            mapCategoryId: foodCat.id,
+            mapAssetId: walletId,
+            allowAutoConfirm: true,
+          ),
+        );
+        await AppLockService(db, authenticator: bio).enableAppLock(
+          commandId: 'unlock-ft-pin',
+          pin: '2580',
+          biometricEnabled: false,
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            autoBillBridgeProvider.overrideWithValue(autoBridge),
+            appWidgetBridgeProvider.overrideWithValue(widgetBridge),
+            reminderSchedulerProvider.overrideWithValue(reminderScheduler),
+            biometricAuthenticatorProvider.overrideWithValue(bio),
+            backupLocalDirectoryOverrideProvider.overrideWithValue(
+              () async => localDir,
+            ),
+            backupAttachmentsDirectoryOverrideProvider.overrideWithValue(
+              () async => attDir,
+            ),
+          ],
+          child: const TallyIsleApp(),
+        ),
+      );
+      await settle(tester);
+
+      // While App Lock is locked, queue captured event + live notification tap
+      autoBridge.simulateCapturedEvent(
+        const CapturedPaymentEvent(
+          captureId: 'cap-unlock-draft',
+          packageName: 'com.tencent.mm',
+          rawText: '微信支付\n解锁秒开咖啡\n-¥32.00',
+          capturedAtMs: 1762872000000,
+          channel: 'notification',
+        ),
+      );
+      reminderScheduler.simulateNotificationTap(
+        route: '/automation/auto-bill?captureId=cap-unlock-draft',
+      );
+      await settle(tester, 4);
+      expect(await tester.runAsync(() => db.select(db.records).get()), isEmpty);
+
+      // Enter 4-digit PIN 2580 to unlock
+      for (final ch in '2580'.split('')) {
+        await tester.tap(find.byKey(Key('app_lock_key_$ch')));
+        await settle(tester, 6);
+      }
+      await settle(tester, 12);
+      expect(tester.takeException(), isNull);
+
+      // Fast-track forceDraftOnly won cleanly over general auto-confirm catch-up:
+      // zero auto-confirmed record in `record`, and ConfirmDraftPanel is open!
+      expect(await tester.runAsync(() => db.select(db.records).get()), isEmpty);
+      expect(find.byType(AutoBillPage), findsOneWidget);
+      expect(
+        find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('解锁秒开咖啡'), findsWidgets);
+
+      await closeUnlockCleanly();
     },
   );
 }

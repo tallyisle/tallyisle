@@ -3636,6 +3636,94 @@ void main() {
         expect(m2Info.manualSettled, isTrue);
         expect(m2Info.deductionRecordId, isNull);
         expect(m2Info.deductionMinor, isNull);
+
+        // Phase 3: Reopen -> re-settle cycle on Local (`settled -> settled` with new
+        // settledAtMs & new ded_rid) vs concurrent principal modification on Remote
+        // MUST abort into conflict protection (`hasDebtManualSettleCollision`), AND
+        // computeSyncConflictComparison links `ded_rid` to host deposit 10 for privacy masking!
+        final resettledInfo = settledLoanInfo.copyWith(
+          settledAtMs: tSettle + 9000,
+          settledSnapshotMinor: BigInt.from(10000),
+          deductionRecordId: 'ded-exp-2',
+          deductionMinor: BigInt.from(10000),
+        );
+        final dedExpRec2 = _record(
+          id: 'ded-exp-2',
+          type: RecordType.expense,
+          moneyMinor: 10000,
+          catId: 1,
+          assetId: noRef,
+          recordTime: tSettle + 9002,
+          remark: '二次结算扣损',
+        );
+        final refundRecExtra = _record(
+          id: 'dep-ref-2',
+          type: RecordType.collect,
+          moneyMinor: 10000,
+          catId: noRef,
+          assetId: noRef,
+          fromAssetId: 10,
+          toAssetId: 1,
+          recordTime: tSettle + 9001,
+        );
+        final local3 = _seedTables(
+          assets: [
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 1000000,
+              balMinor: 990000,
+            ),
+            depositAsset(
+              status: AssetStatus.settled,
+              balMinor: 0,
+              loanInfo: resettledInfo,
+            ),
+          ],
+          assetBooks: local1['asset_book'],
+          records: [lendRec, refundRec, refundRecExtra, dedExpRec2],
+        );
+        final editedLendRec = Map<String, Object?>.of(lendRec)
+          ..['money_minor'] = 600000;
+        final remote3 = _seedTables(
+          assets: [
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 1000000,
+              balMinor: 880000,
+            ),
+            depositAsset(
+              status: AssetStatus.settled,
+              balMinor: 0,
+              loanInfo: settledLoanInfo.copyWith(
+                totalDebtMoneyMinor: BigInt.from(600000),
+              ),
+            ),
+          ],
+          assetBooks: local1['asset_book'],
+          records: [editedLendRec, refundRec, dedExpRec],
+        );
+        final merge3 = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: local1,
+            localTables: local3,
+          ),
+          localTables: local3,
+          remoteTables: remote3,
+          nowMs: tSettle + 10000,
+        );
+        expect(merge3.merged, isFalse);
+
+        final cmp = computeSyncConflictComparison(
+          localDeviceName: '本机',
+          localTables: local3,
+          remoteTables: remote3,
+        );
+        final dedSample = cmp.localSampleBills.firstWhere(
+          (b) => b.recordId == 'ded-exp-2',
+        );
+        expect(dedSample.assetId, 10);
       },
     );
   });

@@ -5,11 +5,13 @@ import 'package:tallyisle/core/failure.dart';
 import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/catalog/catalog_service.dart';
 import 'package:tallyisle/data/catalog/currency_service.dart';
+import 'package:tallyisle/data/csv_import/csv_excel_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/debt/debt_service.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/data/repo/debt_queries.dart';
 import 'package:tallyisle/data/repo/ledger_queries.dart';
+import 'package:tallyisle/data/settings/data_health_service.dart';
 import 'package:tallyisle/data/tools/batch_record_service.dart';
 import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/ledger/record_relations.dart';
@@ -1784,6 +1786,261 @@ void main() {
         expect(byId[initialRecId]!.recordTime, tNov12 + 1);
         expect(byId[addRecId]!.recordTime, tNov16 + 1);
         await assertZeroHealthIssues();
+      },
+    );
+
+    test(
+      'deposit deduction bill account/amount guards, FX reimbursable toggle, CsvExcel undoBatch & DataHealth dangling ded_rid repair, and date/settled guards (P-02)',
+      () async {
+        await currencyService.saveCurrency(
+          commandId: cmd(),
+          code: 'USD',
+          name: '美元',
+          symbol: r'$',
+          price: '7.20',
+        );
+        final bank = await createCash('招商储蓄卡', '10000.00');
+        final expCat =
+            (await (db.select(db.recordCategories)..where(
+                      (c) =>
+                          c.accountBookId.equals(1) &
+                          c.type.equals(RecordType.expense),
+                    ))
+                    .get())
+                .first;
+
+        // 1. Same-day full date-time startDate (14:35) + 00:00 endDate aligns cleanly
+        final startAfternoon = DateTime(
+          2026,
+          11,
+          12,
+          14,
+          35,
+        ).millisecondsSinceEpoch;
+        final sameDayMidnight = DateTime(2026, 11, 12).millisecondsSinceEpoch;
+        final depId = await debtService.createDebt(
+          commandId: cmd(),
+          subType: AssetType.debtLend,
+          name: '设备美元押金',
+          principal: m('100.00', 'USD'),
+          currency: 'USD',
+          bookId: 1,
+          startDate: startAfternoon,
+          endDate: sameDayMidnight,
+          fundingAssetId: bank,
+          fundingAmount: m('720.00'),
+          countedInNetWorth: false,
+          isDeposit: true,
+        );
+        final createdInfo = LoanInfo.parse((await assetRow(depId)).loanInfo);
+        expect(createdInfo.startDate, startAfternoon);
+        expect(createdInfo.endDate, startAfternoon);
+
+        // Moving initial principal record to a later calendar day past endDate throws validation Failure
+        final initialRec =
+            (await debtQueries.watchDebtRecords(depId).first).single;
+        await expectLater(
+          debtService.updateDebtRecord(
+            commandId: cmd(),
+            recordId: initialRec.recordId,
+            amount: m('100.00', 'USD'),
+            operateDate: DateTime(2026, 11, 15, 10, 0).millisecondsSinceEpoch,
+          ),
+          throwsA(isA<Failure>()),
+        );
+
+        // Widen endDate to Nov 30 and settle with 80 USD refund + 20 USD deduction (144.00 CNY)
+        await debtService.updateDebt(
+          commandId: cmd(),
+          debtId: depId,
+          name: '设备美元押金',
+          startDate: startAfternoon,
+          endDate: DateTime(2026, 11, 30).millisecondsSinceEpoch,
+          countedInNetWorth: false,
+        );
+        final tSettle = DateTime(2026, 11, 20, 16, 0).millisecondsSinceEpoch;
+        final dedId = await debtService.settleDeposit(
+          commandId: cmd(),
+          debtId: depId,
+          refundPrincipal: m('80.00', 'USD'),
+          operateDate: tSettle,
+          bookId: 1,
+          fundingAssetId: bank,
+          fundingRefundAmount: m('576.00'),
+          recordDiffAsExpense: true,
+          expenseCategoryId: expCat.id,
+          remark: '外壳划痕扣损',
+        );
+        // Bank: 10000 - 720 + 576 = 9856.00
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(985600));
+
+        // 2. Settled deposit blocks principal amount drift and principal record deletion,
+        //    while allowing date-time & remark edits on existing principal records.
+        await expectLater(
+          debtService.updateDebtRecord(
+            commandId: cmd(),
+            recordId: initialRec.recordId,
+            amount: m('120.00', 'USD'),
+            operateDate: startAfternoon,
+          ),
+          throwsA(isA<Failure>()),
+        );
+        await expectLater(
+          debtService.deleteDebtRecord(
+            commandId: cmd(),
+            recordId: initialRec.recordId,
+          ),
+          throwsA(isA<Failure>()),
+        );
+        await debtService.updateDebtRecord(
+          commandId: cmd(),
+          recordId: initialRec.recordId,
+          amount: m('100.00', 'USD'),
+          operateDate: DateTime(2026, 11, 12, 15, 10).millisecondsSinceEpoch,
+          remark: '修正交押金时间',
+        );
+
+        // 3. Deposit deduction bill (`dedId`) blocks account attachment (single & batch),
+        //    blocks non-expense/reimbursable types, blocks discounts, and blocks amount drift.
+        await expectLater(
+          ledger.saveRecord(
+            commandId: cmd(),
+            recordId: dedId,
+            draft: RecordDraft(
+              bookId: 1,
+              type: RecordType.expense,
+              money: m('144.00'),
+              recordTime: tSettle,
+              categoryId: expCat.id,
+              assetId: bank,
+              remark: '试图绑定银行卡重复扣款',
+            ),
+          ),
+          throwsA(isA<Failure>()),
+        );
+        await expectLater(
+          BatchRecordService(db).batchEdit(
+            commandId: cmd(),
+            recordIds: [dedId],
+            patch: BatchEditPatch(targetAssetId: bank),
+          ),
+          throwsA(isA<Failure>()),
+        );
+        await expectLater(
+          ledger.saveRecord(
+            commandId: cmd(),
+            recordId: dedId,
+            draft: RecordDraft(
+              bookId: 1,
+              type: RecordType.expense,
+              money: m('200.00'),
+              recordTime: tSettle,
+              categoryId: expCat.id,
+              assetId: noRef,
+            ),
+          ),
+          throwsA(isA<Failure>()),
+        );
+
+        // Live USD rate changes to 7.05; switching deduction bill expense -> reimbursable
+        // with assetId = noRef preserves historical 20.00 USD / 144.00 CNY FX snapshot!
+        await currencyService.saveCurrency(
+          commandId: cmd(),
+          code: 'USD',
+          name: '美元',
+          symbol: r'$',
+          price: '7.05',
+        );
+        final dedBefore = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(dedId))).getSingle();
+        await ledger.saveRecord(
+          commandId: cmd(),
+          recordId: dedId,
+          draft: RecordDraft(
+            bookId: 1,
+            type: RecordType.reimbursable,
+            money: m('144.00'),
+            recordTime: tSettle,
+            categoryId: expCat.id,
+            assetId: noRef,
+            fromAssetId: noRef,
+            remark: '转公司报销扣损',
+            extra: RecordExtra.parse(dedBefore.extraInfo),
+          ),
+        );
+        final dedAfter = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(dedId))).getSingle();
+        expect(dedAfter.type, RecordType.reimbursable);
+        expect(dedAfter.moneyMinor, BigInt.from(14400));
+        expect(
+          RecordExtra.parse(dedAfter.extraInfo).currency?.sourceGross,
+          BigInt.from(2000),
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(985600));
+
+        // 4. CsvExcelService.undoBatch containing `dedId` strips `loan_info.{ded_rid, ded_m}`
+        final importBatchId = await db
+            .into(db.importPlatforms)
+            .insert(
+              ImportPlatformsCompanion.insert(
+                platform: 'test-ded-batch.csv',
+                importTime: tSettle,
+                importRecordCount: 1,
+                importCategoryCount: 0,
+              ),
+            );
+        await (db.update(db.records)..where((t) => t.recordId.equals(dedId)))
+            .write(RecordsCompanion(platformId: Value(importBatchId)));
+        await CsvExcelService(
+          db,
+        ).undoBatch(commandId: cmd(), batchId: importBatchId);
+        final strippedInfo = LoanInfo.parse((await assetRow(depId)).loanInfo);
+        expect(strippedInfo.deductionRecordId, isNull);
+        expect(strippedInfo.deductionMinor, isNull);
+        await assertZeroHealthIssues();
+
+        // 5. DataHealthService detects & repairs dangling `ded_rid` and flags invalid `sub_type=100` deposit
+        final danglingInfo = strippedInfo.copyWith(
+          deductionRecordId: 'ghost-ded-rec',
+          deductionMinor: BigInt.from(2000),
+        );
+        await (db.update(db.assets)..where((t) => t.id.equals(depId))).write(
+          AssetsCompanion(loanInfo: Value(danglingInfo.encode())),
+        );
+        final healthSvc = DataHealthService(db);
+        final report1 = await healthSvc.checkHealth();
+        expect(
+          report1.issues.any(
+            (i) =>
+                i.kind == DataHealthIssueKind.brokenRelationLink &&
+                i.assetId == depId &&
+                i.repairable,
+          ),
+          isTrue,
+        );
+        final repairRes = await healthSvc.repairDataHealth(commandId: cmd());
+        expect(repairRes.repairedDebtCount, 1);
+        final healedInfo = LoanInfo.parse((await assetRow(depId)).loanInfo);
+        expect(healedInfo.deductionRecordId, isNull);
+        expect(healedInfo.deductionMinor, isNull);
+        expect((await healthSvc.checkHealth()).isHealthy, isTrue);
+
+        // Corrupt a debtBorrow (`sub_type = 100`) row with `dep: true` -> DataHealth error
+        await (db.update(db.assets)..where((t) => t.id.equals(depId))).write(
+          const AssetsCompanion(subType: Value(AssetType.debtBorrow)),
+        );
+        final badDirReport = await healthSvc.checkHealth();
+        expect(
+          badDirReport.issues.any(
+            (i) =>
+                i.kind == DataHealthIssueKind.malformedJson &&
+                i.severity == DataHealthSeverity.error &&
+                i.assetId == depId,
+          ),
+          isTrue,
+        );
       },
     );
   });

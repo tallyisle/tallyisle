@@ -218,8 +218,8 @@ final creditSharedLimitProvider =
             initMoneyMinor: c.initMoneyMinor,
             status: c.status,
             currency: c.currency,
-            creditInfo: CreditInfo.parse(c.creditInfo),
-            extraInfo: AssetExtra.parse(c.extraInfo),
+            creditInfo: _safeCreditInfo(c.creditInfo),
+            extraInfo: _safeAssetExtra(c.extraInfo),
           ),
       ];
 
@@ -229,8 +229,8 @@ final creditSharedLimitProvider =
         initMoneyMinor: card.initMoneyMinor,
         status: card.status,
         currency: card.currency,
-        creditInfo: CreditInfo.parse(card.creditInfo),
-        extraInfo: AssetExtra.parse(card.extraInfo),
+        creditInfo: _safeCreditInfo(card.creditInfo),
+        extraInfo: _safeAssetExtra(card.extraInfo),
       );
 
       return calculateSharedLimit(

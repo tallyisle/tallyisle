@@ -1992,11 +1992,36 @@ class _SharedCreditPoolSheetState
       for (final c in currencies) (code: c.code, rateToAnchor: c.rateToAnchor),
     ]);
 
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     final byId = <int, Asset>{for (final c in allCards) c.id: c};
+    final groupCards = <SharedGroupCard>[
+      for (final c in allCards)
+        SharedGroupCard(
+          id: c.id,
+          balanceMinor: c.balanceMinor,
+          initMoneyMinor: c.initMoneyMinor,
+          status: c.status,
+          currency: c.currency,
+          creditInfo: _safeCreditInfo(c.creditInfo),
+          extraInfo: _safeAssetExtra(c.extraInfo),
+        ),
+    ];
     final currentCard = byId[widget.currentCardId];
-    final effectiveSharedLimit = currentCard != null
-        ? (ref.watch(creditSharedLimitProvider(currentCard)).value ??
-              widget.sharedLimit)
+    final effectiveSharedLimit = (currentCard != null && groupCards.isNotEmpty)
+        ? calculateSharedLimit(
+            targetCard: SharedGroupCard(
+              id: currentCard.id,
+              balanceMinor: currentCard.balanceMinor,
+              initMoneyMinor: currentCard.initMoneyMinor,
+              status: currentCard.status,
+              currency: currentCard.currency,
+              creditInfo: _safeCreditInfo(currentCard.creditInfo),
+              extraInfo: _safeAssetExtra(currentCard.extraInfo),
+            ),
+            allCards: groupCards,
+            nowMs: nowMs,
+            rateTable: rateTable,
+          )
         : widget.sharedLimit;
 
     final poolMasked = allCards.isEmpty
@@ -2330,20 +2355,7 @@ class _SharedCreditPoolSheetState
     final currPrefix = primaryCurr == 'CNY' ? '' : '$primaryCurr ';
 
     SharedPoolUsageBreakdown? usageBreakdown;
-    if (primaryCard != null) {
-      final nowMs = DateTime.now().millisecondsSinceEpoch;
-      final groupCards = <SharedGroupCard>[
-        for (final c in allCards)
-          SharedGroupCard(
-            id: c.id,
-            balanceMinor: c.balanceMinor,
-            initMoneyMinor: c.initMoneyMinor,
-            status: c.status,
-            currency: c.currency,
-            creditInfo: _safeCreditInfo(c.creditInfo),
-            extraInfo: _safeAssetExtra(c.extraInfo),
-          ),
-      ];
+    if (primaryCard != null && groupCards.isNotEmpty) {
       final primaryGroupCard = SharedGroupCard(
         id: primaryCard.id,
         balanceMinor: primaryCard.balanceMinor,

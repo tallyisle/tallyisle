@@ -1658,6 +1658,7 @@ enum class MockFprintMode {
 MockFprintMode g_mode = MockFprintMode::kNoDevice;
 int g_verify_stop_calls = 0;
 int g_release_calls = 0;
+gboolean g_device_claimed = FALSE;
 std::deque<std::function<void()>> g_main_queue;
 
 struct SignalSub {
@@ -1673,11 +1674,17 @@ typedef gboolean (*WinStateFn)(GtkWidget*, GdkEventWindowState*, gpointer);
 WinStateFn g_win_state_cb = nullptr;
 gpointer g_win_state_data = nullptr;
 
-void DrainLoop() {
-  while (!g_main_queue.empty()) {
+void DrainOne() {
+  if (!g_main_queue.empty()) {
     auto fn = g_main_queue.front();
     g_main_queue.pop_front();
     fn();
+  }
+}
+
+void DrainLoop() {
+  while (!g_main_queue.empty()) {
+    DrainOne();
   }
 }
 
@@ -1881,9 +1888,10 @@ void g_dbus_connection_call(GDBusConnection* conn,
         r->reply->array_len = 2;
       }
     } else if (m == "Claim") {
-      if (g_mode == MockFprintMode::kAlreadyInUse) {
+      if (g_mode == MockFprintMode::kAlreadyInUse || g_device_claimed) {
         r->err = MakeErr("net.reactivated.Fprint.Error.AlreadyInUse");
       } else {
+        g_device_claimed = TRUE;
         r->reply = g_new0(GVariant, 1);
         r->reply->ref_count = 1;
       }
@@ -1896,6 +1904,7 @@ void g_dbus_connection_call(GDBusConnection* conn,
       r->reply->ref_count = 1;
     } else if (m == "Release") {
       g_release_calls += 1;
+      g_device_claimed = FALSE;
       r->reply = g_new0(GVariant, 1);
       r->reply->ref_count = 1;
     }
@@ -2157,7 +2166,64 @@ int main() {
   }
   g_object_unref(auth5);
 
+  // 8.5a. Preempt mid-Claim (`claim_in_flight == TRUE`) with a second `authenticate`:
+  //       Session 1 finishes Claim -> Release BEFORE Session 2 runs Claim (no AlreadyInUse!).
+  FlMethodCall* raceClaim1 = NewCall("authenticate");
+  g_last_channel->handler(g_last_channel, raceClaim1, g_last_channel->user_data);
+  DrainOne();  // g_bus_get -> GetDefaultDevice
+  DrainOne();  // GetDefaultDevice -> GetNameOwner
+  DrainOne();  // GetNameOwner -> StartAuthClaimCall (Claim is now in flight!)
+  FlMethodCall* raceClaim2 = NewCall("authenticate");
+  g_last_channel->handler(g_last_channel, raceClaim2, g_last_channel->user_data);
+  if (!raceClaim1->responded ||
+      raceClaim1->responded->result->map_val["outcome"]->str_val != "cancelled") {
+    return 23;
+  }
+  DrainLoop();
+  if (raceClaim2->responded != nullptr || !g_device_claimed) {
+    return 24;
+  }
+  EmitVerifyStatus("verify-match", TRUE);
+  DrainLoop();
+  if (!raceClaim2->responded ||
+      raceClaim2->responded->result->map_val["outcome"]->str_val != "authenticated" ||
+      g_device_claimed) {
+    return 25;
+  }
+  g_object_unref(raceClaim1);
+  g_object_unref(raceClaim2);
+
+  // 8.5b. Preempt mid-VerifyStart (`verify_start_in_flight == TRUE`) with a second `authenticate`:
+  //       Session 1 finishes VerifyStart -> VerifyStop -> Release BEFORE Session 2 runs Claim!
+  FlMethodCall* raceVs1 = NewCall("authenticate");
+  g_last_channel->handler(g_last_channel, raceVs1, g_last_channel->user_data);
+  DrainOne();  // g_bus_get -> GetDefaultDevice
+  DrainOne();  // GetDefaultDevice -> GetNameOwner
+  DrainOne();  // GetNameOwner -> Claim
+  DrainOne();  // Claim -> VerifyStart (VerifyStart is now in flight!)
+  FlMethodCall* raceVs2 = NewCall("authenticate");
+  g_last_channel->handler(g_last_channel, raceVs2, g_last_channel->user_data);
+  if (!raceVs1->responded ||
+      raceVs1->responded->result->map_val["outcome"]->str_val != "cancelled") {
+    return 26;
+  }
+  DrainLoop();
+  if (raceVs2->responded != nullptr || !g_device_claimed) {
+    return 27;
+  }
+  EmitVerifyStatus("verify-match", TRUE);
+  DrainLoop();
+  if (!raceVs2->responded ||
+      raceVs2->responded->result->map_val["outcome"]->str_val != "authenticated" ||
+      g_device_claimed) {
+    return 28;
+  }
+  g_object_unref(raceVs1);
+  g_object_unref(raceVs2);
+
   // 9. authenticate + biometric_bridge_free mid-session -> cancels cleanly
+  const int stopsBefore9 = g_verify_stop_calls;
+  const int releasesBefore9 = g_release_calls;
   FlMethodCall* auth6 = NewCall("authenticate");
   g_last_channel->handler(g_last_channel, auth6, g_last_channel->user_data);
   DrainLoop();
@@ -2165,7 +2231,9 @@ int main() {
   DrainLoop();
   if (!auth6->responded ||
       auth6->responded->result->map_val["outcome"]->str_val != "cancelled" ||
-      g_verify_stop_calls != 5 || g_release_calls != 5 || !g_subs.empty()) {
+      g_verify_stop_calls != stopsBefore9 + 1 ||
+      g_release_calls != releasesBefore9 + 1 ||
+      g_device_claimed || !g_subs.empty()) {
     return 22;
   }
   g_object_unref(auth6);

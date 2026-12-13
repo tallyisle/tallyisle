@@ -520,384 +520,399 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
           ? const EdgeInsets.fromLTRB(20, 12, 20, 16)
           : const EdgeInsets.all(16),
       children: [
-        if (!_editing) ...[
-          TallyFormCard(
-            title: '经典模板',
-            children: [
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  ActionChip(
-                    key: const Key('template_365_days'),
-                    avatar: const Icon(Icons.bolt, size: 16),
-                    label: const Text('365天存钱（66795.00）'),
-                    onPressed: _busy
-                        ? null
-                        : () => _applyTemplate(
-                            SavingsPlanTemplate.days365(today),
-                          ),
-                  ),
-                  ActionChip(
-                    key: const Key('template_52_weeks'),
-                    avatar: const Icon(Icons.calendar_view_week, size: 16),
-                    label: const Text('52周存钱（13780.00）'),
-                    onPressed: _busy
-                        ? null
-                        : () => _applyTemplate(
-                            SavingsPlanTemplate.weeks52(today),
-                          ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-        ],
-        TallyFormCard(
-          title: '计划方案',
-          spacing: 12,
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final mode in const [
-                  SavingsPlanType.incremental,
-                  SavingsPlanType.fixed,
-                  SavingsPlanType.free,
-                ])
-                  ChoiceChip(
-                    key: Key('plan_type_$mode'),
-                    label: Text(SavingsPlanType.labelOf(mode)),
-                    selected: _planType == mode,
-                    onSelected: _busy
-                        ? null
-                        : (_) => setState(() {
-                            _planType = mode;
-                            _error = null;
-                            _startDateError = null;
-                            _endDateError = null;
-                            _startMoneyError = null;
-                            _incMoneyError = null;
-                            _customTargetError = null;
-                            if (mode == SavingsPlanType.free) {
-                              _autoSaveMode = SavingsAutoSaveMode.off;
-                            }
-                          }),
-                  ),
-              ],
-            ),
-            KeyedSubtree(
-              key: _nameFieldKey,
-              child: TextField(
-                key: const Key('savings_name_input'),
-                controller: _nameCtrl,
-                enabled: !_busy,
-                onChanged: (_) {
-                  if (_nameError != null || _error != null) {
-                    setState(() {
-                      _nameError = null;
-                      _error = null;
-                    });
-                  }
-                },
-                decoration: InputDecoration(
-                  labelText: '计划名称',
-                  hintText: '例如：旅行基金、365天存钱',
-                  errorText: _nameError,
-                ),
-              ),
-            ),
-            if (_planType != SavingsPlanType.free) ...[
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+            if (!_editing) ...[
+              TallyFormCard(
+                title: '经典模板',
                 children: [
-                  Text('存钱周期', style: Theme.of(context).textTheme.labelLarge),
-                  const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
+                    runSpacing: 8,
                     children: [
-                      for (final cycle in SavingsCycleType.scheduledValues)
-                        ChoiceChip(
-                          key: Key('cycle_type_$cycle'),
-                          label: Text(SavingsCycleType.labelOf(cycle)),
-                          selected: _cycleType == cycle,
-                          onSelected: _busy
-                              ? null
-                              : (_) => setState(() => _cycleType = cycle),
-                        ),
+                      ActionChip(
+                        key: const Key('template_365_days'),
+                        avatar: const Icon(Icons.bolt, size: 16),
+                        label: const Text('365天存钱（66795.00）'),
+                        onPressed: _busy
+                            ? null
+                            : () => _applyTemplate(
+                                SavingsPlanTemplate.days365(today),
+                              ),
+                      ),
+                      ActionChip(
+                        key: const Key('template_52_weeks'),
+                        avatar: const Icon(Icons.calendar_view_week, size: 16),
+                        label: const Text('52周存钱（13780.00）'),
+                        onPressed: _busy
+                            ? null
+                            : () => _applyTemplate(
+                                SavingsPlanTemplate.weeks52(today),
+                              ),
+                      ),
                     ],
                   ),
                 ],
               ),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: KeyedSubtree(
-                      key: _startDateFieldKey,
-                      child: TallyDateFormField(
-                        key: const Key('pick_start_date_button'),
-                        label: '开始日期',
-                        valueText: _startDate?.dateKey,
-                        placeholder: '请选择',
-                        errorText: _startDateError,
-                        enabled: !_busy,
-                        onTap: () => _pickDate(isStart: true),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: KeyedSubtree(
-                      key: _endDateFieldKey,
-                      child: TallyDateFormField(
-                        key: const Key('pick_end_date_button'),
-                        label: '结束日期',
-                        valueText: _endDate?.dateKey,
-                        placeholder: '请选择',
-                        errorText: _endDateError,
-                        enabled: !_busy,
-                        onTap: () => _pickDate(isStart: false),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              KeyedSubtree(
-                key: _startMoneyFieldKey,
-                child: TextField(
-                  key: const Key('savings_start_money_input'),
-                  controller: _startMoneyCtrl,
-                  enabled: !_busy,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  onChanged: (_) => setState(() {
-                    _startMoneyError = null;
-                    _error = null;
-                  }),
-                  decoration: InputDecoration(
-                    labelText: _planType == SavingsPlanType.incremental
-                        ? '首期存入金额'
-                        : '每期定额金额',
-                    prefixText: '$currSymbol ',
-                    errorText: _startMoneyError,
-                  ),
-                ),
-              ),
-              if (_planType == SavingsPlanType.incremental)
-                KeyedSubtree(
-                  key: _incMoneyFieldKey,
-                  child: TextField(
-                    key: const Key('savings_incremental_input'),
-                    controller: _incMoneyCtrl,
-                    enabled: !_busy,
-                    keyboardType: const TextInputType.numberWithOptions(
-                      decimal: true,
-                    ),
-                    onChanged: (_) => setState(() {
-                      _incMoneyError = null;
-                      _error = null;
-                    }),
-                    decoration: InputDecoration(
-                      labelText: '每期递增金额',
-                      prefixText: '$currSymbol ',
-                      errorText: _incMoneyError,
-                    ),
-                  ),
-                ),
-              Material(
-                key: const Key('savings_target_preview'),
-                color: tallyNestedSurfaceColor(Theme.of(context).colorScheme),
-                borderRadius: BorderRadius.circular(kTallyNestedRadius),
-                clipBehavior: Clip.antiAlias,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 12,
-                  ),
-                  child: (_startDate == null || _endDate == null)
-                      ? Text(
-                          '选择起止日期后自动计算',
-                          key: const Key('savings_preview_target_text'),
-                          style: Theme.of(context).textTheme.bodyMedium
-                              ?.copyWith(
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.onSurfaceVariant,
-                              ),
-                        )
-                      : Row(
-                          children: [
-                            Text('预计共 $periods 期'),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Align(
-                                alignment: Alignment.centerRight,
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: Text(
-                                    previewTarget == null
-                                        ? '--'
-                                        : '目标总额 $currSymbol${formatMinor(previewTarget)}',
-                                    key: const Key(
-                                      'savings_preview_target_text',
-                                    ),
-                                    maxLines: 1,
-                                    softWrap: false,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .titleMedium
-                                        ?.copyWith(fontWeight: FontWeight.bold),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                ),
-              ),
-            ] else ...[
-              KeyedSubtree(
-                key: _customTargetFieldKey,
-                child: TextField(
-                  key: const Key('savings_custom_target_input'),
-                  controller: _customTargetCtrl,
-                  enabled: !_busy,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  onChanged: (_) => setState(() {
-                    _customTargetError = null;
-                    _error = null;
-                  }),
-                  decoration: InputDecoration(
-                    labelText: '目标总金额',
-                    prefixText: '$currSymbol ',
-                    errorText: _customTargetError,
-                  ),
-                ),
-              ),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: KeyedSubtree(
-                      key: _startDateFieldKey,
-                      child: TallyDateFormField(
-                        key: const Key('pick_start_date_button'),
-                        label: '开始日期',
-                        valueText: _startDate?.dateKey,
-                        placeholder: '请选择',
-                        errorText: _startDateError,
-                        enabled: !_busy,
-                        onTap: () => _pickDate(isStart: true),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: KeyedSubtree(
-                      key: _endDateFieldKey,
-                      child: TallyDateFormField(
-                        key: const Key('pick_end_date_button'),
-                        label: '截止日期（可选）',
-                        valueText: _endDate?.dateKey,
-                        placeholder: '未设置',
-                        errorText: _endDateError,
-                        enabled: !_busy,
-                        onTap: () => _pickDate(isStart: false),
-                        clearButtonKey: const Key('clear_savings_end_date'),
-                        clearTooltip: '清除截止日期',
-                        onClear: _endDate == null
+              const SizedBox(height: 12),
+            ],
+            TallyFormCard(
+              title: '计划方案',
+              spacing: 12,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final mode in const [
+                      SavingsPlanType.incremental,
+                      SavingsPlanType.fixed,
+                      SavingsPlanType.free,
+                    ])
+                      ChoiceChip(
+                        key: Key('plan_type_$mode'),
+                        label: Text(SavingsPlanType.labelOf(mode)),
+                        selected: _planType == mode,
+                        onSelected: _busy
                             ? null
-                            : () => setState(() {
-                                _endDate = null;
-                                _endDateError = null;
+                            : (_) => setState(() {
+                                _planType = mode;
                                 _error = null;
+                                _startDateError = null;
+                                _endDateError = null;
+                                _startMoneyError = null;
+                                _incMoneyError = null;
+                                _customTargetError = null;
+                                if (mode == SavingsPlanType.free) {
+                                  _autoSaveMode = SavingsAutoSaveMode.off;
+                                }
                               }),
                       ),
+                  ],
+                ),
+                KeyedSubtree(
+                  key: _nameFieldKey,
+                  child: TextField(
+                    key: const Key('savings_name_input'),
+                    controller: _nameCtrl,
+                    enabled: !_busy,
+                    onChanged: (_) {
+                      if (_nameError != null || _error != null) {
+                        setState(() {
+                          _nameError = null;
+                          _error = null;
+                        });
+                      }
+                    },
+                    decoration: InputDecoration(
+                      labelText: '计划名称',
+                      hintText: '例如：旅行基金、365天存钱',
+                      errorText: _nameError,
                     ),
                   ),
+                ),
+                if (_planType != SavingsPlanType.free) ...[
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '存钱周期',
+                        style: Theme.of(context).textTheme.labelLarge,
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          for (final cycle in SavingsCycleType.scheduledValues)
+                            ChoiceChip(
+                              key: Key('cycle_type_$cycle'),
+                              label: Text(SavingsCycleType.labelOf(cycle)),
+                              selected: _cycleType == cycle,
+                              onSelected: _busy
+                                  ? null
+                                  : (_) => setState(() => _cycleType = cycle),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: KeyedSubtree(
+                          key: _startDateFieldKey,
+                          child: TallyDateFormField(
+                            key: const Key('pick_start_date_button'),
+                            label: '开始日期',
+                            valueText: _startDate?.dateKey,
+                            placeholder: '请选择',
+                            errorText: _startDateError,
+                            enabled: !_busy,
+                            onTap: () => _pickDate(isStart: true),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: KeyedSubtree(
+                          key: _endDateFieldKey,
+                          child: TallyDateFormField(
+                            key: const Key('pick_end_date_button'),
+                            label: '结束日期',
+                            valueText: _endDate?.dateKey,
+                            placeholder: '请选择',
+                            errorText: _endDateError,
+                            enabled: !_busy,
+                            onTap: () => _pickDate(isStart: false),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  KeyedSubtree(
+                    key: _startMoneyFieldKey,
+                    child: TextField(
+                      key: const Key('savings_start_money_input'),
+                      controller: _startMoneyCtrl,
+                      enabled: !_busy,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      onChanged: (_) => setState(() {
+                        _startMoneyError = null;
+                        _error = null;
+                      }),
+                      decoration: InputDecoration(
+                        labelText: _planType == SavingsPlanType.incremental
+                            ? '首期存入金额'
+                            : '每期定额金额',
+                        prefixText: '$currSymbol ',
+                        errorText: _startMoneyError,
+                      ),
+                    ),
+                  ),
+                  if (_planType == SavingsPlanType.incremental)
+                    KeyedSubtree(
+                      key: _incMoneyFieldKey,
+                      child: TextField(
+                        key: const Key('savings_incremental_input'),
+                        controller: _incMoneyCtrl,
+                        enabled: !_busy,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        onChanged: (_) => setState(() {
+                          _incMoneyError = null;
+                          _error = null;
+                        }),
+                        decoration: InputDecoration(
+                          labelText: '每期递增金额',
+                          prefixText: '$currSymbol ',
+                          errorText: _incMoneyError,
+                        ),
+                      ),
+                    ),
+                  Material(
+                    key: const Key('savings_target_preview'),
+                    color: tallyNestedSurfaceColor(
+                      Theme.of(context).colorScheme,
+                    ),
+                    borderRadius: BorderRadius.circular(kTallyNestedRadius),
+                    clipBehavior: Clip.antiAlias,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      child: (_startDate == null || _endDate == null)
+                          ? Text(
+                              '选择起止日期后自动计算',
+                              key: const Key('savings_preview_target_text'),
+                              style: Theme.of(context).textTheme.bodyMedium
+                                  ?.copyWith(
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.onSurfaceVariant,
+                                  ),
+                            )
+                          : Row(
+                              children: [
+                                Text('预计共 $periods 期'),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Align(
+                                    alignment: Alignment.centerRight,
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        previewTarget == null
+                                            ? '--'
+                                            : '目标总额 $currSymbol${formatMinor(previewTarget)}',
+                                        key: const Key(
+                                          'savings_preview_target_text',
+                                        ),
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .titleMedium
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                    ),
+                  ),
+                ] else ...[
+                  KeyedSubtree(
+                    key: _customTargetFieldKey,
+                    child: TextField(
+                      key: const Key('savings_custom_target_input'),
+                      controller: _customTargetCtrl,
+                      enabled: !_busy,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      onChanged: (_) => setState(() {
+                        _customTargetError = null;
+                        _error = null;
+                      }),
+                      decoration: InputDecoration(
+                        labelText: '目标总金额',
+                        prefixText: '$currSymbol ',
+                        errorText: _customTargetError,
+                      ),
+                    ),
+                  ),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: KeyedSubtree(
+                          key: _startDateFieldKey,
+                          child: TallyDateFormField(
+                            key: const Key('pick_start_date_button'),
+                            label: '开始日期',
+                            valueText: _startDate?.dateKey,
+                            placeholder: '请选择',
+                            errorText: _startDateError,
+                            enabled: !_busy,
+                            onTap: () => _pickDate(isStart: true),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: KeyedSubtree(
+                          key: _endDateFieldKey,
+                          child: TallyDateFormField(
+                            key: const Key('pick_end_date_button'),
+                            label: '截止日期（可选）',
+                            valueText: _endDate?.dateKey,
+                            placeholder: '未设置',
+                            errorText: _endDateError,
+                            enabled: !_busy,
+                            onTap: () => _pickDate(isStart: false),
+                            clearButtonKey: const Key('clear_savings_end_date'),
+                            clearTooltip: '清除截止日期',
+                            onClear: _endDate == null
+                                ? null
+                                : () => setState(() {
+                                    _endDate = null;
+                                    _endDateError = null;
+                                    _error = null;
+                                  }),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ],
-              ),
-            ],
-          ],
-        ),
-        const SizedBox(height: 12),
-        TallyFormCard(
-          title: '账户与备注',
-          spacing: 12,
-          children: [
-            TallyAccountSelectField(
-              key: const Key('savings_from_asset_dropdown'),
-              label: '转出扣款账户（可选）',
-              assets: _pickerAssets(activeFromAssets),
-              value: effectiveFromValue == noRef ? null : effectiveFromValue,
-              allowNone: true,
-              noneLabel: '不绑定转出账户',
-              enabled: !_busy,
-              onChanged: (v) => setState(() => _fromAssetId = v ?? noRef),
+              ],
             ),
-            TallyAccountSelectField(
-              key: const Key('savings_to_asset_dropdown'),
-              label: '转入存钱账户（可选）',
-              helperText: _editing ? '编辑计划时币种已锁定为 $currCode' : null,
-              assets: _pickerAssets(activeToAssets),
-              value: effectiveToValue == noRef ? null : effectiveToValue,
-              allowNone: true,
-              noneLabel: '不绑定转入账户',
-              enabled: !_busy,
-              onChanged: (v) => setState(() => _toAssetId = v ?? noRef),
-            ),
-            if (books.isNotEmpty)
-              TallySelectField<int>(
-                key: const Key('savings_book_dropdown'),
-                label: '转账入账账本',
-                value: effectiveBookValue,
-                enabled: !_busy,
-                options: [
-                  const TallySelectOption(value: noRef, label: '跟随当前账本'),
-                  for (final b in books)
-                    TallySelectOption(value: b.id, label: b.name),
-                ],
-                onChanged: (v) => setState(() => _bookId = v),
-              ),
-            if (_planType != SavingsPlanType.free)
-              TallySelectField<SavingsAutoSaveMode>(
-                key: const Key('savings_auto_plan_selector'),
-                label: '自动存钱',
-                value: _autoSaveMode,
-                enabled: !_busy,
-                options: [
-                  TallySelectOption(
-                    value: SavingsAutoSaveMode.off,
-                    label: SavingsAutoSaveMode.off.label,
-                    subtitle: SavingsAutoSaveMode.off.subtitle,
-                    optionKey: const Key('savings_auto_mode_off'),
+            const SizedBox(height: 12),
+            TallyFormCard(
+              title: '账户与备注',
+              spacing: 12,
+              children: [
+                TallyAccountSelectField(
+                  key: const Key('savings_from_asset_dropdown'),
+                  label: '转出扣款账户（可选）',
+                  assets: _pickerAssets(activeFromAssets),
+                  value: effectiveFromValue == noRef
+                      ? null
+                      : effectiveFromValue,
+                  allowNone: true,
+                  noneLabel: '不绑定转出账户',
+                  enabled: !_busy,
+                  onChanged: (v) => setState(() => _fromAssetId = v ?? noRef),
+                ),
+                TallyAccountSelectField(
+                  key: const Key('savings_to_asset_dropdown'),
+                  label: '转入存钱账户（可选）',
+                  helperText: _editing ? '编辑计划时币种已锁定为 $currCode' : null,
+                  assets: _pickerAssets(activeToAssets),
+                  value: effectiveToValue == noRef ? null : effectiveToValue,
+                  allowNone: true,
+                  noneLabel: '不绑定转入账户',
+                  enabled: !_busy,
+                  onChanged: (v) => setState(() => _toAssetId = v ?? noRef),
+                ),
+                if (books.isNotEmpty)
+                  TallySelectField<int>(
+                    key: const Key('savings_book_dropdown'),
+                    label: '转账入账账本',
+                    value: effectiveBookValue,
+                    enabled: !_busy,
+                    options: [
+                      const TallySelectOption(value: noRef, label: '跟随当前账本'),
+                      for (final b in books)
+                        TallySelectOption(value: b.id, label: b.name),
+                    ],
+                    onChanged: (v) => setState(() => _bookId = v),
                   ),
-                  TallySelectOption(
-                    value: SavingsAutoSaveMode.always,
-                    label: SavingsAutoSaveMode.always.label,
-                    subtitle: SavingsAutoSaveMode.always.subtitle,
-                    optionKey: const Key('savings_auto_mode_always'),
+                if (_planType != SavingsPlanType.free)
+                  TallySelectField<SavingsAutoSaveMode>(
+                    key: const Key('savings_auto_plan_selector'),
+                    label: '自动存钱',
+                    value: _autoSaveMode,
+                    enabled: !_busy,
+                    options: [
+                      TallySelectOption(
+                        value: SavingsAutoSaveMode.off,
+                        label: SavingsAutoSaveMode.off.label,
+                        subtitle: SavingsAutoSaveMode.off.subtitle,
+                        optionKey: const Key('savings_auto_mode_off'),
+                      ),
+                      TallySelectOption(
+                        value: SavingsAutoSaveMode.always,
+                        label: SavingsAutoSaveMode.always.label,
+                        subtitle: SavingsAutoSaveMode.always.subtitle,
+                        optionKey: const Key('savings_auto_mode_always'),
+                      ),
+                      TallySelectOption(
+                        value: SavingsAutoSaveMode.pauseOnLowBalance,
+                        label: SavingsAutoSaveMode.pauseOnLowBalance.label,
+                        subtitle:
+                            SavingsAutoSaveMode.pauseOnLowBalance.subtitle,
+                        optionKey: const Key('savings_auto_mode_pause_low_bal'),
+                      ),
+                    ],
+                    onChanged: (v) => setState(() => _autoSaveMode = v),
                   ),
-                  TallySelectOption(
-                    value: SavingsAutoSaveMode.pauseOnLowBalance,
-                    label: SavingsAutoSaveMode.pauseOnLowBalance.label,
-                    subtitle: SavingsAutoSaveMode.pauseOnLowBalance.subtitle,
-                    optionKey: const Key('savings_auto_mode_pause_low_bal'),
-                  ),
-                ],
-                onChanged: (v) => setState(() => _autoSaveMode = v),
-              ),
-            TextField(
-              key: const Key('savings_remark_input'),
-              controller: _remarkCtrl,
-              enabled: !_busy,
-              maxLines: 2,
-              decoration: const InputDecoration(labelText: '备注（可选）'),
+                TextField(
+                  key: const Key('savings_remark_input'),
+                  controller: _remarkCtrl,
+                  enabled: !_busy,
+                  maxLines: 2,
+                  decoration: const InputDecoration(labelText: '备注（可选）'),
+                ),
+              ],
             ),
           ],
         ),

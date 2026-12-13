@@ -722,6 +722,37 @@ bool _isManuallySettledDebtRow(Map<String, Object?> row) {
   }
 }
 
+bool _didDebtManualSettlementTransition(
+  Map<String, Object?> baseRow,
+  Map<String, Object?> sideRow,
+) {
+  final baseSettled = _isManuallySettledDebtRow(baseRow);
+  final sideSettled = _isManuallySettledDebtRow(sideRow);
+  if (baseSettled != sideSettled) return true;
+  if (!baseSettled) return false;
+  try {
+    final bInfo = LoanInfo.parse(_asNullableString(baseRow['loan_info']));
+    final sInfo = LoanInfo.parse(_asNullableString(sideRow['loan_info']));
+    if (bInfo.settledAtMs != sInfo.settledAtMs ||
+        bInfo.settledSnapshotMinor != sInfo.settledSnapshotMinor ||
+        bInfo.settledCurrencyCode != sInfo.settledCurrencyCode) {
+      return true;
+    }
+    if (sInfo.deductionRecordId != null &&
+        sInfo.deductionRecordId != bInfo.deductionRecordId) {
+      return true;
+    }
+    if (sInfo.deductionMinor != null &&
+        sInfo.deductionMinor != bInfo.deductionMinor) {
+      return true;
+    }
+    return false;
+  } catch (_) {
+    return _asNullableString(baseRow['loan_info']) !=
+        _asNullableString(sideRow['loan_info']);
+  }
+}
+
 String _debtLoanConfigSignature(String? rawLoanInfo, int rawStatus) {
   try {
     final info = LoanInfo.parse(rawLoanInfo);
@@ -2303,8 +2334,7 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
         touched.add(e.key as int);
       }
       if (_asInt(e.value['type']) == AssetType.debt &&
-          _isManuallySettledDebtRow(baseA) !=
-              _isManuallySettledDebtRow(e.value)) {
+          _didDebtManualSettlementTransition(baseA, e.value)) {
         manualSettleDebts.add(e.key as int);
       }
     }
@@ -3080,6 +3110,25 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
       if (dedRid != null && !mergedRecById.containsKey(dedRid)) {
         finalLoanInfo = finalLoanInfo.copyWith(clearDeduction: true);
       }
+      if (finalLoanInfo.isDeposit &&
+          recomputed.status == AssetStatus.settled &&
+          finalLoanInfo.deductionRecordId != null &&
+          finalLoanInfo.deductionMinor != null &&
+          recomputed.remainingPrincipalMinor != finalLoanInfo.deductionMinor &&
+          !_isDepositDeductionDriftedInTables(
+            aid,
+            localTables,
+            effectiveRates,
+          ) &&
+          !_isDepositDeductionDriftedInTables(
+            aid,
+            remoteTables,
+            effectiveRates,
+          )) {
+        return SyncThreeWayMergeResult.aborted(
+          '押金项目（${row['name'] ?? aid}）在双端并发结算扣损与变动本金流水，需人工确认',
+        );
+      }
       row['balance_minor'] = encodeMinorJson(recomputed.balanceMinor);
       row['status'] = recomputed.status;
       row['loan_info'] = finalLoanInfo.encode();
@@ -3837,6 +3886,88 @@ bool _isDebtAssetOverSettledInTables(
   ).isOverSettled;
 }
 
+bool _isDepositDeductionDriftedInTables(
+  int assetId,
+  Map<String, List<Map<String, Object?>>> tables,
+  RateTable rates,
+) {
+  Map<String, Object?>? assetRow;
+  for (final a in tables['asset'] ?? const <Map<String, Object?>>[]) {
+    if (_asInt(a['id']) == assetId) {
+      assetRow = a;
+      break;
+    }
+  }
+  if (assetRow == null || _asInt(assetRow['type']) != AssetType.debt) {
+    return false;
+  }
+  final debtSubType = _asInt(assetRow['sub_type']);
+  if (debtSubType != AssetType.debtBorrow &&
+      debtSubType != AssetType.debtLend) {
+    return false;
+  }
+  final currentLoanInfo = LoanInfo.parse(
+    _asNullableString(assetRow['loan_info']),
+  );
+  if (!currentLoanInfo.isDeposit ||
+      currentLoanInfo.deductionRecordId == null ||
+      currentLoanInfo.deductionMinor == null) {
+    return false;
+  }
+  final allRecords = tables['record'] ?? const <Map<String, Object?>>[];
+  final hasDedRecord = allRecords.any(
+    (r) => '${r['record_id'] ?? ''}' == currentLoanInfo.deductionRecordId,
+  );
+  if (!hasDedRecord) return false;
+  final curr =
+      normalizeCurrency(_asNullableString(assetRow['currency'])) ?? rates.base;
+  final principalRecs =
+      <Map<String, Object?>>[
+        for (final r in allRecords)
+          if ((_asInt(r['type']) == RecordType.borrowIn ||
+                  _asInt(r['type']) == RecordType.repay ||
+                  _asInt(r['type']) == RecordType.lendOut ||
+                  _asInt(r['type']) == RecordType.collect) &&
+              (_asInt(r['from_asset_id'], noRef) == assetId ||
+                  _asInt(r['to_asset_id'], noRef) == assetId ||
+                  _asInt(r['asset_id'], noRef) == assetId))
+            r,
+      ]..sort((a, b) {
+        final t = _asInt(a['record_time']).compareTo(_asInt(b['record_time']));
+        if (t != 0) return t;
+        final c = _asInt(a['create_date']).compareTo(_asInt(b['create_date']));
+        if (c != 0) return c;
+        return '${a['record_id'] ?? ''}'.compareTo('${b['record_id'] ?? ''}');
+      });
+  final entries = <DebtRecordEntry>[
+    for (final r in principalRecs)
+      DebtRecordEntry(
+        recordId: '${r['record_id'] ?? ''}',
+        type: _asInt(r['type']),
+        subType: _asInt(r['sub_type'], RecordDirection.none),
+        moneyMinor: _asMinor(r['money_minor']),
+        recordTime: _asInt(r['record_time']),
+        currency: () {
+          final rawExtra = _asNullableString(r['extra_info']);
+          return (rawExtra == null || rawExtra.trim().isEmpty)
+              ? null
+              : RecordExtra.parse(rawExtra).currency;
+        }(),
+      ),
+  ];
+  final recomputed = recomputeDebtPrincipal(
+    debtSubType: debtSubType,
+    currentStatus: _asInt(assetRow['status'], AssetStatus.active),
+    currentLoanInfo: currentLoanInfo,
+    records: entries,
+    debtCurrency: curr,
+    rates: rates,
+    allowReopen: false,
+  );
+  return recomputed.status == AssetStatus.settled &&
+      recomputed.remainingPrincipalMinor != currentLoanInfo.deductionMinor;
+}
+
 Set<String> _extractTagIdsFromRawField(Object? raw) {
   if (raw is! String || raw.trim().isEmpty) return const <String>{};
   final trimmed = raw.trim();
@@ -4277,6 +4408,26 @@ SyncConflictComparison computeSyncConflictComparison({
   final localAssetById = <int, Map<String, Object?>>{
     for (final a in localAssets) _asInt(a['id'], noRef): a,
   };
+  Map<String, int> buildDepositHostByDedRecordId(
+    List<Map<String, Object?>> assets,
+  ) {
+    final map = <String, int>{};
+    for (final a in assets) {
+      if (_asInt(a['type']) != AssetType.debt) continue;
+      final rawLoan = _asNullableString(a['loan_info']);
+      if (rawLoan == null || rawLoan.trim().isEmpty) continue;
+      try {
+        final dedRid = LoanInfo.parse(rawLoan).deductionRecordId;
+        final id = _asInt(a['id'], noRef);
+        if (dedRid != null && id != noRef) {
+          map[dedRid] = id;
+        }
+      } catch (_) {}
+    }
+    return map;
+  }
+
+  final localDepositByDedRecId = buildDepositHostByDedRecordId(localAssets);
   final localById = _indexTableRows('record', localRecords);
 
   final remoteName = remoteHead?.deviceName.trim().isNotEmpty == true
@@ -4288,6 +4439,7 @@ SyncConflictComparison computeSyncConflictComparison({
     Map<String, Object?> r,
     Map<int, Map<String, Object?>> assetById,
     Map<Object, Map<String, Object?>> recordById,
+    Map<String, int> depositHostByDedRecordId,
   ) {
     var aid = _asInt(r['asset_id'], noRef);
     var faid = _asInt(r['from_asset_id'], noRef);
@@ -4346,7 +4498,21 @@ SyncConflictComparison computeSyncConflictComparison({
     }
 
     var touchesHidden = rowTouchesHidden(r);
+    void applyDepositHost(String recId) {
+      final hostId = depositHostByDedRecordId[recId];
+      if (hostId == null || hostId == noRef) return;
+      if (_asInt(assetById[hostId]?['status'], AssetStatus.active) ==
+          AssetStatus.hidden) {
+        touchesHidden = true;
+      }
+      if (aid == noRef && faid == noRef && taid == noRef) {
+        aid = hostId;
+      }
+    }
+
+    applyDepositHost('${r['record_id'] ?? ''}');
     for (final lid in linkedRecordIds) {
+      applyDepositHost(lid);
       final linkedRow = recordById[lid];
       if (linkedRow == null) continue;
       if (rowTouchesHidden(linkedRow)) touchesHidden = true;
@@ -4403,7 +4569,10 @@ SyncConflictComparison computeSyncConflictComparison({
       modifiedRecordCount: 0,
       localSampleBills: sortedLocal
           .take(maxSamples)
-          .map((r) => toSample(r, localAssetById, localById))
+          .map(
+            (r) =>
+                toSample(r, localAssetById, localById, localDepositByDedRecId),
+          )
           .toList(),
       remoteSampleBills: const <SyncConflictSampleBill>[],
     );
@@ -4416,6 +4585,7 @@ SyncConflictComparison computeSyncConflictComparison({
   final remoteAssetById = <int, Map<String, Object?>>{
     for (final a in remoteAssets) _asInt(a['id'], noRef): a,
   };
+  final remoteDepositByDedRecId = buildDepositHostByDedRecordId(remoteAssets);
 
   final remoteById = _indexTableRows('record', remoteRecords);
 
@@ -4466,11 +4636,16 @@ SyncConflictComparison computeSyncConflictComparison({
     modifiedRecordCount: modifiedCount,
     localSampleBills: localDiffRows
         .take(maxSamples)
-        .map((r) => toSample(r, localAssetById, localById))
+        .map(
+          (r) => toSample(r, localAssetById, localById, localDepositByDedRecId),
+        )
         .toList(),
     remoteSampleBills: remoteDiffRows
         .take(maxSamples)
-        .map((r) => toSample(r, remoteAssetById, remoteById))
+        .map(
+          (r) =>
+              toSample(r, remoteAssetById, remoteById, remoteDepositByDedRecId),
+        )
         .toList(),
   );
 }

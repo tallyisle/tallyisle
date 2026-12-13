@@ -250,6 +250,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   Timer? _reminderResyncDebounceTimer;
   AppDatabase? _subscribedDb;
   final Set<String> _suppressedNotificationCaptureIds = <String>{};
+  Future<void>? _inFlightFastTrackIngest;
   final List<String> _deferredLaunchRoutes = <String>[];
   final List<String> _deferredDeepLinks = <String>[];
   final List<AutoBillSharedPayload> _deferredSharedPayloads =
@@ -969,7 +970,29 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
   /// with `forceDraftOnly: true, allowAiFallback: false` so writing `KEY_DRAFT`
   /// never mutates `record`/`asset.balance_minor` and never triggers a
   /// premature cloud push before Step ① pull/merge settles.
-  Future<void> _fastTrackNotificationCaptureIngest({String? captureId}) async {
+  Future<void> _fastTrackNotificationCaptureIngest({String? captureId}) {
+    final prev = _inFlightFastTrackIngest;
+    late final Future<void> current;
+    current =
+        () async {
+          if (prev != null) {
+            try {
+              await prev;
+            } catch (_) {}
+          }
+          await _runFastTrackNotificationCaptureIngest(captureId: captureId);
+        }().whenComplete(() {
+          if (identical(_inFlightFastTrackIngest, current)) {
+            _inFlightFastTrackIngest = null;
+          }
+        });
+    _inFlightFastTrackIngest = current;
+    return current;
+  }
+
+  Future<void> _runFastTrackNotificationCaptureIngest({
+    String? captureId,
+  }) async {
     if (_disposed || !mounted) return;
     if (await _isAppLockedNow()) return;
     if (_disposed || !mounted) return;
@@ -1373,6 +1396,13 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
         for (final ev in queued) {
           await _handleCapturedEvent(ev);
         }
+      }
+      final pendingFastTrack = _inFlightFastTrackIngest;
+      if (pendingFastTrack != null) {
+        try {
+          await pendingFastTrack;
+        } catch (_) {}
+        if (_disposed || !mounted) return;
       }
       if (await _isAppLockedNow()) return;
       final suppressedIds = _suppressedNotificationCaptureIds.isEmpty

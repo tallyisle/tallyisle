@@ -327,282 +327,295 @@ class _BankCardEditorPageState extends ConsumerState<BankCardEditorPage> {
                           ? const EdgeInsets.fromLTRB(20, 12, 20, 16)
                           : const EdgeInsets.all(16),
                       children: [
-                        TallyFormCard(
-                          title: '卡片信息',
-                          spacing: 12,
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            SizedBox(
-                              width: double.infinity,
-                              child: SegmentedButton<int>(
-                                showSelectedIcon: false,
-                                style: const ButtonStyle(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: WidgetStatePropertyAll(
-                                    EdgeInsets.symmetric(horizontal: 12),
-                                  ),
-                                ),
-                                segments: const [
-                                  ButtonSegment<int>(
-                                    value: BankCardType.debit,
-                                    label: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        '储蓄卡',
-                                        key: Key('bank_card_type_0'),
-                                        maxLines: 1,
-                                        softWrap: false,
+                            TallyFormCard(
+                              title: '卡片信息',
+                              spacing: 12,
+                              children: [
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: SegmentedButton<int>(
+                                    showSelectedIcon: false,
+                                    style: const ButtonStyle(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: WidgetStatePropertyAll(
+                                        EdgeInsets.symmetric(horizontal: 12),
                                       ),
                                     ),
-                                  ),
-                                  ButtonSegment<int>(
-                                    value: BankCardType.credit,
-                                    label: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        '信用卡',
-                                        key: Key('bank_card_type_1'),
-                                        maxLines: 1,
-                                        softWrap: false,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                                selected: {_cardType},
-                                onSelectionChanged: _busy
-                                    ? null
-                                    : (s) =>
-                                          setState(() => _cardType = s.first),
-                              ),
-                            ),
-                            KeyedSubtree(
-                              key: _nameFieldKey,
-                              child: TextField(
-                                key: const Key('bank_card_name_input'),
-                                controller: _nameController,
-                                enabled: !_busy,
-                                maxLength: maxBankCardNameLength,
-                                onChanged: (_) => setState(() {
-                                  _nameError = null;
-                                  _error = null;
-                                }),
-                                decoration: InputDecoration(
-                                  labelText: '银行与卡片名称（如：招商银行储蓄卡）',
-                                  errorText: _nameError,
-                                ),
-                              ),
-                            ),
-                            Builder(
-                              builder: (context) {
-                                final theme = Theme.of(context);
-                                final cardVisual = resolveBankCardVisual(
-                                  cardColorMeta: _encodedCardColorMeta(),
-                                  cardName: _nameController.text.trim(),
-                                  cardType: _cardType,
-                                );
-                                final String? visualSubtitle;
-                                if (cardVisual.isInstitutionMatched) {
-                                  visualSubtitle =
-                                      '${cardVisual.visual.label}（已按名称自动关联）';
-                                } else if (cardVisual.manualIconKey != null) {
-                                  visualSubtitle = cardVisual.visual.label;
-                                } else if (cardVisual.visual.label == '银行卡' ||
-                                    cardVisual.visual.label == '信用卡') {
-                                  visualSubtitle = null;
-                                } else {
-                                  visualSubtitle = cardVisual.visual.label;
-                                }
-                                return Material(
-                                  color: tallyNestedSurfaceColor(
-                                    theme.colorScheme,
-                                  ),
-                                  elevation: 0,
-                                  surfaceTintColor: Colors.transparent,
-                                  borderRadius: BorderRadius.circular(
-                                    kTallyNestedRadius,
-                                  ),
-                                  clipBehavior: Clip.antiAlias,
-                                  child: InkWell(
-                                    key: const Key(
-                                      'bank_card_icon_picker_trigger',
-                                    ),
-                                    borderRadius: BorderRadius.circular(
-                                      kTallyNestedRadius,
-                                    ),
-                                    onTap: _busy ? null : _pickCardIcon,
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 12,
-                                        vertical: 10,
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          BankCardIconAvatar(
-                                            cardColorMeta:
-                                                _encodedCardColorMeta(),
-                                            cardName: _nameController.text
-                                                .trim(),
-                                            cardType: _cardType,
-                                            size: 38,
+                                    segments: const [
+                                      ButtonSegment<int>(
+                                        value: BankCardType.debit,
+                                        label: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: Text(
+                                            '储蓄卡',
+                                            key: Key('bank_card_type_0'),
+                                            maxLines: 1,
+                                            softWrap: false,
                                           ),
-                                          const SizedBox(width: 12),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                Text(
-                                                  '银行行标',
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: theme
-                                                      .textTheme
-                                                      .bodyMedium,
-                                                ),
-                                                if (visualSubtitle != null)
-                                                  Text(
-                                                    visualSubtitle,
-                                                    maxLines: 1,
-                                                    softWrap: false,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: theme
-                                                        .textTheme
-                                                        .bodySmall
-                                                        ?.copyWith(
-                                                          color: theme
-                                                              .colorScheme
-                                                              .onSurfaceVariant,
-                                                        ),
-                                                  ),
-                                              ],
-                                            ),
-                                          ),
-                                          Icon(
-                                            Icons.chevron_right_rounded,
-                                            size: 20,
-                                            color: theme
-                                                .colorScheme
-                                                .onSurfaceVariant,
-                                          ),
-                                        ],
+                                        ),
                                       ),
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-                            KeyedSubtree(
-                              key: _noFieldKey,
-                              child: TextField(
-                                key: const Key('bank_card_no_input'),
-                                controller: _noController,
-                                enabled: !_busy,
-                                keyboardType: TextInputType.number,
-                                inputFormatters: <TextInputFormatter>[
-                                  FilteringTextInputFormatter.allow(
-                                    RegExp(r'[0-9\s\-]'),
-                                  ),
-                                ],
-                                onChanged: (_) => setState(() {
-                                  _noError = null;
-                                  _error = null;
-                                }),
-                                decoration: InputDecoration(
-                                  labelText: '银行卡号',
-                                  hintText: '支持输入或粘贴带空格/连字符的卡号',
-                                  errorText: _noError,
-                                ),
-                              ),
-                            ),
-                            if (groupedPreview.isNotEmpty)
-                              Padding(
-                                padding: const EdgeInsets.only(left: 4),
-                                child: Text(
-                                  groupedPreview,
-                                  key: const Key('editor_grouped_preview'),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.bodySmall
-                                      ?.copyWith(
-                                        color: Theme.of(
-                                          context,
-                                        ).colorScheme.onSurfaceVariant,
-                                        fontFeatures: const <FontFeature>[
-                                          FontFeature.tabularFigures(),
-                                        ],
+                                      ButtonSegment<int>(
+                                        value: BankCardType.credit,
+                                        label: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: Text(
+                                            '信用卡',
+                                            key: Key('bank_card_type_1'),
+                                            maxLines: 1,
+                                            softWrap: false,
+                                          ),
+                                        ),
                                       ),
+                                    ],
+                                    selected: {_cardType},
+                                    onSelectionChanged: _busy
+                                        ? null
+                                        : (s) => setState(
+                                            () => _cardType = s.first,
+                                          ),
+                                  ),
                                 ),
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        TallyFormCard(
-                          title: '归属与备注',
-                          spacing: 12,
-                          children: [
-                            KeyedSubtree(
-                              key: _ownerFieldKey,
-                              child: TextField(
-                                key: const Key('bank_card_owner_input'),
-                                controller: _ownerController,
-                                enabled: !_busy,
-                                maxLength: maxBankCardOwnerLength,
-                                onChanged: (_) {
-                                  if (_ownerError != null || _error != null) {
-                                    setState(() {
-                                      _ownerError = null;
+                                KeyedSubtree(
+                                  key: _nameFieldKey,
+                                  child: TextField(
+                                    key: const Key('bank_card_name_input'),
+                                    controller: _nameController,
+                                    enabled: !_busy,
+                                    maxLength: maxBankCardNameLength,
+                                    onChanged: (_) => setState(() {
+                                      _nameError = null;
                                       _error = null;
-                                    });
-                                  }
-                                },
-                                decoration: InputDecoration(
-                                  labelText: '持卡人（可选）',
-                                  errorText: _ownerError,
+                                    }),
+                                    decoration: InputDecoration(
+                                      labelText: '银行与卡片名称（如：招商银行储蓄卡）',
+                                      errorText: _nameError,
+                                    ),
+                                  ),
                                 ),
-                              ),
-                            ),
-                            TallySelectField<int>(
-                              key: const Key('bank_card_asset_dropdown'),
-                              label: '关联资产账户（可选）',
-                              enabled: !_busy,
-                              value: validAssetId,
-                              options: [
-                                const TallySelectOption<int>(
-                                  value: noRef,
-                                  label: '不关联账户',
+                                Builder(
+                                  builder: (context) {
+                                    final theme = Theme.of(context);
+                                    final cardVisual = resolveBankCardVisual(
+                                      cardColorMeta: _encodedCardColorMeta(),
+                                      cardName: _nameController.text.trim(),
+                                      cardType: _cardType,
+                                    );
+                                    final String? visualSubtitle;
+                                    if (cardVisual.isInstitutionMatched) {
+                                      visualSubtitle =
+                                          '${cardVisual.visual.label}（已按名称自动关联）';
+                                    } else if (cardVisual.manualIconKey !=
+                                        null) {
+                                      visualSubtitle = cardVisual.visual.label;
+                                    } else if (cardVisual.visual.label ==
+                                            '银行卡' ||
+                                        cardVisual.visual.label == '信用卡') {
+                                      visualSubtitle = null;
+                                    } else {
+                                      visualSubtitle = cardVisual.visual.label;
+                                    }
+                                    return Material(
+                                      color: tallyNestedSurfaceColor(
+                                        theme.colorScheme,
+                                      ),
+                                      elevation: 0,
+                                      surfaceTintColor: Colors.transparent,
+                                      borderRadius: BorderRadius.circular(
+                                        kTallyNestedRadius,
+                                      ),
+                                      clipBehavior: Clip.antiAlias,
+                                      child: InkWell(
+                                        key: const Key(
+                                          'bank_card_icon_picker_trigger',
+                                        ),
+                                        borderRadius: BorderRadius.circular(
+                                          kTallyNestedRadius,
+                                        ),
+                                        onTap: _busy ? null : _pickCardIcon,
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 12,
+                                            vertical: 10,
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              BankCardIconAvatar(
+                                                cardColorMeta:
+                                                    _encodedCardColorMeta(),
+                                                cardName: _nameController.text
+                                                    .trim(),
+                                                cardType: _cardType,
+                                                size: 38,
+                                              ),
+                                              const SizedBox(width: 12),
+                                              Expanded(
+                                                child: Column(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Text(
+                                                      '银行行标',
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: theme
+                                                          .textTheme
+                                                          .bodyMedium,
+                                                    ),
+                                                    if (visualSubtitle != null)
+                                                      Text(
+                                                        visualSubtitle,
+                                                        maxLines: 1,
+                                                        softWrap: false,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: theme
+                                                            .textTheme
+                                                            .bodySmall
+                                                            ?.copyWith(
+                                                              color: theme
+                                                                  .colorScheme
+                                                                  .onSurfaceVariant,
+                                                            ),
+                                                      ),
+                                                  ],
+                                                ),
+                                              ),
+                                              Icon(
+                                                Icons.chevron_right_rounded,
+                                                size: 20,
+                                                color: theme
+                                                    .colorScheme
+                                                    .onSurfaceVariant,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
                                 ),
-                                for (final a in assets)
-                                  TallySelectOption<int>(
-                                    value: a.id,
-                                    label: a.name,
+                                KeyedSubtree(
+                                  key: _noFieldKey,
+                                  child: TextField(
+                                    key: const Key('bank_card_no_input'),
+                                    controller: _noController,
+                                    enabled: !_busy,
+                                    keyboardType: TextInputType.number,
+                                    inputFormatters: <TextInputFormatter>[
+                                      FilteringTextInputFormatter.allow(
+                                        RegExp(r'[0-9\s\-]'),
+                                      ),
+                                    ],
+                                    onChanged: (_) => setState(() {
+                                      _noError = null;
+                                      _error = null;
+                                    }),
+                                    decoration: InputDecoration(
+                                      labelText: '银行卡号',
+                                      hintText: '支持输入或粘贴带空格/连字符的卡号',
+                                      errorText: _noError,
+                                    ),
+                                  ),
+                                ),
+                                if (groupedPreview.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 4),
+                                    child: Text(
+                                      groupedPreview,
+                                      key: const Key('editor_grouped_preview'),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall
+                                          ?.copyWith(
+                                            color: Theme.of(
+                                              context,
+                                            ).colorScheme.onSurfaceVariant,
+                                            fontFeatures: const <FontFeature>[
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                    ),
                                   ),
                               ],
-                              onChanged: (v) =>
-                                  setState(() => _cardAssetId = v),
                             ),
-                            KeyedSubtree(
-                              key: _remarkFieldKey,
-                              child: TextField(
-                                key: const Key('bank_card_remark_input'),
-                                controller: _remarkController,
-                                enabled: !_busy,
-                                maxLength: maxBankCardRemarkLength,
-                                maxLines: 2,
-                                onChanged: (_) {
-                                  if (_remarkError != null || _error != null) {
-                                    setState(() {
-                                      _remarkError = null;
-                                      _error = null;
-                                    });
-                                  }
-                                },
-                                decoration: InputDecoration(
-                                  labelText: '开户支行 / 备注（可选）',
-                                  errorText: _remarkError,
+                            const SizedBox(height: 12),
+                            TallyFormCard(
+                              title: '归属与备注',
+                              spacing: 12,
+                              children: [
+                                KeyedSubtree(
+                                  key: _ownerFieldKey,
+                                  child: TextField(
+                                    key: const Key('bank_card_owner_input'),
+                                    controller: _ownerController,
+                                    enabled: !_busy,
+                                    maxLength: maxBankCardOwnerLength,
+                                    onChanged: (_) {
+                                      if (_ownerError != null ||
+                                          _error != null) {
+                                        setState(() {
+                                          _ownerError = null;
+                                          _error = null;
+                                        });
+                                      }
+                                    },
+                                    decoration: InputDecoration(
+                                      labelText: '持卡人（可选）',
+                                      errorText: _ownerError,
+                                    ),
+                                  ),
                                 ),
-                              ),
+                                TallySelectField<int>(
+                                  key: const Key('bank_card_asset_dropdown'),
+                                  label: '关联资产账户（可选）',
+                                  enabled: !_busy,
+                                  value: validAssetId,
+                                  options: [
+                                    const TallySelectOption<int>(
+                                      value: noRef,
+                                      label: '不关联账户',
+                                    ),
+                                    for (final a in assets)
+                                      TallySelectOption<int>(
+                                        value: a.id,
+                                        label: a.name,
+                                      ),
+                                  ],
+                                  onChanged: (v) =>
+                                      setState(() => _cardAssetId = v),
+                                ),
+                                KeyedSubtree(
+                                  key: _remarkFieldKey,
+                                  child: TextField(
+                                    key: const Key('bank_card_remark_input'),
+                                    controller: _remarkController,
+                                    enabled: !_busy,
+                                    maxLength: maxBankCardRemarkLength,
+                                    maxLines: 2,
+                                    onChanged: (_) {
+                                      if (_remarkError != null ||
+                                          _error != null) {
+                                        setState(() {
+                                          _remarkError = null;
+                                          _error = null;
+                                        });
+                                      }
+                                    },
+                                    decoration: InputDecoration(
+                                      labelText: '开户支行 / 备注（可选）',
+                                      errorText: _remarkError,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ),

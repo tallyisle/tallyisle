@@ -313,94 +313,101 @@ class _WishEditorPageState extends ConsumerState<WishEditorPage> {
           ? const EdgeInsets.fromLTRB(20, 12, 20, 16)
           : const EdgeInsets.all(16),
       children: [
-        TallyFormCard(
-          title: '心愿信息',
-          spacing: 12,
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            KeyedSubtree(
-              key: _contentFieldKey,
-              child: TextField(
-                key: const Key('wish_content_input'),
-                controller: _contentCtrl,
-                maxLength: maxWishContentLength,
-                onChanged: (_) {
-                  if (_contentError != null || _error != null) {
-                    setState(() {
-                      _contentError = null;
-                      _error = null;
-                    });
-                  }
-                },
-                decoration: InputDecoration(
-                  labelText: '心愿内容',
-                  hintText: '例如：降噪耳机、海岛旅行',
-                  errorText: _contentError,
+            TallyFormCard(
+              title: '心愿信息',
+              spacing: 12,
+              children: [
+                KeyedSubtree(
+                  key: _contentFieldKey,
+                  child: TextField(
+                    key: const Key('wish_content_input'),
+                    controller: _contentCtrl,
+                    maxLength: maxWishContentLength,
+                    onChanged: (_) {
+                      if (_contentError != null || _error != null) {
+                        setState(() {
+                          _contentError = null;
+                          _error = null;
+                        });
+                      }
+                    },
+                    decoration: InputDecoration(
+                      labelText: '心愿内容',
+                      hintText: '例如：降噪耳机、海岛旅行',
+                      errorText: _contentError,
+                    ),
+                  ),
                 ),
-              ),
+                KeyedSubtree(
+                  key: _amountFieldKey,
+                  child: TextField(
+                    key: const Key('wish_amount_input'),
+                    controller: _amountCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    onChanged: (_) {
+                      if (_amountError != null || _error != null) {
+                        setState(() {
+                          _amountError = null;
+                          _error = null;
+                        });
+                      }
+                    },
+                    decoration: InputDecoration(
+                      labelText: '目标金额（元）',
+                      prefixText: '¥ ',
+                      errorText: _amountError,
+                    ),
+                  ),
+                ),
+              ],
             ),
-            KeyedSubtree(
-              key: _amountFieldKey,
-              child: TextField(
-                key: const Key('wish_amount_input'),
-                controller: _amountCtrl,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
+            const SizedBox(height: 12),
+            TallyFormCard(
+              title: '图标与目标日期',
+              spacing: 12,
+              children: [
+                TallyFormTile(
+                  tileKey: const Key('wish_icon_picker_trigger'),
+                  leading: Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: tallySoftButtonFillColor(theme.colorScheme),
+                      shape: BoxShape.circle,
+                    ),
+                    alignment: Alignment.center,
+                    child: Icon(
+                      wishIconData(_selectedIcon),
+                      size: 18,
+                      color: theme.colorScheme.onPrimaryContainer,
+                    ),
+                  ),
+                  title: '心愿图标',
+                  subtitle: _selectedIconLabel(),
+                  onTap: _pickIcon,
                 ),
-                onChanged: (_) {
-                  if (_amountError != null || _error != null) {
-                    setState(() {
-                      _amountError = null;
-                      _error = null;
-                    });
-                  }
-                },
-                decoration: InputDecoration(
-                  labelText: '目标金额（元）',
-                  prefixText: '¥ ',
-                  errorText: _amountError,
+                TallyDateFormField(
+                  key: const Key('wish_pick_target_date'),
+                  label: '目标日期（可选）',
+                  valueText: _targetDate == null
+                      ? null
+                      : formatDate(_targetDate!),
+                  valueTextKey: const Key('wish_target_date_text'),
+                  placeholder: '未设置',
+                  enabled: !_busy,
+                  onTap: _pickTargetDate,
+                  clearButtonKey: const Key('wish_clear_target_date'),
+                  clearTooltip: '清除目标日期',
+                  onClear: _targetDate == null
+                      ? null
+                      : () => setState(() => _targetDate = null),
                 ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        TallyFormCard(
-          title: '图标与目标日期',
-          spacing: 12,
-          children: [
-            TallyFormTile(
-              tileKey: const Key('wish_icon_picker_trigger'),
-              leading: Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: tallySoftButtonFillColor(theme.colorScheme),
-                  shape: BoxShape.circle,
-                ),
-                alignment: Alignment.center,
-                child: Icon(
-                  wishIconData(_selectedIcon),
-                  size: 18,
-                  color: theme.colorScheme.onPrimaryContainer,
-                ),
-              ),
-              title: '心愿图标',
-              subtitle: _selectedIconLabel(),
-              onTap: _pickIcon,
-            ),
-            TallyDateFormField(
-              key: const Key('wish_pick_target_date'),
-              label: '目标日期（可选）',
-              valueText: _targetDate == null ? null : formatDate(_targetDate!),
-              valueTextKey: const Key('wish_target_date_text'),
-              placeholder: '未设置',
-              enabled: !_busy,
-              onTap: _pickTargetDate,
-              clearButtonKey: const Key('wish_clear_target_date'),
-              clearTooltip: '清除目标日期',
-              onClear: _targetDate == null
-                  ? null
-                  : () => setState(() => _targetDate = null),
+              ],
             ),
           ],
         ),

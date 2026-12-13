@@ -1676,6 +1676,22 @@ class _DetailRow extends StatelessWidget {
 }
 
 Asset? _resolveLinkedDebtAsset(LedgerRecord r, List<Asset> assets) {
+  if (r.type == RecordType.expense || r.type == RecordType.reimbursable) {
+    for (final a in assets) {
+      if (a.type != AssetType.debt || a.subType != AssetType.debtLend) {
+        continue;
+      }
+      try {
+        final info = LoanInfo.parse(a.loanInfo);
+        if (info.isDeposit && info.deductionRecordId == r.recordId) {
+          return a;
+        }
+      } on Failure {
+        continue;
+      }
+    }
+    return null;
+  }
   if (!const {
     RecordType.borrowIn,
     RecordType.lendOut,

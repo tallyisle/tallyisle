@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -2029,6 +2030,107 @@ void main() {
         tester.widget<TextField>(targetField).decoration?.errorText,
         isNull,
       );
+
+      await tester.pumpWidget(const SizedBox());
+      await settle();
+      await closeDb();
+    },
+  );
+
+  testWidgets(
+    'AssetEditorPage masks read-only balance under hiddenAmountAssetIds and creditSharedLimitProvider survives malformed peer JSON',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      var closed = false;
+      Future<void> closeDb() async {
+        if (closed) return;
+        closed = true;
+        await tester.runAsync(db.close);
+      }
+
+      addTearDown(closeDb);
+
+      late final int primaryId;
+      await tester.runAsync(() async {
+        final ledger = LedgerService(db);
+        primaryId = await ledger.createAsset(
+          commandId: 'cmd-ro-mask-primary',
+          name: '招行主卡',
+          type: AssetType.credit,
+          limit: Money.parse('30000.00'),
+          initial: -Money.parse('2468.50'),
+          creditInfo:
+              (CreditInfo()
+                    ..billDay = 10
+                    ..repaymentDay = 28)
+                  .encode(),
+        );
+        final corruptPeerId = await ledger.createAsset(
+          commandId: 'cmd-ro-mask-peer',
+          name: '异常附属卡',
+          type: AssetType.credit,
+          limit: Money.parse('10000.00'),
+          initial: -Money.parse('500.00'),
+        );
+        await (db.update(
+          db.assets,
+        )..where((t) => t.id.equals(corruptPeerId))).write(
+          const AssetsCompanion(
+            creditInfo: Value('{not-valid-json'),
+            extraInfo: Value('{corrupt-extra'),
+          ),
+        );
+      });
+
+      Future<void> settle() async {
+        await tester.pump();
+        for (var i = 0; i < 8; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump(const Duration(milliseconds: 40));
+        }
+      }
+
+      // 1. AssetDetailPage watches creditSharedLimitProvider: survives malformed peer JSON without error
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: MaterialApp(home: AssetDetailPage(assetId: primaryId)),
+        ),
+      );
+      await settle();
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('30000.00'), findsWidgets);
+
+      // 2. Enable per-account `***` privacy on `primaryId` and open AssetEditorPage
+      await tester.runAsync(() async {
+        await db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: prefKeyAssetListDisplayPrefs,
+                value: AssetListDisplayPrefs.defaults
+                    .copyWith(hiddenAmountAssetIds: <int>{primaryId})
+                    .encode(),
+              ),
+            );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: MaterialApp(home: AssetEditorPage(assetId: primaryId)),
+        ),
+      );
+      await settle();
+
+      final roBalance = find.byKey(const Key('asset-readonly-balance'));
+      expect(roBalance, findsOneWidget);
+      expect(tester.widget<Text>(roBalance).data, '***');
+      expect(find.text('-2468.50'), findsNothing);
 
       await tester.pumpWidget(const SizedBox());
       await settle();

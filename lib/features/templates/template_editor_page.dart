@@ -390,217 +390,233 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                           ? const EdgeInsets.fromLTRB(20, 12, 20, 16)
                           : const EdgeInsets.all(16),
                       children: [
-                        TallyFormCard(
-                          title: '基本设置',
-                          spacing: 12,
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            _buildTypeGrid(context),
-                            KeyedSubtree(
-                              key: _nameFieldKey,
-                              child: TextField(
-                                key: const Key('template_name_input'),
-                                controller: _nameController,
-                                enabled: !_busy,
-                                maxLength: maxTemplateNameLength,
-                                onChanged: (_) {
-                                  if (_nameError != null || _error != null) {
-                                    setState(() {
-                                      _nameError = null;
-                                      _error = null;
-                                    });
-                                  }
-                                },
-                                decoration: InputDecoration(
-                                  labelText: '模板名称（可选，如：早餐地铁）',
-                                  errorText: _nameError,
-                                ),
-                              ),
-                            ),
-                            if (books.isNotEmpty && effectiveBookId != null)
-                              TallySelectField<int>(
-                                key: const Key('template_book_dropdown'),
-                                label: '所属账本',
-                                enabled: !_busy,
-                                value: effectiveBookId,
-                                options: [
-                                  for (final b in books)
-                                    TallySelectOption<int>(
-                                      value: b.id,
-                                      label: b.name,
-                                    ),
-                                ],
-                                onChanged: (v) {
-                                  setState(() {
-                                    _bookId = v;
-                                    _categoryId = null;
-                                    _categoryError = null;
-                                    _error = null;
-                                  });
-                                },
-                              ),
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                            TallyFormCard(
+                              title: '基本设置',
+                              spacing: 12,
                               children: [
-                                Expanded(
-                                  child: KeyedSubtree(
-                                    key: _amountFieldKey,
-                                    child: TextField(
-                                      key: const Key('template_amount_input'),
-                                      controller: _amountController,
-                                      enabled: !_busy,
-                                      keyboardType:
-                                          const TextInputType.numberWithOptions(
-                                            decimal: true,
-                                          ),
-                                      inputFormatters: _decimalFormatters,
-                                      onChanged: (_) {
-                                        if (_amountError != null ||
-                                            _error != null) {
-                                          setState(() {
-                                            _amountError = null;
-                                            _error = null;
-                                          });
-                                        }
-                                      },
-                                      decoration: InputDecoration(
-                                        labelText: '预设金额',
-                                        prefixText: '$enteredCurr ',
-                                        errorText: _amountError,
-                                      ),
+                                _buildTypeGrid(context),
+                                KeyedSubtree(
+                                  key: _nameFieldKey,
+                                  child: TextField(
+                                    key: const Key('template_name_input'),
+                                    controller: _nameController,
+                                    enabled: !_busy,
+                                    maxLength: maxTemplateNameLength,
+                                    onChanged: (_) {
+                                      if (_nameError != null ||
+                                          _error != null) {
+                                        setState(() {
+                                          _nameError = null;
+                                          _error = null;
+                                        });
+                                      }
+                                    },
+                                    decoration: InputDecoration(
+                                      labelText: '模板名称（可选，如：早餐地铁）',
+                                      errorText: _nameError,
                                     ),
                                   ),
                                 ),
-                                if (_type != RecordType.transfer &&
-                                    currencies.length > 1) ...[
-                                  const SizedBox(width: 8),
-                                  SizedBox(
-                                    width: 120,
-                                    child: TallySelectField<String>(
-                                      key: const Key(
-                                        'template_currency_dropdown',
-                                      ),
-                                      label: '币种',
-                                      enabled: !_busy,
-                                      value:
-                                          currencies.any(
-                                            (c) => c.code == enteredCurr,
-                                          )
-                                          ? enteredCurr
-                                          : currencies.first.code,
-                                      options: [
-                                        for (final c in currencies)
-                                          TallySelectOption<String>(
-                                            value: c.code,
-                                            label: c.code,
+                                if (books.isNotEmpty && effectiveBookId != null)
+                                  TallySelectField<int>(
+                                    key: const Key('template_book_dropdown'),
+                                    label: '所属账本',
+                                    enabled: !_busy,
+                                    value: effectiveBookId,
+                                    options: [
+                                      for (final b in books)
+                                        TallySelectOption<int>(
+                                          value: b.id,
+                                          label: b.name,
+                                        ),
+                                    ],
+                                    onChanged: (v) {
+                                      setState(() {
+                                        _bookId = v;
+                                        _categoryId = null;
+                                        _categoryError = null;
+                                        _error = null;
+                                      });
+                                    },
+                                  ),
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(
+                                      child: KeyedSubtree(
+                                        key: _amountFieldKey,
+                                        child: TextField(
+                                          key: const Key(
+                                            'template_amount_input',
                                           ),
-                                      ],
-                                      onChanged: (v) =>
-                                          setState(() => _sourceCurrency = v),
+                                          controller: _amountController,
+                                          enabled: !_busy,
+                                          keyboardType:
+                                              const TextInputType.numberWithOptions(
+                                                decimal: true,
+                                              ),
+                                          inputFormatters: _decimalFormatters,
+                                          onChanged: (_) {
+                                            if (_amountError != null ||
+                                                _error != null) {
+                                              setState(() {
+                                                _amountError = null;
+                                                _error = null;
+                                              });
+                                            }
+                                          },
+                                          decoration: InputDecoration(
+                                            labelText: '预设金额',
+                                            prefixText: '$enteredCurr ',
+                                            errorText: _amountError,
+                                          ),
+                                        ),
+                                      ),
                                     ),
+                                    if (_type != RecordType.transfer &&
+                                        currencies.length > 1) ...[
+                                      const SizedBox(width: 8),
+                                      SizedBox(
+                                        width: 120,
+                                        child: TallySelectField<String>(
+                                          key: const Key(
+                                            'template_currency_dropdown',
+                                          ),
+                                          label: '币种',
+                                          enabled: !_busy,
+                                          value:
+                                              currencies.any(
+                                                (c) => c.code == enteredCurr,
+                                              )
+                                              ? enteredCurr
+                                              : currencies.first.code,
+                                          options: [
+                                            for (final c in currencies)
+                                              TallySelectOption<String>(
+                                                value: c.code,
+                                                label: c.code,
+                                              ),
+                                          ],
+                                          onChanged: (v) => setState(
+                                            () => _sourceCurrency = v,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            TallyFormCard(
+                              title: _type == RecordType.transfer
+                                  ? '转账账户与手续费'
+                                  : '分类与账户',
+                              children: [
+                                if (_type == RecordType.transfer)
+                                  ..._buildTransferFields(allAssets, assets)
+                                else
+                                  ..._buildCategoryAndAssetFields(
+                                    categories,
+                                    allAssets,
+                                    assets,
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            TallyFormCard(
+                              title: '备注与选项',
+                              children: [
+                                TextField(
+                                  key: const Key('template_remark_input'),
+                                  controller: _remarkController,
+                                  enabled: !_busy,
+                                  maxLength: 200,
+                                  onChanged: (_) => setState(() {}),
+                                  decoration: const InputDecoration(
+                                    labelText: '预设备注',
+                                  ),
+                                ),
+                                if (_type != RecordType.transfer)
+                                  FrequentRemarkChips(
+                                    categoryId: _categoryId ?? noRef,
+                                    selectedRemark: _remarkController.text,
+                                    enabled: !_busy,
+                                    onSelectRemark: (text) => setState(() {
+                                      _remarkController.text = text;
+                                    }),
+                                  ),
+                                const SizedBox(height: 8),
+                                SwitchListTile(
+                                  key: const Key('template_autosave_tile'),
+                                  contentPadding: EdgeInsets.zero,
+                                  title: const Text('点击模板直接生成账单（秒记）'),
+                                  subtitle: const Text(
+                                    '开启后点击快捷模板立即入账；关闭则仅预填记账表单',
+                                  ),
+                                  value: _autoSave,
+                                  onChanged: _busy
+                                      ? null
+                                      : (v) => setState(() {
+                                          _autoSave = v;
+                                          if (!v) {
+                                            _amountError = null;
+                                            _categoryError = null;
+                                            _fromAssetError = null;
+                                            _toAssetError = null;
+                                          }
+                                          _error = null;
+                                        }),
+                                ),
+                                if (_type != RecordType.transfer) ...[
+                                  SwitchListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    title: const Text('不计入收支'),
+                                    value: _excludeExIn,
+                                    onChanged: _busy
+                                        ? null
+                                        : (v) =>
+                                              setState(() => _excludeExIn = v),
+                                  ),
+                                  SwitchListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    title: const Text('不计入预算'),
+                                    value: _excludeBudget,
+                                    onChanged: _busy
+                                        ? null
+                                        : (v) => setState(
+                                            () => _excludeBudget = v,
+                                          ),
+                                  ),
+                                ],
+                                if (tags.isNotEmpty) ...[
+                                  const SizedBox(height: 8),
+                                  TallyMultiSelectField<String>(
+                                    key: const Key('template_tags_picker'),
+                                    label: '标签',
+                                    placeholder: '不选标签',
+                                    enabled: !_busy,
+                                    values: _selectedTagIds,
+                                    options: [
+                                      for (final t in tags)
+                                        TallySelectOption<String>(
+                                          value: t.tagId,
+                                          label: '#${t.name}',
+                                          searchKeywords: t.name,
+                                          optionKey: Key(
+                                            'template_tag_${t.tagId}',
+                                          ),
+                                        ),
+                                    ],
+                                    onChanged: (next) =>
+                                        setState(() => _selectedTagIds = next),
                                   ),
                                 ],
                               ],
                             ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        TallyFormCard(
-                          title: _type == RecordType.transfer
-                              ? '转账账户与手续费'
-                              : '分类与账户',
-                          children: [
-                            if (_type == RecordType.transfer)
-                              ..._buildTransferFields(allAssets, assets)
-                            else
-                              ..._buildCategoryAndAssetFields(
-                                categories,
-                                allAssets,
-                                assets,
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        TallyFormCard(
-                          title: '备注与选项',
-                          children: [
-                            TextField(
-                              key: const Key('template_remark_input'),
-                              controller: _remarkController,
-                              enabled: !_busy,
-                              maxLength: 200,
-                              onChanged: (_) => setState(() {}),
-                              decoration: const InputDecoration(
-                                labelText: '预设备注',
-                              ),
-                            ),
-                            if (_type != RecordType.transfer)
-                              FrequentRemarkChips(
-                                categoryId: _categoryId ?? noRef,
-                                selectedRemark: _remarkController.text,
-                                enabled: !_busy,
-                                onSelectRemark: (text) => setState(() {
-                                  _remarkController.text = text;
-                                }),
-                              ),
-                            const SizedBox(height: 8),
-                            SwitchListTile(
-                              key: const Key('template_autosave_tile'),
-                              contentPadding: EdgeInsets.zero,
-                              title: const Text('点击模板直接生成账单（秒记）'),
-                              subtitle: const Text('开启后点击快捷模板立即入账；关闭则仅预填记账表单'),
-                              value: _autoSave,
-                              onChanged: _busy
-                                  ? null
-                                  : (v) => setState(() {
-                                      _autoSave = v;
-                                      if (!v) {
-                                        _amountError = null;
-                                        _categoryError = null;
-                                        _fromAssetError = null;
-                                        _toAssetError = null;
-                                      }
-                                      _error = null;
-                                    }),
-                            ),
-                            if (_type != RecordType.transfer) ...[
-                              SwitchListTile(
-                                contentPadding: EdgeInsets.zero,
-                                title: const Text('不计入收支'),
-                                value: _excludeExIn,
-                                onChanged: _busy
-                                    ? null
-                                    : (v) => setState(() => _excludeExIn = v),
-                              ),
-                              SwitchListTile(
-                                contentPadding: EdgeInsets.zero,
-                                title: const Text('不计入预算'),
-                                value: _excludeBudget,
-                                onChanged: _busy
-                                    ? null
-                                    : (v) => setState(() => _excludeBudget = v),
-                              ),
-                            ],
-                            if (tags.isNotEmpty) ...[
-                              const SizedBox(height: 8),
-                              TallyMultiSelectField<String>(
-                                key: const Key('template_tags_picker'),
-                                label: '标签',
-                                placeholder: '不选标签',
-                                enabled: !_busy,
-                                values: _selectedTagIds,
-                                options: [
-                                  for (final t in tags)
-                                    TallySelectOption<String>(
-                                      value: t.tagId,
-                                      label: '#${t.name}',
-                                      searchKeywords: t.name,
-                                      optionKey: Key('template_tag_${t.tagId}'),
-                                    ),
-                                ],
-                                onChanged: (next) =>
-                                    setState(() => _selectedTagIds = next),
-                              ),
-                            ],
                           ],
                         ),
                       ],

@@ -511,382 +511,421 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
                           ? const EdgeInsets.fromLTRB(16, 12, 16, 16)
                           : const EdgeInsets.all(16),
                       children: [
-                        TallyFormCard(
-                          title: '基本信息',
-                          spacing: 12,
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            KeyedSubtree(
-                              key: _nameFieldKey,
-                              child: TextField(
-                                key: const Key('installment_name_input'),
-                                controller: _nameCtrl,
-                                enabled: !_busy,
-                                maxLength: 50,
-                                onChanged: (_) {
-                                  if (_nameError != null || _error != null) {
-                                    setState(() {
-                                      _nameError = null;
-                                      _error = null;
-                                    });
-                                  }
-                                },
-                                decoration: InputDecoration(
-                                  labelText: '分期名称',
-                                  hintText: '例如：笔记本电脑、账单分期',
-                                  errorText: _nameError,
-                                ),
-                              ),
-                            ),
-                            if (!_isEditing) ...[
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Expanded(
-                                    flex: 3,
-                                    child: KeyedSubtree(
-                                      key: _principalFieldKey,
-                                      child: TextField(
-                                        key: const Key(
-                                          'installment_principal_input',
-                                        ),
-                                        controller: _principalCtrl,
-                                        enabled: !_busy,
-                                        keyboardType:
-                                            const TextInputType.numberWithOptions(
-                                              decimal: true,
-                                            ),
-                                        inputFormatters: amountInputFormatters,
-                                        onChanged: (_) => setState(() {
-                                          _principalError = null;
+                            TallyFormCard(
+                              title: '基本信息',
+                              spacing: 12,
+                              children: [
+                                KeyedSubtree(
+                                  key: _nameFieldKey,
+                                  child: TextField(
+                                    key: const Key('installment_name_input'),
+                                    controller: _nameCtrl,
+                                    enabled: !_busy,
+                                    maxLength: 50,
+                                    onChanged: (_) {
+                                      if (_nameError != null ||
+                                          _error != null) {
+                                        setState(() {
+                                          _nameError = null;
                                           _error = null;
-                                        }),
-                                        decoration: InputDecoration(
-                                          labelText: '分期总本金',
-                                          prefixText: currInputPrefix,
-                                          errorText: _principalError,
-                                        ),
-                                      ),
+                                        });
+                                      }
+                                    },
+                                    decoration: InputDecoration(
+                                      labelText: '分期名称',
+                                      hintText: '例如：笔记本电脑、账单分期',
+                                      errorText: _nameError,
                                     ),
                                   ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    flex: 2,
-                                    child: KeyedSubtree(
-                                      key: _periodsFieldKey,
-                                      child: TextField(
-                                        key: const Key(
-                                          'installment_periods_input',
+                                ),
+                                if (!_isEditing) ...[
+                                  Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Expanded(
+                                        flex: 3,
+                                        child: KeyedSubtree(
+                                          key: _principalFieldKey,
+                                          child: TextField(
+                                            key: const Key(
+                                              'installment_principal_input',
+                                            ),
+                                            controller: _principalCtrl,
+                                            enabled: !_busy,
+                                            keyboardType:
+                                                const TextInputType.numberWithOptions(
+                                                  decimal: true,
+                                                ),
+                                            inputFormatters:
+                                                amountInputFormatters,
+                                            onChanged: (_) => setState(() {
+                                              _principalError = null;
+                                              _error = null;
+                                            }),
+                                            decoration: InputDecoration(
+                                              labelText: '分期总本金',
+                                              prefixText: currInputPrefix,
+                                              errorText: _principalError,
+                                            ),
+                                          ),
                                         ),
-                                        controller: _periodsCtrl,
-                                        enabled: !_busy,
-                                        keyboardType: TextInputType.number,
-                                        inputFormatters: [
-                                          FilteringTextInputFormatter
-                                              .digitsOnly,
-                                        ],
-                                        onChanged: (_) => setState(() {
-                                          _periodsError = null;
-                                          _error = null;
-                                        }),
-                                        decoration: InputDecoration(
-                                          labelText: '分期期数',
-                                          suffixText: '期',
-                                          errorText: _periodsError,
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        flex: 2,
+                                        child: KeyedSubtree(
+                                          key: _periodsFieldKey,
+                                          child: TextField(
+                                            key: const Key(
+                                              'installment_periods_input',
+                                            ),
+                                            controller: _periodsCtrl,
+                                            enabled: !_busy,
+                                            keyboardType: TextInputType.number,
+                                            inputFormatters: [
+                                              FilteringTextInputFormatter
+                                                  .digitsOnly,
+                                            ],
+                                            onChanged: (_) => setState(() {
+                                              _periodsError = null;
+                                              _error = null;
+                                            }),
+                                            decoration: InputDecoration(
+                                              labelText: '分期期数',
+                                              suffixText: '期',
+                                              errorText: _periodsError,
+                                            ),
+                                          ),
                                         ),
+                                      ),
+                                    ],
+                                  ),
+                                  KeyedSubtree(
+                                    key: _chargeFieldKey,
+                                    child: TextField(
+                                      key: const Key(
+                                        'installment_charge_input',
+                                      ),
+                                      controller: _chargeCtrl,
+                                      enabled: !_busy,
+                                      keyboardType:
+                                          const TextInputType.numberWithOptions(
+                                            decimal: true,
+                                          ),
+                                      inputFormatters: amountInputFormatters,
+                                      onChanged: (_) => setState(() {
+                                        _chargeError = null;
+                                        _error = null;
+                                      }),
+                                      decoration: InputDecoration(
+                                        labelText: '总手续费（选填）',
+                                        hintText: '0.00',
+                                        prefixText: currInputPrefix,
+                                        errorText: _chargeError,
                                       ),
                                     ),
                                   ),
                                 ],
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            if (_isEditing && _editingRow != null) ...[
+                              _ReadonlyScheduleSummaryCard(
+                                installment: _editingRow!,
+                                assets: allAssets,
                               ),
-                              KeyedSubtree(
-                                key: _chargeFieldKey,
-                                child: TextField(
-                                  key: const Key('installment_charge_input'),
-                                  controller: _chargeCtrl,
-                                  enabled: !_busy,
-                                  keyboardType:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                      ),
-                                  inputFormatters: amountInputFormatters,
-                                  onChanged: (_) => setState(() {
-                                    _chargeError = null;
-                                    _error = null;
-                                  }),
-                                  decoration: InputDecoration(
-                                    labelText: '总手续费（选填）',
-                                    hintText: '0.00',
-                                    prefixText: currInputPrefix,
-                                    errorText: _chargeError,
+                              const SizedBox(height: 12),
+                            ] else if (!_isEditing) ...[
+                              TallyFormCard(
+                                title: '分期规则与扣款',
+                                spacing: 12,
+                                children: [
+                                  TallySelectField<int>(
+                                    key: const Key(
+                                      'installment_charge_way_dropdown',
+                                    ),
+                                    label: '手续费收取方式',
+                                    value: _chargeWay,
+                                    enabled: !_busy,
+                                    options: [
+                                      for (final way in [
+                                        InstallmentChargeWay.firstPeriod,
+                                        InstallmentChargeWay.perPeriod,
+                                        InstallmentChargeWay.lastPeriod,
+                                      ])
+                                        TallySelectOption(
+                                          value: way,
+                                          label: InstallmentChargeWay.labelOf(
+                                            way,
+                                          ),
+                                        ),
+                                    ],
+                                    onChanged: (v) =>
+                                        setState(() => _chargeWay = v),
                                   ),
+                                  TallySelectField<int>(
+                                    key: const Key(
+                                      'installment_cal_way_dropdown',
+                                    ),
+                                    label: '每期金额取舍方式',
+                                    value: _calWay,
+                                    enabled: !_busy,
+                                    options: [
+                                      for (final way in [
+                                        InstallmentCalWay.halfUp2,
+                                        InstallmentCalWay.floor2,
+                                        InstallmentCalWay.halfUp0,
+                                        InstallmentCalWay.floor0,
+                                      ])
+                                        TallySelectOption(
+                                          value: way,
+                                          label: InstallmentCalWay.labelOf(way),
+                                        ),
+                                    ],
+                                    onChanged: (v) =>
+                                        setState(() => _calWay = v),
+                                  ),
+                                  TallySelectField<int>(
+                                    key: const Key(
+                                      'installment_remainder_dropdown',
+                                    ),
+                                    label: '除不尽余数归属',
+                                    value: _remainderIn,
+                                    enabled: !_busy,
+                                    options: [
+                                      for (final rem in [
+                                        InstallmentRemainderIn.firstPeriod,
+                                        InstallmentRemainderIn.lastPeriod,
+                                      ])
+                                        TallySelectOption(
+                                          value: rem,
+                                          label: InstallmentRemainderIn.labelOf(
+                                            rem,
+                                          ),
+                                        ),
+                                    ],
+                                    onChanged: (v) =>
+                                        setState(() => _remainderIn = v),
+                                  ),
+                                  KeyedSubtree(
+                                    key: _assetFieldKey,
+                                    child: TallyAccountSelectField(
+                                      key: const Key(
+                                        'installment_asset_dropdown',
+                                      ),
+                                      label: '扣款账户',
+                                      errorText: _assetError,
+                                      assets: usableAssets,
+                                      value:
+                                          usableAssets.any(
+                                            (a) => a.id == _assetId,
+                                          )
+                                          ? _assetId
+                                          : null,
+                                      allowNone: false,
+                                      noneLabel: usableAssets.isEmpty
+                                          ? '暂无可用扣款账户'
+                                          : '请选择扣款账户',
+                                      enabled:
+                                          !_busy && usableAssets.isNotEmpty,
+                                      onChanged: (v) {
+                                        if (v != null) {
+                                          setState(() {
+                                            _assetId = v;
+                                            _assetError = null;
+                                            _error = null;
+                                          });
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                  KeyedSubtree(
+                                    key: _startDateFieldKey,
+                                    child: TallyDateFormField(
+                                      key: const Key(
+                                        'installment_start_date_tile',
+                                      ),
+                                      label: '首期入账日期',
+                                      valueText: _startDate == null
+                                          ? null
+                                          : formatDate(_startDate!),
+                                      placeholder: '请选择首期入账日期',
+                                      errorText: _startDateError,
+                                      enabled: !_busy,
+                                      onTap: _pickStartDate,
+                                    ),
+                                  ),
+                                  if (_startDate != null &&
+                                      !_startDate!.isAfter(_todayLocal()))
+                                    SwitchListTile(
+                                      key: const Key(
+                                        'installment_catchup_now_switch',
+                                      ),
+                                      contentPadding: EdgeInsets.zero,
+                                      title: const Text('已到期期次立即自动入账'),
+                                      subtitle: const Text(
+                                        '开启后保存时自动补记首期及之前已到期账单',
+                                      ),
+                                      value: _catchUpDueNow,
+                                      onChanged: _busy
+                                          ? null
+                                          : (v) => setState(
+                                              () => _catchUpDueNow = v,
+                                            ),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                            ],
+                            TallyFormCard(
+                              title: '账本与分类',
+                              spacing: 12,
+                              children: [
+                                if (books.length > 1)
+                                  TallySelectField<int>(
+                                    key: const Key('installment_book_dropdown'),
+                                    label: '所属账本',
+                                    value: books.any((b) => b.id == _bookId)
+                                        ? _bookId
+                                        : books.first.id,
+                                    enabled: !_busy,
+                                    options: [
+                                      for (final b in books)
+                                        TallySelectOption(
+                                          value: b.id,
+                                          label: b.name,
+                                        ),
+                                    ],
+                                    onChanged: (v) {
+                                      if (v != _bookId) {
+                                        setState(() {
+                                          _bookId = v;
+                                          _catId = noRef;
+                                        });
+                                      }
+                                    },
+                                  ),
+                                TallySelectField<int?>(
+                                  key: const Key(
+                                    'installment_category_dropdown',
+                                  ),
+                                  label: '支出分类',
+                                  value: selectedCatId,
+                                  enabled: !_busy,
+                                  searchable: true,
+                                  options: categoryOptions,
+                                  onChanged: (v) =>
+                                      setState(() => _catId = v ?? noRef),
                                 ),
+                              ],
+                            ),
+                            if (isCreditAsset) ...[
+                              const SizedBox(height: 12),
+                              TallyFormCard(
+                                key: const Key(
+                                  'installment_credit_options_card',
+                                ),
+                                title: '信用额度占用',
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  16,
+                                  16,
+                                  8,
+                                ),
+                                children: [
+                                  SwitchListTile(
+                                    key: const Key('installment_cb_switch'),
+                                    contentPadding: EdgeInsets.zero,
+                                    title: const Text('未入账本金占用信用额度'),
+                                    subtitle: const Text('计入信用卡待还总负债与已用额度'),
+                                    value: _principalCounted,
+                                    onChanged: _busy
+                                        ? null
+                                        : (v) => setState(
+                                            () => _principalCounted = v,
+                                          ),
+                                  ),
+                                  SwitchListTile(
+                                    key: const Key('installment_ci_switch'),
+                                    contentPadding: EdgeInsets.zero,
+                                    title: const Text('未入账手续费占用信用额度'),
+                                    subtitle: const Text('开启后未入账手续费一并计入待还负债'),
+                                    value: _interestCounted,
+                                    onChanged: _busy
+                                        ? null
+                                        : (v) => setState(
+                                            () => _interestCounted = v,
+                                          ),
+                                  ),
+                                ],
                               ),
                             ],
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        if (_isEditing && _editingRow != null) ...[
-                          _ReadonlyScheduleSummaryCard(
-                            installment: _editingRow!,
-                            assets: allAssets,
-                          ),
-                          const SizedBox(height: 12),
-                        ] else if (!_isEditing) ...[
-                          TallyFormCard(
-                            title: '分期规则与扣款',
-                            spacing: 12,
-                            children: [
-                              TallySelectField<int>(
-                                key: const Key(
-                                  'installment_charge_way_dropdown',
-                                ),
-                                label: '手续费收取方式',
-                                value: _chargeWay,
-                                enabled: !_busy,
-                                options: [
-                                  for (final way in [
-                                    InstallmentChargeWay.firstPeriod,
-                                    InstallmentChargeWay.perPeriod,
-                                    InstallmentChargeWay.lastPeriod,
-                                  ])
-                                    TallySelectOption(
-                                      value: way,
-                                      label: InstallmentChargeWay.labelOf(way),
-                                    ),
-                                ],
-                                onChanged: (v) =>
-                                    setState(() => _chargeWay = v),
-                              ),
-                              TallySelectField<int>(
-                                key: const Key('installment_cal_way_dropdown'),
-                                label: '每期金额取舍方式',
-                                value: _calWay,
-                                enabled: !_busy,
-                                options: [
-                                  for (final way in [
-                                    InstallmentCalWay.halfUp2,
-                                    InstallmentCalWay.floor2,
-                                    InstallmentCalWay.halfUp0,
-                                    InstallmentCalWay.floor0,
-                                  ])
-                                    TallySelectOption(
-                                      value: way,
-                                      label: InstallmentCalWay.labelOf(way),
-                                    ),
-                                ],
-                                onChanged: (v) => setState(() => _calWay = v),
-                              ),
-                              TallySelectField<int>(
-                                key: const Key(
-                                  'installment_remainder_dropdown',
-                                ),
-                                label: '除不尽余数归属',
-                                value: _remainderIn,
-                                enabled: !_busy,
-                                options: [
-                                  for (final rem in [
-                                    InstallmentRemainderIn.firstPeriod,
-                                    InstallmentRemainderIn.lastPeriod,
-                                  ])
-                                    TallySelectOption(
-                                      value: rem,
-                                      label: InstallmentRemainderIn.labelOf(
-                                        rem,
-                                      ),
-                                    ),
-                                ],
-                                onChanged: (v) =>
-                                    setState(() => _remainderIn = v),
-                              ),
-                              KeyedSubtree(
-                                key: _assetFieldKey,
-                                child: TallyAccountSelectField(
-                                  key: const Key('installment_asset_dropdown'),
-                                  label: '扣款账户',
-                                  errorText: _assetError,
-                                  assets: usableAssets,
-                                  value:
-                                      usableAssets.any((a) => a.id == _assetId)
-                                      ? _assetId
-                                      : null,
-                                  allowNone: false,
-                                  noneLabel: usableAssets.isEmpty
-                                      ? '暂无可用扣款账户'
-                                      : '请选择扣款账户',
-                                  enabled: !_busy && usableAssets.isNotEmpty,
-                                  onChanged: (v) {
-                                    if (v != null) {
-                                      setState(() {
-                                        _assetId = v;
-                                        _assetError = null;
-                                        _error = null;
-                                      });
-                                    }
-                                  },
-                                ),
-                              ),
-                              KeyedSubtree(
-                                key: _startDateFieldKey,
-                                child: TallyDateFormField(
-                                  key: const Key('installment_start_date_tile'),
-                                  label: '首期入账日期',
-                                  valueText: _startDate == null
-                                      ? null
-                                      : formatDate(_startDate!),
-                                  placeholder: '请选择首期入账日期',
-                                  errorText: _startDateError,
-                                  enabled: !_busy,
-                                  onTap: _pickStartDate,
-                                ),
-                              ),
-                              if (_startDate != null &&
-                                  !_startDate!.isAfter(_todayLocal()))
+                            const SizedBox(height: 12),
+                            TallyFormCard(
+                              title: '统计与标签',
+                              spacing: 8,
+                              children: [
                                 SwitchListTile(
                                   key: const Key(
-                                    'installment_catchup_now_switch',
+                                    'installment_exclude_budget_switch',
                                   ),
                                   contentPadding: EdgeInsets.zero,
-                                  title: const Text('已到期期次立即自动入账'),
-                                  subtitle: const Text('开启后保存时自动补记首期及之前已到期账单'),
-                                  value: _catchUpDueNow,
+                                  title: const Text('不计入预算'),
+                                  value: _excludeBudget,
                                   onChanged: _busy
                                       ? null
                                       : (v) =>
-                                            setState(() => _catchUpDueNow = v),
+                                            setState(() => _excludeBudget = v),
                                 ),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                        ],
-                        TallyFormCard(
-                          title: '账本与分类',
-                          spacing: 12,
-                          children: [
-                            if (books.length > 1)
-                              TallySelectField<int>(
-                                key: const Key('installment_book_dropdown'),
-                                label: '所属账本',
-                                value: books.any((b) => b.id == _bookId)
-                                    ? _bookId
-                                    : books.first.id,
-                                enabled: !_busy,
-                                options: [
-                                  for (final b in books)
-                                    TallySelectOption(
-                                      value: b.id,
-                                      label: b.name,
-                                    ),
+                                SwitchListTile(
+                                  key: const Key(
+                                    'installment_exclude_exin_switch',
+                                  ),
+                                  contentPadding: EdgeInsets.zero,
+                                  title: const Text('不计入收支统计'),
+                                  value: _excludeExIn,
+                                  onChanged: _busy
+                                      ? null
+                                      : (v) => setState(() => _excludeExIn = v),
+                                ),
+                                if (tags.isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  TallyMultiSelectField<String>(
+                                    key: const Key('installment_tags_picker'),
+                                    label: '标签',
+                                    placeholder: '不选标签',
+                                    enabled: !_busy,
+                                    values: _selectedTagIds,
+                                    options: [
+                                      for (final t in tags)
+                                        TallySelectOption<String>(
+                                          value: t.tagId,
+                                          label: '#${t.name}',
+                                          searchKeywords: t.name,
+                                          optionKey: Key(
+                                            'installment_tag_${t.tagId}',
+                                          ),
+                                        ),
+                                    ],
+                                    onChanged: (next) =>
+                                        setState(() => _selectedTagIds = next),
+                                  ),
                                 ],
-                                onChanged: (v) {
-                                  if (v != _bookId) {
-                                    setState(() {
-                                      _bookId = v;
-                                      _catId = noRef;
-                                    });
-                                  }
-                                },
-                              ),
-                            TallySelectField<int?>(
-                              key: const Key('installment_category_dropdown'),
-                              label: '支出分类',
-                              value: selectedCatId,
-                              enabled: !_busy,
-                              searchable: true,
-                              options: categoryOptions,
-                              onChanged: (v) =>
-                                  setState(() => _catId = v ?? noRef),
+                              ],
                             ),
-                          ],
-                        ),
-                        if (isCreditAsset) ...[
-                          const SizedBox(height: 12),
-                          TallyFormCard(
-                            key: const Key('installment_credit_options_card'),
-                            title: '信用额度占用',
-                            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                            children: [
-                              SwitchListTile(
-                                key: const Key('installment_cb_switch'),
-                                contentPadding: EdgeInsets.zero,
-                                title: const Text('未入账本金占用信用额度'),
-                                subtitle: const Text('计入信用卡待还总负债与已用额度'),
-                                value: _principalCounted,
-                                onChanged: _busy
-                                    ? null
-                                    : (v) =>
-                                          setState(() => _principalCounted = v),
-                              ),
-                              SwitchListTile(
-                                key: const Key('installment_ci_switch'),
-                                contentPadding: EdgeInsets.zero,
-                                title: const Text('未入账手续费占用信用额度'),
-                                subtitle: const Text('开启后未入账手续费一并计入待还负债'),
-                                value: _interestCounted,
-                                onChanged: _busy
-                                    ? null
-                                    : (v) =>
-                                          setState(() => _interestCounted = v),
-                              ),
-                            ],
-                          ),
-                        ],
-                        const SizedBox(height: 12),
-                        TallyFormCard(
-                          title: '统计与标签',
-                          spacing: 8,
-                          children: [
-                            SwitchListTile(
-                              key: const Key(
-                                'installment_exclude_budget_switch',
-                              ),
-                              contentPadding: EdgeInsets.zero,
-                              title: const Text('不计入预算'),
-                              value: _excludeBudget,
-                              onChanged: _busy
-                                  ? null
-                                  : (v) => setState(() => _excludeBudget = v),
-                            ),
-                            SwitchListTile(
-                              key: const Key('installment_exclude_exin_switch'),
-                              contentPadding: EdgeInsets.zero,
-                              title: const Text('不计入收支统计'),
-                              value: _excludeExIn,
-                              onChanged: _busy
-                                  ? null
-                                  : (v) => setState(() => _excludeExIn = v),
-                            ),
-                            if (tags.isNotEmpty) ...[
-                              const SizedBox(height: 4),
-                              TallyMultiSelectField<String>(
-                                key: const Key('installment_tags_picker'),
-                                label: '标签',
-                                placeholder: '不选标签',
-                                enabled: !_busy,
-                                values: _selectedTagIds,
-                                options: [
-                                  for (final t in tags)
-                                    TallySelectOption<String>(
-                                      value: t.tagId,
-                                      label: '#${t.name}',
-                                      searchKeywords: t.name,
-                                      optionKey: Key(
-                                        'installment_tag_${t.tagId}',
-                                      ),
-                                    ),
-                                ],
-                                onChanged: (next) =>
-                                    setState(() => _selectedTagIds = next),
+                            if (preview != null && preview.isNotEmpty) ...[
+                              const SizedBox(height: 12),
+                              _SchedulePreviewCard(
+                                schedule: preview,
+                                currencyPrefix: currCompactPrefix,
                               ),
                             ],
                           ],
                         ),
-                        if (preview != null && preview.isNotEmpty) ...[
-                          const SizedBox(height: 12),
-                          _SchedulePreviewCard(
-                            schedule: preview,
-                            currencyPrefix: currCompactPrefix,
-                          ),
-                        ],
                       ],
                     ),
                   ),

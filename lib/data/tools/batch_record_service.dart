@@ -24,6 +24,7 @@ import '../ledger/ledger_service.dart'
         ensureRecordDeletableInLedger,
         factsOf,
         findAdvanceSettlementChildIds,
+        findDepositDeductionHostForRecord,
         findFixedDepositHostForRecord,
         findSavingsPlanIdForRecord,
         handleAdvanceLinksForDeletedRecords,
@@ -259,6 +260,14 @@ final class BatchRecordService {
             }
           }
           for (final r in records) {
+            if (patch.targetAssetId != noRef &&
+                await findDepositDeductionHostForRecord(db, r.recordId) !=
+                    null) {
+              throw const Failure(
+                FailureCode.validation,
+                '押金扣损支出已在交退押金时计入资金账户，不能批量关联账户',
+              );
+            }
             final rel = relationsById[r.recordId]!;
             final slot = batchEditableAssetSlot(
               type: r.type,

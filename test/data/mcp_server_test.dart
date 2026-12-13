@@ -33,6 +33,8 @@ import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/app_lock_rules.dart';
 import 'package:tallyisle/domain/rules/app_settings_rules.dart';
+import 'package:tallyisle/domain/rules/asset_overview.dart'
+    show AssetListDisplayPrefs, prefKeyAssetListDisplayPrefs;
 import 'package:tallyisle/domain/rules/budget_rules.dart';
 import 'package:tallyisle/domain/rules/fixed_deposit.dart';
 import 'package:tallyisle/domain/rules/mcp_rules.dart';
@@ -4592,6 +4594,102 @@ void main() {
       expect(maskedPayload['money_minor'], isNull);
 
       expect((await DataHealthService(db).checkHealth()).isHealthy, isTrue);
+    },
+  );
+
+  test(
+    'MCP query_records masks and filters deposit deduction expense bills linked via loan_info.ded_rid',
+    () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final ledger = LedgerService(db);
+      final debtSvc = DebtService(db);
+
+      final bankId = await ledger.createAsset(
+        commandId: 'mcp-dep-bank',
+        name: '招商储蓄卡',
+        initial: Money.parse('5000.00'),
+      );
+      final expCat =
+          (await (db.select(db.recordCategories)..where(
+                    (c) =>
+                        c.accountBookId.equals(1) &
+                        c.type.equals(RecordType.expense),
+                  ))
+                  .get())
+              .first;
+      final tStart = DateTime(2026, 10, 1, 10, 0).millisecondsSinceEpoch;
+      final depId = await debtSvc.createDebt(
+        commandId: 'mcp-dep-create',
+        subType: AssetType.debtLend,
+        name: '保密租房押金',
+        principal: Money.parse('2000.00'),
+        bookId: 1,
+        startDate: tStart,
+        fundingAssetId: bankId,
+        countedInNetWorth: false,
+        isDeposit: true,
+      );
+      final dedId = await debtSvc.settleDeposit(
+        commandId: 'mcp-dep-settle',
+        debtId: depId,
+        refundPrincipal: Money.parse('1800.00'),
+        operateDate: tStart + 86400000,
+        bookId: 1,
+        fundingAssetId: bankId,
+        recordDiffAsExpense: true,
+        expenseCategoryId: expCat.id,
+        remark: '押金水电扣损',
+      );
+
+      final dispatcher = McpToolDispatcher(db);
+      Future<Map<String, Object?>> callQueryRecords() async {
+        final rpc = await dispatcher.dispatchDecoded(<String, Object?>{
+          'jsonrpc': '2.0',
+          'id': 'dep-get-rec',
+          'method': 'tools/call',
+          'params': const <String, Object?>{
+            'name': 'query_records',
+            'arguments': <String, Object?>{'keyword': '押金水电扣损'},
+          },
+        }, permissionTier: McpPermissionTier.readAppend);
+        return rpc!['result']! as Map<String, Object?>;
+      }
+
+      // 1. Per-account `***` privacy on deposit `depId` masks `dedId` (`asset_id = -1`) in query_records!
+      await db
+          .into(db.preferences)
+          .insertOnConflictUpdate(
+            PreferencesCompanion.insert(
+              key: prefKeyAssetListDisplayPrefs,
+              value: AssetListDisplayPrefs.defaults
+                  .copyWith(hiddenAmountAssetIds: <int>{depId})
+                  .encode(),
+            ),
+          );
+      final maskedRes = await callQueryRecords();
+      expect(maskedRes['isError'], isFalse);
+      final maskedList =
+          (_decodeToolPayload(maskedRes)['records'] as List<Object?>)
+              .cast<Map<String, Object?>>()
+              .where((r) => r['record_id'] == dedId)
+              .toList();
+      expect(maskedList, hasLength(1));
+      expect(maskedList.single['money_decimal'], '***');
+      expect(maskedList.single['money_minor'], isNull);
+
+      // 2. Hiding deposit `depId` (`status = AssetStatus.hidden`) excludes `dedId` from query_records!
+      await (db.update(db.assets)..where((t) => t.id.equals(depId))).write(
+        const AssetsCompanion(status: Value(AssetStatus.hidden)),
+      );
+      final hiddenRes = await callQueryRecords();
+      expect(hiddenRes['isError'], isFalse);
+      final hiddenList =
+          (_decodeToolPayload(hiddenRes)['records'] as List<Object?>)
+              .cast<Map<String, Object?>>()
+              .where((r) => r['record_id'] == dedId)
+              .toList();
+      expect(hiddenList, isEmpty);
     },
   );
 }

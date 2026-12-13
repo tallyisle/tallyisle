@@ -1301,6 +1301,7 @@ final class CsvExcelService {
             db.records,
           )..where((t) => t.recordId.isIn(chunk))).go();
         }
+        await _stripDeletedDepositDeductionLinks(allIds.toSet());
         await syncAffectedInstallmentCreditInfoAfterDelete(
           db,
           allRowsToReverse,
@@ -1340,6 +1341,26 @@ final class CsvExcelService {
 
     if (postCommitAttachmentsToClean.isNotEmpty) {
       await _deleteUnreferencedBatchAttachments(postCommitAttachmentsToClean);
+    }
+  }
+
+  Future<void> _stripDeletedDepositDeductionLinks(
+    Set<String> deletedRecordIds,
+  ) async {
+    if (deletedRecordIds.isEmpty) return;
+    final debtAssets = await (db.select(
+      db.assets,
+    )..where((t) => t.type.equals(AssetType.debt))).get();
+    for (final debt in debtAssets) {
+      final stripped = stripDeletedDeductionRecordsFromLoanInfoRaw(
+        debt.loanInfo,
+        deletedRecordIds,
+      );
+      if (stripped != null) {
+        await (db.update(db.assets)..where((t) => t.id.equals(debt.id))).write(
+          AssetsCompanion(loanInfo: Value(stripped)),
+        );
+      }
     }
   }
 

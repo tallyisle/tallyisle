@@ -472,151 +472,156 @@ class _SpecialBudgetEditorPageState
           ? const EdgeInsets.fromLTRB(20, 12, 20, 16)
           : const EdgeInsets.all(16),
       children: [
-        TallyFormCard(
-          title: '基本信息与周期',
-          spacing: 12,
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            KeyedSubtree(
-              key: _nameFieldKey,
-              child: TextField(
-                key: const Key('special_budget_name_input'),
-                controller: _nameCtrl,
-                enabled: !_busy,
-                onChanged: (_) {
-                  if (_nameError != null || _error != null) {
-                    setState(() {
-                      _nameError = null;
-                      _error = null;
-                    });
-                  }
-                },
-                decoration: InputDecoration(
-                  labelText: '专项名称',
-                  hintText: '例如：旅行、装修、备婚',
-                  errorText: _nameError,
-                ),
-              ),
-            ),
-            KeyedSubtree(
-              key: _amountFieldKey,
-              child: TextField(
-                key: const Key('special_budget_amount_input'),
-                controller: _amountCtrl,
-                enabled: !_busy,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                onChanged: (_) {
-                  if (_amountError != null || _error != null) {
-                    setState(() {
-                      _amountError = null;
-                      _error = null;
-                    });
-                  }
-                },
-                decoration: InputDecoration(
-                  labelText: '预算金额',
-                  prefixText: '¥ ',
-                  errorText: _amountError,
-                ),
-              ),
-            ),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            TallyFormCard(
+              title: '基本信息与周期',
+              spacing: 12,
               children: [
-                Expanded(
-                  child: KeyedSubtree(
-                    key: _startDateFieldKey,
-                    child: TallyDateFormField(
-                      key: const Key('special_budget_start_date_field'),
-                      label: '开始日期',
-                      valueText: _startDate,
-                      placeholder: '请选择',
-                      errorText: _startDateError,
-                      enabled: !_busy,
-                      onTap: () => _pickDate(isStart: true),
+                KeyedSubtree(
+                  key: _nameFieldKey,
+                  child: TextField(
+                    key: const Key('special_budget_name_input'),
+                    controller: _nameCtrl,
+                    enabled: !_busy,
+                    onChanged: (_) {
+                      if (_nameError != null || _error != null) {
+                        setState(() {
+                          _nameError = null;
+                          _error = null;
+                        });
+                      }
+                    },
+                    decoration: InputDecoration(
+                      labelText: '专项名称',
+                      hintText: '例如：旅行、装修、备婚',
+                      errorText: _nameError,
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: KeyedSubtree(
-                    key: _endDateFieldKey,
-                    child: TallyDateFormField(
-                      key: const Key('special_budget_end_date_field'),
-                      label: '截止日期（可选）',
-                      valueText: _endDate,
-                      placeholder: '不限',
-                      errorText: _endDateError,
-                      enabled: !_busy,
-                      onTap: () => _pickDate(isStart: false),
-                      clearButtonKey: const Key(
-                        'clear_special_budget_end_date',
-                      ),
-                      clearTooltip: '清除截止日期',
-                      onClear: _endDate == null
-                          ? null
-                          : () => setState(() {
-                              _endDate = null;
-                              _endDateError = null;
-                              _error = null;
-                            }),
+                KeyedSubtree(
+                  key: _amountFieldKey,
+                  child: TextField(
+                    key: const Key('special_budget_amount_input'),
+                    controller: _amountCtrl,
+                    enabled: !_busy,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    onChanged: (_) {
+                      if (_amountError != null || _error != null) {
+                        setState(() {
+                          _amountError = null;
+                          _error = null;
+                        });
+                      }
+                    },
+                    decoration: InputDecoration(
+                      labelText: '预算金额',
+                      prefixText: '¥ ',
+                      errorText: _amountError,
                     ),
                   ),
+                ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: KeyedSubtree(
+                        key: _startDateFieldKey,
+                        child: TallyDateFormField(
+                          key: const Key('special_budget_start_date_field'),
+                          label: '开始日期',
+                          valueText: _startDate,
+                          placeholder: '请选择',
+                          errorText: _startDateError,
+                          enabled: !_busy,
+                          onTap: () => _pickDate(isStart: true),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: KeyedSubtree(
+                        key: _endDateFieldKey,
+                        child: TallyDateFormField(
+                          key: const Key('special_budget_end_date_field'),
+                          label: '截止日期（可选）',
+                          valueText: _endDate,
+                          placeholder: '不限',
+                          errorText: _endDateError,
+                          enabled: !_busy,
+                          onTap: () => _pickDate(isStart: false),
+                          clearButtonKey: const Key(
+                            'clear_special_budget_end_date',
+                          ),
+                          clearTooltip: '清除截止日期',
+                          onClear: _endDate == null
+                              ? null
+                              : () => setState(() {
+                                  _endDate = null;
+                                  _endDateError = null;
+                                  _error = null;
+                                }),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        TallyFormCard(
-          title: '统计范围与备注',
-          spacing: 12,
-          children: [
-            TallyMultiSelectField<int>(
-              key: const Key('special_budget_categories_field'),
-              label: '支出分类',
-              placeholder: '全部分类',
-              searchHintText: '搜索分类…',
-              enabled: !_busy,
-              options: categoryOptions,
-              values: effectiveSelectedCats,
-              onChanged: (picked) =>
-                  setState(() => _selectedCatIds = Set<int>.of(picked)),
-            ),
-            TallyMultiSelectField<String>(
-              key: const Key('special_budget_tags_field'),
-              label: '关联标签',
-              placeholder: '不限标签',
-              searchHintText: '搜索标签…',
-              enabled: !_busy,
-              options: tagOptions,
-              values: _selectedTagIds,
-              onChanged: (picked) =>
-                  setState(() => _selectedTagIds = Set<String>.of(picked)),
-            ),
-            TextField(
-              key: const Key('special_budget_remark_input'),
-              controller: _remarkCtrl,
-              enabled: !_busy,
-              maxLines: 2,
-              decoration: const InputDecoration(labelText: '备注（可选）'),
-            ),
-            if (_editing)
-              Material(
-                color: tallyNestedSurfaceColor(scheme),
-                borderRadius: BorderRadius.circular(kTallyNestedRadius),
-                clipBehavior: Clip.antiAlias,
-                child: TallySwitchRow(
-                  switchKey: const Key('special_budget_archived_switch'),
-                  title: '归档此专项预算',
-                  value: _archived,
+            const SizedBox(height: 12),
+            TallyFormCard(
+              title: '统计范围与备注',
+              spacing: 12,
+              children: [
+                TallyMultiSelectField<int>(
+                  key: const Key('special_budget_categories_field'),
+                  label: '支出分类',
+                  placeholder: '全部分类',
+                  searchHintText: '搜索分类…',
                   enabled: !_busy,
-                  onChanged: _busy
-                      ? null
-                      : (val) => setState(() => _archived = val),
+                  options: categoryOptions,
+                  values: effectiveSelectedCats,
+                  onChanged: (picked) =>
+                      setState(() => _selectedCatIds = Set<int>.of(picked)),
                 ),
-              ),
+                TallyMultiSelectField<String>(
+                  key: const Key('special_budget_tags_field'),
+                  label: '关联标签',
+                  placeholder: '不限标签',
+                  searchHintText: '搜索标签…',
+                  enabled: !_busy,
+                  options: tagOptions,
+                  values: _selectedTagIds,
+                  onChanged: (picked) =>
+                      setState(() => _selectedTagIds = Set<String>.of(picked)),
+                ),
+                TextField(
+                  key: const Key('special_budget_remark_input'),
+                  controller: _remarkCtrl,
+                  enabled: !_busy,
+                  maxLines: 2,
+                  decoration: const InputDecoration(labelText: '备注（可选）'),
+                ),
+                if (_editing)
+                  Material(
+                    color: tallyNestedSurfaceColor(scheme),
+                    borderRadius: BorderRadius.circular(kTallyNestedRadius),
+                    clipBehavior: Clip.antiAlias,
+                    child: TallySwitchRow(
+                      switchKey: const Key('special_budget_archived_switch'),
+                      title: '归档此专项预算',
+                      value: _archived,
+                      enabled: !_busy,
+                      onChanged: _busy
+                          ? null
+                          : (val) => setState(() => _archived = val),
+                    ),
+                  ),
+              ],
+            ),
           ],
         ),
       ],

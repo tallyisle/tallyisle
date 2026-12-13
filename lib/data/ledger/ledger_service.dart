@@ -262,6 +262,9 @@ final class LedgerService {
           );
         }
       }
+      final depositDeductionHost = old == null
+          ? null
+          : await findDepositDeductionHostForRecord(db, old.recordId);
       final oldFee = old == null ? null : await _feeChild(old.recordId);
 
       // Discount applies to expense, income & transfer/credit-repayment bills.
@@ -290,6 +293,52 @@ final class LedgerService {
       final canonicalToAssetId = draft.type == RecordType.transfer
           ? draft.toAssetId
           : noRef;
+
+      if (depositDeductionHost != null && old != null) {
+        if (draft.type != RecordType.expense &&
+            draft.type != RecordType.reimbursable) {
+          throw const Failure(FailureCode.validation, '押金扣损账单仅支持记为支出或报销垫付');
+        }
+        if (canonicalAssetId != noRef ||
+            canonicalFromAssetId != noRef ||
+            canonicalToAssetId != noRef) {
+          throw const Failure(
+            FailureCode.validation,
+            '押金扣损支出已在交退押金时计入资金账户，不能再关联账户，以免重复扣减余额',
+          );
+        }
+        if (effectiveDiscountMinor != null) {
+          throw const Failure(
+            FailureCode.validation,
+            '押金扣损账单不支持填写优惠或修改扣损金额，请前往押金详情重新开启后再结算',
+          );
+        }
+        final oldDedSnap = RecordExtra.parse(old.extraInfo).currency;
+        final newDedSnap = draft.extra.currency;
+        final expectedDedSourceMinor =
+            depositDeductionHost.deductionMinor ??
+            ((oldDedSnap != null &&
+                    oldDedSnap.isValid &&
+                    normalizeCurrency(oldDedSnap.sourceCode) ==
+                        depositDeductionHost.debtCurrency)
+                ? oldDedSnap.sourceGross
+                : old.moneyMinor);
+        final bool sameDeductionAmount;
+        if (newDedSnap != null && newDedSnap.isValid) {
+          sameDeductionAmount =
+              normalizeCurrency(newDedSnap.sourceCode) ==
+                  depositDeductionHost.debtCurrency &&
+              newDedSnap.sourceGross == expectedDedSourceMinor;
+        } else {
+          sameDeductionAmount = draft.money.storageMinor == old.moneyMinor;
+        }
+        if (!sameDeductionAmount) {
+          throw const Failure(
+            FailureCode.validation,
+            '押金扣损账单不支持直接修改扣损金额，请前往押金详情重新开启后再结算',
+          );
+        }
+      }
 
       // Guard edits to parent bills that already have linked refunds or
       // reimbursements (docs/modules/core-ledger-flow.md R3..R6).
@@ -415,6 +464,15 @@ final class LedgerService {
               effectiveExtra.currency = oldSnap;
             }
           }
+        }
+      }
+      if (old != null &&
+          depositDeductionHost != null &&
+          effectiveExtra.currency == null &&
+          draft.money.storageMinor == old.moneyMinor) {
+        final oldDedSnap = RecordExtra.parse(old.extraInfo).currency;
+        if (oldDedSnap != null && oldDedSnap.isValid) {
+          effectiveExtra.currency = oldDedSnap;
         }
       }
       if (effectiveExtra.currency == null &&
@@ -3114,6 +3172,50 @@ Future<FixedDepositRecordHost?> findFixedDepositHostForRecord(
             depositRemark: item.remark,
           );
         }
+      }
+    } on Failure {
+      continue;
+    }
+  }
+  return null;
+}
+
+/// Metadata for a settled deposit item referencing a deduction expense bill via
+/// `loan_info.ded_rid` (`docs/modules/debt.md` R6).
+typedef DepositDeductionRecordHost = ({
+  int debtId,
+  String debtName,
+  String debtCurrency,
+  BigInt? deductionMinor,
+});
+
+/// Returns the owning deposit debt item when [recordId] is referenced by
+/// `asset.loan_info.ded_rid`.
+Future<DepositDeductionRecordHost?> findDepositDeductionHostForRecord(
+  AppDatabase db,
+  String recordId,
+) async {
+  final trimmed = recordId.trim();
+  if (trimmed.isEmpty) return null;
+  final rows = await db
+      .customSelect(
+        'SELECT id, name, currency, loan_info FROM asset '
+        'WHERE type = ? AND loan_info IS NOT NULL '
+        "AND TRIM(loan_info) != ''",
+        variables: [Variable.withInt(AssetType.debt)],
+      )
+      .get();
+  for (final row in rows) {
+    try {
+      final info = LoanInfo.parse(row.read<String?>('loan_info'));
+      if (info.deductionRecordId == trimmed) {
+        return (
+          debtId: row.read<int>('id'),
+          debtName: row.read<String>('name'),
+          debtCurrency:
+              normalizeCurrency(row.read<String?>('currency')) ?? baseCurrency,
+          deductionMinor: info.deductionMinor,
+        );
       }
     } on Failure {
       continue;

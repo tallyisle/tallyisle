@@ -22,7 +22,7 @@ import '../../domain/rules/budget_rules.dart';
 import '../../domain/rules/category_stats.dart';
 import '../../domain/rules/currency_rates.dart'
     show baseCurrency, billSnapshot, transferSnapshot;
-import '../../domain/rules/debt_rules.dart' show isDebtVisibleInBook;
+import '../../domain/rules/debt_rules.dart' show LoanInfo, isDebtVisibleInBook;
 import '../../domain/rules/income_expense.dart';
 import '../../domain/rules/mcp_rules.dart';
 import '../../domain/rules/periodic_records.dart' show PeriodState, PeriodType;
@@ -7053,6 +7053,47 @@ final class McpToolDispatcher {
     for (final oid in advanceOriginIds) {
       final advChildren = await findAdvanceSettlementChildIds(db, oid);
       out.addAll(advChildren);
+    }
+    final debtRows = await db
+        .customSelect(
+          'SELECT loan_info FROM asset WHERE type = ? AND id IN ($ph) '
+          "AND loan_info IS NOT NULL AND TRIM(loan_info) != ''",
+          variables: [
+            Variable.withInt(AssetType.debt),
+            for (final aid in sortedAssetIds) Variable.withInt(aid),
+          ],
+        )
+        .get();
+    final dedIds = <String>{};
+    for (final dRow in debtRows) {
+      try {
+        final dedRid = LoanInfo.parse(
+          dRow.read<String?>('loan_info'),
+        ).deductionRecordId;
+        if (dedRid != null && dedRid.isNotEmpty) {
+          dedIds.add(dedRid);
+          out.add(dedRid);
+        }
+      } on Failure {}
+    }
+    if (dedIds.isNotEmpty) {
+      final dedRecRows = await (db.select(
+        db.records,
+      )..where((t) => t.recordId.isIn(dedIds))).get();
+      for (final dedRec in dedRecRows) {
+        final rawRel = dedRec.relInfo;
+        if (rawRel == null || rawRel.isEmpty) continue;
+        try {
+          final rel = RecordRelations.parse(rawRel);
+          for (final c in rel.refunds?.children ?? const <LinkedBill>[]) {
+            if (c.billId.trim().isNotEmpty) out.add(c.billId.trim());
+          }
+          for (final c
+              in rel.reimbursements?.children ?? const <LinkedBill>[]) {
+            if (c.billId.trim().isNotEmpty) out.add(c.billId.trim());
+          }
+        } on Failure {}
+      }
     }
     for (final pid in transferParentIds) {
       final feeChild = await _queries.feeChildOf(pid);

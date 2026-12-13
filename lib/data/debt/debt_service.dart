@@ -114,7 +114,8 @@ final class DebtService {
       }
       final trimmedName = _validateDebtName(name, isDeposit: isDeposit);
       _validatePositiveMoney(principal, isDeposit ? '押金金额须大于 0' : '本金金额须大于 0');
-      _validateDates(startDate, endDate, isDeposit: isDeposit);
+      final effectiveEndDate = _alignSameDayEndDate(startDate, endDate);
+      _validateDates(startDate, effectiveEndDate, isDeposit: isDeposit);
       final trimmedRemark = _normalizeRemark(remark);
 
       final resolvedBooks = _resolveBookIds(bookId, bookIds);
@@ -146,7 +147,7 @@ final class DebtService {
       final initialInfo = LoanInfo(
         schemaVersion: 2,
         startDate: startDate,
-        endDate: endDate,
+        endDate: effectiveEndDate,
         totalDebtMoneyMinor: principal.storageMinor,
         manualSettled: false,
         positionsUpdatedAtMs: now,
@@ -257,7 +258,7 @@ final class DebtService {
       final trimmedRemark = _normalizeRemark(remark);
 
       final nextStart = startDate ?? info.startDate;
-      final nextEnd = endDate ?? info.endDate;
+      final nextEnd = _alignSameDayEndDate(nextStart, endDate ?? info.endDate);
       _validateDates(nextStart, nextEnd, isDeposit: info.isDeposit);
 
       final updatedInfo = info.copyWith(
@@ -626,6 +627,19 @@ final class DebtService {
               normalizeCurrency(oldSnap.sourceCode) == effectiveDebtCurr)
           ? oldSnap.sourceGross
           : old.moneyMinor;
+      if (old.type != RecordType.debtInterest &&
+          amount.storageMinor != oldSourceMinor &&
+          debt.status == AssetStatus.settled) {
+        final existingInfo = LoanInfo.parse(debt.loanInfo);
+        if (existingInfo.isDeposit &&
+            (existingInfo.deductionRecordId != null ||
+                existingInfo.deductionMinor != null)) {
+          throw const Failure(
+            FailureCode.validation,
+            '该押金已按扣损支出结清，请先重新开启后再修改本金金额',
+          );
+        }
+      }
       final oldDiscMinor =
           (old.discountMinor != null && old.discountMinor! > BigInt.zero)
           ? old.discountMinor!
@@ -766,6 +780,12 @@ final class DebtService {
             if (sameDay) {
               syncedStartDate = operateDate;
               syncedEndDate = operateDate;
+            } else {
+              _validateDates(
+                operateDate,
+                currentInfo.endDate,
+                isDeposit: currentInfo.isDeposit,
+              );
             }
           }
         }
@@ -805,6 +825,19 @@ final class DebtService {
   }) => _command(commandId, ['debt-delete-record-v1', recordId], () async {
     final old = await _requireDebtRecord(recordId);
     final debt = await _findAssociatedDebtOrNull(old);
+    if (debt != null &&
+        old.type != RecordType.debtInterest &&
+        debt.status == AssetStatus.settled) {
+      final existingInfo = LoanInfo.parse(debt.loanInfo);
+      if (existingInfo.isDeposit &&
+          (existingInfo.deductionRecordId != null ||
+              existingInfo.deductionMinor != null)) {
+        throw const Failure(
+          FailureCode.validation,
+          '该押金已按扣损支出结清，请先重新开启后再删除本金流水',
+        );
+      }
+    }
 
     await _applyNet(netEffects(before: [factsOf(old)]));
     await (db.delete(
@@ -1540,6 +1573,24 @@ final class DebtService {
     if (m.units > _maxAmountMinor) {
       throw const Failure(FailureCode.validation, '金额不能超过 88888888888.00');
     }
+  }
+
+  int _alignSameDayEndDate(int startDate, int endDate) {
+    if (endDate == noRef || endDate >= startDate) return endDate;
+    final startDt = DateTime.fromMillisecondsSinceEpoch(startDate);
+    final endDt = DateTime.fromMillisecondsSinceEpoch(endDate);
+    final isMidnightEnd =
+        endDt.hour == 0 &&
+        endDt.minute == 0 &&
+        endDt.second == 0 &&
+        endDt.millisecond == 0;
+    if (isMidnightEnd &&
+        startDt.year == endDt.year &&
+        startDt.month == endDt.month &&
+        startDt.day == endDt.day) {
+      return startDate;
+    }
+    return endDate;
   }
 
   void _validateDates(int startDate, int endDate, {bool isDeposit = false}) {

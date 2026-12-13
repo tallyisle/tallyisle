@@ -499,6 +499,17 @@ DataHealthReport evaluateDataHealth({
   final recordsById = <String, HealthRecordRow>{
     for (final r in records) r.recordId: r,
   };
+  final depositAssetIdByDeductionRecordId = <String, int>{};
+  for (final a in sortedAssets) {
+    if (a.type != AssetType.debt) continue;
+    if (a.loanInfo == null || a.loanInfo!.trim().isEmpty) continue;
+    try {
+      final dedRid = LoanInfo.parse(a.loanInfo).deductionRecordId;
+      if (dedRid != null) {
+        depositAssetIdByDeductionRecordId[dedRid] = a.id;
+      }
+    } catch (_) {}
+  }
 
   final issues = <DataHealthIssue>[];
   final ordinaryRepairs = <OrdinaryBalanceRepairPatch>[];
@@ -692,9 +703,21 @@ DataHealthReport evaluateDataHealth({
           r.toAssetId != r.fromAssetId)
         r.toAssetId,
     ];
+    final directDepositHost = depositAssetIdByDeductionRecordId[r.recordId];
+    if (directDepositHost != null &&
+        !recordRelatedAssetIds.contains(directDepositHost)) {
+      recordRelatedAssetIds.add(directDepositHost);
+    }
     void addLinkedRecordAssets(String? targetId) {
       if (targetId == null || targetId.trim().isEmpty) return;
-      final target = recordsById[targetId.trim()];
+      final trimmedTarget = targetId.trim();
+      final linkedDepositHost =
+          depositAssetIdByDeductionRecordId[trimmedTarget];
+      if (linkedDepositHost != null &&
+          !recordRelatedAssetIds.contains(linkedDepositHost)) {
+        recordRelatedAssetIds.add(linkedDepositHost);
+      }
+      final target = recordsById[trimmedTarget];
       if (target == null) return;
       for (final aid in <int>[
         target.assetId,
@@ -1325,6 +1348,21 @@ DataHealthReport evaluateDataHealth({
         continue;
       }
 
+      if (currentLoanInfo.isDeposit && asset.subType != AssetType.debtLend) {
+        issues.add(
+          DataHealthIssue(
+            kind: DataHealthIssueKind.malformedJson,
+            severity: DataHealthSeverity.error,
+            title: '押金项目「${asset.name}」借贷方向无效',
+            description:
+                'asset(id=${asset.id}).sub_type=${asset.subType}，押金项目（loan_info.dep=true）须为 99（借出）。',
+            repairable: false,
+            assetId: asset.id,
+          ),
+        );
+        continue;
+      }
+
       final principalRecords = [...?debtRecordsByAssetId[asset.id]]
         ..sort((a, b) {
           final t = a.recordTime.compareTo(b.recordTime);
@@ -1359,8 +1397,29 @@ DataHealthReport evaluateDataHealth({
 
       final balanceDrifted = asset.balanceMinor != recomputed.balanceMinor;
       final statusDrifted = asset.status != recomputed.status;
+      final rawDedRid = recomputed.loanInfo.deductionRecordId;
+      final hasDanglingDeduction =
+          rawDedRid != null && !recordsById.containsKey(rawDedRid);
+      final sanitizedLoanInfo = hasDanglingDeduction
+          ? recomputed.loanInfo.copyWith(clearDeduction: true)
+          : recomputed.loanInfo;
+      final canRepair = !taintedAssetIds.contains(asset.id);
+      if (hasDanglingDeduction) {
+        issues.add(
+          DataHealthIssue(
+            kind: DataHealthIssueKind.brokenRelationLink,
+            severity: DataHealthSeverity.warning,
+            title: '押金项目「${asset.name}」扣损支出账单断链',
+            description:
+                'asset(id=${asset.id}).loan_info.ded_rid 指向不存在的支出账单 $rawDedRid，安全修复将清理该失效关联。',
+            repairable: canRepair,
+            assetId: asset.id,
+            recordId: rawDedRid,
+            currency: curr,
+          ),
+        );
+      }
       if (balanceDrifted || statusDrifted) {
-        final canRepair = !taintedAssetIds.contains(asset.id);
         issues.add(
           DataHealthIssue(
             kind: DataHealthIssueKind.debtPrincipalDrift,
@@ -1376,20 +1435,21 @@ DataHealthReport evaluateDataHealth({
             currency: curr,
           ),
         );
-        if (canRepair) {
-          debtRepairs.add(
-            DebtPrincipalRepairPatch(
-              assetId: asset.id,
-              assetName: asset.name,
-              previousBalanceMinor: asset.balanceMinor,
-              expectedBalanceMinor: recomputed.balanceMinor,
-              previousStatus: asset.status,
-              expectedStatus: recomputed.status,
-              encodedLoanInfo: recomputed.loanInfo.encode(),
-              currency: curr,
-            ),
-          );
-        }
+      }
+      if (canRepair &&
+          (balanceDrifted || statusDrifted || hasDanglingDeduction)) {
+        debtRepairs.add(
+          DebtPrincipalRepairPatch(
+            assetId: asset.id,
+            assetName: asset.name,
+            previousBalanceMinor: asset.balanceMinor,
+            expectedBalanceMinor: recomputed.balanceMinor,
+            previousStatus: asset.status,
+            expectedStatus: recomputed.status,
+            encodedLoanInfo: sanitizedLoanInfo.encode(),
+            currency: curr,
+          ),
+        );
       }
       continue;
     }

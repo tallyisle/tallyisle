@@ -28,6 +28,7 @@ import 'package:tallyisle/features/common/tally_form_fields.dart';
 import 'package:tallyisle/features/currencies/currencies_page.dart';
 import 'package:tallyisle/features/notes/note_trash_page.dart';
 import 'package:tallyisle/features/notes/notes_page.dart';
+import 'package:tallyisle/features/periodic/periodic_editor_page.dart';
 import 'package:tallyisle/features/reminder/reminder_providers.dart';
 import 'package:tallyisle/features/templates/templates_page.dart';
 import 'package:tallyisle/features/wishes/wishes_page.dart';
@@ -1151,6 +1152,61 @@ void main() {
             );
           }
         }
+      },
+    );
+
+    testWidgets(
+      'PeriodicEditorPage ListView single-Column body mounts below-the-fold Card 2 fields on 360x640 @ 1.35x so scrollToFirstFormError scrolls down from top',
+      (tester) async {
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+          tester.platformDispatcher.clearTextScaleFactorTestValue();
+        });
+        tester.view.physicalSize = const Size(360, 640);
+        tester.view.devicePixelRatio = 1.0;
+        tester.platformDispatcher.textScaleFactorTestValue = 1.35;
+
+        final db = AppDatabase(NativeDatabase.memory());
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [databaseProvider.overrideWith((ref) async => db)],
+            child: MaterialApp(
+              theme: _guardTheme(Brightness.light, isDesktop: false),
+              home: const PeriodicEditorPage(),
+            ),
+          ),
+        );
+        await _settle(tester);
+
+        // Fill valid amount in Card 1, then clear below-the-fold frequency in Card 2
+        await tester.enterText(
+          find.byKey(const Key('periodic_amount_input')),
+          '88.00',
+        );
+        await tester.pump();
+        final freqField = find.byKey(const Key('periodic_frequency_input'));
+        await tester.enterText(freqField, '');
+        await tester.pump();
+
+        // Jump back to top (`pixels == 0.0`) so Card 2 is completely below the 640px fold
+        final scrollable = tester.state<ScrollableState>(
+          find.byType(Scrollable).first,
+        );
+        scrollable.position.jumpTo(0.0);
+        await tester.pump();
+        expect(scrollable.position.pixels, 0.0);
+
+        await tester.tap(find.byKey(const Key('save_periodic_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('periodic_form_error')), findsOneWidget);
+        expect(scrollable.position.pixels, greaterThan(0.0));
+
+        await tester.pumpWidget(const SizedBox());
+        await _settle(tester);
+        await tester.runAsync(() => db.close());
       },
     );
   });

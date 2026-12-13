@@ -1203,9 +1203,21 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
                                           ),
                                           const SizedBox(width: 12),
                                           Text(
-                                            formatMinor(
-                                              original?.balanceMinor ??
-                                                  BigInt.zero,
+                                            (hideGlobal ||
+                                                    currentOriginal?.status ==
+                                                        AssetStatus.hidden ||
+                                                    (widget.assetId != null &&
+                                                        hiddenAssetIds.contains(
+                                                          widget.assetId,
+                                                        )))
+                                                ? '***'
+                                                : formatMinor(
+                                                    currentOriginal
+                                                            ?.balanceMinor ??
+                                                        BigInt.zero,
+                                                  ),
+                                            key: const Key(
+                                              'asset-readonly-balance',
                                             ),
                                             maxLines: 1,
                                             softWrap: false,

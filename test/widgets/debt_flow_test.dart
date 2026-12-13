@@ -1407,4 +1407,63 @@ void main() {
       await db.close();
     },
   );
+
+  testWidgets(
+    'RecordDetailPage on deposit deduction expense bill shows 查看所属押金 jump button while keeping 编辑 and 删除 active',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final ledger = LedgerService(db);
+      final debtSvc = DebtService(db);
+
+      final bankId = await ledger.createAsset(
+        commandId: 'dep-rec-detail-bank',
+        name: '招商储蓄卡',
+        initial: Money.parse('6000.00'),
+      );
+      final expCat = (await db.select(db.recordCategories).get()).firstWhere(
+        (c) => c.accountBookId == 1 && c.type == RecordType.expense,
+      );
+      final tStart = DateTime(2026, 11, 1, 9, 0).millisecondsSinceEpoch;
+      final depId = await debtSvc.createDebt(
+        commandId: 'dep-rec-detail-create',
+        subType: AssetType.debtLend,
+        name: '长租公寓押金',
+        principal: Money.parse('3000.00'),
+        bookId: 1,
+        startDate: tStart,
+        fundingAssetId: bankId,
+        countedInNetWorth: false,
+        isDeposit: true,
+      );
+      final dedId = await debtSvc.settleDeposit(
+        commandId: 'dep-rec-detail-settle',
+        debtId: depId,
+        refundPrincipal: Money.parse('2700.00'),
+        operateDate: tStart + 86400000,
+        bookId: 1,
+        fundingAssetId: bankId,
+        recordDiffAsExpense: true,
+        expenseCategoryId: expCat.id,
+        remark: '退租保洁扣损',
+      );
+
+      await tester.pumpWidget(buildApp(RecordDetailPage(recordId: dedId), db));
+      await settle(tester);
+
+      expect(find.byKey(const Key('view-debt-project')), findsOneWidget);
+      expect(find.text('查看所属押金'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('delete')),
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.byKey(const Key('edit')), findsOneWidget);
+      expect(find.byKey(const Key('delete')), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await db.close();
+    },
+  );
 }

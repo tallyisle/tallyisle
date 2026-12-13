@@ -660,170 +660,187 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
                           ? const EdgeInsets.fromLTRB(16, 12, 16, 16)
                           : const EdgeInsets.all(16),
                       children: [
-                        TallyFormCard(
-                          title: '账单信息',
-                          spacing: 12,
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            SizedBox(
-                              width: double.infinity,
-                              child: SegmentedButton<int>(
-                                showSelectedIcon: false,
-                                segments: const [
-                                  ButtonSegment<int>(
-                                    value: RecordType.expense,
-                                    label: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        '支出',
-                                        key: Key('periodic_type_0'),
-                                        maxLines: 1,
-                                        softWrap: false,
+                            TallyFormCard(
+                              title: '账单信息',
+                              spacing: 12,
+                              children: [
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: SegmentedButton<int>(
+                                    showSelectedIcon: false,
+                                    segments: const [
+                                      ButtonSegment<int>(
+                                        value: RecordType.expense,
+                                        label: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: Text(
+                                            '支出',
+                                            key: Key('periodic_type_0'),
+                                            maxLines: 1,
+                                            softWrap: false,
+                                          ),
+                                        ),
                                       ),
-                                    ),
-                                  ),
-                                  ButtonSegment<int>(
-                                    value: RecordType.income,
-                                    label: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        '收入',
-                                        key: Key('periodic_type_1'),
-                                        maxLines: 1,
-                                        softWrap: false,
+                                      ButtonSegment<int>(
+                                        value: RecordType.income,
+                                        label: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: Text(
+                                            '收入',
+                                            key: Key('periodic_type_1'),
+                                            maxLines: 1,
+                                            softWrap: false,
+                                          ),
+                                        ),
                                       ),
-                                    ),
-                                  ),
-                                  ButtonSegment<int>(
-                                    value: RecordType.transfer,
-                                    label: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        '转账',
-                                        key: Key('periodic_type_2'),
-                                        maxLines: 1,
-                                        softWrap: false,
+                                      ButtonSegment<int>(
+                                        value: RecordType.transfer,
+                                        label: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: Text(
+                                            '转账',
+                                            key: Key('periodic_type_2'),
+                                            maxLines: 1,
+                                            softWrap: false,
+                                          ),
+                                        ),
                                       ),
-                                    ),
+                                    ],
+                                    selected: {_recordType},
+                                    onSelectionChanged: _busy
+                                        ? null
+                                        : (s) => setState(() {
+                                            _recordType = s.first;
+                                            _categoryId = null;
+                                            _categoryError = null;
+                                            _fromAssetError = null;
+                                            _toAssetError = null;
+                                            _feeError = null;
+                                            _error = null;
+                                          }),
                                   ),
-                                ],
-                                selected: {_recordType},
-                                onSelectionChanged: _busy
-                                    ? null
-                                    : (s) => setState(() {
-                                        _recordType = s.first;
-                                        _categoryId = null;
-                                        _categoryError = null;
-                                        _fromAssetError = null;
-                                        _toAssetError = null;
-                                        _feeError = null;
-                                        _error = null;
-                                      }),
-                              ),
-                            ),
-                            KeyedSubtree(
-                              key: _amountFieldKey,
-                              child: TextField(
-                                key: const Key('periodic_amount_input'),
-                                controller: _amountCtrl,
-                                enabled: !_busy,
-                                keyboardType:
-                                    const TextInputType.numberWithOptions(
-                                      decimal: true,
-                                    ),
-                                inputFormatters: _amountFormatters,
-                                onChanged: (_) {
-                                  if (_amountError != null || _error != null) {
-                                    setState(() {
-                                      _amountError = null;
-                                      _error = null;
-                                    });
-                                  }
-                                },
-                                style: Theme.of(
-                                  context,
-                                ).textTheme.headlineSmall,
-                                decoration: InputDecoration(
-                                  labelText: '每期金额',
-                                  prefixText: '${_currencyPrefix(allAssets)} ',
-                                  errorText: _amountError,
                                 ),
-                              ),
-                            ),
-                            if (_recordType == RecordType.transfer)
-                              ..._buildTransferSection(allAssets, activeAssets)
-                            else
-                              ..._buildCategoryAndAssetSection(
-                                categories,
-                                allAssets,
-                                activeAssets,
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        TallyFormCard(
-                          title: '重复周期',
-                          spacing: 12,
-                          children: _buildCycleSection(),
-                        ),
-                        const SizedBox(height: 12),
-                        TallyFormCard(
-                          title: '起止与时间',
-                          spacing: 12,
-                          children: _buildScheduleBoundsSection(),
-                        ),
-                        const SizedBox(height: 12),
-                        TallyFormCard(
-                          title: '备注与统计',
-                          spacing: 8,
-                          children: [
-                            TextField(
-                              key: const Key('periodic_remark_input'),
-                              controller: _remarkCtrl,
-                              enabled: !_busy,
-                              maxLength: 200,
-                              decoration: const InputDecoration(
-                                labelText: '备注',
-                              ),
-                            ),
-                            SwitchListTile(
-                              key: const Key('periodic_exclude_exin_switch'),
-                              contentPadding: EdgeInsets.zero,
-                              title: const Text('不计入收支'),
-                              value: _excludeExIn,
-                              onChanged: _busy
-                                  ? null
-                                  : (v) => setState(() => _excludeExIn = v),
-                            ),
-                            SwitchListTile(
-                              key: const Key('periodic_exclude_budget_switch'),
-                              contentPadding: EdgeInsets.zero,
-                              title: const Text('不计入预算'),
-                              value: _excludeBudget,
-                              onChanged: _busy
-                                  ? null
-                                  : (v) => setState(() => _excludeBudget = v),
-                            ),
-                            if (tags.isNotEmpty) ...[
-                              const SizedBox(height: 4),
-                              TallyMultiSelectField<String>(
-                                key: const Key('periodic_tags_picker'),
-                                label: '标签',
-                                placeholder: '不选标签',
-                                enabled: !_busy,
-                                values: _selectedTagIds,
-                                options: [
-                                  for (final t in tags)
-                                    TallySelectOption<String>(
-                                      value: t.tagId,
-                                      label: '#${t.name}',
-                                      searchKeywords: t.name,
-                                      optionKey: Key('periodic_tag_${t.name}'),
+                                KeyedSubtree(
+                                  key: _amountFieldKey,
+                                  child: TextField(
+                                    key: const Key('periodic_amount_input'),
+                                    controller: _amountCtrl,
+                                    enabled: !_busy,
+                                    keyboardType:
+                                        const TextInputType.numberWithOptions(
+                                          decimal: true,
+                                        ),
+                                    inputFormatters: _amountFormatters,
+                                    onChanged: (_) {
+                                      if (_amountError != null ||
+                                          _error != null) {
+                                        setState(() {
+                                          _amountError = null;
+                                          _error = null;
+                                        });
+                                      }
+                                    },
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.headlineSmall,
+                                    decoration: InputDecoration(
+                                      labelText: '每期金额',
+                                      prefixText:
+                                          '${_currencyPrefix(allAssets)} ',
+                                      errorText: _amountError,
                                     ),
+                                  ),
+                                ),
+                                if (_recordType == RecordType.transfer)
+                                  ..._buildTransferSection(
+                                    allAssets,
+                                    activeAssets,
+                                  )
+                                else
+                                  ..._buildCategoryAndAssetSection(
+                                    categories,
+                                    allAssets,
+                                    activeAssets,
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            TallyFormCard(
+                              title: '重复周期',
+                              spacing: 12,
+                              children: _buildCycleSection(),
+                            ),
+                            const SizedBox(height: 12),
+                            TallyFormCard(
+                              title: '起止与时间',
+                              spacing: 12,
+                              children: _buildScheduleBoundsSection(),
+                            ),
+                            const SizedBox(height: 12),
+                            TallyFormCard(
+                              title: '备注与统计',
+                              spacing: 8,
+                              children: [
+                                TextField(
+                                  key: const Key('periodic_remark_input'),
+                                  controller: _remarkCtrl,
+                                  enabled: !_busy,
+                                  maxLength: 200,
+                                  decoration: const InputDecoration(
+                                    labelText: '备注',
+                                  ),
+                                ),
+                                SwitchListTile(
+                                  key: const Key(
+                                    'periodic_exclude_exin_switch',
+                                  ),
+                                  contentPadding: EdgeInsets.zero,
+                                  title: const Text('不计入收支'),
+                                  value: _excludeExIn,
+                                  onChanged: _busy
+                                      ? null
+                                      : (v) => setState(() => _excludeExIn = v),
+                                ),
+                                SwitchListTile(
+                                  key: const Key(
+                                    'periodic_exclude_budget_switch',
+                                  ),
+                                  contentPadding: EdgeInsets.zero,
+                                  title: const Text('不计入预算'),
+                                  value: _excludeBudget,
+                                  onChanged: _busy
+                                      ? null
+                                      : (v) =>
+                                            setState(() => _excludeBudget = v),
+                                ),
+                                if (tags.isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  TallyMultiSelectField<String>(
+                                    key: const Key('periodic_tags_picker'),
+                                    label: '标签',
+                                    placeholder: '不选标签',
+                                    enabled: !_busy,
+                                    values: _selectedTagIds,
+                                    options: [
+                                      for (final t in tags)
+                                        TallySelectOption<String>(
+                                          value: t.tagId,
+                                          label: '#${t.name}',
+                                          searchKeywords: t.name,
+                                          optionKey: Key(
+                                            'periodic_tag_${t.name}',
+                                          ),
+                                        ),
+                                    ],
+                                    onChanged: (next) =>
+                                        setState(() => _selectedTagIds = next),
+                                  ),
                                 ],
-                                onChanged: (next) =>
-                                    setState(() => _selectedTagIds = next),
-                              ),
-                            ],
+                              ],
+                            ),
                           ],
                         ),
                       ],

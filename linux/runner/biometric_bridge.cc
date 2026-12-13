@@ -24,6 +24,7 @@ struct BridgeCore {
   gint ref_count;
   gboolean alive;
   gint pending_releases;
+  gint draining_hw_calls;
   AuthSession* active_session;
   GSList* availability_tasks;
 };
@@ -54,6 +55,7 @@ struct AuthSession {
   gboolean verify_start_in_flight;
   gboolean verify_started;
   gboolean release_dispatched;
+  gboolean counted_in_draining;
   gboolean finished;
 };
 
@@ -73,6 +75,7 @@ BridgeCore* bridge_core_new() {
   core->ref_count = 1;
   core->alive = TRUE;
   core->pending_releases = 0;
+  core->draining_hw_calls = 0;
   core->active_session = nullptr;
   core->availability_tasks = nullptr;
   return core;
@@ -347,6 +350,26 @@ void StartCheckAvailability(BridgeCore* core, FlMethodCall* method_call) {
 // Async `VerifyStop` + `Release` hardware cleanup chain
 // ---------------------------------------------------------------------------
 
+void MaybeResumeWaitingAuthSession(BridgeCore* core) {
+  if (core != nullptr && core->pending_releases == 0 &&
+      core->draining_hw_calls == 0 && core->alive &&
+      core->active_session != nullptr &&
+      core->active_session->waiting_for_prior_release &&
+      !core->active_session->finished) {
+    core->active_session->waiting_for_prior_release = FALSE;
+    BeginAuthSessionDbusFlow(core->active_session);
+  }
+}
+
+void ReleaseDrainingHwSlotIfCounted(AuthSession* session) {
+  if (session != nullptr && session->counted_in_draining) {
+    session->counted_in_draining = FALSE;
+    if (session->core != nullptr && session->core->draining_hw_calls > 0) {
+      session->core->draining_hw_calls -= 1;
+    }
+  }
+}
+
 void FreeReleaseTask(ReleaseTask* rel_task) {
   if (rel_task == nullptr) {
     return;
@@ -369,13 +392,7 @@ void OnDeviceReleaseReady(GObject* source_object,
   if (core->pending_releases > 0) {
     core->pending_releases -= 1;
   }
-  if (core->pending_releases == 0 && core->alive &&
-      core->active_session != nullptr &&
-      core->active_session->waiting_for_prior_release &&
-      !core->active_session->finished) {
-    core->active_session->waiting_for_prior_release = FALSE;
-    BeginAuthSessionDbusFlow(core->active_session);
-  }
+  MaybeResumeWaitingAuthSession(core);
   FreeReleaseTask(rel_task);
 }
 
@@ -521,6 +538,8 @@ void OnAuthVerifyStartReady(GObject* source_object,
 
   if (session->finished || !session->core->alive) {
     EnsureSessionDeviceReleased(session);
+    ReleaseDrainingHwSlotIfCounted(session);
+    MaybeResumeWaitingAuthSession(session->core);
     auth_session_unref(session);
     return;
   }
@@ -556,6 +575,8 @@ void OnAuthClaimReady(GObject* source_object,
 
   if (session->finished || !session->core->alive) {
     EnsureSessionDeviceReleased(session);
+    ReleaseDrainingHwSlotIfCounted(session);
+    MaybeResumeWaitingAuthSession(session->core);
     auth_session_unref(session);
     return;
   }
@@ -734,6 +755,11 @@ void FinishAuthSession(AuthSession* session,
     session->verify_signal_id = 0;
   }
 
+  if ((session->claim_in_flight || session->verify_start_in_flight) &&
+      !session->counted_in_draining && session->core != nullptr) {
+    session->counted_in_draining = TRUE;
+    session->core->draining_hw_calls += 1;
+  }
   EnsureSessionDeviceReleased(session);
 
   if (session->method_call != nullptr) {
@@ -764,7 +790,7 @@ void StartAuthenticateSession(BridgeCore* core, FlMethodCall* method_call) {
       g_timeout_add_seconds(kVerifyTimeoutSeconds, OnAuthVerifyTimeout, session);
 
   core->active_session = session;
-  if (core->pending_releases > 0) {
+  if (core->pending_releases > 0 || core->draining_hw_calls > 0) {
     session->waiting_for_prior_release = TRUE;
   } else {
     BeginAuthSessionDbusFlow(session);
