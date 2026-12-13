@@ -11,6 +11,8 @@ import '../../domain/rules/app_settings_rules.dart';
 import '../../domain/rules/asset_overview.dart' show RateTable;
 import '../../domain/rules/billing_period.dart';
 import '../../domain/rules/budget_rules.dart';
+import '../../domain/rules/search_filter_rules.dart'
+    show resolveRecordPrimaryAssetId;
 
 final budgetServiceProvider = FutureProvider<BudgetService>((ref) async {
   final db = await ref.watch(databaseProvider.future);
@@ -777,9 +779,13 @@ final specialBudgetsOverviewProvider =
             tagIds: recordTags[r.recordId] ?? const <String>{},
             entry: statEntryOf(r),
             bookedCurrency:
-                assetCurrencyById[r.fromAssetId != noRef
-                    ? r.fromAssetId
-                    : r.assetId],
+                assetCurrencyById[resolveRecordPrimaryAssetId(
+                  type: r.type,
+                  subType: r.subType,
+                  assetId: r.assetId,
+                  fromAssetId: r.fromAssetId,
+                  toAssetId: r.toAssetId,
+                )],
           ),
       ];
 

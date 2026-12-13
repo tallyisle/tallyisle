@@ -295,6 +295,7 @@ final class SearchQueries {
     for (final r in rows) {
       final absBase = resolveRecordSearchCurrencyDisplay(
         type: r.type,
+        subType: r.subType,
         moneyMinor: r.moneyMinor,
         discountMinor: r.discountMinor,
         extraInfo: r.extraInfo,

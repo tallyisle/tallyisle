@@ -1,5 +1,6 @@
 import '../../data/db/database.dart';
-import '../../domain/ledger/effects.dart' show effectiveReimburseAssetId;
+import '../../domain/ledger/effects.dart'
+    show effectiveBalanceAdjustAssetId, effectiveReimburseAssetId;
 import '../../domain/ledger/record_extra.dart';
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart' show normalizeCurrency;
@@ -151,15 +152,31 @@ String _resolveBookedCurrency(
           ) ??
           baseCurrency,
     RecordType.balanceAdjust =>
-      _assetCurrencyCode(assets, r.fromAssetId) ?? baseCurrency,
-    RecordType.borrowIn ||
-    RecordType.lendOut ||
-    RecordType.repay ||
-    RecordType.collect ||
-    RecordType.debtInterest =>
+      _assetCurrencyCode(
+            assets,
+            effectiveBalanceAdjustAssetId(r.fromAssetId, r.assetId),
+          ) ??
+          baseCurrency,
+    RecordType.borrowIn || RecordType.collect =>
+      _assetCurrencyCode(assets, r.toAssetId) ??
+          _assetCurrencyCode(assets, r.fromAssetId) ??
+          _assetCurrencyCode(assets, r.assetId) ??
+          baseCurrency,
+    RecordType.lendOut || RecordType.repay =>
       _assetCurrencyCode(assets, r.fromAssetId) ??
           _assetCurrencyCode(assets, r.toAssetId) ??
+          _assetCurrencyCode(assets, r.assetId) ??
           baseCurrency,
+    RecordType.debtInterest =>
+      r.subType == RecordDirection.income
+          ? (_assetCurrencyCode(assets, r.toAssetId) ??
+                _assetCurrencyCode(assets, r.fromAssetId) ??
+                _assetCurrencyCode(assets, r.assetId) ??
+                baseCurrency)
+          : (_assetCurrencyCode(assets, r.fromAssetId) ??
+                _assetCurrencyCode(assets, r.toAssetId) ??
+                _assetCurrencyCode(assets, r.assetId) ??
+                baseCurrency),
     _ => _assetCurrencyCode(assets, r.assetId) ?? baseCurrency,
   };
 }
@@ -366,7 +383,7 @@ RecordLabel _recordLabel(
         [
           _singleAssetSubtitle(
             assets,
-            r.fromAssetId,
+            effectiveBalanceAdjustAssetId(r.fromAssetId, r.assetId),
             allowNoAccountLabel: false,
             omitRedundantAssetId: omitRedundantAssetId,
           ),

@@ -683,6 +683,136 @@ void main() {
             ).archived,
             isTrue,
           );
+
+          // Accountless legacy USD debtInterest expense (fromAssetId == -1, toAssetId == usdDebtId, extraInfo == null)
+          // must resolve bookedCurrency = USD (via toAssetId) instead of CNY 1:1 in MCP get_budgets!
+          await db
+              .into(db.currencies)
+              .insert(
+                CurrenciesCompanion.insert(
+                  code: 'USD',
+                  name: '美元',
+                  symbol: r'$',
+                  rateToAnchor: '0.125', // 1 USD = 8.00 CNY
+                  anchorCode: 'CNY',
+                ),
+              );
+          const usdDebtId = 777;
+          await db
+              .into(db.assets)
+              .insert(
+                AssetsCompanion.insert(
+                  id: const Value(usdDebtId),
+                  name: '美元外债',
+                  type: AssetType.debt,
+                  subType: const Value(AssetType.debtBorrow),
+                  balanceMinor: BigInt.from(10000),
+                  initMoneyMinor: BigInt.zero,
+                  createDate: 1700000000000,
+                  currency: const Value('USD'),
+                ),
+              );
+          await budgetService.upsertSpecialBudget(
+            commandId: cmd(),
+            bookId: 1,
+            name: '六月外币利息专项',
+            amountMinor: y(1000),
+            startDate: '2026-06-01',
+            endDate: '2026-06-30',
+          );
+          await db
+              .into(db.records)
+              .insert(
+                RecordsCompanion.insert(
+                  recordId: 'rec_accountless_usd_interest',
+                  type: RecordType.debtInterest,
+                  subType: const Value(RecordDirection.expense),
+                  moneyMinor: BigInt.from(1000), // 10.00 USD -> 80.00 CNY
+                  recordTime: DateTime(2026, 6, 10, 12).millisecondsSinceEpoch,
+                  accountBookId: 1,
+                  assetId: const Value(noRef),
+                  fromAssetId: const Value(noRef),
+                  toAssetId: const Value(usdDebtId),
+                ),
+              );
+          final mcpJuneRes = await callGetBudgets();
+          final juneSp = (mcpJuneRes['special_budgets'] as List<Object?>)
+              .cast<Map<String, Object?>>()
+              .singleWhere((m) => m['name'] == '六月外币利息专项');
+          expect(juneSp['used_minor'], y(80).toString());
+          expect(juneSp['bill_count'], 1);
+
+          // Also verify MCP `query_records` resolves `fromAssetId` currency ('USD') on
+          // legacy `RecordType.debtInterest` with `subType == RecordDirection.none` (-1),
+          // matching `resolveRecordPrimaryAssetId` and `recordLabel`.
+          const usdFundingId = 778;
+          const cnyDebtId = 779;
+          await db
+              .into(db.assets)
+              .insert(
+                AssetsCompanion.insert(
+                  id: const Value(usdFundingId),
+                  name: '美元资金卡',
+                  type: AssetType.normal,
+                  balanceMinor: BigInt.from(50000),
+                  initMoneyMinor: BigInt.from(50000),
+                  createDate: 1700000000000,
+                  currency: const Value('USD'),
+                ),
+              );
+          await db
+              .into(db.assets)
+              .insert(
+                AssetsCompanion.insert(
+                  id: const Value(cnyDebtId),
+                  name: '人民币债务户',
+                  type: AssetType.debt,
+                  subType: const Value(AssetType.debtBorrow),
+                  balanceMinor: BigInt.from(10000),
+                  initMoneyMinor: BigInt.zero,
+                  createDate: 1700000000000,
+                  currency: const Value('CNY'),
+                ),
+              );
+          await db
+              .into(db.records)
+              .insert(
+                RecordsCompanion.insert(
+                  recordId: 'rec_legacy_none_subtype_interest',
+                  type: RecordType.debtInterest,
+                  subType: const Value(RecordDirection.none),
+                  moneyMinor: BigInt.from(1500),
+                  recordTime: DateTime(2026, 6, 15, 9).millisecondsSinceEpoch,
+                  accountBookId: 1,
+                  assetId: const Value(noRef),
+                  fromAssetId: const Value(usdFundingId),
+                  toAssetId: const Value(cnyDebtId),
+                  remark: const Value('无方向标记外币利息'),
+                ),
+              );
+          final qRpc = await mcp.dispatchDecoded(<String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 2,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'query_records',
+              'arguments': const <String, Object?>{'keyword': '无方向标记外币利息'},
+            },
+          }, permissionTier: McpPermissionTier.readOnly);
+          final qResult = qRpc!['result'] as Map<String, Object?>;
+          expect(qResult['isError'], isFalse);
+          final qDecoded =
+              jsonDecode(
+                    ((qResult['content'] as List<Object?>).single
+                            as Map<String, Object?>)['text']
+                        as String,
+                  )
+                  as Map<String, Object?>;
+          final qRecords = (qDecoded['records'] as List<Object?>)
+              .cast<Map<String, Object?>>();
+          expect(qRecords, hasLength(1));
+          expect(qRecords.single['currency'], 'USD');
+          expect(qRecords.single['decimal'], '15.00');
         },
       );
     },

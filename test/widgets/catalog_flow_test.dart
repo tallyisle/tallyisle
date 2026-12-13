@@ -1,12 +1,18 @@
-import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/app/app.dart';
 import 'package:tallyisle/app/providers.dart';
+import 'package:tallyisle/data/budget/budget_service.dart';
+import 'package:tallyisle/data/catalog/catalog_queries.dart';
 import 'package:tallyisle/data/catalog/catalog_service.dart';
 import 'package:tallyisle/data/db/database.dart';
+import 'package:tallyisle/domain/rules/auto_map_rules.dart'
+    show autoMapDraftKey;
+import 'package:tallyisle/domain/rules/budget_rules.dart'
+    show SpecialBudgetMeta;
 import 'package:tallyisle/features/books/books_page.dart';
 import 'package:tallyisle/features/categories/categories_page.dart';
 import 'package:tallyisle/features/search/search_page.dart';
@@ -214,6 +220,123 @@ void main() {
       expect(find.byKey(Key('search-tag-option-$childId')), findsOneWidget);
       expect(find.byKey(Key('search-tag-option-$grpId')), findsNothing);
       expect(find.byKey(Key('search-tag-option-$hiddenId')), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'CategoriesPage prompts migration target when deleting a 0-record category referenced only by a SpecialBudget (budget_type == 3) or auto_map cate draft',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(() async {
+        await tester.runAsync(() => db.close());
+      });
+
+      Future<void> settle() async {
+        for (var i = 0; i < 12; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+      }
+
+      late int campCatId;
+      late int targetCatId;
+      late int specialBudgetId;
+      late int draftCatId;
+      await tester.runAsync(() async {
+        await db.select(db.accountBooks).get();
+        final catalog = CatalogService(db);
+        final budgetSvc = BudgetService(db);
+        final queries = CatalogQueries(db);
+
+        final existingCats = await queries.getCategories(1);
+        targetCatId = existingCats.firstWhere((c) => c.type == 0).id;
+        campCatId = await catalog.createCategory(
+          commandId: 'create-camp-cat',
+          accountBookId: 1,
+          name: '露营装备',
+          type: 0,
+        );
+        draftCatId = await catalog.createCategory(
+          commandId: 'create-draft-cat',
+          accountBookId: 1,
+          name: '识账草稿分类',
+          type: 0,
+        );
+
+        specialBudgetId = await budgetSvc.upsertSpecialBudget(
+          commandId: 'create-sp-budget',
+          bookId: 1,
+          name: '五一露营专项',
+          amountMinor: BigInt.from(150000),
+          startDate: '2026-05-01',
+          endDate: '2026-05-05',
+          categoryIds: <int>[campCatId],
+        );
+
+        await db
+            .into(db.autoMaps)
+            .insert(
+              AutoMapsCompanion.insert(
+                key: autoMapDraftKey,
+                mapInfo: const Value('{}'),
+                draft: Value('{"cate":$draftCatId,"money":1200}'),
+              ),
+            );
+
+        expect(await queries.countCategoryReferences(campCatId), 1);
+        expect(await queries.countCategoryReferences(draftCatId), 1);
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: const MaterialApp(home: CategoriesPage()),
+        ),
+      );
+      await settle();
+
+      final menuFinder = find.byKey(Key('cat-menu-$campCatId'));
+      await tester.scrollUntilVisible(
+        menuFinder,
+        200,
+        scrollable: find
+            .descendant(
+              of: find.byType(ReorderableListView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await settle();
+      await tester.tap(menuFinder);
+      await settle();
+      await tester.tap(find.text('删除'));
+      await settle();
+
+      // Must open migration sheet rather than plain delete dialog!
+      expect(find.text('迁移并删除分类'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('confirm-migrate-delete')));
+      await settle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('露营装备'), findsNothing);
+
+      final updatedBudget = await tester.runAsync(
+        () => (db.select(
+          db.budgets,
+        )..where((t) => t.id.equals(specialBudgetId))).getSingle(),
+      );
+      final updatedMeta = SpecialBudgetMeta.fromBudgetRow(
+        extraInfo: updatedBudget!.extraInfo,
+        remark: updatedBudget.remark,
+        section: updatedBudget.section,
+      );
+      expect(updatedMeta.categoryIds, <int>[targetCatId]);
 
       await tester.pumpWidget(const SizedBox());
       await settle();

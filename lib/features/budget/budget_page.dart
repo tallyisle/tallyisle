@@ -7,8 +7,14 @@ import '../../app/providers.dart';
 import '../../core/money.dart';
 import '../../data/db/database.dart';
 import '../../domain/rules/app_settings_rules.dart';
+import '../../domain/rules/asset_overview.dart' show RateTable;
 import '../../domain/rules/billing_period.dart';
 import '../../domain/rules/budget_rules.dart';
+import '../../domain/rules/search_filter_rules.dart'
+    show
+        resolveRecordSearchCurrencyDisplay,
+        resolveSearchBaseCurrencyCode,
+        resolveSearchBaseCurrencySymbol;
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
 import '../common/common.dart';
@@ -1633,6 +1639,25 @@ class BudgetDrilldownPage extends ConsumerWidget {
     final categoriesAsync = ref.watch(
       categoriesProvider(rangeKey?.bookId ?? bookIdAsync.value ?? 1),
     );
+    final assets = (ref.exists(databaseProvider) || ref.exists(assetsProvider))
+        ? (ref.watch(assetsProvider).value ?? const <Asset>[])
+        : const <Asset>[];
+    final currencies =
+        (ref.exists(databaseProvider) || ref.exists(currenciesProvider))
+        ? (ref.watch(currenciesProvider).value ?? const <Currency>[])
+        : const <Currency>[];
+    final assetCurrenciesById = <int, String?>{
+      for (final a in assets) a.id: a.currency,
+    };
+    final rates = RateTable.usable([
+      for (final c in currencies) (code: c.code, rateToAnchor: c.rateToAnchor),
+    ]);
+    final currencyMetas = [
+      for (final c in currencies)
+        (code: c.code, symbol: c.symbol, anchorCode: c.anchorCode),
+    ];
+    final baseCode = resolveSearchBaseCurrencyCode(currencyMetas);
+    final baseSym = resolveSearchBaseCurrencySymbol(currencyMetas, baseCode);
 
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
@@ -1746,6 +1771,25 @@ class BudgetDrilldownPage extends ConsumerWidget {
                   final date = DateTime.fromMillisecondsSinceEpoch(
                     r.recordTime,
                   );
+                  final disp = resolveRecordSearchCurrencyDisplay(
+                    type: r.type,
+                    subType: r.subType,
+                    moneyMinor: r.moneyMinor,
+                    discountMinor: r.discountMinor,
+                    extraInfo: r.extraInfo,
+                    assetId: r.assetId,
+                    fromAssetId: r.fromAssetId,
+                    toAssetId: r.toAssetId,
+                    assetCurrenciesById: assetCurrenciesById,
+                    rates: rates,
+                    baseCode: baseCode,
+                  );
+                  final negPrefix = r.moneyMinor.isNegative ? '-' : '';
+                  final amountText = disp.showBaseEquivalent
+                      ? '$negPrefix${disp.bookedCurrency} ${formatMinor(r.moneyMinor.abs())} (≈$baseSym${formatMinor(disp.baseMinor)})'
+                      : (r.moneyMinor.isNegative
+                            ? '-$baseSym${formatMinor(-r.moneyMinor)}'
+                            : '$baseSym${formatMinor(r.moneyMinor)}');
                   return ListTile(
                     key: Key('drilldown_bill_${r.recordId}'),
                     onTap: () {
@@ -1803,9 +1847,7 @@ class BudgetDrilldownPage extends ConsumerWidget {
                             fit: BoxFit.scaleDown,
                             alignment: Alignment.centerRight,
                             child: Text(
-                              r.moneyMinor.isNegative
-                                  ? '-¥${formatMinor(-r.moneyMinor)}'
-                                  : '¥${formatMinor(r.moneyMinor)}',
+                              amountText,
                               maxLines: 1,
                               style: TextStyle(
                                 fontWeight: FontWeight.bold,

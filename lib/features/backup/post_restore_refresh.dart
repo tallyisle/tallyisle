@@ -14,19 +14,25 @@ import '../assets/credit_providers.dart';
 import '../attachments/attachment_providers.dart';
 import '../automation/automation_providers.dart';
 import '../bank_cards/bank_card_providers.dart';
+import '../batch_edit/batch_edit_providers.dart';
 import '../budget/budget_providers.dart';
 import '../csv_transfer/csv_transfer_providers.dart';
 import '../currencies/currency_rate_providers.dart';
 import '../debt/debt_providers.dart';
 import '../deposit/fixed_deposit_providers.dart';
+import '../home/home_page.dart' show desktopRecordLocksProvider;
 import '../installment/installment_providers.dart';
 import '../notes/note_providers.dart';
 import '../periodic/periodic_providers.dart';
 import '../receipt/receipt_diy_providers.dart';
+import '../records/record_detail_page.dart' show recordDetailLinkStateProvider;
 import '../reimburse/reimburse_providers.dart';
 import '../reminder/reminder_providers.dart';
 import '../savings/savings_providers.dart';
+import '../search/search_page.dart'
+    show searchAllCategoriesProvider, searchRecordTagsMapProvider;
 import '../settings/settings_providers.dart';
+import '../stats/annual_report_page.dart' show annualReportYearProvider;
 import '../stats/annual_report_providers.dart';
 import '../stats/asset_trend_providers.dart';
 import '../stats/category_stats_providers.dart';
@@ -169,8 +175,10 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
   );
   safeReset(creditSelectedYearProvider.notifier, (n) => n.reset());
   safeReset(fundSelectedYearProvider.notifier, (n) => n.reset());
+  safeReset(annualReportYearProvider.notifier, (n) => n.reset());
   safeReset(bankCardMaskProvider.notifier, (n) => n.reset());
   safeReset(bankCardFilterProvider.notifier, (n) => n.select(null));
+  safeReset(templateTypeFilterProvider.notifier, (n) => n.select(null));
   safeReset(noteSearchQueryProvider.notifier, (n) => n.clear());
   safeReset(periodicTabProvider.notifier, (n) => n.select(PeriodState.active));
   safeReset(periodicCatchUpNoticeProvider.notifier, (n) => n.dismiss());
@@ -184,6 +192,7 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     reimburseScopeAllBooksProvider.notifier,
     (n) => n.setAllBooks(false),
   );
+  safeReset(reimburseSelectedTagTokensProvider.notifier, (n) => n.clear());
 
   final providersToInvalidate = <ProviderOrFamily>[
     // Backup & sync state
@@ -191,6 +200,7 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     webDavBackupsProvider,
     s3BackupsProvider,
     activeCloudBackupsProvider,
+    backupEncryptionStatusProvider,
     cloudSyncCursorProvider,
     lastBackupAtMsProvider,
     // Core books, accounts, categories, currencies & tags
@@ -206,8 +216,15 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     assetRecordsProvider,
     crossBookCategoriesProvider,
     creditCardRecordsProvider,
+    allCreditCardRecordsProvider,
+    cardInstallmentsProvider,
     allCreditCardsProvider,
     creditStatementsProvider,
+    creditPendingBannerProvider,
+    creditAnnualFeeProgressProvider,
+    creditSharedLimitProvider,
+    creditCardListSummaryProvider,
+    calendarPendingRepaymentDaysProvider,
     categoriesProvider,
     allCategoriesProvider,
     activeCategoriesProvider,
@@ -219,6 +236,14 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     activeTagsProvider,
     recordTagsProvider,
     recordProvider,
+    recordDetailLinkStateProvider,
+    desktopRecordLocksProvider,
+    searchAllCategoriesProvider,
+    searchRecordTagsMapProvider,
+    searchRecordsProvider,
+    searchSummaryProvider,
+    batchBookRecordsProvider,
+    batchPlanLockSetProvider,
     // Home & calendar records
     currentPeriodProvider,
     periodRecordsProvider,
@@ -247,6 +272,7 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     savingsLowBalancePauseByPlanProvider,
     savingsLiveTransfersProvider,
     savingsActiveSummaryProvider,
+    savingsDetailViewProvider,
     eligibleDepositAssetsProvider,
     fixedDepositOverviewProvider,
     scopedDebtsProvider,
@@ -254,6 +280,8 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     debtAssetStreamProvider,
     debtBoundBookIdsProvider,
     debtRecordsStreamProvider,
+    debtListViewProvider,
+    debtDetailViewProvider,
     bankCardsProvider,
     bankCardByIdProvider,
     allActiveNotesProvider,
@@ -303,6 +331,8 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     categoryStatsPreviousPeriodRecordsProvider,
     categoryStatsCategoriesProvider,
     categoryStatsResultProvider,
+    statsHubActivePeriodProvider,
+    statsHubPreviousPeriodProvider,
     statsHubCategoryOverviewProvider,
     trendAccountsProvider,
     trendBooksProvider,
@@ -326,10 +356,13 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     annualReportDataProvider,
     reimburseRawRecordsProvider,
     reimburseAllCategoriesProvider,
+    reimburseAllTagsProvider,
+    reimburseTagRecordsProvider,
     reimburseViewProvider,
     // Templates, remarks, reminders & automation widgets
     templatesQueryProvider,
     templatesByBookProvider,
+    templateByIdProvider,
     remarksForCategoryProvider,
     allRemarksProvider,
     remindersProvider,

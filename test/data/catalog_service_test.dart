@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/core/failure.dart';
@@ -7,7 +10,10 @@ import 'package:tallyisle/data/catalog/catalog_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/db/seed.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
+import 'package:tallyisle/data/tools/category_transfer_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/auto_map_rules.dart'
+    show autoMapDraftKey;
 
 Money m(String s) => Money.parse(s);
 
@@ -375,6 +381,311 @@ void main() {
           db.assets,
         )..where((t) => t.id.equals(cash))).getSingle();
         expect(cashAsset.balanceMinor, BigInt.from(46500));
+      },
+    );
+
+    test(
+      'KEY_DRAFT auto_map migration & deleteBook cleanup handle numeric cate, mapInfo fallback, and preserve text cate hints',
+      () async {
+        final srcCat = await catalog.createCategory(
+          commandId: cmd(),
+          accountBookId: 1,
+          name: '草稿旧分类',
+          type: 0,
+        );
+        final targetCat = await catalog.createCategory(
+          commandId: cmd(),
+          accountBookId: 1,
+          name: '草稿新分类',
+          type: 0,
+        );
+
+        final draftIntCateId = await db
+            .into(db.autoMaps)
+            .insert(
+              AutoMapsCompanion.insert(
+                key: autoMapDraftKey,
+                mapInfo: const Value('{}'),
+                draft: Value('{"cate":$srcCat,"money":1200}'),
+              ),
+            );
+        final mapInfoFallbackId = await db
+            .into(db.autoMaps)
+            .insert(
+              AutoMapsCompanion.insert(
+                key: autoMapDraftKey,
+                mapInfo: Value('{"cate":"$srcCat","money":2500}'),
+                draft: const Value(null),
+              ),
+            );
+        final emptyDraftHintId = await db
+            .into(db.autoMaps)
+            .insert(
+              AutoMapsCompanion.insert(
+                key: autoMapDraftKey,
+                mapInfo: Value(
+                  '{"categoryId":$srcCat,"cate":"餐饮","money":800}',
+                ),
+                draft: const Value('   '),
+              ),
+            );
+        final emptyJsonObjectDraftFallbackId = await db
+            .into(db.autoMaps)
+            .insert(
+              AutoMapsCompanion.insert(
+                key: autoMapDraftKey,
+                mapInfo: Value('{"cate":$srcCat,"money":3100}'),
+                draft: const Value('{}'),
+              ),
+            );
+
+        expect(await queries.countCategoryReferences(srcCat), 4);
+        await expectLater(
+          catalog.deleteCategory(commandId: cmd(), categoryId: srcCat),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.validation,
+            ),
+          ),
+        );
+
+        await catalog.deleteCategory(
+          commandId: cmd(),
+          categoryId: srcCat,
+          targetCategoryId: targetCat,
+        );
+
+        expect(await queries.countCategoryReferences(targetCat), 4);
+
+        final row1 = await (db.select(
+          db.autoMaps,
+        )..where((t) => t.id.equals(draftIntCateId))).getSingle();
+        final map1 = jsonDecode(row1.draft!) as Map<String, Object?>;
+        expect(map1['categoryId'], targetCat);
+        expect(map1.containsKey('cate'), isFalse);
+
+        final row2 = await (db.select(
+          db.autoMaps,
+        )..where((t) => t.id.equals(mapInfoFallbackId))).getSingle();
+        final map2 = jsonDecode(row2.mapInfo!) as Map<String, Object?>;
+        expect(map2['categoryId'], targetCat);
+        expect(map2.containsKey('cate'), isFalse);
+
+        final row3 = await (db.select(
+          db.autoMaps,
+        )..where((t) => t.id.equals(emptyDraftHintId))).getSingle();
+        final map3 = jsonDecode(row3.mapInfo!) as Map<String, Object?>;
+        expect(map3['categoryId'], targetCat);
+        expect(map3['cate'], '餐饮');
+
+        final row4 =
+            await (db.select(db.autoMaps)
+                  ..where((t) => t.id.equals(emptyJsonObjectDraftFallbackId)))
+                .getSingle();
+        final map4 = jsonDecode(row4.mapInfo!) as Map<String, Object?>;
+        expect(map4['categoryId'], targetCat);
+        expect(map4.containsKey('cate'), isFalse);
+
+        // Shadowed stale `cate` ID on a KEY_DRAFT row whose effective category is `targetCat`:
+        // countCategoryReferences(shadowedCat) == 0, and plain deleteCategory strips stale `cate`.
+        final shadowedCat = await catalog.createCategory(
+          commandId: cmd(),
+          accountBookId: 1,
+          name: '被遮蔽旧分类',
+          type: 0,
+        );
+        final shadowedDraftId = await db
+            .into(db.autoMaps)
+            .insert(
+              AutoMapsCompanion.insert(
+                key: autoMapDraftKey,
+                mapInfo: Value('{"cate":$shadowedCat}'),
+                draft: Value(
+                  '{"categoryId":$targetCat,"cate":$shadowedCat,"money":600}',
+                ),
+              ),
+            );
+        expect(await queries.countCategoryReferences(shadowedCat), 0);
+        await catalog.deleteCategory(commandId: cmd(), categoryId: shadowedCat);
+        final shadowedRow = await (db.select(
+          db.autoMaps,
+        )..where((t) => t.id.equals(shadowedDraftId))).getSingle();
+        final shadowedDraftMap =
+            jsonDecode(shadowedRow.draft!) as Map<String, Object?>;
+        final shadowedMapInfo =
+            jsonDecode(shadowedRow.mapInfo!) as Map<String, Object?>;
+        expect(shadowedDraftMap['categoryId'], targetCat);
+        expect(shadowedDraftMap.containsKey('cate'), isFalse);
+        expect(shadowedMapInfo.containsKey('cate'), isFalse);
+
+        // CategoryTransferService.migrateCategoryBills with `includeSubcategories: false` vs `true`
+        // when KEY_DRAFT rows reference parent vs child categories via `"cate"` and `mapInfo`.
+        final parentSrc = await catalog.createCategory(
+          commandId: cmd(),
+          accountBookId: 1,
+          name: '餐饮父源',
+          type: 0,
+        );
+        final childSrc = await catalog.createCategory(
+          commandId: cmd(),
+          accountBookId: 1,
+          name: '外卖子源',
+          type: 0,
+          parentCatId: parentSrc,
+        );
+        final parentDraftRowId = await db
+            .into(db.autoMaps)
+            .insert(
+              AutoMapsCompanion.insert(
+                key: autoMapDraftKey,
+                mapInfo: Value('{"cate":"$parentSrc","money":1900}'),
+                draft: const Value('{}'),
+              ),
+            );
+        final childDraftRowId = await db
+            .into(db.autoMaps)
+            .insert(
+              AutoMapsCompanion.insert(
+                key: autoMapDraftKey,
+                draft: Value('{"cate":$childSrc,"money":850}'),
+              ),
+            );
+        final transferSvc = CategoryTransferService(db);
+        await transferSvc.migrateCategoryBills(
+          commandId: cmd(),
+          sourceCategoryId: parentSrc,
+          targetCategoryId: targetCat,
+          includeSubcategories: false,
+          deleteSourceAfterMigrate: false,
+        );
+        final afterParentOnlyP =
+            jsonDecode(
+                  (await (db.select(db.autoMaps)
+                            ..where((t) => t.id.equals(parentDraftRowId)))
+                          .getSingle())
+                      .mapInfo!,
+                )
+                as Map<String, Object?>;
+        final afterParentOnlyC =
+            jsonDecode(
+                  (await (db.select(db.autoMaps)
+                            ..where((t) => t.id.equals(childDraftRowId)))
+                          .getSingle())
+                      .draft!,
+                )
+                as Map<String, Object?>;
+        expect(afterParentOnlyP['categoryId'], targetCat);
+        expect(afterParentOnlyP.containsKey('cate'), isFalse);
+        expect(afterParentOnlyC['cate'], childSrc);
+        expect(afterParentOnlyC.containsKey('categoryId'), isFalse);
+
+        await transferSvc.migrateCategoryBills(
+          commandId: cmd(),
+          sourceCategoryId: parentSrc,
+          targetCategoryId: targetCat,
+          includeSubcategories: true,
+          deleteSourceAfterMigrate: true,
+        );
+        final afterIncludeSubsC =
+            jsonDecode(
+                  (await (db.select(db.autoMaps)
+                            ..where((t) => t.id.equals(childDraftRowId)))
+                          .getSingle())
+                      .draft!,
+                )
+                as Map<String, Object?>;
+        expect(afterIncludeSubsC['categoryId'], targetCat);
+        expect(afterIncludeSubsC.containsKey('cate'), isFalse);
+
+        // Now test deleteBook `_cleanBookFromAutoMap` with numeric `cate` vs string hint `cate`.
+        final b2 = await catalog.createBook(commandId: cmd(), name: '待清理副账本');
+        final b2Cats = await queries.getCategories(b2);
+        final b2CatA = b2Cats[0].id;
+        final b2CatB = b2Cats[1].id;
+
+        final cleanA = await db
+            .into(db.autoMaps)
+            .insert(
+              AutoMapsCompanion.insert(
+                key: autoMapDraftKey,
+                draft: Value('{"bookId":$b2,"cate":$b2CatA,"money":1500}'),
+              ),
+            );
+        final cleanB = await db
+            .into(db.autoMaps)
+            .insert(
+              AutoMapsCompanion.insert(
+                key: autoMapDraftKey,
+                mapInfo: Value(
+                  '{"bookId":"$b2","cate":"$b2CatB","money":1800}',
+                ),
+              ),
+            );
+        final cleanC = await db
+            .into(db.autoMaps)
+            .insert(
+              AutoMapsCompanion.insert(
+                key: autoMapDraftKey,
+                draft: Value(
+                  '{"bookId":$b2,"categoryId":$b2CatA,"cate":"餐饮","money":900}',
+                ),
+              ),
+            );
+        final keepBook1Draft = await db
+            .into(db.autoMaps)
+            .insert(
+              AutoMapsCompanion.insert(
+                key: autoMapDraftKey,
+                draft: Value('{"cate":$targetCat,"money":500}'),
+              ),
+            );
+
+        await catalog.deleteBook(commandId: cmd(), bookId: b2);
+
+        final afterA =
+            jsonDecode(
+                  (await (db.select(
+                    db.autoMaps,
+                  )..where((t) => t.id.equals(cleanA))).getSingle()).draft!,
+                )
+                as Map<String, Object?>;
+        expect(afterA.containsKey('bookId'), isFalse);
+        expect(afterA.containsKey('cate'), isFalse);
+        expect(afterA['money'], 1500);
+
+        final afterB =
+            jsonDecode(
+                  (await (db.select(
+                    db.autoMaps,
+                  )..where((t) => t.id.equals(cleanB))).getSingle()).mapInfo!,
+                )
+                as Map<String, Object?>;
+        expect(afterB.containsKey('bookId'), isFalse);
+        expect(afterB.containsKey('cate'), isFalse);
+        expect(afterB['money'], 1800);
+
+        final afterC =
+            jsonDecode(
+                  (await (db.select(
+                    db.autoMaps,
+                  )..where((t) => t.id.equals(cleanC))).getSingle()).draft!,
+                )
+                as Map<String, Object?>;
+        expect(afterC.containsKey('bookId'), isFalse);
+        expect(afterC.containsKey('categoryId'), isFalse);
+        expect(afterC['cate'], '餐饮');
+
+        final afterKeep =
+            jsonDecode(
+                  (await (db.select(
+                        db.autoMaps,
+                      )..where((t) => t.id.equals(keepBook1Draft))).getSingle())
+                      .draft!,
+                )
+                as Map<String, Object?>;
+        expect(afterKeep['cate'], targetCat);
       },
     );
   });

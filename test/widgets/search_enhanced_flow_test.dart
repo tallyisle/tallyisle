@@ -13,8 +13,13 @@ import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/currency_rates.dart'
     show rateToAnchorFromPrice;
+import 'package:tallyisle/features/backup/post_restore_refresh.dart'
+    show invalidateAllAfterDatabaseReplaceForContainer;
 import 'package:tallyisle/features/common/tally_card.dart';
+import 'package:tallyisle/features/records/record_labels.dart' show recordLabel;
 import 'package:tallyisle/features/search/search_page.dart';
+import 'package:tallyisle/features/stats/annual_report_page.dart'
+    show annualReportYearProvider;
 
 Future<void> _settle(WidgetTester tester) async {
   for (var i = 0; i < 14; i++) {
@@ -496,6 +501,223 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       await tester.runAsync(() => f.db.close());
       debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'SearchPage drops deleted tag IDs instead of hiding all records, resets mounted state on database replace, and recordLabel resolves legacy foreign debt currencies',
+    (tester) async {
+      final f = await seedCrossBookFixture();
+      final container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [databaseProvider.overrideWith((ref) async => f.db)],
+      );
+
+      // Clear pre-seeded tags so onlyTagId is the sole selectable tag
+      final onlyTagId = (await tester.runAsync(() async {
+        final catalog = CatalogService(f.db);
+        final existingTags = await f.db.select(f.db.tags).get();
+        for (final t in existingTags) {
+          await catalog.deleteTag(
+            commandId: 'cmd-clear-tag-${t.tagId}',
+            tagId: t.tagId,
+          );
+        }
+        final tid = await catalog.createTag(
+          commandId: 'cmd-only-search-tag',
+          name: '限时项目',
+        );
+        await f.db
+            .into(f.db.tagRecords)
+            .insert(
+              TagRecordsCompanion.insert(tagId: tid, recordId: f.r1CnyId),
+            );
+        return tid;
+      }))!;
+
+      // Also seed an extra untagged bill in Book 1
+      final untaggedId = (await tester.runAsync(() async {
+        final ledger = LedgerService(f.db);
+        return ledger.saveRecord(
+          commandId: 'cmd-untagged-b1',
+          draft: RecordDraft(
+            bookId: 1,
+            type: RecordType.expense,
+            money: Money.parse('35.00'),
+            assetId: 1,
+            categoryId: 1,
+            recordTime: DateTime(2026, 6, 12, 12).millisecondsSinceEpoch,
+            remark: '未标日常单',
+          ),
+        );
+      }))!;
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: SearchPage()),
+        ),
+      );
+      await _settle(tester);
+      expect(find.byKey(Key('search-record-$untaggedId')), findsOneWidget);
+
+      // Filter by #限时项目 -> untagged bill hidden
+      await tester.tap(find.byKey(const Key('search-filter-toggle')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('search-tags-field')));
+      await _settle(tester);
+      await tester.tap(find.byKey(Key('search-tag-option-$onlyTagId')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('tally-multiselect-confirm-btn')));
+      await _settle(tester);
+      expect(find.byKey(Key('search-record-$untaggedId')), findsNothing);
+
+      // Delete the only tag while SearchPage remains mounted -> filter must not orphan!
+      await tester.runAsync(
+        () => CatalogService(
+          f.db,
+        ).deleteTag(commandId: 'cmd-del-only-search-tag', tagId: onlyTagId),
+      );
+      await _settle(tester);
+      expect(find.byKey(const Key('search-tags-field')), findsNothing);
+      expect(find.byKey(Key('search-record-$untaggedId')), findsOneWidget);
+
+      // Enter keyword: incremental 3-way cloud sync merge (`isFullReplace: false`)
+      // must NOT wipe the user's active search query, whereas full DB replace
+      // (`isFullReplace: true`) resets mounted SearchPage directly via stream
+      // without needing `container.invalidate(databaseProvider)`!
+      await tester.enterText(
+        find.byKey(const Key('search-keyword-field')),
+        '不存在的关键词',
+      );
+      await _settle(tester);
+      expect(find.byKey(Key('search-record-$untaggedId')), findsNothing);
+
+      f.db.notifyDatabaseReplaced(isFullReplace: false);
+      await _settle(tester);
+      expect(find.byKey(Key('search-record-$untaggedId')), findsNothing);
+
+      f.db.notifyDatabaseReplaced(isFullReplace: true);
+      await _settle(tester);
+      expect(find.byKey(Key('search-record-$untaggedId')), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      container.dispose();
+      await _settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.runAsync(() => f.db.close());
+    },
+  );
+
+  test(
+    'post-restore refresh resets annualReportYearProvider & recordLabel resolves legacy foreign debt currencies',
+    () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [databaseProvider.overrideWith((ref) async => db)],
+      );
+      addTearDown(() async {
+        container.dispose();
+        await db.close();
+      });
+
+      container.read(annualReportYearProvider.notifier).setYear(2021);
+      expect(container.read(annualReportYearProvider), 2021);
+
+      await invalidateAllAfterDatabaseReplaceForContainer(
+        container,
+        syncPlatformWidgets: false,
+      );
+      expect(container.read(annualReportYearProvider), DateTime.now().year);
+
+      // Verify recordLabel booked currency fallback for legacy borrowIn (from=CNY debt, to=USD funding)
+      final assets = <Asset>[
+        Asset(
+          id: 91,
+          name: '人民币借款方',
+          balanceMinor: BigInt.from(10000),
+          type: AssetType.debt,
+          subType: AssetType.debtBorrow,
+          createDate: 1700000000000,
+          sort: 0,
+          icon: '',
+          initMoneyMinor: BigInt.zero,
+          isDefault: false,
+          isEffectiveAsset: 0,
+          usedTimes: 0,
+          status: AssetStatus.active,
+          currency: 'CNY',
+        ),
+        Asset(
+          id: 92,
+          name: '美元收款卡',
+          balanceMinor: BigInt.from(1000),
+          type: AssetType.normal,
+          subType: noRef,
+          createDate: 1700000000000,
+          sort: 1,
+          icon: '',
+          initMoneyMinor: BigInt.zero,
+          isDefault: false,
+          isEffectiveAsset: 1,
+          usedTimes: 0,
+          status: AssetStatus.active,
+          currency: 'USD',
+        ),
+      ];
+      final legacyBorrow = LedgerRecord(
+        recordId: 'legacy-borrow-fx',
+        type: RecordType.borrowIn,
+        subType: RecordDirection.none,
+        moneyMinor: BigInt.from(1000),
+        remark: '',
+        recordTime: 1700000000000,
+        recordCatId: noRef,
+        assetId: noRef,
+        fromAssetId: 91,
+        toAssetId: 92,
+        accountBookId: 1,
+        periodId: noRef,
+        platformId: noRef,
+        excludeBudget: false,
+        excludeExIn: false,
+        createDate: 1700000000000,
+      );
+      final borrowLbl = recordLabel(legacyBorrow, const [], assets);
+      expect(borrowLbl.amount, '+USD 10.00');
+
+      for (final (t, sub, expectedAmt) in const <(int, int, String)>[
+        (RecordType.borrowIn, RecordDirection.none, '+USD 10.00'),
+        (RecordType.collect, RecordDirection.none, '+USD 10.00'),
+        (RecordType.lendOut, RecordDirection.none, '-USD 10.00'),
+        (RecordType.repay, RecordDirection.none, '-USD 10.00'),
+        (RecordType.debtInterest, RecordDirection.income, '+USD 10.00'),
+        (RecordType.debtInterest, RecordDirection.expense, '-USD 10.00'),
+      ]) {
+        final assetOnlyDebt = LedgerRecord(
+          recordId: 'legacy-asset-only-$t-$sub',
+          type: t,
+          subType: sub,
+          moneyMinor: BigInt.from(1000),
+          remark: '',
+          recordTime: 1700000000000,
+          recordCatId: noRef,
+          assetId: 92,
+          fromAssetId: noRef,
+          toAssetId: noRef,
+          accountBookId: 1,
+          periodId: noRef,
+          platformId: noRef,
+          excludeBudget: false,
+          excludeExIn: false,
+          createDate: 1700000000000,
+        );
+        expect(
+          recordLabel(assetOnlyDebt, const [], assets).amount,
+          expectedAmt,
+        );
+      }
     },
   );
 }

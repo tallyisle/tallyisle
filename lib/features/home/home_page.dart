@@ -887,7 +887,7 @@ const _emptyDesktopRecordLocks = (
   earlySettledInstallments: <int, int?>{},
 );
 
-final _desktopRecordLocksProvider = StreamProvider<_DesktopRecordLocks>((
+final desktopRecordLocksProvider = StreamProvider<_DesktopRecordLocks>((
   ref,
 ) async* {
   final db = await ref.watch(databaseProvider.future);
@@ -992,7 +992,7 @@ class _DesktopHomeBodyState extends ConsumerState<_DesktopHomeBody> {
         : ref.watch(categoriesProvider(bookId)).value ?? const [];
     final assets = ref.watch(assetsProvider).value ?? const <Asset>[];
     final locks = ref.exists(databaseProvider)
-        ? (ref.watch(_desktopRecordLocksProvider).value ??
+        ? (ref.watch(desktopRecordLocksProvider).value ??
               _emptyDesktopRecordLocks)
         : _emptyDesktopRecordLocks;
     final settings =

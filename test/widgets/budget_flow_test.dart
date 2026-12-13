@@ -942,13 +942,64 @@ void main() {
       await settle(tester);
       expect(find.byKey(Key('special_budget_card_$spId')), findsOneWidget);
 
+      // Seed a USD foreign-currency bill inside the special budget range to verify
+      // BudgetDrilldownPage formats its true booked currency & base equivalent (`USD 50.00 (≈¥400.00)`)
+      // rather than mislabeling 50.00 USD as `¥50.00`.
+      await db
+          .into(db.currencies)
+          .insert(
+            CurrenciesCompanion.insert(
+              code: 'USD',
+              name: '美元',
+              symbol: r'$',
+              rateToAnchor: '0.125', // 1 USD = 8.00 CNY
+              anchorCode: 'CNY',
+            ),
+          );
+      await db
+          .into(db.assets)
+          .insert(
+            AssetsCompanion.insert(
+              id: const Value(501),
+              name: '美元旅行卡',
+              type: AssetType.normal,
+              balanceMinor: BigInt.from(100000),
+              initMoneyMinor: BigInt.from(100000),
+              createDate: 1700000000000,
+              currency: const Value('USD'),
+            ),
+          );
+      await db
+          .into(db.records)
+          .insert(
+            RecordsCompanion.insert(
+              recordId: 'SP_TRIP_USD_1',
+              type: RecordType.expense,
+              moneyMinor: BigInt.from(5000), // 50.00 USD -> 400.00 CNY
+              recordTime: targetBillTime.millisecondsSinceEpoch + 2000,
+              accountBookId: 1,
+              recordCatId: const Value(1),
+              assetId: const Value(501),
+              remark: const Value('环球影城门票'),
+            ),
+          );
+      await db
+          .into(db.tagRecords)
+          .insert(
+            TagRecordsCompanion.insert(
+              tagId: tripTagId,
+              recordId: 'SP_TRIP_USD_1',
+            ),
+          );
+      await settle(tester);
+
       // 3. Switch to 1280x800 desktop viewport: drilldown & edit open centered modals
       tester.view.physicalSize = const Size(1280, 800);
       tester.platformDispatcher.textScaleFactorTestValue = 1.0;
       await settle(tester);
       expect(tester.takeException(), isNull);
 
-      // Tap special budget row -> opens BudgetDrilldownPage showing SP_TRIP_BILL_1 (and NOT SP_UNTAGGED_OUT)
+      // Tap special budget row -> opens BudgetDrilldownPage showing SP_TRIP_BILL_1 & SP_TRIP_USD_1 (and NOT SP_UNTAGGED_OUT)
       await tester.tap(find.byKey(Key('special_budget_card_$spId')));
       await settle(tester);
       expect(tester.takeException(), isNull);
@@ -958,6 +1009,13 @@ void main() {
         find.byKey(const Key('drilldown_bill_SP_TRIP_BILL_1')),
         findsOneWidget,
       );
+      expect(find.text('¥1280.00'), findsOneWidget);
+      expect(
+        find.byKey(const Key('drilldown_bill_SP_TRIP_USD_1')),
+        findsOneWidget,
+      );
+      expect(find.text('USD 50.00 (≈¥400.00)'), findsOneWidget);
+      expect(find.text('¥50.00'), findsNothing);
       expect(
         find.byKey(const Key('drilldown_bill_SP_UNTAGGED_OUT')),
         findsNothing,

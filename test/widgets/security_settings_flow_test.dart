@@ -2065,6 +2065,135 @@ void main() {
       await closeCleanly();
     },
   );
+
+  testWidgets(
+    'DataHealthPage on 360x640 @ 1.35x lists savings & credit-installment repairs in confirm sheet and toast with zero overflow',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final (db, closeCleanly) = openTestDb(tester);
+      const creditId = 301;
+      const planId = 401;
+      await tester.runAsync(() async {
+        await db.select(db.accountBooks).get();
+        await db
+            .into(db.assets)
+            .insert(
+              AssetsCompanion.insert(
+                id: const Value(creditId),
+                name: '招商信用卡',
+                type: AssetType.credit,
+                balanceMinor: BigInt.zero,
+                initMoneyMinor: BigInt.from(3000000),
+                createDate: 1700000000000,
+                creditInfo: const Value('{"bill_day":10,"repayment_day":28}'),
+              ),
+            );
+        await db
+            .into(db.installments)
+            .insert(
+              InstallmentsCompanion.insert(
+                id: const Value(1),
+                name: '电脑分期',
+                catId: const Value(noRef),
+                principalMinor: BigInt.from(300000),
+                periods: 3,
+                chargeMinor: BigInt.from(900),
+                chargeWay: 0,
+                remainderIn: 0,
+                calWay: 0,
+                startDate: 1700000000000,
+                assetId: creditId,
+                nextPeriod: 1,
+                nextPeriodDate: 1700000000000,
+                credited: const Value('[]'),
+                bookId: defaultBookId,
+                createDate: 1700000000000,
+                exi: const Value('{"cb":true,"ci":true}'),
+              ),
+            );
+        await db
+            .into(db.moneySavePlans)
+            .insert(
+              MoneySavePlansCompanion.insert(
+                id: const Value(planId),
+                name: '旅行基金',
+                planType: 3,
+                cycleType: 0,
+                startDate: 1700000000000,
+                endDate: 1730000000000,
+                planMoneyMinor: BigInt.from(500000),
+                savedMoneyMinor: BigInt.from(99900), // drifted from 50000
+                startMoneyMinor: BigInt.zero,
+                incrementalMinor: BigInt.zero,
+                createDate: 1700000000000,
+                nextSaveDate: 1700000000000,
+              ),
+            );
+        await db
+            .into(db.moneySavePlanRecords)
+            .insert(
+              MoneySavePlanRecordsCompanion.insert(
+                id: const Value(1),
+                planId: planId,
+                recordDate: 1700000000000,
+                recordMoneyMinor: BigInt.from(50000),
+              ),
+            );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: const TextScaler.linear(1.35)),
+              child: child!,
+            ),
+            home: const DataHealthPage(),
+          ),
+        ),
+      );
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      expect(
+        find.byKey(const Key('data_health_repair_button')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('data_health_repair_button')));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      expect(find.text('• 存钱计划已存金额汇总校准：1 项'), findsOneWidget);
+      expect(find.text('• 信用账户未入账分期负债校准：1 项'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('data_health_confirm_repair_button')),
+      );
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      expect(
+        find.text('已完成安全修复 2 项（余额 0 / 借贷 0 / 孤立标签 0 / 存钱 1 / 分期负债 1）'),
+        findsOneWidget,
+      );
+      expect(find.text('账本数据健康'), findsOneWidget);
+
+      final savedPlan = await tester.runAsync(
+        () => (db.select(
+          db.moneySavePlans,
+        )..where((t) => t.id.equals(planId))).getSingle(),
+      );
+      expect(savedPlan!.savedMoneyMinor, BigInt.from(50000));
+
+      await closeCleanly();
+    },
+  );
 }
 
 final class _CompleterBiometricAuthenticator implements BiometricAuthenticator {

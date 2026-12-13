@@ -673,6 +673,8 @@ final class CatalogService {
           affectedIds: affectedIds,
           targetCategoryId: targetCategoryId,
         );
+      } else {
+        await _stripShadowedDraftCategoriesAtomic(db, affectedIds: affectedSet);
       }
 
       await (db.delete(
@@ -1036,10 +1038,9 @@ final class CatalogService {
           count++;
         }
       } else if (row.key.trim().toUpperCase() == autoMapDraftKey) {
-        final rawDraft = row.draft ?? row.mapInfo;
-        final catId = rawDraft == null
-            ? null
-            : _extractDraftCategoryId(rawDraft);
+        final catId =
+            _extractDraftCategoryId(row.draft) ??
+            _extractDraftCategoryId(row.mapInfo);
         if (catId != null && affectedIds.contains(catId)) {
           count++;
         }
@@ -1072,11 +1073,8 @@ final class CatalogService {
             map.remove('bookId');
             changed = true;
           }
-          for (final key in const ['mapCategoryId', 'categoryId']) {
-            final cVal = map[key];
-            final cId = cVal is int
-                ? cVal
-                : (cVal is String ? int.tryParse(cVal.trim()) : null);
+          for (final key in const ['mapCategoryId', 'categoryId', 'cate']) {
+            final cId = _parsePositiveCategoryId(map[key]);
             if (cId != null && deletedCatIds.contains(cId)) {
               map.remove(key);
               changed = true;
@@ -1324,19 +1322,69 @@ final class CatalogService {
   }, (_) {});
 }
 
-int? _extractDraftCategoryId(String rawJson) {
+int? _parsePositiveCategoryId(Object? val) {
+  if (val is int) return val > 0 ? val : null;
+  if (val is String) {
+    final parsed = int.tryParse(val.trim());
+    return (parsed != null && parsed > 0) ? parsed : null;
+  }
+  return null;
+}
+
+int? _extractDraftCategoryId(String? rawJson) {
+  if (rawJson == null || rawJson.trim().isEmpty) return null;
   try {
     final decoded = jsonDecode(rawJson);
     if (decoded is! Map) return null;
-    final val = decoded['categoryId'] ?? decoded['cate'];
-    if (val is int && val > 0) return val;
-    if (val is String) {
-      final parsed = int.tryParse(val.trim());
-      if (parsed != null && parsed > 0) return parsed;
-    }
-    return null;
+    return _parsePositiveCategoryId(decoded['categoryId']) ??
+        _parsePositiveCategoryId(decoded['cate']);
   } on FormatException {
     return null;
+  }
+}
+
+Future<void> _stripShadowedDraftCategoriesAtomic(
+  AppDatabase db, {
+  required Set<int> affectedIds,
+}) async {
+  if (affectedIds.isEmpty) return;
+  final rows = await db.select(db.autoMaps).get();
+  for (final row in rows) {
+    if (row.key.trim().toUpperCase() != autoMapDraftKey) continue;
+    String? cleanBlob(String? raw) {
+      if (raw == null || raw.trim().isEmpty) return null;
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is! Map) return null;
+        final map = <String, Object?>{
+          for (final e in decoded.entries) '${e.key}': e.value,
+        };
+        var changed = false;
+        for (final key in const ['categoryId', 'cate']) {
+          final cId = _parsePositiveCategoryId(map[key]);
+          if (cId != null && affectedIds.contains(cId)) {
+            map.remove(key);
+            changed = true;
+          }
+        }
+        return changed ? jsonEncode(map) : null;
+      } on FormatException {
+        return null;
+      }
+    }
+
+    final nextMapInfo = cleanBlob(row.mapInfo);
+    final nextDraft = cleanBlob(row.draft);
+    if (nextMapInfo != null || nextDraft != null) {
+      await (db.update(db.autoMaps)..where((t) => t.id.equals(row.id))).write(
+        AutoMapsCompanion(
+          mapInfo: nextMapInfo != null
+              ? Value(nextMapInfo)
+              : const Value.absent(),
+          draft: nextDraft != null ? Value(nextDraft) : const Value.absent(),
+        ),
+      );
+    }
   }
 }
 
@@ -1397,24 +1445,43 @@ Future<void> migrateAutoMapCategoriesAtomic(
         );
       }
     } else if (upperKey == autoMapDraftKey) {
-      final rawDraft = row.draft;
-      if (rawDraft != null && rawDraft.trim().isNotEmpty) {
+      String? migrateDraftBlob(String? raw) {
+        if (raw == null || raw.trim().isEmpty) return null;
         try {
-          final decoded = jsonDecode(rawDraft);
-          if (decoded is Map) {
-            final map = <String, Object?>{
-              for (final e in decoded.entries) '${e.key}': e.value,
-            };
-            final cur = _extractDraftCategoryId(rawDraft);
-            if (cur != null && affectedIds.contains(cur)) {
-              map['categoryId'] = targetCategoryId;
-              await (db.update(db.autoMaps)..where((t) => t.id.equals(row.id)))
-                  .write(AutoMapsCompanion(draft: Value(jsonEncode(map))));
-            }
+          final decoded = jsonDecode(raw);
+          if (decoded is! Map) return null;
+          final map = <String, Object?>{
+            for (final e in decoded.entries) '${e.key}': e.value,
+          };
+          final explicitCatId = _parsePositiveCategoryId(map['categoryId']);
+          final cateCatId = _parsePositiveCategoryId(map['cate']);
+          final resolvedCatId = explicitCatId ?? cateCatId;
+          var changed = false;
+          if (resolvedCatId != null && affectedIds.contains(resolvedCatId)) {
+            map['categoryId'] = targetCategoryId;
+            changed = true;
           }
+          if (cateCatId != null && affectedIds.contains(cateCatId)) {
+            map.remove('cate');
+            changed = true;
+          }
+          return changed ? jsonEncode(map) : null;
         } on FormatException {
-          // Ignore malformed draft JSON.
+          return null;
         }
+      }
+
+      final nextMapInfo = migrateDraftBlob(row.mapInfo);
+      final nextDraft = migrateDraftBlob(row.draft);
+      if (nextMapInfo != null || nextDraft != null) {
+        await (db.update(db.autoMaps)..where((t) => t.id.equals(row.id))).write(
+          AutoMapsCompanion(
+            mapInfo: nextMapInfo != null
+                ? Value(nextMapInfo)
+                : const Value.absent(),
+            draft: nextDraft != null ? Value(nextDraft) : const Value.absent(),
+          ),
+        );
       }
     }
   }

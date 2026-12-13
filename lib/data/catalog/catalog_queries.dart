@@ -1,6 +1,11 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart';
 
 import '../../domain/model/codes.dart';
+import '../../domain/rules/auto_map_rules.dart';
+import '../../domain/rules/budget_rules.dart'
+    show BudgetTypeCode, SpecialBudgetMeta;
 import '../db/database.dart';
 
 /// Read side queries for account books, categories, and tags (docs/modules/books-categories-tags.md R1..R6, R8).
@@ -129,8 +134,9 @@ final class CatalogQueries {
   }
 
   /// Counts ALL references to [categoryId] (and its subcategories) across
-  /// `record`, `installment`, `record_period`, `record_template`, `budget`,
-  /// `remark`, and `auto_map` (`P-04.2`).
+  /// `record`, `installment`, `record_period`, `record_template`, `budget`
+  /// (including `budget_type == 3` special budgets), `remark`, and `auto_map`
+  /// (`P-04.2`, `docs/modules/budget.md` R9).
   Future<int> countCategoryReferences(int categoryId) async {
     final cat = await (db.select(
       db.recordCategories,
@@ -162,21 +168,65 @@ final class CatalogQueries {
         .getSingle();
     var total = (row.data['c'] as int?) ?? 0;
     final idSet = ids.toSet();
+
+    final specialBudgets =
+        await (db.select(db.budgets)..where(
+              (t) =>
+                  t.bookId.equals(cat.accountBookId) &
+                  t.budgetType.equals(BudgetTypeCode.special),
+            ))
+            .get();
+    for (final sp in specialBudgets) {
+      final meta = SpecialBudgetMeta.fromBudgetRow(
+        extraInfo: sp.extraInfo,
+        remark: sp.remark,
+        section: sp.section,
+      );
+      if (meta.categoryIds.any(idSet.contains)) {
+        total++;
+      }
+    }
+
     final autoRows = await db.select(db.autoMaps).get();
     for (final r in autoRows) {
-      final haystack = '${r.mapInfo ?? ''}\n${r.draft ?? ''}';
-      if (haystack.trim().isEmpty) continue;
-      for (final id in idSet) {
-        if (haystack.contains('"mapCategoryId":$id') ||
-            haystack.contains('"mapCategoryId": $id') ||
-            haystack.contains('"categoryId":$id') ||
-            haystack.contains('"categoryId": $id')) {
+      final upperKey = r.key.trim().toUpperCase();
+      if (upperKey == autoMapConfigKey) continue;
+      if (isAutoMapRuleKey(r.key)) {
+        final info = AutoMapInfo.parse(r.mapInfo);
+        if (info.mapCategoryId != null && idSet.contains(info.mapCategoryId)) {
           total++;
-          break;
+        }
+      } else if (upperKey == autoMapDraftKey) {
+        final catId =
+            _extractAutoMapDraftCategoryId(r.draft) ??
+            _extractAutoMapDraftCategoryId(r.mapInfo);
+        if (catId != null && idSet.contains(catId)) {
+          total++;
         }
       }
     }
     return total;
+  }
+
+  static int? _parsePositiveCategoryId(Object? val) {
+    if (val is int) return val > 0 ? val : null;
+    if (val is String) {
+      final parsed = int.tryParse(val.trim());
+      return (parsed != null && parsed > 0) ? parsed : null;
+    }
+    return null;
+  }
+
+  static int? _extractAutoMapDraftCategoryId(String? rawJson) {
+    if (rawJson == null || rawJson.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map) return null;
+      return _parsePositiveCategoryId(decoded['categoryId']) ??
+          _parsePositiveCategoryId(decoded['cate']);
+    } on FormatException {
+      return null;
+    }
   }
 
   // ---------------------------------------------------------------------------

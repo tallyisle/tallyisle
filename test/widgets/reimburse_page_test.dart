@@ -13,9 +13,14 @@ import 'package:tallyisle/data/catalog/currency_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/features/backup/post_restore_refresh.dart'
+    show invalidateAllAfterDatabaseReplaceForContainer;
 import 'package:tallyisle/features/common/tally_button.dart';
 import 'package:tallyisle/features/common/tally_card.dart';
+import 'package:tallyisle/features/records/record_labels.dart' show recordLabel;
 import 'package:tallyisle/features/reimburse/reimburse_page.dart';
+import 'package:tallyisle/features/reimburse/reimburse_providers.dart'
+    show reimburseScopeAllBooksProvider, reimburseSelectedTagTokensProvider;
 import 'package:tallyisle/features/stats/tag_stats_page.dart' show TagColorDot;
 
 void main() {
@@ -1200,6 +1205,82 @@ void main() {
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester, 4);
+    },
+  );
+
+  test(
+    'post-restore refresh clears reimburse tag filter tokens & legacy type=4 recordLabel falls back to assetId',
+    () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      final container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [databaseProvider.overrideWith((ref) async => db)],
+      );
+      addTearDown(container.dispose);
+
+      container.read(reimburseScopeAllBooksProvider.notifier).setAllBooks(true);
+      container.read(reimburseSelectedTagTokensProvider.notifier).setTokens(
+        const <String>{'stale-tag-1', '__untagged__'},
+      );
+      expect(container.read(reimburseScopeAllBooksProvider), isTrue);
+      expect(
+        container.read(reimburseSelectedTagTokensProvider),
+        containsAll(<String>['stale-tag-1', '__untagged__']),
+      );
+
+      await invalidateAllAfterDatabaseReplaceForContainer(
+        container,
+        syncPlatformWidgets: false,
+      );
+
+      expect(container.read(reimburseScopeAllBooksProvider), isFalse);
+      expect(container.read(reimburseSelectedTagTokensProvider), isEmpty);
+
+      final usdVaultId = await LedgerService(db).createAsset(
+        commandId: 'seed-legacy-adj-usd',
+        name: '美元金库',
+        initial: Money.parse('100.00'),
+        currency: 'USD',
+      );
+      final usdVault = await (db.select(
+        db.assets,
+      )..where((a) => a.id.equals(usdVaultId))).getSingle();
+      final legacyAdjust = LedgerRecord(
+        recordId: 'legacy-adj-1',
+        type: RecordType.balanceAdjust,
+        subType: RecordDirection.none,
+        moneyMinor: BigInt.from(-2550),
+        remark: '历史迁移平账',
+        recordTime: 1700000000000,
+        recordCatId: noRef,
+        assetId: usdVaultId,
+        fromAssetId: noRef,
+        toAssetId: noRef,
+        accountBookId: 1,
+        excludeBudget: false,
+        excludeExIn: false,
+        platformId: noRef,
+        periodId: noRef,
+        createDate: 1700000000000,
+      );
+      final listLabel = recordLabel(
+        legacyAdjust,
+        const <RecordCategory>[],
+        <Asset>[usdVault],
+      );
+      expect(listLabel.title, '余额调整');
+      expect(listLabel.subtitle, '美元金库 · 历史迁移平账');
+      expect(listLabel.amount, '-USD 25.50');
+
+      final flowLabel = recordLabel(
+        legacyAdjust,
+        const <RecordCategory>[],
+        <Asset>[usdVault],
+        omitRedundantAssetId: usdVaultId,
+      );
+      expect(flowLabel.subtitle, '历史迁移平账');
     },
   );
 }

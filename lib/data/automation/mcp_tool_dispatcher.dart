@@ -33,6 +33,8 @@ import '../../domain/rules/reconciliation.dart' show BalanceAdjustEditMode;
 import '../../domain/rules/reimburse_overview.dart';
 import '../../domain/rules/savings_plan.dart'
     show SavingsCycleType, SavingsPlanExtra, SavingsPlanStatus, SavingsPlanType;
+import '../../domain/rules/search_filter_rules.dart'
+    show resolveRecordPrimaryAssetId;
 import '../../domain/rules/tag_stats.dart';
 import '../../domain/rules/wish_note_rules.dart' show unsetWishTargetDate;
 import '../../platform/auto_bill_bridge.dart';
@@ -3197,9 +3199,13 @@ final class McpToolDispatcher {
             tagIds: tagRows[r.recordId] ?? const <String>{},
             entry: statEntryOf(r),
             bookedCurrency:
-                assetCurrencyById[r.fromAssetId != noRef
-                    ? r.fromAssetId
-                    : r.assetId],
+                assetCurrencyById[resolveRecordPrimaryAssetId(
+                  type: r.type,
+                  subType: r.subType,
+                  assetId: r.assetId,
+                  fromAssetId: r.fromAssetId,
+                  toAssetId: r.toAssetId,
+                )],
           ),
       ];
       final catNamesById = <int, String>{for (final c in dbCats) c.id: c.name};
@@ -6908,7 +6914,12 @@ final class McpToolDispatcher {
                 ? normalizeCurrency(assetById[r.toAssetId]?.currency)
                 : null) ??
             normalizeCurrency(snap?.sourceCode) ??
-            normalizeCurrency(assetById[r.fromAssetId]?.currency) ??
+            (r.fromAssetId != noRef
+                ? normalizeCurrency(assetById[r.fromAssetId]?.currency)
+                : null) ??
+            (r.assetId != noRef
+                ? normalizeCurrency(assetById[r.assetId]?.currency)
+                : null) ??
             baseCurrency;
 
       case RecordType.lendOut:
@@ -6920,13 +6931,18 @@ final class McpToolDispatcher {
                 ? normalizeCurrency(assetById[r.fromAssetId]?.currency)
                 : null) ??
             normalizeCurrency(snap?.sourceCode) ??
-            normalizeCurrency(assetById[r.toAssetId]?.currency) ??
+            (r.toAssetId != noRef
+                ? normalizeCurrency(assetById[r.toAssetId]?.currency)
+                : null) ??
+            (r.assetId != noRef
+                ? normalizeCurrency(assetById[r.assetId]?.currency)
+                : null) ??
             baseCurrency;
 
       case RecordType.debtInterest:
-        final aid = r.subType == RecordDirection.expense
-            ? (r.fromAssetId != noRef ? r.fromAssetId : r.toAssetId)
-            : (r.toAssetId != noRef ? r.toAssetId : r.fromAssetId);
+        final aid = r.subType == RecordDirection.income
+            ? (r.toAssetId != noRef ? r.toAssetId : r.fromAssetId)
+            : (r.fromAssetId != noRef ? r.fromAssetId : r.toAssetId);
         final effAid = aid != noRef ? aid : r.assetId;
         return normalizeCurrency(snap?.assetCode) ??
             normalizeCurrency(snap?.sourceCode) ??

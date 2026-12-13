@@ -20,7 +20,7 @@ import '../stats/tag_stats_page.dart' show TagColorDot;
 
 /// Direct stream of all categories across every account book so cross-book
 /// search filters and result rows resolve true names, icons, and colors.
-final _searchAllCategoriesProvider = StreamProvider<List<RecordCategory>>((
+final searchAllCategoriesProvider = StreamProvider<List<RecordCategory>>((
   ref,
 ) async* {
   final db = await ref.watch(databaseProvider.future);
@@ -29,12 +29,23 @@ final _searchAllCategoriesProvider = StreamProvider<List<RecordCategory>>((
 
 /// Batch stream of `record_id -> List<Tag>` across the database so search
 /// result rows render `#标签名` badges without per-row N+1 subscriptions.
-final _searchRecordTagsMapProvider = StreamProvider<Map<String, List<Tag>>>((
+final searchRecordTagsMapProvider = StreamProvider<Map<String, List<Tag>>>((
   ref,
 ) async* {
   final db = await ref.watch(databaseProvider.future);
   yield* SearchQueries(db).watchAllRecordTagsMap();
 });
+
+/// Broadcast stream of in-place database replacement events (`docs/modules/cloud-sync-and-s3.md` R5)
+/// so a mounted [SearchPage] resets transient filters on full database replace
+/// (`isFullReplace == true`) without wiping active queries during background
+/// incremental 3-way cloud sync merges (`isFullReplace == false`).
+final searchDatabaseReplaceEventProvider = StreamProvider<DatabaseReplaceEvent>(
+  (ref) async* {
+    final db = await ref.watch(databaseProvider.future);
+    yield* db.watchDatabaseReplaced();
+  },
+);
 
 class SearchPage extends ConsumerStatefulWidget {
   const SearchPage({super.key});
@@ -58,6 +69,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   DateTime? _endDate;
   bool _filterExpanded = false;
   int _limit = 50;
+  int? _lastReplaceGeneration;
 
   @override
   void dispose() {
@@ -96,26 +108,30 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
   bool _hasPanelFilters({
     required Set<String> effectiveSelectedCategoryKeys,
+    required Set<String> effectiveSelectedTagIds,
     required int? effectiveAssetId,
   }) =>
       _keywordController.text.trim().isNotEmpty ||
       _selectedType != null ||
       effectiveSelectedCategoryKeys.isNotEmpty ||
-      _selectedTagIds.isNotEmpty ||
+      effectiveSelectedTagIds.isNotEmpty ||
       effectiveAssetId != null ||
       _startDate != null ||
       _endDate != null ||
       _minMoneyController.text.trim().isNotEmpty ||
       _maxMoneyController.text.trim().isNotEmpty;
 
-  Set<String>? _buildEffectiveTagIds(List<Tag> allTags) {
-    if (_selectedTagIds.isEmpty) return null;
-    final expanded = <String>{..._selectedTagIds};
-    for (final selectedId in _selectedTagIds) {
+  Set<String>? _buildEffectiveTagIds(
+    List<Tag> allTags,
+    Set<String> effectiveSelectedTagIds,
+  ) {
+    if (effectiveSelectedTagIds.isEmpty) return null;
+    final expanded = <String>{...effectiveSelectedTagIds};
+    for (final selectedId in effectiveSelectedTagIds) {
       final tag = allTags.where((t) => t.tagId == selectedId).firstOrNull;
       if (tag != null && tag.parent == 1) {
         for (final child in allTags) {
-          if (child.parentTagId == tag.tagId) {
+          if (child.parentTagId == tag.tagId && !child.hidden) {
             expanded.add(child.tagId);
           }
         }
@@ -190,18 +206,34 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (ref.exists(databaseProvider)) {
+      ref.listen<AsyncValue<DatabaseReplaceEvent>>(
+        searchDatabaseReplaceEventProvider,
+        (prev, next) {
+          final event = next.value;
+          if (event != null &&
+              event.isFullReplace &&
+              event.generation != _lastReplaceGeneration) {
+            _lastReplaceGeneration = event.generation;
+            _resetFilters();
+          }
+        },
+      );
+    }
+
     final currentBookId = ref.watch(currentBookIdProvider).value ?? 1;
     final books = ref.watch(booksProvider).value ?? const <AccountBook>[];
     final allCategories =
-        ref.watch(_searchAllCategoriesProvider).value ??
+        ref.watch(searchAllCategoriesProvider).value ??
         ref.watch(categoriesProvider(currentBookId)).value ??
         const <RecordCategory>[];
     final assets = ref.watch(assetsProvider).value ?? const <Asset>[];
     final assetBooks =
         ref.watch(assetBooksProvider).value ?? const <AssetBook>[];
-    final allTags = ref.watch(tagsProvider).value ?? const <Tag>[];
+    final tagsAsync = ref.watch(tagsProvider);
+    final allTags = tagsAsync.value ?? const <Tag>[];
     final recordTagsMap =
-        ref.watch(_searchRecordTagsMapProvider).value ??
+        ref.watch(searchRecordTagsMapProvider).value ??
         const <String, List<Tag>>{};
     final currencies =
         ref.watch(currenciesProvider).value ?? const <Currency>[];
@@ -313,6 +345,14 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       for (final a in assets) a.id: a.currency,
     };
 
+    final validSelectableTagIds = <String>{
+      for (final t in allTags)
+        if (t.parent != 1 && !t.hidden) t.tagId,
+    };
+    final effectiveSelectedTagIds = tagsAsync.hasValue
+        ? _selectedTagIds.intersection(validSelectableTagIds)
+        : Set<String>.of(_selectedTagIds);
+
     final filter = SearchFilter(
       bookId: isAllBooks
           ? null
@@ -326,7 +366,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       type: _selectedType,
       categoryIds: effectiveCategoryIds,
       assetId: effectiveAssetId,
-      tagIds: _buildEffectiveTagIds(allTags),
+      tagIds: _buildEffectiveTagIds(allTags, effectiveSelectedTagIds),
       startMs: _startDate?.millisecondsSinceEpoch,
       endMs: _endDate == null
           ? null
@@ -353,6 +393,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     final pillMaxWidth = screenWidth < 420 ? 92.0 : 148.0;
     final hasPanelFilters = _hasPanelFilters(
       effectiveSelectedCategoryKeys: effectiveSelectedCategoryKeys,
+      effectiveSelectedTagIds: effectiveSelectedTagIds,
       effectiveAssetId: effectiveAssetId,
     );
 
@@ -440,6 +481,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                 context,
                 mergedCategoryOptions: mergedCategoryOptions,
                 effectiveSelectedCategoryKeys: effectiveSelectedCategoryKeys,
+                effectiveSelectedTagIds: effectiveSelectedTagIds,
                 visibleAssets: visibleAssets,
                 effectiveAssetId: effectiveAssetId,
                 allTags: allTags,
@@ -538,6 +580,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     BuildContext context, {
     required List<MergedSearchCategoryOption> mergedCategoryOptions,
     required Set<String> effectiveSelectedCategoryKeys,
+    required Set<String> effectiveSelectedTagIds,
     required List<Asset> visibleAssets,
     required int? effectiveAssetId,
     required List<Tag> allTags,
@@ -739,7 +782,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                   label: '标签',
                   placeholder: '所有标签',
                   isDense: !isDesktop,
-                  values: _selectedTagIds,
+                  values: effectiveSelectedTagIds,
                   options: [
                     for (final t in selectableTags)
                       TallySelectOption<String>(
@@ -1022,6 +1065,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
       final currencyDisplay = resolveRecordSearchCurrencyDisplay(
         type: r.type,
+        subType: r.subType,
         moneyMinor: r.moneyMinor,
         discountMinor: r.discountMinor,
         extraInfo: r.extraInfo,

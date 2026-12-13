@@ -9,6 +9,8 @@ import '../../data/db/database.dart' show Asset;
 import '../../domain/rules/asset_overview.dart'
     show propagateSharedCreditPoolMaskedAssetIds;
 import '../../domain/rules/data_health_rules.dart';
+import '../attachments/attachment_providers.dart'
+    show orphanAttachmentScanProvider;
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
 import '../common/common.dart';
@@ -62,6 +64,16 @@ class _DataHealthPageState extends ConsumerState<DataHealthPage> {
               Text('• 借贷账户剩余本金与结清状态重算：${report.debtRepairs.length} 项'),
             if (report.orphanTagRepairs.isNotEmpty)
               Text('• 清理指向缺失记录或标签的孤立关联：${report.orphanTagRepairs.length} 项'),
+            if (report.savingsRepairs.isNotEmpty)
+              Text('• 存钱计划已存金额汇总校准：${report.savingsRepairs.length} 项'),
+            if (report.creditInstallmentRepairs.isNotEmpty)
+              Text(
+                '• 信用账户未入账分期负债校准：${report.creditInstallmentRepairs.length} 项',
+              ),
+            if (report.orphanAttachmentRepairs.isNotEmpty)
+              Text(
+                '• 清理未关联账单的孤儿图片附件：${report.orphanAttachmentRepairs.length} 项',
+              ),
             const SizedBox(height: 12),
             Text(
               '说明：不会修改或删除任何账单流水记录，也不会改动信用账户余额或授信额度。',
@@ -94,9 +106,22 @@ class _DataHealthPageState extends ConsumerState<DataHealthPage> {
       await syncDesktopWidgetsBestEffort(ref);
       ref.invalidate(dataHealthReportProvider);
       ref.invalidate(assetsProvider);
+      if (result.removedOrphanAttachmentCount > 0) {
+        ref.invalidate(orphanAttachmentScanProvider);
+      }
+      final detailParts = <String>[
+        '余额 ${result.repairedOrdinaryCount}',
+        '借贷 ${result.repairedDebtCount}',
+        '孤立标签 ${result.removedOrphanTagCount}',
+        if (result.repairedSavingsCount > 0)
+          '存钱 ${result.repairedSavingsCount}',
+        if (result.repairedCreditInstallmentCount > 0)
+          '分期负债 ${result.repairedCreditInstallmentCount}',
+        if (result.removedOrphanAttachmentCount > 0)
+          '孤儿附件 ${result.removedOrphanAttachmentCount}',
+      ];
       _toast(
-        '已完成安全修复 ${result.totalRepairedCount} 项'
-        '（余额 ${result.repairedOrdinaryCount} / 借贷 ${result.repairedDebtCount} / 孤立标签 ${result.removedOrphanTagCount}）',
+        '已完成安全修复 ${result.totalRepairedCount} 项（${detailParts.join(' / ')}）',
       );
     } on Failure catch (f) {
       _toast(f.message);

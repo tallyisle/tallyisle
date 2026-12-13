@@ -1,5 +1,6 @@
 import '../../core/failure.dart';
-import '../ledger/effects.dart' show effectiveReimburseAssetId;
+import '../ledger/effects.dart'
+    show effectiveBalanceAdjustAssetId, effectiveReimburseAssetId;
 import '../ledger/record_extra.dart';
 import '../ledger/record_relations.dart';
 import '../model/codes.dart';
@@ -427,18 +428,34 @@ Set<int>? resolveSelectedSearchCategoryIds(
 /// fallback when `extra_info.curr` is absent.
 int resolveRecordPrimaryAssetId({
   required int type,
+  int subType = RecordDirection.none,
   required int assetId,
   required int fromAssetId,
   required int toAssetId,
 }) {
   return switch (type) {
-    RecordType.transfer || RecordType.balanceAdjust => fromAssetId,
+    RecordType.transfer => fromAssetId,
+    RecordType.balanceAdjust => effectiveBalanceAdjustAssetId(
+      fromAssetId,
+      assetId,
+    ),
     RecordType.reimbursable => effectiveReimburseAssetId(fromAssetId, assetId),
-    RecordType.borrowIn ||
-    RecordType.lendOut ||
-    RecordType.repay ||
-    RecordType.collect ||
-    RecordType.debtInterest => fromAssetId != noRef ? fromAssetId : toAssetId,
+    RecordType.borrowIn || RecordType.collect =>
+      toAssetId != noRef
+          ? toAssetId
+          : (fromAssetId != noRef ? fromAssetId : assetId),
+    RecordType.lendOut || RecordType.repay =>
+      fromAssetId != noRef
+          ? fromAssetId
+          : (toAssetId != noRef ? toAssetId : assetId),
+    RecordType.debtInterest =>
+      subType == RecordDirection.income
+          ? (toAssetId != noRef
+                ? toAssetId
+                : (fromAssetId != noRef ? fromAssetId : assetId))
+          : (fromAssetId != noRef
+                ? fromAssetId
+                : (toAssetId != noRef ? toAssetId : assetId)),
     _ =>
       assetId != noRef
           ? assetId
@@ -494,6 +511,7 @@ RecordRelations? _parseRelationsSafe(String? relInfo) {
 
 String _resolveBookedCurrencyForRecord({
   required int type,
+  int subType = RecordDirection.none,
   required int assetId,
   required int fromAssetId,
   required int toAssetId,
@@ -513,6 +531,7 @@ String _resolveBookedCurrencyForRecord({
   }
   final primaryAssetId = resolveRecordPrimaryAssetId(
     type: type,
+    subType: subType,
     assetId: assetId,
     fromAssetId: fromAssetId,
     toAssetId: toAssetId,
@@ -527,6 +546,7 @@ String _resolveBookedCurrencyForRecord({
 ///   currency for legacy/imported foreign-account records lacking `curr`.
 RecordSearchCurrencyDisplay resolveRecordSearchCurrencyDisplay({
   required int type,
+  int subType = RecordDirection.none,
   required BigInt moneyMinor,
   BigInt? discountMinor,
   String? extraInfo,
@@ -541,6 +561,7 @@ RecordSearchCurrencyDisplay resolveRecordSearchCurrencyDisplay({
   final snap = _parseCurrencySnapshotSafe(extraInfo);
   final bookedCurrency = _resolveBookedCurrencyForRecord(
     type: type,
+    subType: subType,
     assetId: assetId,
     fromAssetId: fromAssetId,
     toAssetId: toAssetId,
@@ -623,6 +644,7 @@ StatEntry statEntryWithRateFallback({
     if (!alreadyHasTarget) {
       final bookedCurrency = _resolveBookedCurrencyForRecord(
         type: type,
+        subType: subType,
         assetId: assetId,
         fromAssetId: fromAssetId,
         toAssetId: toAssetId,
@@ -647,6 +669,7 @@ StatEntry statEntryWithRateFallback({
   } else {
     final bookedCurrency = _resolveBookedCurrencyForRecord(
       type: type,
+      subType: subType,
       assetId: assetId,
       fromAssetId: fromAssetId,
       toAssetId: toAssetId,

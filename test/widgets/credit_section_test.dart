@@ -1261,13 +1261,9 @@ void main() {
         '46000.00',
       );
       expect(find.text('折合 CNY 4000.00'), findsOneWidget);
-      // Dismiss sheet
-      Navigator.of(
-        tester.element(find.byKey(const Key('shared-pool-total-limit'))),
-      ).pop();
-      await settle();
 
-      // 5. Hide ONLY primary card amount -> USD supplementary card's shared limit transitively masks to ***!
+      // 5. While shared pool sheet is STILL MOUNTED, hide ONLY primary card amount ->
+      // sheet header totals & FX subtitle immediately mask to *** without needing reopen!
       await tester.runAsync(
         () => db
             .into(db.preferences)
@@ -1282,9 +1278,29 @@ void main() {
       );
       await settle();
       expect(tester.takeException(), isNull);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('shared-pool-total-limit')))
+            .data,
+        '***',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('shared-pool-usable-limit')))
+            .data,
+        '***',
+      );
+      expect(find.text('折合 CNY 4000.00'), findsNothing);
+
+      // Dismiss sheet and verify underlying AssetDetailPage also masked
+      Navigator.of(
+        tester.element(find.byKey(const Key('shared-pool-total-limit'))),
+      ).pop();
+      await settle();
       expect(find.textContaining('5750.00'), findsNothing);
       expect(find.textContaining('6250.00'), findsNothing);
 
+      // Reopen sheet to verify opened-already-masked path also renders ***
       await tester.tap(poolTrigger);
       await settle();
       expect(

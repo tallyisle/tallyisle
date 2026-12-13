@@ -424,6 +424,189 @@ void main() {
       },
     );
 
+    test(
+      'legacy foreign-currency balance-adjust record (fromAssetId == -1, assetId > 0) resolves primary asset & USD rate fallback',
+      () {
+        expect(
+          resolveRecordPrimaryAssetId(
+            type: RecordType.balanceAdjust,
+            assetId: 2,
+            fromAssetId: noRef,
+            toAssetId: noRef,
+          ),
+          2,
+        );
+        expect(
+          resolveRecordPrimaryAssetId(
+            type: RecordType.balanceAdjust,
+            assetId: noRef,
+            fromAssetId: 2,
+            toAssetId: noRef,
+          ),
+          2,
+        );
+
+        final legacyAdjustDisp = resolveRecordSearchCurrencyDisplay(
+          type: RecordType.balanceAdjust,
+          moneyMinor: BigInt.from(-1000),
+          extraInfo: null,
+          assetId: 2,
+          fromAssetId: noRef,
+          toAssetId: noRef,
+          assetCurrenciesById: const {2: 'USD'},
+          rates: rates,
+        );
+        expect(legacyAdjustDisp.bookedCurrency, 'USD');
+        expect(legacyAdjustDisp.baseMinor, BigInt.from(7200));
+        expect(legacyAdjustDisp.showBaseEquivalent, isTrue);
+      },
+    );
+
+    test(
+      'legacy debt records without extra_info.curr resolve funding account currency (toAssetId for borrowIn/collect/income-interest, fromAssetId for lendOut/repay/expense-interest, debt fallback when accountless)',
+      () {
+        // Asset 10 = CNY debt, Asset 20 = USD funding account, Asset 30 = USD debt
+        const assetCurrs = <int, String?>{10: 'CNY', 20: 'USD', 30: 'USD'};
+
+        // borrowIn (5): fromAssetId = debt (10 CNY), toAssetId = funding (20 USD) -> funding 20 (USD)
+        expect(
+          resolveRecordPrimaryAssetId(
+            type: RecordType.borrowIn,
+            assetId: noRef,
+            fromAssetId: 10,
+            toAssetId: 20,
+          ),
+          20,
+        );
+        final borrowDisp = resolveRecordSearchCurrencyDisplay(
+          type: RecordType.borrowIn,
+          moneyMinor: BigInt.from(1000), // 10.00 USD
+          extraInfo: null,
+          assetId: noRef,
+          fromAssetId: 10,
+          toAssetId: 20,
+          assetCurrenciesById: assetCurrs,
+          rates: rates,
+        );
+        expect(borrowDisp.bookedCurrency, 'USD');
+        expect(borrowDisp.baseMinor, BigInt.from(7200));
+
+        // collect (8): fromAssetId = debt (10 CNY), toAssetId = funding (20 USD) -> funding 20 (USD)
+        expect(
+          resolveRecordPrimaryAssetId(
+            type: RecordType.collect,
+            assetId: noRef,
+            fromAssetId: 10,
+            toAssetId: 20,
+          ),
+          20,
+        );
+
+        // lendOut (6) & repay (7): fromAssetId = funding (20 USD), toAssetId = debt (10 CNY) -> funding 20 (USD)
+        expect(
+          resolveRecordPrimaryAssetId(
+            type: RecordType.lendOut,
+            assetId: noRef,
+            fromAssetId: 20,
+            toAssetId: 10,
+          ),
+          20,
+        );
+        expect(
+          resolveRecordPrimaryAssetId(
+            type: RecordType.repay,
+            assetId: noRef,
+            fromAssetId: 20,
+            toAssetId: 10,
+          ),
+          20,
+        );
+
+        // debtInterest (10) income (subType == 1): fromAssetId = debt (10 CNY), toAssetId = funding (20 USD) -> 20 (USD)
+        expect(
+          resolveRecordPrimaryAssetId(
+            type: RecordType.debtInterest,
+            subType: RecordDirection.income,
+            assetId: noRef,
+            fromAssetId: 10,
+            toAssetId: 20,
+          ),
+          20,
+        );
+        final incomeInterestEntry = statEntryWithRateFallback(
+          type: RecordType.debtInterest,
+          subType: RecordDirection.income,
+          moneyMinor: BigInt.from(1000), // 10.00 USD
+          extraInfo: null,
+          assetId: noRef,
+          fromAssetId: 10,
+          toAssetId: 20,
+          assetCurrenciesById: assetCurrs,
+          rates: rates,
+        );
+        expect(incomeInterestEntry.currency?.baseAmount, BigInt.from(7200));
+
+        // Accountless debtInterest (10) expense (subType == 0): fromAssetId = -1, toAssetId = USD debt (30) -> 30 (USD)
+        expect(
+          resolveRecordPrimaryAssetId(
+            type: RecordType.debtInterest,
+            subType: RecordDirection.expense,
+            assetId: noRef,
+            fromAssetId: noRef,
+            toAssetId: 30,
+          ),
+          30,
+        );
+        final accountlessExpInterest = statEntryWithRateFallback(
+          type: RecordType.debtInterest,
+          subType: RecordDirection.expense,
+          moneyMinor: BigInt.from(500), // 5.00 USD
+          extraInfo: null,
+          assetId: noRef,
+          fromAssetId: noRef,
+          toAssetId: 30,
+          assetCurrenciesById: assetCurrs,
+          rates: rates,
+        );
+        expect(accountlessExpInterest.currency?.baseAmount, BigInt.from(3600));
+
+        // Legacy single-column debt records (`fromAssetId == -1, toAssetId == -1, assetId == 30`)
+        // fall back to `assetId` across all 5 debt record types.
+        for (final (t, sub) in const <(int, int)>[
+          (RecordType.borrowIn, RecordDirection.none),
+          (RecordType.collect, RecordDirection.none),
+          (RecordType.lendOut, RecordDirection.none),
+          (RecordType.repay, RecordDirection.none),
+          (RecordType.debtInterest, RecordDirection.expense),
+          (RecordType.debtInterest, RecordDirection.income),
+        ]) {
+          expect(
+            resolveRecordPrimaryAssetId(
+              type: t,
+              subType: sub,
+              assetId: 30,
+              fromAssetId: noRef,
+              toAssetId: noRef,
+            ),
+            30,
+          );
+          final disp = resolveRecordSearchCurrencyDisplay(
+            type: t,
+            subType: sub,
+            moneyMinor: BigInt.from(1000),
+            extraInfo: null,
+            assetId: 30,
+            fromAssetId: noRef,
+            toAssetId: noRef,
+            assetCurrenciesById: assetCurrs,
+            rates: rates,
+          );
+          expect(disp.bookedCurrency, 'USD');
+          expect(disp.baseMinor, BigInt.from(7200));
+        }
+      },
+    );
+
     test('base currency code and symbol resolution', () {
       const rows = <SearchCurrencyMeta>[
         (code: 'USD', symbol: r'$', anchorCode: 'USD'),

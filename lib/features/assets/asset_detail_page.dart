@@ -1896,19 +1896,57 @@ class _SharedCreditPoolSheet extends ConsumerWidget {
     final isDialog = DesktopAdaptive.useCenteredModalDialog(context);
     final hideGlobal = watchHideAssetMoney(ref);
     final hiddenAssetIds = watchAssetListDisplayPrefs(ref).hiddenAmountAssetIds;
-    final allCards = ref.watch(allCreditCardsProvider).value ?? const <Asset>[];
+    final allCardsAsync = ref.watch(allCreditCardsProvider);
+    final allCards = allCardsAsync.value ?? const <Asset>[];
     final currencies = ref.watch(currenciesProvider).value ?? const [];
     final rateTable = RateTable.usable([
       for (final c in currencies) (code: c.code, rateToAnchor: c.rateToAnchor),
     ]);
 
     final byId = <int, Asset>{for (final c in allCards) c.id: c};
+    final currentCard = byId[currentCardId];
+    final effectiveSharedLimit = currentCard != null
+        ? (ref.watch(creditSharedLimitProvider(currentCard)).value ??
+              sharedLimit)
+        : sharedLimit;
+
+    var effectiveHideSharedLimit =
+        hideGlobal ||
+        hideSharedLimit ||
+        hiddenAssetIds.contains(currentCardId) ||
+        currentCard?.status == AssetStatus.hidden;
+    if (!effectiveHideSharedLimit) {
+      if (ref.exists(databaseProvider) &&
+          !allCardsAsync.hasValue &&
+          !allCardsAsync.hasError) {
+        effectiveHideSharedLimit = true;
+      } else if (allCards.isNotEmpty) {
+        final poolMasked = propagateSharedCreditPoolMaskedAssetIds(
+          baseMaskedAssetIds: hiddenAssetIds,
+          accounts: <({int id, int type, int status, String? creditInfo})>[
+            for (final c in allCards)
+              (
+                id: c.id,
+                type: c.type,
+                status: c.status,
+                creditInfo: c.creditInfo,
+              ),
+          ],
+        );
+        if (poolMasked.contains(currentCardId) ||
+            effectiveSharedLimit.memberIds.any(poolMasked.contains)) {
+          effectiveHideSharedLimit = true;
+        }
+      }
+    }
+
     final members = <Asset>[
-      for (final id in sharedLimit.memberIds)
+      for (final id in effectiveSharedLimit.memberIds)
         if (byId.containsKey(id)) byId[id]!,
     ];
 
-    final primaryCurr = normalizeCurrency(sharedLimit.primaryCurrency) ?? 'CNY';
+    final primaryCurr =
+        normalizeCurrency(effectiveSharedLimit.primaryCurrency) ?? 'CNY';
     final currPrefix = primaryCurr == 'CNY' ? '' : '$primaryCurr ';
 
     return SingleChildScrollView(
@@ -1954,9 +1992,9 @@ class _SharedCreditPoolSheet extends ConsumerWidget {
                           fit: BoxFit.scaleDown,
                           alignment: Alignment.centerLeft,
                           child: Text(
-                            hideSharedLimit
+                            effectiveHideSharedLimit
                                 ? '***'
-                                : '$currPrefix${formatMinor(sharedLimit.effectiveTotalLimit)}',
+                                : '$currPrefix${formatMinor(effectiveSharedLimit.effectiveTotalLimit)}',
                             key: const Key('shared-pool-total-limit'),
                             maxLines: 1,
                             softWrap: false,
@@ -1989,9 +2027,9 @@ class _SharedCreditPoolSheet extends ConsumerWidget {
                           fit: BoxFit.scaleDown,
                           alignment: Alignment.centerLeft,
                           child: Text(
-                            hideSharedLimit
+                            effectiveHideSharedLimit
                                 ? '***'
-                                : '$currPrefix${formatMinor(sharedLimit.usableLimit)}',
+                                : '$currPrefix${formatMinor(effectiveSharedLimit.usableLimit)}',
                             key: const Key('shared-pool-usable-limit'),
                             maxLines: 1,
                             softWrap: false,
@@ -2017,7 +2055,8 @@ class _SharedCreditPoolSheet extends ConsumerWidget {
               children: [
                 for (final member in members)
                   () {
-                    final isPrimary = member.id == sharedLimit.primaryCardId;
+                    final isPrimary =
+                        member.id == effectiveSharedLimit.primaryCardId;
                     final isCurrent = member.id == currentCardId;
                     final memberMasked =
                         hideGlobal ||
@@ -2044,7 +2083,8 @@ class _SharedCreditPoolSheet extends ConsumerWidget {
                       usageText = '***';
                     } else if (dispBal < BigInt.zero) {
                       usageText = '占用 $memberPrefix${formatMinor(-dispBal)}';
-                      if (memberCurr != primaryCurr && !hideSharedLimit) {
+                      if (memberCurr != primaryCurr &&
+                          !effectiveHideSharedLimit) {
                         final conv = rateTable.convert(
                           -dispBal,
                           memberCurr,
