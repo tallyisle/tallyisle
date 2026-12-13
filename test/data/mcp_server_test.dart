@@ -4678,7 +4678,50 @@ void main() {
       expect(maskedList.single['money_decimal'], '***');
       expect(maskedList.single['money_minor'], isNull);
 
-      // 2. Hiding deposit `depId` (`status = AssetStatus.hidden`) excludes `dedId` from query_records!
+      Future<Map<String, Object?>> callTool(
+        String name,
+        Map<String, Object?> arguments, {
+        McpPermissionTier tier = McpPermissionTier.fullAccess,
+      }) async {
+        final rpc = await dispatcher.dispatchDecoded(<String, Object?>{
+          'jsonrpc': '2.0',
+          'id': 'dep-$name',
+          'method': 'tools/call',
+          'params': <String, Object?>{'name': name, 'arguments': arguments},
+        }, permissionTier: tier);
+        return rpc!['result']! as Map<String, Object?>;
+      }
+
+      // Overflow refund error & valid refund response on `dedId` also mask amounts as `'***'`!
+      final overflowRefundRes = await callTool(
+        'record_refund',
+        <String, Object?>{
+          'origin_id': dedId,
+          'amount': '999.00',
+          'asset': '$bankId',
+        },
+      );
+      expect(overflowRefundRes['isError'], isTrue);
+      expect(
+        overflowRefundRes.toString().contains('200.00'),
+        isFalse,
+        reason: 'Overflow error must mask remaining amount of *** deposit',
+      );
+      expect(overflowRefundRes.toString(), contains('***'));
+
+      final okRefundRes = await callTool('record_refund', <String, Object?>{
+        'origin_id': dedId,
+        'amount': '50.00',
+        'asset': '$bankId',
+      });
+      expect(okRefundRes['isError'], isFalse);
+      final refundPayload = _decodeToolPayload(okRefundRes);
+      expect(refundPayload['amount_decimal'], '***');
+      expect(refundPayload['amount_minor'], isNull);
+      expect(refundPayload['money_hidden'], isTrue);
+
+      // 2. Hiding deposit `depId` (`status = AssetStatus.hidden`) excludes `dedId` from query_records
+      //    AND blocks mutating MCP tools (`update_record`, `record_refund`, `delete_record`)!
       await (db.update(db.assets)..where((t) => t.id.equals(depId))).write(
         const AssetsCompanion(status: Value(AssetStatus.hidden)),
       );
@@ -4690,6 +4733,26 @@ void main() {
               .where((r) => r['record_id'] == dedId)
               .toList();
       expect(hiddenList, isEmpty);
+
+      for (final (toolName, toolArgs) in <(String, Map<String, Object?>)>[
+        ('update_record', <String, Object?>{'record_id': dedId, 'remark': 'x'}),
+        (
+          'record_refund',
+          <String, Object?>{
+            'origin_id': dedId,
+            'amount': '10.00',
+            'asset': '$bankId',
+          },
+        ),
+        ('delete_record', <String, Object?>{'record_id': dedId}),
+      ]) {
+        final blockedRes = await callTool(toolName, toolArgs);
+        expect(
+          blockedRes['isError'],
+          isTrue,
+          reason: '$toolName must block deduction bill of hidden deposit',
+        );
+      }
     },
   );
 }

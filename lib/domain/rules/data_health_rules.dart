@@ -1418,6 +1418,49 @@ DataHealthReport evaluateDataHealth({
             currency: curr,
           ),
         );
+      } else if (rawDedRid != null) {
+        final dedRec = recordsById[rawDedRid]!;
+        if ((dedRec.type != RecordType.expense &&
+                dedRec.type != RecordType.reimbursable) ||
+            dedRec.assetId != noRef ||
+            dedRec.fromAssetId != noRef ||
+            dedRec.toAssetId != noRef) {
+          issues.add(
+            DataHealthIssue(
+              kind: DataHealthIssueKind.brokenRelationLink,
+              severity: DataHealthSeverity.error,
+              title: '押金项目「${asset.name}」扣损支出账单关联异常',
+              description:
+                  'asset(id=${asset.id}).loan_info.ded_rid 指向的账单 $rawDedRid 须为无关联账户的支出或报销垫付（当前 type=${dedRec.type}, asset_id=${dedRec.assetId}, from_asset_id=${dedRec.fromAssetId}, to_asset_id=${dedRec.toAssetId}），请重新开启该押金后再结算。',
+              repairable: false,
+              assetId: asset.id,
+              recordId: rawDedRid,
+              currency: curr,
+            ),
+          );
+        }
+        if (sanitizedLoanInfo.isDeposit &&
+            recomputed.status == AssetStatus.settled &&
+            sanitizedLoanInfo.deductionMinor != null &&
+            recomputed.remainingPrincipalMinor !=
+                sanitizedLoanInfo.deductionMinor) {
+          issues.add(
+            DataHealthIssue(
+              kind: DataHealthIssueKind.debtPrincipalDrift,
+              severity: DataHealthSeverity.warning,
+              title: '押金项目「${asset.name}」扣损金额与未退本金不一致',
+              description:
+                  '当前记录扣损金额 ${_fmtMoney(sanitizedLoanInfo.deductionMinor!, curr)}，'
+                  '按存活本金流水计算未退差额为 ${_fmtMoney(recomputed.remainingPrincipalMinor, curr)}，请重新开启该押金后再结算。',
+              repairable: false,
+              assetId: asset.id,
+              recordId: rawDedRid,
+              cachedMinor: sanitizedLoanInfo.deductionMinor,
+              expectedMinor: recomputed.remainingPrincipalMinor,
+              currency: curr,
+            ),
+          );
+        }
       }
       if (balanceDrifted || statusDrifted) {
         issues.add(

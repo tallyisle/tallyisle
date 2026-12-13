@@ -1234,12 +1234,13 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       final startedInBackground = _isBackgroundedLifecycle;
       final service = await ref.read(autoBillServiceProvider.future);
       if (_disposed || !mounted) return;
-      final forceDraftOnly = startedInBackground || _isBackgroundedLifecycle;
       final evCid = event.captureId?.trim();
       final suppressPrompt =
           evCid != null &&
           evCid.isNotEmpty &&
-          _suppressedNotificationCaptureIds.remove(evCid);
+          _suppressedNotificationCaptureIds.contains(evCid);
+      final forceDraftOnly =
+          startedInBackground || _isBackgroundedLifecycle || suppressPrompt;
       if (forceDraftOnly) {
         final backupSvc = await ref.read(tallyBackupServiceProvider.future);
         if (_disposed || !mounted) return;
@@ -1249,6 +1250,7 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
             index: _capturedEventSeq++,
             forceDraftOnly: true,
             suppressPrompt: suppressPrompt,
+            allowAiFallback: !suppressPrompt,
           ),
         );
       } else {
@@ -1390,19 +1392,31 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
       if (isInitialStartup && hasAppLaunchingResult && !navigatedResult) {
         _dismissAutoOpenedStartupEditorIfNeeded();
       }
-      if (_deferredCapturedEvents.isNotEmpty) {
-        final queued = List<CapturedPaymentEvent>.of(_deferredCapturedEvents);
-        _deferredCapturedEvents.clear();
-        for (final ev in queued) {
-          await _handleCapturedEvent(ev);
-        }
-      }
       final pendingFastTrack = _inFlightFastTrackIngest;
       if (pendingFastTrack != null) {
         try {
           await pendingFastTrack;
         } catch (_) {}
         if (_disposed || !mounted) return;
+      }
+      if (_deferredCapturedEvents.isNotEmpty) {
+        final queued = List<CapturedPaymentEvent>.of(_deferredCapturedEvents);
+        _deferredCapturedEvents.clear();
+        final prioritized = <CapturedPaymentEvent>[];
+        final remaining = <CapturedPaymentEvent>[];
+        for (final ev in queued) {
+          final cid = ev.captureId?.trim();
+          if (cid != null &&
+              cid.isNotEmpty &&
+              _suppressedNotificationCaptureIds.contains(cid)) {
+            prioritized.add(ev);
+          } else {
+            remaining.add(ev);
+          }
+        }
+        for (final ev in <CapturedPaymentEvent>[...prioritized, ...remaining]) {
+          await _handleCapturedEvent(ev);
+        }
       }
       if (await _isAppLockedNow()) return;
       final suppressedIds = _suppressedNotificationCaptureIds.isEmpty

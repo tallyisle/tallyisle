@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show BooleanExpressionOperators, Value;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,6 +10,7 @@ import 'package:tallyisle/data/catalog/currency_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/debt/debt_service.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
+import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/features/common/catalog_icons.dart';
 import 'package:tallyisle/features/common/tally_account_picker.dart';
@@ -19,6 +21,7 @@ import 'package:tallyisle/features/debt/debt_editor_page.dart';
 import 'package:tallyisle/features/debt/debt_page.dart';
 import 'package:tallyisle/features/debt/debt_providers.dart';
 import 'package:tallyisle/features/records/record_detail_page.dart';
+import 'package:tallyisle/features/records/record_editor_page.dart';
 import 'package:tallyisle/features/records/record_labels.dart';
 
 void main() {
@@ -1459,6 +1462,92 @@ void main() {
       );
       expect(find.byKey(const Key('edit')), findsOneWidget);
       expect(find.byKey(const Key('delete')), findsOneWidget);
+
+      // Principal records (`交押金` / `退押金`) of a deduction-settled deposit hide
+      // `delete` (`isDeleteLocked == true`) on RecordDetailPage until reopened!
+      final principalRecs =
+          await (db.select(db.records)..where(
+                (t) => t.fromAssetId.equals(depId) | t.toAssetId.equals(depId),
+              ))
+              .get();
+      expect(principalRecs, hasLength(2));
+      for (final pr in principalRecs) {
+        await tester.pumpWidget(
+          buildApp(RecordDetailPage(recordId: pr.recordId), db),
+        );
+        await settle(tester);
+        expect(find.byKey(const Key('view-debt-project')), findsOneWidget);
+        expect(find.byKey(const Key('delete')), findsNothing);
+      }
+
+      // End-to-end widget edit on an FX (`USD`) deposit deduction bill in
+      // RecordEditorPage after changing AND disabling the `USD` rate preserves
+      // `sourceCurrency == 'USD'` and `extra_info.curr`!
+      final currSvc = CurrencyService(db);
+      await currSvc.saveCurrency(
+        commandId: 'fx-ded-usd-720',
+        code: 'USD',
+        name: '美元',
+        symbol: r'$',
+        price: '7.20',
+      );
+      final fxDepId = await debtSvc.createDebt(
+        commandId: 'fx-ded-dep-create',
+        subType: AssetType.debtLend,
+        name: '海外服务器押金',
+        principal: Money.parse('100.00', currency: 'USD'),
+        currency: 'USD',
+        bookId: 1,
+        startDate: tStart,
+        fundingAssetId: bankId,
+        fundingAmount: Money.parse('720.00'),
+        countedInNetWorth: false,
+        isDeposit: true,
+      );
+      final fxDedId = await debtSvc.settleDeposit(
+        commandId: 'fx-ded-dep-settle',
+        debtId: fxDepId,
+        refundPrincipal: Money.parse('80.00', currency: 'USD'),
+        operateDate: tStart + 86400000,
+        bookId: 1,
+        fundingAssetId: bankId,
+        fundingRefundAmount: Money.parse('576.00'),
+        recordDiffAsExpense: true,
+        expenseCategoryId: expCat.id,
+        remark: '流量超额扣损',
+      );
+      // Change USD rate to 7.05 AND disable USD (`enable = false`)
+      await currSvc.saveCurrency(
+        commandId: 'fx-ded-usd-705',
+        code: 'USD',
+        name: '美元',
+        symbol: r'$',
+        price: '7.05',
+      );
+      await (db.update(db.currencies)..where((c) => c.code.equals('USD')))
+          .write(const CurrenciesCompanion(enable: Value(false)));
+
+      await tester.pumpWidget(
+        buildApp(RecordEditorPage(recordId: fxDedId), db),
+      );
+      await settle(tester);
+      expect(find.text('20.00'), findsWidgets);
+      await tester.enterText(find.byKey(const Key('remark')), '流量超额扣损（已补开发票）');
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('editor-quick-save-btn')));
+      await settle(tester);
+
+      final savedFxDed = await (db.select(
+        db.records,
+      )..where((t) => t.recordId.equals(fxDedId))).getSingle();
+      expect(savedFxDed.remark, '流量超额扣损（已补开发票）');
+      expect(savedFxDed.moneyMinor, BigInt.from(14400));
+      final savedSnap = RecordExtra.parse(savedFxDed.extraInfo).currency!;
+      expect(savedSnap.sourceCode, 'USD');
+      expect(savedSnap.sourceGross, BigInt.from(2000));
+      expect(savedSnap.assetCode, 'CNY');
+      expect(savedSnap.assetNet, BigInt.from(14400));
+      expect(savedSnap.baseAmount, BigInt.from(14400));
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);

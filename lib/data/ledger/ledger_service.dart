@@ -329,13 +329,19 @@ final class LedgerService {
               normalizeCurrency(newDedSnap.sourceCode) ==
                   depositDeductionHost.debtCurrency &&
               newDedSnap.sourceGross == expectedDedSourceMinor;
+        } else if (depositDeductionHost.debtCurrency != baseCurrency &&
+            oldDedSnap != null &&
+            oldDedSnap.isValid) {
+          sameDeductionAmount = false;
         } else {
-          sameDeductionAmount = draft.money.storageMinor == old.moneyMinor;
+          sameDeductionAmount =
+              draft.money.storageMinor == expectedDedSourceMinor &&
+              draft.money.storageMinor == old.moneyMinor;
         }
         if (!sameDeductionAmount) {
           throw const Failure(
             FailureCode.validation,
-            '押金扣损账单不支持直接修改扣损金额，请前往押金详情重新开启后再结算',
+            '押金扣损账单不支持切换币种或直接修改扣损金额，请前往押金详情重新开启后再结算',
           );
         }
       }
@@ -3281,9 +3287,49 @@ Future<bool> isEarlySettledInstallmentRecord(
   }
 }
 
-/// Enforces plan-derived deletion locks (`P1-5`, `P1-6`) across single delete
-/// and batch delete: blocks early-settled installment bills, savings check-in
-/// transfers, and fixed-deposit linked bills.
+/// Returns `true` when [r] is a principal record (`type ∈ {5, 6, 7, 8}`)
+/// belonging to a settled deposit that recorded a deduction expense
+/// (`loan_info.ded_rid != null || loan_info.ded_m != null`, `docs/modules/debt.md` R6).
+Future<bool> isDeductionSettledDepositPrincipalRecord(
+  AppDatabase db,
+  LedgerRecord r,
+) async {
+  if (r.type != RecordType.borrowIn &&
+      r.type != RecordType.lendOut &&
+      r.type != RecordType.repay &&
+      r.type != RecordType.collect) {
+    return false;
+  }
+  final candidateIds = <int>{
+    if (r.fromAssetId != noRef) r.fromAssetId,
+    if (r.toAssetId != noRef) r.toAssetId,
+    if (r.assetId != noRef) r.assetId,
+  };
+  if (candidateIds.isEmpty) return false;
+  final assets =
+      await (db.select(db.assets)..where(
+            (t) => t.id.isIn(candidateIds) & t.type.equals(AssetType.debt),
+          ))
+          .get();
+  for (final debt in assets) {
+    if (debt.status != AssetStatus.settled) continue;
+    try {
+      final info = LoanInfo.parse(debt.loanInfo);
+      if (info.isDeposit &&
+          (info.deductionRecordId != null || info.deductionMinor != null)) {
+        return true;
+      }
+    } on Failure {
+      continue;
+    }
+  }
+  return false;
+}
+
+/// Enforces plan-derived deletion locks (`P1-5`, `P1-6`) across single delete,
+/// batch delete, and CSV batch undo: blocks early-settled installment bills,
+/// savings check-in transfers, fixed-deposit linked bills, and principal
+/// records of deduction-settled deposits.
 Future<void> ensureRecordDeletableInLedger(
   AppDatabase db,
   LedgerRecord r,
@@ -3296,6 +3342,9 @@ Future<void> ensureRecordDeletableInLedger(
   }
   if (await findFixedDepositHostForRecord(db, r.recordId) != null) {
     throw const Failure(FailureCode.validation, '定期存款关联账单不支持直接删除，请前往定期存款详情管理');
+  }
+  if (await isDeductionSettledDepositPrincipalRecord(db, r)) {
+    throw const Failure(FailureCode.validation, '该押金已按扣损支出结清，请先重新开启后再删除本金流水');
   }
 }
 

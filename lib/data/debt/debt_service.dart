@@ -258,7 +258,11 @@ final class DebtService {
       final trimmedRemark = _normalizeRemark(remark);
 
       final nextStart = startDate ?? info.startDate;
-      final nextEnd = _alignSameDayEndDate(nextStart, endDate ?? info.endDate);
+      final nextEnd = _alignSameDayEndDate(
+        nextStart,
+        endDate ?? info.endDate,
+        previousAlignedStartDate: endDate == null ? info.startDate : null,
+      );
       _validateDates(nextStart, nextEnd, isDeposit: info.isDeposit);
 
       final updatedInfo = info.copyWith(
@@ -1575,7 +1579,11 @@ final class DebtService {
     }
   }
 
-  int _alignSameDayEndDate(int startDate, int endDate) {
+  int _alignSameDayEndDate(
+    int startDate,
+    int endDate, {
+    int? previousAlignedStartDate,
+  }) {
     if (endDate == noRef || endDate >= startDate) return endDate;
     final startDt = DateTime.fromMillisecondsSinceEpoch(startDate);
     final endDt = DateTime.fromMillisecondsSinceEpoch(endDate);
@@ -1584,7 +1592,9 @@ final class DebtService {
         endDt.minute == 0 &&
         endDt.second == 0 &&
         endDt.millisecond == 0;
-    if (isMidnightEnd &&
+    final wasAlignedToPriorStart =
+        previousAlignedStartDate != null && endDate == previousAlignedStartDate;
+    if ((isMidnightEnd || wasAlignedToPriorStart) &&
         startDt.year == endDt.year &&
         startDt.month == endDt.month &&
         startDt.day == endDt.day) {

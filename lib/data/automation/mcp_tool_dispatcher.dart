@@ -4594,6 +4594,7 @@ final class McpToolDispatcher {
       record.assetId,
       record.fromAssetId,
       record.toAssetId,
+      _depositDeductionHostAssetId(record.recordId, assetById),
     };
 
     final rel = RecordRelations.parse(record.relInfo);
@@ -4622,6 +4623,7 @@ final class McpToolDispatcher {
         rel.reimbursements!.originId!.trim(),
     };
     for (final originId in originIds) {
+      referencedAssetIds.add(_depositDeductionHostAssetId(originId, assetById));
       final origin = await _queries.getRecord(originId);
       if (origin != null) {
         referencedAssetIds
@@ -5890,8 +5892,8 @@ final class McpToolDispatcher {
     final assets = await _queries.getAssets();
     final assetById = <int, Asset>{for (final a in assets) a.id: a};
     final links = await _queries.getAssetBooks();
-    _ensureNoHiddenAssetReferenced(
-      <int>[origin.assetId, origin.fromAssetId, origin.toAssetId],
+    await _ensureRecordTreeNoHiddenAssets(
+      origin,
       assetById,
       actionLabel: '添加退款',
     );
@@ -6034,8 +6036,8 @@ final class McpToolDispatcher {
     final assets = await _queries.getAssets();
     final assetById = <int, Asset>{for (final a in assets) a.id: a};
     final links = await _queries.getAssetBooks();
-    _ensureNoHiddenAssetReferenced(
-      <int>[origin.assetId, origin.fromAssetId, origin.toAssetId],
+    await _ensureRecordTreeNoHiddenAssets(
+      origin,
       assetById,
       actionLabel: '登记报销',
     );
@@ -6957,6 +6959,27 @@ final class McpToolDispatcher {
     }
   }
 
+  int _depositDeductionHostAssetId(
+    String recordId,
+    Map<int, Asset>? assetById,
+  ) {
+    final trimmed = recordId.trim();
+    if (assetById == null || trimmed.isEmpty) return noRef;
+    for (final a in assetById.values) {
+      if (a.type != AssetType.debt) continue;
+      final raw = a.loanInfo;
+      if (raw == null || raw.isEmpty) continue;
+      try {
+        if (LoanInfo.parse(raw).deductionRecordId == trimmed) {
+          return a.id;
+        }
+      } on Failure {
+        continue;
+      }
+    }
+    return noRef;
+  }
+
   bool _isRecordMoneyMasked(
     LedgerRecord r,
     AppSettings settings,
@@ -6976,9 +6999,39 @@ final class McpToolDispatcher {
       return false;
     }
 
-    return isMaskedAsset(r.assetId) ||
+    if (isMaskedAsset(r.assetId) ||
         isMaskedAsset(r.fromAssetId) ||
-        isMaskedAsset(r.toAssetId);
+        isMaskedAsset(r.toAssetId)) {
+      return true;
+    }
+    if (assetById != null) {
+      if (isMaskedAsset(_depositDeductionHostAssetId(r.recordId, assetById))) {
+        return true;
+      }
+      final rawRel = r.relInfo;
+      if (rawRel != null && rawRel.isNotEmpty) {
+        try {
+          final rel = RecordRelations.parse(rawRel);
+          final rfOrigin = rel.refunds?.originId;
+          if (rfOrigin != null &&
+              isMaskedAsset(
+                _depositDeductionHostAssetId(rfOrigin, assetById),
+              )) {
+            return true;
+          }
+          final riOrigin = rel.reimbursements?.originId;
+          if (riOrigin != null &&
+              isMaskedAsset(
+                _depositDeductionHostAssetId(riOrigin, assetById),
+              )) {
+            return true;
+          }
+        } on Failure {
+          // Ignore malformed rel_info during fallback masking check.
+        }
+      }
+    }
+    return false;
   }
 
   Future<Set<String>> _collectLinkedRecordIdsForAssets(

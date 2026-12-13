@@ -3709,8 +3709,21 @@ void main() {
           commandId: 'unlock-ft-rule',
           key: '解锁秒开咖啡',
           info: AutoMapInfo(
+            recordType: RecordType.expense,
             mapCategoryId: foodCat.id,
             mapAssetId: walletId,
+            bookId: 1,
+            allowAutoConfirm: true,
+          ),
+        );
+        await autoSvc.saveRule(
+          commandId: 'unlock-ft-other-rule',
+          key: '自动入账午餐',
+          info: AutoMapInfo(
+            recordType: RecordType.expense,
+            mapCategoryId: foodCat.id,
+            mapAssetId: walletId,
+            bookId: 1,
             allowAutoConfirm: true,
           ),
         );
@@ -3742,7 +3755,17 @@ void main() {
       );
       await settle(tester);
 
-      // While App Lock is locked, queue captured event + live notification tap
+      // While App Lock is locked, queue an unclicked auto-confirm event FIRST
+      // plus the clicked ?captureId= event SECOND + live notification tap
+      autoBridge.simulateCapturedEvent(
+        const CapturedPaymentEvent(
+          captureId: 'cap-unlock-other',
+          packageName: 'com.tencent.mm',
+          rawText: '微信支付\n自动入账午餐\n-¥25.00',
+          capturedAtMs: 1762871990000,
+          channel: 'notification',
+        ),
+      );
       autoBridge.simulateCapturedEvent(
         const CapturedPaymentEvent(
           captureId: 'cap-unlock-draft',
@@ -3766,9 +3789,14 @@ void main() {
       await settle(tester, 12);
       expect(tester.takeException(), isNull);
 
-      // Fast-track forceDraftOnly won cleanly over general auto-confirm catch-up:
-      // zero auto-confirmed record in `record`, and ConfirmDraftPanel is open!
-      expect(await tester.runAsync(() => db.select(db.records).get()), isEmpty);
+      // Clicked `cap-unlock-draft` was prioritized with `forceDraftOnly: true`
+      // into KEY_DRAFT (`_ConfirmDraftPanel` is open!), while unclicked
+      // `cap-unlock-other` auto-confirmed cleanly into `record`!
+      final bookedRecords = await tester.runAsync(
+        () => db.select(db.records).get(),
+      );
+      expect(bookedRecords, hasLength(1));
+      expect(bookedRecords!.single.moneyMinor, BigInt.from(2500));
       expect(find.byType(AutoBillPage), findsOneWidget);
       expect(
         find.byKey(const Key('auto_bill_confirm_draft_dialog')),

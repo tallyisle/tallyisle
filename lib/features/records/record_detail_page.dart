@@ -18,6 +18,7 @@ import '../../data/ledger/ledger_service.dart'
         findFixedDepositHostForRecord,
         findSavingsPlanIdForRecord,
         hasSiblingInstallmentRecord,
+        isDeductionSettledDepositPrincipalRecord,
         isEarlySettledInstallmentRecord;
 import '../../domain/ledger/effects.dart'
     show effectiveBalanceAdjustAssetId, effectiveReimburseAssetId;
@@ -218,9 +219,13 @@ final recordDetailLinkStateProvider =
             final earlySettledInst = row == null
                 ? false
                 : await isEarlySettledInstallmentRecord(db, row);
+            final settledDepositPrincipal = row == null
+                ? false
+                : await isDeductionSettledDepositPrincipalRecord(db, row);
             final deleteLocked =
                 siblingInst ||
                 earlySettledInst ||
+                settledDepositPrincipal ||
                 savingsPlanId != null ||
                 fixedDepositHost != null;
             return (

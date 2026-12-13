@@ -2376,6 +2376,27 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
       '同一借贷账户一端手动结清或重开、另一端变动本金流水，需人工确认',
     );
   }
+  for (final aid in localChanges.manualSettleDebts.intersection(
+    remoteChanges.manualSettleDebts,
+  )) {
+    final lAsset = localAssetsById[aid];
+    final rAsset = remoteAssetsById[aid];
+    if (lAsset == null || rAsset == null) continue;
+    try {
+      final lInfo = LoanInfo.parse(_asNullableString(lAsset['loan_info']));
+      final rInfo = LoanInfo.parse(_asNullableString(rAsset['loan_info']));
+      if (lInfo.deductionRecordId != rInfo.deductionRecordId ||
+          lInfo.deductionMinor != rInfo.deductionMinor) {
+        return SyncThreeWayMergeResult.aborted(
+          '押金项目（${lAsset['name'] ?? aid}）在双端并发执行退回扣损结算，需人工确认',
+        );
+      }
+    } catch (_) {
+      return SyncThreeWayMergeResult.aborted(
+        '借贷账户（${lAsset['name'] ?? aid}）在双端并发修改结清状态，需人工确认',
+      );
+    }
+  }
 
   // --------------------------------------------------------------------------
   // Step D: Post-merge deterministic accounting & progress recomputation.

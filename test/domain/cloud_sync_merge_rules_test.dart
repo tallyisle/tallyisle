@@ -3724,6 +3724,93 @@ void main() {
           (b) => b.recordId == 'ded-exp-2',
         );
         expect(dedSample.assetId, 10);
+
+        // Phase 4: Two offline devices concurrently running full-deduction
+        // `settleDeposit(refund = 0)` (`ded-A` vs `ded-B`, zero `type = 8` principal
+        // records on either side) MUST abort into conflict protection instead of
+        // silently keeping two duplicate deduction expense bills!
+        final fullDedLoanA = activeLoanInfo.copyWith(
+          manualSettled: true,
+          settledSnapshotMinor: BigInt.from(500000),
+          settledCurrencyCode: 'CNY',
+          settledAtMs: tSettle,
+          deductionRecordId: 'ded-full-a',
+          deductionMinor: BigInt.from(500000),
+        );
+        final fullDedLoanB = activeLoanInfo.copyWith(
+          manualSettled: true,
+          settledSnapshotMinor: BigInt.from(500000),
+          settledCurrencyCode: 'CNY',
+          settledAtMs: tSettle,
+          deductionRecordId: 'ded-full-b',
+          deductionMinor: BigInt.from(500000),
+        );
+        final local4 = _seedTables(
+          assets: [
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 1000000,
+              balMinor: 500000,
+            ),
+            depositAsset(
+              status: AssetStatus.settled,
+              balMinor: 0,
+              loanInfo: fullDedLoanA,
+            ),
+          ],
+          assetBooks: base1['asset_book'],
+          records: [
+            lendRec,
+            _record(
+              id: 'ded-full-a',
+              type: RecordType.expense,
+              moneyMinor: 500000,
+              catId: 1,
+              assetId: noRef,
+              recordTime: tSettle + 2,
+              remark: '本机全额扣损',
+            ),
+          ],
+        );
+        final remote4 = _seedTables(
+          assets: [
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 1000000,
+              balMinor: 500000,
+            ),
+            depositAsset(
+              status: AssetStatus.settled,
+              balMinor: 0,
+              loanInfo: fullDedLoanB,
+            ),
+          ],
+          assetBooks: base1['asset_book'],
+          records: [
+            lendRec,
+            _record(
+              id: 'ded-full-b',
+              type: RecordType.expense,
+              moneyMinor: 500000,
+              catId: 1,
+              assetId: noRef,
+              recordTime: tSettle + 2,
+              remark: '远端全额扣损',
+            ),
+          ],
+        );
+        final merge4 = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: base1,
+            localTables: local4,
+          ),
+          localTables: local4,
+          remoteTables: remote4,
+          nowMs: tSettle + 1000,
+        );
+        expect(merge4.merged, isFalse);
       },
     );
   });

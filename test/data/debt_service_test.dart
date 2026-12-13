@@ -1836,6 +1836,28 @@ void main() {
         expect(createdInfo.startDate, startAfternoon);
         expect(createdInfo.endDate, startAfternoon);
 
+        // Same-day afternoon updateDebt (`endDate: null`) keeps previously aligned
+        // same-day endDate aligned instead of falsely rejecting `14:35 < 16:20`!
+        final startLateAfternoon = DateTime(
+          2026,
+          11,
+          12,
+          16,
+          20,
+        ).millisecondsSinceEpoch;
+        await debtService.updateDebt(
+          commandId: cmd(),
+          debtId: depId,
+          name: '设备美元押金',
+          startDate: startLateAfternoon,
+          countedInNetWorth: false,
+        );
+        final updatedSameDayInfo = LoanInfo.parse(
+          (await assetRow(depId)).loanInfo,
+        );
+        expect(updatedSameDayInfo.startDate, startLateAfternoon);
+        expect(updatedSameDayInfo.endDate, startLateAfternoon);
+
         // Moving initial principal record to a later calendar day past endDate throws validation Failure
         final initialRec =
             (await debtQueries.watchDebtRecords(depId).first).single;
@@ -1892,6 +1914,43 @@ void main() {
           ),
           throwsA(isA<Failure>()),
         );
+        // LedgerService.deleteRecord, BatchRecordService.batchDelete, and CsvExcelService.undoBatch
+        // ALSO strictly block deleting principal records of a deduction-settled deposit!
+        await expectLater(
+          ledger.deleteRecord(commandId: cmd(), recordId: initialRec.recordId),
+          throwsA(isA<Failure>()),
+        );
+        await expectLater(
+          BatchRecordService(
+            db,
+          ).batchDelete(commandId: cmd(), recordIds: [initialRec.recordId]),
+          throwsA(isA<Failure>()),
+        );
+        final principalBatchId = await db
+            .into(db.importPlatforms)
+            .insert(
+              ImportPlatformsCompanion.insert(
+                platform: 'test-principal-lock-batch.csv',
+                importTime: tSettle,
+                importRecordCount: 1,
+                importCategoryCount: 0,
+              ),
+            );
+        await (db.update(db.records)
+              ..where((t) => t.recordId.equals(initialRec.recordId)))
+            .write(RecordsCompanion(platformId: Value(principalBatchId)));
+        await expectLater(
+          CsvExcelService(
+            db,
+          ).undoBatch(commandId: cmd(), batchId: principalBatchId),
+          throwsA(isA<Failure>()),
+        );
+        await (db.update(db.records)
+              ..where((t) => t.recordId.equals(initialRec.recordId)))
+            .write(const RecordsCompanion(platformId: Value(noRef)));
+        await (db.delete(
+          db.importPlatforms,
+        )..where((t) => t.id.equals(principalBatchId))).go();
         await debtService.updateDebtRecord(
           commandId: cmd(),
           recordId: initialRec.recordId,
@@ -1934,6 +1993,23 @@ void main() {
               bookId: 1,
               type: RecordType.expense,
               money: m('200.00'),
+              recordTime: tSettle,
+              categoryId: expCat.id,
+              assetId: noRef,
+            ),
+          ),
+          throwsA(isA<Failure>()),
+        );
+        // Stripping FX `extra.currency` (`USD -> CNY` with same 144.00 CNY booked minor)
+        // on a USD deposit deduction bill is rejected instead of silently swallowed!
+        await expectLater(
+          ledger.saveRecord(
+            commandId: cmd(),
+            recordId: dedId,
+            draft: RecordDraft(
+              bookId: 1,
+              type: RecordType.expense,
+              money: m('144.00'),
               recordTime: tSettle,
               categoryId: expCat.id,
               assetId: noRef,
@@ -2026,6 +2102,54 @@ void main() {
         expect(healedInfo.deductionRecordId, isNull);
         expect(healedInfo.deductionMinor, isNull);
         expect((await healthSvc.checkHealth()).isHealthy, isTrue);
+
+        // 5b. DataHealthService flags settled deposit `ded_m != remainingPrincipalMinor` drift
+        //     and corrupted account-attached `ded_rid`!
+        const corruptDedId = 'corrupt-ded-rec';
+        await db
+            .into(db.records)
+            .insert(
+              RecordsCompanion.insert(
+                recordId: corruptDedId,
+                type: RecordType.expense,
+                moneyMinor: BigInt.from(14400),
+                recordTime: tSettle,
+                recordCatId: Value(expCat.id),
+                assetId: Value(bank),
+                accountBookId: 1,
+                createDate: Value(tSettle),
+              ),
+            );
+        await (db.update(db.assets)..where((t) => t.id.equals(bank))).write(
+          AssetsCompanion(balanceMinor: Value(BigInt.from(985600 - 14400))),
+        );
+        final driftedDedInfo = healedInfo.copyWith(
+          deductionRecordId: corruptDedId,
+          deductionMinor: BigInt.from(1500), // drifted from 2000 USD remaining!
+        );
+        await (db.update(db.assets)..where((t) => t.id.equals(depId))).write(
+          AssetsCompanion(loanInfo: Value(driftedDedInfo.encode())),
+        );
+        final driftedReport = await healthSvc.checkHealth();
+        expect(
+          driftedReport.issues.any(
+            (i) =>
+                i.kind == DataHealthIssueKind.brokenRelationLink &&
+                i.severity == DataHealthSeverity.error &&
+                i.assetId == depId &&
+                !i.repairable,
+          ),
+          isTrue,
+        );
+        expect(
+          driftedReport.issues.any(
+            (i) =>
+                i.kind == DataHealthIssueKind.debtPrincipalDrift &&
+                i.assetId == depId &&
+                !i.repairable,
+          ),
+          isTrue,
+        );
 
         // Corrupt a debtBorrow (`sub_type = 100`) row with `dep: true` -> DataHealth error
         await (db.update(db.assets)..where((t) => t.id.equals(depId))).write(
