@@ -7,6 +7,7 @@
 #include <gdk/gdkx.h>
 #endif
 
+#include "biometric_bridge.h"
 #include "flutter/generated_plugin_registrant.h"
 #include "reminder_bridge.h"
 #include "speech_bridge.h"
@@ -29,6 +30,7 @@ struct _MyApplication {
   gchar* pending_deep_link;
   TallyIsleReminderBridge* reminder_bridge;
   SpeechBridge* speech_bridge;
+  BiometricBridge* biometric_bridge;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -546,6 +548,7 @@ void window_destroy_cb(GtkWidget* widget, gpointer user_data) {
   (void)widget;
   MyApplication* self = MY_APPLICATION(user_data);
   cancel_pending_first_frame_timeout(self);
+  g_clear_pointer(&self->biometric_bridge, biometric_bridge_free);
   g_clear_pointer(&self->speech_bridge, speech_bridge_free);
   g_clear_pointer(&self->reminder_bridge, tallyisle_reminder_bridge_free);
   g_clear_object(&self->automation_channel);
@@ -638,6 +641,7 @@ void attach_automation_channel(MyApplication* self, FlView* view) {
   g_clear_object(&self->automation_channel);
   g_clear_pointer(&self->reminder_bridge, tallyisle_reminder_bridge_free);
   g_clear_pointer(&self->speech_bridge, speech_bridge_free);
+  g_clear_pointer(&self->biometric_bridge, biometric_bridge_free);
   FlEngine* engine = fl_view_get_engine(view);
   if (engine == nullptr) {
     return;
@@ -653,6 +657,7 @@ void attach_automation_channel(MyApplication* self, FlView* view) {
       self->automation_channel, automation_method_call_cb, self, nullptr);
   self->reminder_bridge = tallyisle_reminder_bridge_new(messenger);
   self->speech_bridge = speech_bridge_new(messenger);
+  self->biometric_bridge = biometric_bridge_new(messenger, self->main_window);
 }
 
 }  // namespace
@@ -841,6 +846,7 @@ static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
   cancel_pending_first_frame_timeout(self);
   cancel_pending_save_debounce(self);
+  g_clear_pointer(&self->biometric_bridge, biometric_bridge_free);
   g_clear_pointer(&self->speech_bridge, speech_bridge_free);
   g_clear_pointer(&self->reminder_bridge, tallyisle_reminder_bridge_free);
   g_clear_object(&self->automation_channel);
@@ -876,6 +882,7 @@ static void my_application_init(MyApplication* self) {
   self->pending_deep_link = nullptr;
   self->reminder_bridge = nullptr;
   self->speech_bridge = nullptr;
+  self->biometric_bridge = nullptr;
 }
 
 MyApplication* my_application_new() {

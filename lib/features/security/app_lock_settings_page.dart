@@ -140,18 +140,81 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
       return;
     }
 
+    final isLinux = Theme.of(context).platform == TargetPlatform.linux;
+    final rootNavigator = isLinux ? Navigator.of(context) : null;
+
     setState(() => _busy = true);
     try {
       final service = await ref.read(appLockServiceProvider.future);
+      if (!mounted) return;
       if (value) {
         final wasLockedBeforeVerify = ref.read(appLockSessionProvider).isLocked;
-        final verify = await ref
-            .read(appLockSessionProvider.notifier)
-            .verifyBiometricsForSettings(
-              title: '验证生物识别以开启快捷解锁',
-              subtitle: '开启后可使用系统指纹或面容解锁帐屿',
-              negativeButtonText: '取消',
-            );
+        var verifyFinished = false;
+        var cancelDispatched = false;
+        void dispatchCancelOnce() {
+          if (verifyFinished || cancelDispatched) return;
+          cancelDispatched = true;
+          unawaited(
+            ref.read(biometricAuthenticatorProvider).cancelAuthentication(),
+          );
+        }
+
+        DialogRoute<void>? linuxPromptRoute;
+        if (isLinux && rootNavigator != null && rootNavigator.mounted) {
+          linuxPromptRoute = DialogRoute<void>(
+            context: context,
+            barrierDismissible: false,
+            builder: (dialogContext) => PopScope(
+              canPop: true,
+              onPopInvokedWithResult: (didPop, _) {
+                if (didPop) {
+                  dispatchCancelOnce();
+                }
+              },
+              child: Dialog(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 400),
+                  child: TallyModalScaffold(
+                    title: '开启系统指纹解锁',
+                    body: const Text('请触摸指纹识别器以开启快捷解锁'),
+                    actions: [
+                      TallySoftButton(
+                        key: const Key(
+                          'app_lock_settings_cancel_biometric_btn',
+                        ),
+                        onPressed: () {
+                          dispatchCancelOnce();
+                          Navigator.of(dialogContext).maybePop();
+                        },
+                        child: const Text('取消'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+          unawaited(rootNavigator.push(linuxPromptRoute));
+        }
+
+        final BiometricAuthResult verify;
+        try {
+          verify = await ref
+              .read(appLockSessionProvider.notifier)
+              .verifyBiometricsForSettings(
+                title: isLinux ? '请触摸指纹识别器以开启快捷解锁' : '验证生物识别以开启快捷解锁',
+                subtitle: '开启后可使用系统指纹或面容解锁帐屿',
+                negativeButtonText: '取消',
+              );
+        } finally {
+          verifyFinished = true;
+          if (linuxPromptRoute != null &&
+              linuxPromptRoute.isActive &&
+              rootNavigator != null &&
+              rootNavigator.mounted) {
+            rootNavigator.removeRoute(linuxPromptRoute);
+          }
+        }
         if (!verify.isAuthenticated) {
           _toast(verify.message);
           return;
@@ -246,15 +309,13 @@ class _AppLockSettingsPageState extends ConsumerState<AppLockSettingsPage> {
                 reason: '正在检测设备生物识别支持状态…',
               );
 
-          final isMac = DesktopAdaptive.isMacOS(context);
-          final macHasBiometricHardware =
+          final desktopHasBiometricHardware =
               bio.status != BiometricAvailabilityStatus.noHardware &&
               bio.status != BiometricAvailabilityStatus.unsupportedPlatform;
           final showBiometricSwitch =
               !isDesktop ||
-              (isMac &&
-                  (macHasBiometricHardware ||
-                      (config.isConfigured && config.biometricEnabled)));
+              desktopHasBiometricHardware ||
+              (config.isConfigured && config.biometricEnabled);
 
           final listView = ListView(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),

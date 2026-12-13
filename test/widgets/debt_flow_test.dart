@@ -14,6 +14,7 @@ import 'package:tallyisle/features/common/tally_account_picker.dart';
 import 'package:tallyisle/features/common/tally_card.dart';
 import 'package:tallyisle/features/common/tally_form_fields.dart';
 import 'package:tallyisle/features/debt/debt_detail_page.dart';
+import 'package:tallyisle/features/debt/debt_editor_page.dart';
 import 'package:tallyisle/features/debt/debt_page.dart';
 import 'package:tallyisle/features/debt/debt_providers.dart';
 
@@ -836,6 +837,412 @@ void main() {
       await settle(tester);
       await tester.pump(const Duration(seconds: 1));
       await db.close();
+    },
+  );
+
+  testWidgets(
+    'DebtEditorPage 3-segment selector (借出 | 押金 | 借入) has zero overflow at 360x640 @ 1.35x in Light & Dark and adapts deposit labels',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      await tester.binding.setSurfaceSize(const Size(360, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      for (final brightness in [Brightness.light, Brightness.dark]) {
+        final theme = ThemeData(
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: const Color(0xFF2B6CB0),
+            brightness: brightness,
+          ),
+          useMaterial3: true,
+        );
+
+        await tester.pumpWidget(
+          MediaQuery(
+            data: const MediaQueryData(
+              size: Size(360, 640),
+              textScaler: TextScaler.linear(1.35),
+            ),
+            child: buildApp(const DebtEditorPage(), db, theme: theme),
+          ),
+        );
+        await settle(tester);
+        expect(tester.takeException(), isNull);
+
+        expect(find.text('借出（应收）'), findsOneWidget);
+        expect(find.text('押金（应收）'), findsOneWidget);
+        expect(find.text('借入（应付）'), findsOneWidget);
+
+        // Verify all 3 labels sit on the exact same horizontal row (single-line)
+        final yLend = tester.getCenter(find.text('借出（应收）')).dy;
+        final yDep = tester.getCenter(find.text('押金（应收）')).dy;
+        final yBorrow = tester.getCenter(find.text('借入（应付）')).dy;
+        expect((yLend - yDep).abs(), lessThan(1.0));
+        expect((yDep - yBorrow).abs(), lessThan(1.0));
+
+        // Switch to 押金（应收） and verify adaptive deposit labels
+        await tester.tap(find.text('押金（应收）'));
+        await settle(tester);
+        expect(tester.takeException(), isNull);
+
+        final nameField = tester.widget<TextField>(
+          find.byKey(const Key('debt_name_input')),
+        );
+        expect(nameField.decoration?.labelText, '押金名称 / 对方');
+        expect(nameField.decoration?.hintText, '如：租房押金、酒店押金');
+
+        final principalField = tester.widget<TextField>(
+          find.byKey(const Key('debt_principal_input')),
+        );
+        expect(principalField.decoration?.labelText, '押金金额');
+
+        final fundingField = tester.widget<TallyAccountSelectField>(
+          find.byKey(const Key('debt_funding_selector')),
+        );
+        expect(fundingField.label, '扣款资金账户（可选）');
+
+        final startDateField = tester.widget<TallyDateFormField>(
+          find.byKey(const Key('debt_start_date_tile')),
+        );
+        expect(startDateField.label, '交押金日期');
+
+        final endDateField = tester.widget<TallyDateFormField>(
+          find.byKey(const Key('debt_end_date_tile')),
+        );
+        expect(endDateField.label, '预计退回日期（可选）');
+      }
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await db.close();
+    },
+  );
+
+  testWidgets(
+    'Deposit full UI flow: create deposit -> tonal badge on DebtPage -> _DepositSettleSheet partial refund + deduction to expense -> jump to RecordDetailPage -> reopen rollback',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final ledger = LedgerService(db);
+      final bankId = await ledger.createAsset(
+        commandId: 'dep-flow-bank',
+        name: '招行储蓄卡',
+        initial: Money.parse('10000.00'),
+      );
+
+      await tester.pumpWidget(buildApp(const DebtPage(), db));
+      await settle(tester);
+
+      // 1. Create a 5000.00 deposit ("自如租房押金") deducted from 招行储蓄卡
+      await tester.tap(find.byKey(const Key('add_debt_button')));
+      await settle(tester);
+
+      await tester.tap(find.text('押金（应收）'));
+      await settle(tester);
+
+      await tester.enterText(
+        find.byKey(const Key('debt_name_input')),
+        '自如租房押金',
+      );
+      await tester.enterText(
+        find.byKey(const Key('debt_principal_input')),
+        '5000.00',
+      );
+      await tester.tap(find.byKey(const Key('debt_funding_selector')));
+      await settle(tester);
+      await tester.tap(find.text('招行储蓄卡').last);
+      await settle(tester);
+
+      final startDateFinder = find.byKey(const Key('debt_start_date_tile'));
+      await tester.scrollUntilVisible(
+        startDateFinder,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
+      await tester.tap(startDateFinder);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await settle(tester);
+
+      await tester.tap(find.byKey(const Key('save_debt_button')));
+      await settle(tester);
+
+      // 2. Verify DebtPage shows tonal '押金' badge and includes 5000.00 in receivable summary
+      expect(find.byKey(const Key('debt_page')), findsOneWidget);
+      expect(find.text('自如租房押金'), findsOneWidget);
+      expect(find.text('押金'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('debt_total_receivable')))
+            .data,
+        '5000.00',
+      );
+
+      // 3. Open DebtDetailPage and verify deposit-specific header & actions
+      await tester.tap(find.text('自如租房押金'));
+      await settle(tester);
+
+      expect(find.text('押金（应收）'), findsOneWidget);
+      expect(find.text('待退押金'), findsOneWidget);
+      expect(find.text('退回进度'), findsOneWidget);
+      expect(find.text('累计交纳'), findsOneWidget);
+      expect(find.text('已退金额'), findsOneWidget);
+      expect(find.text('退回 / 结算'), findsOneWidget);
+      expect(find.text('追加押金'), findsOneWidget);
+
+      // 4. Open _DepositSettleSheet
+      await tester.tap(find.text('退回 / 结算'));
+      await settle(tester);
+
+      final refundInput = find.byKey(const Key('deposit_refund_amount_input'));
+      expect(tester.widget<TextField>(refundInput).controller?.text, '5000.00');
+      expect(
+        find.byKey(const Key('deposit_diff_as_expense_switch')),
+        findsNothing,
+      );
+
+      // Entering 0 hides funding picker and expands full 5000.00 deduction switch
+      await tester.enterText(refundInput, '0');
+      await tester.pump();
+      expect(
+        find.byKey(const Key('deposit_refund_funding_selector')),
+        findsNothing,
+      );
+      expect(find.text('将未退差额 5000.00 记为支出并结清'), findsOneWidget);
+
+      // Entering 4800.00 shows funding picker and '将未退差额 200.00 记为支出并结清'
+      await tester.enterText(refundInput, '4800.00');
+      await tester.pump();
+      expect(
+        find.byKey(const Key('deposit_refund_funding_selector')),
+        findsOneWidget,
+      );
+      expect(find.text('将未退差额 200.00 记为支出并结清'), findsOneWidget);
+
+      // Select funding account 招行储蓄卡
+      await tester.tap(
+        find.byKey(const Key('deposit_refund_funding_selector')),
+      );
+      await settle(tester);
+      await tester.tap(find.text('招行储蓄卡').last);
+      await settle(tester);
+
+      // Enable '将未退差额 200.00 记为支出并结清' -> category selector expands
+      await tester.tap(find.byKey(const Key('deposit_diff_as_expense_switch')));
+      await settle(tester);
+      expect(
+        find.byKey(const Key('deposit_expense_category_selector')),
+        findsOneWidget,
+      );
+
+      // Test in-sheet EmbeddedRecordDateTimePicker switch and confirm
+      final dateField = find.byKey(const Key('deposit_settle_date_field'));
+      await tester.ensureVisible(dateField);
+      await settle(tester);
+      await tester.tap(dateField);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await settle(tester);
+
+      await tester.tap(find.byKey(const Key('confirm_deposit_settle_button')));
+      await settle(tester);
+
+      // 5. Verify settled deposit state, 押金扣损 metric, bank conservation, and jump to deduction bill
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('debt_status_chip')),
+          matching: find.text('已结清'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const Key('debt_total_principal'))).data,
+        '5000.00',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('debt_repaid_principal')))
+            .data,
+        '4800.00',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('deposit_deduction_amount')))
+            .data,
+        '200.00',
+      );
+      final bankAfterSettle = await (db.select(
+        db.assets,
+      )..where((t) => t.id.equals(bankId))).getSingle();
+      expect(bankAfterSettle.balanceMinor, BigInt.from(980000));
+
+      // Tap deduction bill link -> navigates to RecordDetailPage showing default remark
+      await tester.tap(find.byKey(const Key('deposit_deduction_record_link')));
+      await settle(tester);
+      expect(find.text('自如租房押金押金扣损'), findsWidgets);
+
+      await tester.pageBack();
+      await settle(tester);
+
+      // 6. Reopen from top-right menu -> withdraws deduction expense bill and restores 200.00 remaining
+      await tester.tap(find.byKey(const Key('debt_detail_menu')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('debt_menu_reopen')));
+      await settle(tester);
+      await tester.tap(find.text('重新开启').last);
+      await settle(tester);
+
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('debt_status_chip')),
+          matching: find.text('进行中'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('debt_remaining_principal')))
+            .data,
+        '200.00',
+      );
+      expect(
+        find.byKey(const Key('deposit_deduction_record_link')),
+        findsNothing,
+      );
+      final expenseRowsLeft = await (db.select(
+        db.records,
+      )..where((t) => t.type.equals(RecordType.expense))).get();
+      expect(expenseRowsLeft, isEmpty);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await db.close();
+    },
+  );
+
+  testWidgets(
+    'DebtEditorPage pins TallyEditorBottomBar error banner, highlights missing fields, auto-scrolls below-the-fold date field, and clears immediately on edit',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      var closed = false;
+      Future<void> closeDb() async {
+        if (closed) return;
+        closed = true;
+        await tester.runAsync(db.close);
+      }
+
+      addTearDown(closeDb);
+
+      await tester.pumpWidget(
+        buildApp(const DebtEditorPage(initialIsDeposit: true), db),
+      );
+      await settle(tester);
+
+      // 1. Tap Save at top with all required fields empty
+      await tester.tap(find.byKey(const Key('save_debt_button')));
+      await tester.pumpAndSettle();
+
+      // Pinned TallyEditorBottomBar banner is immediately visible above Save button
+      expect(find.byType(TallyEditorBottomBar), findsOneWidget);
+      expect(find.byKey(const Key('debt_editor_error')), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('debt_editor_error'))).data,
+        '押金名称须为 1–50 字',
+      );
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('debt_name_input')))
+            .decoration
+            ?.errorText,
+        '必填项',
+      );
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('debt_principal_input')))
+            .decoration
+            ?.errorText,
+        '须大于 0',
+      );
+      expect(
+        tester
+            .widget<TallyDateFormField>(
+              find.byKey(const Key('debt_start_date_tile')),
+            )
+            .errorText,
+        '必选项',
+      );
+
+      // 2. Typing name & amount clears their field errors and banner immediately
+      await tester.enterText(
+        find.byKey(const Key('debt_name_input')),
+        '公寓租房押金',
+      );
+      await tester.pump();
+      expect(find.byKey(const Key('debt_editor_error')), findsNothing);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('debt_name_input')))
+            .decoration
+            ?.errorText,
+        isNull,
+      );
+
+      await tester.enterText(
+        find.byKey(const Key('debt_principal_input')),
+        '3000',
+      );
+      await tester.pump();
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('debt_principal_input')))
+            .decoration
+            ?.errorText,
+        isNull,
+      );
+
+      // 3. Ensure scroll position is at top (0.0), tap Save -> auto-scrolls to missing start date
+      final scrollable = tester.state<ScrollableState>(
+        find.byType(Scrollable).first,
+      );
+      scrollable.position.jumpTo(0);
+      await tester.pump();
+      expect(scrollable.position.pixels, 0.0);
+
+      await tester.tap(find.byKey(const Key('save_debt_button')));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.widget<Text>(find.byKey(const Key('debt_editor_error'))).data,
+        '请选择交押金日期',
+      );
+      expect(scrollable.position.pixels, greaterThan(0.0));
+
+      // Picking start date clears error immediately
+      await tester.tap(find.byKey(const Key('debt_start_date_tile')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await settle(tester);
+      expect(find.byKey(const Key('debt_editor_error')), findsNothing);
+      expect(
+        tester
+            .widget<TallyDateFormField>(
+              find.byKey(const Key('debt_start_date_tile')),
+            )
+            .errorText,
+        isNull,
+      );
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await closeDb();
     },
   );
 }

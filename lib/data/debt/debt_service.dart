@@ -8,6 +8,7 @@ import '../../core/failure.dart';
 import '../../core/money.dart';
 import '../../domain/ledger/effects.dart';
 import '../../domain/ledger/record_extra.dart';
+import '../../domain/ledger/record_relations.dart';
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart';
 import '../../domain/rules/currency_rates.dart';
@@ -85,6 +86,7 @@ final class DebtService {
     int fundingAssetId = noRef,
     Money? fundingAmount,
     bool countedInNetWorth = true,
+    bool isDeposit = false,
     String? currency,
     String? remark,
   }) => _command(
@@ -103,12 +105,16 @@ final class DebtService {
       countedInNetWorth,
       currency,
       remark,
+      if (isDeposit) isDeposit,
     ],
     () async {
       _validateSubType(subType);
-      final trimmedName = _validateDebtName(name);
-      _validatePositiveMoney(principal, '本金金额须大于 0');
-      _validateDates(startDate, endDate);
+      if (isDeposit && subType != AssetType.debtLend) {
+        throw const Failure(FailureCode.validation, '押金仅支持应收方向');
+      }
+      final trimmedName = _validateDebtName(name, isDeposit: isDeposit);
+      _validatePositiveMoney(principal, isDeposit ? '押金金额须大于 0' : '本金金额须大于 0');
+      _validateDates(startDate, endDate, isDeposit: isDeposit);
       final trimmedRemark = _normalizeRemark(remark);
 
       final resolvedBooks = _resolveBookIds(bookId, bookIds);
@@ -144,6 +150,7 @@ final class DebtService {
         totalDebtMoneyMinor: principal.storageMinor,
         manualSettled: false,
         positionsUpdatedAtMs: now,
+        isDeposit: isDeposit,
         currencyPositions: [
           LoanCurrencyPosition(
             currencyCode: effectiveDebtCurr,
@@ -245,13 +252,13 @@ final class DebtService {
     ],
     () async {
       final debt = await _requireDebt(debtId);
-      final trimmedName = _validateDebtName(name);
+      final info = LoanInfo.parse(debt.loanInfo);
+      final trimmedName = _validateDebtName(name, isDeposit: info.isDeposit);
       final trimmedRemark = _normalizeRemark(remark);
 
-      final info = LoanInfo.parse(debt.loanInfo);
       final nextStart = startDate ?? info.startDate;
       final nextEnd = endDate ?? info.endDate;
-      _validateDates(nextStart, nextEnd);
+      _validateDates(nextStart, nextEnd, isDeposit: info.isDeposit);
 
       final updatedInfo = info.copyWith(
         schemaVersion: 2,
@@ -721,11 +728,267 @@ final class DebtService {
         return '$debtId';
       }, (_) {});
 
+  /// Records a deposit refund (full or partial) or settles a deposit by
+  /// converting any unreturned difference (`remaining - refund`) into a formal
+  /// categorized expense record (`type = 0, asset_id = noRef`) in one atomic
+  /// transaction without twice-deducting the funding account.
+  Future<String> settleDeposit({
+    required String commandId,
+    required int debtId,
+    required Money refundPrincipal,
+    required int operateDate,
+    required int bookId,
+    int fundingAssetId = noRef,
+    Money? fundingRefundAmount,
+    bool recordDiffAsExpense = false,
+    int expenseCategoryId = noRef,
+    bool expenseExcludeBudget = false,
+    String remark = '',
+  }) => _command(
+    commandId,
+    [
+      'deposit-settle-v1',
+      debtId,
+      refundPrincipal.toJson(),
+      operateDate,
+      bookId,
+      fundingAssetId,
+      fundingRefundAmount?.toJson(),
+      recordDiffAsExpense,
+      expenseCategoryId,
+      expenseExcludeBudget,
+      remark,
+    ],
+    () async {
+      final debt = await _requireDebt(debtId);
+      final currentInfo = LoanInfo.parse(debt.loanInfo);
+      if (debt.subType != AssetType.debtLend || !currentInfo.isDeposit) {
+        throw const Failure(FailureCode.validation, '该项目不是押金项目');
+      }
+      if (debt.status != AssetStatus.active) {
+        throw const Failure(FailureCode.validation, '该押金已结清，请先重新开启后再结算');
+      }
+      _validateNonNegativeMoney(refundPrincipal, '退回金额不能为负数');
+      await _requireBook(bookId);
+      final trimmedRemark = _normalizeRemark(remark);
+
+      final effectiveDebtCurr =
+          normalizeCurrency(debt.currency) ?? baseCurrency;
+      final rates = await _loadValidatedRates({effectiveDebtCurr});
+      final now = _now();
+
+      final preEntries = await _loadLivePrincipalEntries(debtId);
+      final preRecomputed = recomputeDebtPrincipal(
+        debtSubType: debt.subType,
+        currentStatus: debt.status,
+        currentLoanInfo: currentInfo,
+        records: preEntries,
+        debtCurrency: effectiveDebtCurr,
+        rates: rates,
+        allowReopen: false,
+        nowMs: now,
+      );
+      final remainingMinor = preRecomputed.remainingPrincipalMinor;
+      if (remainingMinor <= BigInt.zero) {
+        throw const Failure(FailureCode.validation, '当前待退押金为 0，无需重复结算');
+      }
+      final refundMinor = refundPrincipal.storageMinor;
+      if (refundMinor > remainingMinor) {
+        throw const Failure(FailureCode.validation, '退回金额不能超过当前待退押金');
+      }
+
+      // Full refund OR partial refund without converting difference to expense.
+      if (refundMinor == remainingMinor || !recordDiffAsExpense) {
+        if (refundMinor <= BigInt.zero) {
+          throw const Failure(
+            FailureCode.validation,
+            '退回金额为 0 时，请开启未退差额记为支出后再结清',
+          );
+        }
+        final resolvedRefund = await _resolveAmounts(
+          debtCurrency: effectiveDebtCurr,
+          sourceMinor: refundMinor,
+          fundingAssetId: fundingAssetId,
+          explicitFundingAmount: fundingRefundAmount,
+          rates: rates,
+          requireActiveFunding: true,
+          bookId: bookId,
+        );
+        final pSpec = buildPrincipalRecordSpec(
+          debtSubType: AssetType.debtLend,
+          debtId: debtId,
+          fundingAssetId: fundingAssetId,
+          isRepayment: true,
+        );
+        final refundRecId = _uuid.v4();
+        final refundRow = RecordsCompanion(
+          recordId: Value(refundRecId),
+          type: Value(pSpec.type),
+          subType: Value(pSpec.subType),
+          moneyMinor: Value(resolvedRefund.recordMoneyMinor),
+          remark: Value(trimmedRemark),
+          recordTime: Value(principalRecordTimestamp(operateDate)),
+          recordCatId: const Value(noRef),
+          assetId: const Value(noRef),
+          fromAssetId: Value(pSpec.fromAssetId),
+          toAssetId: Value(pSpec.toAssetId),
+          accountBookId: Value(bookId),
+          excludeBudget: const Value(false),
+          excludeExIn: const Value(false),
+          extraInfo: Value(resolvedRefund.extraInfo),
+          createDate: Value(now),
+        );
+        final facts = _factsOfCompanion(refundRow);
+        await _applyNet(netEffects(after: [facts]));
+        await _touchAssets([facts]);
+        await db.into(db.records).insert(refundRow);
+
+        await _recomputeAndSaveDebt(debtId);
+        return refundRecId;
+      }
+
+      // Deducted-deposit-to-expense (`refundMinor < remainingMinor && recordDiffAsExpense`).
+      final diffMinor = remainingMinor - refundMinor;
+      if (expenseCategoryId == noRef || expenseCategoryId < 0) {
+        throw const Failure(FailureCode.validation, '请选择扣损支出分类');
+      }
+      final cat = await (db.select(
+        db.recordCategories,
+      )..where((t) => t.id.equals(expenseCategoryId))).getSingleOrNull();
+      if (cat == null ||
+          cat.type != RecordType.expense ||
+          cat.accountBookId != bookId ||
+          cat.isHide) {
+        throw const Failure(FailureCode.validation, '请选择当前账本下的有效支出分类');
+      }
+
+      final BigInt deductionMoneyMinor;
+      final String? deductionExtraInfo;
+      if (effectiveDebtCurr == baseCurrency) {
+        deductionMoneyMinor = diffMinor;
+        deductionExtraInfo = null;
+      } else {
+        final baseDiffMinor = rates.convertStrict(
+          diffMinor,
+          effectiveDebtCurr,
+          baseCurrency,
+        );
+        final snap = billSnapshot(
+          source: effectiveDebtCurr,
+          sourceMinor: diffMinor,
+          account: baseCurrency,
+          assetMinor: baseDiffMinor,
+          rates: rates,
+          strict: true,
+        );
+        final extra = RecordExtra()..currency = snap;
+        deductionMoneyMinor = baseDiffMinor;
+        deductionExtraInfo = extra.encode();
+      }
+
+      if (refundMinor > BigInt.zero) {
+        final resolvedRefund = await _resolveAmounts(
+          debtCurrency: effectiveDebtCurr,
+          sourceMinor: refundMinor,
+          fundingAssetId: fundingAssetId,
+          explicitFundingAmount: fundingRefundAmount,
+          rates: rates,
+          requireActiveFunding: true,
+          bookId: bookId,
+        );
+        final pSpec = buildPrincipalRecordSpec(
+          debtSubType: AssetType.debtLend,
+          debtId: debtId,
+          fundingAssetId: fundingAssetId,
+          isRepayment: true,
+        );
+        final refundRecId = _uuid.v4();
+        final refundRow = RecordsCompanion(
+          recordId: Value(refundRecId),
+          type: Value(pSpec.type),
+          subType: Value(pSpec.subType),
+          moneyMinor: Value(resolvedRefund.recordMoneyMinor),
+          remark: Value(trimmedRemark),
+          recordTime: Value(principalRecordTimestamp(operateDate)),
+          recordCatId: const Value(noRef),
+          assetId: const Value(noRef),
+          fromAssetId: Value(pSpec.fromAssetId),
+          toAssetId: Value(pSpec.toAssetId),
+          accountBookId: Value(bookId),
+          excludeBudget: const Value(false),
+          excludeExIn: const Value(false),
+          extraInfo: Value(resolvedRefund.extraInfo),
+          createDate: Value(now),
+        );
+        final refundFacts = _factsOfCompanion(refundRow);
+        await _applyNet(netEffects(after: [refundFacts]));
+        await _touchAssets([refundFacts]);
+        await db.into(db.records).insert(refundRow);
+      }
+
+      final rDedId = _uuid.v4();
+      final deductionRemark = trimmedRemark.isEmpty
+          ? '${debt.name}押金扣损'
+          : trimmedRemark;
+      final dedRow = RecordsCompanion(
+        recordId: Value(rDedId),
+        type: const Value(RecordType.expense),
+        subType: const Value(RecordDirection.none),
+        moneyMinor: Value(deductionMoneyMinor),
+        remark: Value(deductionRemark),
+        recordTime: Value(depositDeductionRecordTimestamp(operateDate)),
+        recordCatId: Value(expenseCategoryId),
+        assetId: const Value(noRef),
+        fromAssetId: const Value(noRef),
+        toAssetId: const Value(noRef),
+        accountBookId: Value(bookId),
+        excludeBudget: Value(expenseExcludeBudget),
+        excludeExIn: const Value(false),
+        extraInfo: Value(deductionExtraInfo),
+        createDate: Value(now),
+      );
+      await db.into(db.records).insert(dedRow);
+
+      final postEntries = await _loadLivePrincipalEntries(debtId);
+      final postRecomputed = recomputeDebtPrincipal(
+        debtSubType: debt.subType,
+        currentStatus: AssetStatus.active,
+        currentLoanInfo: currentInfo,
+        records: postEntries,
+        debtCurrency: effectiveDebtCurr,
+        rates: rates,
+        allowReopen: false,
+        nowMs: now,
+      );
+      final settledLoanInfo = postRecomputed.loanInfo.copyWith(
+        schemaVersion: 2,
+        isDeposit: true,
+        manualSettled: true,
+        settledSnapshotMinor: diffMinor,
+        settledCurrencyCode: effectiveDebtCurr,
+        settledAtMs: now,
+        deductionRecordId: rDedId,
+        deductionMinor: diffMinor,
+      );
+      await (db.update(db.assets)..where((t) => t.id.equals(debtId))).write(
+        AssetsCompanion(
+          status: const Value(AssetStatus.settled),
+          balanceMinor: Value(BigInt.zero),
+          loanInfo: Value(settledLoanInfo.encode()),
+        ),
+      );
+      return rDedId;
+    },
+    (id) => id,
+  );
+
   /// Explicitly reopens a manually settled debt (`allowReopen: true`),
+  /// symmetrically removing any surviving deposit deduction expense record and
   /// restoring its remaining principal from live `{5, 6, 7, 8}` records.
   Future<void> reopenDebt({required String commandId, required int debtId}) =>
       _command(commandId, ['debt-reopen-v1', debtId], () async {
-        await _requireDebt(debtId);
+        final debt = await _requireDebt(debtId);
+        await _deleteDepositDeductionRecordIfLive(debt.loanInfo);
         await _recomputeAndSaveDebt(debtId, allowReopen: true);
         return '$debtId';
       }, (_) {});
@@ -741,12 +1004,13 @@ final class DebtService {
     return '$debtId';
   }, (_) {});
 
-  /// Deletes an entire debt project and all its associated records, reversing
-  /// funding account balances strictly via `netEffects(before: ...)` (R5 /
-  /// `docs/modules/debt.md` R5).
+  /// Deletes an entire debt project and all its associated records (including
+  /// any surviving deposit deduction expense record), reversing funding account
+  /// balances strictly via `netEffects(before: ...)` (R5 / `docs/modules/debt.md` R5).
   Future<void> deleteDebt({required String commandId, required int debtId}) =>
       _command(commandId, ['debt-delete-project-v1', debtId], () async {
-        await _requireDebt(debtId);
+        final debt = await _requireDebt(debtId);
+        await _deleteDepositDeductionRecordIfLive(debt.loanInfo);
         final rows = await db
             .customSelect(
               'SELECT * FROM record '
@@ -779,11 +1043,7 @@ final class DebtService {
 
   // ---- Internal helpers ----
 
-  Future<void> _recomputeAndSaveDebt(
-    int debtId, {
-    bool allowReopen = false,
-  }) async {
-    final debt = await _requireDebt(debtId);
+  Future<List<DebtRecordEntry>> _loadLivePrincipalEntries(int debtId) async {
     final rows = await db
         .customSelect(
           'SELECT * FROM record '
@@ -793,9 +1053,68 @@ final class DebtService {
           variables: [Variable.withInt(debtId)],
         )
         .get();
-    final entries = [
+    return [
       for (final row in rows) _toDebtRecordEntry(db.records.map(row.data)),
     ];
+  }
+
+  Future<void> _deleteDepositDeductionRecordIfLive(String? rawLoanInfo) async {
+    if (rawLoanInfo == null || rawLoanInfo.trim().isEmpty) return;
+    final LoanInfo info;
+    try {
+      info = LoanInfo.parse(rawLoanInfo);
+    } on Failure {
+      return;
+    }
+    final dedRid = info.deductionRecordId;
+    if (dedRid == null || dedRid.isEmpty) return;
+    final rec = await (db.select(
+      db.records,
+    )..where((t) => t.recordId.equals(dedRid))).getSingleOrNull();
+    if (rec == null) return;
+    if ((rec.type != RecordType.expense &&
+            rec.type != RecordType.reimbursable) ||
+        rec.assetId != noRef ||
+        rec.fromAssetId != noRef) {
+      return;
+    }
+
+    final rel = RecordRelations.parse(rec.relInfo);
+    final linkedChildIds = <String>{
+      for (final c in rel.refunds?.children ?? const <LinkedBill>[])
+        if (c.billId.trim().isNotEmpty) c.billId.trim(),
+      for (final c in rel.reimbursements?.children ?? const <LinkedBill>[])
+        if (c.billId.trim().isNotEmpty) c.billId.trim(),
+    };
+    if (linkedChildIds.isNotEmpty) {
+      final childRows = await (db.select(
+        db.records,
+      )..where((t) => t.recordId.isIn(linkedChildIds))).get();
+      if (childRows.isNotEmpty) {
+        await _applyNet(netEffects(before: childRows.map(factsOf)));
+        for (final child in childRows) {
+          await (db.delete(
+            db.tagRecords,
+          )..where((t) => t.recordId.equals(child.recordId))).go();
+          await (db.delete(
+            db.records,
+          )..where((t) => t.recordId.equals(child.recordId))).go();
+        }
+      }
+    }
+
+    await (db.delete(
+      db.tagRecords,
+    )..where((t) => t.recordId.equals(dedRid))).go();
+    await (db.delete(db.records)..where((t) => t.recordId.equals(dedRid))).go();
+  }
+
+  Future<void> _recomputeAndSaveDebt(
+    int debtId, {
+    bool allowReopen = false,
+  }) async {
+    final debt = await _requireDebt(debtId);
+    final entries = await _loadLivePrincipalEntries(debtId);
     final currencies = await db.select(db.currencies).get();
     final rates = RateTable.usable([
       for (final c in currencies) (code: c.code, rateToAnchor: c.rateToAnchor),
@@ -1027,10 +1346,13 @@ final class DebtService {
     }
   }
 
-  String _validateDebtName(String name) {
+  String _validateDebtName(String name, {bool isDeposit = false}) {
     final trimmed = name.trim();
     if (trimmed.isEmpty || trimmed.length > 50) {
-      throw const Failure(FailureCode.validation, '借贷对象名称须为 1–50 字');
+      throw Failure(
+        FailureCode.validation,
+        isDeposit ? '押金名称须为 1–50 字' : '借贷对象名称须为 1–50 字',
+      );
     }
     return trimmed;
   }
@@ -1059,9 +1381,12 @@ final class DebtService {
     }
   }
 
-  void _validateDates(int startDate, int endDate) {
+  void _validateDates(int startDate, int endDate, {bool isDeposit = false}) {
     if (endDate != noRef && endDate < startDate) {
-      throw const Failure(FailureCode.validation, '到期日期不能早于借款日期');
+      throw Failure(
+        FailureCode.validation,
+        isDeposit ? '预计退回日期不能早于交押金日期' : '到期日期不能早于借款日期',
+      );
     }
   }
 

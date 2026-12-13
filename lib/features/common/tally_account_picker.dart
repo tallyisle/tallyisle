@@ -560,6 +560,7 @@ class TallyAccountSelectField extends ConsumerStatefulWidget {
     super.key,
     this.label,
     this.helperText,
+    this.errorText,
     required this.assets,
     required this.value,
     required this.onChanged,
@@ -573,6 +574,7 @@ class TallyAccountSelectField extends ConsumerStatefulWidget {
 
   final String? label;
   final String? helperText;
+  final String? errorText;
   final List<Asset> assets;
   final int? value;
   final ValueChanged<int?> onChanged;
@@ -646,6 +648,7 @@ class _TallyAccountSelectFieldState
     return TallySelectField<int?>(
       label: widget.label,
       helperText: widget.helperText,
+      errorText: widget.errorText,
       leading: leading,
       displayText:
           selectedAsset?.name ?? (widget.allowNone ? widget.noneLabel : null),

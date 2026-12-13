@@ -1878,7 +1878,7 @@ Future<void> _showSharedCreditPoolSheet({
   );
 }
 
-class _SharedCreditPoolSheet extends ConsumerWidget {
+class _SharedCreditPoolSheet extends ConsumerStatefulWidget {
   const _SharedCreditPoolSheet({
     required this.currentCardId,
     required this.sharedLimit,
@@ -1890,7 +1890,96 @@ class _SharedCreditPoolSheet extends ConsumerWidget {
   final bool hideSharedLimit;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_SharedCreditPoolSheet> createState() =>
+      _SharedCreditPoolSheetState();
+}
+
+class _SharedCreditPoolSheetState
+    extends ConsumerState<_SharedCreditPoolSheet> {
+  final CommandIds _ids = CommandIds();
+  int _manageSeq = 0;
+  bool _managingMembers = false;
+  bool _savingMembers = false;
+  Set<int> _draftMemberIds = <int>{};
+  String? _manageError;
+
+  static int? _safeSharedParentId(String? rawCreditInfo) {
+    if (rawCreditInfo == null || rawCreditInfo.trim().isEmpty) return null;
+    try {
+      return CreditInfo.parse(rawCreditInfo).sharedLimitAssetId;
+    } on Failure {
+      return null;
+    }
+  }
+
+  static CreditInfo _safeCreditInfo(String? rawCreditInfo) {
+    if (rawCreditInfo == null || rawCreditInfo.trim().isEmpty) {
+      return CreditInfo();
+    }
+    try {
+      return CreditInfo.parse(rawCreditInfo);
+    } on Failure {
+      return CreditInfo();
+    }
+  }
+
+  static AssetExtra _safeAssetExtra(String? rawExtraInfo) {
+    if (rawExtraInfo == null || rawExtraInfo.trim().isEmpty) {
+      return AssetExtra();
+    }
+    try {
+      return AssetExtra.parse(rawExtraInfo);
+    } on Failure {
+      return AssetExtra();
+    }
+  }
+
+  Future<void> _saveManagedMembers(Asset primaryCard) async {
+    if (_savingMembers) return;
+    setState(() {
+      _savingMembers = true;
+      _manageError = null;
+    });
+    try {
+      final service = await ref.read(ledgerServiceProvider.future);
+      final desired = Set<int>.of(_draftMemberIds);
+      final sorted = desired.toList()..sort();
+      final seq = _manageSeq++;
+      await service.updateSharedLimitMembers(
+        commandId: _ids.forPayload([
+          'shared-pool-members',
+          primaryCard.id,
+          sorted,
+          seq,
+        ]),
+        primaryAssetId: primaryCard.id,
+        memberAssetIds: desired,
+      );
+      await syncDesktopWidgetsBestEffort(ref);
+      if (!mounted) return;
+      final poolDissolved = desired.isEmpty;
+      final currentCardUnbound =
+          widget.currentCardId != primaryCard.id &&
+          !desired.contains(widget.currentCardId);
+      if (poolDissolved || currentCardUnbound) {
+        Navigator.of(context).pop();
+        return;
+      }
+      setState(() {
+        _managingMembers = false;
+        _savingMembers = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _savingMembers = false;
+        _manageError = safeMessage(e);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDialog = DesktopAdaptive.useCenteredModalDialog(context);
@@ -1904,40 +1993,331 @@ class _SharedCreditPoolSheet extends ConsumerWidget {
     ]);
 
     final byId = <int, Asset>{for (final c in allCards) c.id: c};
-    final currentCard = byId[currentCardId];
+    final currentCard = byId[widget.currentCardId];
     final effectiveSharedLimit = currentCard != null
         ? (ref.watch(creditSharedLimitProvider(currentCard)).value ??
-              sharedLimit)
-        : sharedLimit;
+              widget.sharedLimit)
+        : widget.sharedLimit;
+
+    final poolMasked = allCards.isEmpty
+        ? const <int>{}
+        : propagateSharedCreditPoolMaskedAssetIds(
+            baseMaskedAssetIds: hiddenAssetIds,
+            accounts: <({int id, int type, int status, String? creditInfo})>[
+              for (final c in allCards)
+                (
+                  id: c.id,
+                  type: c.type,
+                  status: c.status,
+                  creditInfo: c.creditInfo,
+                ),
+            ],
+          );
 
     var effectiveHideSharedLimit =
         hideGlobal ||
-        hideSharedLimit ||
-        hiddenAssetIds.contains(currentCardId) ||
+        widget.hideSharedLimit ||
+        hiddenAssetIds.contains(widget.currentCardId) ||
         currentCard?.status == AssetStatus.hidden;
     if (!effectiveHideSharedLimit) {
       if (ref.exists(databaseProvider) &&
           !allCardsAsync.hasValue &&
           !allCardsAsync.hasError) {
         effectiveHideSharedLimit = true;
-      } else if (allCards.isNotEmpty) {
-        final poolMasked = propagateSharedCreditPoolMaskedAssetIds(
-          baseMaskedAssetIds: hiddenAssetIds,
-          accounts: <({int id, int type, int status, String? creditInfo})>[
+      } else if (poolMasked.contains(widget.currentCardId) ||
+          effectiveSharedLimit.memberIds.any(poolMasked.contains)) {
+        effectiveHideSharedLimit = true;
+      }
+    }
+
+    final primaryCard = byId[effectiveSharedLimit.primaryCardId];
+    final parentsWithChildren = <int>{};
+    for (final c in allCards) {
+      final parentId = _safeSharedParentId(c.creditInfo);
+      if (parentId != null && parentId > 0 && parentId != c.id) {
+        parentsWithChildren.add(parentId);
+      }
+    }
+    final existingMemberIds = primaryCard == null
+        ? const <int>{}
+        : <int>{
             for (final c in allCards)
-              (
-                id: c.id,
-                type: c.type,
-                status: c.status,
-                creditInfo: c.creditInfo,
+              if (c.id != primaryCard.id &&
+                  _safeSharedParentId(c.creditInfo) == primaryCard.id)
+                c.id,
+          };
+
+    if (_managingMembers && primaryCard != null) {
+      final primaryIsInactive = primaryCard.status != AssetStatus.active;
+      final candidates = allCards
+          .where((c) {
+            if (c.id == primaryCard.id) return false;
+            if (existingMemberIds.contains(c.id)) return true;
+            if (primaryIsInactive) return false;
+            return c.status == AssetStatus.active &&
+                _safeSharedParentId(c.creditInfo) == null &&
+                !parentsWithChildren.contains(c.id);
+          })
+          .toList(growable: false);
+
+      final allCandidatesSelected =
+          candidates.isNotEmpty &&
+          candidates.every((c) => _draftMemberIds.contains(c.id));
+
+      final cancelButton = TallySoftButton(
+        key: const Key('shared-pool-manage-cancel-btn'),
+        onPressed: _savingMembers
+            ? null
+            : () => setState(() {
+                _managingMembers = false;
+                _manageError = null;
+              }),
+        child: const Text('取消'),
+      );
+      final saveButton = FilledButton(
+        key: const Key('shared-pool-manage-save-btn'),
+        onPressed: _savingMembers
+            ? null
+            : () => _saveManagedMembers(primaryCard),
+        child: Text(_savingMembers ? '保存中…' : '保存'),
+      );
+
+      return SingleChildScrollView(
+        key: const Key('credit-shared-pool-manage-view'),
+        padding: EdgeInsets.fromLTRB(16, isDialog ? 14 : 10, 16, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                IconButton(
+                  key: const Key('shared-pool-manage-back-btn'),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 32,
+                    minHeight: 32,
+                  ),
+                  icon: const Icon(Icons.arrow_back_rounded, size: 20),
+                  onPressed: _savingMembers
+                      ? null
+                      : () => setState(() {
+                          _managingMembers = false;
+                          _manageError = null;
+                        }),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    '管理共享成员',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  key: const Key('shared-pool-manage-clear-btn'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 32),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: _savingMembers || _draftMemberIds.isEmpty
+                      ? null
+                      : () => setState(() => _draftMemberIds = <int>{}),
+                  child: const Text('清空'),
+                ),
+                TextButton(
+                  key: const Key('shared-pool-manage-select-all-btn'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 32),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed:
+                      _savingMembers ||
+                          candidates.isEmpty ||
+                          allCandidatesSelected
+                      ? null
+                      : () => setState(() {
+                          _draftMemberIds = <int>{
+                            for (final c in candidates) c.id,
+                          };
+                        }),
+                  child: const Text('全选'),
+                ),
+                if (isDialog) const CloseButton(),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (candidates.isEmpty)
+              TallySettingsCard(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 20,
+                ),
+                children: [
+                  Center(
+                    child: Text(
+                      '暂无可绑定的独立信用账户',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            else
+              TallySettingsCard(
+                padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 6),
+                children: [
+                  for (var i = 0; i < candidates.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 4),
+                    () {
+                      final cand = candidates[i];
+                      final isSelected = _draftMemberIds.contains(cand.id);
+                      final cCurr =
+                          normalizeCurrency(cand.currency) ?? baseCurrency;
+                      final cMasked =
+                          hideGlobal ||
+                          cand.status == AssetStatus.hidden ||
+                          hiddenAssetIds.contains(cand.id) ||
+                          poolMasked.contains(cand.id);
+                      final dispBal = calculateCardDisplayBalance(
+                        cand.balanceMinor,
+                        _safeCreditInfo(cand.creditInfo).installments,
+                      );
+                      final String usageSub;
+                      if (cMasked) {
+                        usageSub = '$cCurr · 当前占用 ***';
+                      } else if (dispBal < BigInt.zero) {
+                        usageSub = '$cCurr · 当前占用 ${formatMinor(-dispBal)}';
+                      } else if (dispBal > BigInt.zero) {
+                        usageSub = '$cCurr · 溢存 +${formatMinor(dispBal)}';
+                      } else {
+                        usageSub = '$cCurr · 当前占用 0.00';
+                      }
+                      return Material(
+                        color: isSelected
+                            ? tallySoftButtonFillColor(scheme)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(kTallyNestedRadius),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          key: Key('shared-pool-manage-opt-${cand.id}'),
+                          borderRadius: BorderRadius.circular(
+                            kTallyNestedRadius,
+                          ),
+                          onTap: _savingMembers
+                              ? null
+                              : () => setState(() {
+                                  if (_draftMemberIds.contains(cand.id)) {
+                                    _draftMemberIds.remove(cand.id);
+                                  } else {
+                                    _draftMemberIds.add(cand.id);
+                                  }
+                                }),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 10,
+                            ),
+                            child: Row(
+                              children: [
+                                AssetIconAvatar(
+                                  iconKey: cand.icon,
+                                  colorHex: cand.color,
+                                  name: cand.name,
+                                  assetType: cand.type,
+                                  subType: cand.subType,
+                                  size: 32,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        cand.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.bodyMedium
+                                            ?.copyWith(
+                                              fontWeight: isSelected
+                                                  ? FontWeight.w600
+                                                  : FontWeight.w500,
+                                              color: isSelected
+                                                  ? scheme.onPrimaryContainer
+                                                  : scheme.onSurface,
+                                            ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        usageSub,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.bodySmall
+                                            ?.copyWith(
+                                              color: isSelected
+                                                  ? scheme.onPrimaryContainer
+                                                        .withValues(alpha: 0.78)
+                                                  : scheme.onSurfaceVariant,
+                                            ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                if (isSelected)
+                                  Icon(
+                                    Icons.check_rounded,
+                                    size: 20,
+                                    color: scheme.brightness == Brightness.dark
+                                        ? scheme.onPrimaryContainer
+                                        : scheme.primary,
+                                  )
+                                else
+                                  const SizedBox(width: 20, height: 20),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    }(),
+                  ],
+                ],
+              ),
+            if (_manageError != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _manageError!,
+                style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),
+              ),
+            ],
+            const SizedBox(height: 14),
+            if (isDialog)
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [cancelButton, const SizedBox(width: 10), saveButton],
+              )
+            else
+              Row(
+                children: [
+                  Expanded(child: cancelButton),
+                  const SizedBox(width: 12),
+                  Expanded(child: saveButton),
+                ],
               ),
           ],
-        );
-        if (poolMasked.contains(currentCardId) ||
-            effectiveSharedLimit.memberIds.any(poolMasked.contains)) {
-          effectiveHideSharedLimit = true;
-        }
-      }
+        ),
+      );
     }
 
     final members = <Asset>[
@@ -1948,6 +2328,38 @@ class _SharedCreditPoolSheet extends ConsumerWidget {
     final primaryCurr =
         normalizeCurrency(effectiveSharedLimit.primaryCurrency) ?? 'CNY';
     final currPrefix = primaryCurr == 'CNY' ? '' : '$primaryCurr ';
+
+    SharedPoolUsageBreakdown? usageBreakdown;
+    if (primaryCard != null) {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final groupCards = <SharedGroupCard>[
+        for (final c in allCards)
+          SharedGroupCard(
+            id: c.id,
+            balanceMinor: c.balanceMinor,
+            initMoneyMinor: c.initMoneyMinor,
+            status: c.status,
+            currency: c.currency,
+            creditInfo: _safeCreditInfo(c.creditInfo),
+            extraInfo: _safeAssetExtra(c.extraInfo),
+          ),
+      ];
+      final primaryGroupCard = SharedGroupCard(
+        id: primaryCard.id,
+        balanceMinor: primaryCard.balanceMinor,
+        initMoneyMinor: primaryCard.initMoneyMinor,
+        status: primaryCard.status,
+        currency: primaryCard.currency,
+        creditInfo: _safeCreditInfo(primaryCard.creditInfo),
+        extraInfo: _safeAssetExtra(primaryCard.extraInfo),
+      );
+      usageBreakdown = calculateSharedPoolUsage(
+        primaryCard: primaryGroupCard,
+        allCards: groupCards,
+        nowMs: nowMs,
+        rateTable: rateTable,
+      );
+    }
 
     return SingleChildScrollView(
       key: const Key('credit-shared-pool-sheet'),
@@ -1961,12 +2373,31 @@ class _SharedCreditPoolSheet extends ConsumerWidget {
               Expanded(
                 child: Text(
                   '共享额度成员',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
-              if (isDialog) const CloseButton(),
+              if (primaryCard != null) ...[
+                const SizedBox(width: 8),
+                TallySoftButton(
+                  key: const Key('shared-pool-manage-members-btn'),
+                  compact: true,
+                  minimumSize: const Size(0, 32),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  onPressed: _savingMembers
+                      ? null
+                      : () => setState(() {
+                          _managingMembers = true;
+                          _draftMemberIds = Set<int>.of(existingMemberIds);
+                          _manageError = null;
+                        }),
+                  child: const Text('管理成员', maxLines: 1, softWrap: false),
+                ),
+              ],
+              if (isDialog) ...[const SizedBox(width: 4), const CloseButton()],
             ],
           ),
           const SizedBox(height: 12),
@@ -2046,6 +2477,15 @@ class _SharedCreditPoolSheet extends ConsumerWidget {
                   ),
                 ],
               ),
+              if (usageBreakdown != null) ...[
+                const SizedBox(height: 12),
+                _SharedPoolUsageBar(
+                  key: const Key('shared-pool-usage-bar'),
+                  breakdown: usageBreakdown,
+                  membersById: byId,
+                  hideUsage: effectiveHideSharedLimit,
+                ),
+              ],
             ],
           ),
           if (members.isNotEmpty) ...[
@@ -2057,7 +2497,7 @@ class _SharedCreditPoolSheet extends ConsumerWidget {
                   () {
                     final isPrimary =
                         member.id == effectiveSharedLimit.primaryCardId;
-                    final isCurrent = member.id == currentCardId;
+                    final isCurrent = member.id == widget.currentCardId;
                     final memberMasked =
                         hideGlobal ||
                         member.status == AssetStatus.hidden ||
@@ -2216,6 +2656,190 @@ class _SharedCreditPoolSheet extends ConsumerWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+Color _stepSharedSegmentColor(Color base, int duplicateIndex, bool isDark) {
+  if (duplicateIndex <= 0) return base;
+  final hsl = HSLColor.fromColor(base);
+  final step = (duplicateIndex + 1) ~/ 2;
+  final goLighter = duplicateIndex.isOdd ? !isDark : isDark;
+  final deltaL = (goLighter ? 0.14 : -0.14) * step;
+  final nextLightness = (hsl.lightness + deltaL).clamp(0.24, 0.82);
+  final nextHue = (hsl.hue + (duplicateIndex * 14.0)) % 360.0;
+  return hsl.withLightness(nextLightness).withHue(nextHue).toColor();
+}
+
+/// Borderless 10dp rounded horizontal multi-segment credit usage bar for
+/// [_SharedCreditPoolSheet]. Forces empty zero-segment track and hides
+/// percentages when [hideUsage] is `true` to prevent visual deduction.
+class _SharedPoolUsageBar extends StatelessWidget {
+  const _SharedPoolUsageBar({
+    super.key,
+    required this.breakdown,
+    required this.membersById,
+    required this.hideUsage,
+  });
+
+  final SharedPoolUsageBreakdown breakdown;
+  final Map<int, Asset> membersById;
+  final bool hideUsage;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+
+    final segments =
+        <({int assetId, String name, Color color, int flex, String pctText})>[];
+    if (!hideUsage) {
+      final seenColorCounts = <int, int>{};
+      for (final m in breakdown.members) {
+        if (m.occupiedInPrimaryMinor <= BigInt.zero) continue;
+        final card = membersById[m.assetId];
+        final visual = resolveAssetVisual(
+          iconKey: (card == null || card.icon.isEmpty) ? null : card.icon,
+          colorHex: card?.color,
+          name: card?.name ?? '',
+          assetType: card?.type ?? AssetType.credit,
+          subType: card?.subType,
+        );
+        final baseColor = parseCatalogColor(
+          visual.colorHex,
+          fallback: scheme.primary,
+        );
+        final rgbKey = baseColor.toARGB32() & 0xFFFFFF;
+        final dupIdx = seenColorCounts[rgbKey] ?? 0;
+        seenColorCounts[rgbKey] = dupIdx + 1;
+        final segColor = _stepSharedSegmentColor(baseColor, dupIdx, isDark);
+        final flex = m.usageBasisPoints > 0 ? m.usageBasisPoints : 1;
+        final roundedPct = (m.usageBasisPoints + 50) ~/ 100;
+        final pctText = roundedPct <= 0 ? '<1%' : '$roundedPct%';
+        segments.add((
+          assetId: m.assetId,
+          name: card?.name ?? '#${m.assetId}',
+          color: segColor,
+          flex: flex,
+          pctText: pctText,
+        ));
+      }
+    }
+
+    var totalFlex = 0;
+    for (final s in segments) {
+      totalFlex += s.flex;
+    }
+    final remainingFlex = totalFlex < 10000 ? 10000 - totalFlex : 0;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: SizedBox(
+            height: 10,
+            child: DecoratedBox(
+              decoration: BoxDecoration(color: scheme.surfaceContainerHighest),
+              child: hideUsage || segments.isEmpty
+                  ? const SizedBox.expand()
+                  : Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final seg in segments)
+                          Expanded(
+                            flex: seg.flex,
+                            child: ColoredBox(
+                              key: Key(
+                                'shared-pool-usage-segment-${seg.assetId}',
+                              ),
+                              color: seg.color,
+                            ),
+                          ),
+                        if (remainingFlex > 0)
+                          Expanded(
+                            flex: remainingFlex,
+                            child: const SizedBox.shrink(),
+                          ),
+                      ],
+                    ),
+            ),
+          ),
+        ),
+        if (!hideUsage) ...[
+          const SizedBox(height: 8),
+          if (segments.isEmpty && !breakdown.isOverLimit)
+            Text(
+              '当前额度暂无占用',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            )
+          else
+            Wrap(
+              spacing: 10,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                for (final seg in segments)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 168),
+                    child: Row(
+                      key: Key('shared-pool-usage-legend-${seg.assetId}'),
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            color: seg.color,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            '${seg.name} ${seg.pctText}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (breakdown.isOverLimit)
+                  Container(
+                    key: const Key('shared-pool-over-limit-badge'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 1,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.errorContainer,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '已超额',
+                      maxLines: 1,
+                      softWrap: false,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.onErrorContainer,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+        ],
+      ],
     );
   }
 }

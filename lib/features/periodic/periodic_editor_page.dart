@@ -62,6 +62,16 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
   final _remarkCtrl = TextEditingController();
   final _ids = CommandIds();
 
+  final _amountFieldKey = GlobalKey();
+  final _categoryFieldKey = GlobalKey();
+  final _fromAssetFieldKey = GlobalKey();
+  final _toAssetFieldKey = GlobalKey();
+  final _feeFieldKey = GlobalKey();
+  final _freqFieldKey = GlobalKey();
+  final _startDateFieldKey = GlobalKey();
+  final _endCountFieldKey = GlobalKey();
+  final _endDateFieldKey = GlobalKey();
+
   int _recordType = RecordType.expense;
   int? _bookId;
   int? _categoryId;
@@ -96,6 +106,15 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
   bool _loading = true;
   bool _busy = false;
   String? _error;
+  String? _amountError;
+  String? _categoryError;
+  String? _fromAssetError;
+  String? _toAssetError;
+  String? _feeError;
+  String? _freqError;
+  String? _startDateError;
+  String? _endCountError;
+  String? _endDateError;
 
   bool get _editing => widget.periodId != null;
 
@@ -253,9 +272,124 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
 
   Future<void> _submit() async {
     if (_busy) return;
+
+    String? amountErr;
+    String? categoryErr;
+    String? fromAssetErr;
+    String? toAssetErr;
+    String? feeErr;
+    String? freqErr;
+    String? startDateErr;
+    String? endCountErr;
+    String? endDateErr;
+    String? firstBanner;
+    final errorKeys = <GlobalKey>[];
+
+    try {
+      _parseMoney(_amountCtrl.text);
+    } on Failure catch (f) {
+      amountErr = f.message;
+      firstBanner ??= f.message;
+      errorKeys.add(_amountFieldKey);
+    }
+
+    if (_recordType == RecordType.transfer) {
+      if (_fromAssetId == noRef) {
+        fromAssetErr = '请先选择转出账户';
+        firstBanner ??= '请选择转出账户';
+        errorKeys.add(_fromAssetFieldKey);
+      }
+      if (_toAssetId == noRef) {
+        toAssetErr = '请先选择转入账户';
+        firstBanner ??= '请选择转入账户';
+        errorKeys.add(_toAssetFieldKey);
+      } else if (_fromAssetId != noRef && _fromAssetId == _toAssetId) {
+        toAssetErr = '不能与转出账户相同';
+        firstBanner ??= '转出和转入账户不能相同';
+        errorKeys.add(_toAssetFieldKey);
+      }
+      try {
+        _parseMoney(_feeCtrl.text, allowZero: true);
+      } on Failure catch (f) {
+        feeErr = f.message;
+        firstBanner ??= f.message;
+        errorKeys.add(_feeFieldKey);
+      }
+    } else if (_categoryId == null) {
+      categoryErr = '请先选择分类';
+      firstBanner ??= '请选择分类';
+      errorKeys.add(_categoryFieldKey);
+    }
+
+    final parsedFreq = int.tryParse(_freqCtrl.text.trim());
+    if (parsedFreq == null || parsedFreq < 1) {
+      freqErr = '须为 >= 1 的整数';
+      firstBanner ??= '重复间隔步长须为大于等于 1 的整数';
+      errorKeys.add(_freqFieldKey);
+    }
+
+    if (_startDate == null) {
+      startDateErr = '请先选择开始日期';
+      firstBanner ??= '请选择开始日期';
+      errorKeys.add(_startDateFieldKey);
+    }
+
+    switch (_endMode) {
+      case PeriodEndMode.never:
+        break;
+      case PeriodEndMode.count:
+        final count = int.tryParse(_endCountCtrl.text.trim());
+        if (count == null || count < 1 || count > periodMaxEndCount) {
+          endCountErr = '须在 1–$periodMaxEndCount 之间';
+          firstBanner ??= '重复次数须在 1–366 之间';
+          errorKeys.add(_endCountFieldKey);
+        }
+      case PeriodEndMode.date:
+        final endDate = _endDate;
+        if (endDate == null) {
+          endDateErr = '请先选择截止日期';
+          firstBanner ??= '请选择截止日期';
+          errorKeys.add(_endDateFieldKey);
+        } else if (_startDate != null && endDate.isBefore(_startDate!)) {
+          endDateErr = '不能早于开始日期';
+          firstBanner ??= '截止日期不能早于开始日期';
+          errorKeys.add(_endDateFieldKey);
+        }
+    }
+
+    if (firstBanner != null) {
+      setState(() {
+        _amountError = amountErr;
+        _categoryError = categoryErr;
+        _fromAssetError = fromAssetErr;
+        _toAssetError = toAssetErr;
+        _feeError = feeErr;
+        _freqError = freqErr;
+        _startDateError = startDateErr;
+        _endCountError = endCountErr;
+        _endDateError = endDateErr;
+        _error = firstBanner;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          scrollToFirstFormError(errorKeys);
+        }
+      });
+      return;
+    }
+
     setState(() {
       _busy = true;
       _error = null;
+      _amountError = null;
+      _categoryError = null;
+      _fromAssetError = null;
+      _toAssetError = null;
+      _feeError = null;
+      _freqError = null;
+      _startDateError = null;
+      _endCountError = null;
+      _endDateError = null;
     });
     try {
       final ledgerQ = await ref.read(queriesProvider.future);
@@ -344,8 +478,11 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
       setState(() {
         final next = CalendarDate.fromDateTime(picked);
         _startDate = next;
+        _startDateError = null;
+        _error = null;
         if (_endDate != null && _endDate!.isBefore(next)) {
           _endDate = next;
+          _endDateError = null;
         }
       });
     }
@@ -365,7 +502,11 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
       lastDate: DateTime(2100),
     );
     if (picked != null && mounted) {
-      setState(() => _endDate = CalendarDate.fromDateTime(picked));
+      setState(() {
+        _endDate = CalendarDate.fromDateTime(picked);
+        _endDateError = null;
+        _error = null;
+      });
     }
   }
 
@@ -500,17 +641,14 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
             title: Text(_editing ? '编辑周期记账' : '新建周期记账'),
             actions: buildModalAppBarActions(context, isModal: isPopupModal),
           ),
-          bottomNavigationBar: SafeArea(
-            child: Padding(
-              padding: isDesktop
-                  ? const EdgeInsets.fromLTRB(20, 8, 20, 14)
-                  : const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              child: FilledButton(
-                key: const Key('save_periodic_button'),
-                onPressed: _busy || _loading ? null : _submit,
-                child: Text(_busy ? '保存中…' : '保存'),
-              ),
-            ),
+          bottomNavigationBar: TallyEditorBottomBar(
+            isDesktop: isDesktop,
+            onSave: _submit,
+            busy: _busy,
+            enabled: !_loading,
+            saveButtonKey: const Key('save_periodic_button'),
+            errorText: _error,
+            errorKey: const Key('periodic_form_error'),
           ),
           body: _loading
               ? const Loading()
@@ -574,22 +712,41 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
                                     : (s) => setState(() {
                                         _recordType = s.first;
                                         _categoryId = null;
+                                        _categoryError = null;
+                                        _fromAssetError = null;
+                                        _toAssetError = null;
+                                        _feeError = null;
+                                        _error = null;
                                       }),
                               ),
                             ),
-                            TextField(
-                              key: const Key('periodic_amount_input'),
-                              controller: _amountCtrl,
-                              enabled: !_busy,
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                    decimal: true,
-                                  ),
-                              inputFormatters: _amountFormatters,
-                              style: Theme.of(context).textTheme.headlineSmall,
-                              decoration: InputDecoration(
-                                labelText: '每期金额',
-                                prefixText: '${_currencyPrefix(allAssets)} ',
+                            KeyedSubtree(
+                              key: _amountFieldKey,
+                              child: TextField(
+                                key: const Key('periodic_amount_input'),
+                                controller: _amountCtrl,
+                                enabled: !_busy,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                      decimal: true,
+                                    ),
+                                inputFormatters: _amountFormatters,
+                                onChanged: (_) {
+                                  if (_amountError != null || _error != null) {
+                                    setState(() {
+                                      _amountError = null;
+                                      _error = null;
+                                    });
+                                  }
+                                },
+                                style: Theme.of(
+                                  context,
+                                ).textTheme.headlineSmall,
+                                decoration: InputDecoration(
+                                  labelText: '每期金额',
+                                  prefixText: '${_currencyPrefix(allAssets)} ',
+                                  errorText: _amountError,
+                                ),
                               ),
                             ),
                             if (_recordType == RecordType.transfer)
@@ -669,17 +826,6 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
                             ],
                           ],
                         ),
-                        if (_error != null)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 12),
-                            child: Text(
-                              _error!,
-                              key: const Key('periodic_form_error'),
-                              style: TextStyle(
-                                color: Theme.of(context).colorScheme.error,
-                              ),
-                            ),
-                          ),
                       ],
                     ),
                   ),
@@ -715,6 +861,7 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
     required List<Asset> activeAssets,
     required bool allowNone,
     required String noneLabel,
+    String? errorText,
     required ValueChanged<int> onChanged,
   }) {
     final isDeleted =
@@ -723,6 +870,7 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
       return TallySelectField<int>(
         key: fieldKey,
         label: label,
+        errorText: errorText,
         value: selectedId,
         enabled: !_busy,
         options: [
@@ -741,6 +889,7 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
     return TallyAccountSelectField(
       key: fieldKey,
       label: label,
+      errorText: errorText,
       assets: pickerAssets,
       value: selectedId == noRef ? null : selectedId,
       allowNone: allowNone,
@@ -797,15 +946,23 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
     ];
 
     return [
-      TallySelectField<int?>(
-        key: const Key('periodic_category_picker'),
-        label: '分类',
-        hintText: categoryOptions.isEmpty ? '当前账本暂无可用分类' : '请选择分类',
-        value: _categoryId,
-        enabled: !_busy && categoryOptions.isNotEmpty,
-        searchable: true,
-        options: categoryOptions,
-        onChanged: (v) => setState(() => _categoryId = v),
+      KeyedSubtree(
+        key: _categoryFieldKey,
+        child: TallySelectField<int?>(
+          key: const Key('periodic_category_picker'),
+          label: '分类',
+          hintText: categoryOptions.isEmpty ? '当前账本暂无可用分类' : '请选择分类',
+          errorText: _categoryError,
+          value: _categoryId,
+          enabled: !_busy && categoryOptions.isNotEmpty,
+          searchable: true,
+          options: categoryOptions,
+          onChanged: (v) => setState(() {
+            _categoryId = v;
+            _categoryError = null;
+            _error = null;
+          }),
+        ),
       ),
       _buildAccountField(
         fieldKey: const Key('periodic_asset_picker'),
@@ -826,35 +983,64 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
   ) {
     return [
       if (activeAssets.length < 2) const Text('周期转账至少需要两个启用状态的账户。'),
-      _buildAccountField(
-        fieldKey: const Key('periodic_from_asset_picker'),
-        label: '转出账户',
-        selectedId: _fromAssetId,
-        allAssets: allAssets,
-        activeAssets: activeAssets,
-        allowNone: false,
-        noneLabel: '请选择转出账户',
-        onChanged: (v) => setState(() => _fromAssetId = v),
+      KeyedSubtree(
+        key: _fromAssetFieldKey,
+        child: _buildAccountField(
+          fieldKey: const Key('periodic_from_asset_picker'),
+          label: '转出账户',
+          selectedId: _fromAssetId,
+          allAssets: allAssets,
+          activeAssets: activeAssets,
+          allowNone: false,
+          noneLabel: '请选择转出账户',
+          errorText: _fromAssetError,
+          onChanged: (v) => setState(() {
+            _fromAssetId = v;
+            _fromAssetError = null;
+            if (_toAssetId != v) _toAssetError = null;
+            _error = null;
+          }),
+        ),
       ),
-      _buildAccountField(
-        fieldKey: const Key('periodic_to_asset_picker'),
-        label: '转入账户',
-        selectedId: _toAssetId,
-        allAssets: allAssets,
-        activeAssets: activeAssets,
-        allowNone: false,
-        noneLabel: '请选择转入账户',
-        onChanged: (v) => setState(() => _toAssetId = v),
+      KeyedSubtree(
+        key: _toAssetFieldKey,
+        child: _buildAccountField(
+          fieldKey: const Key('periodic_to_asset_picker'),
+          label: '转入账户',
+          selectedId: _toAssetId,
+          allAssets: allAssets,
+          activeAssets: activeAssets,
+          allowNone: false,
+          noneLabel: '请选择转入账户',
+          errorText: _toAssetError,
+          onChanged: (v) => setState(() {
+            _toAssetId = v;
+            _toAssetError = null;
+            _error = null;
+          }),
+        ),
       ),
-      TextField(
-        key: const Key('periodic_fee_input'),
-        controller: _feeCtrl,
-        enabled: !_busy,
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-        inputFormatters: _amountFormatters,
-        decoration: const InputDecoration(
-          labelText: '转账手续费（可选）',
-          prefixText: '¥ ',
+      KeyedSubtree(
+        key: _feeFieldKey,
+        child: TextField(
+          key: const Key('periodic_fee_input'),
+          controller: _feeCtrl,
+          enabled: !_busy,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          inputFormatters: _amountFormatters,
+          onChanged: (_) {
+            if (_feeError != null || _error != null) {
+              setState(() {
+                _feeError = null;
+                _error = null;
+              });
+            }
+          },
+          decoration: InputDecoration(
+            labelText: '转账手续费（可选）',
+            prefixText: '¥ ',
+            errorText: _feeError,
+          ),
         ),
       ),
       SwitchListTile(
@@ -902,13 +1088,28 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
               : (s) => setState(() => _periodType = s.first),
         ),
       ),
-      TextField(
-        key: const Key('periodic_frequency_input'),
-        controller: _freqCtrl,
-        enabled: !_busy,
-        keyboardType: TextInputType.number,
-        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-        decoration: InputDecoration(labelText: '重复间隔步长', helperText: freqHint),
+      KeyedSubtree(
+        key: _freqFieldKey,
+        child: TextField(
+          key: const Key('periodic_frequency_input'),
+          controller: _freqCtrl,
+          enabled: !_busy,
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          onChanged: (_) {
+            if (_freqError != null || _error != null) {
+              setState(() {
+                _freqError = null;
+                _error = null;
+              });
+            }
+          },
+          decoration: InputDecoration(
+            labelText: '重复间隔步长',
+            helperText: freqHint,
+            errorText: _freqError,
+          ),
+        ),
       ),
       if (_periodType == PeriodType.weekly)
         Column(
@@ -1016,13 +1217,17 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
 
   List<Widget> _buildScheduleBoundsSection() {
     return [
-      TallyDateFormField(
-        key: const Key('periodic_start_date_tile'),
-        label: '开始日期',
-        valueText: _startDate?.formatIso(),
-        placeholder: '请选择开始日期',
-        enabled: !_busy,
-        onTap: _pickStartDate,
+      KeyedSubtree(
+        key: _startDateFieldKey,
+        child: TallyDateFormField(
+          key: const Key('periodic_start_date_tile'),
+          label: '开始日期',
+          valueText: _startDate?.formatIso(),
+          placeholder: '请选择开始日期',
+          errorText: _startDateError,
+          enabled: !_busy,
+          onTap: _pickStartDate,
+        ),
       ),
       Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1074,28 +1279,51 @@ class _PeriodicEditorPageState extends ConsumerState<PeriodicEditorPage> {
               selected: {_endMode},
               onSelectionChanged: _busy
                   ? null
-                  : (s) => setState(() => _endMode = s.first),
+                  : (s) => setState(() {
+                      _endMode = s.first;
+                      _endCountError = null;
+                      _endDateError = null;
+                      _error = null;
+                    }),
             ),
           ),
         ],
       ),
       if (_endMode == PeriodEndMode.count)
-        TextField(
-          key: const Key('periodic_end_count_input'),
-          controller: _endCountCtrl,
-          enabled: !_busy,
-          keyboardType: TextInputType.number,
-          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-          decoration: const InputDecoration(labelText: '累计执行次数上限（1–366）'),
+        KeyedSubtree(
+          key: _endCountFieldKey,
+          child: TextField(
+            key: const Key('periodic_end_count_input'),
+            controller: _endCountCtrl,
+            enabled: !_busy,
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            onChanged: (_) {
+              if (_endCountError != null || _error != null) {
+                setState(() {
+                  _endCountError = null;
+                  _error = null;
+                });
+              }
+            },
+            decoration: InputDecoration(
+              labelText: '累计执行次数上限（1–366）',
+              errorText: _endCountError,
+            ),
+          ),
         )
       else if (_endMode == PeriodEndMode.date)
-        TallyDateFormField(
-          key: const Key('periodic_end_date_tile'),
-          label: '截止日期',
-          valueText: _endDate?.formatIso(),
-          placeholder: '请选择截止日期',
-          enabled: !_busy,
-          onTap: _pickEndDate,
+        KeyedSubtree(
+          key: _endDateFieldKey,
+          child: TallyDateFormField(
+            key: const Key('periodic_end_date_tile'),
+            label: '截止日期',
+            valueText: _endDate?.formatIso(),
+            placeholder: '请选择截止日期',
+            errorText: _endDateError,
+            enabled: !_busy,
+            onTap: _pickEndDate,
+          ),
         ),
       SwitchListTile(
         key: const Key('periodic_rte_switch'),

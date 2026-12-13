@@ -290,6 +290,233 @@ void validateSharedLimitBinding({
   }
 }
 
+/// Write-side guard for managing a primary credit card's shared-limit
+/// supplementary card set (`docs/modules/credit-account.md` R6).
+void validateSharedLimitMemberSelection({
+  required int primaryId,
+  required int primaryStatus,
+  required int? primarySharedParentId,
+  required Set<int> desiredMemberIds,
+  required Iterable<SharedTopologyNode> allAssets,
+}) {
+  if (primarySharedParentId != null) {
+    throw const Failure(FailureCode.validation, '当前账户自身为附属卡，不能再绑定其他附属卡');
+  }
+
+  final list = allAssets.toList(growable: false);
+  final byId = <int, SharedTopologyNode>{for (final c in list) c.id: c};
+
+  final parentsWithChildren = <int>{};
+  for (final c in list) {
+    if (c.type != AssetType.credit) continue;
+    final parentId = c.sharedLimitAssetId;
+    if (parentId != null && parentId > 0 && parentId != c.id) {
+      parentsWithChildren.add(parentId);
+    }
+  }
+
+  for (final memberId in desiredMemberIds) {
+    if (memberId == primaryId) {
+      throw const Failure(FailureCode.validation, '不能将当前账户设为自身的共享附属卡');
+    }
+    if (memberId <= 0) {
+      throw const Failure(FailureCode.validation, '共享额度附属卡须为有效的信用账户');
+    }
+    final node = byId[memberId];
+    if (node == null || node.type != AssetType.credit) {
+      throw const Failure(FailureCode.validation, '共享额度附属卡须为有效的信用账户');
+    }
+    if (parentsWithChildren.contains(memberId)) {
+      throw const Failure(FailureCode.validation, '所选账户名下已有附属卡，不能作为共享额度附属卡');
+    }
+
+    final isExistingMember = node.sharedLimitAssetId == primaryId;
+    if (!isExistingMember) {
+      if (primaryStatus != AssetStatus.active) {
+        throw const Failure(FailureCode.validation, '已隐藏或已结清的主卡不能新增共享额度附属卡');
+      }
+      final otherParentId = node.sharedLimitAssetId;
+      if (otherParentId != null &&
+          otherParentId > 0 &&
+          otherParentId != primaryId &&
+          otherParentId != memberId) {
+        final otherParent = byId[otherParentId];
+        if (otherParent != null && otherParent.type == AssetType.credit) {
+          throw const Failure(FailureCode.validation, '所选账户已绑定其他共享额度主卡，请先解绑');
+        }
+      }
+      if (node.status != AssetStatus.active) {
+        throw const Failure(FailureCode.validation, '不能新绑定已隐藏或已结清的信用账户为附属卡');
+      }
+    }
+  }
+}
+
+/// Per-member quota usage snapshot within a shared credit limit pool
+/// (`docs/modules/credit-account.md` R6, zero `double`).
+final class SharedPoolMemberUsage {
+  const SharedPoolMemberUsage({
+    required this.assetId,
+    required this.isPrimary,
+    required this.cardCurrency,
+    required this.cardDisplayBalanceMinor,
+    required this.occupiedInPrimaryMinor,
+    required this.usageBasisPoints,
+  });
+
+  final int assetId;
+  final bool isPrimary;
+  final String cardCurrency;
+
+  /// Member card's signed display balance in [cardCurrency]
+  /// (negative = debt/occupied, positive = overpayment/surplus).
+  final BigInt cardDisplayBalanceMinor;
+
+  /// Non-negative quota occupied by this member converted to the primary card's
+  /// settlement currency (`max(0, -convertedDisplayBalance)`).
+  final BigInt occupiedInPrimaryMinor;
+
+  /// Integer basis points in `0..10000` (`10000` == 100%) against
+  /// `max(effectiveTotalLimit, sumOccupied)`.
+  final int usageBasisPoints;
+}
+
+/// Aggregated shared credit pool usage breakdown for segmented bar rendering
+/// (`docs/modules/credit-account.md` R6, zero `double`).
+final class SharedPoolUsageBreakdown {
+  const SharedPoolUsageBreakdown({
+    required this.primaryCardId,
+    required this.primaryCurrency,
+    required this.effectiveTotalLimit,
+    required this.usableLimit,
+    required this.totalOccupiedInPrimaryMinor,
+    required this.denominatorMinor,
+    required this.isOverLimit,
+    required this.members,
+  });
+
+  final int primaryCardId;
+  final String primaryCurrency;
+  final BigInt effectiveTotalLimit;
+  final BigInt usableLimit;
+  final BigInt totalOccupiedInPrimaryMinor;
+  final BigInt denominatorMinor;
+  final bool isOverLimit;
+  final List<SharedPoolMemberUsage> members;
+}
+
+/// Computes per-member occupied quota and integer basis-point shares (`0..10000`)
+/// for a shared credit limit pool rooted at [primaryCard] (R6, zero `double`).
+SharedPoolUsageBreakdown calculateSharedPoolUsage({
+  required SharedGroupCard primaryCard,
+  required List<SharedGroupCard> allCards,
+  required int nowMs,
+  RateTable? rateTable,
+}) {
+  final primaryActiveTemp =
+      primaryCard.extraInfo?.activeTempAmount(nowMs) ?? BigInt.zero;
+  final effectiveTotalLimit = primaryCard.initMoneyMinor + primaryActiveTemp;
+  final primaryCurrency = normalizeCurrency(primaryCard.currency) ?? 'CNY';
+
+  final seenIds = <int>{primaryCard.id};
+  final groupMembers = <SharedGroupCard>[primaryCard];
+  for (final c in allCards) {
+    if (c.id != primaryCard.id &&
+        c.creditInfo.sharedLimitAssetId == primaryCard.id &&
+        seenIds.add(c.id)) {
+      groupMembers.add(c);
+    }
+  }
+
+  final rawRows =
+      <
+        ({
+          int assetId,
+          bool isPrimary,
+          String cardCurrency,
+          BigInt displayBalanceMinor,
+          BigInt occupiedInPrimaryMinor,
+        })
+      >[];
+  var groupDisplayBalance = BigInt.zero;
+  var totalOccupied = BigInt.zero;
+
+  for (final card in groupMembers) {
+    final dispBal = calculateCardDisplayBalance(
+      card.balanceMinor,
+      card.creditInfo.installments,
+    );
+    final cardCurrency = normalizeCurrency(card.currency) ?? 'CNY';
+    final BigInt convertedDispBal;
+    if (rateTable != null && cardCurrency != primaryCurrency) {
+      convertedDispBal = rateTable.convert(
+        dispBal,
+        cardCurrency,
+        primaryCurrency,
+      );
+    } else {
+      convertedDispBal = dispBal;
+    }
+    groupDisplayBalance += convertedDispBal;
+
+    BigInt occupiedInPrimary = BigInt.zero;
+    if (dispBal < BigInt.zero) {
+      final rawOccupied = -dispBal;
+      final convOccupied =
+          (rateTable != null && cardCurrency != primaryCurrency)
+          ? rateTable.convert(rawOccupied, cardCurrency, primaryCurrency)
+          : rawOccupied;
+      if (convOccupied > BigInt.zero) {
+        occupiedInPrimary = convOccupied;
+      }
+    }
+    totalOccupied += occupiedInPrimary;
+    rawRows.add((
+      assetId: card.id,
+      isPrimary: card.id == primaryCard.id,
+      cardCurrency: cardCurrency,
+      displayBalanceMinor: dispBal,
+      occupiedInPrimaryMinor: occupiedInPrimary,
+    ));
+  }
+
+  final usableLimit = effectiveTotalLimit + groupDisplayBalance;
+  final limitFloor = effectiveTotalLimit > BigInt.zero
+      ? effectiveTotalLimit
+      : BigInt.zero;
+  final denominator = limitFloor >= totalOccupied ? limitFloor : totalOccupied;
+  final tenThousand = BigInt.from(10000);
+
+  final memberUsages = <SharedPoolMemberUsage>[
+    for (final row in rawRows)
+      SharedPoolMemberUsage(
+        assetId: row.assetId,
+        isPrimary: row.isPrimary,
+        cardCurrency: row.cardCurrency,
+        cardDisplayBalanceMinor: row.displayBalanceMinor,
+        occupiedInPrimaryMinor: row.occupiedInPrimaryMinor,
+        usageBasisPoints:
+            (denominator <= BigInt.zero ||
+                row.occupiedInPrimaryMinor <= BigInt.zero)
+            ? 0
+            : ((row.occupiedInPrimaryMinor * tenThousand) ~/ denominator)
+                  .toInt()
+                  .clamp(0, 10000),
+      ),
+  ];
+
+  return SharedPoolUsageBreakdown(
+    primaryCardId: primaryCard.id,
+    primaryCurrency: primaryCurrency,
+    effectiveTotalLimit: effectiveTotalLimit,
+    usableLimit: usableLimit,
+    totalOccupiedInPrimaryMinor: totalOccupied,
+    denominatorMinor: denominator,
+    isOverLimit: usableLimit < BigInt.zero,
+    members: List<SharedPoolMemberUsage>.unmodifiable(memberUsages),
+  );
+}
+
 /// Shared credit limit group computation result (`docs/modules/credit-account.md` R6).
 final class SharedLimitResult {
   const SharedLimitResult({

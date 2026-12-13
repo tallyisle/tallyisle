@@ -481,4 +481,162 @@ void main() {
       expect(p5.remainingAmount, BigInt.from(6000));
     },
   );
+
+  test(
+    'LedgerService.updateSharedLimitMembers and createAsset/updateAsset sharedMemberAssetIds handle binding, rebinding, full unbinding, field preservation, and idempotency atomically',
+    () async {
+      final baseCi = CreditInfo()
+        ..billDay = 12
+        ..repaymentDay = 26
+        ..billDayCounted = true;
+
+      final sub1Id = await ledger.createAsset(
+        commandId: cmd(),
+        name: '独立卡A',
+        type: AssetType.credit,
+        limit: m('15000.00'),
+        initial: -m('300.00'),
+        creditInfo: (CreditInfo.parse(
+          baseCi.encode(),
+        )..allocationMode = CreditDebtAllocationMode.fifo).encode(),
+      );
+      final sub2Id = await ledger.createAsset(
+        commandId: cmd(),
+        name: '独立卡B',
+        type: AssetType.credit,
+        currency: 'USD',
+        limit: m('2000.00'),
+        initial: -m('50.00'),
+        creditInfo: baseCi.encode(),
+      );
+      final otherPrimaryId = await ledger.createAsset(
+        commandId: cmd(),
+        name: '他行主卡',
+        type: AssetType.credit,
+        limit: m('30000.00'),
+        initial: m('0.00'),
+        creditInfo: baseCi.encode(),
+      );
+
+      // 1. createAsset with sharedMemberAssetIds atomically binds sub1Id
+      final primaryId = await ledger.createAsset(
+        commandId: cmd(),
+        name: '主卡-旗舰',
+        type: AssetType.credit,
+        limit: m('50000.00'),
+        initial: -m('1000.00'),
+        creditInfo: baseCi.encode(),
+        sharedMemberAssetIds: {sub1Id},
+      );
+      expect(
+        CreditInfo.parse((await load(sub1Id)).creditInfo).sharedLimitAssetId,
+        primaryId,
+      );
+      expect((await load(sub1Id)).balanceMinor, BigInt.from(-30000));
+      expect((await load(sub1Id)).initMoneyMinor, BigInt.from(1500000));
+
+      // 2. updateSharedLimitMembers rebinds {sub2Id} (unbinding sub1Id) with idempotency
+      final rebindCmdId = cmd();
+      await ledger.updateSharedLimitMembers(
+        commandId: rebindCmdId,
+        primaryAssetId: primaryId,
+        memberAssetIds: {sub2Id},
+      );
+      // Idempotent replay succeeds
+      await ledger.updateSharedLimitMembers(
+        commandId: rebindCmdId,
+        primaryAssetId: primaryId,
+        memberAssetIds: {sub2Id},
+      );
+      // Conflicting payload under same commandId throws conflict
+      await expectLater(
+        ledger.updateSharedLimitMembers(
+          commandId: rebindCmdId,
+          primaryAssetId: primaryId,
+          memberAssetIds: {sub1Id},
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.conflict),
+        ),
+      );
+
+      final unboundSub1 = await load(sub1Id);
+      final unboundCi1 = CreditInfo.parse(unboundSub1.creditInfo);
+      expect(unboundCi1.sharedLimitAssetId, isNull);
+      // Unbinding preserves balance, initMoneyMinor, bill/repay days, and alloc_mode!
+      expect(unboundSub1.balanceMinor, BigInt.from(-30000));
+      expect(unboundSub1.initMoneyMinor, BigInt.from(1500000));
+      expect(unboundCi1.billDay, 12);
+      expect(unboundCi1.repaymentDay, 26);
+      expect(unboundCi1.allocationMode, CreditDebtAllocationMode.fifo);
+
+      final boundSub2 = await load(sub2Id);
+      expect(
+        CreditInfo.parse(boundSub2.creditInfo).sharedLimitAssetId,
+        primaryId,
+      );
+      expect(boundSub2.balanceMinor, BigInt.from(-5000));
+
+      // 3. updateAsset with sharedMemberAssetIds = {} AND switching to supplementary of otherPrimaryId works atomically
+      await ledger.updateAsset(
+        commandId: cmd(),
+        assetId: primaryId,
+        name: '主卡-旗舰',
+        countedInNetWorth: true,
+        creditInfo: (CreditInfo.parse(
+          baseCi.encode(),
+        )..sharedLimitAssetId = otherPrimaryId).encode(),
+        sharedMemberAssetIds: const <int>{},
+      );
+      expect(
+        CreditInfo.parse((await load(sub2Id)).creditInfo).sharedLimitAssetId,
+        isNull,
+      );
+      expect(
+        CreditInfo.parse((await load(primaryId)).creditInfo).sharedLimitAssetId,
+        otherPrimaryId,
+      );
+
+      // 4. Reject updateSharedLimitMembers on supplementary card
+      await expectLater(
+        ledger.updateSharedLimitMembers(
+          commandId: cmd(),
+          primaryAssetId: primaryId,
+          memberAssetIds: {sub1Id},
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.validation),
+        ),
+      );
+
+      // 5. Full unbind from otherPrimaryId dissolves pool cleanly
+      await ledger.updateSharedLimitMembers(
+        commandId: cmd(),
+        primaryAssetId: otherPrimaryId,
+        memberAssetIds: const <int>{},
+      );
+      expect(
+        CreditInfo.parse((await load(primaryId)).creditInfo).sharedLimitAssetId,
+        isNull,
+      );
+
+      // 6. createAsset rolls back completely if sharedMemberAssetIds fails validation
+      final countBefore = (await db.select(db.assets).get()).length;
+      await expectLater(
+        ledger.createAsset(
+          commandId: cmd(),
+          name: '回滚测试卡',
+          type: AssetType.credit,
+          limit: m('10000.00'),
+          initial: m('0.00'),
+          creditInfo: baseCi.encode(),
+          sharedMemberAssetIds: const {999999},
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.validation),
+        ),
+      );
+      expect((await db.select(db.assets).get()).length, countBefore);
+    },
+  );
 }

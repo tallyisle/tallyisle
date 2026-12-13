@@ -739,6 +739,9 @@ String _debtLoanConfigSignature(String? rawLoanInfo, int rawStatus) {
       'sa',
       'pua',
       'cp',
+      'dep',
+      'ded_rid',
+      'ded_m',
     };
     final rawMap = info.toJson();
     final extraKeys =
@@ -749,6 +752,7 @@ String _debtLoanConfigSignature(String? rawLoanInfo, int rawStatus) {
       'endDate': info.endDate,
       'isHidden': rawStatus == AssetStatus.hidden,
       'manualSettled': manualSettled,
+      if (info.isDeposit) 'dep': true,
       if (manualSettled) ...<String, Object?>{
         'sb': info.settledSnapshotMinor?.toString(),
         'scc': info.settledCurrencyCode,
@@ -3071,9 +3075,14 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
           '借贷账户（${row['name'] ?? aid}）在双端并发超额收还款，需人工确认',
         );
       }
+      var finalLoanInfo = recomputed.loanInfo;
+      final dedRid = finalLoanInfo.deductionRecordId;
+      if (dedRid != null && !mergedRecById.containsKey(dedRid)) {
+        finalLoanInfo = finalLoanInfo.copyWith(clearDeduction: true);
+      }
       row['balance_minor'] = encodeMinorJson(recomputed.balanceMinor);
       row['status'] = recomputed.status;
-      row['loan_info'] = recomputed.loanInfo.encode();
+      row['loan_info'] = finalLoanInfo.encode();
       continue;
     }
 

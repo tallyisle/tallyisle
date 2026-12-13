@@ -1054,5 +1054,87 @@ void main() {
         expect(fifoReminders, isEmpty);
       },
     );
+
+    test(
+      'deposit due reminders use 押金退回 copy, respect privacy masking, and clear once settled',
+      () {
+        final dueDateMs = DateTime(2026, 12, 15).millisecondsSinceEpoch;
+        final depositLoan = LoanInfo(
+          startDate: DateTime(2026, 6, 15).millisecondsSinceEpoch,
+          endDate: dueDateMs,
+          totalDebtMoneyMinor: BigInt.from(500000),
+          isDeposit: true,
+        );
+        final activeDeposit = DueReminderAssetInput(
+          id: 42,
+          name: '自如租房',
+          type: AssetType.debt,
+          subType: AssetType.debtLend,
+          status: AssetStatus.active,
+          balanceMinor: BigInt.from(500000),
+          loanInfo: depositLoan.encode(),
+        );
+
+        // At 2026-12-12 08:00 with advanceDaysMode = 3 -> fires 12-12 09:00 (advance 3) and 12-15 09:00 (due day)
+        final earlyNow = DateTime(2026, 12, 12, 8, 0);
+        final reminders = computeDueScheduledReminders(
+          settings: DueReminderSettings.defaults,
+          assets: [activeDeposit],
+          records: const [],
+          periodicRules: const [],
+          now: earlyNow,
+        );
+        expect(reminders, hasLength(2));
+        expect(reminders[0].title, '自如租房 押金退回到期提醒');
+        expect(reminders[0].body, '待退押金 ¥5000.00 将于 12-15 到期（剩 3 天），点击查看');
+        expect(reminders[0].route, '/debts/42');
+        expect(reminders[1].title, '自如租房 押金退回今日到期');
+        expect(reminders[1].body, '待退押金 ¥5000.00 今日（12-15）到期，点击查看详情');
+        expect(reminders[1].route, '/debts/42');
+
+        // Privacy-masked copy hides amount and uses deposit wording
+        final masked = computeDueScheduledReminders(
+          settings: DueReminderSettings.defaults,
+          assets: [activeDeposit],
+          records: const [],
+          periodicRules: const [],
+          now: earlyNow,
+          hideAssetMoney: true,
+        );
+        expect(masked, hasLength(2));
+        expect(masked[0].body, isNot(contains('5000')));
+        expect(masked[0].body, contains('押金预计退回日'));
+        expect(masked[1].body, isNot(contains('5000')));
+        expect(masked[1].body, contains('押金预计退回日期'));
+
+        // Settled deposit produces zero reminders
+        final settledDeposit = DueReminderAssetInput(
+          id: 42,
+          name: '自如租房',
+          type: AssetType.debt,
+          subType: AssetType.debtLend,
+          status: AssetStatus.settled,
+          balanceMinor: BigInt.zero,
+          loanInfo: depositLoan
+              .copyWith(
+                manualSettled: true,
+                settledSnapshotMinor: BigInt.from(20000),
+                deductionRecordId: 'ded-1',
+                deductionMinor: BigInt.from(20000),
+              )
+              .encode(),
+        );
+        expect(
+          computeDueScheduledReminders(
+            settings: DueReminderSettings.defaults,
+            assets: [settledDeposit],
+            records: const [],
+            periodicRules: const [],
+            now: earlyNow,
+          ),
+          isEmpty,
+        );
+      },
+    );
   });
 }

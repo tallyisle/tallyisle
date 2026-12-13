@@ -1204,8 +1204,9 @@ List<ScheduledReminder> computeDueScheduledReminders({
           final dueCal = CalendarDate.fromEpochMs(loanInfo.endDate);
           final dueLabel = _formatMonthDay(dueCal);
           final isLend = asset.subType == AssetType.debtLend;
-          final actionNoun = isLend ? '借出收款' : '借入还款';
-          final principalNoun = isLend ? '待收本金' : '待还本金';
+          final isDeposit = loanInfo.isDeposit;
+          final actionNoun = isDeposit ? '押金退回' : (isLend ? '借出收款' : '借入还款');
+          final principalNoun = isDeposit ? '待退押金' : (isLend ? '待收本金' : '待还本金');
           final debtCurrency = _resolveDebtDisplayCurrency(asset, loanInfo);
           final amountLabel = masked
               ? ''
@@ -1226,9 +1227,13 @@ List<ScheduledReminder> computeDueScheduledReminders({
                 ? '$cleanName $actionNoun今日到期'
                 : '$cleanName $actionNoun到期提醒';
             final body = masked
-                ? (offset == 0
-                      ? '借贷约定日期为今天（$dueLabel），点击查看详情'
-                      : '距离借贷约定到期日（$dueLabel）还有 $offset 天，点击查看详情')
+                ? (isDeposit
+                      ? (offset == 0
+                            ? '押金预计退回日期为今天（$dueLabel），点击查看详情'
+                            : '距离押金预计退回日（$dueLabel）还有 $offset 天，点击查看详情')
+                      : (offset == 0
+                            ? '借贷约定日期为今天（$dueLabel），点击查看详情'
+                            : '距离借贷约定到期日（$dueLabel）还有 $offset 天，点击查看详情'))
                 : (offset == 0
                       ? '$principalNoun $amountLabel 今日（$dueLabel）到期，点击查看详情'
                       : '$principalNoun $amountLabel 将于 $dueLabel 到期（剩 $offset 天），点击查看');

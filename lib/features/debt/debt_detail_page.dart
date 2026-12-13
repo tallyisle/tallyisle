@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../app/adaptive.dart';
 import '../../app/providers.dart';
+import '../../core/failure.dart';
 import '../../core/money.dart';
 import '../../data/db/database.dart';
 import '../../domain/ledger/record_extra.dart';
@@ -16,6 +17,7 @@ import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
+import '../records/record_detail_page.dart';
 import 'debt_editor_page.dart';
 import 'debt_providers.dart';
 
@@ -42,7 +44,13 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  Future<void> _onMenuAction(_DetailMenuAction action, Asset debt) async {
+  Future<void> _onMenuAction(
+    _DetailMenuAction action,
+    DebtDetailView view,
+  ) async {
+    final debt = view.debt;
+    final loanInfo = view.metrics.loanInfo;
+    final isDeposit = debt.subType == AssetType.debtLend && loanInfo.isDeposit;
     try {
       final service = await ref.read(debtServiceProvider.future);
       switch (action) {
@@ -64,7 +72,9 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
           final ok = await confirm(
             context,
             title: '手动结清“${debt.name}”？',
-            message: '标记结清后剩余本金将归零，后续自动校准不会意外重开。',
+            message: isDeposit
+                ? '标记结清后待退押金将归零，后续自动校准不会意外重开。'
+                : '标记结清后剩余本金将归零，后续自动校准不会意外重开。',
             ok: '确认结清',
           );
           if (!ok || !mounted) return;
@@ -79,7 +89,9 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
           final ok = await confirm(
             context,
             title: '重新开启“${debt.name}”？',
-            message: '将根据历史本金流水重新计算当前未结清本金。',
+            message: isDeposit && loanInfo.deductionRecordId != null
+                ? '重新开启将一并撤回关联的押金扣损支出账单，并恢复待退押金余额。'
+                : (isDeposit ? '将根据历史流水重新计算当前待退押金。' : '将根据历史本金流水重新计算当前未结清本金。'),
             ok: '重新开启',
           );
           if (!ok || !mounted) return;
@@ -88,13 +100,15 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
             debtId: debt.id,
           );
           await syncDesktopWidgetsBestEffort(ref);
-          _toast('已恢复借贷状态');
+          _toast(isDeposit ? '已恢复押金状态' : '已恢复借贷状态');
         case _DetailMenuAction.delete:
           if (!mounted) return;
           final ok = await confirm(
             context,
-            title: '删除借贷“${debt.name}”？',
-            message: '将一并删除关联流水并回滚资金账户余额。',
+            title: isDeposit ? '删除押金“${debt.name}”？' : '删除借贷“${debt.name}”？',
+            message: isDeposit
+                ? '将一并删除关联流水与扣损支出单，并回滚资金账户余额。'
+                : '将一并删除关联流水并回滚资金账户余额。',
             ok: '删除',
           );
           if (!ok || !mounted) return;
@@ -151,6 +165,47 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
     );
   }
 
+  Future<void> _showDepositSettleSheet(DebtDetailView view) async {
+    final ledgerQ = await ref.read(queriesProvider.future);
+    final currentBookId = await ledgerQ.getCurrentBookId();
+    final books = await ledgerQ.getBooks();
+    final fundingAccounts = await _loadFundingAccounts();
+    var initialBookId = view.boundBookIds.contains(currentBookId)
+        ? currentBookId
+        : (view.boundBookIds.isNotEmpty
+              ? view.boundBookIds.first
+              : currentBookId);
+    if (books.isNotEmpty && !books.any((b) => b.id == initialBookId)) {
+      initialBookId = books.first.id;
+    }
+    final initialCategories = await ledgerQ.getCategories(initialBookId);
+    if (!mounted) return;
+
+    await showTallyAdaptiveSheetOrDialog<void>(
+      context: context,
+      builder: (_) => _DepositSettleSheet(
+        view: view,
+        initialBookId: initialBookId,
+        books: books,
+        fundingAccounts: fundingAccounts,
+        initialCategories: initialCategories,
+        ids: _ids,
+      ),
+    );
+  }
+
+  Future<void> _openDeductionRecord(String recordId) async {
+    final router = GoRouter.maybeOf(context);
+    if (router != null) {
+      await context.push('/record/$recordId');
+      return;
+    }
+    await pushDesktopModalOrMaterialRoute<void>(
+      context,
+      child: RecordDetailPage(recordId: recordId),
+    );
+  }
+
   Future<void> _showAddPrincipalDialog(DebtDetailView view) async {
     final ledgerQ = await ref.read(queriesProvider.future);
     final currentBookId = await ledgerQ.getCurrentBookId();
@@ -176,6 +231,9 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
   ) async {
     final fundingAccounts = await _loadFundingAccounts();
     if (!mounted) return;
+    final isDeposit =
+        view.debt.subType == AssetType.debtLend &&
+        view.metrics.loanInfo.isDeposit;
 
     await showTallyAdaptiveSheetOrDialog<void>(
       context: context,
@@ -183,18 +241,24 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
         view: view,
         rec: rec,
         initialFundingId: _fundingIdOfRecord(rec, view.debt.id),
-        recordLabel: _recordTypeLabel(rec),
+        recordLabel: _recordTypeLabel(rec, isDeposit: isDeposit),
         fundingAccounts: fundingAccounts,
         ids: _ids,
       ),
     );
   }
 
-  Future<void> _deleteSingleRecord(LedgerRecord rec) async {
+  Future<void> _deleteSingleRecord(
+    DebtDetailView view,
+    LedgerRecord rec,
+  ) async {
+    final isDeposit =
+        view.debt.subType == AssetType.debtLend &&
+        view.metrics.loanInfo.isDeposit;
     final ok = await confirm(
       context,
-      title: '删除此笔${_recordTypeLabel(rec)}？',
-      message: '删除后将自动回滚关联资金账户并更新借贷本金。',
+      title: '删除此笔${_recordTypeLabel(rec, isDeposit: isDeposit)}？',
+      message: isDeposit ? '删除后将自动回滚关联资金账户并更新待退押金。' : '删除后将自动回滚关联资金账户并更新借贷本金。',
       ok: '删除',
     );
     if (!ok || !mounted) return;
@@ -220,15 +284,16 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
     return rec.fromAssetId == debtId ? noRef : rec.fromAssetId;
   }
 
-  String _recordTypeLabel(LedgerRecord rec) => switch (rec.type) {
-    RecordType.borrowIn => '借入',
-    RecordType.lendOut => '借出',
-    RecordType.repay => '还款',
-    RecordType.collect => '收款',
-    RecordType.debtInterest =>
-      rec.subType == RecordDirection.expense ? '利息支出' : '利息收入',
-    _ => RecordType.names[rec.type] ?? '流水',
-  };
+  String _recordTypeLabel(LedgerRecord rec, {bool isDeposit = false}) =>
+      switch (rec.type) {
+        RecordType.borrowIn => '借入',
+        RecordType.lendOut => isDeposit ? '交押金' : '借出',
+        RecordType.repay => '还款',
+        RecordType.collect => isDeposit ? '退押金' : '收款',
+        RecordType.debtInterest =>
+          rec.subType == RecordDirection.expense ? '利息支出' : '利息收入',
+        _ => RecordType.names[rec.type] ?? '流水',
+      };
 
   Widget _buildSummaryPill({
     Key? key,
@@ -280,10 +345,13 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
               if (viewAsync.value != null)
                 PopupMenuButton<_DetailMenuAction>(
                   key: const Key('debt_detail_menu'),
-                  onSelected: (a) => _onMenuAction(a, viewAsync.value!.debt),
+                  onSelected: (a) => _onMenuAction(a, viewAsync.value!),
                   itemBuilder: (_) {
-                    final settled =
-                        viewAsync.value!.debt.status == AssetStatus.settled;
+                    final v = viewAsync.value!;
+                    final settled = v.debt.status == AssetStatus.settled;
+                    final isDep =
+                        v.debt.subType == AssetType.debtLend &&
+                        v.metrics.loanInfo.isDeposit;
                     return [
                       const PopupMenuItem(
                         key: Key('debt_menu_edit'),
@@ -307,10 +375,10 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                           value: _DetailMenuAction.reopen,
                           child: Text('重新开启'),
                         ),
-                      const PopupMenuItem(
-                        key: Key('debt_menu_delete'),
+                      PopupMenuItem(
+                        key: const Key('debt_menu_delete'),
                         value: _DetailMenuAction.delete,
-                        child: Text('删除借贷'),
+                        child: Text(isDep ? '删除押金' : '删除借贷'),
                       ),
                     ];
                   },
@@ -325,8 +393,15 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
           final debt = view.debt;
           final m = view.metrics;
           final isBorrow = debt.subType == AssetType.debtBorrow;
+          final isDeposit = !isBorrow && m.loanInfo.isDeposit;
           final settled = debt.status == AssetStatus.settled;
           final permille = hideDebt ? 0 : m.progressPermille;
+          final deductionMinor = m.loanInfo.deductionMinor;
+          final hasDeduction =
+              isDeposit &&
+              deductionMinor != null &&
+              deductionMinor > BigInt.zero;
+          final deductionRecordId = m.loanInfo.deductionRecordId;
 
           final list = ListView(
             padding: const EdgeInsets.all(16),
@@ -351,7 +426,9 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                         children: [
                           _buildSummaryPill(
                             theme: theme,
-                            label: isBorrow ? '借入（应付）' : '借出（应收）',
+                            label: isDeposit
+                                ? '押金（应收）'
+                                : (isBorrow ? '借入（应付）' : '借出（应收）'),
                             backgroundColor: colorScheme.primaryContainer,
                             foregroundColor: colorScheme.onPrimaryContainer,
                           ),
@@ -386,7 +463,7 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                       ),
                       const SizedBox(height: 12),
                       Text(
-                        isBorrow ? '剩余待还本金' : '剩余应收本金',
+                        isDeposit ? '待退押金' : (isBorrow ? '剩余待还本金' : '剩余应收本金'),
                         style: theme.textTheme.labelMedium,
                       ),
                       const SizedBox(height: 4),
@@ -408,7 +485,7 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           Text(
-                            isBorrow ? '还款进度' : '收回进度',
+                            isDeposit ? '退回进度' : (isBorrow ? '还款进度' : '收回进度'),
                             style: theme.textTheme.bodySmall,
                           ),
                           Text(
@@ -451,7 +528,7 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                         children: [
                           Expanded(
                             child: _MetricColumn(
-                              label: '总本金',
+                              label: isDeposit ? '累计交纳' : '总本金',
                               value: hideDebt
                                   ? '***'
                                   : formatMinor(m.totalPrincipalMinor),
@@ -460,32 +537,107 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                           ),
                           Expanded(
                             child: _MetricColumn(
-                              label: isBorrow ? '已还本金' : '已收本金',
+                              label: isDeposit
+                                  ? '已退金额'
+                                  : (isBorrow ? '已还本金' : '已收本金'),
                               value: hideDebt
                                   ? '***'
                                   : formatMinor(m.repaidPrincipalMinor),
                               valueKey: const Key('debt_repaid_principal'),
                             ),
                           ),
-                          Expanded(
-                            child: _MetricColumn(
-                              label: '累计利息',
-                              value: hideDebt
-                                  ? '***'
-                                  : formatMinor(m.totalInterestMinor),
-                              valueKey: const Key('debt_total_interest'),
+                          if (hasDeduction)
+                            Expanded(
+                              child: _MetricColumn(
+                                label: '押金扣损',
+                                value: hideDebt
+                                    ? '***'
+                                    : formatMinor(deductionMinor),
+                                valueKey: const Key('deposit_deduction_amount'),
+                              ),
+                            )
+                          else if (!isDeposit ||
+                              m.totalInterestMinor > BigInt.zero)
+                            Expanded(
+                              child: _MetricColumn(
+                                label: '累计利息',
+                                value: hideDebt
+                                    ? '***'
+                                    : formatMinor(m.totalInterestMinor),
+                                valueKey: const Key('debt_total_interest'),
+                              ),
                             ),
-                          ),
                         ],
                       ),
+                      if (hasDeduction &&
+                          deductionRecordId != null &&
+                          deductionRecordId.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Material(
+                          color: tallyNestedSurfaceColor(colorScheme),
+                          borderRadius: BorderRadius.circular(
+                            kTallyNestedRadius,
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            key: const Key('deposit_deduction_record_link'),
+                            onTap: () =>
+                                _openDeductionRecord(deductionRecordId),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.receipt_long_outlined,
+                                    size: 18,
+                                    color: colorScheme.primary,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      hideDebt
+                                          ? '已生成押金扣损支出账单'
+                                          : '押金扣损 ${formatMinor(deductionMinor)} 已记为支出',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: colorScheme.onSurface,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                    ),
+                                  ),
+                                  Text(
+                                    '查看账单',
+                                    style: theme.textTheme.labelMedium
+                                        ?.copyWith(
+                                          color: colorScheme.primary,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                  ),
+                                  const SizedBox(width: 2),
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    size: 18,
+                                    color: colorScheme.primary,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                       if (m.loanInfo.startDate > 0 ||
                           m.loanInfo.endDate != noRef ||
                           (debt.remark != null && debt.remark!.isNotEmpty)) ...[
                         const SizedBox(height: 12),
                         if (m.loanInfo.startDate > 0)
                           Text(
-                            '借款日期：${formatDate(DateTime.fromMillisecondsSinceEpoch(m.loanInfo.startDate))}'
-                            '${m.loanInfo.endDate != noRef && m.loanInfo.endDate > 0 ? ' · 到期日期：${formatDate(DateTime.fromMillisecondsSinceEpoch(m.loanInfo.endDate))}' : ''}',
+                            '${isDeposit ? '交押金日期' : '借款日期'}：${formatDate(DateTime.fromMillisecondsSinceEpoch(m.loanInfo.startDate))}'
+                            '${m.loanInfo.endDate != noRef && m.loanInfo.endDate > 0 ? ' · ${isDeposit ? '预计退回' : '到期日期'}：${formatDate(DateTime.fromMillisecondsSinceEpoch(m.loanInfo.endDate))}' : ''}',
                             style: theme.textTheme.bodySmall,
                           ),
                         if (debt.remark != null && debt.remark!.isNotEmpty) ...[
@@ -498,7 +650,45 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                 ),
               ),
               const SizedBox(height: 12),
-              if (!settled) ...[
+              if (isDeposit) ...[
+                if (!settled)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TallySoftButton.icon(
+                          key: const Key('debt_action_repay'),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          icon: const Icon(
+                            Icons.assignment_return_outlined,
+                            size: 18,
+                          ),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              '退回 / 结算',
+                              maxLines: 1,
+                              softWrap: false,
+                            ),
+                          ),
+                          onPressed: () => _showDepositSettleSheet(view),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TallySoftButton.icon(
+                          key: const Key('debt_action_add_principal'),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          icon: const Icon(Icons.add_circle_outline, size: 18),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('追加押金', maxLines: 1, softWrap: false),
+                          ),
+                          onPressed: () => _showAddPrincipalDialog(view),
+                        ),
+                      ),
+                    ],
+                  ),
+              ] else if (!settled) ...[
                 SizedBox(
                   width: double.infinity,
                   child: TallySoftButton.icon(
@@ -610,9 +800,12 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
   }
 
   List<Widget> _buildGroupedByType(DebtDetailView view) {
+    final isDeposit =
+        view.debt.subType == AssetType.debtLend &&
+        view.metrics.loanInfo.isDeposit;
     final buckets = <String, List<LedgerRecord>>{};
     for (final r in view.records) {
-      final label = _recordTypeLabel(r);
+      final label = _recordTypeLabel(r, isDeposit: isDeposit);
       buckets.putIfAbsent(label, () => []).add(r);
     }
     final widgets = <Widget>[];
@@ -635,6 +828,9 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
 
   Widget _buildRecordTile(DebtDetailView view, LedgerRecord rec) {
     final debtId = view.debt.id;
+    final isDeposit =
+        view.debt.subType == AssetType.debtLend &&
+        view.metrics.loanInfo.isDeposit;
     final fundingId = _fundingIdOfRecord(rec, debtId);
     final hideRecord =
         watchIsAssetAmountHidden(ref, debtId) ||
@@ -686,7 +882,7 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
       margin: const EdgeInsets.symmetric(vertical: 4),
       child: ListTile(
         onTap: () => _showEditRecordDialog(view, rec),
-        title: Text(_recordTypeLabel(rec)),
+        title: Text(_recordTypeLabel(rec, isDeposit: isDeposit)),
         subtitle: hasDiscount
             ? Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -721,7 +917,7 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
               key: Key('delete_debt_record_${rec.recordId}'),
               tooltip: '删除流水',
               icon: const Icon(Icons.delete_outline, size: 20),
-              onPressed: () => _deleteSingleRecord(rec),
+              onPressed: () => _deleteSingleRecord(view, rec),
             ),
           ],
         ),
@@ -1161,10 +1357,11 @@ class _AddPrincipalDialogState extends ConsumerState<_AddPrincipalDialog> {
 
     final debt = widget.view.debt;
     final isBorrow = debt.subType == AssetType.debtBorrow;
+    final isDeposit = !isBorrow && widget.view.metrics.loanInfo.isDeposit;
     final debtCurr = normalizeCurrency(debt.currency) ?? baseCurrency;
 
     return TallyModalScaffold(
-      title: isBorrow ? '追加借入' : '追加借出',
+      title: isDeposit ? '追加押金' : (isBorrow ? '追加借入' : '追加借出'),
       body: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1175,7 +1372,9 @@ class _AddPrincipalDialogState extends ConsumerState<_AddPrincipalDialog> {
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             inputFormatters: debtAmountInputFormatters,
             decoration: InputDecoration(
-              labelText: isBorrow ? '追加借入本金 ($debtCurr)' : '追加借出本金 ($debtCurr)',
+              labelText: isDeposit
+                  ? '追加押金金额 ($debtCurr)'
+                  : (isBorrow ? '追加借入本金 ($debtCurr)' : '追加借出本金 ($debtCurr)'),
             ),
           ),
           const SizedBox(height: 12),
@@ -1278,6 +1477,375 @@ class _AddPrincipalDialogState extends ConsumerState<_AddPrincipalDialog> {
                   }
                 },
           child: const Text('保存'),
+        ),
+      ],
+    );
+  }
+}
+
+class _DepositSettleSheet extends ConsumerStatefulWidget {
+  const _DepositSettleSheet({
+    required this.view,
+    required this.initialBookId,
+    required this.books,
+    required this.fundingAccounts,
+    required this.initialCategories,
+    required this.ids,
+  });
+
+  final DebtDetailView view;
+  final int initialBookId;
+  final List<AccountBook> books;
+  final List<Asset> fundingAccounts;
+  final List<RecordCategory> initialCategories;
+  final CommandIds ids;
+
+  @override
+  ConsumerState<_DepositSettleSheet> createState() =>
+      _DepositSettleSheetState();
+}
+
+class _DepositSettleSheetState extends ConsumerState<_DepositSettleSheet> {
+  late final TextEditingController _refundCtrl;
+  final _fundingRefundCtrl = TextEditingController();
+  final _remarkCtrl = TextEditingController();
+  late int _selectedBookId;
+  int _selectedFundingId = noRef;
+  bool _recordDiffAsExpense = false;
+  int _expenseCategoryId = noRef;
+  bool _expenseExcludeBudget = false;
+  late DateTime _operateDate;
+  bool _pickingDate = false;
+  bool _submitting = false;
+  String? _dialogError;
+  late final Map<int, List<RecordCategory>> _categoriesByBook;
+
+  @override
+  void initState() {
+    super.initState();
+    _refundCtrl = TextEditingController(
+      text: formatMinor(widget.view.metrics.remainingPrincipalMinor),
+    );
+    _selectedBookId = widget.initialBookId;
+    _categoriesByBook = <int, List<RecordCategory>>{
+      widget.initialBookId: widget.initialCategories,
+    };
+    final now = DateTime.now();
+    _operateDate = DateTime(now.year, now.month, now.day);
+  }
+
+  @override
+  void dispose() {
+    _refundCtrl.dispose();
+    _fundingRefundCtrl.dispose();
+    _remarkCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _onBookChanged(int nextBookId) async {
+    setState(() {
+      _selectedBookId = nextBookId;
+      _expenseCategoryId = noRef;
+    });
+    if (!_categoriesByBook.containsKey(nextBookId)) {
+      final ledgerQ = await ref.read(queriesProvider.future);
+      final cats = await ledgerQ.getCategories(nextBookId);
+      if (!mounted) return;
+      setState(() {
+        _categoriesByBook[nextBookId] = cats;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_pickingDate) {
+      return EmbeddedRecordDateTimePicker(
+        title: '选择退回日期',
+        selectionMode: TallyDateTimeSelectionMode.dateOnly,
+        initialDateTime: _operateDate,
+        firstDate: DateTime(2000),
+        lastDate: DateTime(2100),
+        onBack: () => setState(() => _pickingDate = false),
+        onConfirm: (res) => setState(() {
+          _operateDate = DateTime(
+            res.dateTime.year,
+            res.dateTime.month,
+            res.dateTime.day,
+          );
+          _pickingDate = false;
+        }),
+      );
+    }
+
+    final debt = widget.view.debt;
+    final remainingMinor = widget.view.metrics.remainingPrincipalMinor;
+    final debtCurr = normalizeCurrency(debt.currency) ?? baseCurrency;
+    final fundingCurr = _fundingCurrencyOf(
+      assetId: _selectedFundingId,
+      fundingAccounts: widget.fundingAccounts,
+      accountCurrencies: widget.view.accountCurrencies,
+      fallbackCurrency: debtCurr,
+    );
+    final crossCurrency =
+        _selectedFundingId != noRef && fundingCurr != debtCurr;
+
+    final watchedCats = ref.watch(categoriesProvider(_selectedBookId)).value;
+    final allCats =
+        watchedCats ??
+        _categoriesByBook[_selectedBookId] ??
+        const <RecordCategory>[];
+    final expenseCats = <RecordCategory>[
+      for (final c in allCats)
+        if (c.type == RecordType.expense && !c.isHide) c,
+    ];
+    final categoryOptions = buildCategorySelectOptions(expenseCats);
+    final effectiveCategoryId =
+        categoryOptions.any((o) => o.value == _expenseCategoryId)
+        ? _expenseCategoryId
+        : (categoryOptions.isNotEmpty ? categoryOptions.first.value : noRef);
+
+    Money? parsedRefund;
+    final rawRefundText = _refundCtrl.text.trim();
+    if (rawRefundText.isNotEmpty) {
+      try {
+        parsedRefund = parseDebtAmount(rawRefundText, currency: debtCurr);
+      } catch (_) {
+        parsedRefund = null;
+      }
+    }
+
+    final showFundingPicker =
+        parsedRefund == null || parsedRefund.storageMinor > BigInt.zero;
+    final BigInt? diffMinor =
+        (parsedRefund != null &&
+            !parsedRefund.isNegative &&
+            parsedRefund.storageMinor < remainingMinor)
+        ? (remainingMinor - parsedRefund.storageMinor)
+        : null;
+
+    return TallyModalScaffold(
+      title: '退回 / 结算押金',
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            key: const Key('deposit_refund_amount_input'),
+            controller: _refundCtrl,
+            enabled: !_submitting,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            inputFormatters: debtAmountInputFormatters,
+            onChanged: (_) => setState(() {
+              _dialogError = null;
+            }),
+            decoration: InputDecoration(
+              labelText: debtCurr == baseCurrency
+                  ? '本次退回金额'
+                  : '本次退回金额 ($debtCurr)',
+              helperText: '待退押金 ${formatMinor(remainingMinor)}，全额扣损可填 0',
+            ),
+          ),
+          if (showFundingPicker) ...[
+            const SizedBox(height: 12),
+            TallyAccountSelectField(
+              key: const Key('deposit_refund_funding_selector'),
+              label: '退回至资金账户（可选）',
+              assets: widget.fundingAccounts,
+              value:
+                  widget.fundingAccounts.any((a) => a.id == _selectedFundingId)
+                  ? _selectedFundingId
+                  : null,
+              allowNone: true,
+              noneLabel: '不关联资金账户',
+              enabled: !_submitting,
+              onChanged: (v) => setState(() => _selectedFundingId = v ?? noRef),
+            ),
+            if (crossCurrency) ...[
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('deposit_funding_refund_amount_input'),
+                controller: _fundingRefundCtrl,
+                enabled: !_submitting,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                inputFormatters: debtAmountInputFormatters,
+                decoration: InputDecoration(
+                  labelText: '资金账户实际到账金额 ($fundingCurr)',
+                  helperText: '留空按汇率自动折算',
+                ),
+              ),
+            ],
+          ],
+          if (diffMinor != null && diffMinor > BigInt.zero) ...[
+            const SizedBox(height: 8),
+            SwitchListTile(
+              key: const Key('deposit_diff_as_expense_switch'),
+              contentPadding: EdgeInsets.zero,
+              title: Text('将未退差额 ${formatMinor(diffMinor)} 记为支出并结清'),
+              value: _recordDiffAsExpense,
+              onChanged: _submitting
+                  ? null
+                  : (v) => setState(() {
+                      _recordDiffAsExpense = v;
+                      _dialogError = null;
+                    }),
+            ),
+            if (_recordDiffAsExpense) ...[
+              const SizedBox(height: 8),
+              TallySelectField<int>(
+                key: const Key('deposit_expense_category_selector'),
+                label: '扣损支出分类',
+                value: effectiveCategoryId == noRef
+                    ? null
+                    : effectiveCategoryId,
+                hintText: '请选择支出分类',
+                enabled: !_submitting && categoryOptions.isNotEmpty,
+                options: categoryOptions,
+                onChanged: (v) => setState(() => _expenseCategoryId = v),
+              ),
+              const SizedBox(height: 4),
+              SwitchListTile(
+                key: const Key('deposit_expense_exclude_budget_switch'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('扣损支出不计入预算'),
+                value: _expenseExcludeBudget,
+                onChanged: _submitting
+                    ? null
+                    : (v) => setState(() => _expenseExcludeBudget = v),
+              ),
+            ],
+          ],
+          if (widget.books.length > 1) ...[
+            const SizedBox(height: 12),
+            TallySelectField<int>(
+              key: const Key('deposit_settle_book_selector'),
+              label: '记入账本',
+              value: _selectedBookId,
+              enabled: !_submitting,
+              options: [
+                for (final b in widget.books)
+                  TallySelectOption<int>(value: b.id, label: b.name),
+              ],
+              onChanged: (v) => _onBookChanged(v),
+            ),
+          ],
+          const SizedBox(height: 12),
+          TallyDateFormField(
+            key: const Key('deposit_settle_date_field'),
+            label: '退回日期',
+            valueText: formatDate(_operateDate),
+            enabled: !_submitting,
+            onTap: () => setState(() => _pickingDate = true),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('deposit_settle_remark_input'),
+            controller: _remarkCtrl,
+            enabled: !_submitting,
+            decoration: InputDecoration(
+              labelText: '备注（可选）',
+              hintText:
+                  diffMinor != null &&
+                      diffMinor > BigInt.zero &&
+                      _recordDiffAsExpense
+                  ? '留空默认记录“${debt.name}押金扣损”'
+                  : null,
+            ),
+          ),
+          if (_dialogError != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _dialogError!,
+              key: const Key('deposit_settle_error'),
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TallySoftButton(
+          onPressed: _submitting ? null : () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('confirm_deposit_settle_button'),
+          onPressed: _submitting
+              ? null
+              : () async {
+                  setState(() {
+                    _submitting = true;
+                    _dialogError = null;
+                  });
+                  try {
+                    if (_refundCtrl.text.trim().isEmpty) {
+                      throw const Failure(
+                        FailureCode.validation,
+                        '请填写本次退回金额（全额扣损请填 0）',
+                      );
+                    }
+                    final refundMoney = parseDebtAmount(
+                      _refundCtrl.text,
+                      currency: debtCurr,
+                    );
+                    final effectiveFundingId = refundMoney.isZero
+                        ? noRef
+                        : _selectedFundingId;
+                    Money? explicitFundingRefund;
+                    if (effectiveFundingId != noRef &&
+                        crossCurrency &&
+                        _fundingRefundCtrl.text.trim().isNotEmpty) {
+                      explicitFundingRefund = parseDebtAmount(
+                        _fundingRefundCtrl.text,
+                        currency: fundingCurr,
+                      );
+                    }
+                    final recordExpense =
+                        refundMoney.storageMinor < remainingMinor &&
+                        _recordDiffAsExpense;
+                    final service = await ref.read(debtServiceProvider.future);
+                    await service.settleDeposit(
+                      commandId: widget.ids.forPayload([
+                        'deposit-settle-sheet',
+                        debt.id,
+                        refundMoney.toJson(),
+                        _operateDate.millisecondsSinceEpoch,
+                        _selectedBookId,
+                        effectiveFundingId,
+                        explicitFundingRefund?.toJson(),
+                        recordExpense,
+                        recordExpense ? effectiveCategoryId : noRef,
+                        recordExpense && _expenseExcludeBudget,
+                        _remarkCtrl.text,
+                        _uuid.v4(),
+                      ]),
+                      debtId: debt.id,
+                      refundPrincipal: refundMoney,
+                      operateDate: _operateDate.millisecondsSinceEpoch,
+                      bookId: _selectedBookId,
+                      fundingAssetId: effectiveFundingId,
+                      fundingRefundAmount: explicitFundingRefund,
+                      recordDiffAsExpense: recordExpense,
+                      expenseCategoryId: recordExpense
+                          ? effectiveCategoryId
+                          : noRef,
+                      expenseExcludeBudget:
+                          recordExpense && _expenseExcludeBudget,
+                      remark: _remarkCtrl.text,
+                    );
+                    await syncDesktopWidgetsBestEffort(ref);
+                    if (context.mounted) Navigator.pop(context);
+                  } catch (e) {
+                    if (mounted) {
+                      setState(() {
+                        _submitting = false;
+                        _dialogError = safeMessage(e);
+                      });
+                    }
+                  }
+                },
+          child: Text(_submitting ? '保存中…' : '确认结算'),
         ),
       ],
     );

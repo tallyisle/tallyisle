@@ -416,8 +416,9 @@ class _DebtItemCard extends ConsumerWidget {
     final debt = item.debt;
     final hideDebt = watchIsAssetAmountHidden(ref, debt.id);
     final isBorrow = debt.subType == AssetType.debtBorrow;
+    final isDeposit = !isBorrow && item.loanInfo.isDeposit;
     final dueText = item.loanInfo.endDate != noRef && item.loanInfo.endDate > 0
-        ? '到期 ${formatDate(DateTime.fromMillisecondsSinceEpoch(item.loanInfo.endDate))}'
+        ? '${isDeposit ? '预计退回' : '到期'} ${formatDate(DateTime.fromMillisecondsSinceEpoch(item.loanInfo.endDate))}'
         : null;
 
     return Card(
@@ -444,7 +445,9 @@ class _DebtItemCard extends ConsumerWidget {
               Row(
                 children: [
                   Icon(
-                    isBorrow ? Icons.call_received : Icons.call_made,
+                    isDeposit
+                        ? Icons.shield_outlined
+                        : (isBorrow ? Icons.call_received : Icons.call_made),
                     size: 18,
                     color: isBorrow
                         ? colorScheme.tertiary
@@ -452,8 +455,41 @@ class _DebtItemCard extends ConsumerWidget {
                   ),
                   const SizedBox(width: 6),
                   Expanded(
-                    child: Text(debt.name, style: theme.textTheme.titleMedium),
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            debt.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleMedium,
+                          ),
+                        ),
+                        if (isDeposit) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            key: Key('debt_deposit_badge_${debt.id}'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colorScheme.secondaryContainer,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '押金',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: colorScheme.onSecondaryContainer,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   Text(
                     hideDebt
                         ? '***'
@@ -470,8 +506,12 @@ class _DebtItemCard extends ConsumerWidget {
                   Expanded(
                     child: Text(
                       [
-                        isBorrow ? '借入' : '借出',
-                        '总额 ${hideDebt ? '***' : formatMinor(item.totalPrincipalMinor)}',
+                        if (isDeposit)
+                          '累计交纳 ${hideDebt ? '***' : formatMinor(item.totalPrincipalMinor)}'
+                        else ...[
+                          isBorrow ? '借入' : '借出',
+                          '总额 ${hideDebt ? '***' : formatMinor(item.totalPrincipalMinor)}',
+                        ],
                         if (debt.currency != null) debt.currency!,
                         if (!item.countedInNetWorth) '不计入资产',
                         ?dueText,
@@ -483,7 +523,7 @@ class _DebtItemCard extends ConsumerWidget {
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    '进度 ${hideDebt ? '***' : item.progressLabel}',
+                    '${isDeposit ? '退回' : '进度'} ${hideDebt ? '***' : item.progressLabel}',
                     key: Key('debt_item_progress_${debt.id}'),
                     style: theme.textTheme.labelMedium?.copyWith(
                       color: colorScheme.onSurfaceVariant,

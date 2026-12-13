@@ -26,6 +26,9 @@ class _WishEditorPageState extends ConsumerState<WishEditorPage> {
   final _amountCtrl = TextEditingController(text: '0.00');
   final _ids = CommandIds();
 
+  final _contentFieldKey = GlobalKey();
+  final _amountFieldKey = GlobalKey();
+
   DateTime? _targetDate;
   String? _selectedIcon = 'star';
   int? _existingSort;
@@ -33,6 +36,8 @@ class _WishEditorPageState extends ConsumerState<WishEditorPage> {
   bool _loading = true;
   bool _busy = false;
   String? _error;
+  String? _contentError;
+  String? _amountError;
 
   bool get _editing => widget.wishId != null;
 
@@ -174,9 +179,51 @@ class _WishEditorPageState extends ConsumerState<WishEditorPage> {
 
   Future<void> _save() async {
     if (_busy) return;
+
+    String? contentErr;
+    String? amountErr;
+    String? firstBanner;
+    final errorKeys = <GlobalKey>[];
+
+    final trimmedContent = _contentCtrl.text.trim();
+    final contentLen = trimmedContent.runes.length;
+    if (contentLen == 0) {
+      contentErr = '必填项';
+      firstBanner ??= '请输入心愿内容';
+      errorKeys.add(_contentFieldKey);
+    } else if (contentLen > maxWishContentLength) {
+      contentErr = '不能超过 $maxWishContentLength 个字符';
+      firstBanner ??= '心愿内容不能超过 $maxWishContentLength 个字符';
+      errorKeys.add(_contentFieldKey);
+    }
+
+    try {
+      parseWishAmount(_amountCtrl.text);
+    } on Failure catch (f) {
+      amountErr = '请输入有效非负金额';
+      firstBanner ??= f.message;
+      errorKeys.add(_amountFieldKey);
+    }
+
+    if (firstBanner != null) {
+      setState(() {
+        _contentError = contentErr;
+        _amountError = amountErr;
+        _error = firstBanner;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          scrollToFirstFormError(errorKeys);
+        }
+      });
+      return;
+    }
+
     setState(() {
       _busy = true;
       _error = null;
+      _contentError = null;
+      _amountError = null;
     });
     try {
       final value = parseWishAmount(_amountCtrl.text);
@@ -266,43 +313,52 @@ class _WishEditorPageState extends ConsumerState<WishEditorPage> {
           ? const EdgeInsets.fromLTRB(20, 12, 20, 16)
           : const EdgeInsets.all(16),
       children: [
-        if (_error != null) ...[
-          Container(
-            key: const Key('wish_editor_error'),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.errorContainer,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Text(
-              _error!,
-              style: TextStyle(color: theme.colorScheme.onErrorContainer),
-            ),
-          ),
-          const SizedBox(height: 16),
-        ],
         TallyFormCard(
           title: '心愿信息',
           spacing: 12,
           children: [
-            TextField(
-              key: const Key('wish_content_input'),
-              controller: _contentCtrl,
-              maxLength: maxWishContentLength,
-              decoration: const InputDecoration(
-                labelText: '心愿内容',
-                hintText: '例如：降噪耳机、海岛旅行',
+            KeyedSubtree(
+              key: _contentFieldKey,
+              child: TextField(
+                key: const Key('wish_content_input'),
+                controller: _contentCtrl,
+                maxLength: maxWishContentLength,
+                onChanged: (_) {
+                  if (_contentError != null || _error != null) {
+                    setState(() {
+                      _contentError = null;
+                      _error = null;
+                    });
+                  }
+                },
+                decoration: InputDecoration(
+                  labelText: '心愿内容',
+                  hintText: '例如：降噪耳机、海岛旅行',
+                  errorText: _contentError,
+                ),
               ),
             ),
-            TextField(
-              key: const Key('wish_amount_input'),
-              controller: _amountCtrl,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              decoration: const InputDecoration(
-                labelText: '目标金额（元）',
-                prefixText: '¥ ',
+            KeyedSubtree(
+              key: _amountFieldKey,
+              child: TextField(
+                key: const Key('wish_amount_input'),
+                controller: _amountCtrl,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                onChanged: (_) {
+                  if (_amountError != null || _error != null) {
+                    setState(() {
+                      _amountError = null;
+                      _error = null;
+                    });
+                  }
+                },
+                decoration: InputDecoration(
+                  labelText: '目标金额（元）',
+                  prefixText: '¥ ',
+                  errorText: _amountError,
+                ),
               ),
             ),
           ],
@@ -388,18 +444,14 @@ class _WishEditorPageState extends ConsumerState<WishEditorPage> {
                     : formBody),
           bottomNavigationBar: _loading
               ? null
-              : SafeArea(
-                  child: Padding(
-                    padding: isDesktop
-                        ? const EdgeInsets.fromLTRB(20, 8, 20, 14)
-                        : const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                    child: FilledButton.icon(
-                      key: const Key('save_wish_button'),
-                      onPressed: _busy ? null : _save,
-                      icon: const Icon(Icons.check),
-                      label: Text(_busy ? '保存中…' : '保存心愿'),
-                    ),
-                  ),
+              : TallyEditorBottomBar(
+                  isDesktop: isDesktop,
+                  onSave: _save,
+                  busy: _busy,
+                  saveLabel: '保存心愿',
+                  saveButtonKey: const Key('save_wish_button'),
+                  errorText: _error,
+                  errorKey: const Key('wish_editor_error'),
                 ),
         ),
       ),

@@ -1849,6 +1849,7 @@ class TallyMultiSelectField<T> extends StatelessWidget {
     this.searchHintText = '搜索选项…',
     this.leading,
     this.helperText,
+    this.errorText,
     this.modalKey,
   });
 
@@ -1865,6 +1866,7 @@ class TallyMultiSelectField<T> extends StatelessWidget {
   final String searchHintText;
   final Widget? leading;
   final String? helperText;
+  final String? errorText;
   final Key? modalKey;
 
   String _resolveSummaryText() {
@@ -1908,7 +1910,9 @@ class TallyMultiSelectField<T> extends StatelessWidget {
     final hasLabel = label.trim().isNotEmpty;
     final isPlaceholder = values.isEmpty;
     final resolvedText = _resolveSummaryText();
-    final hasHelper = helperText != null && helperText!.trim().isNotEmpty;
+    final hasError = errorText != null && errorText!.trim().isNotEmpty;
+    final hasHelper =
+        !hasError && helperText != null && helperText!.trim().isNotEmpty;
     final interactive = enabled && onChanged != null;
 
     final densityDy = theme.visualDensity.baseSizeAdjustment.dy;
@@ -1925,7 +1929,7 @@ class TallyMultiSelectField<T> extends StatelessWidget {
         : scheme.onSurface.withValues(alpha: 0.05);
     final labelColor = !enabled
         ? scheme.onSurface.withValues(alpha: 0.38)
-        : scheme.onSurfaceVariant;
+        : (hasError ? scheme.error : scheme.onSurfaceVariant);
     final valueColor = !enabled
         ? scheme.onSurface.withValues(alpha: 0.38)
         : (isPlaceholder ? scheme.onSurfaceVariant : scheme.onSurface);
@@ -1946,7 +1950,12 @@ class TallyMultiSelectField<T> extends StatelessWidget {
       color: fillColor,
       elevation: 0,
       surfaceTintColor: Colors.transparent,
-      borderRadius: BorderRadius.circular(kTallyNestedRadius),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(kTallyNestedRadius),
+        side: hasError
+            ? BorderSide(color: scheme.error, width: 1.2)
+            : BorderSide.none,
+      ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         borderRadius: BorderRadius.circular(kTallyNestedRadius),
@@ -2013,7 +2022,7 @@ class TallyMultiSelectField<T> extends StatelessWidget {
       ),
     );
 
-    if (!hasHelper) return fieldBox;
+    if (!hasError && !hasHelper) return fieldBox;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -2023,9 +2032,9 @@ class TallyMultiSelectField<T> extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.only(left: 14, right: 14, top: 6),
           child: Text(
-            helperText!,
+            hasError ? errorText! : helperText!,
             style: theme.textTheme.bodySmall?.copyWith(
-              color: scheme.onSurfaceVariant,
+              color: hasError ? scheme.error : scheme.onSurfaceVariant,
             ),
           ),
         ),
@@ -2195,5 +2204,135 @@ class TallyMonthDayGrid extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+/// Pinned editor bottom submission bar with an optional inline error banner
+/// anchored directly above the full-width primary Save button (`UI_GUIDE` §2,
+/// Decision 4A).
+class TallyEditorBottomBar extends StatelessWidget {
+  const TallyEditorBottomBar({
+    super.key,
+    required this.isDesktop,
+    required this.onSave,
+    required this.busy,
+    this.enabled = true,
+    this.saveLabel = '保存',
+    this.busyLabel = '保存中…',
+    this.saveButtonKey,
+    this.errorText,
+    this.errorKey,
+  });
+
+  final bool isDesktop;
+  final VoidCallback? onSave;
+  final bool busy;
+  final bool enabled;
+  final String saveLabel;
+  final String busyLabel;
+  final Key? saveButtonKey;
+  final String? errorText;
+  final Key? errorKey;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final trimmedError = errorText?.trim();
+    final hasError = trimmedError != null && trimmedError.isNotEmpty;
+
+    return SafeArea(
+      top: false,
+      child: Center(
+        heightFactor: 1.0,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 640),
+          child: Padding(
+            padding: isDesktop
+                ? const EdgeInsets.fromLTRB(20, 8, 20, 14)
+                : const EdgeInsets.fromLTRB(16, 8, 16, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (hasError) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.errorContainer,
+                      borderRadius: BorderRadius.circular(kTallyNestedRadius),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 1),
+                          child: Icon(
+                            Icons.error_outline_rounded,
+                            size: 18,
+                            color: scheme.onErrorContainer,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            trimmedError,
+                            key: errorKey,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onErrorContainer,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    key: saveButtonKey,
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(double.infinity, 48),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(kTallyNestedRadius),
+                      ),
+                    ),
+                    onPressed: (busy || !enabled) ? null : onSave,
+                    child: Text(busy ? busyLabel : saveLabel),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Smoothly scrolls the first mounted [GlobalKey] in [orderedFieldKeys] into
+/// the upper-middle area of its enclosing [Scrollable] so the user immediately
+/// sees the missing or invalid field (`UI_GUIDE` §2, Decision 4A).
+Future<void> scrollToFirstFormError(
+  Iterable<GlobalKey> orderedFieldKeys,
+) async {
+  for (final key in orderedFieldKeys) {
+    final ctx = key.currentContext;
+    if (ctx != null && ctx.mounted) {
+      await Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        alignment: 0.18,
+      );
+      return;
+    }
   }
 }

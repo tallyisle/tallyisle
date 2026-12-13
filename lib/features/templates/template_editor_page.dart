@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/adaptive.dart';
 import '../../app/providers.dart';
+import '../../core/failure.dart';
+import '../../core/money.dart';
 import '../../data/db/database.dart';
 import '../../data/tools/template_remark_service.dart';
 import '../../domain/model/codes.dart';
@@ -44,6 +46,13 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
   final TextEditingController _remarkController = TextEditingController();
   final CommandIds _ids = CommandIds();
 
+  final _nameFieldKey = GlobalKey();
+  final _amountFieldKey = GlobalKey();
+  final _categoryFieldKey = GlobalKey();
+  final _fromAssetFieldKey = GlobalKey();
+  final _toAssetFieldKey = GlobalKey();
+  final _feeFieldKey = GlobalKey();
+
   int _type = RecordType.expense;
   int? _bookId;
   int? _categoryId;
@@ -67,6 +76,12 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
   bool _loading = true;
   bool _busy = false;
   String? _error;
+  String? _nameError;
+  String? _amountError;
+  String? _categoryError;
+  String? _fromAssetError;
+  String? _toAssetError;
+  String? _feeError;
 
   bool get _editing => widget.templateId != null;
 
@@ -160,22 +175,108 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
 
   Future<void> _submit() async {
     if (_busy) return;
+
+    String? nameErr;
+    String? amountErr;
+    String? categoryErr;
+    String? fromAssetErr;
+    String? toAssetErr;
+    String? feeErr;
+    String? firstBanner;
+    final errorKeys = <GlobalKey>[];
+
+    final trimmedName = _nameController.text.trim();
+    if (trimmedName.length > maxTemplateNameLength) {
+      nameErr = '不能超过 $maxTemplateNameLength 字';
+      firstBanner ??= '模板名称不能超过 $maxTemplateNameLength 字';
+      errorKeys.add(_nameFieldKey);
+    }
+
+    Money? money;
+    try {
+      money = parseTemplateMoneyText(_amountController.text);
+      if (_autoSave && money.units <= BigInt.zero) {
+        amountErr = '直接入账须大于 0';
+        firstBanner ??= _type == RecordType.transfer
+            ? '开启直接入账的转账模板金额须大于 0'
+            : '开启直接入账的模板金额须大于 0';
+        errorKeys.add(_amountFieldKey);
+      }
+    } on Failure catch (f) {
+      amountErr = f.message;
+      firstBanner ??= f.message;
+      errorKeys.add(_amountFieldKey);
+    }
+
+    Money? fee;
+    if (_type == RecordType.transfer) {
+      if (_fromAssetId != noRef && _fromAssetId == _toAssetId) {
+        toAssetErr = '不能与转出账户相同';
+        firstBanner ??= '转出和转入账户不能相同';
+        errorKeys.add(_toAssetFieldKey);
+      }
+      if (_autoSave) {
+        if (_fromAssetId == noRef) {
+          fromAssetErr = '直接入账必选';
+          firstBanner ??= '开启直接入账的转账模板须选择转出和转入账户';
+          errorKeys.add(_fromAssetFieldKey);
+        }
+        if (_toAssetId == noRef) {
+          toAssetErr = '直接入账必选';
+          firstBanner ??= '开启直接入账的转账模板须选择转出和转入账户';
+          errorKeys.add(_toAssetFieldKey);
+        }
+      }
+      try {
+        fee = parseTemplateMoneyText(_feeController.text);
+      } on Failure catch (f) {
+        feeErr = f.message;
+        firstBanner ??= f.message;
+        errorKeys.add(_feeFieldKey);
+      }
+    } else if (_autoSave && (_categoryId == null || _categoryId == noRef)) {
+      categoryErr = '直接入账必选分类';
+      firstBanner ??= '开启直接入账的模板须绑定有效分类';
+      errorKeys.add(_categoryFieldKey);
+    }
+
+    if (firstBanner != null) {
+      setState(() {
+        _nameError = nameErr;
+        _amountError = amountErr;
+        _categoryError = categoryErr;
+        _fromAssetError = fromAssetErr;
+        _toAssetError = toAssetErr;
+        _feeError = feeErr;
+        _error = firstBanner;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          scrollToFirstFormError(errorKeys);
+        }
+      });
+      return;
+    }
+
     setState(() {
       _busy = true;
       _error = null;
+      _nameError = null;
+      _amountError = null;
+      _categoryError = null;
+      _fromAssetError = null;
+      _toAssetError = null;
+      _feeError = null;
     });
     try {
       final ledgerQ = await ref.read(queriesProvider.future);
       final int resolvedBookId = _bookId ?? await ledgerQ.getCurrentBookId();
       if (!mounted) return;
-      final money = parseTemplateMoneyText(_amountController.text);
-      final fee = _type == RecordType.transfer
-          ? parseTemplateMoneyText(_feeController.text)
-          : null;
+      final resolvedMoney = money!;
 
       final draft = TemplateDraft(
         type: _type,
-        money: money,
+        money: resolvedMoney,
         bookId: resolvedBookId,
         name: _nameController.text,
         fee: fee,
@@ -269,17 +370,15 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
             title: Text(_editing ? '编辑模板' : '新建模板'),
             actions: buildModalAppBarActions(context, isModal: isPopupModal),
           ),
-          bottomNavigationBar: SafeArea(
-            child: Padding(
-              padding: isDesktop
-                  ? const EdgeInsets.fromLTRB(20, 8, 20, 14)
-                  : const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              child: FilledButton(
-                key: const Key('save_template_button'),
-                onPressed: _busy || _loading ? null : _submit,
-                child: Text(_busy ? '保存中…' : '保存模板'),
-              ),
-            ),
+          bottomNavigationBar: TallyEditorBottomBar(
+            isDesktop: isDesktop,
+            onSave: _submit,
+            busy: _busy,
+            enabled: !_loading,
+            saveLabel: '保存模板',
+            saveButtonKey: const Key('save_template_button'),
+            errorText: _error,
+            errorKey: const Key('template_form_error'),
           ),
           body: _loading
               ? const Loading()
@@ -296,13 +395,25 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                           spacing: 12,
                           children: [
                             _buildTypeGrid(context),
-                            TextField(
-                              key: const Key('template_name_input'),
-                              controller: _nameController,
-                              enabled: !_busy,
-                              maxLength: maxTemplateNameLength,
-                              decoration: const InputDecoration(
-                                labelText: '模板名称（可选，如：早餐地铁）',
+                            KeyedSubtree(
+                              key: _nameFieldKey,
+                              child: TextField(
+                                key: const Key('template_name_input'),
+                                controller: _nameController,
+                                enabled: !_busy,
+                                maxLength: maxTemplateNameLength,
+                                onChanged: (_) {
+                                  if (_nameError != null || _error != null) {
+                                    setState(() {
+                                      _nameError = null;
+                                      _error = null;
+                                    });
+                                  }
+                                },
+                                decoration: InputDecoration(
+                                  labelText: '模板名称（可选，如：早餐地铁）',
+                                  errorText: _nameError,
+                                ),
                               ),
                             ),
                             if (books.isNotEmpty && effectiveBookId != null)
@@ -322,6 +433,8 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                                   setState(() {
                                     _bookId = v;
                                     _categoryId = null;
+                                    _categoryError = null;
+                                    _error = null;
                                   });
                                 },
                               ),
@@ -329,18 +442,31 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Expanded(
-                                  child: TextField(
-                                    key: const Key('template_amount_input'),
-                                    controller: _amountController,
-                                    enabled: !_busy,
-                                    keyboardType:
-                                        const TextInputType.numberWithOptions(
-                                          decimal: true,
-                                        ),
-                                    inputFormatters: _decimalFormatters,
-                                    decoration: InputDecoration(
-                                      labelText: '预设金额',
-                                      prefixText: '$enteredCurr ',
+                                  child: KeyedSubtree(
+                                    key: _amountFieldKey,
+                                    child: TextField(
+                                      key: const Key('template_amount_input'),
+                                      controller: _amountController,
+                                      enabled: !_busy,
+                                      keyboardType:
+                                          const TextInputType.numberWithOptions(
+                                            decimal: true,
+                                          ),
+                                      inputFormatters: _decimalFormatters,
+                                      onChanged: (_) {
+                                        if (_amountError != null ||
+                                            _error != null) {
+                                          setState(() {
+                                            _amountError = null;
+                                            _error = null;
+                                          });
+                                        }
+                                      },
+                                      decoration: InputDecoration(
+                                        labelText: '预设金额',
+                                        prefixText: '$enteredCurr ',
+                                        errorText: _amountError,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -425,7 +551,16 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                               value: _autoSave,
                               onChanged: _busy
                                   ? null
-                                  : (v) => setState(() => _autoSave = v),
+                                  : (v) => setState(() {
+                                      _autoSave = v;
+                                      if (!v) {
+                                        _amountError = null;
+                                        _categoryError = null;
+                                        _fromAssetError = null;
+                                        _toAssetError = null;
+                                      }
+                                      _error = null;
+                                    }),
                             ),
                             if (_type != RecordType.transfer) ...[
                               SwitchListTile(
@@ -468,17 +603,6 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                             ],
                           ],
                         ),
-                        if (_error != null)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 12),
-                            child: Text(
-                              _error!,
-                              key: const Key('template_form_error'),
-                              style: TextStyle(
-                                color: Theme.of(context).colorScheme.error,
-                              ),
-                            ),
-                          ),
                       ],
                     ),
                   ),
@@ -531,6 +655,11 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                             : () => setState(() {
                                 _type = value;
                                 _categoryId = null;
+                                _categoryError = null;
+                                _fromAssetError = null;
+                                _toAssetError = null;
+                                _feeError = null;
+                                _error = null;
                               }),
                         child: SizedBox(
                           height: 38,
@@ -638,14 +767,22 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
         : null;
 
     return [
-      TallySelectField<int?>(
-        key: const Key('template_category_picker'),
-        label: '分类',
-        value: effectiveCatId,
-        enabled: !_busy,
-        searchable: true,
-        options: categoryOptions,
-        onChanged: (v) => setState(() => _categoryId = v),
+      KeyedSubtree(
+        key: _categoryFieldKey,
+        child: TallySelectField<int?>(
+          key: const Key('template_category_picker'),
+          label: '分类',
+          errorText: _categoryError,
+          value: effectiveCatId,
+          enabled: !_busy,
+          searchable: true,
+          options: categoryOptions,
+          onChanged: (v) => setState(() {
+            _categoryId = v;
+            _categoryError = null;
+            _error = null;
+          }),
+        ),
       ),
       const SizedBox(height: 12),
       TallyAccountSelectField(
@@ -683,41 +820,74 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
         : null;
 
     return [
-      TallyAccountSelectField(
-        key: const Key('template_from_asset_dropdown'),
-        label: '转出账户',
-        assets: fromPickerAssets,
-        value: validFrom,
-        allowNone: false,
-        noneLabel: '请选择转出账户',
-        enabled: !_busy,
-        onChanged: (v) {
-          if (v != null) setState(() => _fromAssetId = v);
-        },
+      KeyedSubtree(
+        key: _fromAssetFieldKey,
+        child: TallyAccountSelectField(
+          key: const Key('template_from_asset_dropdown'),
+          label: '转出账户',
+          errorText: _fromAssetError,
+          assets: fromPickerAssets,
+          value: validFrom,
+          allowNone: false,
+          noneLabel: '请选择转出账户',
+          enabled: !_busy,
+          onChanged: (v) {
+            if (v != null) {
+              setState(() {
+                _fromAssetId = v;
+                _fromAssetError = null;
+                if (_toAssetId != v) _toAssetError = null;
+                _error = null;
+              });
+            }
+          },
+        ),
       ),
       const SizedBox(height: 12),
-      TallyAccountSelectField(
-        key: const Key('template_to_asset_dropdown'),
-        label: '转入账户',
-        assets: toPickerAssets,
-        value: validTo,
-        allowNone: false,
-        noneLabel: '请选择转入账户',
-        enabled: !_busy,
-        onChanged: (v) {
-          if (v != null) setState(() => _toAssetId = v);
-        },
+      KeyedSubtree(
+        key: _toAssetFieldKey,
+        child: TallyAccountSelectField(
+          key: const Key('template_to_asset_dropdown'),
+          label: '转入账户',
+          errorText: _toAssetError,
+          assets: toPickerAssets,
+          value: validTo,
+          allowNone: false,
+          noneLabel: '请选择转入账户',
+          enabled: !_busy,
+          onChanged: (v) {
+            if (v != null) {
+              setState(() {
+                _toAssetId = v;
+                _toAssetError = null;
+                _error = null;
+              });
+            }
+          },
+        ),
       ),
       const SizedBox(height: 12),
-      TextField(
-        key: const Key('template_fee_input'),
-        controller: _feeController,
-        enabled: !_busy,
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-        inputFormatters: _decimalFormatters,
-        decoration: const InputDecoration(
-          labelText: '手续费（可选）',
-          prefixText: '¥ ',
+      KeyedSubtree(
+        key: _feeFieldKey,
+        child: TextField(
+          key: const Key('template_fee_input'),
+          controller: _feeController,
+          enabled: !_busy,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          inputFormatters: _decimalFormatters,
+          onChanged: (_) {
+            if (_feeError != null || _error != null) {
+              setState(() {
+                _feeError = null;
+                _error = null;
+              });
+            }
+          },
+          decoration: InputDecoration(
+            labelText: '手续费（可选）',
+            prefixText: '¥ ',
+            errorText: _feeError,
+          ),
         ),
       ),
       SwitchListTile(

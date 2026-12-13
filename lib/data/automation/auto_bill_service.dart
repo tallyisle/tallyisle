@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -49,6 +50,24 @@ final class AutoBillService {
   final AutoBillBridge _bridge;
   final AiBillParserClient? _aiClient;
   final Future<void> Function()? _afterChange;
+
+  /// Async FIFO single-flight mutex serializing native capture queue drains
+  /// and single-event ingestion so fast-track notification taps, lifecycle Step
+  /// ③ catch-up, and manual page pulls never race or double-consume
+  /// `_bridge.consumeCapturedEvents()`.
+  Future<void> _captureIngestChain = Future<void>.value();
+
+  Future<T> _runCaptureIngestExclusive<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _captureIngestChain = _captureIngestChain.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
 
   AutoBillBridge get bridge => _bridge;
 
@@ -532,6 +551,7 @@ final class AutoBillService {
     bool allowAutoConfirm = true,
     bool dispatchPrompt = true,
     bool customRegexOnly = false,
+    bool allowAiFallback = true,
   }) async {
     final normalizedChannel = channel?.trim().isEmpty ?? true
         ? null
@@ -544,6 +564,7 @@ final class AutoBillService {
     // P3-02: Background `app_intent` must NEVER invoke external AI endpoints on
     // rejected/missed texts; AI fallback is reserved for interactive smart parse.
     final effectiveAllowAi =
+        allowAiFallback &&
         effectiveAllowColloquial &&
         normalizedChannel != captureChannelAppIntent &&
         !allowNonPaymentSkip;
@@ -572,6 +593,7 @@ final class AutoBillService {
       if (allowColloquialFallback != null)
         'colloquial:$allowColloquialFallback',
       if (customRegexOnly) 'customOnly',
+      if (!allowAiFallback) 'noAi',
     ];
     final replay = await _replayIfCommitted(commandId, payload);
     if (replay != null) return AutoBillIngestOutcome.decode(replay);
@@ -1798,13 +1820,25 @@ final class AutoBillService {
 
   /// Pulls any queued events from [AutoBillBridge] and ingests valid payment
   /// bills (draft or auto-confirmed). Returns the number created.
+  ///
+  /// Serialized via [_captureIngestChain] so concurrent callers never race on
+  /// `_bridge.consumeCapturedEvents()`. When [prioritizeCaptureId] is set,
+  /// matching event(s) are stably moved to index `0` and
+  /// [onPrioritizedCaptureIngested] fires right after the prioritized event(s)
+  /// finish writing to SQLite, before processing any remaining backlog.
   Future<int> ingestCapturedEvents({
     bool forceDraftOnly = false,
     Set<String>? suppressNotificationCaptureIds,
+    String? prioritizeCaptureId,
+    void Function()? onPrioritizedCaptureIngested,
+    bool allowAiFallback = true,
   }) async {
     final outcomes = await ingestCapturedEventsWithOutcomes(
       forceDraftOnly: forceDraftOnly,
       suppressNotificationCaptureIds: suppressNotificationCaptureIds,
+      prioritizeCaptureId: prioritizeCaptureId,
+      onPrioritizedCaptureIngested: onPrioritizedCaptureIngested,
+      allowAiFallback: allowAiFallback,
     );
     return outcomes.where((o) => o.created).length;
   }
@@ -1813,9 +1847,51 @@ final class AutoBillService {
   Future<List<AutoBillIngestOutcome>> ingestCapturedEventsWithOutcomes({
     bool forceDraftOnly = false,
     Set<String>? suppressNotificationCaptureIds,
+    String? prioritizeCaptureId,
+    void Function()? onPrioritizedCaptureIngested,
+    bool allowAiFallback = true,
+  }) => _runCaptureIngestExclusive(
+    () => _ingestCapturedEventsWithOutcomesInternal(
+      forceDraftOnly: forceDraftOnly,
+      suppressNotificationCaptureIds: suppressNotificationCaptureIds,
+      prioritizeCaptureId: prioritizeCaptureId,
+      onPrioritizedCaptureIngested: onPrioritizedCaptureIngested,
+      allowAiFallback: allowAiFallback,
+    ),
+  );
+
+  Future<List<AutoBillIngestOutcome>>
+  _ingestCapturedEventsWithOutcomesInternal({
+    required bool forceDraftOnly,
+    required Set<String>? suppressNotificationCaptureIds,
+    required String? prioritizeCaptureId,
+    required void Function()? onPrioritizedCaptureIngested,
+    required bool allowAiFallback,
   }) async {
-    final events = await _bridge.consumeCapturedEvents();
-    if (events.isEmpty) return const <AutoBillIngestOutcome>[];
+    final rawEvents = await _bridge.consumeCapturedEvents();
+    if (rawEvents.isEmpty) return const <AutoBillIngestOutcome>[];
+    final targetPrioritizedCid = prioritizeCaptureId?.trim();
+    final hasPrioritizedCid =
+        targetPrioritizedCid != null && targetPrioritizedCid.isNotEmpty;
+    final List<CapturedPaymentEvent> events;
+    var prioritizedCount = 0;
+    if (hasPrioritizedCid) {
+      final prioritized = <CapturedPaymentEvent>[];
+      final rest = <CapturedPaymentEvent>[];
+      for (final ev in rawEvents) {
+        if (ev.captureId?.trim() == targetPrioritizedCid) {
+          prioritized.add(ev);
+        } else {
+          rest.add(ev);
+        }
+      }
+      prioritizedCount = prioritized.length;
+      events = prioritized.isEmpty
+          ? rawEvents
+          : <CapturedPaymentEvent>[...prioritized, ...rest];
+    } else {
+      events = rawEvents;
+    }
     final rawSettingsJson = await guardDatabase(
       () => _readPreference(autoBillSettingsPreferenceKey),
     );
@@ -1934,14 +2010,22 @@ final class AutoBillService {
     for (var i = 0; i < events.length; i++) {
       final ev = events[i];
       out.add(
-        await ingestCapturedEvent(
+        await _ingestCapturedEventInternal(
           ev,
           index: i,
           settings: settings,
           forceDraftOnly: forceDraftOnly,
           suppressPrompt: suppressedIndices.contains(i),
+          allowAiFallback: allowAiFallback,
         ),
       );
+      if (prioritizedCount > 0 && i == prioritizedCount - 1) {
+        try {
+          onPrioritizedCaptureIngested?.call();
+        } catch (_) {
+          // Callback errors must never abort remaining backlog ingestion.
+        }
+      }
     }
     return out;
   }
@@ -1959,6 +2043,25 @@ final class AutoBillService {
     AutoBillSettings? settings,
     bool forceDraftOnly = false,
     bool suppressPrompt = false,
+    bool allowAiFallback = true,
+  }) => _runCaptureIngestExclusive(
+    () => _ingestCapturedEventInternal(
+      ev,
+      index: index,
+      settings: settings,
+      forceDraftOnly: forceDraftOnly,
+      suppressPrompt: suppressPrompt,
+      allowAiFallback: allowAiFallback,
+    ),
+  );
+
+  Future<AutoBillIngestOutcome> _ingestCapturedEventInternal(
+    CapturedPaymentEvent ev, {
+    int index = 0,
+    AutoBillSettings? settings,
+    bool forceDraftOnly = false,
+    bool suppressPrompt = false,
+    bool allowAiFallback = true,
   }) async {
     final effective = settings ?? await getSettings();
     final isAppIntent = ev.channel == captureChannelAppIntent;
@@ -2009,6 +2112,7 @@ final class AutoBillService {
       allowAutoConfirm: !isAppIntent && !forceDraftOnly && !suppressPrompt,
       dispatchPrompt: !isAppIntent && !suppressPrompt,
       customRegexOnly: customRegexOnly,
+      allowAiFallback: allowAiFallback,
     );
   }
 

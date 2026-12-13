@@ -18,7 +18,8 @@ import '../../domain/rules/asset_overview.dart'
         SharedTopologyNode,
         normalizeCurrency,
         prefKeyAssetListDisplayPrefs;
-import '../../domain/rules/credit_cycle.dart' show validateSharedLimitBinding;
+import '../../domain/rules/credit_cycle.dart'
+    show validateSharedLimitBinding, validateSharedLimitMemberSelection;
 import '../../domain/rules/auto_map_rules.dart'
     show AutoMapInfo, autoMapConfigKey, isAutoMapRuleKey;
 import '../../domain/rules/batch_edit_rules.dart'
@@ -30,7 +31,11 @@ import '../../domain/rules/currency_rates.dart'
         computeAnchoredLinkedBaseMinor,
         transferSnapshot;
 import '../../domain/rules/debt_rules.dart'
-    show DebtRecordEntry, LoanInfo, recomputeDebtPrincipal;
+    show
+        DebtRecordEntry,
+        LoanInfo,
+        recomputeDebtPrincipal,
+        stripDeletedDeductionRecordsFromLoanInfoRaw;
 import '../../domain/rules/fixed_deposit.dart' show decodeFixedDepositList;
 import '../../domain/rules/installment_rules.dart'
     show
@@ -792,6 +797,7 @@ final class LedgerService {
         db.records,
       )..where((t) => t.recordId.equals(r.recordId))).go();
     }
+    await _stripDeletedDepositDeductionLinksAfterDelete(deletedIds);
     await _recomputeAffectedDebtsAfterDelete(rows);
     await syncAffectedInstallmentCreditInfoAfterDelete(db, rows);
     return recordId;
@@ -817,12 +823,16 @@ final class LedgerService {
     String? creditInfo,
     String? extraInfo,
     bool? setAsDefaultAccount,
+    Set<int>? sharedMemberAssetIds,
   }) {
     final effectiveSubType = subType ?? RecordDirection.none;
     final effectiveIcon = icon ?? '';
     final normalizedColor = (color == null || color.trim().isEmpty)
         ? null
         : color.trim();
+    final sortedSharedMembers = sharedMemberAssetIds == null
+        ? null
+        : (sharedMemberAssetIds.toList()..sort());
     return _command(
       commandId,
       [
@@ -841,12 +851,14 @@ final class LedgerService {
         creditInfo,
         extraInfo,
         if (setAsDefaultAccount != null) setAsDefaultAccount,
+        if (sortedSharedMembers != null) sortedSharedMembers,
       ],
       () async {
         final trimmed = _assetName(name);
         if (limit != null && limit.isNegative) {
           throw const Failure(FailureCode.validation, '额度不能为负数');
         }
+        int? nextSharedParentId;
         if (type == AssetType.credit) {
           await _validateCreditAssetPayloadInTx(
             selfId: null,
@@ -854,6 +866,19 @@ final class LedgerService {
             extraInfoRaw: extraInfo,
             previousPrimaryId: null,
           );
+          if (creditInfo != null && creditInfo.trim().isNotEmpty) {
+            nextSharedParentId = CreditInfo.parse(
+              creditInfo,
+            ).sharedLimitAssetId;
+          }
+          if (sharedMemberAssetIds != null &&
+              nextSharedParentId != null &&
+              sharedMemberAssetIds.isNotEmpty) {
+            throw const Failure(
+              FailureCode.validation,
+              '当前账户自身为附属卡，不能再绑定其他附属卡',
+            );
+          }
         }
         final minSort = await db
             .customSelect('SELECT COALESCE(MIN(sort), 0) AS s FROM asset')
@@ -881,6 +906,15 @@ final class LedgerService {
                 ),
               ),
             );
+        if (type == AssetType.credit &&
+            nextSharedParentId == null &&
+            sharedMemberAssetIds != null) {
+          final created = await _asset(id);
+          await _applySharedLimitMembersInTx(
+            primary: created,
+            memberAssetIds: sharedMemberAssetIds,
+          );
+        }
         if (setAsDefaultAccount != null) {
           await _applyDefaultAccountPreference(
             assetId: id,
@@ -912,95 +946,159 @@ final class LedgerService {
     String? creditInfo,
     String? extraInfo,
     bool? setAsDefaultAccount,
-  }) => _command(
-    commandId,
-    [
-      'update-asset-v1',
-      assetId,
-      name,
-      icon,
-      color,
-      subType,
-      remark,
-      groupName,
-      currency,
-      countedInNetWorth,
-      limit?.toJson(),
-      creditInfo,
-      extraInfo,
-      if (setAsDefaultAccount != null) setAsDefaultAccount,
-    ],
-    () async {
-      final asset = await _asset(assetId);
-      final trimmed = _assetName(name);
-      if (limit != null && limit.isNegative) {
-        throw const Failure(FailureCode.validation, '额度不能为负数');
-      }
-      if (asset.type == AssetType.credit) {
-        int? previousPrimaryId;
-        try {
-          previousPrimaryId = CreditInfo.parse(
-            asset.creditInfo,
-          ).sharedLimitAssetId;
-        } on Failure {
-          previousPrimaryId = null;
+    Set<int>? sharedMemberAssetIds,
+  }) {
+    final sortedSharedMembers = sharedMemberAssetIds == null
+        ? null
+        : (sharedMemberAssetIds.toList()..sort());
+    return _command(
+      commandId,
+      [
+        'update-asset-v1',
+        assetId,
+        name,
+        icon,
+        color,
+        subType,
+        remark,
+        groupName,
+        currency,
+        countedInNetWorth,
+        limit?.toJson(),
+        creditInfo,
+        extraInfo,
+        if (setAsDefaultAccount != null) setAsDefaultAccount,
+        if (sortedSharedMembers != null) sortedSharedMembers,
+      ],
+      () async {
+        final asset = await _asset(assetId);
+        final trimmed = _assetName(name);
+        if (limit != null && limit.isNegative) {
+          throw const Failure(FailureCode.validation, '额度不能为负数');
         }
-        await _validateCreditAssetPayloadInTx(
-          selfId: assetId,
-          creditInfoRaw: creditInfo,
-          extraInfoRaw: extraInfo,
-          previousPrimaryId: previousPrimaryId,
-        );
-      }
-      final oldCurrency = normalizeCurrency(asset.currency) ?? baseCurrency;
-      final nextNormalizedCurrency = normalizeCurrency(currency);
-      final nextCurrencyCode = nextNormalizedCurrency ?? baseCurrency;
-      if (oldCurrency != nextCurrencyCode) {
-        final refReason = await findAssetReferenceReason(
-          db,
-          assetId,
-          preloadedAsset: asset,
-        );
-        if (refReason != null) {
-          throw const Failure(FailureCode.validation, '该账户已有流水或计划关联，不能修改币种');
+        int? nextSharedParentId;
+        if (asset.type == AssetType.credit) {
+          int? previousPrimaryId;
+          try {
+            previousPrimaryId = CreditInfo.parse(
+              asset.creditInfo,
+            ).sharedLimitAssetId;
+          } on Failure {
+            previousPrimaryId = null;
+          }
+          if (creditInfo != null && creditInfo.trim().isNotEmpty) {
+            nextSharedParentId = CreditInfo.parse(
+              creditInfo,
+            ).sharedLimitAssetId;
+          }
+          if (sharedMemberAssetIds != null && nextSharedParentId != null) {
+            if (sharedMemberAssetIds.isNotEmpty) {
+              throw const Failure(
+                FailureCode.validation,
+                '当前账户自身为附属卡，不能再绑定其他附属卡',
+              );
+            }
+            // User explicitly unbound all sub-cards before switching this
+            // primary card into a supplementary card: clear existing child
+            // links first inside the same transaction so topology validation
+            // succeeds (rolls back automatically if validation fails).
+            await _unbindAllSharedLimitMembersOfPrimaryInTx(assetId);
+          }
+          await _validateCreditAssetPayloadInTx(
+            selfId: assetId,
+            creditInfoRaw: creditInfo,
+            extraInfoRaw: extraInfo,
+            previousPrimaryId: previousPrimaryId,
+          );
         }
-      }
-      final nextIcon = icon ?? asset.icon;
-      final nextColor = color == null
-          ? asset.color
-          : (color.trim().isEmpty ? null : color.trim());
-      final nextSubType = subType ?? asset.subType;
-      await (db.update(db.assets)..where((t) => t.id.equals(assetId))).write(
-        AssetsCompanion(
-          name: Value(trimmed),
-          icon: Value(nextIcon),
-          color: Value(nextColor),
-          subType: Value(nextSubType),
-          remark: Value(remark),
-          groupName: Value(groupName),
-          currency: Value(normalizeCurrency(currency)),
-          isEffectiveAsset: Value(
-            _effectiveFlag(asset.type, countedInNetWorth),
+        final oldCurrency = normalizeCurrency(asset.currency) ?? baseCurrency;
+        final nextNormalizedCurrency = normalizeCurrency(currency);
+        final nextCurrencyCode = nextNormalizedCurrency ?? baseCurrency;
+        if (oldCurrency != nextCurrencyCode) {
+          final refReason = await findAssetReferenceReason(
+            db,
+            assetId,
+            preloadedAsset: asset,
+          );
+          if (refReason != null) {
+            throw const Failure(FailureCode.validation, '该账户已有流水或计划关联，不能修改币种');
+          }
+        }
+        final nextIcon = icon ?? asset.icon;
+        final nextColor = color == null
+            ? asset.color
+            : (color.trim().isEmpty ? null : color.trim());
+        final nextSubType = subType ?? asset.subType;
+        await (db.update(db.assets)..where((t) => t.id.equals(assetId))).write(
+          AssetsCompanion(
+            name: Value(trimmed),
+            icon: Value(nextIcon),
+            color: Value(nextColor),
+            subType: Value(nextSubType),
+            remark: Value(remark),
+            groupName: Value(groupName),
+            currency: Value(normalizeCurrency(currency)),
+            isEffectiveAsset: Value(
+              _effectiveFlag(asset.type, countedInNetWorth),
+            ),
+            initMoneyMinor: limit == null
+                ? const Value.absent()
+                : Value(limit.storageMinor),
+            creditInfo: Value(creditInfo),
+            extraInfo: Value(extraInfo),
           ),
-          initMoneyMinor: limit == null
-              ? const Value.absent()
-              : Value(limit.storageMinor),
-          creditInfo: Value(creditInfo),
-          extraInfo: Value(extraInfo),
-        ),
-      );
-      if (setAsDefaultAccount != null) {
-        await _applyDefaultAccountPreference(
-          assetId: assetId,
-          type: asset.type,
-          status: asset.status,
-          setAsDefault: setAsDefaultAccount,
         );
-      }
-      return '$assetId';
-    },
-    (_) {},
-  );
+        if (asset.type == AssetType.credit &&
+            nextSharedParentId == null &&
+            sharedMemberAssetIds != null) {
+          final updatedPrimary = await _asset(assetId);
+          await _applySharedLimitMembersInTx(
+            primary: updatedPrimary,
+            memberAssetIds: sharedMemberAssetIds,
+          );
+        }
+        if (setAsDefaultAccount != null) {
+          await _applyDefaultAccountPreference(
+            assetId: assetId,
+            type: asset.type,
+            status: asset.status,
+            setAsDefault: setAsDefaultAccount,
+          );
+        }
+        return '$assetId';
+      },
+      (_) {},
+    );
+  }
+
+  /// Atomically updates the set of supplementary credit cards bound to
+  /// [primaryAssetId] (`docs/modules/credit-account.md` R6).
+  ///
+  /// Preserves every card's `init_money_minor`, `balance_minor`, and billing
+  /// schedule—only updating `CreditInfo.sharedLimitAssetId`.
+  Future<void> updateSharedLimitMembers({
+    required String commandId,
+    required int primaryAssetId,
+    required Set<int> memberAssetIds,
+  }) {
+    final sortedIds = memberAssetIds.toList()..sort();
+    return _command(
+      commandId,
+      ['update-shared-limit-members-v1', primaryAssetId, sortedIds],
+      () async {
+        final primary = await _asset(primaryAssetId);
+        if (primary.type != AssetType.credit) {
+          throw const Failure(FailureCode.validation, '共享额度主卡须为有效的信用账户');
+        }
+        await _applySharedLimitMembersInTx(
+          primary: primary,
+          memberAssetIds: memberAssetIds,
+        );
+        return '$primaryAssetId';
+      },
+      (_) {},
+    );
+  }
 
   /// Reorders the positions occupied by [orderedAssetIds] within the global
   /// `(sort ASC, id ASC)` asset list while keeping all other assets in place,
@@ -1148,6 +1246,73 @@ final class LedgerService {
             ),
         ],
       );
+    }
+  }
+
+  int? _safeSharedLimitParentId(String? creditInfoRaw) {
+    if (creditInfoRaw == null || creditInfoRaw.trim().isEmpty) return null;
+    try {
+      return CreditInfo.parse(creditInfoRaw).sharedLimitAssetId;
+    } on Failure {
+      return null;
+    }
+  }
+
+  Future<void> _unbindAllSharedLimitMembersOfPrimaryInTx(
+    int primaryAssetId,
+  ) async {
+    final creditRows = await (db.select(
+      db.assets,
+    )..where((t) => t.type.equals(AssetType.credit))).get();
+    for (final row in creditRows) {
+      if (row.id == primaryAssetId) continue;
+      if (_safeSharedLimitParentId(row.creditInfo) == primaryAssetId) {
+        final ci = CreditInfo.parse(row.creditInfo)..sharedLimitAssetId = null;
+        await (db.update(db.assets)..where((t) => t.id.equals(row.id))).write(
+          AssetsCompanion(creditInfo: Value(ci.encode())),
+        );
+      }
+    }
+  }
+
+  Future<void> _applySharedLimitMembersInTx({
+    required Asset primary,
+    required Set<int> memberAssetIds,
+  }) async {
+    final allAssets = await db.select(db.assets).get();
+    final primaryParentId = _safeSharedLimitParentId(primary.creditInfo);
+    validateSharedLimitMemberSelection(
+      primaryId: primary.id,
+      primaryStatus: primary.status,
+      primarySharedParentId: primaryParentId,
+      desiredMemberIds: memberAssetIds,
+      allAssets: <SharedTopologyNode>[
+        for (final a in allAssets)
+          SharedTopologyNode(
+            id: a.id,
+            type: a.type,
+            status: a.status,
+            sharedLimitAssetId: _safeSharedLimitParentId(a.creditInfo),
+          ),
+      ],
+    );
+
+    for (final a in allAssets) {
+      if (a.type != AssetType.credit || a.id == primary.id) continue;
+      final currentParent = _safeSharedLimitParentId(a.creditInfo);
+      final shouldBind = memberAssetIds.contains(a.id);
+      if (currentParent == primary.id && !shouldBind) {
+        final ci = CreditInfo.parse(a.creditInfo)..sharedLimitAssetId = null;
+        await (db.update(db.assets)..where((t) => t.id.equals(a.id))).write(
+          AssetsCompanion(creditInfo: Value(ci.encode())),
+        );
+      } else if (shouldBind && currentParent != primary.id) {
+        final ci = CreditInfo.parse(a.creditInfo)
+          ..sharedLimitAssetId = primary.id;
+        await (db.update(db.assets)..where((t) => t.id.equals(a.id))).write(
+          AssetsCompanion(creditInfo: Value(ci.encode())),
+        );
+      }
     }
   }
 
@@ -2404,6 +2569,26 @@ final class LedgerService {
       throw const Failure(FailureCode.validation, '所选账户未绑定到当前账本');
     }
     return asset;
+  }
+
+  Future<void> _stripDeletedDepositDeductionLinksAfterDelete(
+    Set<String> deletedRecordIds,
+  ) async {
+    if (deletedRecordIds.isEmpty) return;
+    final debtAssets = await (db.select(
+      db.assets,
+    )..where((t) => t.type.equals(AssetType.debt))).get();
+    for (final debt in debtAssets) {
+      final stripped = stripDeletedDeductionRecordsFromLoanInfoRaw(
+        debt.loanInfo,
+        deletedRecordIds,
+      );
+      if (stripped != null) {
+        await (db.update(db.assets)..where((t) => t.id.equals(debt.id))).write(
+          AssetsCompanion(loanInfo: Value(stripped)),
+        );
+      }
+    }
   }
 
   Future<void> _recomputeAffectedDebtsAfterDelete(

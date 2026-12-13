@@ -10,7 +10,9 @@ import 'package:tallyisle/data/debt/debt_service.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/data/repo/debt_queries.dart';
 import 'package:tallyisle/data/repo/ledger_queries.dart';
+import 'package:tallyisle/data/tools/batch_record_service.dart';
 import 'package:tallyisle/domain/ledger/record_extra.dart';
+import 'package:tallyisle/domain/ledger/record_relations.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/asset_overview.dart';
 import 'package:tallyisle/domain/rules/data_health_rules.dart';
@@ -946,5 +948,704 @@ void main() {
         ),
       );
     });
+  });
+
+  group('Deposit lifecycle & deduction-to-expense settlement (Decision 3A)', () {
+    Future<DataHealthReport> assertZeroHealthIssues() async {
+      final assets = await db.select(db.assets).get();
+      final records = await db.select(db.records).get();
+      final books = await db.select(db.accountBooks).get();
+      final categories = await db.select(db.recordCategories).get();
+      final tags = await db.select(db.tags).get();
+      final tagRecords = await db.select(db.tagRecords).get();
+      final currencies = await db.select(db.currencies).get();
+      final report = evaluateDataHealth(
+        assets: [
+          for (final a in assets)
+            HealthAssetRow(
+              id: a.id,
+              name: a.name,
+              type: a.type,
+              subType: a.subType,
+              status: a.status,
+              balanceMinor: a.balanceMinor,
+              initMoneyMinor: a.initMoneyMinor,
+              currency: a.currency,
+              extraInfo: a.extraInfo,
+              loanInfo: a.loanInfo,
+              creditInfo: a.creditInfo,
+              fixedDepositInfo: a.fixedDepositInfo,
+            ),
+        ],
+        records: [
+          for (final r in records)
+            HealthRecordRow(
+              recordId: r.recordId,
+              type: r.type,
+              subType: r.subType,
+              moneyMinor: r.moneyMinor,
+              discountMinor: r.discountMinor,
+              recordTime: r.recordTime,
+              createDate: r.createDate,
+              recordCatId: r.recordCatId,
+              assetId: r.assetId,
+              fromAssetId: r.fromAssetId,
+              toAssetId: r.toAssetId,
+              accountBookId: r.accountBookId,
+              installment: r.installment,
+              relInfo: r.relInfo,
+              extraInfo: r.extraInfo,
+            ),
+        ],
+        books: [
+          for (final b in books)
+            HealthBookRow(id: b.id, name: b.name, extraInfo: b.extraInfo),
+        ],
+        categories: [
+          for (final c in categories)
+            HealthCategoryRow(
+              id: c.id,
+              name: c.name,
+              accountBookId: c.accountBookId,
+              parentCatId: c.parentCatId,
+              extraInfo: c.extraInfo,
+            ),
+        ],
+        tags: [
+          for (final t in tags)
+            HealthTagRow(tagId: t.tagId, name: t.name, extraInfo: t.extraInfo),
+        ],
+        tagRecords: [
+          for (final tr in tagRecords)
+            HealthTagRecordRow(tagId: tr.tagId, recordId: tr.recordId),
+        ],
+        rates: RateTable.usable([
+          for (final c in currencies)
+            (code: c.code, rateToAnchor: c.rateToAnchor),
+        ]),
+        nowMs: 1705000000000,
+      );
+      expect(report.errorCount, 0, reason: report.issues.toString());
+      expect(report.warningCount, 0, reason: report.issues.toString());
+      expect(report.isHealthy, isTrue);
+      return report;
+    }
+
+    Future<int> firstExpenseCategoryId({int bookId = 1}) async {
+      final cats =
+          await (db.select(db.recordCategories)..where(
+                (t) =>
+                    t.accountBookId.equals(bookId) &
+                    t.type.equals(RecordType.expense) &
+                    t.isHide.equals(false),
+              ))
+              .get();
+      return cats.first.id;
+    }
+
+    test(
+      'rejects borrowing with isDeposit=true and conserves net worth & zero monthly expense on deposit creation, partial refund, and full refund',
+      () async {
+        await expectLater(
+          debtService.createDebt(
+            commandId: cmd(),
+            subType: AssetType.debtBorrow,
+            name: '非法应付押金',
+            principal: m('1000.00'),
+            bookId: 1,
+            startDate: 1700000000000,
+            isDeposit: true,
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.validation,
+            ),
+          ),
+        );
+
+        final bank = await createCash('招行储蓄卡', '10000.00');
+        const day1 = 1700000000000;
+        const day2 = 1701000000000;
+        const day3 = 1702000000000;
+
+        final depId = await debtService.createDebt(
+          commandId: cmd(),
+          subType: AssetType.debtLend,
+          name: '酒店押金',
+          principal: m('2000.00'),
+          bookId: 1,
+          startDate: day1,
+          endDate: day3,
+          fundingAssetId: bank,
+          isDeposit: true,
+        );
+
+        // Bank reduced by 2000 -> 8000; receivable deposit = 2000 -> totalAsset = 10000 (net worth preserved!)
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(800000));
+        final depRow0 = await assetRow(depId);
+        expect(depRow0.balanceMinor, BigInt.from(200000));
+        expect(LoanInfo.parse(depRow0.loanInfo).isDeposit, isTrue);
+
+        final allAssets0 = await db.select(db.assets).get();
+        final overview0 = computeAssetOverview([
+          for (final a in allAssets0)
+            OverviewAccount(
+              id: a.id,
+              type: a.type,
+              subType: a.subType,
+              balanceMinor: a.balanceMinor,
+              isEffectiveAsset: a.isEffectiveAsset,
+              status: a.status,
+              currency: a.currency,
+            ),
+        ], RateTable({'CNY': '1'}));
+        expect(overview0.totalAsset, BigInt.from(1000000));
+        expect(overview0.netAsset, BigInt.from(1000000));
+
+        // Monthly income/expense stays strictly 0
+        final recs0 = await db.select(db.records).get();
+        final stats0 = aggregateIncomeExpense(recs0.map(statEntryOf));
+        expect(stats0.expense, BigInt.zero);
+        expect(stats0.income, BigInt.zero);
+        await assertZeroHealthIssues();
+
+        // Partial refund 500.00 without converting diff to expense -> stays active (1500.00 remaining)
+        await debtService.settleDeposit(
+          commandId: cmd(),
+          debtId: depId,
+          refundPrincipal: m('500.00'),
+          operateDate: day2,
+          bookId: 1,
+          fundingAssetId: bank,
+          recordDiffAsExpense: false,
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(850000));
+        expect((await assetRow(depId)).status, AssetStatus.active);
+        expect((await assetRow(depId)).balanceMinor, BigInt.from(150000));
+        await assertZeroHealthIssues();
+
+        // Full refund of remaining 1500.00 -> bank back to 10000.00, deposit auto-settled
+        await debtService.settleDeposit(
+          commandId: cmd(),
+          debtId: depId,
+          refundPrincipal: m('1500.00'),
+          operateDate: day3,
+          bookId: 1,
+          fundingAssetId: bank,
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(1000000));
+        final settledDep = await assetRow(depId);
+        expect(settledDep.status, AssetStatus.settled);
+        expect(settledDep.balanceMinor, BigInt.zero);
+        expect(LoanInfo.parse(settledDep.loanInfo).isDeposit, isTrue);
+        await assertZeroHealthIssues();
+      },
+    );
+
+    test(
+      'partial refund + deduction (5000 -> refund 4800 + expense 200), full deduction (500 -> refund 0 + expense 500), reopen rollback, whole-delete cleanup, and batchDelete ded_rid stripping',
+      () async {
+        final bank = await createCash('工资卡', '10000.00');
+        final expCatId = await firstExpenseCategoryId();
+        const tCreate = 1700000000000;
+        const tSettle = 1703000000000;
+
+        // 1. Create 5000.00 rental deposit -> bank = 5000.00
+        final rentDepId = await debtService.createDebt(
+          commandId: cmd(),
+          subType: AssetType.debtLend,
+          name: '租房押金',
+          principal: m('5000.00'),
+          bookId: 1,
+          startDate: tCreate,
+          fundingAssetId: bank,
+          isDeposit: true,
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(500000));
+
+        // Validation: refund=0 without recordDiffAsExpense rejected; missing category rejected
+        await expectLater(
+          debtService.settleDeposit(
+            commandId: cmd(),
+            debtId: rentDepId,
+            refundPrincipal: m('0.00'),
+            operateDate: tSettle,
+            bookId: 1,
+            recordDiffAsExpense: false,
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.validation,
+            ),
+          ),
+        );
+        await expectLater(
+          debtService.settleDeposit(
+            commandId: cmd(),
+            debtId: rentDepId,
+            refundPrincipal: m('4800.00'),
+            operateDate: tSettle,
+            bookId: 1,
+            fundingAssetId: bank,
+            recordDiffAsExpense: true,
+            expenseCategoryId: noRef,
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.validation,
+            ),
+          ),
+        );
+
+        // 2. Settle: refund 4800.00 to bank, record 200.00 difference as expense (excluded from budget)
+        final dedRecId = await debtService.settleDeposit(
+          commandId: 'idem-settle-rent',
+          debtId: rentDepId,
+          refundPrincipal: m('4800.00'),
+          operateDate: tSettle,
+          bookId: 1,
+          fundingAssetId: bank,
+          recordDiffAsExpense: true,
+          expenseCategoryId: expCatId,
+          expenseExcludeBudget: true,
+        );
+        // Idempotent replay returns identical deduction record ID without double-crediting bank
+        final dedRecIdReplay = await debtService.settleDeposit(
+          commandId: 'idem-settle-rent',
+          debtId: rentDepId,
+          refundPrincipal: m('4800.00'),
+          operateDate: tSettle,
+          bookId: 1,
+          fundingAssetId: bank,
+          recordDiffAsExpense: true,
+          expenseCategoryId: expCatId,
+          expenseExcludeBudget: true,
+        );
+        expect(dedRecIdReplay, dedRecId);
+
+        // Conservation invariant (P-02): Bank = 10000 - 5000 + 4800 = 9800.00 (NEVER double-deducted!)
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(980000));
+
+        final settledDep = await assetRow(rentDepId);
+        expect(settledDep.status, AssetStatus.settled);
+        expect(settledDep.balanceMinor, BigInt.zero);
+        final settledInfo = LoanInfo.parse(settledDep.loanInfo);
+        expect(settledInfo.isDeposit, isTrue);
+        expect(settledInfo.manualSettled, isTrue);
+        expect(settledInfo.settledSnapshotMinor, BigInt.from(20000));
+        expect(settledInfo.deductionRecordId, dedRecId);
+        expect(settledInfo.deductionMinor, BigInt.from(20000));
+
+        final dedRow = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(dedRecId))).getSingle();
+        expect(dedRow.type, RecordType.expense);
+        expect(dedRow.subType, RecordDirection.none);
+        expect(dedRow.assetId, noRef);
+        expect(dedRow.fromAssetId, noRef);
+        expect(dedRow.toAssetId, noRef);
+        expect(dedRow.recordCatId, expCatId);
+        expect(dedRow.moneyMinor, BigInt.from(20000));
+        expect(dedRow.excludeBudget, isTrue);
+        expect(dedRow.remark, '租房押金押金扣损');
+        expect(dedRow.recordTime, tSettle + 2);
+        expect(dedRow.extraInfo, isNull);
+
+        // Attach a tag to dedRow to verify tag_record cleanup on reopen/delete
+        final tagId = await catalog.createTag(commandId: cmd(), name: '租房扣款');
+        await db
+            .into(db.tagRecords)
+            .insert(
+              TagRecordsCompanion.insert(tagId: tagId, recordId: dedRecId),
+            );
+
+        final allRecs1 = await db.select(db.records).get();
+        final homeStats = aggregateIncomeExpense(
+          allRecs1.map(statEntryOf),
+          scope: StatScope.home,
+        );
+        final budgetStats = aggregateIncomeExpense(
+          allRecs1.map(statEntryOf),
+          scope: StatScope.budget,
+        );
+        expect(homeStats.expense, BigInt.from(20000));
+        expect(budgetStats.expense, BigInt.zero);
+        await assertZeroHealthIssues();
+
+        // 3. Reopen deposit -> physically deletes dedRecId + its tag_record, restores 200.00 remaining
+        await debtService.reopenDebt(commandId: cmd(), debtId: rentDepId);
+        expect(
+          await (db.select(
+            db.records,
+          )..where((t) => t.recordId.equals(dedRecId))).getSingleOrNull(),
+          isNull,
+        );
+        expect(
+          await (db.select(
+            db.tagRecords,
+          )..where((t) => t.recordId.equals(dedRecId))).get(),
+          isEmpty,
+        );
+        final reopenedDep = await assetRow(rentDepId);
+        expect(reopenedDep.status, AssetStatus.active);
+        expect(reopenedDep.balanceMinor, BigInt.from(20000));
+        final reopenedInfo = LoanInfo.parse(reopenedDep.loanInfo);
+        expect(reopenedInfo.isDeposit, isTrue);
+        expect(reopenedInfo.manualSettled, isFalse);
+        expect(reopenedInfo.deductionRecordId, isNull);
+        expect(reopenedInfo.deductionMinor, isNull);
+        // Bank remains 9800.00 (initial -5000 + earlier +4800 refund still live)
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(980000));
+        await assertZeroHealthIssues();
+
+        // 4. Full deduction of remaining 200.00 (`refund = 0`) -> settles with 200.00 expense, bank untouched at 9800.00
+        final fullDedRecId = await debtService.settleDeposit(
+          commandId: cmd(),
+          debtId: rentDepId,
+          refundPrincipal: m('0.00'),
+          operateDate: tSettle + 86400000,
+          bookId: 1,
+          recordDiffAsExpense: true,
+          expenseCategoryId: expCatId,
+          remark: '水电折旧全扣',
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(980000));
+        expect((await assetRow(rentDepId)).status, AssetStatus.settled);
+        final fullDedRow = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(fullDedRecId))).getSingle();
+        expect(fullDedRow.moneyMinor, BigInt.from(20000));
+        expect(fullDedRow.remark, '水电折旧全扣');
+        await db
+            .into(db.tagRecords)
+            .insert(
+              TagRecordsCompanion.insert(tagId: tagId, recordId: fullDedRecId),
+            );
+        await assertZeroHealthIssues();
+
+        // 5. Whole-deposit delete -> deletes {6, 8} + fullDedRecId + tag_record, bank returns to 10000.00!
+        await debtService.deleteDebt(commandId: cmd(), debtId: rentDepId);
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(1000000));
+        expect(
+          await (db.select(
+            db.records,
+          )..where((t) => t.recordId.equals(fullDedRecId))).getSingleOrNull(),
+          isNull,
+        );
+        expect(
+          await (db.select(
+            db.tagRecords,
+          )..where((t) => t.recordId.equals(fullDedRecId))).get(),
+          isEmpty,
+        );
+        await assertZeroHealthIssues();
+
+        // 6. Full 500.00 deduction from fresh deposit + user deletes expense via BatchRecordService.batchDelete
+        final gymDepId = await debtService.createDebt(
+          commandId: cmd(),
+          subType: AssetType.debtLend,
+          name: '健身柜押金',
+          principal: m('500.00'),
+          bookId: 1,
+          startDate: tCreate,
+          fundingAssetId: bank,
+          isDeposit: true,
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(950000));
+        final gymDedId = await debtService.settleDeposit(
+          commandId: cmd(),
+          debtId: gymDepId,
+          refundPrincipal: m('0.00'),
+          operateDate: tSettle,
+          bookId: 1,
+          recordDiffAsExpense: true,
+          expenseCategoryId: expCatId,
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(950000));
+
+        final batchService = BatchRecordService(db);
+        await batchService.batchDelete(commandId: cmd(), recordIds: [gymDedId]);
+        // Deposit stays settled (`s: true`), while dangling `ded_rid` & `ded_m` are stripped!
+        final gymAfterBatchDel = await assetRow(gymDepId);
+        expect(gymAfterBatchDel.status, AssetStatus.settled);
+        expect(gymAfterBatchDel.balanceMinor, BigInt.zero);
+        final gymInfoAfter = LoanInfo.parse(gymAfterBatchDel.loanInfo);
+        expect(gymInfoAfter.isDeposit, isTrue);
+        expect(gymInfoAfter.manualSettled, isTrue);
+        expect(gymInfoAfter.deductionRecordId, isNull);
+        expect(gymInfoAfter.deductionMinor, isNull);
+        await assertZeroHealthIssues();
+
+        // 7. Single-bill deletion via LedgerService.deleteRecord also strips ded_rid & ded_m while keeping deposit settled
+        final keyDepId = await debtService.createDebt(
+          commandId: cmd(),
+          subType: AssetType.debtLend,
+          name: '门禁卡押金',
+          principal: m('100.00'),
+          bookId: 1,
+          startDate: tCreate,
+          fundingAssetId: bank,
+          isDeposit: true,
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(940000));
+        final keyDedId = await debtService.settleDeposit(
+          commandId: cmd(),
+          debtId: keyDepId,
+          refundPrincipal: m('60.00'),
+          operateDate: tSettle,
+          bookId: 1,
+          fundingAssetId: bank,
+          recordDiffAsExpense: true,
+          expenseCategoryId: expCatId,
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(946000));
+        expect(
+          LoanInfo.parse((await assetRow(keyDepId)).loanInfo).deductionRecordId,
+          keyDedId,
+        );
+
+        await ledger.deleteRecord(commandId: cmd(), recordId: keyDedId);
+        final keyAfterSingleDel = await assetRow(keyDepId);
+        expect(keyAfterSingleDel.status, AssetStatus.settled);
+        expect(keyAfterSingleDel.balanceMinor, BigInt.zero);
+        final keyInfoAfter = LoanInfo.parse(keyAfterSingleDel.loanInfo);
+        expect(keyInfoAfter.isDeposit, isTrue);
+        expect(keyInfoAfter.manualSettled, isTrue);
+        expect(keyInfoAfter.deductionRecordId, isNull);
+        expect(keyInfoAfter.deductionMinor, isNull);
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(946000));
+        await assertZeroHealthIssues();
+      },
+    );
+
+    test(
+      'foreign-currency USD deposit deduction converts diff via RateTable + billSnapshot and passes evaluateDataHealth',
+      () async {
+        await currencyService.saveCurrency(
+          commandId: cmd(),
+          code: 'USD',
+          name: '美元',
+          symbol: r'$',
+          price: '8', // 1 USD = 8 CNY
+        );
+        final usdWallet = await createCash('美元账户', '500.00', currency: 'USD');
+        final expCatId = await firstExpenseCategoryId();
+
+        // Pay 100.00 USD deposit -> usdWallet = 400.00 USD
+        final usdDepId = await debtService.createDebt(
+          commandId: cmd(),
+          subType: AssetType.debtLend,
+          name: '海外公寓押金',
+          principal: m('100.00', 'USD'),
+          bookId: 1,
+          startDate: 1700000000000,
+          fundingAssetId: usdWallet,
+          currency: 'USD',
+          isDeposit: true,
+        );
+        expect((await assetRow(usdWallet)).balanceMinor, BigInt.from(40000));
+
+        // Refund 80.00 USD to usdWallet (400 + 80 = 480 USD), deduct 20.00 USD (= 160.00 CNY) as expense
+        final usdDedRecId = await debtService.settleDeposit(
+          commandId: cmd(),
+          debtId: usdDepId,
+          refundPrincipal: m('80.00', 'USD'),
+          operateDate: 1703000000000,
+          bookId: 1,
+          fundingAssetId: usdWallet,
+          recordDiffAsExpense: true,
+          expenseCategoryId: expCatId,
+        );
+
+        expect((await assetRow(usdWallet)).balanceMinor, BigInt.from(48000));
+        final usdDepRow = await assetRow(usdDepId);
+        expect(usdDepRow.status, AssetStatus.settled);
+        expect(usdDepRow.balanceMinor, BigInt.zero);
+        final usdInfo = LoanInfo.parse(usdDepRow.loanInfo);
+        expect(usdInfo.deductionMinor, BigInt.from(2000)); // 20.00 USD
+        expect(usdInfo.deductionRecordId, usdDedRecId);
+
+        final dedRec = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(usdDedRecId))).getSingle();
+        expect(dedRec.type, RecordType.expense);
+        expect(dedRec.assetId, noRef);
+        expect(dedRec.moneyMinor, BigInt.from(16000)); // 160.00 CNY in base
+        final snap = RecordExtra.parse(dedRec.extraInfo).currency!;
+        expect(snap.sourceCode, 'USD');
+        expect(snap.sourceGross, BigInt.from(2000));
+        expect(snap.assetCode, 'CNY');
+        expect(snap.assetNet, BigInt.from(16000));
+        expect(snap.baseCode, 'CNY');
+        expect(snap.baseAmount, BigInt.from(16000));
+
+        final allRecs = await db.select(db.records).get();
+        final stats = aggregateIncomeExpense(allRecs.map(statEntryOf));
+        expect(stats.expense, BigInt.from(16000));
+        await assertZeroHealthIssues();
+      },
+    );
+
+    test(
+      'reopenDebt and deleteDebt cascade linked refund and reimbursement children of deposit deduction record, restoring account balance and passing evaluateDataHealth 0/0',
+      () async {
+        final bank = await createCash('报销收款卡', '10000.00');
+        final expCatId = await firstExpenseCategoryId();
+        const tCreate = 1700000000000;
+        const tSettle = 1703000000000;
+
+        // 1. Create 5000.00 deposit (bank -> 5000.00), settle with 4800.00 refund + 200.00 deduction (bank -> 9800.00)
+        final depId = await debtService.createDebt(
+          commandId: cmd(),
+          subType: AssetType.debtLend,
+          name: '差旅酒店押金',
+          principal: m('5000.00'),
+          bookId: 1,
+          startDate: tCreate,
+          fundingAssetId: bank,
+          isDeposit: true,
+        );
+        final dedId1 = await debtService.settleDeposit(
+          commandId: cmd(),
+          debtId: depId,
+          refundPrincipal: m('4800.00'),
+          operateDate: tSettle,
+          bookId: 1,
+          fundingAssetId: bank,
+          recordDiffAsExpense: true,
+          expenseCategoryId: expCatId,
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(980000));
+
+        // User marks deduction bill as reimbursable (still no funding account) and records 150.00 reimbursement into bank (-> 9950.00)
+        await ledger.saveRecord(
+          commandId: cmd(),
+          recordId: dedId1,
+          draft: RecordDraft(
+            type: RecordType.reimbursable,
+            money: m('200.00'),
+            bookId: 1,
+            recordTime: tSettle + 2,
+            categoryId: expCatId,
+            assetId: noRef,
+            fromAssetId: noRef,
+            remark: '差旅押金扣损报销',
+          ),
+        );
+        final reimbChildId = await ledger.addReimbursement(
+          commandId: cmd(),
+          originId: dedId1,
+          amount: m('150.00'),
+          assetId: bank,
+          recordTime: tSettle + 1000,
+        );
+        final tagId = await catalog.createTag(commandId: cmd(), name: '报销标签');
+        await db
+            .into(db.tagRecords)
+            .insert(
+              TagRecordsCompanion.insert(tagId: tagId, recordId: reimbChildId),
+            );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(995000));
+        await assertZeroHealthIssues();
+
+        // Reopen deposit -> deletes BOTH dedId1 AND reimbChildId (+ tag_record), restoring bank to 9800.00!
+        await debtService.reopenDebt(commandId: cmd(), debtId: depId);
+        expect(
+          await (db.select(
+            db.records,
+          )..where((t) => t.recordId.equals(dedId1))).getSingleOrNull(),
+          isNull,
+        );
+        expect(
+          await (db.select(
+            db.records,
+          )..where((t) => t.recordId.equals(reimbChildId))).getSingleOrNull(),
+          isNull,
+        );
+        expect(
+          await (db.select(
+            db.tagRecords,
+          )..where((t) => t.recordId.equals(reimbChildId))).get(),
+          isEmpty,
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(980000));
+        expect((await assetRow(depId)).status, AssetStatus.active);
+        expect((await assetRow(depId)).balanceMinor, BigInt.from(20000));
+        await assertZeroHealthIssues();
+
+        // 2. Re-settle remaining 200.00 (`refund = 0`), keep type = RecordType.expense (0),
+        //    attach BOTH a refund child (+40.00) and a reimbursement child (+60.00) -> bank = 9900.00,
+        //    then deleteDebt -> reverses everything cleanly back to initial 10000.00!
+        final dedId2 = await debtService.settleDeposit(
+          commandId: cmd(),
+          debtId: depId,
+          refundPrincipal: m('0.00'),
+          operateDate: tSettle + 86400000,
+          bookId: 1,
+          recordDiffAsExpense: true,
+          expenseCategoryId: expCatId,
+        );
+        final refundChildId = await ledger.addRefund(
+          commandId: cmd(),
+          originId: dedId2,
+          amount: m('40.00'),
+          assetId: bank,
+          recordTime: tSettle + 90000000,
+        );
+        const directReimbId = 'direct-reimb-child-60';
+        await db
+            .into(db.records)
+            .insert(
+              RecordsCompanion.insert(
+                recordId: directReimbId,
+                type: RecordType.reimburseReceipt,
+                subType: const Value(RecordDirection.income),
+                moneyMinor: BigInt.from(6000),
+                recordTime: tSettle + 90001000,
+                recordCatId: Value(expCatId),
+                assetId: Value(bank),
+                accountBookId: 1,
+                relInfo: Value(
+                  (RecordRelations()
+                        ..reimbursements = BillLinks(originId: dedId2))
+                      .encode(),
+                ),
+                createDate: Value(tSettle + 90001000),
+              ),
+            );
+        await (db.update(db.assets)..where((t) => t.id.equals(bank))).write(
+          AssetsCompanion(balanceMinor: Value(BigInt.from(990000))),
+        );
+        final dedRow2 = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(dedId2))).getSingle();
+        final updatedRel2 = RecordRelations.parse(dedRow2.relInfo)
+          ..reimbursements = BillLinks(
+            children: [
+              LinkedBill(billId: directReimbId, amount: BigInt.from(6000)),
+            ],
+          );
+        await (db.update(db.records)..where((t) => t.recordId.equals(dedId2)))
+            .write(RecordsCompanion(relInfo: Value(updatedRel2.encode())));
+        await assertZeroHealthIssues();
+
+        await debtService.deleteDebt(commandId: cmd(), debtId: depId);
+        expect(
+          await (db.select(db.records)..where(
+                (t) => t.recordId.isIn([dedId2, refundChildId, directReimbId]),
+              ))
+              .get(),
+          isEmpty,
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(1000000));
+        await assertZeroHealthIssues();
+      },
+    );
   });
 }

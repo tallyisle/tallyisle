@@ -39,6 +39,13 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
   final _chargeCtrl = TextEditingController();
   final _ids = CommandIds();
 
+  final _nameFieldKey = GlobalKey();
+  final _principalFieldKey = GlobalKey();
+  final _periodsFieldKey = GlobalKey();
+  final _chargeFieldKey = GlobalKey();
+  final _assetFieldKey = GlobalKey();
+  final _startDateFieldKey = GlobalKey();
+
   int _bookId = 1;
   bool _bookInitialized = false;
   int _catId = noRef;
@@ -66,6 +73,12 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
   bool _loadingEdit = false;
   bool _busy = false;
   String? _error;
+  String? _nameError;
+  String? _principalError;
+  String? _periodsError;
+  String? _chargeError;
+  String? _assetError;
+  String? _startDateError;
 
   bool get _isEditing => widget.installmentId != null;
 
@@ -181,13 +194,103 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
     if (picked == null || !mounted) return;
     setState(() {
       _startDate = DateTime(picked.year, picked.month, picked.day);
+      _startDateError = null;
+      _error = null;
     });
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
+    String? nameErr;
+    String? principalErr;
+    String? periodsErr;
+    String? chargeErr;
+    String? assetErr;
+    String? startDateErr;
+    String? firstBanner;
+    final errorKeys = <GlobalKey>[];
+
+    final trimmedName = _nameCtrl.text.trim();
+    if (trimmedName.isEmpty || trimmedName.length > 50) {
+      nameErr = '须为 1–50 字';
+      firstBanner ??= '分期名称须为 1–50 字';
+      errorKeys.add(_nameFieldKey);
+    }
+
+    if (!_isEditing) {
+      try {
+        final parsedPrincipal = parseAmount(_principalCtrl.text);
+        if (parsedPrincipal.storageMinor <= BigInt.zero) {
+          principalErr = '须大于 0';
+          firstBanner ??= '分期总本金须大于 0';
+          errorKeys.add(_principalFieldKey);
+        }
+      } on Failure catch (f) {
+        principalErr = f.message;
+        firstBanner ??= f.message;
+        errorKeys.add(_principalFieldKey);
+      }
+
+      final parsedPeriods = int.tryParse(_periodsCtrl.text.trim()) ?? 0;
+      if (parsedPeriods < 1 || parsedPeriods > 360) {
+        periodsErr = '须为 1–360 期';
+        firstBanner ??= '分期期数须在 1–360 期之间';
+        errorKeys.add(_periodsFieldKey);
+      }
+
+      try {
+        final parsedCharge = parseAmount(_chargeCtrl.text);
+        if (parsedCharge.storageMinor < BigInt.zero) {
+          chargeErr = '不能为负数';
+          firstBanner ??= '分期手续费不能为负数';
+          errorKeys.add(_chargeFieldKey);
+        }
+      } on Failure catch (f) {
+        chargeErr = f.message;
+        firstBanner ??= f.message;
+        errorKeys.add(_chargeFieldKey);
+      }
+
+      if (_assetId == noRef) {
+        assetErr = '请先选择扣款账户';
+        firstBanner ??= '请选择扣款账户';
+        errorKeys.add(_assetFieldKey);
+      }
+
+      if (_startDate == null) {
+        startDateErr = '请先选择首期入账日期';
+        firstBanner ??= '请选择首期入账日期';
+        errorKeys.add(_startDateFieldKey);
+      }
+    }
+
+    if (firstBanner != null) {
+      setState(() {
+        _nameError = nameErr;
+        _principalError = principalErr;
+        _periodsError = periodsErr;
+        _chargeError = chargeErr;
+        _assetError = assetErr;
+        _startDateError = startDateErr;
+        _error = firstBanner;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          scrollToFirstFormError(errorKeys);
+        }
+      });
+      return;
+    }
+
     setState(() {
       _busy = true;
       _error = null;
+      _nameError = null;
+      _principalError = null;
+      _periodsError = null;
+      _chargeError = null;
+      _assetError = null;
+      _startDateError = null;
     });
     try {
       final service = await ref.read(installmentServiceProvider.future);
@@ -389,20 +492,14 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
             title: Text(_isEditing ? '编辑分期信息' : '新建分期'),
             actions: buildModalAppBarActions(context, isModal: isPopupModal),
           ),
-          bottomNavigationBar: SafeArea(
-            child: Padding(
-              padding: isDesktop
-                  ? const EdgeInsets.fromLTRB(20, 8, 20, 14)
-                  : const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              child: FilledButton(
-                key: const Key('save_installment_button'),
-                onPressed:
-                    _busy || _loadingEdit || (_isEditing && _editingRow == null)
-                    ? null
-                    : _submit,
-                child: Text(_busy ? '保存中…' : '保存'),
-              ),
-            ),
+          bottomNavigationBar: TallyEditorBottomBar(
+            isDesktop: isDesktop,
+            onSave: _submit,
+            busy: _busy,
+            enabled: !_loadingEdit && (!_isEditing || _editingRow != null),
+            saveButtonKey: const Key('save_installment_button'),
+            errorText: _error,
+            errorKey: const Key('installment_editor_error'),
           ),
           body: _loadingEdit
               ? const Loading()
@@ -414,40 +511,30 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
                           ? const EdgeInsets.fromLTRB(16, 12, 16, 16)
                           : const EdgeInsets.all(16),
                       children: [
-                        if (_error != null) ...[
-                          Card(
-                            elevation: 0,
-                            surfaceTintColor: Colors.transparent,
-                            clipBehavior: Clip.antiAlias,
-                            color: Theme.of(context).colorScheme.errorContainer,
-                            shape: _tonalCardShape,
-                            margin: EdgeInsets.zero,
-                            child: Padding(
-                              padding: const EdgeInsets.all(12),
-                              child: Text(
-                                _error!,
-                                style: TextStyle(
-                                  color: Theme.of(
-                                    context,
-                                  ).colorScheme.onErrorContainer,
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                        ],
                         TallyFormCard(
                           title: '基本信息',
                           spacing: 12,
                           children: [
-                            TextField(
-                              key: const Key('installment_name_input'),
-                              controller: _nameCtrl,
-                              enabled: !_busy,
-                              maxLength: 50,
-                              decoration: const InputDecoration(
-                                labelText: '分期名称',
-                                hintText: '例如：笔记本电脑、账单分期',
+                            KeyedSubtree(
+                              key: _nameFieldKey,
+                              child: TextField(
+                                key: const Key('installment_name_input'),
+                                controller: _nameCtrl,
+                                enabled: !_busy,
+                                maxLength: 50,
+                                onChanged: (_) {
+                                  if (_nameError != null || _error != null) {
+                                    setState(() {
+                                      _nameError = null;
+                                      _error = null;
+                                    });
+                                  }
+                                },
+                                decoration: InputDecoration(
+                                  labelText: '分期名称',
+                                  hintText: '例如：笔记本电脑、账单分期',
+                                  errorText: _nameError,
+                                ),
                               ),
                             ),
                             if (!_isEditing) ...[
@@ -456,60 +543,82 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
                                 children: [
                                   Expanded(
                                     flex: 3,
-                                    child: TextField(
-                                      key: const Key(
-                                        'installment_principal_input',
-                                      ),
-                                      controller: _principalCtrl,
-                                      enabled: !_busy,
-                                      keyboardType:
-                                          const TextInputType.numberWithOptions(
-                                            decimal: true,
-                                          ),
-                                      inputFormatters: amountInputFormatters,
-                                      onChanged: (_) => setState(() {}),
-                                      decoration: InputDecoration(
-                                        labelText: '分期总本金',
-                                        prefixText: currInputPrefix,
+                                    child: KeyedSubtree(
+                                      key: _principalFieldKey,
+                                      child: TextField(
+                                        key: const Key(
+                                          'installment_principal_input',
+                                        ),
+                                        controller: _principalCtrl,
+                                        enabled: !_busy,
+                                        keyboardType:
+                                            const TextInputType.numberWithOptions(
+                                              decimal: true,
+                                            ),
+                                        inputFormatters: amountInputFormatters,
+                                        onChanged: (_) => setState(() {
+                                          _principalError = null;
+                                          _error = null;
+                                        }),
+                                        decoration: InputDecoration(
+                                          labelText: '分期总本金',
+                                          prefixText: currInputPrefix,
+                                          errorText: _principalError,
+                                        ),
                                       ),
                                     ),
                                   ),
                                   const SizedBox(width: 12),
                                   Expanded(
                                     flex: 2,
-                                    child: TextField(
-                                      key: const Key(
-                                        'installment_periods_input',
-                                      ),
-                                      controller: _periodsCtrl,
-                                      enabled: !_busy,
-                                      keyboardType: TextInputType.number,
-                                      inputFormatters: [
-                                        FilteringTextInputFormatter.digitsOnly,
-                                      ],
-                                      onChanged: (_) => setState(() {}),
-                                      decoration: const InputDecoration(
-                                        labelText: '分期期数',
-                                        suffixText: '期',
+                                    child: KeyedSubtree(
+                                      key: _periodsFieldKey,
+                                      child: TextField(
+                                        key: const Key(
+                                          'installment_periods_input',
+                                        ),
+                                        controller: _periodsCtrl,
+                                        enabled: !_busy,
+                                        keyboardType: TextInputType.number,
+                                        inputFormatters: [
+                                          FilteringTextInputFormatter
+                                              .digitsOnly,
+                                        ],
+                                        onChanged: (_) => setState(() {
+                                          _periodsError = null;
+                                          _error = null;
+                                        }),
+                                        decoration: InputDecoration(
+                                          labelText: '分期期数',
+                                          suffixText: '期',
+                                          errorText: _periodsError,
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ],
                               ),
-                              TextField(
-                                key: const Key('installment_charge_input'),
-                                controller: _chargeCtrl,
-                                enabled: !_busy,
-                                keyboardType:
-                                    const TextInputType.numberWithOptions(
-                                      decimal: true,
-                                    ),
-                                inputFormatters: amountInputFormatters,
-                                onChanged: (_) => setState(() {}),
-                                decoration: InputDecoration(
-                                  labelText: '总手续费（选填）',
-                                  hintText: '0.00',
-                                  prefixText: currInputPrefix,
+                              KeyedSubtree(
+                                key: _chargeFieldKey,
+                                child: TextField(
+                                  key: const Key('installment_charge_input'),
+                                  controller: _chargeCtrl,
+                                  enabled: !_busy,
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                  inputFormatters: amountInputFormatters,
+                                  onChanged: (_) => setState(() {
+                                    _chargeError = null;
+                                    _error = null;
+                                  }),
+                                  decoration: InputDecoration(
+                                    labelText: '总手续费（选填）',
+                                    hintText: '0.00',
+                                    prefixText: currInputPrefix,
+                                    errorText: _chargeError,
+                                  ),
                                 ),
                               ),
                             ],
@@ -589,33 +698,46 @@ class _InstallmentEditorPageState extends ConsumerState<InstallmentEditorPage> {
                                 onChanged: (v) =>
                                     setState(() => _remainderIn = v),
                               ),
-                              TallyAccountSelectField(
-                                key: const Key('installment_asset_dropdown'),
-                                label: '扣款账户',
-                                assets: usableAssets,
-                                value: usableAssets.any((a) => a.id == _assetId)
-                                    ? _assetId
-                                    : null,
-                                allowNone: false,
-                                noneLabel: usableAssets.isEmpty
-                                    ? '暂无可用扣款账户'
-                                    : '请选择扣款账户',
-                                enabled: !_busy && usableAssets.isNotEmpty,
-                                onChanged: (v) {
-                                  if (v != null) {
-                                    setState(() => _assetId = v);
-                                  }
-                                },
+                              KeyedSubtree(
+                                key: _assetFieldKey,
+                                child: TallyAccountSelectField(
+                                  key: const Key('installment_asset_dropdown'),
+                                  label: '扣款账户',
+                                  errorText: _assetError,
+                                  assets: usableAssets,
+                                  value:
+                                      usableAssets.any((a) => a.id == _assetId)
+                                      ? _assetId
+                                      : null,
+                                  allowNone: false,
+                                  noneLabel: usableAssets.isEmpty
+                                      ? '暂无可用扣款账户'
+                                      : '请选择扣款账户',
+                                  enabled: !_busy && usableAssets.isNotEmpty,
+                                  onChanged: (v) {
+                                    if (v != null) {
+                                      setState(() {
+                                        _assetId = v;
+                                        _assetError = null;
+                                        _error = null;
+                                      });
+                                    }
+                                  },
+                                ),
                               ),
-                              TallyDateFormField(
-                                key: const Key('installment_start_date_tile'),
-                                label: '首期入账日期',
-                                valueText: _startDate == null
-                                    ? null
-                                    : formatDate(_startDate!),
-                                placeholder: '请选择首期入账日期',
-                                enabled: !_busy,
-                                onTap: _pickStartDate,
+                              KeyedSubtree(
+                                key: _startDateFieldKey,
+                                child: TallyDateFormField(
+                                  key: const Key('installment_start_date_tile'),
+                                  label: '首期入账日期',
+                                  valueText: _startDate == null
+                                      ? null
+                                      : formatDate(_startDate!),
+                                  placeholder: '请选择首期入账日期',
+                                  errorText: _startDateError,
+                                  enabled: !_busy,
+                                  onTap: _pickStartDate,
+                                ),
                               ),
                               if (_startDate != null &&
                                   !_startDate!.isAfter(_todayLocal()))

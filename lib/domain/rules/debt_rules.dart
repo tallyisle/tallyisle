@@ -47,6 +47,13 @@ int principalRecordTimestamp(int operateDateMs) =>
 int interestRecordTimestamp(int operateDateMs) =>
     operateDateMs + debtInterestOffsetMs;
 
+/// Deposit deduction expense record `type = 0` is stamped at `operateDate + 2ms`
+/// so it sorts strictly above any paired `+1ms` partial refund record (`type = 8`).
+const int depositDeductionOffsetMs = 2;
+
+int depositDeductionRecordTimestamp(int operateDateMs) =>
+    operateDateMs + depositDeductionOffsetMs;
+
 BigInt? _parseMinorField(Object? value) {
   if (value == null) return null;
   if (value is String) {
@@ -137,8 +144,18 @@ final class LoanInfo {
     this.settledAtMs,
     this.positionsUpdatedAtMs,
     this.currencyPositions = const [],
+    this.isDeposit = false,
+    String? deductionRecordId,
+    BigInt? deductionMinor,
     Map<String, Object?>? preservedRaw,
   }) : totalDebtMoneyMinor = totalDebtMoneyMinor ?? BigInt.zero,
+       deductionRecordId =
+           (deductionRecordId == null || deductionRecordId.trim().isEmpty)
+           ? null
+           : deductionRecordId.trim(),
+       deductionMinor = (deductionMinor != null && deductionMinor > BigInt.zero)
+           ? deductionMinor
+           : null,
        _preservedRaw = {...?preservedRaw};
 
   final int schemaVersion; // sv
@@ -151,7 +168,12 @@ final class LoanInfo {
   final int? settledAtMs; // sa
   final int? positionsUpdatedAtMs; // pua
   final List<LoanCurrencyPosition> currencyPositions; // cp
+  final bool isDeposit; // dep (written only when true)
+  final String? deductionRecordId; // ded_rid (omitted when null/empty)
+  final BigInt? deductionMinor; // ded_m (minor string, omitted when null/<=0)
   final Map<String, Object?> _preservedRaw;
+
+  static LoanInfo fromRaw(String? text) => parse(text);
 
   static LoanInfo parse(String? text) {
     if (text == null || text.trim().isEmpty) {
@@ -184,6 +206,20 @@ final class LoanInfo {
     } else {
       throw _corruptLoanInfo;
     }
+    final rawDedRid = decoded['ded_rid'];
+    final String? dedRid;
+    if (rawDedRid == null) {
+      dedRid = null;
+    } else if (rawDedRid is String) {
+      final trimmed = rawDedRid.trim();
+      dedRid = trimmed.isEmpty ? null : trimmed;
+    } else {
+      throw _corruptLoanInfo;
+    }
+    final rawDedMinor = _parseMinorField(decoded['ded_m']);
+    if (rawDedMinor != null && rawDedMinor < BigInt.zero) {
+      throw _corruptLoanInfo;
+    }
 
     return LoanInfo(
       schemaVersion: _parseIntField(decoded['sv']) ?? 1,
@@ -197,6 +233,9 @@ final class LoanInfo {
       settledAtMs: _parseIntField(decoded['sa']),
       positionsUpdatedAtMs: _parseIntField(decoded['pua']),
       currencyPositions: positions,
+      isDeposit: _parseBoolField(decoded['dep']) ?? false,
+      deductionRecordId: dedRid,
+      deductionMinor: rawDedMinor,
       preservedRaw: decoded,
     );
   }
@@ -213,6 +252,12 @@ final class LoanInfo {
     int? settledAtMs,
     int? positionsUpdatedAtMs,
     List<LoanCurrencyPosition>? currencyPositions,
+    bool? isDeposit,
+    String? deductionRecordId,
+    bool clearDeductionRecordId = false,
+    BigInt? deductionMinor,
+    bool clearDeductionMinor = false,
+    bool clearDeduction = false,
   }) => LoanInfo(
     schemaVersion: schemaVersion ?? this.schemaVersion,
     startDate: startDate ?? this.startDate,
@@ -230,6 +275,13 @@ final class LoanInfo {
         : (settledAtMs ?? this.settledAtMs),
     positionsUpdatedAtMs: positionsUpdatedAtMs ?? this.positionsUpdatedAtMs,
     currencyPositions: currencyPositions ?? this.currencyPositions,
+    isDeposit: isDeposit ?? this.isDeposit,
+    deductionRecordId: (clearDeduction || clearDeductionRecordId)
+        ? null
+        : (deductionRecordId ?? this.deductionRecordId),
+    deductionMinor: (clearDeduction || clearDeductionMinor)
+        ? null
+        : (deductionMinor ?? this.deductionMinor),
     preservedRaw: _preservedRaw,
   );
 
@@ -261,10 +313,54 @@ final class LoanInfo {
     } else {
       out.remove('pua');
     }
+    if (isDeposit) {
+      out['dep'] = true;
+    } else {
+      out.remove('dep');
+    }
+    if (deductionRecordId != null && deductionRecordId!.isNotEmpty) {
+      out['ded_rid'] = deductionRecordId;
+    } else {
+      out.remove('ded_rid');
+    }
+    if (deductionMinor != null && deductionMinor! > BigInt.zero) {
+      out['ded_m'] = deductionMinor!.toString();
+    } else {
+      out.remove('ded_m');
+    }
     return out;
   }
 
   String encode() => jsonEncode(toJson());
+}
+
+/// Strips dangling `ded_rid` and `ded_m` from [rawLoanInfo] when its
+/// `deductionRecordId` matches any ID in [deletedRecordIds], while keeping
+/// `s: true` (`manualSettled`) and `sb` intact so deleting the deduction
+/// expense bill never unexpectedly reopens a settled deposit.
+///
+/// Returns the updated encoded JSON string when matched, or `null` if
+/// [rawLoanInfo] is null/empty, malformed, or unaffected.
+String? stripDeletedDeductionRecordsFromLoanInfoRaw(
+  String? rawLoanInfo,
+  Set<String> deletedRecordIds,
+) {
+  if (rawLoanInfo == null ||
+      rawLoanInfo.trim().isEmpty ||
+      deletedRecordIds.isEmpty) {
+    return null;
+  }
+  final LoanInfo info;
+  try {
+    info = LoanInfo.parse(rawLoanInfo);
+  } on Failure {
+    return null;
+  }
+  final dedRid = info.deductionRecordId;
+  if (dedRid == null || !deletedRecordIds.contains(dedRid)) {
+    return null;
+  }
+  return info.copyWith(clearDeduction: true).encode();
 }
 
 /// Direction and column routing for debt principal records `{5, 6, 7, 8}` (R2):
@@ -598,6 +694,13 @@ DebtRecomputeResult recomputeDebtPrincipal({
     settledAtMs: nextSettledAt,
     positionsUpdatedAtMs: nowMs ?? currentLoanInfo.positionsUpdatedAtMs,
     currencyPositions: positions,
+    isDeposit: currentLoanInfo.isDeposit,
+    deductionRecordId: lockedByManualSettle
+        ? currentLoanInfo.deductionRecordId
+        : null,
+    deductionMinor: lockedByManualSettle
+        ? currentLoanInfo.deductionMinor
+        : null,
     preservedRaw: currentLoanInfo.toJson(),
   );
 
@@ -769,7 +872,17 @@ DebtDetailMetrics computeDebtDetailMetrics({
   final total = info.totalDebtMoneyMinor > BigInt.zero
       ? info.totalDebtMoneyMinor
       : remaining;
-  final rawRepaid = total - remaining;
+  final BigInt settledUnreturned;
+  if (info.isDeposit && status == AssetStatus.settled) {
+    settledUnreturned =
+        info.deductionMinor ??
+        (info.manualSettled
+            ? (info.settledSnapshotMinor ?? BigInt.zero)
+            : BigInt.zero);
+  } else {
+    settledUnreturned = BigInt.zero;
+  }
+  final rawRepaid = total - remaining - settledUnreturned;
   final repaid = rawRepaid > BigInt.zero ? rawRepaid : BigInt.zero;
   final permille = computeDebtProgressPermille(
     status: status,

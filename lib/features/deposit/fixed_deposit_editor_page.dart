@@ -59,6 +59,13 @@ class _FixedDepositEditorPageState
   final _remarkCtrl = TextEditingController();
   final _ids = CommandIds();
 
+  final _hostAssetFieldKey = GlobalKey();
+  final _principalFieldKey = GlobalKey();
+  final _rateFieldKey = GlobalKey();
+  final _periodCountFieldKey = GlobalKey();
+  final _depositDateFieldKey = GlobalKey();
+  final _expectedIncomeFieldKey = GlobalKey();
+
   int _hostAssetId = noRef;
   int _fromAssetId = noRef;
   bool _updateAssetBalance = false;
@@ -79,6 +86,12 @@ class _FixedDepositEditorPageState
   bool _isSettled = false;
   bool _suppressAutoCalc = false;
   String? _error;
+  String? _hostAssetError;
+  String? _principalError;
+  String? _rateError;
+  String? _periodCountError;
+  String? _depositDateError;
+  String? _expectedIncomeError;
 
   bool get _editing => widget.assetId != null && widget.depositIndex != null;
 
@@ -235,6 +248,8 @@ class _FixedDepositEditorPageState
         current.second,
         current.millisecond,
       ).millisecondsSinceEpoch;
+      _depositDateError = null;
+      _error = null;
       _recalculateDerived();
     });
   }
@@ -269,9 +284,97 @@ class _FixedDepositEditorPageState
 
   Future<void> _save() async {
     if (_busy) return;
+    if (!(_editing && _isSettled)) {
+      String? hostErr;
+      String? principalErr;
+      String? rateErr;
+      String? periodCountErr;
+      String? depositDateErr;
+      String? expectedErr;
+      String? firstBanner;
+      final errorKeys = <GlobalKey>[];
+
+      if (_hostAssetId == noRef) {
+        hostErr = '请先选择宿主账户';
+        firstBanner ??= '请选择定存宿主账户';
+        errorKeys.add(_hostAssetFieldKey);
+      }
+
+      try {
+        final parsedPrincipal = parseAmount(_principalCtrl.text);
+        if (parsedPrincipal.units <= BigInt.zero) {
+          principalErr = '须大于 0';
+          firstBanner ??= '定存本金须大于 0';
+          errorKeys.add(_principalFieldKey);
+        }
+      } on Failure catch (f) {
+        principalErr = f.message;
+        firstBanner ??= f.message;
+        errorKeys.add(_principalFieldKey);
+      }
+
+      try {
+        percentToAnnualRate(_rateCtrl.text);
+      } on Failure catch (f) {
+        rateErr = f.message;
+        firstBanner ??= f.message;
+        errorKeys.add(_rateFieldKey);
+      }
+
+      final parsedCount = int.tryParse(_periodCountCtrl.text.trim());
+      if (parsedCount == null || parsedCount < 1) {
+        periodCountErr = '须为正整数';
+        firstBanner ??= '存期须为正整数';
+        errorKeys.add(_periodCountFieldKey);
+      }
+
+      if (_depositDateMs == null) {
+        depositDateErr = '请先选择存入日期';
+        firstBanner ??= '请选择存入日期';
+        errorKeys.add(_depositDateFieldKey);
+      }
+
+      try {
+        final parsedExpected = parseAmount(_expectedIncomeCtrl.text);
+        if (parsedExpected.isNegative) {
+          expectedErr = '不能为负数';
+          firstBanner ??= '预期收益不能为负数';
+          errorKeys.add(_expectedIncomeFieldKey);
+        }
+      } on Failure catch (f) {
+        expectedErr = f.message;
+        firstBanner ??= f.message;
+        errorKeys.add(_expectedIncomeFieldKey);
+      }
+
+      if (firstBanner != null) {
+        setState(() {
+          _hostAssetError = hostErr;
+          _principalError = principalErr;
+          _rateError = rateErr;
+          _periodCountError = periodCountErr;
+          _depositDateError = depositDateErr;
+          _expectedIncomeError = expectedErr;
+          _error = firstBanner;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            scrollToFirstFormError(errorKeys);
+          }
+        });
+        return;
+      }
+    }
+
     setState(() {
       _busy = true;
       _error = null;
+      _hostAssetError = null;
+      _principalError = null;
+      _rateError = null;
+      _periodCountError = null;
+      _depositDateError = null;
+      _expectedIncomeError = null;
     });
     try {
       final service = await ref.read(fixedDepositServiceProvider.future);
@@ -437,17 +540,14 @@ class _FixedDepositEditorPageState
             ),
             actions: buildModalAppBarActions(context, isModal: isPopupModal),
           ),
-          bottomNavigationBar: SafeArea(
-            child: Padding(
-              padding: isDesktop
-                  ? const EdgeInsets.fromLTRB(20, 8, 20, 14)
-                  : const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              child: FilledButton(
-                key: const Key('deposit_save_button'),
-                onPressed: _busy || _loading ? null : _save,
-                child: Text(_busy ? '保存中…' : '保存'),
-              ),
-            ),
+          bottomNavigationBar: TallyEditorBottomBar(
+            isDesktop: isDesktop,
+            onSave: _save,
+            busy: _busy,
+            enabled: !_loading,
+            saveButtonKey: const Key('deposit_save_button'),
+            errorText: _error,
+            errorKey: const Key('deposit_editor_error'),
           ),
           body: _loading
               ? const Loading()
@@ -477,28 +577,36 @@ class _FixedDepositEditorPageState
                             title: '存单信息',
                             spacing: 12,
                             children: [
-                              TallyAccountSelectField(
-                                key: const Key('deposit_host_asset_dropdown'),
-                                label: '定存宿主账户',
-                                assets: eligibleAssets,
-                                value: validHostAssetId == noRef
-                                    ? null
-                                    : validHostAssetId,
-                                allowNone: false,
-                                noneLabel: eligibleAssets.isEmpty
-                                    ? '暂无可用普通账户'
-                                    : '请选择定存宿主账户',
-                                enabled:
-                                    editableFinancials &&
-                                    !_editing &&
-                                    eligibleAssets.isNotEmpty,
-                                onChanged: (v) {
-                                  if (v == null) return;
-                                  setState(() {
-                                    _hostAssetId = v;
-                                    if (_fromAssetId == v) _fromAssetId = noRef;
-                                  });
-                                },
+                              KeyedSubtree(
+                                key: _hostAssetFieldKey,
+                                child: TallyAccountSelectField(
+                                  key: const Key('deposit_host_asset_dropdown'),
+                                  label: '定存宿主账户',
+                                  errorText: _hostAssetError,
+                                  assets: eligibleAssets,
+                                  value: validHostAssetId == noRef
+                                      ? null
+                                      : validHostAssetId,
+                                  allowNone: false,
+                                  noneLabel: eligibleAssets.isEmpty
+                                      ? '暂无可用普通账户'
+                                      : '请选择定存宿主账户',
+                                  enabled:
+                                      editableFinancials &&
+                                      !_editing &&
+                                      eligibleAssets.isNotEmpty,
+                                  onChanged: (v) {
+                                    if (v == null) return;
+                                    setState(() {
+                                      _hostAssetId = v;
+                                      _hostAssetError = null;
+                                      _error = null;
+                                      if (_fromAssetId == v) {
+                                        _fromAssetId = noRef;
+                                      }
+                                    });
+                                  },
+                                ),
                               ),
                               TallySelectField<String>(
                                 key: const Key('deposit_currency_dropdown'),
@@ -508,46 +616,84 @@ class _FixedDepositEditorPageState
                                 enabled: editableFinancials,
                                 onChanged: (v) => setState(() => _currency = v),
                               ),
-                              TextField(
-                                key: const Key('deposit_principal_input'),
-                                controller: _principalCtrl,
-                                enabled: editableFinancials,
-                                keyboardType:
-                                    const TextInputType.numberWithOptions(
-                                      decimal: true,
-                                    ),
-                                inputFormatters: amountInputFormatters,
-                                decoration: const InputDecoration(
-                                  labelText: '定存本金',
+                              KeyedSubtree(
+                                key: _principalFieldKey,
+                                child: TextField(
+                                  key: const Key('deposit_principal_input'),
+                                  controller: _principalCtrl,
+                                  enabled: editableFinancials,
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                  inputFormatters: amountInputFormatters,
+                                  onChanged: (_) {
+                                    if (_principalError != null ||
+                                        _error != null) {
+                                      setState(() {
+                                        _principalError = null;
+                                        _error = null;
+                                      });
+                                    }
+                                  },
+                                  decoration: InputDecoration(
+                                    labelText: '定存本金',
+                                    errorText: _principalError,
+                                  ),
                                 ),
                               ),
-                              TextField(
-                                key: const Key('deposit_rate_input'),
-                                controller: _rateCtrl,
-                                enabled: editableFinancials,
-                                keyboardType:
-                                    const TextInputType.numberWithOptions(
-                                      decimal: true,
-                                    ),
-                                inputFormatters: _rateInputFormatters,
-                                decoration: const InputDecoration(
-                                  labelText: '年化利率',
-                                  suffixText: '%',
+                              KeyedSubtree(
+                                key: _rateFieldKey,
+                                child: TextField(
+                                  key: const Key('deposit_rate_input'),
+                                  controller: _rateCtrl,
+                                  enabled: editableFinancials,
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                  inputFormatters: _rateInputFormatters,
+                                  onChanged: (_) {
+                                    if (_rateError != null || _error != null) {
+                                      setState(() {
+                                        _rateError = null;
+                                        _error = null;
+                                      });
+                                    }
+                                  },
+                                  decoration: InputDecoration(
+                                    labelText: '年化利率',
+                                    suffixText: '%',
+                                    errorText: _rateError,
+                                  ),
                                 ),
                               ),
                               Row(
                                 children: [
                                   Expanded(
-                                    child: TextField(
-                                      key: const Key(
-                                        'deposit_period_count_input',
-                                      ),
-                                      controller: _periodCountCtrl,
-                                      enabled: editableFinancials,
-                                      keyboardType: TextInputType.number,
-                                      inputFormatters: _intInputFormatters,
-                                      decoration: const InputDecoration(
-                                        labelText: '存期',
+                                    child: KeyedSubtree(
+                                      key: _periodCountFieldKey,
+                                      child: TextField(
+                                        key: const Key(
+                                          'deposit_period_count_input',
+                                        ),
+                                        controller: _periodCountCtrl,
+                                        enabled: editableFinancials,
+                                        keyboardType: TextInputType.number,
+                                        inputFormatters: _intInputFormatters,
+                                        onChanged: (_) {
+                                          if (_periodCountError != null ||
+                                              _error != null) {
+                                            setState(() {
+                                              _periodCountError = null;
+                                              _error = null;
+                                            });
+                                          }
+                                        },
+                                        decoration: InputDecoration(
+                                          labelText: '存期',
+                                          errorText: _periodCountError,
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -598,19 +744,23 @@ class _FixedDepositEditorPageState
                             title: '期限与预期收益',
                             spacing: 12,
                             children: [
-                              TallyDateFormField(
-                                key: const Key('deposit_date_tile'),
-                                label: '存入日期',
-                                valueText: _depositDateMs == null
-                                    ? null
-                                    : formatDate(
-                                        DateTime.fromMillisecondsSinceEpoch(
-                                          _depositDateMs!,
+                              KeyedSubtree(
+                                key: _depositDateFieldKey,
+                                child: TallyDateFormField(
+                                  key: const Key('deposit_date_tile'),
+                                  label: '存入日期',
+                                  valueText: _depositDateMs == null
+                                      ? null
+                                      : formatDate(
+                                          DateTime.fromMillisecondsSinceEpoch(
+                                            _depositDateMs!,
+                                          ),
                                         ),
-                                      ),
-                                placeholder: '请选择存入日期',
-                                enabled: editableFinancials,
-                                onTap: _pickDepositDate,
+                                  placeholder: '请选择存入日期',
+                                  errorText: _depositDateError,
+                                  enabled: editableFinancials,
+                                  onTap: _pickDepositDate,
+                                ),
                               ),
                               TallyDateFormField(
                                 key: const Key('deposit_due_date_tile'),
@@ -629,18 +779,33 @@ class _FixedDepositEditorPageState
                                 enabled: editableFinancials,
                                 onTap: _pickDueDate,
                               ),
-                              TextField(
-                                key: const Key('deposit_expected_income_input'),
-                                controller: _expectedIncomeCtrl,
-                                enabled: editableFinancials,
-                                keyboardType:
-                                    const TextInputType.numberWithOptions(
-                                      decimal: true,
-                                    ),
-                                inputFormatters: amountInputFormatters,
-                                decoration: const InputDecoration(
-                                  labelText: '预期总收益',
-                                  helperText: '按单利自动计算，支持手动修改覆盖',
+                              KeyedSubtree(
+                                key: _expectedIncomeFieldKey,
+                                child: TextField(
+                                  key: const Key(
+                                    'deposit_expected_income_input',
+                                  ),
+                                  controller: _expectedIncomeCtrl,
+                                  enabled: editableFinancials,
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                  inputFormatters: amountInputFormatters,
+                                  onChanged: (_) {
+                                    if (_expectedIncomeError != null ||
+                                        _error != null) {
+                                      setState(() {
+                                        _expectedIncomeError = null;
+                                        _error = null;
+                                      });
+                                    }
+                                  },
+                                  decoration: InputDecoration(
+                                    labelText: '预期总收益',
+                                    helperText: '按单利自动计算，支持手动修改覆盖',
+                                    errorText: _expectedIncomeError,
+                                  ),
                                 ),
                               ),
                               Column(
@@ -802,16 +967,6 @@ class _FixedDepositEditorPageState
                               ),
                             ],
                           ),
-                          if (_error != null) ...[
-                            const SizedBox(height: 12),
-                            Text(
-                              _error!,
-                              key: const Key('deposit_editor_error'),
-                              style: TextStyle(
-                                color: Theme.of(context).colorScheme.error,
-                              ),
-                            ),
-                          ],
                         ],
                       ),
                     ),

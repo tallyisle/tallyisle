@@ -605,8 +605,23 @@ void main() {
       );
       await _settle(tester);
 
-      // Shield is active; biometric unlock button is hidden on desktop
+      // Shield is active; biometric unlock button is shown on Windows when Windows Hello hardware is available
       expect(find.byKey(const Key('app_lock_overlay')), findsOneWidget);
+      expect(
+        find.byKey(const Key('app_lock_biometric_button')),
+        findsOneWidget,
+      );
+
+      // When Windows Hello hardware is unavailable (noHardware), the biometric button hides cleanly
+      bio.availability = const BiometricAvailability(
+        status: BiometricAvailabilityStatus.noHardware,
+        reason: '未检测到 Windows Hello 硬件',
+      );
+      final scopeContainer = ProviderScope.containerOf(
+        tester.element(find.byKey(const Key('app_lock_overlay'))),
+      );
+      scopeContainer.invalidate(biometricAvailabilityProvider);
+      await _settle(tester);
       expect(find.byKey(const Key('app_lock_biometric_button')), findsNothing);
 
       // Global shortcut Ctrl+F must NOT bypass lock screen
@@ -704,7 +719,7 @@ void main() {
       expect(reminderScheduler.requestPermissionCount, 1);
       expect(find.byKey(const Key('reminder_permission_banner')), findsNothing);
 
-      // 3. AppLockSettingsPage hides Android biometric switch
+      // 3. AppLockSettingsPage hides biometric switch when native hardware channel is unavailable
       await tester.pumpWidget(wrap(const AppLockSettingsPage()));
       await _settle(tester);
       expect(find.byKey(const Key('app_lock_biometric_switch')), findsNothing);

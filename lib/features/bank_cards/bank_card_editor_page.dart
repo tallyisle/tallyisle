@@ -53,6 +53,11 @@ class _BankCardEditorPageState extends ConsumerState<BankCardEditorPage> {
   final TextEditingController _remarkController = TextEditingController();
   final CommandIds _ids = CommandIds();
 
+  final _nameFieldKey = GlobalKey();
+  final _noFieldKey = GlobalKey();
+  final _ownerFieldKey = GlobalKey();
+  final _remarkFieldKey = GlobalKey();
+
   int _cardType = BankCardType.debit;
   String? _explicitColorHex;
   String? _manualIconKey;
@@ -60,6 +65,10 @@ class _BankCardEditorPageState extends ConsumerState<BankCardEditorPage> {
   bool _loading = true;
   bool _busy = false;
   String? _error;
+  String? _nameError;
+  String? _noError;
+  String? _ownerError;
+  String? _remarkError;
 
   bool get _editing => widget.cardId != null;
 
@@ -181,9 +190,69 @@ class _BankCardEditorPageState extends ConsumerState<BankCardEditorPage> {
 
   Future<void> _submit() async {
     if (_busy) return;
+
+    String? nameErr;
+    String? noErr;
+    String? ownerErr;
+    String? remarkErr;
+    String? firstBanner;
+    final errorKeys = <GlobalKey>[];
+
+    try {
+      normalizeBankCardName(_nameController.text);
+    } on Failure catch (f) {
+      nameErr = '须为 1–$maxBankCardNameLength 字';
+      firstBanner ??= f.message;
+      errorKeys.add(_nameFieldKey);
+    }
+
+    try {
+      normalizeBankCardNumber(_noController.text);
+    } on Failure catch (f) {
+      noErr = f.message;
+      firstBanner ??= f.message;
+      errorKeys.add(_noFieldKey);
+    }
+
+    try {
+      normalizeBankCardOwner(_ownerController.text);
+    } on Failure catch (f) {
+      ownerErr = f.message;
+      firstBanner ??= f.message;
+      errorKeys.add(_ownerFieldKey);
+    }
+
+    try {
+      normalizeBankCardRemark(_remarkController.text);
+    } on Failure catch (f) {
+      remarkErr = f.message;
+      firstBanner ??= f.message;
+      errorKeys.add(_remarkFieldKey);
+    }
+
+    if (firstBanner != null) {
+      setState(() {
+        _nameError = nameErr;
+        _noError = noErr;
+        _ownerError = ownerErr;
+        _remarkError = remarkErr;
+        _error = firstBanner;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          scrollToFirstFormError(errorKeys);
+        }
+      });
+      return;
+    }
+
     setState(() {
       _busy = true;
       _error = null;
+      _nameError = null;
+      _noError = null;
+      _ownerError = null;
+      _remarkError = null;
     });
     try {
       final encodedCardColor = _strictEncodedCardColorMeta();
@@ -239,17 +308,14 @@ class _BankCardEditorPageState extends ConsumerState<BankCardEditorPage> {
             title: Text(_editing ? '编辑银行卡' : '添加银行卡'),
             actions: buildModalAppBarActions(context, isModal: isPopupModal),
           ),
-          bottomNavigationBar: SafeArea(
-            child: Padding(
-              padding: isDesktop
-                  ? const EdgeInsets.fromLTRB(20, 8, 20, 14)
-                  : const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              child: FilledButton(
-                key: const Key('save_bank_card_button'),
-                onPressed: _busy || _loading ? null : _submit,
-                child: Text(_busy ? '保存中…' : '保存'),
-              ),
-            ),
+          bottomNavigationBar: TallyEditorBottomBar(
+            isDesktop: isDesktop,
+            onSave: _submit,
+            busy: _busy,
+            enabled: !_loading,
+            saveButtonKey: const Key('save_bank_card_button'),
+            errorText: _error,
+            errorKey: const Key('bank_card_form_error'),
           ),
           body: _loading
               ? const Loading()
@@ -308,14 +374,21 @@ class _BankCardEditorPageState extends ConsumerState<BankCardEditorPage> {
                                           setState(() => _cardType = s.first),
                               ),
                             ),
-                            TextField(
-                              key: const Key('bank_card_name_input'),
-                              controller: _nameController,
-                              enabled: !_busy,
-                              maxLength: maxBankCardNameLength,
-                              onChanged: (_) => setState(() {}),
-                              decoration: const InputDecoration(
-                                labelText: '银行与卡片名称（如：招商银行储蓄卡）',
+                            KeyedSubtree(
+                              key: _nameFieldKey,
+                              child: TextField(
+                                key: const Key('bank_card_name_input'),
+                                controller: _nameController,
+                                enabled: !_busy,
+                                maxLength: maxBankCardNameLength,
+                                onChanged: (_) => setState(() {
+                                  _nameError = null;
+                                  _error = null;
+                                }),
+                                decoration: InputDecoration(
+                                  labelText: '银行与卡片名称（如：招商银行储蓄卡）',
+                                  errorText: _nameError,
+                                ),
                               ),
                             ),
                             Builder(
@@ -420,20 +493,27 @@ class _BankCardEditorPageState extends ConsumerState<BankCardEditorPage> {
                                 );
                               },
                             ),
-                            TextField(
-                              key: const Key('bank_card_no_input'),
-                              controller: _noController,
-                              enabled: !_busy,
-                              keyboardType: TextInputType.number,
-                              inputFormatters: <TextInputFormatter>[
-                                FilteringTextInputFormatter.allow(
-                                  RegExp(r'[0-9\s\-]'),
+                            KeyedSubtree(
+                              key: _noFieldKey,
+                              child: TextField(
+                                key: const Key('bank_card_no_input'),
+                                controller: _noController,
+                                enabled: !_busy,
+                                keyboardType: TextInputType.number,
+                                inputFormatters: <TextInputFormatter>[
+                                  FilteringTextInputFormatter.allow(
+                                    RegExp(r'[0-9\s\-]'),
+                                  ),
+                                ],
+                                onChanged: (_) => setState(() {
+                                  _noError = null;
+                                  _error = null;
+                                }),
+                                decoration: InputDecoration(
+                                  labelText: '银行卡号',
+                                  hintText: '支持输入或粘贴带空格/连字符的卡号',
+                                  errorText: _noError,
                                 ),
-                              ],
-                              onChanged: (_) => setState(() {}),
-                              decoration: const InputDecoration(
-                                labelText: '银行卡号',
-                                hintText: '支持输入或粘贴带空格/连字符的卡号',
                               ),
                             ),
                             if (groupedPreview.isNotEmpty)
@@ -462,13 +542,25 @@ class _BankCardEditorPageState extends ConsumerState<BankCardEditorPage> {
                           title: '归属与备注',
                           spacing: 12,
                           children: [
-                            TextField(
-                              key: const Key('bank_card_owner_input'),
-                              controller: _ownerController,
-                              enabled: !_busy,
-                              maxLength: maxBankCardOwnerLength,
-                              decoration: const InputDecoration(
-                                labelText: '持卡人（可选）',
+                            KeyedSubtree(
+                              key: _ownerFieldKey,
+                              child: TextField(
+                                key: const Key('bank_card_owner_input'),
+                                controller: _ownerController,
+                                enabled: !_busy,
+                                maxLength: maxBankCardOwnerLength,
+                                onChanged: (_) {
+                                  if (_ownerError != null || _error != null) {
+                                    setState(() {
+                                      _ownerError = null;
+                                      _error = null;
+                                    });
+                                  }
+                                },
+                                decoration: InputDecoration(
+                                  labelText: '持卡人（可选）',
+                                  errorText: _ownerError,
+                                ),
                               ),
                             ),
                             TallySelectField<int>(
@@ -490,29 +582,30 @@ class _BankCardEditorPageState extends ConsumerState<BankCardEditorPage> {
                               onChanged: (v) =>
                                   setState(() => _cardAssetId = v),
                             ),
-                            TextField(
-                              key: const Key('bank_card_remark_input'),
-                              controller: _remarkController,
-                              enabled: !_busy,
-                              maxLength: maxBankCardRemarkLength,
-                              maxLines: 2,
-                              decoration: const InputDecoration(
-                                labelText: '开户支行 / 备注（可选）',
+                            KeyedSubtree(
+                              key: _remarkFieldKey,
+                              child: TextField(
+                                key: const Key('bank_card_remark_input'),
+                                controller: _remarkController,
+                                enabled: !_busy,
+                                maxLength: maxBankCardRemarkLength,
+                                maxLines: 2,
+                                onChanged: (_) {
+                                  if (_remarkError != null || _error != null) {
+                                    setState(() {
+                                      _remarkError = null;
+                                      _error = null;
+                                    });
+                                  }
+                                },
+                                decoration: InputDecoration(
+                                  labelText: '开户支行 / 备注（可选）',
+                                  errorText: _remarkError,
+                                ),
                               ),
                             ),
                           ],
                         ),
-                        if (_error != null)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 12),
-                            child: Text(
-                              _error!,
-                              key: const Key('bank_card_form_error'),
-                              style: TextStyle(
-                                color: Theme.of(context).colorScheme.error,
-                              ),
-                            ),
-                          ),
                       ],
                     ),
                   ),

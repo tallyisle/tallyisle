@@ -139,8 +139,8 @@ class DesktopAdaptiveScope extends InheritedWidget {
 ///
 /// - [isDesktop] identifies true desktop keyboard/mouse operating systems
 ///   (`Windows` / `Linux` / `macOS`, or test override), preserving touch
-///   `RecordKeypad`, drag-reorder, biometrics, home-screen widgets, offline OCR,
-///   and Android Accessibility auto-bill on all mobile/tablet targets.
+///   `RecordKeypad`, drag-reorder, home-screen widgets, offline OCR, and
+///   Android Accessibility auto-bill on all mobile/tablet targets.
 /// - [isTablet] and [useAdaptiveWorkspace] unlock responsive side navigation,
 ///   centered modal dialogs, and Master-Detail split panes on large-screen
 ///   `Android` / `iPadOS` / `HarmonyOS` tablets and unfolded foldables.
@@ -183,12 +183,6 @@ abstract final class DesktopAdaptive {
   /// Whether the active platform uses macOS modifier conventions (`⌘` / `⌥`).
   static bool isMacOS(BuildContext context) =>
       Theme.of(context).platform == TargetPlatform.macOS;
-
-  /// Whether OS biometric unlock is supported in the current UI context
-  /// (`Android`, `iOS` / `iPadOS`, `HarmonyOS`, and `macOS`; `false` on
-  /// `Windows`, `Linux`, and non-macOS desktop-override contexts).
-  static bool supportsPlatformBiometrics(BuildContext context) =>
-      !isDesktop(context) || isMacOS(context);
 
   /// Human-readable primary shortcut modifier label (`⌘` on macOS, `Ctrl` elsewhere).
   static String primaryModifierLabel(BuildContext context) =>

@@ -35,6 +35,13 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
   final _customTargetCtrl = TextEditingController();
   final _ids = CommandIds();
 
+  final _nameFieldKey = GlobalKey();
+  final _startDateFieldKey = GlobalKey();
+  final _endDateFieldKey = GlobalKey();
+  final _startMoneyFieldKey = GlobalKey();
+  final _incMoneyFieldKey = GlobalKey();
+  final _customTargetFieldKey = GlobalKey();
+
   int _planType = SavingsPlanType.incremental;
   int _cycleType = SavingsCycleType.daily;
   LocalCalendarDate? _startDate;
@@ -52,6 +59,12 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
   bool _loading = true;
   bool _busy = false;
   String? _error;
+  String? _nameError;
+  String? _startDateError;
+  String? _endDateError;
+  String? _startMoneyError;
+  String? _incMoneyError;
+  String? _customTargetError;
 
   bool get _editing => widget.planId != null;
 
@@ -130,6 +143,12 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
   void _applyTemplate(SavingsPlanTemplate tpl) {
     setState(() {
       _error = null;
+      _nameError = null;
+      _startDateError = null;
+      _endDateError = null;
+      _startMoneyError = null;
+      _incMoneyError = null;
+      _customTargetError = null;
       _nameCtrl.text = tpl.name;
       _planType = tpl.planType;
       _cycleType = tpl.cycleType;
@@ -211,13 +230,17 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
     if (picked == null || !mounted) return;
     setState(() {
       final selected = LocalCalendarDate.fromDateTime(picked);
+      _error = null;
       if (isStart) {
         _startDate = selected;
+        _startDateError = null;
         if (_endDate != null && _endDate! < selected) {
           _endDate = selected;
+          _endDateError = null;
         }
       } else {
         _endDate = selected;
+        _endDateError = null;
       }
     });
   }
@@ -241,19 +264,110 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
     required int bookId,
   }) async {
     if (_busy) return;
+
+    String? nameErr;
+    String? startDateErr;
+    String? endDateErr;
+    String? startMoneyErr;
+    String? incMoneyErr;
+    String? customTargetErr;
+    String? firstBanner;
+    final errorKeys = <GlobalKey>[];
+
+    final name = _nameCtrl.text.trim();
+    if (name.isEmpty) {
+      nameErr = '必填项';
+      firstBanner ??= '请输入计划名称';
+      errorKeys.add(_nameFieldKey);
+    }
+
+    final startDate = _startDate;
+    if (startDate == null) {
+      startDateErr = '必选项';
+      firstBanner ??= '请选择开始日期';
+    }
+
+    if (_planType == SavingsPlanType.free) {
+      try {
+        _parseRequiredMinor(_customTargetCtrl.text, '目标金额');
+      } on Failure catch (f) {
+        customTargetErr = '须大于 0';
+        firstBanner ??= f.message;
+        errorKeys.add(_customTargetFieldKey);
+      }
+      if (startDate == null) {
+        errorKeys.add(_startDateFieldKey);
+      }
+      if (_endDate != null && startDate != null && _endDate! < startDate) {
+        endDateErr = '不能早于开始日期';
+        firstBanner ??= '结束日期不能早于开始日期';
+        errorKeys.add(_endDateFieldKey);
+      }
+    } else {
+      if (startDate == null) {
+        errorKeys.add(_startDateFieldKey);
+      }
+      final endDate = _endDate;
+      if (endDate == null) {
+        endDateErr = '必选项';
+        firstBanner ??= '请选择结束日期';
+        errorKeys.add(_endDateFieldKey);
+      } else if (startDate != null && endDate < startDate) {
+        endDateErr = '不能早于开始日期';
+        firstBanner ??= '结束日期不能早于开始日期';
+        errorKeys.add(_endDateFieldKey);
+      }
+      try {
+        _parseRequiredMinor(
+          _startMoneyCtrl.text,
+          _planType == SavingsPlanType.incremental ? '起始金额' : '每期金额',
+        );
+      } on Failure catch (f) {
+        startMoneyErr = '须大于 0';
+        firstBanner ??= f.message;
+        errorKeys.add(_startMoneyFieldKey);
+      }
+      if (_planType == SavingsPlanType.incremental) {
+        try {
+          _parseRequiredMinor(_incMoneyCtrl.text, '每期递增金额');
+        } on Failure catch (f) {
+          incMoneyErr = '须大于 0';
+          firstBanner ??= f.message;
+          errorKeys.add(_incMoneyFieldKey);
+        }
+      }
+    }
+
+    if (firstBanner != null) {
+      setState(() {
+        _nameError = nameErr;
+        _startDateError = startDateErr;
+        _endDateError = endDateErr;
+        _startMoneyError = startMoneyErr;
+        _incMoneyError = incMoneyErr;
+        _customTargetError = customTargetErr;
+        _error = firstBanner;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          scrollToFirstFormError(errorKeys);
+        }
+      });
+      return;
+    }
+
     setState(() {
       _busy = true;
       _error = null;
+      _nameError = null;
+      _startDateError = null;
+      _endDateError = null;
+      _startMoneyError = null;
+      _incMoneyError = null;
+      _customTargetError = null;
     });
     try {
-      final name = _nameCtrl.text.trim();
-      if (name.isEmpty) {
-        throw const Failure(FailureCode.validation, '请输入计划名称');
-      }
-      final startDate = _startDate;
-      if (startDate == null) {
-        throw const Failure(FailureCode.validation, '请选择开始日期');
-      }
+      final resolvedStartDate = _startDate!;
 
       BigInt? startMinor;
       BigInt? incMinor;
@@ -264,19 +378,13 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
       if (_planType == SavingsPlanType.free) {
         cycleType = SavingsCycleType.free;
         customMinor = _parseRequiredMinor(_customTargetCtrl.text, '目标金额');
-        if (_endDate != null && _endDate! < startDate) {
+        if (_endDate != null && _endDate! < resolvedStartDate) {
           throw const Failure(FailureCode.validation, '结束日期不能早于开始日期');
         }
         endDateMs = _endDate != null ? _endDate!.startOfDayMs : noRef;
       } else {
         cycleType = _cycleType;
-        final endDate = _endDate;
-        if (endDate == null) {
-          throw const Failure(FailureCode.validation, '请选择结束日期');
-        }
-        if (endDate < startDate) {
-          throw const Failure(FailureCode.validation, '结束日期不能早于开始日期');
-        }
+        final endDate = _endDate!;
         endDateMs = endDate.startOfDayMs;
         startMinor = _parseRequiredMinor(
           _startMoneyCtrl.text,
@@ -293,7 +401,7 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
         remark: _remarkCtrl.text.trim(),
         planType: _planType,
         cycleType: cycleType,
-        startDateMs: startDate.startOfDayMs,
+        startDateMs: resolvedStartDate.startOfDayMs,
         endDateMs: endDateMs,
         startMoneyMinor: startMinor,
         incrementalMinor: incMinor,
@@ -412,23 +520,6 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
           ? const EdgeInsets.fromLTRB(20, 12, 20, 16)
           : const EdgeInsets.all(16),
       children: [
-        if (_error != null) ...[
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.errorContainer,
-              borderRadius: BorderRadius.circular(kTallyNestedRadius),
-            ),
-            child: Text(
-              _error!,
-              key: const Key('savings_editor_error'),
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onErrorContainer,
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-        ],
         if (!_editing) ...[
           TallyFormCard(
             title: '经典模板',
@@ -483,6 +574,12 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
                         ? null
                         : (_) => setState(() {
                             _planType = mode;
+                            _error = null;
+                            _startDateError = null;
+                            _endDateError = null;
+                            _startMoneyError = null;
+                            _incMoneyError = null;
+                            _customTargetError = null;
                             if (mode == SavingsPlanType.free) {
                               _autoSaveMode = SavingsAutoSaveMode.off;
                             }
@@ -490,13 +587,25 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
                   ),
               ],
             ),
-            TextField(
-              key: const Key('savings_name_input'),
-              controller: _nameCtrl,
-              enabled: !_busy,
-              decoration: const InputDecoration(
-                labelText: '计划名称',
-                hintText: '例如：旅行基金、365天存钱',
+            KeyedSubtree(
+              key: _nameFieldKey,
+              child: TextField(
+                key: const Key('savings_name_input'),
+                controller: _nameCtrl,
+                enabled: !_busy,
+                onChanged: (_) {
+                  if (_nameError != null || _error != null) {
+                    setState(() {
+                      _nameError = null;
+                      _error = null;
+                    });
+                  }
+                },
+                decoration: InputDecoration(
+                  labelText: '计划名称',
+                  hintText: '例如：旅行基金、365天存钱',
+                  errorText: _nameError,
+                ),
               ),
             ),
             if (_planType != SavingsPlanType.free) ...[
@@ -522,57 +631,80 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
                 ],
               ),
               Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
-                    child: TallyDateFormField(
-                      key: const Key('pick_start_date_button'),
-                      label: '开始日期',
-                      valueText: _startDate?.dateKey,
-                      placeholder: '请选择',
-                      enabled: !_busy,
-                      onTap: () => _pickDate(isStart: true),
+                    child: KeyedSubtree(
+                      key: _startDateFieldKey,
+                      child: TallyDateFormField(
+                        key: const Key('pick_start_date_button'),
+                        label: '开始日期',
+                        valueText: _startDate?.dateKey,
+                        placeholder: '请选择',
+                        errorText: _startDateError,
+                        enabled: !_busy,
+                        onTap: () => _pickDate(isStart: true),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: TallyDateFormField(
-                      key: const Key('pick_end_date_button'),
-                      label: '结束日期',
-                      valueText: _endDate?.dateKey,
-                      placeholder: '请选择',
-                      enabled: !_busy,
-                      onTap: () => _pickDate(isStart: false),
+                    child: KeyedSubtree(
+                      key: _endDateFieldKey,
+                      child: TallyDateFormField(
+                        key: const Key('pick_end_date_button'),
+                        label: '结束日期',
+                        valueText: _endDate?.dateKey,
+                        placeholder: '请选择',
+                        errorText: _endDateError,
+                        enabled: !_busy,
+                        onTap: () => _pickDate(isStart: false),
+                      ),
                     ),
                   ),
                 ],
               ),
-              TextField(
-                key: const Key('savings_start_money_input'),
-                controller: _startMoneyCtrl,
-                enabled: !_busy,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                onChanged: (_) => setState(() {}),
-                decoration: InputDecoration(
-                  labelText: _planType == SavingsPlanType.incremental
-                      ? '首期存入金额'
-                      : '每期定额金额',
-                  prefixText: '$currSymbol ',
-                ),
-              ),
-              if (_planType == SavingsPlanType.incremental)
-                TextField(
-                  key: const Key('savings_incremental_input'),
-                  controller: _incMoneyCtrl,
+              KeyedSubtree(
+                key: _startMoneyFieldKey,
+                child: TextField(
+                  key: const Key('savings_start_money_input'),
+                  controller: _startMoneyCtrl,
                   enabled: !_busy,
                   keyboardType: const TextInputType.numberWithOptions(
                     decimal: true,
                   ),
-                  onChanged: (_) => setState(() {}),
+                  onChanged: (_) => setState(() {
+                    _startMoneyError = null;
+                    _error = null;
+                  }),
                   decoration: InputDecoration(
-                    labelText: '每期递增金额',
+                    labelText: _planType == SavingsPlanType.incremental
+                        ? '首期存入金额'
+                        : '每期定额金额',
                     prefixText: '$currSymbol ',
+                    errorText: _startMoneyError,
+                  ),
+                ),
+              ),
+              if (_planType == SavingsPlanType.incremental)
+                KeyedSubtree(
+                  key: _incMoneyFieldKey,
+                  child: TextField(
+                    key: const Key('savings_incremental_input'),
+                    controller: _incMoneyCtrl,
+                    enabled: !_busy,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    onChanged: (_) => setState(() {
+                      _incMoneyError = null;
+                      _error = null;
+                    }),
+                    decoration: InputDecoration(
+                      labelText: '每期递增金额',
+                      prefixText: '$currSymbol ',
+                      errorText: _incMoneyError,
+                    ),
                   ),
                 ),
               Material(
@@ -627,45 +759,65 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
                 ),
               ),
             ] else ...[
-              TextField(
-                key: const Key('savings_custom_target_input'),
-                controller: _customTargetCtrl,
-                enabled: !_busy,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                onChanged: (_) => setState(() {}),
-                decoration: InputDecoration(
-                  labelText: '目标总金额',
-                  prefixText: '$currSymbol ',
+              KeyedSubtree(
+                key: _customTargetFieldKey,
+                child: TextField(
+                  key: const Key('savings_custom_target_input'),
+                  controller: _customTargetCtrl,
+                  enabled: !_busy,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  onChanged: (_) => setState(() {
+                    _customTargetError = null;
+                    _error = null;
+                  }),
+                  decoration: InputDecoration(
+                    labelText: '目标总金额',
+                    prefixText: '$currSymbol ',
+                    errorText: _customTargetError,
+                  ),
                 ),
               ),
               Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
-                    child: TallyDateFormField(
-                      key: const Key('pick_start_date_button'),
-                      label: '开始日期',
-                      valueText: _startDate?.dateKey,
-                      placeholder: '请选择',
-                      enabled: !_busy,
-                      onTap: () => _pickDate(isStart: true),
+                    child: KeyedSubtree(
+                      key: _startDateFieldKey,
+                      child: TallyDateFormField(
+                        key: const Key('pick_start_date_button'),
+                        label: '开始日期',
+                        valueText: _startDate?.dateKey,
+                        placeholder: '请选择',
+                        errorText: _startDateError,
+                        enabled: !_busy,
+                        onTap: () => _pickDate(isStart: true),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: TallyDateFormField(
-                      key: const Key('pick_end_date_button'),
-                      label: '截止日期（可选）',
-                      valueText: _endDate?.dateKey,
-                      placeholder: '未设置',
-                      enabled: !_busy,
-                      onTap: () => _pickDate(isStart: false),
-                      clearButtonKey: const Key('clear_savings_end_date'),
-                      clearTooltip: '清除截止日期',
-                      onClear: _endDate == null
-                          ? null
-                          : () => setState(() => _endDate = null),
+                    child: KeyedSubtree(
+                      key: _endDateFieldKey,
+                      child: TallyDateFormField(
+                        key: const Key('pick_end_date_button'),
+                        label: '截止日期（可选）',
+                        valueText: _endDate?.dateKey,
+                        placeholder: '未设置',
+                        errorText: _endDateError,
+                        enabled: !_busy,
+                        onTap: () => _pickDate(isStart: false),
+                        clearButtonKey: const Key('clear_savings_end_date'),
+                        clearTooltip: '清除截止日期',
+                        onClear: _endDate == null
+                            ? null
+                            : () => setState(() {
+                                _endDate = null;
+                                _endDateError = null;
+                                _error = null;
+                              }),
+                      ),
                     ),
                   ),
                 ],
@@ -771,17 +923,13 @@ class _SavingsEditorPageState extends ConsumerState<SavingsEditorPage> {
             title: Text(_editing ? '编辑存钱计划' : '新建存钱计划'),
             actions: buildModalAppBarActions(context, isModal: isPopupModal),
           ),
-          bottomNavigationBar: SafeArea(
-            child: Padding(
-              padding: isDesktop
-                  ? const EdgeInsets.fromLTRB(20, 8, 20, 14)
-                  : const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              child: FilledButton(
-                key: const Key('save_savings_plan_button'),
-                onPressed: _busy ? null : onSave,
-                child: Text(_busy ? '保存中…' : '保存'),
-              ),
-            ),
+          bottomNavigationBar: TallyEditorBottomBar(
+            isDesktop: isDesktop,
+            onSave: onSave,
+            busy: _busy,
+            saveButtonKey: const Key('save_savings_plan_button'),
+            errorText: _error,
+            errorKey: const Key('savings_editor_error'),
           ),
           body: Center(
             child: ConstrainedBox(

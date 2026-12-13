@@ -820,4 +820,233 @@ void main() {
       },
     );
   });
+
+  group('Deposit LoanInfo extensions & pure helpers (Decision 3A)', () {
+    test(
+      'normal borrow/lend LoanInfo (isDeposit == false) produces byte-for-byte identical sv:2 JSON without dep/ded_rid/ded_m',
+      () {
+        final normal = LoanInfo(
+          schemaVersion: 2,
+          startDate: 1700000000000,
+          endDate: noRef,
+          totalDebtMoneyMinor: BigInt.from(50000),
+          manualSettled: false,
+          isDeposit: false,
+        );
+        expect(
+          normal.encode(),
+          '{"sv":2,"startDate":1700000000000,"endDate":-1,"totalDebtMoney":"50000","s":false,"cp":[]}',
+        );
+
+        final parsedExplicitFalse = LoanInfo.fromRaw(
+          '{"sv":2,"startDate":100,"endDate":-1,"totalDebtMoney":"50000","s":false,"cp":[],"dep":false,"ded_rid":"  ","ded_m":"0"}',
+        );
+        expect(parsedExplicitFalse.isDeposit, isFalse);
+        expect(parsedExplicitFalse.deductionRecordId, isNull);
+        expect(parsedExplicitFalse.deductionMinor, isNull);
+        expect(parsedExplicitFalse.toJson().containsKey('dep'), isFalse);
+        expect(parsedExplicitFalse.toJson().containsKey('ded_rid'), isFalse);
+        expect(parsedExplicitFalse.toJson().containsKey('ded_m'), isFalse);
+      },
+    );
+
+    test(
+      'deposit LoanInfo round-trips dep/ded_rid/ded_m, supports copyWith clearing, and rejects corrupt types',
+      () {
+        final dep = LoanInfo(
+          schemaVersion: 2,
+          startDate: 1000,
+          endDate: 2000,
+          totalDebtMoneyMinor: BigInt.from(500000),
+          manualSettled: true,
+          settledSnapshotMinor: BigInt.from(20000),
+          settledCurrencyCode: 'CNY',
+          settledAtMs: 3000,
+          isDeposit: true,
+          deductionRecordId: 'rec-ded-001',
+          deductionMinor: BigInt.from(20000),
+        );
+        final json = dep.toJson();
+        expect(json['dep'], isTrue);
+        expect(json['ded_rid'], 'rec-ded-001');
+        expect(json['ded_m'], '20000');
+
+        final reparsed = LoanInfo.parse(dep.encode());
+        expect(reparsed.isDeposit, isTrue);
+        expect(reparsed.deductionRecordId, 'rec-ded-001');
+        expect(reparsed.deductionMinor, BigInt.from(20000));
+
+        final cleared = reparsed.copyWith(clearDeduction: true);
+        expect(cleared.isDeposit, isTrue);
+        expect(cleared.manualSettled, isTrue);
+        expect(cleared.deductionRecordId, isNull);
+        expect(cleared.deductionMinor, isNull);
+        expect(cleared.toJson().containsKey('ded_rid'), isFalse);
+        expect(cleared.toJson().containsKey('ded_m'), isFalse);
+
+        expect(
+          () => LoanInfo.parse('{"sv":2,"dep":"yes"}'),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.corruptData,
+            ),
+          ),
+        );
+        expect(
+          () => LoanInfo.parse('{"sv":2,"ded_rid":123}'),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.corruptData,
+            ),
+          ),
+        );
+        expect(
+          () => LoanInfo.parse('{"sv":2,"ded_m":"-1"}'),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.corruptData,
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'recomputeDebtPrincipal preserves isDeposit, keeps deduction fields while locked, and clears them on reopen',
+      () {
+        final records = [
+          DebtRecordEntry(
+            recordId: 'l1',
+            type: RecordType.lendOut,
+            moneyMinor: BigInt.from(500000),
+            recordTime: 1001,
+          ),
+          DebtRecordEntry(
+            recordId: 'c1',
+            type: RecordType.collect,
+            moneyMinor: BigInt.from(480000),
+            recordTime: 2001,
+          ),
+        ];
+        final settledDepositInfo = LoanInfo(
+          schemaVersion: 2,
+          startDate: 1000,
+          totalDebtMoneyMinor: BigInt.from(500000),
+          manualSettled: true,
+          settledSnapshotMinor: BigInt.from(20000),
+          settledCurrencyCode: 'CNY',
+          settledAtMs: 2500,
+          isDeposit: true,
+          deductionRecordId: 'exp-ded-200',
+          deductionMinor: BigInt.from(20000),
+        );
+
+        final locked = recomputeDebtPrincipal(
+          debtSubType: AssetType.debtLend,
+          currentStatus: AssetStatus.settled,
+          currentLoanInfo: settledDepositInfo,
+          records: records,
+          allowReopen: false,
+        );
+        expect(locked.status, AssetStatus.settled);
+        expect(locked.balanceMinor, BigInt.zero);
+        expect(locked.loanInfo.isDeposit, isTrue);
+        expect(locked.loanInfo.manualSettled, isTrue);
+        expect(locked.loanInfo.deductionRecordId, 'exp-ded-200');
+        expect(locked.loanInfo.deductionMinor, BigInt.from(20000));
+
+        final reopened = recomputeDebtPrincipal(
+          debtSubType: AssetType.debtLend,
+          currentStatus: AssetStatus.settled,
+          currentLoanInfo: locked.loanInfo,
+          records: records,
+          allowReopen: true,
+        );
+        expect(reopened.status, AssetStatus.active);
+        expect(reopened.balanceMinor, BigInt.from(20000));
+        expect(reopened.loanInfo.isDeposit, isTrue);
+        expect(reopened.loanInfo.manualSettled, isFalse);
+        expect(reopened.loanInfo.deductionRecordId, isNull);
+        expect(reopened.loanInfo.deductionMinor, isNull);
+        expect(reopened.loanInfo.toJson().containsKey('ded_rid'), isFalse);
+        expect(reopened.loanInfo.toJson().containsKey('ded_m'), isFalse);
+      },
+    );
+
+    test(
+      'stripDeletedDeductionRecordsFromLoanInfoRaw clears matching ded_rid & ded_m while preserving manual settle lock and computeDebtDetailMetrics refunded amount',
+      () {
+        final raw = LoanInfo(
+          schemaVersion: 2,
+          startDate: 1000,
+          totalDebtMoneyMinor: BigInt.from(500000),
+          manualSettled: true,
+          settledSnapshotMinor: BigInt.from(20000),
+          settledCurrencyCode: 'CNY',
+          settledAtMs: 2500,
+          isDeposit: true,
+          deductionRecordId: 'exp-ded-200',
+          deductionMinor: BigInt.from(20000),
+          preservedRaw: const {'ext_flag': 'keep'},
+        ).encode();
+
+        expect(
+          stripDeletedDeductionRecordsFromLoanInfoRaw(null, {'a'}),
+          isNull,
+        );
+        expect(stripDeletedDeductionRecordsFromLoanInfoRaw('', {'a'}), isNull);
+        expect(
+          stripDeletedDeductionRecordsFromLoanInfoRaw('{corrupt', {'a'}),
+          isNull,
+        );
+        expect(
+          stripDeletedDeductionRecordsFromLoanInfoRaw(raw, const {}),
+          isNull,
+        );
+        expect(
+          stripDeletedDeductionRecordsFromLoanInfoRaw(raw, {'other-id'}),
+          isNull,
+        );
+
+        final metricsBeforeStrip = computeDebtDetailMetrics(
+          status: AssetStatus.settled,
+          balanceMinor: BigInt.zero,
+          isEffectiveAsset: 0,
+          loanInfoJson: raw,
+          records: const [],
+        );
+        expect(metricsBeforeStrip.totalPrincipalMinor, BigInt.from(500000));
+        expect(metricsBeforeStrip.repaidPrincipalMinor, BigInt.from(480000));
+        expect(metricsBeforeStrip.remainingPrincipalMinor, BigInt.zero);
+        expect(metricsBeforeStrip.progressLabel, '100.0%');
+
+        final stripped = stripDeletedDeductionRecordsFromLoanInfoRaw(raw, {
+          'exp-ded-200',
+        });
+        expect(stripped, isNotNull);
+        final parsed = LoanInfo.parse(stripped);
+        expect(parsed.isDeposit, isTrue);
+        expect(parsed.manualSettled, isTrue);
+        expect(parsed.settledSnapshotMinor, BigInt.from(20000));
+        expect(parsed.deductionRecordId, isNull);
+        expect(parsed.deductionMinor, isNull);
+        expect(parsed.toJson()['ext_flag'], 'keep');
+
+        final metricsAfterStrip = computeDebtDetailMetrics(
+          status: AssetStatus.settled,
+          balanceMinor: BigInt.zero,
+          isEffectiveAsset: 0,
+          loanInfoJson: stripped,
+          records: const [],
+        );
+        expect(metricsAfterStrip.repaidPrincipalMinor, BigInt.from(480000));
+      },
+    );
+  });
 }

@@ -958,6 +958,71 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     _suppressedNotificationCaptureIds.add(captureId);
   }
 
+  /// Fast-tracks offline local `KEY_DRAFT` ingestion when the user taps an
+  /// auto-bill notification (`?captureId=` / `?draftId=` / `?tab=drafts`) while
+  /// App Lock is unlocked (`docs/modules/auto-bill-ocr.md`, Decision 7A).
+  ///
+  /// Intentionally decoupled from `_initialCloudAndFxSyncPending` and
+  /// `_cloudAndFxStepInProgress` so `_ConfirmDraftPanel` opens in `< 200ms`
+  /// without blocking behind slow WebDAV/S3 cloud sync (Step ①) or 4s online
+  /// FX sync (Step ②). Runs inside `backupSvc.runInBackgroundCaptureScope`
+  /// with `forceDraftOnly: true, allowAiFallback: false` so writing `KEY_DRAFT`
+  /// never mutates `record`/`asset.balance_minor` and never triggers a
+  /// premature cloud push before Step ① pull/merge settles.
+  Future<void> _fastTrackNotificationCaptureIngest({String? captureId}) async {
+    if (_disposed || !mounted) return;
+    if (await _isAppLockedNow()) return;
+    if (_disposed || !mounted) return;
+    final cleanCid = captureId?.trim();
+    final effectiveCaptureId = (cleanCid != null && cleanCid.isNotEmpty)
+        ? cleanCid
+        : null;
+    if (effectiveCaptureId != null) {
+      _recordClickedAutoBillCaptureId(effectiveCaptureId);
+    }
+    try {
+      // Warm category & account providers so _ConfirmDraftPanel has data on frame 1.
+      final bookId = ref.read(currentBookIdProvider).value ?? 1;
+      ref.read(categoriesProvider(bookId));
+      ref.read(assetsProvider);
+      ref.read(assetBooksProvider);
+      ref.read(autoBillDraftsProvider);
+
+      final service = await ref.read(autoBillServiceProvider.future);
+      final backupSvc = await ref.read(tallyBackupServiceProvider.future);
+      if (_disposed || !mounted || await _isAppLockedNow()) return;
+
+      final suppressedIds = <String>{
+        ..._suppressedNotificationCaptureIds,
+        if (effectiveCaptureId != null) effectiveCaptureId,
+      };
+      var bumpedPrioritized = false;
+      await backupSvc.runInBackgroundCaptureScope(
+        () => service.ingestCapturedEvents(
+          forceDraftOnly: true,
+          allowAiFallback: false,
+          prioritizeCaptureId: effectiveCaptureId,
+          suppressNotificationCaptureIds: suppressedIds.isEmpty
+              ? null
+              : suppressedIds,
+          onPrioritizedCaptureIngested: () {
+            bumpedPrioritized = true;
+            if (!_disposed && mounted) {
+              ref
+                  .read(pendingAutoBillDraftOpenProvider.notifier)
+                  .bumpIfPending();
+            }
+          },
+        ),
+      );
+      if (!_disposed && mounted && !bumpedPrioritized) {
+        ref.read(pendingAutoBillDraftOpenProvider.notifier).bumpIfPending();
+      }
+    } catch (_) {
+      // Non-blocking fast-track; lifecycle sync Step ③ remains the fallback.
+    }
+  }
+
   void _handleLaunchRoute(String? route) {
     if (_disposed || !mounted || route == null || route.isEmpty) return;
     _didHandleStartupExternalLaunch = true;
@@ -975,6 +1040,13 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
         ref
             .read(pendingAutoBillDraftOpenProvider.notifier)
             .requestOpen(draftId: draftId, captureId: captureId);
+      }
+      final tab = targetUri.queryParameters['tab']?.trim().toLowerCase();
+      if (requestedAutoBillDraftOpen ||
+          tab == 'drafts' ||
+          tab == 'draft' ||
+          tab == '1') {
+        unawaited(_fastTrackNotificationCaptureIngest(captureId: captureId));
       }
     }
     final currentUri = _currentTopRouteUri;
@@ -1522,13 +1594,32 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
     }
 
     if (_initialCloudAndFxSyncPending || _cloudAndFxStepInProgress) {
+      final seqBefore = ref.read(pendingAutoBillDraftOpenProvider).seq;
       await _consumePendingUiExternalLaunchTargets();
+      if (!_disposed && mounted && !(await _isAppLockedNow())) {
+        final pendingAfter = ref.read(pendingAutoBillDraftOpenProvider);
+        if ((pendingAfter.captureId != null || pendingAfter.draftId != null) &&
+            pendingAfter.seq == seqBefore) {
+          unawaited(
+            _fastTrackNotificationCaptureIngest(
+              captureId: pendingAfter.captureId,
+            ),
+          );
+        }
+      }
       if (!_initialCloudAndFxSyncPending &&
           !_cloudAndFxStepInProgress &&
           !(await _isAppLockedNow())) {
         await _consumeUnlockedExternalInputs(safeStep);
       }
     } else {
+      final pendingOpen = ref.read(pendingAutoBillDraftOpenProvider);
+      if ((pendingOpen.captureId != null || pendingOpen.draftId != null) &&
+          !(await _isAppLockedNow())) {
+        unawaited(
+          _fastTrackNotificationCaptureIngest(captureId: pendingOpen.captureId),
+        );
+      }
       await _consumeUnlockedExternalInputs(safeStep);
     }
     await _evaluateStartupQuickRecordIfNeeded();

@@ -11,7 +11,12 @@ import '../../data/db/database.dart';
 import '../../data/ledger/ledger_service.dart' show findAssetReferenceReason;
 import '../../domain/ledger/asset_json.dart';
 import '../../domain/model/codes.dart';
+import '../../domain/rules/asset_overview.dart'
+    show RateTable, normalizeCurrency, propagateSharedCreditPoolMaskedAssetIds;
 import '../../domain/rules/bank_icon_catalog.dart';
+import '../../domain/rules/credit_cycle.dart'
+    show SharedGroupCard, calculateCardDisplayBalance, calculateSharedLimit;
+import '../../domain/rules/currency_rates.dart' show baseCurrency;
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
 import '../common/catalog_icons.dart';
@@ -104,6 +109,28 @@ int? _safeSharedLimitAssetId(String? rawCreditInfo) {
   }
 }
 
+CreditInfo _safeCreditInfo(String? rawCreditInfo) {
+  if (rawCreditInfo == null || rawCreditInfo.trim().isEmpty) {
+    return CreditInfo();
+  }
+  try {
+    return CreditInfo.parse(rawCreditInfo);
+  } on Failure {
+    return CreditInfo();
+  }
+}
+
+AssetExtra _safeAssetExtra(String? rawExtraInfo) {
+  if (rawExtraInfo == null || rawExtraInfo.trim().isEmpty) {
+    return AssetExtra();
+  }
+  try {
+    return AssetExtra.parse(rawExtraInfo);
+  } on Failure {
+    return AssetExtra();
+  }
+}
+
 /// Creates ([assetId] null) or edits an account. Normal accounts and credit
 /// accounts (docs/modules/credit-account.md) share this form.
 class AssetEditorPage extends ConsumerStatefulWidget {
@@ -126,6 +153,15 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
   final annualFeeAmount = TextEditingController();
   final ids = CommandIds();
 
+  final _nameFieldKey = GlobalKey();
+  final _balanceFieldKey = GlobalKey();
+  final _creditLimitFieldKey = GlobalKey();
+  final _afterDaysFieldKey = GlobalKey();
+  final _afterDaysEndFieldKey = GlobalKey();
+  final _annualFeeCountFieldKey = GlobalKey();
+  final _annualFeeTargetAmountFieldKey = GlobalKey();
+  final _annualFeeAmountFieldKey = GlobalKey();
+
   int type = AssetType.normal;
   String? selectedIcon;
   String? selectedColor;
@@ -135,6 +171,8 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
   bool isDefaultAccount = false;
   bool _userTouchedDefaultSwitch = false;
   int? sharedLimitAssetId;
+  Set<int> _sharedMemberIds = <int>{};
+  bool _sharedMembersDirty = false;
   CreditDebtAllocationMode allocationMode =
       CreditDebtAllocationMode.newestFirst;
   int billDay = 1;
@@ -152,6 +190,14 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
   Asset? original;
   String? _currencyLockReason;
   String? error;
+  String? _nameError;
+  String? _balanceError;
+  String? _creditLimitError;
+  String? _afterDaysError;
+  String? _afterDaysEndError;
+  String? _annualFeeCountError;
+  String? _annualFeeTargetAmountError;
+  String? _annualFeeAmountError;
 
   bool get editing => widget.assetId != null;
   bool get isCredit => type == AssetType.credit;
@@ -171,9 +217,12 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
       original = null;
       _currencyLockReason = null;
       error = null;
+      _clearFieldErrors();
       loading = true;
       billDay = 1;
       sharedLimitAssetId = null;
+      _sharedMemberIds = <int>{};
+      _sharedMembersDirty = false;
       allocationMode = CreditDebtAllocationMode.newestFirst;
       repaymentMode = CreditRepaymentMode.fixedDay;
       repaymentDay = 20;
@@ -235,6 +284,16 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
         if (isCredit) {
           limit.text = formatMinor(existing.initMoneyMinor);
           sharedLimitAssetId = creditInfo.sharedLimitAssetId;
+          final creditRows = await (db.select(
+            db.assets,
+          )..where((a) => a.type.equals(AssetType.credit))).get();
+          _sharedMemberIds = <int>{
+            for (final c in creditRows)
+              if (c.id != existing.id &&
+                  _safeSharedLimitAssetId(c.creditInfo) == existing.id)
+                c.id,
+          };
+          _sharedMembersDirty = false;
           allocationMode = creditInfo.allocationMode;
           if (creditInfo.billDay != unsetDay) billDay = creditInfo.billDay;
           repaymentMode = creditInfo.repaymentMode;
@@ -361,11 +420,157 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
     });
   }
 
+  void _clearFieldErrors() {
+    _nameError = null;
+    _balanceError = null;
+    _creditLimitError = null;
+    _afterDaysError = null;
+    _afterDaysEndError = null;
+    _annualFeeCountError = null;
+    _annualFeeTargetAmountError = null;
+    _annualFeeAmountError = null;
+  }
+
   Future<void> _save() async {
     if (busy) return;
+
+    String? nameErr;
+    String? balanceErr;
+    String? creditLimitErr;
+    String? afterDaysErr;
+    String? afterDaysEndErr;
+    String? annCountErr;
+    String? annTargetErr;
+    String? annFeeErr;
+    String? firstBanner;
+    final errorKeys = <GlobalKey>[];
+
+    final trimmedName = name.text.trim();
+    if (trimmedName.isEmpty || trimmedName.length > 50) {
+      nameErr = trimmedName.isEmpty ? '必填项' : '不能超过 50 字';
+      firstBanner ??= '账户名称须为 1–50 字';
+      errorKeys.add(_nameFieldKey);
+    }
+
+    if (!editing) {
+      try {
+        _parseAmount(balance.text);
+      } on Failure catch (f) {
+        balanceErr = f.message;
+        firstBanner ??= f.message;
+        errorKeys.add(_balanceFieldKey);
+      }
+    }
+
+    if (isCredit) {
+      if (sharedLimitAssetId == null) {
+        try {
+          _parseAmount(limit.text);
+        } on Failure catch (f) {
+          creditLimitErr = f.message;
+          firstBanner ??= f.message;
+          errorKeys.add(_creditLimitFieldKey);
+        }
+      }
+
+      if (repaymentMode == CreditRepaymentMode.afterBillDays) {
+        final days = int.tryParse(afterDays.text.trim());
+        if (days == null || days < 0 || days > 60) {
+          afterDaysErr = '须为 0–60 整数';
+          firstBanner ??= '“账单日后天数”须为 0–60';
+          errorKeys.add(_afterDaysFieldKey);
+        }
+      } else if (repaymentMode == CreditRepaymentMode.afterBillRange) {
+        final startDays = int.tryParse(afterDays.text.trim());
+        final endDays = int.tryParse(afterDaysEnd.text.trim());
+        final startInvalid =
+            startDays == null || startDays < 0 || startDays > 60;
+        final endInvalid = endDays == null || endDays < 0 || endDays > 60;
+        if (startInvalid) {
+          afterDaysErr = '须为 0–60 整数';
+          firstBanner ??= '“账单日后天数”须为 0–60';
+          errorKeys.add(_afterDaysFieldKey);
+        }
+        if (endInvalid) {
+          afterDaysEndErr = '须为 0–60 整数';
+          firstBanner ??= '“账单日后天数”须为 0–60';
+          errorKeys.add(_afterDaysEndFieldKey);
+        } else if (!startInvalid && endDays < startDays) {
+          afterDaysEndErr = '须不小于起始天数';
+          firstBanner ??= '结束天数不能小于起始天数';
+          errorKeys.add(_afterDaysEndFieldKey);
+        }
+      }
+
+      if (_annualFeePolicy != _AnnualFeePolicyMode.none) {
+        final needsCount =
+            _annualFeePolicy == _AnnualFeePolicyMode.count ||
+            _annualFeePolicy == _AnnualFeePolicyMode.either;
+        final needsAmount =
+            _annualFeePolicy == _AnnualFeePolicyMode.amount ||
+            _annualFeePolicy == _AnnualFeePolicyMode.either;
+        if (needsCount) {
+          final c = int.tryParse(annualFeeCount.text.trim());
+          if (c == null || c <= 0 || c > 99999) {
+            annCountErr = '须为 1–99999 的整数';
+            firstBanner ??= '达标刷卡笔数须为大于 0 的整数';
+            errorKeys.add(_annualFeeCountFieldKey);
+          }
+        }
+        if (needsAmount) {
+          try {
+            final m = _parseAmount(annualFeeTargetAmount.text);
+            if (m.storageMinor <= BigInt.zero) {
+              annTargetErr = '须大于 0';
+              firstBanner ??= '达标消费金额须大于 0';
+              errorKeys.add(_annualFeeTargetAmountFieldKey);
+            }
+          } on Failure catch (f) {
+            annTargetErr = f.message;
+            firstBanner ??= f.message;
+            errorKeys.add(_annualFeeTargetAmountFieldKey);
+          }
+        }
+        try {
+          final feeMoney = _parseAmount(annualFeeAmount.text);
+          if (_annualFeePolicy == _AnnualFeePolicyMode.rigid &&
+              feeMoney.storageMinor <= BigInt.zero) {
+            annFeeErr = '须大于 0';
+            firstBanner ??= '固定刚性年费金额须大于 0';
+            errorKeys.add(_annualFeeAmountFieldKey);
+          }
+        } on Failure catch (f) {
+          annFeeErr = f.message;
+          firstBanner ??= f.message;
+          errorKeys.add(_annualFeeAmountFieldKey);
+        }
+      }
+    }
+
+    if (firstBanner != null) {
+      setState(() {
+        _nameError = nameErr;
+        _balanceError = balanceErr;
+        _creditLimitError = creditLimitErr;
+        _afterDaysError = afterDaysErr;
+        _afterDaysEndError = afterDaysEndErr;
+        _annualFeeCountError = annCountErr;
+        _annualFeeTargetAmountError = annTargetErr;
+        _annualFeeAmountError = annFeeErr;
+        error = firstBanner;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          scrollToFirstFormError(errorKeys);
+        }
+      });
+      return;
+    }
+
     setState(() {
       busy = true;
       error = null;
+      _clearFieldErrors();
     });
     try {
       Money? creditLimit;
@@ -495,6 +700,12 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
           ? null
           : isDefaultAccount;
       if (editing) {
+        final effectiveSharedMembers = isCredit && _sharedMembersDirty
+            ? Set<int>.of(_sharedMemberIds)
+            : null;
+        final sortedSharedMembers = effectiveSharedMembers == null
+            ? null
+            : (effectiveSharedMembers.toList()..sort());
         await service.updateAsset(
           commandId: ids.forPayload([
             'edit',
@@ -509,6 +720,7 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
             creditJson,
             extraJson,
             effectiveDefaultArg,
+            if (sortedSharedMembers != null) sortedSharedMembers,
           ]),
           assetId: widget.assetId!,
           name: name.text,
@@ -522,11 +734,21 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
           creditInfo: creditJson,
           extraInfo: extraJson,
           setAsDefaultAccount: effectiveDefaultArg,
+          sharedMemberAssetIds: effectiveSharedMembers,
         );
       } else {
         // Credit accounts: the user enters the current debt as a positive number.
         var initial = _parseAmount(balance.text);
         if (isCredit) initial = -initial;
+        final effectiveSharedMembers =
+            isCredit &&
+                sharedLimitAssetId == null &&
+                _sharedMemberIds.isNotEmpty
+            ? Set<int>.of(_sharedMemberIds)
+            : null;
+        final sortedSharedMembers = effectiveSharedMembers == null
+            ? null
+            : (effectiveSharedMembers.toList()..sort());
         await service.createAsset(
           commandId: ids.forPayload([
             'create',
@@ -542,6 +764,7 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
             creditJson,
             extraJson,
             effectiveDefaultArg,
+            if (sortedSharedMembers != null) sortedSharedMembers,
           ]),
           name: name.text,
           initial: initial,
@@ -555,6 +778,7 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
           creditInfo: creditJson,
           extraInfo: extraJson,
           setAsDefaultAccount: effectiveDefaultArg,
+          sharedMemberAssetIds: effectiveSharedMembers,
         );
       }
       await syncDesktopWidgetsBestEffort(ref);
@@ -613,6 +837,9 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
   void _onRepaymentModeChanged(CreditRepaymentMode next) {
     setState(() {
       repaymentMode = next;
+      _afterDaysError = null;
+      _afterDaysEndError = null;
+      error = null;
       if (next == CreditRepaymentMode.fixedRange &&
           repaymentDayEnd == repaymentDay) {
         repaymentDayEnd = _defaultRangeEndDay(repaymentDay);
@@ -655,7 +882,49 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final currencies = ref.watch(currenciesProvider).value ?? const [];
+    final rateTable = RateTable.usable([
+      for (final c in currencies) (code: c.code, rateToAnchor: c.rateToAnchor),
+    ]);
     final allAssetsList = ref.watch(assetsProvider).value ?? const <Asset>[];
+    final hideGlobal = watchHideAssetMoney(ref);
+    final hiddenAssetIds = watchAssetListDisplayPrefs(ref).hiddenAmountAssetIds;
+    final poolMaskedIds = propagateSharedCreditPoolMaskedAssetIds(
+      baseMaskedAssetIds: hiddenAssetIds,
+      accounts: <({int id, int type, int status, String? creditInfo})>[
+        for (final a in allAssetsList)
+          (id: a.id, type: a.type, status: a.status, creditInfo: a.creditInfo),
+      ],
+    );
+    bool isCardPoolMasked(Asset a) =>
+        hideGlobal ||
+        a.status == AssetStatus.hidden ||
+        hiddenAssetIds.contains(a.id) ||
+        poolMaskedIds.contains(a.id);
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final creditAssets = allAssetsList
+        .where((a) => a.type == AssetType.credit)
+        .toList(growable: false);
+    final allSharedGroupCards = <SharedGroupCard>[
+      for (final c in creditAssets)
+        SharedGroupCard(
+          id: c.id,
+          balanceMinor: c.balanceMinor,
+          initMoneyMinor: c.initMoneyMinor,
+          status: c.status,
+          currency: c.currency,
+          creditInfo: _safeCreditInfo(c.creditInfo),
+          extraInfo: _safeAssetExtra(c.extraInfo),
+        ),
+    ];
+    final parentsWithChildren = <int>{};
+    for (final c in creditAssets) {
+      final parentId = _safeSharedLimitAssetId(c.creditInfo);
+      if (parentId != null && parentId > 0 && parentId != c.id) {
+        parentsWithChildren.add(parentId);
+      }
+    }
+
     final assets = allAssetsList
         .where(
           (a) =>
@@ -665,20 +934,9 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
               (a.status == AssetStatus.active || a.id == repayAssetId),
         )
         .toList();
-    final subCardCount = !editing
-        ? 0
-        : allAssetsList
-              .where(
-                (a) =>
-                    a.type == AssetType.credit &&
-                    a.id != widget.assetId &&
-                    _safeSharedLimitAssetId(a.creditInfo) == widget.assetId,
-              )
-              .length;
-    final candidatePrimaryCards = allAssetsList
+    final candidatePrimaryCards = creditAssets
         .where(
           (a) =>
-              a.type == AssetType.credit &&
               a.id != widget.assetId &&
               _safeSharedLimitAssetId(a.creditInfo) == null &&
               (a.status == AssetStatus.active || a.id == sharedLimitAssetId),
@@ -712,6 +970,21 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
         editing &&
         currentOriginal != null &&
         currentOriginal.status != AssetStatus.active;
+    final candidateSharedMembers = creditAssets.where((a) {
+      if (a.id == widget.assetId) return false;
+      final parentId = _safeSharedLimitAssetId(a.creditInfo);
+      final isExistingMember = editing && parentId == widget.assetId;
+      if (isExistingMember) return true;
+      if (isInactiveExisting) return false;
+      return a.status == AssetStatus.active &&
+          parentId == null &&
+          !parentsWithChildren.contains(a.id);
+    }).toList();
+    final selectedPrimaryCard = sharedLimitAssetId == null
+        ? null
+        : candidatePrimaryCards
+              .where((a) => a.id == sharedLimitAssetId)
+              .firstOrNull;
     final inactiveStatusLabel = currentOriginal?.status == AssetStatus.settled
         ? '已结清'
         : '已隐藏';
@@ -732,17 +1005,14 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
           title: Text(titleText),
           actions: buildModalAppBarActions(context, isModal: isPopupModal),
         ),
-        bottomNavigationBar: SafeArea(
-          child: Padding(
-            padding: isDesktop
-                ? const EdgeInsets.fromLTRB(20, 8, 20, 14)
-                : const EdgeInsets.fromLTRB(16, 8, 16, 12),
-            child: FilledButton(
-              key: const Key('asset-save'),
-              onPressed: busy || loading ? null : _save,
-              child: Text(busy ? '保存中…' : '保存'),
-            ),
-          ),
+        bottomNavigationBar: TallyEditorBottomBar(
+          isDesktop: isDesktop,
+          onSave: _save,
+          busy: busy,
+          enabled: !loading,
+          saveButtonKey: const Key('asset-save'),
+          errorText: error,
+          errorKey: const Key('asset-error'),
         ),
         body: loading
             ? const Loading()
@@ -754,422 +1024,813 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
                         ? const EdgeInsets.fromLTRB(20, 12, 20, 16)
                         : const EdgeInsets.all(16),
                     children: [
-                      TallyFormCard(
-                        title: '基本信息',
-                        spacing: 12,
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          if (!editing)
-                            SizedBox(
-                              width: double.infinity,
-                              child: SegmentedButton<int>(
-                                showSelectedIcon: false,
-                                segments: const [
-                                  ButtonSegment(
-                                    value: AssetType.normal,
-                                    label: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        '普通账户',
-                                        maxLines: 1,
-                                        softWrap: false,
+                          TallyFormCard(
+                            title: '基本信息',
+                            spacing: 12,
+                            children: [
+                              if (!editing)
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: SegmentedButton<int>(
+                                    showSelectedIcon: false,
+                                    segments: const [
+                                      ButtonSegment(
+                                        value: AssetType.normal,
+                                        label: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: Text(
+                                            '普通账户',
+                                            maxLines: 1,
+                                            softWrap: false,
+                                          ),
+                                        ),
+                                        icon: Icon(
+                                          Icons.account_balance_wallet_outlined,
+                                          size: 18,
+                                        ),
                                       ),
-                                    ),
-                                    icon: Icon(
-                                      Icons.account_balance_wallet_outlined,
-                                      size: 18,
-                                    ),
-                                  ),
-                                  ButtonSegment(
-                                    value: AssetType.credit,
-                                    label: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        '信用账户',
-                                        maxLines: 1,
-                                        softWrap: false,
+                                      ButtonSegment(
+                                        value: AssetType.credit,
+                                        label: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: Text(
+                                            '信用账户',
+                                            maxLines: 1,
+                                            softWrap: false,
+                                          ),
+                                        ),
+                                        icon: Icon(Icons.credit_card, size: 18),
                                       ),
-                                    ),
-                                    icon: Icon(Icons.credit_card, size: 18),
+                                    ],
+                                    selected: {type},
+                                    onSelectionChanged: busy
+                                        ? null
+                                        : (s) => setState(() {
+                                            type = s.first;
+                                            if (!_userPickedVisual) {
+                                              selectedIcon = null;
+                                              selectedColor = null;
+                                            }
+                                            _creditLimitError = null;
+                                            _afterDaysError = null;
+                                            _afterDaysEndError = null;
+                                            _annualFeeCountError = null;
+                                            _annualFeeTargetAmountError = null;
+                                            _annualFeeAmountError = null;
+                                            error = null;
+                                          }),
                                   ),
-                                ],
-                                selected: {type},
-                                onSelectionChanged: busy
-                                    ? null
-                                    : (s) => setState(() {
-                                        type = s.first;
-                                        if (!_userPickedVisual) {
-                                          selectedIcon = null;
-                                          selectedColor = null;
-                                        }
-                                      }),
+                                ),
+                              KeyedSubtree(
+                                key: _nameFieldKey,
+                                child: TextField(
+                                  key: const Key('asset-name'),
+                                  controller: name,
+                                  enabled: !busy,
+                                  onChanged: (_) => setState(() {
+                                    _nameError = null;
+                                    error = null;
+                                  }),
+                                  decoration: InputDecoration(
+                                    labelText: '账户名称',
+                                    hintText: isCredit
+                                        ? '如：招行信用卡、花呗、白条'
+                                        : '如：现金、招行储蓄卡、微信钱包、支付宝',
+                                    errorText: _nameError,
+                                  ),
+                                ),
                               ),
-                            ),
-                          TextField(
-                            key: const Key('asset-name'),
-                            controller: name,
-                            enabled: !busy,
-                            onChanged: (_) => setState(() {}),
-                            decoration: InputDecoration(
-                              labelText: '账户名称',
-                              hintText: isCredit
-                                  ? '如：招行信用卡、花呗、白条'
-                                  : '如：现金、招行储蓄卡、微信钱包、支付宝',
-                            ),
-                          ),
-                          Builder(
-                            builder: (_) {
-                              final hasManualVisual = _hasPersistedManualVisual;
-                              final autoMatch = hasManualVisual
-                                  ? null
-                                  : matchReviewedInstitution(
-                                      name.text.trim(),
+                              Builder(
+                                builder: (_) {
+                                  final hasManualVisual =
+                                      _hasPersistedManualVisual;
+                                  final autoMatch = hasManualVisual
+                                      ? null
+                                      : matchReviewedInstitution(
+                                          name.text.trim(),
+                                          assetType: type,
+                                        );
+                                  final isAutoInstitution =
+                                      autoMatch != null &&
+                                      visual.iconKey == autoMatch.iconKey;
+                                  final isGenericDefault =
+                                      !hasManualVisual &&
+                                      !isAutoInstitution &&
+                                      (visual.label == '银行卡' ||
+                                          visual.label == '信用卡');
+                                  final visualSubtitle = isAutoInstitution
+                                      ? '${visual.label}（已按名称自动关联）'
+                                      : (isGenericDefault
+                                            ? null
+                                            : visual.label);
+                                  return TallyFormTile(
+                                    tileKey: const Key(
+                                      'asset-visual-picker-trigger',
+                                    ),
+                                    enabled: !busy,
+                                    onTap: _pickVisual,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 10,
+                                    ),
+                                    leading: AssetIconAvatar(
+                                      iconKey: visual.iconKey,
+                                      colorHex: visual.colorHex,
+                                      name: visual.label,
                                       assetType: type,
-                                    );
-                              final isAutoInstitution =
-                                  autoMatch != null &&
-                                  visual.iconKey == autoMatch.iconKey;
-                              final isGenericDefault =
-                                  !hasManualVisual &&
-                                  !isAutoInstitution &&
-                                  (visual.label == '银行卡' ||
-                                      visual.label == '信用卡');
-                              final visualSubtitle = isAutoInstitution
-                                  ? '${visual.label}（已按名称自动关联）'
-                                  : (isGenericDefault ? null : visual.label);
-                              return TallyFormTile(
-                                tileKey: const Key(
-                                  'asset-visual-picker-trigger',
-                                ),
-                                enabled: !busy,
-                                onTap: _pickVisual,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 10,
-                                ),
-                                leading: AssetIconAvatar(
-                                  iconKey: visual.iconKey,
-                                  colorHex: visual.colorHex,
-                                  name: visual.label,
-                                  assetType: type,
-                                  subType: original?.subType,
-                                  size: 40,
-                                ),
-                                title: '账户图标与颜色',
-                                subtitle: visualSubtitle,
-                                subtitleMaxLines: 1,
-                              );
-                            },
-                          ),
-                          if (!editing)
-                            TextField(
-                              key: const Key('asset-balance'),
-                              controller: balance,
-                              enabled: !busy,
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                    decimal: true,
+                                      subType: original?.subType,
+                                      size: 40,
+                                    ),
+                                    title: '账户图标与颜色',
+                                    subtitle: visualSubtitle,
+                                    subtitleMaxLines: 1,
+                                  );
+                                },
+                              ),
+                              if (!editing)
+                                KeyedSubtree(
+                                  key: _balanceFieldKey,
+                                  child: TextField(
+                                    key: const Key('asset-balance'),
+                                    controller: balance,
+                                    enabled: !busy,
+                                    keyboardType:
+                                        const TextInputType.numberWithOptions(
+                                          decimal: true,
+                                        ),
+                                    inputFormatters: _amountInputFormatters,
+                                    onChanged: (_) {
+                                      if (_balanceError != null ||
+                                          error != null) {
+                                        setState(() {
+                                          _balanceError = null;
+                                          error = null;
+                                        });
+                                      }
+                                    },
+                                    decoration: InputDecoration(
+                                      labelText: isCredit ? '当前欠款' : '当前余额',
+                                      helperText: isCredit
+                                          ? '没有欠款就留空或填 0'
+                                          : null,
+                                      errorText: _balanceError,
+                                    ),
                                   ),
-                              inputFormatters: _amountInputFormatters,
-                              decoration: InputDecoration(
-                                labelText: isCredit ? '当前欠款' : '当前余额',
-                                helperText: isCredit ? '没有欠款就留空或填 0' : null,
-                              ),
-                            )
-                          else
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 4,
-                                vertical: 4,
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Row(
+                                )
+                              else
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 4,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Expanded(
-                                        child: Text(
-                                          isCredit ? '当前欠款/溢存' : '当前余额',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: theme.textTheme.bodyMedium,
-                                        ),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              isCredit ? '当前欠款/溢存' : '当前余额',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: theme.textTheme.bodyMedium,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Text(
+                                            formatMinor(
+                                              original?.balanceMinor ??
+                                                  BigInt.zero,
+                                            ),
+                                            maxLines: 1,
+                                            softWrap: false,
+                                            style: theme.textTheme.titleSmall
+                                                ?.copyWith(
+                                                  fontWeight: FontWeight.w600,
+                                                  fontFeatures: const [
+                                                    FontFeature.tabularFigures(),
+                                                  ],
+                                                ),
+                                          ),
+                                        ],
                                       ),
-                                      const SizedBox(width: 12),
+                                      const SizedBox(height: 2),
                                       Text(
-                                        formatMinor(
-                                          original?.balanceMinor ?? BigInt.zero,
-                                        ),
+                                        '请在账户详情中调整余额',
                                         maxLines: 1,
                                         softWrap: false,
-                                        style: theme.textTheme.titleSmall
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.bodySmall
                                             ?.copyWith(
-                                              fontWeight: FontWeight.w600,
-                                              fontFeatures: const [
-                                                FontFeature.tabularFigures(),
-                                              ],
+                                              color: theme
+                                                  .colorScheme
+                                                  .onSurfaceVariant,
                                             ),
                                       ),
                                     ],
                                   ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    '请在账户详情中调整余额',
-                                    maxLines: 1,
-                                    softWrap: false,
-                                    overflow: TextOverflow.ellipsis,
+                                ),
+                              TallySelectField<String>(
+                                key: const Key('asset-currency'),
+                                label: isCredit ? '结算币种' : '币种',
+                                value: currency ?? '',
+                                enabled: !busy && _currencyLockReason == null,
+                                helperText:
+                                    isCredit && _currencyLockReason == null
+                                    ? '账单入账与还款币种；刷其他外币记账时切换币种即可自动折算入账（分币种独立出账可另建对应结算币种卡并绑定共享额度）'
+                                    : null,
+                                options: [
+                                  const TallySelectOption(
+                                    value: '',
+                                    label: '本位币（人民币）',
+                                  ),
+                                  for (final c in currencies)
+                                    if (c.code != 'CNY')
+                                      TallySelectOption(
+                                        value: c.code,
+                                        label: '${c.name}（${c.code}）',
+                                      ),
+                                ],
+                                onChanged: (v) => setState(
+                                  () => currency = v.isEmpty ? null : v,
+                                ),
+                              ),
+                              if (_currencyLockReason != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 4),
+                                  child: Text(
+                                    '该账户已有流水或计划关联记录，不能修改币种',
+                                    key: const Key(
+                                      'asset-currency-locked-hint',
+                                    ),
                                     style: theme.textTheme.bodySmall?.copyWith(
                                       color: theme.colorScheme.onSurfaceVariant,
                                     ),
                                   ),
-                                ],
-                              ),
-                            ),
-                          TallySelectField<String>(
-                            key: const Key('asset-currency'),
-                            label: '币种',
-                            value: currency ?? '',
-                            enabled: !busy && _currencyLockReason == null,
-                            options: [
-                              const TallySelectOption(
-                                value: '',
-                                label: '本位币（人民币）',
-                              ),
-                              for (final c in currencies)
-                                if (c.code != 'CNY')
-                                  TallySelectOption(
-                                    value: c.code,
-                                    label: '${c.name}（${c.code}）',
-                                  ),
+                                ),
                             ],
-                            onChanged: (v) =>
-                                setState(() => currency = v.isEmpty ? null : v),
                           ),
-                          if (_currencyLockReason != null)
-                            Padding(
-                              padding: const EdgeInsets.only(left: 4),
-                              child: Text(
-                                '该账户已有流水或计划关联记录，不能修改币种',
-                                key: const Key('asset-currency-locked-hint'),
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                      if (isCredit) ...[
-                        const SizedBox(height: 12),
-                        TallyFormCard(
-                          title: '账单与还款设置',
-                          spacing: 12,
-                          children: [
-                            if (subCardCount > 0)
-                              TallySelectField<int>(
-                                key: const Key('credit-limit-mode'),
-                                label: '额度方式',
-                                value: noRef,
-                                displayText: '共享额度主卡（含 $subCardCount 张附属卡）',
-                                enabled: false,
-                                options: const [
-                                  TallySelectOption(
+                          if (isCredit) ...[
+                            const SizedBox(height: 12),
+                            TallyFormCard(
+                              title: '账单与还款设置',
+                              spacing: 12,
+                              children: [
+                                if (_sharedMemberIds.isNotEmpty)
+                                  TallySelectField<int>(
+                                    key: const Key('credit-limit-mode'),
+                                    label: '额度方式',
                                     value: noRef,
-                                    label: '独立授信额度',
-                                    showLeadingInField: false,
-                                  ),
-                                ],
-                              )
-                            else
-                              TallySelectField<int>(
-                                key: const Key('credit-limit-mode'),
-                                label: '额度方式',
-                                value:
-                                    sharedLimitAssetId != null &&
-                                        candidatePrimaryCards.any(
-                                          (a) => a.id == sharedLimitAssetId,
-                                        )
-                                    ? sharedLimitAssetId!
-                                    : noRef,
-                                enabled: !busy,
-                                options: [
-                                  const TallySelectOption(
-                                    value: noRef,
-                                    label: '独立授信额度',
-                                    showLeadingInField: false,
-                                    optionKey: Key(
-                                      'credit-limit-mode-independent',
-                                    ),
-                                  ),
-                                  for (final a in candidatePrimaryCards)
-                                    () {
-                                      final pv = resolveAssetVisual(
-                                        iconKey: a.icon.isEmpty ? null : a.icon,
-                                        colorHex: a.color,
-                                        name: a.name,
-                                        assetType: a.type,
-                                        subType: a.subType,
-                                      );
-                                      return TallySelectOption(
-                                        value: a.id,
-                                        label: '与 ${a.name} 共享',
+                                    displayText:
+                                        '共享额度主卡（含 ${_sharedMemberIds.length} 张附属卡）',
+                                    enabled: false,
+                                    options: const [
+                                      TallySelectOption(
+                                        value: noRef,
+                                        label: '独立授信额度',
+                                        showLeadingInField: false,
+                                      ),
+                                    ],
+                                  )
+                                else
+                                  TallySelectField<int>(
+                                    key: const Key('credit-limit-mode'),
+                                    label: '额度方式',
+                                    value:
+                                        sharedLimitAssetId != null &&
+                                            candidatePrimaryCards.any(
+                                              (a) => a.id == sharedLimitAssetId,
+                                            )
+                                        ? sharedLimitAssetId!
+                                        : noRef,
+                                    enabled: !busy,
+                                    options: [
+                                      const TallySelectOption(
+                                        value: noRef,
+                                        label: '独立授信额度',
+                                        showLeadingInField: false,
                                         optionKey: Key(
-                                          'credit-limit-mode-primary-${a.id}',
+                                          'credit-limit-mode-independent',
                                         ),
-                                        leading: AssetIconAvatar(
-                                          iconKey: pv.iconKey,
-                                          colorHex: pv.colorHex,
-                                          name: a.name,
-                                          assetType: a.type,
-                                          subType: a.subType,
-                                          size: 28,
+                                      ),
+                                      for (final a in candidatePrimaryCards)
+                                        () {
+                                          final pv = resolveAssetVisual(
+                                            iconKey: a.icon.isEmpty
+                                                ? null
+                                                : a.icon,
+                                            colorHex: a.color,
+                                            name: a.name,
+                                            assetType: a.type,
+                                            subType: a.subType,
+                                          );
+                                          final pCurr =
+                                              normalizeCurrency(a.currency) ??
+                                              baseCurrency;
+                                          final pExtra = _safeAssetExtra(
+                                            a.extraInfo,
+                                          );
+                                          final activeTemp = pExtra
+                                              .activeTempAmount(nowMs);
+                                          final pTotalLimit =
+                                              a.initMoneyMinor + activeTemp;
+                                          final pMasked = isCardPoolMasked(a);
+                                          final limitLabel =
+                                              activeTemp > BigInt.zero
+                                              ? '总额度(含临额)'
+                                              : '总额度';
+                                          final pSubtitle = pMasked
+                                              ? '$pCurr · $limitLabel ***'
+                                              : '$pCurr · $limitLabel ${formatMinor(pTotalLimit)}';
+                                          return TallySelectOption(
+                                            value: a.id,
+                                            label: '与 ${a.name} 共享',
+                                            subtitle: pSubtitle,
+                                            optionKey: Key(
+                                              'credit-limit-mode-primary-${a.id}',
+                                            ),
+                                            leading: AssetIconAvatar(
+                                              iconKey: pv.iconKey,
+                                              colorHex: pv.colorHex,
+                                              name: a.name,
+                                              assetType: a.type,
+                                              subType: a.subType,
+                                              size: 28,
+                                            ),
+                                          );
+                                        }(),
+                                    ],
+                                    onChanged: (v) => setState(() {
+                                      sharedLimitAssetId = v == noRef
+                                          ? null
+                                          : v;
+                                      _creditLimitError = null;
+                                      error = null;
+                                    }),
+                                  ),
+                                if (sharedLimitAssetId != null &&
+                                    selectedPrimaryCard != null)
+                                  Builder(
+                                    builder: (_) {
+                                      final primaryGroupCard = SharedGroupCard(
+                                        id: selectedPrimaryCard.id,
+                                        balanceMinor:
+                                            selectedPrimaryCard.balanceMinor,
+                                        initMoneyMinor:
+                                            selectedPrimaryCard.initMoneyMinor,
+                                        status: selectedPrimaryCard.status,
+                                        currency: selectedPrimaryCard.currency,
+                                        creditInfo: _safeCreditInfo(
+                                          selectedPrimaryCard.creditInfo,
+                                        ),
+                                        extraInfo: _safeAssetExtra(
+                                          selectedPrimaryCard.extraInfo,
                                         ),
                                       );
-                                    }(),
+                                      final primaryShared =
+                                          calculateSharedLimit(
+                                            targetCard: primaryGroupCard,
+                                            allCards:
+                                                allSharedGroupCards.isEmpty
+                                                ? <SharedGroupCard>[
+                                                    primaryGroupCard,
+                                                  ]
+                                                : allSharedGroupCards,
+                                            nowMs: nowMs,
+                                            rateTable: rateTable,
+                                          );
+                                      final pCurr =
+                                          normalizeCurrency(
+                                            selectedPrimaryCard.currency,
+                                          ) ??
+                                          baseCurrency;
+                                      final thisCurr =
+                                          normalizeCurrency(currency) ??
+                                          baseCurrency;
+                                      final previewMasked =
+                                          isCardPoolMasked(
+                                            selectedPrimaryCard,
+                                          ) ||
+                                          (editing &&
+                                              currentOriginal != null &&
+                                              isCardPoolMasked(
+                                                currentOriginal,
+                                              ));
+                                      final scheme = theme.colorScheme;
+                                      final hasCrossCurrency =
+                                          thisCurr != pCurr;
+                                      final hasValidFx =
+                                          !hasCrossCurrency ||
+                                          (rateTable.hasValidPositiveRate(
+                                                pCurr,
+                                              ) &&
+                                              rateTable.hasValidPositiveRate(
+                                                thisCurr,
+                                              ));
+                                      String? fxLine;
+                                      if (hasCrossCurrency) {
+                                        if (previewMasked) {
+                                          fxLine =
+                                              '折合本卡（$thisCurr）总额度 *** · 剩余 ***';
+                                        } else if (hasValidFx) {
+                                          final convTotal = rateTable.convert(
+                                            primaryShared.effectiveTotalLimit,
+                                            pCurr,
+                                            thisCurr,
+                                          );
+                                          final convUsable = rateTable.convert(
+                                            primaryShared.usableLimit,
+                                            pCurr,
+                                            thisCurr,
+                                          );
+                                          fxLine =
+                                              '折合本卡（$thisCurr）总额度 ${formatMinor(convTotal)} · 剩余 ${formatMinor(convUsable)}';
+                                        } else {
+                                          fxLine =
+                                              '未配置 $pCurr / $thisCurr 有效汇率，请在「币种与汇率」中设置以查看折算参考额度';
+                                        }
+                                      }
+
+                                      return Container(
+                                        key: const Key(
+                                          'credit-shared-limit-preview',
+                                        ),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                          vertical: 10,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: tallyNestedSurfaceColor(
+                                            scheme,
+                                          ),
+                                          borderRadius: BorderRadius.circular(
+                                            kTallyNestedRadius,
+                                          ),
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Row(
+                                              children: [
+                                                Expanded(
+                                                  child: Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      Text(
+                                                        '池总额度（$pCurr）',
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: theme
+                                                            .textTheme
+                                                            .labelSmall
+                                                            ?.copyWith(
+                                                              color: scheme
+                                                                  .onSurfaceVariant,
+                                                            ),
+                                                      ),
+                                                      const SizedBox(height: 2),
+                                                      FittedBox(
+                                                        fit: BoxFit.scaleDown,
+                                                        alignment: Alignment
+                                                            .centerLeft,
+                                                        child: Text(
+                                                          previewMasked
+                                                              ? '***'
+                                                              : formatMinor(
+                                                                  primaryShared
+                                                                      .effectiveTotalLimit,
+                                                                ),
+                                                          maxLines: 1,
+                                                          softWrap: false,
+                                                          style: theme
+                                                              .textTheme
+                                                              .titleSmall
+                                                              ?.copyWith(
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w700,
+                                                                fontFeatures:
+                                                                    const [
+                                                                      FontFeature.tabularFigures(),
+                                                                    ],
+                                                              ),
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 12),
+                                                Expanded(
+                                                  child: Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      Text(
+                                                        '当前共享剩余（$pCurr）',
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: theme
+                                                            .textTheme
+                                                            .labelSmall
+                                                            ?.copyWith(
+                                                              color: scheme
+                                                                  .onSurfaceVariant,
+                                                            ),
+                                                      ),
+                                                      const SizedBox(height: 2),
+                                                      FittedBox(
+                                                        fit: BoxFit.scaleDown,
+                                                        alignment: Alignment
+                                                            .centerLeft,
+                                                        child: Text(
+                                                          previewMasked
+                                                              ? '***'
+                                                              : formatMinor(
+                                                                  primaryShared
+                                                                      .usableLimit,
+                                                                ),
+                                                          maxLines: 1,
+                                                          softWrap: false,
+                                                          style: theme
+                                                              .textTheme
+                                                              .titleSmall
+                                                              ?.copyWith(
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w700,
+                                                                fontFeatures:
+                                                                    const [
+                                                                      FontFeature.tabularFigures(),
+                                                                    ],
+                                                              ),
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            if (fxLine != null) ...[
+                                              const SizedBox(height: 6),
+                                              Text(
+                                                fxLine,
+                                                style: theme.textTheme.bodySmall
+                                                    ?.copyWith(
+                                                      color:
+                                                          hasValidFx ||
+                                                              previewMasked
+                                                          ? scheme
+                                                                .onSurfaceVariant
+                                                          : scheme.primary,
+                                                      fontFeatures: const [
+                                                        FontFeature.tabularFigures(),
+                                                      ],
+                                                    ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                if (sharedLimitAssetId == null) ...[
+                                  KeyedSubtree(
+                                    key: _creditLimitFieldKey,
+                                    child: TextField(
+                                      key: const Key('credit-limit'),
+                                      controller: limit,
+                                      enabled: !busy,
+                                      keyboardType:
+                                          const TextInputType.numberWithOptions(
+                                            decimal: true,
+                                          ),
+                                      inputFormatters: _amountInputFormatters,
+                                      onChanged: (_) {
+                                        if (_creditLimitError != null ||
+                                            error != null) {
+                                          setState(() {
+                                            _creditLimitError = null;
+                                            error = null;
+                                          });
+                                        }
+                                      },
+                                      decoration: InputDecoration(
+                                        labelText: '信用额度',
+                                        errorText: _creditLimitError,
+                                      ),
+                                    ),
+                                  ),
+                                  if (candidateSharedMembers.isNotEmpty)
+                                    TallyMultiSelectField<int>(
+                                      key: const Key(
+                                        'credit-shared-members-field',
+                                      ),
+                                      label: '共享附属卡（可选）',
+                                      placeholder: '未绑定附属卡',
+                                      sheetTitle: '管理共享额度附属卡',
+                                      modalKey: const Key(
+                                        'credit-shared-members-modal',
+                                      ),
+                                      enabled: !busy,
+                                      values: _sharedMemberIds,
+                                      helperText: _sharedMemberIds.isNotEmpty
+                                          ? '清空全部附属卡后可切换为附属卡'
+                                          : '所选附属卡将共享本卡授信额度',
+                                      options: [
+                                        for (final cand
+                                            in candidateSharedMembers)
+                                          () {
+                                            final cv = resolveAssetVisual(
+                                              iconKey: cand.icon.isEmpty
+                                                  ? null
+                                                  : cand.icon,
+                                              colorHex: cand.color,
+                                              name: cand.name,
+                                              assetType: cand.type,
+                                              subType: cand.subType,
+                                            );
+                                            final cCurr =
+                                                normalizeCurrency(
+                                                  cand.currency,
+                                                ) ??
+                                                baseCurrency;
+                                            final cMasked = isCardPoolMasked(
+                                              cand,
+                                            );
+                                            final cDispBal =
+                                                calculateCardDisplayBalance(
+                                                  cand.balanceMinor,
+                                                  _safeCreditInfo(
+                                                    cand.creditInfo,
+                                                  ).installments,
+                                                );
+                                            final String usageSub;
+                                            if (cMasked) {
+                                              usageSub = '$cCurr · 当前占用 ***';
+                                            } else if (cDispBal < BigInt.zero) {
+                                              usageSub =
+                                                  '$cCurr · 当前占用 ${formatMinor(-cDispBal)}';
+                                            } else if (cDispBal > BigInt.zero) {
+                                              usageSub =
+                                                  '$cCurr · 溢存 +${formatMinor(cDispBal)}';
+                                            } else {
+                                              usageSub = '$cCurr · 当前占用 0.00';
+                                            }
+                                            return TallySelectOption<int>(
+                                              value: cand.id,
+                                              label: cand.name,
+                                              subtitle: usageSub,
+                                              optionKey: Key(
+                                                'credit-shared-member-opt-${cand.id}',
+                                              ),
+                                              leading: AssetIconAvatar(
+                                                iconKey: cv.iconKey,
+                                                colorHex: cv.colorHex,
+                                                name: cand.name,
+                                                assetType: cand.type,
+                                                subType: cand.subType,
+                                                size: 28,
+                                              ),
+                                            );
+                                          }(),
+                                      ],
+                                      onChanged: (next) => setState(() {
+                                        _sharedMemberIds = next;
+                                        _sharedMembersDirty = true;
+                                      }),
+                                    ),
                                 ],
-                                onChanged: (v) => setState(
-                                  () => sharedLimitAssetId = v == noRef
+                                TallySelectField<int>(
+                                  key: const Key('bill-day'),
+                                  label: '账单日',
+                                  value: billDay,
+                                  displayText: creditDayLabel(billDay),
+                                  enabled: !busy,
+                                  onCustomTap: _pickBillDay,
+                                ),
+                                SwitchListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  title: const Text(
+                                    '账单日当天消费计入本期',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  value: billDayCounted,
+                                  onChanged: busy
                                       ? null
-                                      : v,
+                                      : (v) =>
+                                            setState(() => billDayCounted = v),
                                 ),
-                              ),
-                            if (sharedLimitAssetId == null)
-                              TextField(
-                                key: const Key('credit-limit'),
-                                controller: limit,
-                                enabled: !busy,
-                                keyboardType:
-                                    const TextInputType.numberWithOptions(
-                                      decimal: true,
+                                TallySelectField<CreditRepaymentMode>(
+                                  key: const Key('repay-mode'),
+                                  label: '还款日方式',
+                                  value: repaymentMode,
+                                  enabled: !busy,
+                                  options: const [
+                                    TallySelectOption(
+                                      value: CreditRepaymentMode.fixedDay,
+                                      label: '固定每月单日',
+                                      subtitle: '每月固定同一天还款，如每月 20 日',
+                                      optionKey: Key('repay-mode-fixedDay'),
                                     ),
-                                inputFormatters: _amountInputFormatters,
-                                decoration: const InputDecoration(
-                                  labelText: '信用额度',
+                                    TallySelectOption(
+                                      value: CreditRepaymentMode.fixedRange,
+                                      label: '固定日期范围',
+                                      subtitle: '每月固定区间内还款，如每月 20～23 日',
+                                      optionKey: Key('repay-mode-fixedRange'),
+                                    ),
+                                    TallySelectOption(
+                                      value: CreditRepaymentMode.afterBillDays,
+                                      label: '账单日后固定天数',
+                                      subtitle: '出账后顺延固定天数，如账单日后 20 天',
+                                      optionKey: Key(
+                                        'repay-mode-afterBillDays',
+                                      ),
+                                    ),
+                                    TallySelectOption(
+                                      value: CreditRepaymentMode.afterBillRange,
+                                      label: '账单日后天数范围',
+                                      subtitle: '出账后顺延天数区间，如账单日后 18～20 天',
+                                      optionKey: Key(
+                                        'repay-mode-afterBillRange',
+                                      ),
+                                    ),
+                                    TallySelectOption(
+                                      value: CreditRepaymentMode.unset,
+                                      label: '不设固定还款日',
+                                      subtitle: '正常按账单日统计账期，不计算免息期与逾期',
+                                      optionKey: Key('repay-mode-unset'),
+                                    ),
+                                  ],
+                                  onChanged: _onRepaymentModeChanged,
                                 ),
-                              ),
-                            TallySelectField<int>(
-                              key: const Key('bill-day'),
-                              label: '账单日',
-                              value: billDay,
-                              displayText: creditDayLabel(billDay),
-                              enabled: !busy,
-                              onCustomTap: _pickBillDay,
-                            ),
-                            SwitchListTile(
-                              contentPadding: EdgeInsets.zero,
-                              title: const Text(
-                                '账单日当天消费计入本期',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              value: billDayCounted,
-                              onChanged: busy
-                                  ? null
-                                  : (v) => setState(() => billDayCounted = v),
-                            ),
-                            TallySelectField<CreditRepaymentMode>(
-                              key: const Key('repay-mode'),
-                              label: '还款日方式',
-                              value: repaymentMode,
-                              enabled: !busy,
-                              options: const [
-                                TallySelectOption(
-                                  value: CreditRepaymentMode.fixedDay,
-                                  label: '固定每月单日',
-                                  subtitle: '每月固定同一天还款，如每月 20 日',
-                                  optionKey: Key('repay-mode-fixedDay'),
-                                ),
-                                TallySelectOption(
-                                  value: CreditRepaymentMode.fixedRange,
-                                  label: '固定日期范围',
-                                  subtitle: '每月固定区间内还款，如每月 20～23 日',
-                                  optionKey: Key('repay-mode-fixedRange'),
-                                ),
-                                TallySelectOption(
-                                  value: CreditRepaymentMode.afterBillDays,
-                                  label: '账单日后固定天数',
-                                  subtitle: '出账后顺延固定天数，如账单日后 20 天',
-                                  optionKey: Key('repay-mode-afterBillDays'),
-                                ),
-                                TallySelectOption(
-                                  value: CreditRepaymentMode.afterBillRange,
-                                  label: '账单日后天数范围',
-                                  subtitle: '出账后顺延天数区间，如账单日后 18～20 天',
-                                  optionKey: Key('repay-mode-afterBillRange'),
-                                ),
-                                TallySelectOption(
-                                  value: CreditRepaymentMode.unset,
-                                  label: '不设固定还款日',
-                                  subtitle: '正常按账单日统计账期，不计算免息期与逾期',
-                                  optionKey: Key('repay-mode-unset'),
-                                ),
-                              ],
-                              onChanged: _onRepaymentModeChanged,
-                            ),
-                            if (repaymentMode == CreditRepaymentMode.fixedDay)
-                              TallySelectField<int>(
-                                key: const Key('repay-day'),
-                                label: '还款日',
-                                value: repaymentDay,
-                                displayText: creditDayLabel(repaymentDay),
-                                enabled: !busy,
-                                onCustomTap: _pickRepayDay,
-                              )
-                            else if (repaymentMode ==
-                                CreditRepaymentMode.fixedRange) ...[
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: TallySelectField<int>(
-                                      key: const Key('repay-day'),
-                                      label: '起始还款日',
-                                      value: repaymentDay,
-                                      displayText: creditDayLabel(repaymentDay),
-                                      enabled: !busy,
-                                      onCustomTap: _pickRepayDay,
+                                if (repaymentMode ==
+                                    CreditRepaymentMode.fixedDay)
+                                  TallySelectField<int>(
+                                    key: const Key('repay-day'),
+                                    label: '还款日',
+                                    value: repaymentDay,
+                                    displayText: creditDayLabel(repaymentDay),
+                                    enabled: !busy,
+                                    onCustomTap: _pickRepayDay,
+                                  )
+                                else if (repaymentMode ==
+                                    CreditRepaymentMode.fixedRange) ...[
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: TallySelectField<int>(
+                                          key: const Key('repay-day'),
+                                          label: '起始还款日',
+                                          value: repaymentDay,
+                                          displayText: creditDayLabel(
+                                            repaymentDay,
+                                          ),
+                                          enabled: !busy,
+                                          onCustomTap: _pickRepayDay,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: TallySelectField<int>(
+                                          key: const Key('repay-day-end'),
+                                          label: '结束还款日',
+                                          value: repaymentDayEnd,
+                                          displayText: _repayEndDayFieldLabel(),
+                                          enabled: !busy,
+                                          onCustomTap: _pickRepayDayEnd,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 4),
+                                    child: Text(
+                                      '当前区间：${creditRepaymentRangeDayLabel(repaymentDay, repaymentDayEnd)}；日历提醒、最短免息期与逾期按首日起算',
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: theme
+                                                .colorScheme
+                                                .onSurfaceVariant,
+                                          ),
                                     ),
                                   ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: TallySelectField<int>(
-                                      key: const Key('repay-day-end'),
-                                      label: '结束还款日',
-                                      value: repaymentDayEnd,
-                                      displayText: _repayEndDayFieldLabel(),
-                                      enabled: !busy,
-                                      onCustomTap: _pickRepayDayEnd,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.only(left: 4),
-                                child: Text(
-                                  '当前区间：${creditRepaymentRangeDayLabel(repaymentDay, repaymentDayEnd)}；日历提醒、最短免息期与逾期按首日起算',
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
-                            ] else if (repaymentMode ==
-                                CreditRepaymentMode.afterBillDays)
-                              TextField(
-                                key: const Key('repay-after-days'),
-                                controller: afterDays,
-                                enabled: !busy,
-                                keyboardType: TextInputType.number,
-                                inputFormatters: [
-                                  FilteringTextInputFormatter.digitsOnly,
-                                ],
-                                decoration: const InputDecoration(
-                                  labelText: '账单日后天数',
-                                  suffixText: '天',
-                                ),
-                              )
-                            else if (repaymentMode ==
-                                CreditRepaymentMode.afterBillRange) ...[
-                              Row(
-                                children: [
-                                  Expanded(
+                                ] else if (repaymentMode ==
+                                    CreditRepaymentMode.afterBillDays)
+                                  KeyedSubtree(
+                                    key: _afterDaysFieldKey,
                                     child: TextField(
                                       key: const Key('repay-after-days'),
                                       controller: afterDays,
@@ -1178,281 +1839,408 @@ class _AssetEditorPageState extends ConsumerState<AssetEditorPage> {
                                       inputFormatters: [
                                         FilteringTextInputFormatter.digitsOnly,
                                       ],
-                                      decoration: const InputDecoration(
-                                        labelText: '起始天数',
+                                      onChanged: (_) {
+                                        if (_afterDaysError != null ||
+                                            error != null) {
+                                          setState(() {
+                                            _afterDaysError = null;
+                                            error = null;
+                                          });
+                                        }
+                                      },
+                                      decoration: InputDecoration(
+                                        labelText: '账单日后天数',
                                         suffixText: '天',
+                                        errorText: _afterDaysError,
                                       ),
                                     ),
+                                  )
+                                else if (repaymentMode ==
+                                    CreditRepaymentMode.afterBillRange) ...[
+                                  Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Expanded(
+                                        child: KeyedSubtree(
+                                          key: _afterDaysFieldKey,
+                                          child: TextField(
+                                            key: const Key('repay-after-days'),
+                                            controller: afterDays,
+                                            enabled: !busy,
+                                            keyboardType: TextInputType.number,
+                                            inputFormatters: [
+                                              FilteringTextInputFormatter
+                                                  .digitsOnly,
+                                            ],
+                                            onChanged: (_) {
+                                              if (_afterDaysError != null ||
+                                                  _afterDaysEndError != null ||
+                                                  error != null) {
+                                                setState(() {
+                                                  _afterDaysError = null;
+                                                  _afterDaysEndError = null;
+                                                  error = null;
+                                                });
+                                              }
+                                            },
+                                            decoration: InputDecoration(
+                                              labelText: '起始天数',
+                                              suffixText: '天',
+                                              errorText: _afterDaysError,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: KeyedSubtree(
+                                          key: _afterDaysEndFieldKey,
+                                          child: TextField(
+                                            key: const Key(
+                                              'repay-after-days-end',
+                                            ),
+                                            controller: afterDaysEnd,
+                                            enabled: !busy,
+                                            keyboardType: TextInputType.number,
+                                            inputFormatters: [
+                                              FilteringTextInputFormatter
+                                                  .digitsOnly,
+                                            ],
+                                            onChanged: (_) {
+                                              if (_afterDaysEndError != null ||
+                                                  error != null) {
+                                                setState(() {
+                                                  _afterDaysEndError = null;
+                                                  error = null;
+                                                });
+                                              }
+                                            },
+                                            decoration: InputDecoration(
+                                              labelText: '结束天数',
+                                              suffixText: '天',
+                                              errorText: _afterDaysEndError,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 4),
+                                    child: Text(
+                                      '范围 0–60 天，日历提醒、最短免息期与逾期按起始天数起算',
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: theme
+                                                .colorScheme
+                                                .onSurfaceVariant,
+                                          ),
+                                    ),
+                                  ),
+                                ] else
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 4),
+                                    child: Text(
+                                      '不设固定还款日时，仍按账单日正常统计每期账单，日历不标还款日、不计算免息期与逾期。',
+                                      key: const Key('repay-unset-hint'),
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: theme
+                                                .colorScheme
+                                                .onSurfaceVariant,
+                                          ),
+                                    ),
+                                  ),
+                                TallySelectField<CreditDebtAllocationMode>(
+                                  key: const Key('credit-alloc-mode'),
+                                  label: '待还冲抵方式',
+                                  value: allocationMode,
+                                  enabled: !busy,
+                                  options: const [
+                                    TallySelectOption(
+                                      value:
+                                          CreditDebtAllocationMode.newestFirst,
+                                      label: '最新期留存欠款',
+                                      optionKey: Key(
+                                        'credit-alloc-mode-default',
+                                      ),
+                                    ),
+                                    TallySelectOption(
+                                      value: CreditDebtAllocationMode.fifo,
+                                      label: '优先冲抵最早未清',
+                                      optionKey: Key('credit-alloc-mode-fifo'),
+                                    ),
+                                  ],
+                                  onChanged: (v) =>
+                                      setState(() => allocationMode = v),
+                                ),
+                                TallySelectField<int>(
+                                  label: '默认还款账户（可选）',
+                                  value: assets.any((a) => a.id == repayAssetId)
+                                      ? repayAssetId!
+                                      : noRef,
+                                  enabled: !busy,
+                                  options: [
+                                    const TallySelectOption(
+                                      value: noRef,
+                                      label: '不设置',
+                                    ),
+                                    for (final a in assets)
+                                      TallySelectOption(
+                                        value: a.id,
+                                        label: a.name,
+                                      ),
+                                  ],
+                                  onChanged: (v) => setState(
+                                    () => repayAssetId = v == noRef ? null : v,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            TallyFormCard(
+                              title: '年费设置',
+                              spacing: 12,
+                              children: [
+                                TallySelectField<_AnnualFeePolicyMode>(
+                                  key: const Key('credit-annual-fee-mode'),
+                                  label: '年费政策',
+                                  value: _annualFeePolicy,
+                                  enabled: !busy,
+                                  options: const [
+                                    TallySelectOption(
+                                      value: _AnnualFeePolicyMode.none,
+                                      label: '免年费 / 不设置',
+                                      optionKey: Key(
+                                        'credit-annual-fee-mode-none',
+                                      ),
+                                    ),
+                                    TallySelectOption(
+                                      value: _AnnualFeePolicyMode.count,
+                                      label: '刷满笔数免年费',
+                                      optionKey: Key(
+                                        'credit-annual-fee-mode-count',
+                                      ),
+                                    ),
+                                    TallySelectOption(
+                                      value: _AnnualFeePolicyMode.amount,
+                                      label: '刷满金额免年费',
+                                      optionKey: Key(
+                                        'credit-annual-fee-mode-amount',
+                                      ),
+                                    ),
+                                    TallySelectOption(
+                                      value: _AnnualFeePolicyMode.either,
+                                      label: '笔数或金额达标免年费',
+                                      optionKey: Key(
+                                        'credit-annual-fee-mode-either',
+                                      ),
+                                    ),
+                                    TallySelectOption(
+                                      value: _AnnualFeePolicyMode.rigid,
+                                      label: '固定刚性年费',
+                                      optionKey: Key(
+                                        'credit-annual-fee-mode-rigid',
+                                      ),
+                                    ),
+                                  ],
+                                  onChanged: (v) => setState(() {
+                                    _annualFeePolicy = v;
+                                    _annualFeeCountError = null;
+                                    _annualFeeTargetAmountError = null;
+                                    _annualFeeAmountError = null;
+                                    error = null;
+                                  }),
+                                ),
+                                if (_annualFeePolicy ==
+                                        _AnnualFeePolicyMode.count ||
+                                    _annualFeePolicy ==
+                                        _AnnualFeePolicyMode.either)
+                                  KeyedSubtree(
+                                    key: _annualFeeCountFieldKey,
                                     child: TextField(
-                                      key: const Key('repay-after-days-end'),
-                                      controller: afterDaysEnd,
+                                      key: const Key('credit-annual-fee-count'),
+                                      controller: annualFeeCount,
                                       enabled: !busy,
                                       keyboardType: TextInputType.number,
                                       inputFormatters: [
                                         FilteringTextInputFormatter.digitsOnly,
                                       ],
-                                      decoration: const InputDecoration(
-                                        labelText: '结束天数',
-                                        suffixText: '天',
+                                      onChanged: (_) {
+                                        if (_annualFeeCountError != null ||
+                                            error != null) {
+                                          setState(() {
+                                            _annualFeeCountError = null;
+                                            error = null;
+                                          });
+                                        }
+                                      },
+                                      decoration: InputDecoration(
+                                        labelText: '达标刷卡笔数',
+                                        suffixText: '笔',
+                                        errorText: _annualFeeCountError,
                                       ),
                                     ),
                                   ),
+                                if (_annualFeePolicy ==
+                                        _AnnualFeePolicyMode.amount ||
+                                    _annualFeePolicy ==
+                                        _AnnualFeePolicyMode.either)
+                                  KeyedSubtree(
+                                    key: _annualFeeTargetAmountFieldKey,
+                                    child: TextField(
+                                      key: const Key(
+                                        'credit-annual-fee-target-amount',
+                                      ),
+                                      controller: annualFeeTargetAmount,
+                                      enabled: !busy,
+                                      keyboardType:
+                                          const TextInputType.numberWithOptions(
+                                            decimal: true,
+                                          ),
+                                      inputFormatters: _amountInputFormatters,
+                                      onChanged: (_) {
+                                        if (_annualFeeTargetAmountError !=
+                                                null ||
+                                            error != null) {
+                                          setState(() {
+                                            _annualFeeTargetAmountError = null;
+                                            error = null;
+                                          });
+                                        }
+                                      },
+                                      decoration: InputDecoration(
+                                        labelText: '达标消费金额',
+                                        errorText: _annualFeeTargetAmountError,
+                                      ),
+                                    ),
+                                  ),
+                                if (_annualFeePolicy !=
+                                    _AnnualFeePolicyMode.none) ...[
+                                  KeyedSubtree(
+                                    key: _annualFeeAmountFieldKey,
+                                    child: TextField(
+                                      key: const Key(
+                                        'credit-annual-fee-amount',
+                                      ),
+                                      controller: annualFeeAmount,
+                                      enabled: !busy,
+                                      keyboardType:
+                                          const TextInputType.numberWithOptions(
+                                            decimal: true,
+                                          ),
+                                      inputFormatters: _amountInputFormatters,
+                                      onChanged: (_) {
+                                        if (_annualFeeAmountError != null ||
+                                            error != null) {
+                                          setState(() {
+                                            _annualFeeAmountError = null;
+                                            error = null;
+                                          });
+                                        }
+                                      },
+                                      decoration: InputDecoration(
+                                        labelText:
+                                            _annualFeePolicy ==
+                                                _AnnualFeePolicyMode.rigid
+                                            ? '年费金额'
+                                            : '年费金额（可选）',
+                                        errorText: _annualFeeAmountError,
+                                      ),
+                                    ),
+                                  ),
+                                  TallySelectField<bool>(
+                                    key: const Key(
+                                      'credit-annual-fee-cycle-mode',
+                                    ),
+                                    label: '年费周期',
+                                    value: _annualFeeCustomCycle,
+                                    enabled: !busy,
+                                    options: const [
+                                      TallySelectOption(
+                                        value: false,
+                                        label: '自然年（每年 01-01 起）',
+                                        optionKey: Key(
+                                          'credit-annual-fee-cycle-natural',
+                                        ),
+                                      ),
+                                      TallySelectOption(
+                                        value: true,
+                                        label: '自定义每年起算日',
+                                        optionKey: Key(
+                                          'credit-annual-fee-cycle-custom',
+                                        ),
+                                      ),
+                                    ],
+                                    onChanged: (v) => setState(
+                                      () => _annualFeeCustomCycle = v,
+                                    ),
+                                  ),
+                                  if (_annualFeeCustomCycle)
+                                    TallySelectField<int>(
+                                      key: const Key(
+                                        'credit-annual-fee-cycle-day',
+                                      ),
+                                      label: '每年起算日',
+                                      value:
+                                          _annualFeeCycleMonth * 100 +
+                                          _annualFeeCycleDay,
+                                      displayText:
+                                          '每年 ${two(_annualFeeCycleMonth)}-${two(_annualFeeCycleDay)} 起',
+                                      enabled: !busy,
+                                      onCustomTap: _pickAnnualFeeCycleDay,
+                                    ),
                                 ],
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.only(left: 4),
-                                child: Text(
-                                  '范围 0–60 天，日历提醒、最短免息期与逾期按起始天数起算',
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
-                            ] else
-                              Padding(
-                                padding: const EdgeInsets.only(left: 4),
-                                child: Text(
-                                  '不设固定还款日时，仍按账单日正常统计每期账单，日历不标还款日、不计算免息期与逾期。',
-                                  key: const Key('repay-unset-hint'),
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
-                            TallySelectField<CreditDebtAllocationMode>(
-                              key: const Key('credit-alloc-mode'),
-                              label: '待还冲抵方式',
-                              value: allocationMode,
-                              enabled: !busy,
-                              options: const [
-                                TallySelectOption(
-                                  value: CreditDebtAllocationMode.newestFirst,
-                                  label: '默认（最新期留存欠款）',
-                                  optionKey: Key('credit-alloc-mode-default'),
-                                ),
-                                TallySelectOption(
-                                  value: CreditDebtAllocationMode.fifo,
-                                  label: '先进先出（优先冲抵最早未清）',
-                                  optionKey: Key('credit-alloc-mode-fifo'),
-                                ),
                               ],
-                              onChanged: (v) =>
-                                  setState(() => allocationMode = v),
-                            ),
-                            TallySelectField<int>(
-                              label: '默认还款账户（可选）',
-                              value: assets.any((a) => a.id == repayAssetId)
-                                  ? repayAssetId!
-                                  : noRef,
-                              enabled: !busy,
-                              options: [
-                                const TallySelectOption(
-                                  value: noRef,
-                                  label: '不设置',
-                                ),
-                                for (final a in assets)
-                                  TallySelectOption(value: a.id, label: a.name),
-                              ],
-                              onChanged: (v) => setState(
-                                () => repayAssetId = v == noRef ? null : v,
-                              ),
                             ),
                           ],
-                        ),
-                        const SizedBox(height: 12),
-                        TallyFormCard(
-                          title: '年费设置',
-                          spacing: 12,
-                          children: [
-                            TallySelectField<_AnnualFeePolicyMode>(
-                              key: const Key('credit-annual-fee-mode'),
-                              label: '年费政策',
-                              value: _annualFeePolicy,
-                              enabled: !busy,
-                              options: const [
-                                TallySelectOption(
-                                  value: _AnnualFeePolicyMode.none,
-                                  label: '免年费 / 不设置',
-                                  optionKey: Key('credit-annual-fee-mode-none'),
-                                ),
-                                TallySelectOption(
-                                  value: _AnnualFeePolicyMode.count,
-                                  label: '刷满笔数免年费',
-                                  optionKey: Key(
-                                    'credit-annual-fee-mode-count',
-                                  ),
-                                ),
-                                TallySelectOption(
-                                  value: _AnnualFeePolicyMode.amount,
-                                  label: '刷满金额免年费',
-                                  optionKey: Key(
-                                    'credit-annual-fee-mode-amount',
-                                  ),
-                                ),
-                                TallySelectOption(
-                                  value: _AnnualFeePolicyMode.either,
-                                  label: '笔数或金额达标免年费',
-                                  optionKey: Key(
-                                    'credit-annual-fee-mode-either',
-                                  ),
-                                ),
-                                TallySelectOption(
-                                  value: _AnnualFeePolicyMode.rigid,
-                                  label: '固定刚性年费',
-                                  optionKey: Key(
-                                    'credit-annual-fee-mode-rigid',
-                                  ),
-                                ),
-                              ],
-                              onChanged: (v) =>
-                                  setState(() => _annualFeePolicy = v),
-                            ),
-                            if (_annualFeePolicy ==
-                                    _AnnualFeePolicyMode.count ||
-                                _annualFeePolicy == _AnnualFeePolicyMode.either)
+                          const SizedBox(height: 12),
+                          TallyFormCard(
+                            title: '偏好与备注',
+                            spacing: 8,
+                            children: [
                               TextField(
-                                key: const Key('credit-annual-fee-count'),
-                                controller: annualFeeCount,
+                                controller: remark,
                                 enabled: !busy,
-                                keyboardType: TextInputType.number,
-                                inputFormatters: [
-                                  FilteringTextInputFormatter.digitsOnly,
-                                ],
                                 decoration: const InputDecoration(
-                                  labelText: '达标刷卡笔数',
-                                  suffixText: '笔',
+                                  labelText: '备注（可选）',
                                 ),
                               ),
-                            if (_annualFeePolicy ==
-                                    _AnnualFeePolicyMode.amount ||
-                                _annualFeePolicy == _AnnualFeePolicyMode.either)
-                              TextField(
-                                key: const Key(
-                                  'credit-annual-fee-target-amount',
-                                ),
-                                controller: annualFeeTargetAmount,
-                                enabled: !busy,
-                                keyboardType:
-                                    const TextInputType.numberWithOptions(
-                                      decimal: true,
-                                    ),
-                                inputFormatters: _amountInputFormatters,
-                                decoration: const InputDecoration(
-                                  labelText: '达标消费金额',
-                                ),
+                              SwitchListTile(
+                                contentPadding: EdgeInsets.zero,
+                                title: const Text('计入总资产'),
+                                value: counted,
+                                onChanged: busy
+                                    ? null
+                                    : (v) => setState(() => counted = v),
                               ),
-                            if (_annualFeePolicy !=
-                                _AnnualFeePolicyMode.none) ...[
-                              TextField(
-                                key: const Key('credit-annual-fee-amount'),
-                                controller: annualFeeAmount,
-                                enabled: !busy,
-                                keyboardType:
-                                    const TextInputType.numberWithOptions(
-                                      decimal: true,
-                                    ),
-                                inputFormatters: _amountInputFormatters,
-                                decoration: InputDecoration(
-                                  labelText:
-                                      _annualFeePolicy ==
-                                          _AnnualFeePolicyMode.rigid
-                                      ? '年费金额'
-                                      : '年费金额（可选）',
-                                ),
-                              ),
-                              TallySelectField<bool>(
-                                key: const Key('credit-annual-fee-cycle-mode'),
-                                label: '年费周期',
-                                value: _annualFeeCustomCycle,
-                                enabled: !busy,
-                                options: const [
-                                  TallySelectOption(
-                                    value: false,
-                                    label: '自然年（每年 01-01 起）',
-                                    optionKey: Key(
-                                      'credit-annual-fee-cycle-natural',
-                                    ),
+                              if (type != AssetType.debt)
+                                SwitchListTile(
+                                  key: const Key(
+                                    'asset-default-account-switch',
                                   ),
-                                  TallySelectOption(
-                                    value: true,
-                                    label: '自定义每年起算日',
-                                    optionKey: Key(
-                                      'credit-annual-fee-cycle-custom',
-                                    ),
+                                  contentPadding: EdgeInsets.zero,
+                                  title: const Text('设为默认账户'),
+                                  subtitle: Text(
+                                    isInactiveExisting
+                                        ? '该账户当前$inactiveStatusLabel，恢复为正常状态后才可设为默认账户'
+                                        : '开启后新建账单时默认自动填入此账户',
                                   ),
-                                ],
-                                onChanged: (v) =>
-                                    setState(() => _annualFeeCustomCycle = v),
-                              ),
-                              if (_annualFeeCustomCycle)
-                                TallySelectField<int>(
-                                  key: const Key('credit-annual-fee-cycle-day'),
-                                  label: '每年起算日',
-                                  value:
-                                      _annualFeeCycleMonth * 100 +
-                                      _annualFeeCycleDay,
-                                  displayText:
-                                      '每年 ${two(_annualFeeCycleMonth)}-${two(_annualFeeCycleDay)} 起',
-                                  enabled: !busy,
-                                  onCustomTap: _pickAnnualFeeCycleDay,
+                                  value: isInactiveExisting
+                                      ? false
+                                      : isDefaultAccount,
+                                  onChanged: busy || isInactiveExisting
+                                      ? null
+                                      : (v) => setState(() {
+                                          _userTouchedDefaultSwitch = true;
+                                          isDefaultAccount = v;
+                                        }),
                                 ),
                             ],
-                          ],
-                        ),
-                      ],
-                      const SizedBox(height: 12),
-                      TallyFormCard(
-                        title: '偏好与备注',
-                        spacing: 8,
-                        children: [
-                          TextField(
-                            controller: remark,
-                            enabled: !busy,
-                            decoration: const InputDecoration(
-                              labelText: '备注（可选）',
-                            ),
                           ),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('计入总资产'),
-                            value: counted,
-                            onChanged: busy
-                                ? null
-                                : (v) => setState(() => counted = v),
-                          ),
-                          if (type != AssetType.debt)
-                            SwitchListTile(
-                              key: const Key('asset-default-account-switch'),
-                              contentPadding: EdgeInsets.zero,
-                              title: const Text('设为默认账户'),
-                              subtitle: Text(
-                                isInactiveExisting
-                                    ? '该账户当前$inactiveStatusLabel，恢复为正常状态后才可设为默认账户'
-                                    : '开启后新建账单时默认自动填入此账户',
-                              ),
-                              value: isInactiveExisting
-                                  ? false
-                                  : isDefaultAccount,
-                              onChanged: busy || isInactiveExisting
-                                  ? null
-                                  : (v) => setState(() {
-                                      _userTouchedDefaultSwitch = true;
-                                      isDefaultAccount = v;
-                                    }),
-                            ),
                         ],
                       ),
-                      if (error != null) ...[
-                        const SizedBox(height: 12),
-                        Text(
-                          error!,
-                          key: const Key('asset-error'),
-                          style: TextStyle(color: theme.colorScheme.error),
-                        ),
-                      ],
                     ],
                   ),
                 ),

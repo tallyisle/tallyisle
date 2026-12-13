@@ -1137,5 +1137,1075 @@ int main(int argc, char** argv) {
         }
       },
     );
+
+    test(
+      'Windows Hello & Linux fprintd native BiometricBridge guards: _HAS_EXCEPTIONS=0, include order, HWND interop, async GDBus state machine, and g++ -Wall -Wextra -Werror -O3 verification',
+      () {
+        // 1. Windows Hello WinRT ABI C++ bridge (`windows/runner/biometric_bridge.{h,cpp}`):
+        //    strictly `_HAS_EXCEPTIONS=0` & `/W4 /WX` safe, exact header order, HWND interop,
+        //    agile completion marshaling, and minimize/suspend/endsession cancellation.
+        final winBioH = _readRepoFile('windows/runner/biometric_bridge.h');
+        final winBioCpp = _readRepoFile('windows/runner/biometric_bridge.cpp');
+        final winBioHStripped = _stripCppComments(winBioH);
+        final winBioCppStripped = _stripCppComments(winBioCpp);
+
+        for (final entry in <String, String>{
+          'biometric_bridge.h': winBioHStripped,
+          'biometric_bridge.cpp': winBioCppStripped,
+        }.entries) {
+          for (final forbiddenPattern in <RegExp>[
+            RegExp(r'\btry\b'),
+            RegExp(r'\bcatch\b'),
+            RegExp(r'\bthrow\b'),
+            RegExp(r'\bstd::sto[a-z]+\b'),
+            RegExp(r'\bstd::filesystem\b'),
+            RegExp(r'#include\s*<winrt/'),
+            RegExp(r'\bwinrt::'),
+          ]) {
+            expect(
+              forbiddenPattern.hasMatch(entry.value),
+              isFalse,
+              reason:
+                  '${entry.key} must not match ${forbiddenPattern.pattern} under _HAS_EXCEPTIONS=0',
+            );
+          }
+        }
+
+        // Exact `<windows.h>` include precedence before WinRT / WRL headers.
+        final winHeaderIdx = winBioCppStripped.indexOf('#include <windows.h>');
+        expect(winHeaderIdx, greaterThan(0));
+        for (final subsequentHeader in const <String>[
+          '#include <roapi.h>',
+          '#include <winstring.h>',
+          '#include <windows.security.credentials.ui.h>',
+          '#include <userconsentverifierinterop.h>',
+          '#include <wrl/client.h>',
+        ]) {
+          final idx = winBioCppStripped.indexOf(subsequentHeader);
+          expect(
+            idx,
+            greaterThan(winHeaderIdx),
+            reason:
+                '$subsequentHeader must appear after #include <windows.h> in biometric_bridge.cpp',
+          );
+        }
+
+        for (final requiredToken in const <String>[
+          '"com.tallyisle/biometrics"',
+          'RuntimeClass_Windows_Security_Credentials_UI_UserConsentVerifier',
+          'IUserConsentVerifierStatics',
+          'CheckAvailabilityAsync',
+          'IUserConsentVerifierInterop',
+          'RequestVerificationForWindowAsync',
+          'RequestVerificationAsync',
+          'UserConsentVerifierAvailability_Available',
+          'UserConsentVerifierAvailability_NotConfiguredForUser',
+          'UserConsentVerifierAvailability_DeviceBusy',
+          'UserConsentVerifierAvailability_DeviceNotPresent',
+          'UserConsentVerifierAvailability_DisabledByPolicy',
+          'UserConsentVerificationResult_Verified',
+          'UserConsentVerificationResult_Canceled',
+          'UserConsentVerificationResult_RetriesExhausted',
+          'IAgileObject',
+          'HWND_MESSAGE',
+          'PostMessageW',
+          'SIZE_MINIMIZED',
+          'PBT_APMSUSPEND',
+          'WM_ENDSESSION',
+        ]) {
+          expect(
+            winBioCppStripped,
+            contains(requiredToken),
+            reason:
+                'windows/runner/biometric_bridge.cpp missing $requiredToken',
+          );
+        }
+        // Must NEVER cancel on transient CredentialUIBroker focus transfer.
+        expect(winBioCppStripped.contains('WM_ACTIVATE'), isFalse);
+        expect(winBioCppStripped.contains('WM_KILLFOCUS'), isFalse);
+
+        final winCmake = _readRepoFile('windows/runner/CMakeLists.txt');
+        expect(winCmake, contains('"biometric_bridge.cpp"'));
+        expect(winCmake, contains('"runtimeobject.lib"'));
+
+        final winFlutterH = _stripCppComments(
+          _readRepoFile('windows/runner/flutter_window.h'),
+        );
+        final winFlutterCpp = _stripCppComments(
+          _readRepoFile('windows/runner/flutter_window.cpp'),
+        );
+        expect(winFlutterH, contains('#include "biometric_bridge.h"'));
+        expect(
+          winFlutterCpp,
+          contains(
+            'biometric_bridge_.Attach(flutter_controller_->engine()->messenger()',
+          ),
+        );
+        expect(
+          winFlutterCpp,
+          contains('biometric_bridge_.HandleWindowMessage('),
+        );
+        final detachIdx = winFlutterCpp.indexOf('biometric_bridge_.Detach()');
+        final destroyCtrlIdx = winFlutterCpp.indexOf(
+          'flutter_controller_ = nullptr',
+        );
+        expect(detachIdx, greaterThan(0));
+        expect(
+          destroyCtrlIdx,
+          greaterThan(detachIdx),
+          reason:
+              'biometric_bridge_.Detach() must run before flutter_controller_ = nullptr',
+        );
+
+        // 2. Linux fprintd GDBus C++ bridge (`linux/runner/biometric_bridge.{h,cc}`):
+        //    pure async GDBus, zero main-thread blocking, `-Wall -Werror -O3` clean.
+        final linuxBioH = _stripCppComments(
+          _readRepoFile('linux/runner/biometric_bridge.h'),
+        );
+        final linuxBioCc = _stripCppComments(
+          _readRepoFile('linux/runner/biometric_bridge.cc'),
+        );
+        expect(linuxBioH, contains('biometric_bridge_new('));
+        expect(linuxBioH, contains('biometric_bridge_free('));
+
+        for (final requiredToken in const <String>[
+          '"com.tallyisle/biometrics"',
+          '"net.reactivated.Fprint"',
+          '"/net/reactivated/Fprint/Manager"',
+          '"net.reactivated.Fprint.Manager"',
+          '"net.reactivated.Fprint.Device"',
+          '"GetDefaultDevice"',
+          '"ListEnrolledFingers"',
+          '"NoEnrolledPrints"',
+          '"Claim"',
+          '"AlreadyInUse"',
+          '"VerifyStatus"',
+          '"VerifyStart"',
+          '"any"',
+          '"VerifyStop"',
+          '"Release"',
+          '"verify-match"',
+          '"verify-no-match"',
+          '"verify-retry-scan"',
+          '"verify-swipe-too-short"',
+          '"verify-finger-not-centered"',
+          '"verify-remove-and-retry"',
+          'G_BUS_TYPE_SYSTEM',
+          'g_bus_get(',
+          'g_dbus_connection_call(',
+          'g_dbus_connection_signal_subscribe(',
+          'g_dbus_connection_signal_unsubscribe(',
+          'g_timeout_add_seconds(',
+          'GDK_WINDOW_STATE_ICONIFIED',
+          '!fl_method_call_respond(method_call, response, &error)',
+        ]) {
+          expect(
+            linuxBioCc,
+            contains(requiredToken),
+            reason: 'linux/runner/biometric_bridge.cc missing $requiredToken',
+          );
+        }
+
+        // Zero blocking D-Bus calls on GTK main thread and zero LP64 std::min/max LL bugs.
+        for (final forbiddenSync in const <String>[
+          'g_bus_get_sync',
+          'g_dbus_connection_call_sync',
+          'g_dbus_proxy_new_sync',
+          'g_dbus_proxy_new_for_bus_sync',
+        ]) {
+          expect(
+            linuxBioCc.contains(forbiddenSync),
+            isFalse,
+            reason: 'biometric_bridge.cc must not call blocking $forbiddenSync',
+          );
+        }
+        expect(
+          RegExp(r'std::(?:min|max)\s*\([^;]*\d+LL\b').hasMatch(linuxBioCc),
+          isFalse,
+        );
+
+        final linuxCmake = _readRepoFile('linux/runner/CMakeLists.txt');
+        expect(linuxCmake, contains('"biometric_bridge.cc"'));
+        final linuxApp = _stripCppComments(
+          _readRepoFile('linux/runner/my_application.cc'),
+        );
+        expect(linuxApp, contains('#include "biometric_bridge.h"'));
+        expect(linuxApp, contains('biometric_bridge_new('));
+        expect(
+          RegExp(r'biometric_bridge_free').allMatches(linuxApp).length,
+          greaterThanOrEqualTo(3),
+        );
+
+        // 3. Direct g++ -std=c++14 -O3 -Wall -Wextra -Werror compilation & execution
+        //    of the real `linux/runner/biometric_bridge.cc` state machine!
+        if (Platform.isLinux) {
+          final whichGpp = Process.runSync('which', const <String>['g++']);
+          if (whichGpp.exitCode == 0) {
+            final tempDir = Directory.systemTemp.createTempSync(
+              'tallyisle_linux_biometric_cpp_',
+            );
+            addTearDown(() => tempDir.deleteSync(recursive: true));
+
+            final incDir = Directory('${tempDir.path}/inc')
+              ..createSync(recursive: true);
+            Directory('${incDir.path}/flutter_linux').createSync();
+            Directory('${incDir.path}/gio').createSync();
+            Directory('${incDir.path}/gtk').createSync();
+
+            File('${incDir.path}/glib.h').writeAsStringSync(r'''
+#ifndef STUB_GLIB_H_
+#define STUB_GLIB_H_
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef __cplusplus
+#define G_BEGIN_DECLS extern "C" {
+#define G_END_DECLS }
+#else
+#define G_BEGIN_DECLS
+#define G_END_DECLS
+#endif
+
+typedef char gchar;
+typedef int gint;
+typedef unsigned int guint;
+typedef unsigned long gulong;
+typedef size_t gsize;
+typedef int gboolean;
+typedef void* gpointer;
+typedef uint32_t GQuark;
+#define TRUE 1
+#define FALSE 0
+#define G_SOURCE_REMOVE FALSE
+
+typedef void (*GDestroyNotify)(gpointer data);
+typedef gboolean (*GSourceFunc)(gpointer user_data);
+typedef void (*GCallback)(void);
+#define G_CALLBACK(f) (reinterpret_cast<GCallback>(f))
+
+struct GError {
+  GQuark domain;
+  gint code;
+  gchar* message;
+};
+void g_error_free(GError* err);
+gboolean g_error_matches(const GError* error, GQuark domain, gint code);
+
+struct GSList {
+  gpointer data;
+  GSList* next;
+};
+GSList* g_slist_prepend(GSList* list, gpointer data);
+GSList* g_slist_remove(GSList* list, gpointer data);
+
+#define g_new0(struct_type, n_structs) \
+  static_cast<struct_type*>(calloc((n_structs), sizeof(struct_type)))
+void g_free(gpointer mem);
+gchar* g_strdup(const gchar* str);
+int g_strcmp0(const char* str1, const char* str2);
+const gchar* g_get_user_name();
+#define g_warning(...) ((void)0)
+
+void g_atomic_int_inc(volatile gint* atomic);
+gboolean g_atomic_int_dec_and_test(volatile gint* atomic);
+
+struct GObject {
+  gint ref_count;
+  GDestroyNotify destroy_fn;
+};
+#define G_OBJECT(o) (reinterpret_cast<GObject*>(o))
+gpointer g_object_ref(gpointer obj);
+void g_object_unref(gpointer obj);
+template <typename T>
+void g_clear_object(T** obj_ptr) {
+  if (obj_ptr != nullptr && *obj_ptr != nullptr) {
+    g_object_unref(*obj_ptr);
+    *obj_ptr = nullptr;
+  }
+}
+void g_object_add_weak_pointer(GObject* object, gpointer* weak_pointer_location);
+void g_object_remove_weak_pointer(GObject* object, gpointer* weak_pointer_location);
+gulong g_signal_connect_impl(gpointer instance, const gchar* detailed_signal,
+                             GCallback c_handler, gpointer data);
+#define g_signal_connect(inst, sig, cb, data) \
+  g_signal_connect_impl((inst), (sig), (cb), (data))
+void g_signal_handler_disconnect(gpointer instance, gulong handler_id);
+
+guint g_timeout_add_seconds(guint interval, GSourceFunc function, gpointer data);
+gboolean g_source_remove(guint tag);
+
+struct GVariantType {};
+const GVariantType* G_VARIANT_TYPE(const gchar* type_string);
+struct GVariant {
+  gint ref_count;
+  char kind;
+  gchar* str_val;
+  gboolean bool_val;
+  gsize array_len;
+};
+GVariant* g_variant_new(const gchar* format_string, ...);
+void g_variant_get(GVariant* value, const gchar* format_string, ...);
+gboolean g_variant_is_of_type(GVariant* value, const GVariantType* type);
+GVariant* g_variant_get_child_value(GVariant* value, gsize index_);
+gsize g_variant_n_children(GVariant* value);
+void g_variant_unref(GVariant* value);
+
+inline void glib_auto_free_gchar(gchar** p) {
+  if (p && *p) g_free(*p);
+}
+inline void glib_autoptr_cleanup_GError(GError** p) {
+  if (p && *p) g_error_free(*p);
+}
+inline void glib_autoptr_cleanup_GVariant(GVariant** p) {
+  if (p && *p) g_variant_unref(*p);
+}
+#define g_autofree __attribute__((cleanup(glib_auto_free_gchar)))
+#define g_autoptr(TypeName) \
+  __attribute__((cleanup(glib_autoptr_cleanup_##TypeName))) TypeName*
+
+#endif
+''');
+
+            File('${incDir.path}/gio/gio.h').writeAsStringSync(r'''
+#ifndef STUB_GIO_H_
+#define STUB_GIO_H_
+#include <glib.h>
+
+#define G_IO_ERROR (static_cast<GQuark>(1))
+#define G_IO_ERROR_CANCELLED 19
+
+struct GCancellable : GObject {
+  gboolean cancelled;
+};
+GCancellable* g_cancellable_new();
+void g_cancellable_cancel(GCancellable* cancellable);
+
+struct GAsyncResult : GObject {};
+typedef void (*GAsyncReadyCallback)(GObject* source_object,
+                                    GAsyncResult* res,
+                                    gpointer user_data);
+
+enum GBusType { G_BUS_TYPE_SYSTEM = 1 };
+enum GDBusCallFlags { G_DBUS_CALL_FLAGS_NONE = 0 };
+enum GDBusSignalFlags { G_DBUS_SIGNAL_FLAGS_NONE = 0 };
+
+struct GDBusConnection : GObject {};
+#define G_DBUS_CONNECTION(o) (reinterpret_cast<GDBusConnection*>(o))
+
+typedef void (*GDBusSignalCallback)(GDBusConnection* connection,
+                                    const gchar* sender_name,
+                                    const gchar* object_path,
+                                    const gchar* interface_name,
+                                    const gchar* signal_name,
+                                    GVariant* parameters,
+                                    gpointer user_data);
+
+void g_bus_get(GBusType bus_type, GCancellable* cancellable,
+               GAsyncReadyCallback callback, gpointer user_data);
+GDBusConnection* g_bus_get_finish(GAsyncResult* res, GError** error);
+
+void g_dbus_connection_call(GDBusConnection* connection,
+                            const gchar* bus_name,
+                            const gchar* object_path,
+                            const gchar* interface_name,
+                            const gchar* method_name,
+                            GVariant* parameters,
+                            const GVariantType* reply_type,
+                            GDBusCallFlags flags,
+                            gint timeout_msec,
+                            GCancellable* cancellable,
+                            GAsyncReadyCallback callback,
+                            gpointer user_data);
+GVariant* g_dbus_connection_call_finish(GDBusConnection* connection,
+                                        GAsyncResult* res,
+                                        GError** error);
+
+guint g_dbus_connection_signal_subscribe(GDBusConnection* connection,
+                                         const gchar* sender,
+                                         const gchar* interface_name,
+                                         const gchar* member,
+                                         const gchar* object_path,
+                                         const gchar* arg0,
+                                         GDBusSignalFlags flags,
+                                         GDBusSignalCallback callback,
+                                         gpointer user_data,
+                                         GDestroyNotify user_data_free_func);
+void g_dbus_connection_signal_unsubscribe(GDBusConnection* connection,
+                                          guint subscription_id);
+
+gchar* g_dbus_error_get_remote_error(const GError* error);
+
+#endif
+''');
+
+            File('${incDir.path}/gtk/gtk.h').writeAsStringSync(r'''
+#ifndef STUB_GTK_H_
+#define STUB_GTK_H_
+#include <glib.h>
+
+enum GdkWindowState {
+  GDK_WINDOW_STATE_ICONIFIED = 1 << 1,
+};
+struct GdkEventWindowState {
+  GdkWindowState new_window_state;
+};
+struct GtkWidget : GObject {};
+struct GtkWindow : GtkWidget {};
+
+#endif
+''');
+
+            File(
+              '${incDir.path}/flutter_linux/flutter_linux.h',
+            ).writeAsStringSync(r'''
+#ifndef STUB_FLUTTER_LINUX_H_
+#define STUB_FLUTTER_LINUX_H_
+#include <glib.h>
+#include <map>
+#include <string>
+
+struct FlBinaryMessenger : GObject {};
+struct FlMethodCodec : GObject {};
+struct FlStandardMethodCodec : FlMethodCodec {};
+#define FL_METHOD_CODEC(o) (reinterpret_cast<FlMethodCodec*>(o))
+FlStandardMethodCodec* fl_standard_method_codec_new();
+
+struct FlValue {
+  int type;
+  std::string str_val;
+  gboolean bool_val;
+  std::map<std::string, FlValue*> map_val;
+};
+FlValue* fl_value_new_map();
+FlValue* fl_value_new_string(const gchar* val);
+FlValue* fl_value_new_bool(gboolean val);
+void fl_value_set_string_take(FlValue* map, const gchar* key, FlValue* val);
+void fl_value_unref(FlValue* val);
+
+struct FlMethodResponse : GObject {
+  gboolean is_not_implemented;
+  FlValue* result;
+};
+#define FL_METHOD_RESPONSE(o) (reinterpret_cast<FlMethodResponse*>(o))
+FlMethodResponse* fl_method_success_response_new(FlValue* result);
+FlMethodResponse* fl_method_not_implemented_response_new();
+
+struct FlMethodCall : GObject {
+  std::string method;
+  FlMethodResponse* responded;
+};
+#define FL_METHOD_CALL(o) (reinterpret_cast<FlMethodCall*>(o))
+const gchar* fl_method_call_get_name(FlMethodCall* method_call);
+gboolean fl_method_call_respond(FlMethodCall* method_call,
+                                FlMethodResponse* response,
+                                GError** error)
+    __attribute__((warn_unused_result));
+
+struct FlMethodChannel;
+typedef void (*FlMethodChannelMethodCallHandler)(FlMethodChannel* channel,
+                                                 FlMethodCall* method_call,
+                                                 gpointer user_data);
+struct FlMethodChannel : GObject {
+  FlMethodChannelMethodCallHandler handler;
+  gpointer user_data;
+};
+FlMethodChannel* fl_method_channel_new(FlBinaryMessenger* messenger,
+                                       const gchar* name,
+                                       FlMethodCodec* codec);
+void fl_method_channel_set_method_call_handler(
+    FlMethodChannel* channel,
+    FlMethodChannelMethodCallHandler handler,
+    gpointer user_data,
+    GDestroyNotify destroy_notify);
+
+inline void glib_autoptr_cleanup_FlValue(FlValue** p) {
+  if (p && *p) fl_value_unref(*p);
+}
+inline void glib_autoptr_cleanup_FlMethodResponse(FlMethodResponse** p) {
+  if (p && *p) g_object_unref(*p);
+}
+inline void glib_autoptr_cleanup_FlStandardMethodCodec(
+    FlStandardMethodCodec** p) {
+  if (p && *p) g_object_unref(*p);
+}
+
+#endif
+''');
+
+            final harnessFile = File('${tempDir.path}/biometric_harness.cc')
+              ..writeAsStringSync(r'''
+#include "biometric_bridge.h"
+
+#include <gio/gio.h>
+#include <stdarg.h>
+#include <deque>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace {
+
+enum class MockFprintMode {
+  kNoDevice,
+  kNotEnrolled,
+  kAvailable,
+  kAlreadyInUse,
+};
+
+MockFprintMode g_mode = MockFprintMode::kNoDevice;
+int g_verify_stop_calls = 0;
+int g_release_calls = 0;
+std::deque<std::function<void()>> g_main_queue;
+
+struct SignalSub {
+  guint id;
+  GDBusSignalCallback cb;
+  gpointer user_data;
+  GDestroyNotify destroy_fn;
+};
+guint g_next_sub_id = 1;
+std::vector<SignalSub> g_subs;
+
+typedef gboolean (*WinStateFn)(GtkWidget*, GdkEventWindowState*, gpointer);
+WinStateFn g_win_state_cb = nullptr;
+gpointer g_win_state_data = nullptr;
+
+void DrainLoop() {
+  while (!g_main_queue.empty()) {
+    auto fn = g_main_queue.front();
+    g_main_queue.pop_front();
+    fn();
+  }
+}
+
+struct MockAsyncResult : GAsyncResult {
+  GVariant* reply = nullptr;
+  GError* err = nullptr;
+};
+
+void DestroyMockAsyncResult(gpointer p) {
+  auto* r = static_cast<MockAsyncResult*>(p);
+  if (r->reply) g_variant_unref(r->reply);
+  if (r->err) g_error_free(r->err);
+  free(r);
+}
+
+GError* MakeErr(const char* msg) {
+  auto* e = static_cast<GError*>(calloc(1, sizeof(GError)));
+  e->domain = 2;
+  e->code = 1;
+  e->message = g_strdup(msg);
+  return e;
+}
+
+}  // namespace
+
+void g_error_free(GError* err) {
+  if (!err) return;
+  free(err->message);
+  free(err);
+}
+gboolean g_error_matches(const GError* error, GQuark domain, gint code) {
+  return error && error->domain == domain && error->code == code;
+}
+GSList* g_slist_prepend(GSList* list, gpointer data) {
+  auto* node = g_new0(GSList, 1);
+  node->data = data;
+  node->next = list;
+  return node;
+}
+GSList* g_slist_remove(GSList* list, gpointer data) {
+  GSList* prev = nullptr;
+  for (GSList* cur = list; cur != nullptr; cur = cur->next) {
+    if (cur->data == data) {
+      if (prev) prev->next = cur->next;
+      else list = cur->next;
+      free(cur);
+      break;
+    }
+    prev = cur;
+  }
+  return list;
+}
+void g_free(gpointer mem) { free(mem); }
+gchar* g_strdup(const gchar* s) { return s ? strdup(s) : nullptr; }
+int g_strcmp0(const char* a, const char* b) {
+  if (!a) return -(a != b);
+  if (!b) return a != b;
+  return strcmp(a, b);
+}
+const gchar* g_get_user_name() { return "agi"; }
+void g_atomic_int_inc(volatile gint* a) { *a += 1; }
+gboolean g_atomic_int_dec_and_test(volatile gint* a) {
+  *a -= 1;
+  return *a == 0;
+}
+gpointer g_object_ref(gpointer obj) {
+  if (obj) static_cast<GObject*>(obj)->ref_count += 1;
+  return obj;
+}
+void g_object_unref(gpointer obj) {
+  if (!obj) return;
+  auto* o = static_cast<GObject*>(obj);
+  o->ref_count -= 1;
+  if (o->ref_count <= 0) {
+    if (o->destroy_fn) o->destroy_fn(obj);
+    else free(obj);
+  }
+}
+void g_object_add_weak_pointer(GObject*, gpointer*) {}
+void g_object_remove_weak_pointer(GObject*, gpointer*) {}
+gulong g_signal_connect_impl(gpointer, const gchar*, GCallback cb, gpointer d) {
+  g_win_state_cb = reinterpret_cast<WinStateFn>(cb);
+  g_win_state_data = d;
+  return 77;
+}
+void g_signal_handler_disconnect(gpointer, gulong) {
+  g_win_state_cb = nullptr;
+  g_win_state_data = nullptr;
+}
+guint g_timeout_add_seconds(guint, GSourceFunc, gpointer) { return 99; }
+gboolean g_source_remove(guint) { return TRUE; }
+
+const GVariantType* G_VARIANT_TYPE(const gchar*) {
+  static GVariantType t;
+  return &t;
+}
+GVariant* g_variant_new(const gchar* fmt, ...) {
+  auto* v = g_new0(GVariant, 1);
+  v->ref_count = 1;
+  va_list ap;
+  va_start(ap, fmt);
+  if (strcmp(fmt, "(s)") == 0 || strcmp(fmt, "(o)") == 0) {
+    v->kind = 's';
+    v->str_val = g_strdup(va_arg(ap, const char*));
+  } else if (strcmp(fmt, "(sb)") == 0) {
+    v->kind = 'p';
+    v->str_val = g_strdup(va_arg(ap, const char*));
+    v->bool_val = va_arg(ap, int);
+  }
+  va_end(ap);
+  return v;
+}
+void g_variant_get(GVariant* v, const gchar* fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  if (strcmp(fmt, "(&o)") == 0 || strcmp(fmt, "(&s)") == 0) {
+    const gchar** out = va_arg(ap, const gchar**);
+    *out = v ? v->str_val : nullptr;
+  } else if (strcmp(fmt, "(&sb)") == 0) {
+    const gchar** out_s = va_arg(ap, const gchar**);
+    gboolean* out_b = va_arg(ap, gboolean*);
+    *out_s = v ? v->str_val : nullptr;
+    *out_b = v ? v->bool_val : FALSE;
+  }
+  va_end(ap);
+}
+gboolean g_variant_is_of_type(GVariant* v, const GVariantType*) {
+  return v != nullptr;
+}
+GVariant* g_variant_get_child_value(GVariant* v, gsize) {
+  auto* child = g_new0(GVariant, 1);
+  child->ref_count = 1;
+  child->array_len = v ? v->array_len : 0;
+  return child;
+}
+gsize g_variant_n_children(GVariant* v) { return v ? v->array_len : 0; }
+void g_variant_unref(GVariant* v) {
+  if (!v) return;
+  v->ref_count -= 1;
+  if (v->ref_count <= 0) {
+    free(v->str_val);
+    free(v);
+  }
+}
+
+GCancellable* g_cancellable_new() {
+  auto* c = g_new0(GCancellable, 1);
+  c->ref_count = 1;
+  return c;
+}
+void g_cancellable_cancel(GCancellable* c) {
+  if (c) c->cancelled = TRUE;
+}
+void g_bus_get(GBusType, GCancellable*, GAsyncReadyCallback cb, gpointer ud) {
+  g_main_queue.push_back([cb, ud]() {
+    auto* r = g_new0(MockAsyncResult, 1);
+    r->ref_count = 1;
+    r->destroy_fn = DestroyMockAsyncResult;
+    cb(nullptr, r, ud);
+    g_object_unref(r);
+  });
+}
+GDBusConnection* g_bus_get_finish(GAsyncResult*, GError**) {
+  auto* b = g_new0(GDBusConnection, 1);
+  b->ref_count = 1;
+  return b;
+}
+void g_dbus_connection_call(GDBusConnection* conn,
+                            const gchar*,
+                            const gchar*,
+                            const gchar*,
+                            const gchar* method,
+                            GVariant* params,
+                            const GVariantType*,
+                            GDBusCallFlags,
+                            gint,
+                            GCancellable*,
+                            GAsyncReadyCallback cb,
+                            gpointer ud) {
+  if (params) g_variant_unref(params);
+  std::string m(method);
+  g_object_ref(conn);
+  g_main_queue.push_back([conn, m, cb, ud]() {
+    auto* r = g_new0(MockAsyncResult, 1);
+    r->ref_count = 1;
+    r->destroy_fn = DestroyMockAsyncResult;
+    if (m == "GetDefaultDevice") {
+      if (g_mode == MockFprintMode::kNoDevice) {
+        r->err = MakeErr("net.reactivated.Fprint.Error.NoSuchDevice");
+      } else {
+        r->reply = g_variant_new("(o)", "/net/reactivated/Fprint/Device/0");
+      }
+    } else if (m == "GetNameOwner") {
+      r->reply = g_variant_new("(s)", ":1.88");
+    } else if (m == "ListEnrolledFingers") {
+      if (g_mode == MockFprintMode::kNotEnrolled) {
+        r->err = MakeErr("net.reactivated.Fprint.Error.NoEnrolledPrints");
+      } else {
+        r->reply = g_new0(GVariant, 1);
+        r->reply->ref_count = 1;
+        r->reply->array_len = 2;
+      }
+    } else if (m == "Claim") {
+      if (g_mode == MockFprintMode::kAlreadyInUse) {
+        r->err = MakeErr("net.reactivated.Fprint.Error.AlreadyInUse");
+      } else {
+        r->reply = g_new0(GVariant, 1);
+        r->reply->ref_count = 1;
+      }
+    } else if (m == "VerifyStart") {
+      r->reply = g_new0(GVariant, 1);
+      r->reply->ref_count = 1;
+    } else if (m == "VerifyStop") {
+      g_verify_stop_calls += 1;
+      r->reply = g_new0(GVariant, 1);
+      r->reply->ref_count = 1;
+    } else if (m == "Release") {
+      g_release_calls += 1;
+      r->reply = g_new0(GVariant, 1);
+      r->reply->ref_count = 1;
+    }
+    if (cb) cb(G_OBJECT(conn), r, ud);
+    g_object_unref(r);
+    g_object_unref(conn);
+  });
+}
+GVariant* g_dbus_connection_call_finish(GDBusConnection*, GAsyncResult* res,
+                                        GError** error) {
+  auto* r = static_cast<MockAsyncResult*>(res);
+  if (r->err) {
+    if (error) *error = MakeErr(r->err->message);
+    return nullptr;
+  }
+  if (r->reply) r->reply->ref_count += 1;
+  return r->reply;
+}
+guint g_dbus_connection_signal_subscribe(GDBusConnection*, const gchar*,
+                                         const gchar*, const gchar*,
+                                         const gchar*, const gchar*,
+                                         GDBusSignalFlags,
+                                         GDBusSignalCallback cb, gpointer ud,
+                                         GDestroyNotify df) {
+  const guint id = g_next_sub_id++;
+  g_subs.push_back(SignalSub{id, cb, ud, df});
+  return id;
+}
+void g_dbus_connection_signal_unsubscribe(GDBusConnection*, guint id) {
+  for (auto it = g_subs.begin(); it != g_subs.end(); ++it) {
+    if (it->id == id) {
+      GDestroyNotify df = it->destroy_fn;
+      gpointer ud = it->user_data;
+      g_subs.erase(it);
+      if (df) df(ud);
+      return;
+    }
+  }
+}
+gchar* g_dbus_error_get_remote_error(const GError* error) {
+  return error && error->message ? g_strdup(error->message) : nullptr;
+}
+
+FlStandardMethodCodec* fl_standard_method_codec_new() {
+  auto* c = g_new0(FlStandardMethodCodec, 1);
+  c->ref_count = 1;
+  return c;
+}
+FlValue* fl_value_new_map() { return new FlValue{3, "", FALSE, {}}; }
+FlValue* fl_value_new_string(const gchar* s) {
+  return new FlValue{1, s ? s : "", FALSE, {}};
+}
+FlValue* fl_value_new_bool(gboolean b) { return new FlValue{2, "", b, {}}; }
+void fl_value_set_string_take(FlValue* m, const gchar* k, FlValue* v) {
+  m->map_val[k] = v;
+}
+void fl_value_unref(FlValue* v) {
+  if (!v) return;
+  for (auto& kv : v->map_val) fl_value_unref(kv.second);
+  delete v;
+}
+void DestroyMethodResponse(gpointer p) {
+  auto* r = static_cast<FlMethodResponse*>(p);
+  if (r->result) fl_value_unref(r->result);
+  delete r;
+}
+FlMethodResponse* fl_method_success_response_new(FlValue* result) {
+  auto* r = new FlMethodResponse();
+  r->ref_count = 1;
+  r->destroy_fn = DestroyMethodResponse;
+  r->is_not_implemented = FALSE;
+  if (result) {
+    auto* copy = fl_value_new_map();
+    for (auto& kv : result->map_val) {
+      if (kv.second->type == 1) {
+        fl_value_set_string_take(copy, kv.first.c_str(),
+                                 fl_value_new_string(kv.second->str_val.c_str()));
+      } else if (kv.second->type == 2) {
+        fl_value_set_string_take(copy, kv.first.c_str(),
+                                 fl_value_new_bool(kv.second->bool_val));
+      }
+    }
+    r->result = copy;
+  }
+  return r;
+}
+FlMethodResponse* fl_method_not_implemented_response_new() {
+  auto* r = new FlMethodResponse();
+  r->ref_count = 1;
+  r->destroy_fn = DestroyMethodResponse;
+  r->is_not_implemented = TRUE;
+  return r;
+}
+void DestroyMethodCall(gpointer p) {
+  auto* c = static_cast<FlMethodCall*>(p);
+  if (c->responded) g_object_unref(c->responded);
+  delete c;
+}
+FlMethodCall* NewCall(const char* name) {
+  auto* c = new FlMethodCall();
+  c->ref_count = 1;
+  c->destroy_fn = DestroyMethodCall;
+  c->method = name;
+  c->responded = nullptr;
+  return c;
+}
+const gchar* fl_method_call_get_name(FlMethodCall* c) {
+  return c->method.c_str();
+}
+gboolean fl_method_call_respond(FlMethodCall* c, FlMethodResponse* r,
+                                GError**) {
+  if (c->responded) return FALSE;
+  c->responded = static_cast<FlMethodResponse*>(g_object_ref(r));
+  return TRUE;
+}
+FlMethodChannel* g_last_channel = nullptr;
+void DestroyChannel(gpointer p) {
+  auto* ch = static_cast<FlMethodChannel*>(p);
+  if (g_last_channel == ch) {
+    g_last_channel = nullptr;
+  }
+  delete ch;
+}
+FlMethodChannel* fl_method_channel_new(FlBinaryMessenger*, const gchar*,
+                                       FlMethodCodec*) {
+  auto* ch = new FlMethodChannel();
+  ch->ref_count = 1;
+  ch->destroy_fn = DestroyChannel;
+  g_last_channel = ch;
+  return ch;
+}
+void fl_method_channel_set_method_call_handler(
+    FlMethodChannel* ch, FlMethodChannelMethodCallHandler h, gpointer ud,
+    GDestroyNotify) {
+  ch->handler = h;
+  ch->user_data = ud;
+}
+
+void EmitVerifyStatus(const char* status, gboolean done) {
+  if (g_subs.empty()) return;
+  auto sub = g_subs.front();
+  GVariant* p = g_variant_new("(sb)", status, done);
+  sub.cb(nullptr, ":1.88", "/net/reactivated/Fprint/Device/0",
+         "net.reactivated.Fprint.Device", "VerifyStatus", p, sub.user_data);
+  g_variant_unref(p);
+}
+
+int main() {
+  FlBinaryMessenger messenger{};
+  messenger.ref_count = 1;
+  GtkWindow window{};
+  window.ref_count = 1;
+
+  BiometricBridge* bridge = biometric_bridge_new(&messenger, &window);
+  if (!bridge || !g_last_channel || !g_last_channel->handler) return 10;
+
+  // 1. checkAvailability: NoSuchDevice -> noHardware
+  g_mode = MockFprintMode::kNoDevice;
+  FlMethodCall* c1 = NewCall("checkAvailability");
+  g_last_channel->handler(g_last_channel, c1, g_last_channel->user_data);
+  DrainLoop();
+  if (!c1->responded || c1->responded->result->map_val["status"]->str_val != "noHardware" ||
+      c1->responded->result->map_val["deviceSecure"]->bool_val != FALSE) {
+    return 11;
+  }
+  g_object_unref(c1);
+
+  // 2. checkAvailability: NoEnrolledPrints -> notEnrolled
+  g_mode = MockFprintMode::kNotEnrolled;
+  FlMethodCall* c2 = NewCall("checkAvailability");
+  g_last_channel->handler(g_last_channel, c2, g_last_channel->user_data);
+  DrainLoop();
+  if (!c2->responded || c2->responded->result->map_val["status"]->str_val != "notEnrolled") {
+    return 12;
+  }
+  g_object_unref(c2);
+
+  // 3. checkAvailability: enrolled fingers -> available & deviceSecure=TRUE
+  g_mode = MockFprintMode::kAvailable;
+  FlMethodCall* c3 = NewCall("checkAvailability");
+  g_last_channel->handler(g_last_channel, c3, g_last_channel->user_data);
+  DrainLoop();
+  if (!c3->responded || c3->responded->result->map_val["status"]->str_val != "available" ||
+      c3->responded->result->map_val["deviceSecure"]->bool_val != TRUE) {
+    return 13;
+  }
+  g_object_unref(c3);
+
+  // 4. authenticate: verify-retry-scan (done=false) keeps waiting -> verify-match -> authenticated + VerifyStop + Release
+  FlMethodCall* auth1 = NewCall("authenticate");
+  g_last_channel->handler(g_last_channel, auth1, g_last_channel->user_data);
+  DrainLoop();
+  if (auth1->responded != nullptr) return 14;
+  EmitVerifyStatus("verify-retry-scan", FALSE);
+  DrainLoop();
+  if (auth1->responded != nullptr) return 15;
+  EmitVerifyStatus("verify-match", TRUE);
+  DrainLoop();
+  if (!auth1->responded ||
+      auth1->responded->result->map_val["outcome"]->str_val != "authenticated" ||
+      g_verify_stop_calls != 1 || g_release_calls != 1 || !g_subs.empty()) {
+    return 16;
+  }
+  g_object_unref(auth1);
+
+  // 5. authenticate: verify-no-match -> failed + VerifyStop + Release
+  FlMethodCall* auth2 = NewCall("authenticate");
+  g_last_channel->handler(g_last_channel, auth2, g_last_channel->user_data);
+  DrainLoop();
+  EmitVerifyStatus("verify-no-match", TRUE);
+  DrainLoop();
+  if (!auth2->responded ||
+      auth2->responded->result->map_val["outcome"]->str_val != "failed" ||
+      g_verify_stop_calls != 2 || g_release_calls != 2) {
+    return 17;
+  }
+  g_object_unref(auth2);
+
+  // 6. authenticate: AlreadyInUse -> unavailable
+  g_mode = MockFprintMode::kAlreadyInUse;
+  FlMethodCall* auth3 = NewCall("authenticate");
+  g_last_channel->handler(g_last_channel, auth3, g_last_channel->user_data);
+  DrainLoop();
+  if (!auth3->responded ||
+      auth3->responded->result->map_val["outcome"]->str_val != "unavailable") {
+    return 18;
+  }
+  g_object_unref(auth3);
+
+  // 7. authenticate + cancelAuthentication -> cancelled + VerifyStop + Release
+  g_mode = MockFprintMode::kAvailable;
+  FlMethodCall* auth4 = NewCall("authenticate");
+  g_last_channel->handler(g_last_channel, auth4, g_last_channel->user_data);
+  DrainLoop();
+  FlMethodCall* cancelCall = NewCall("cancelAuthentication");
+  g_last_channel->handler(g_last_channel, cancelCall, g_last_channel->user_data);
+  DrainLoop();
+  if (!cancelCall->responded || !auth4->responded ||
+      auth4->responded->result->map_val["outcome"]->str_val != "cancelled" ||
+      g_verify_stop_calls != 3 || g_release_calls != 3) {
+    return 19;
+  }
+  g_object_unref(cancelCall);
+  g_object_unref(auth4);
+
+  // 8. authenticate + GtkWindow iconify -> auto-cancel + VerifyStop + Release
+  FlMethodCall* auth5 = NewCall("authenticate");
+  g_last_channel->handler(g_last_channel, auth5, g_last_channel->user_data);
+  DrainLoop();
+  GdkEventWindowState ev{GDK_WINDOW_STATE_ICONIFIED};
+  if (!g_win_state_cb || g_win_state_cb(&window, &ev, g_win_state_data) != FALSE) {
+    return 20;
+  }
+  DrainLoop();
+  if (!auth5->responded ||
+      auth5->responded->result->map_val["outcome"]->str_val != "cancelled" ||
+      g_verify_stop_calls != 4 || g_release_calls != 4) {
+    return 21;
+  }
+  g_object_unref(auth5);
+
+  // 9. authenticate + biometric_bridge_free mid-session -> cancels cleanly
+  FlMethodCall* auth6 = NewCall("authenticate");
+  g_last_channel->handler(g_last_channel, auth6, g_last_channel->user_data);
+  DrainLoop();
+  biometric_bridge_free(bridge);
+  DrainLoop();
+  if (!auth6->responded ||
+      auth6->responded->result->map_val["outcome"]->str_val != "cancelled" ||
+      g_verify_stop_calls != 5 || g_release_calls != 5 || !g_subs.empty()) {
+    return 22;
+  }
+  g_object_unref(auth6);
+  delete g_last_channel;
+  return 0;
+}
+''');
+
+            final binPath = '${tempDir.path}/biometric_harness';
+            final compileRes = Process.runSync('g++', <String>[
+              '-std=c++14',
+              '-O3',
+              '-D_FORTIFY_SOURCE=2',
+              '-Wall',
+              '-Wextra',
+              '-Werror',
+              '-I${incDir.path}',
+              '-Ilinux/runner',
+              'linux/runner/biometric_bridge.cc',
+              harnessFile.path,
+              '-o',
+              binPath,
+            ]);
+            expect(
+              compileRes.exitCode,
+              0,
+              reason:
+                  'g++ -std=c++14 -O3 -Wall -Wextra -Werror failed on linux/runner/biometric_bridge.cc:\n${compileRes.stderr}',
+            );
+
+            final runRes = Process.runSync(binPath, const <String>[]);
+            expect(
+              runRes.exitCode,
+              0,
+              reason:
+                  'biometric_bridge.cc harness failed with exit code ${runRes.exitCode}',
+            );
+          }
+        }
+      },
+    );
   });
 }

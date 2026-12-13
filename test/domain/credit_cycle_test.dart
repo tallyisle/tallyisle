@@ -2670,4 +2670,307 @@ void main() {
       },
     );
   });
+
+  group('Shared Pool Member Selection Validation & Segmented Usage (2A)', () {
+    const nodes = <SharedTopologyNode>[
+      SharedTopologyNode(
+        id: 1,
+        type: AssetType.credit,
+        status: AssetStatus.active,
+        sharedLimitAssetId: null,
+      ),
+      SharedTopologyNode(
+        id: 2,
+        type: AssetType.credit,
+        status: AssetStatus.active,
+        sharedLimitAssetId: 1,
+      ),
+      SharedTopologyNode(
+        id: 3,
+        type: AssetType.credit,
+        status: AssetStatus.active,
+        sharedLimitAssetId: null,
+      ),
+      SharedTopologyNode(
+        id: 4,
+        type: AssetType.credit,
+        status: AssetStatus.hidden,
+        sharedLimitAssetId: null,
+      ),
+      SharedTopologyNode(
+        id: 5,
+        type: AssetType.normal,
+        status: AssetStatus.active,
+        sharedLimitAssetId: null,
+      ),
+      SharedTopologyNode(
+        id: 6,
+        type: AssetType.credit,
+        status: AssetStatus.active,
+        sharedLimitAssetId: null,
+      ),
+      SharedTopologyNode(
+        id: 7,
+        type: AssetType.credit,
+        status: AssetStatus.active,
+        sharedLimitAssetId: 6,
+      ),
+      SharedTopologyNode(
+        id: 8,
+        type: AssetType.credit,
+        status: AssetStatus.hidden,
+        sharedLimitAssetId: 1,
+      ),
+    ];
+
+    test('validateSharedLimitMemberSelection enforces all topology guards', () {
+      // Valid: active primary 1 keeps existing 2 & 8 and binds standalone 3
+      expect(
+        () => validateSharedLimitMemberSelection(
+          primaryId: 1,
+          primaryStatus: AssetStatus.active,
+          primarySharedParentId: null,
+          desiredMemberIds: const {2, 3, 8},
+          allAssets: nodes,
+        ),
+        returnsNormally,
+      );
+
+      // Valid: archived primary unbinding existing members (or clearing all)
+      expect(
+        () => validateSharedLimitMemberSelection(
+          primaryId: 1,
+          primaryStatus: AssetStatus.hidden,
+          primarySharedParentId: null,
+          desiredMemberIds: const {2},
+          allAssets: nodes,
+        ),
+        returnsNormally,
+      );
+      expect(
+        () => validateSharedLimitMemberSelection(
+          primaryId: 1,
+          primaryStatus: AssetStatus.settled,
+          primarySharedParentId: null,
+          desiredMemberIds: const {},
+          allAssets: nodes,
+        ),
+        returnsNormally,
+      );
+
+      // Reject: non-active primary adding NEW member 3
+      expect(
+        () => validateSharedLimitMemberSelection(
+          primaryId: 1,
+          primaryStatus: AssetStatus.hidden,
+          primarySharedParentId: null,
+          desiredMemberIds: const {2, 3},
+          allAssets: nodes,
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.validation),
+        ),
+      );
+
+      // Reject: primary itself is a supplementary card
+      expect(
+        () => validateSharedLimitMemberSelection(
+          primaryId: 2,
+          primaryStatus: AssetStatus.active,
+          primarySharedParentId: 1,
+          desiredMemberIds: const {3},
+          allAssets: nodes,
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.validation),
+        ),
+      );
+
+      // Reject: self-binding
+      expect(
+        () => validateSharedLimitMemberSelection(
+          primaryId: 1,
+          primaryStatus: AssetStatus.active,
+          primarySharedParentId: null,
+          desiredMemberIds: const {1},
+          allAssets: nodes,
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.validation),
+        ),
+      );
+
+      // Reject: non-credit asset
+      expect(
+        () => validateSharedLimitMemberSelection(
+          primaryId: 1,
+          primaryStatus: AssetStatus.active,
+          primarySharedParentId: null,
+          desiredMemberIds: const {5},
+          allAssets: nodes,
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.validation),
+        ),
+      );
+
+      // Reject: card 6 already has sub-card 7
+      expect(
+        () => validateSharedLimitMemberSelection(
+          primaryId: 1,
+          primaryStatus: AssetStatus.active,
+          primarySharedParentId: null,
+          desiredMemberIds: const {6},
+          allAssets: nodes,
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.validation),
+        ),
+      );
+
+      // Reject: card 7 already bound to another primary 6
+      expect(
+        () => validateSharedLimitMemberSelection(
+          primaryId: 1,
+          primaryStatus: AssetStatus.active,
+          primarySharedParentId: null,
+          desiredMemberIds: const {7},
+          allAssets: nodes,
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.validation),
+        ),
+      );
+
+      // Reject: newly binding hidden standalone card 4
+      expect(
+        () => validateSharedLimitMemberSelection(
+          primaryId: 1,
+          primaryStatus: AssetStatus.active,
+          primarySharedParentId: null,
+          desiredMemberIds: const {4},
+          allAssets: nodes,
+        ),
+        throwsA(
+          isA<Failure>().having((f) => f.code, 'code', FailureCode.validation),
+        ),
+      );
+    });
+
+    test(
+      'calculateSharedPoolUsage computes FX bps, preserves surplus without erasing peer usage, and handles over-limit & zero-limit bounds',
+      () {
+        final rateTable = RateTable(const {'CNY': '1', 'USD': '0.125'});
+        const nowMs = 1776225600000;
+
+        // 1. Cross-currency + surplus card:
+        // Primary CNY limit 40000 + active temp 10000 = 50000, owes 10000 -> 2000 bps (20%)
+        // Sub USD owes $500 (= 4000 CNY) -> 800 bps (8%)
+        // Sub CNY surplus +2000 -> 0 occupied, 0 bps, pool usable = 50000 - 10000 - 4000 + 2000 = 38000
+        final primary = SharedGroupCard(
+          id: 101,
+          balanceMinor: -y(10000),
+          initMoneyMinor: y(40000),
+          currency: 'CNY',
+          creditInfo: CreditInfo(),
+          extraInfo: AssetExtra({
+            'temp_amt': [
+              {'m': '${y(10000)}', 'ddl': nowMs + 100000},
+              {'m': '${y(5000)}', 'ddl': nowMs - 100000},
+            ],
+          }),
+        );
+        final subUsd = SharedGroupCard(
+          id: 102,
+          balanceMinor: -y(500),
+          initMoneyMinor: BigInt.zero,
+          currency: 'USD',
+          creditInfo: CreditInfo({'share_amt_asset': 101}),
+        );
+        final subSurplus = SharedGroupCard(
+          id: 103,
+          balanceMinor: y(2000),
+          initMoneyMinor: BigInt.zero,
+          currency: 'CNY',
+          creditInfo: CreditInfo({'share_amt_asset': 101}),
+        );
+
+        final breakdown = calculateSharedPoolUsage(
+          primaryCard: primary,
+          allCards: [primary, subUsd, subSurplus],
+          nowMs: nowMs,
+          rateTable: rateTable,
+        );
+        expect(breakdown.effectiveTotalLimit, y(50000));
+        expect(breakdown.totalOccupiedInPrimaryMinor, y(14000));
+        expect(breakdown.usableLimit, y(38000));
+        expect(breakdown.denominatorMinor, y(50000));
+        expect(breakdown.isOverLimit, isFalse);
+        expect(breakdown.members.length, 3);
+        expect(breakdown.members[0].occupiedInPrimaryMinor, y(10000));
+        expect(breakdown.members[0].usageBasisPoints, 2000);
+        expect(breakdown.members[1].occupiedInPrimaryMinor, y(4000));
+        expect(breakdown.members[1].usageBasisPoints, 800);
+        expect(breakdown.members[2].cardDisplayBalanceMinor, y(2000));
+        expect(breakdown.members[2].occupiedInPrimaryMinor, BigInt.zero);
+        expect(breakdown.members[2].usageBasisPoints, 0);
+
+        // 2. Over-limit pool: limit 10000, primary owes 8000, sub owes 4000 -> sumOccupied = 12000
+        final overPrimary = SharedGroupCard(
+          id: 201,
+          balanceMinor: -y(8000),
+          initMoneyMinor: y(10000),
+          creditInfo: CreditInfo(),
+        );
+        final overSub = SharedGroupCard(
+          id: 202,
+          balanceMinor: -y(4000),
+          initMoneyMinor: BigInt.zero,
+          creditInfo: CreditInfo({'share_amt_asset': 201}),
+        );
+        final overRes = calculateSharedPoolUsage(
+          primaryCard: overPrimary,
+          allCards: [overPrimary, overSub],
+          nowMs: nowMs,
+        );
+        expect(overRes.isOverLimit, isTrue);
+        expect(overRes.denominatorMinor, y(12000));
+        expect(overRes.usableLimit, -y(2000));
+        expect(overRes.members[0].usageBasisPoints, 6666);
+        expect(overRes.members[1].usageBasisPoints, 3333);
+
+        // 3. Zero-limit boundary: limit 0, owes 500 -> denominator 500, 10000 bps, overLimit true
+        final zeroPrimary = SharedGroupCard(
+          id: 301,
+          balanceMinor: -y(500),
+          initMoneyMinor: BigInt.zero,
+          creditInfo: CreditInfo(),
+        );
+        final zeroRes = calculateSharedPoolUsage(
+          primaryCard: zeroPrimary,
+          allCards: [zeroPrimary],
+          nowMs: nowMs,
+        );
+        expect(zeroRes.isOverLimit, isTrue);
+        expect(zeroRes.denominatorMinor, y(500));
+        expect(zeroRes.members.single.usageBasisPoints, 10000);
+
+        // 4. Zero-limit with zero debt -> 0 bps, not over limit
+        final zeroEmpty = SharedGroupCard(
+          id: 302,
+          balanceMinor: BigInt.zero,
+          initMoneyMinor: BigInt.zero,
+          creditInfo: CreditInfo(),
+        );
+        final zeroEmptyRes = calculateSharedPoolUsage(
+          primaryCard: zeroEmpty,
+          allCards: [zeroEmpty],
+          nowMs: nowMs,
+        );
+        expect(zeroEmptyRes.isOverLimit, isFalse);
+        expect(zeroEmptyRes.denominatorMinor, BigInt.zero);
+        expect(zeroEmptyRes.members.single.usageBasisPoints, 0);
+      },
+    );
+  });
 }

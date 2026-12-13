@@ -3395,5 +3395,248 @@ void main() {
         expect(agreedCi.installments!.single.interest, BigInt.from(1500));
       },
     );
+
+    test(
+      '3-way merge preserves deposit settlement deduction fields and Step D5 strips dangling ded_rid/ded_m when peer deletes deduction expense bill',
+      () {
+        const t0 = 1700000000000;
+        const tSettle = 1705000000000;
+
+        Map<String, Object?> depositAsset({
+          required int status,
+          required int balMinor,
+          required LoanInfo loanInfo,
+          String? remark,
+        }) => <String, Object?>{
+          'id': 10,
+          'name': '租房押金',
+          'balance_minor': encodeMinorJson(BigInt.from(balMinor)),
+          'type': AssetType.debt,
+          'sub_type': AssetType.debtLend,
+          'create_date': t0,
+          'sort': -1,
+          'icon': '',
+          'remark': remark,
+          'init_money_minor': encodeMinorJson(BigInt.from(500000)),
+          'is_default': false,
+          'is_effective_asset': 0,
+          'used_times': 1,
+          'color': null,
+          'status': status,
+          'extra_info': null,
+          'loan_info': loanInfo.encode(),
+          'credit_info': null,
+          'fixed_deposit_info': null,
+          'group_name': null,
+          'currency': null,
+        };
+
+        final activeLoanInfo = LoanInfo(
+          schemaVersion: 2,
+          startDate: t0,
+          endDate: tSettle,
+          totalDebtMoneyMinor: BigInt.from(500000),
+          isDeposit: true,
+          currencyPositions: [
+            LoanCurrencyPosition(
+              currencyCode: 'CNY',
+              principalBalanceMinor: BigInt.from(500000),
+              totalPrincipalMinor: BigInt.from(500000),
+            ),
+          ],
+        );
+        final lendRec = _record(
+          id: 'dep-out-1',
+          type: RecordType.lendOut,
+          moneyMinor: 500000,
+          catId: noRef,
+          assetId: noRef,
+          fromAssetId: 1,
+          toAssetId: 10,
+          recordTime: t0 + 1,
+        );
+
+        // Phase 1: Base has active deposit 5000 (bank 10000 -> 5000).
+        // Local settles deposit (refund 4800 -> bank 9800, deduct 200 as expense `ded-exp-1`);
+        // Remote records an unrelated 100 expense on bank (5000 -> 4900).
+        final base1 = _seedTables(
+          assets: [
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 1000000,
+              balMinor: 500000,
+            ),
+            depositAsset(
+              status: AssetStatus.active,
+              balMinor: 500000,
+              loanInfo: activeLoanInfo,
+            ),
+          ],
+          assetBooks: [
+            const <String, Object?>{'asset_id': 10, 'book_id': 1},
+          ],
+          records: [lendRec],
+        );
+
+        final settledLoanInfo = LoanInfo(
+          schemaVersion: 2,
+          startDate: t0,
+          endDate: tSettle,
+          totalDebtMoneyMinor: BigInt.from(500000),
+          manualSettled: true,
+          settledSnapshotMinor: BigInt.from(20000),
+          settledCurrencyCode: 'CNY',
+          settledAtMs: tSettle,
+          isDeposit: true,
+          deductionRecordId: 'ded-exp-1',
+          deductionMinor: BigInt.from(20000),
+          currencyPositions: [
+            LoanCurrencyPosition(
+              currencyCode: 'CNY',
+              principalBalanceMinor: BigInt.from(20000),
+              totalPrincipalMinor: BigInt.from(500000),
+            ),
+          ],
+        );
+        final refundRec = _record(
+          id: 'dep-ref-1',
+          type: RecordType.collect,
+          moneyMinor: 480000,
+          catId: noRef,
+          assetId: noRef,
+          fromAssetId: 10,
+          toAssetId: 1,
+          recordTime: tSettle + 1,
+        );
+        final dedExpRec = _record(
+          id: 'ded-exp-1',
+          type: RecordType.expense,
+          moneyMinor: 20000,
+          catId: 1,
+          assetId: noRef,
+          recordTime: tSettle + 2,
+          remark: '租房押金押金扣损',
+        );
+
+        final local1 = _seedTables(
+          assets: [
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 1000000,
+              balMinor: 980000,
+            ),
+            depositAsset(
+              status: AssetStatus.settled,
+              balMinor: 0,
+              loanInfo: settledLoanInfo,
+            ),
+          ],
+          assetBooks: base1['asset_book'],
+          records: [lendRec, refundRec, dedExpRec],
+        );
+        final remote1 = _seedTables(
+          assets: [
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 1000000,
+              balMinor: 490000,
+            ),
+            depositAsset(
+              status: AssetStatus.active,
+              balMinor: 500000,
+              loanInfo: activeLoanInfo,
+            ),
+          ],
+          assetBooks: base1['asset_book'],
+          records: [
+            lendRec,
+            _record(
+              id: 'other-exp-1',
+              type: RecordType.expense,
+              moneyMinor: 10000,
+              catId: 1,
+              assetId: 1,
+              recordTime: tSettle + 100,
+            ),
+          ],
+        );
+
+        final merge1 = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: base1,
+            localTables: local1,
+          ),
+          localTables: local1,
+          remoteTables: remote1,
+          nowMs: tSettle + 1000,
+        );
+        expect(merge1.merged, isTrue, reason: merge1.abortReason);
+        final m1Assets = {
+          for (final a in merge1.mergedTables!['asset']!) a['id'] as int: a,
+        };
+        // Bank: 10000 - 5000 + 4800 - 100 = 9700.00!
+        expect(m1Assets[1]!['balance_minor'], 970000);
+        expect(m1Assets[10]!['status'], AssetStatus.settled);
+        expect(m1Assets[10]!['balance_minor'], 0);
+        final m1Info = LoanInfo.parse(m1Assets[10]!['loan_info'] as String?);
+        expect(m1Info.isDeposit, isTrue);
+        expect(m1Info.manualSettled, isTrue);
+        expect(m1Info.deductionRecordId, 'ded-exp-1');
+        expect(m1Info.deductionMinor, BigInt.from(20000));
+
+        // Phase 2 (Step D5): Starting from `local1` as Base, Local edits deposit
+        // remark while Remote deletes `ded-exp-1` (and strips ded_rid/ded_m).
+        final local2 = _seedTables(
+          assets: [
+            local1['asset']![0],
+            depositAsset(
+              status: AssetStatus.settled,
+              balMinor: 0,
+              loanInfo: settledLoanInfo,
+              remark: '已退租存档',
+            ),
+          ],
+          assetBooks: local1['asset_book'],
+          records: local1['record'],
+        );
+        final remote2 = _seedTables(
+          assets: [
+            local1['asset']![0],
+            depositAsset(
+              status: AssetStatus.settled,
+              balMinor: 0,
+              loanInfo: settledLoanInfo.copyWith(clearDeduction: true),
+            ),
+          ],
+          assetBooks: local1['asset_book'],
+          records: [lendRec, refundRec],
+        );
+
+        final merge2 = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: local1,
+            localTables: local2,
+          ),
+          localTables: local2,
+          remoteTables: remote2,
+          nowMs: tSettle + 5000,
+        );
+        expect(merge2.merged, isTrue, reason: merge2.abortReason);
+        final m2Dep = merge2.mergedTables!['asset']!.firstWhere(
+          (a) => a['id'] == 10,
+        );
+        expect(m2Dep['remark'], '已退租存档');
+        expect(m2Dep['status'], AssetStatus.settled);
+        expect(m2Dep['balance_minor'], 0);
+        final m2Info = LoanInfo.parse(m2Dep['loan_info'] as String?);
+        expect(m2Info.isDeposit, isTrue);
+        expect(m2Info.manualSettled, isTrue);
+        expect(m2Info.deductionRecordId, isNull);
+        expect(m2Info.deductionMinor, isNull);
+      },
+    );
   });
 }

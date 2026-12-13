@@ -12,7 +12,11 @@ import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart' show RateTable;
 import '../../domain/rules/batch_edit_rules.dart';
 import '../../domain/rules/debt_rules.dart'
-    show DebtRecordEntry, LoanInfo, recomputeDebtPrincipal;
+    show
+        DebtRecordEntry,
+        LoanInfo,
+        recomputeDebtPrincipal,
+        stripDeletedDeductionRecordsFromLoanInfoRaw;
 import '../db/database.dart';
 import '../db/failures.dart';
 import '../ledger/ledger_service.dart'
@@ -824,6 +828,7 @@ final class BatchRecordService {
         db.records,
       )..where((t) => t.recordId.isIn(deleteIds))).go();
 
+      await _stripDeletedDepositDeductionLinks(toDeleteById.keys.toSet());
       await _recomputeAffectedDebts(allDeletedRows);
       await syncAffectedInstallmentCreditInfoAfterDelete(db, allDeletedRows);
 
@@ -880,6 +885,26 @@ final class BatchRecordService {
       await db
           .into(db.tagRecords)
           .insert(TagRecordsCompanion.insert(tagId: tagId, recordId: recordId));
+    }
+  }
+
+  Future<void> _stripDeletedDepositDeductionLinks(
+    Set<String> deletedRecordIds,
+  ) async {
+    if (deletedRecordIds.isEmpty) return;
+    final debtAssets = await (db.select(
+      db.assets,
+    )..where((t) => t.type.equals(AssetType.debt))).get();
+    for (final debt in debtAssets) {
+      final stripped = stripDeletedDeductionRecordsFromLoanInfoRaw(
+        debt.loanInfo,
+        deletedRecordIds,
+      );
+      if (stripped != null) {
+        await (db.update(db.assets)..where((t) => t.id.equals(debt.id))).write(
+          AssetsCompanion(loanInfo: Value(stripped)),
+        );
+      }
     }
   }
 

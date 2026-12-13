@@ -970,5 +970,188 @@ void main() {
         expect(find.byKey(const Key('guard_date_clear')), findsNothing);
       },
     );
+
+    testWidgets(
+      'TallyAccountSelectField, TallyMultiSelectField, TallyEditorBottomBar, and scrollToFirstFormError enforce error rings, pinned banner, and auto-scroll',
+      (tester) async {
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final sampleAsset = Asset(
+          id: 10,
+          name: '招商银行卡',
+          icon: 'builtin:bank.cmb',
+          type: AssetType.normal,
+          subType: noRef,
+          balanceMinor: BigInt.from(100000),
+          initMoneyMinor: BigInt.from(100000),
+          currency: 'CNY',
+          sort: 0,
+          status: AssetStatus.active,
+          isDefault: false,
+          isEffectiveAsset: 1,
+          usedTimes: 0,
+          createDate: 1000,
+        );
+
+        for (final brightness in Brightness.values) {
+          for (final (vpLabel, size, isDesktop) in _viewports) {
+            tester.view.physicalSize = size;
+            tester.view.devicePixelRatio = 1.0;
+            final tag = 'TallyEditorBottomBar $brightness $vpLabel';
+            final theme = _guardTheme(brightness, isDesktop: isDesktop);
+            final offscreenKey = GlobalKey();
+            var showError = true;
+
+            await tester.pumpWidget(
+              ProviderScope(
+                key: ValueKey('bottom-bar-guard-$brightness-$vpLabel'),
+                child: DesktopAdaptiveScope(
+                  isDesktop: isDesktop,
+                  child: MaterialApp(
+                    theme: theme,
+                    home: StatefulBuilder(
+                      builder: (context, setState) => Scaffold(
+                        bottomNavigationBar: TallyEditorBottomBar(
+                          isDesktop: isDesktop,
+                          busy: false,
+                          saveButtonKey: const Key('guard_bottom_save_btn'),
+                          errorKey: const Key('guard_bottom_error_text'),
+                          errorText: showError ? '请补充必填字段' : null,
+                          onSave: () {
+                            scrollToFirstFormError([offscreenKey]);
+                          },
+                        ),
+                        body: SingleChildScrollView(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              TallyAccountSelectField(
+                                key: const Key('guard_err_account'),
+                                label: '宿主账户',
+                                errorText: showError ? '请先选择账户' : null,
+                                assets: [sampleAsset],
+                                value: null,
+                                allowNone: false,
+                                noneLabel: '请选择账户',
+                                onChanged: (_) {},
+                              ),
+                              const SizedBox(height: 12),
+                              TallyMultiSelectField<String>(
+                                key: const Key('guard_err_multi'),
+                                label: '关联标签',
+                                errorText: showError ? '请至少选择一项' : null,
+                                options: const [
+                                  TallySelectOption<String>(
+                                    value: 'a',
+                                    label: '#日常',
+                                  ),
+                                ],
+                                values: const <String>{},
+                                onChanged: (_) {},
+                              ),
+                              const SizedBox(height: 1200),
+                              KeyedSubtree(
+                                key: offscreenKey,
+                                child: TallyDateFormField(
+                                  key: const Key('guard_offscreen_date'),
+                                  label: '目标日期',
+                                  errorText: showError ? '请选择日期' : null,
+                                  onTap: () =>
+                                      setState(() => showError = false),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pump();
+            expect(tester.takeException(), isNull, reason: tag);
+
+            // Account and MultiSelect fields render 1.2dp scheme.error border ring + inline caption
+            for (final (fieldKey, errMsg) in const [
+              (Key('guard_err_account'), '请先选择账户'),
+              (Key('guard_err_multi'), '请至少选择一项'),
+            ]) {
+              final fieldFinder = find.byKey(fieldKey);
+              expect(
+                find.descendant(of: fieldFinder, matching: find.text(errMsg)),
+                findsOneWidget,
+                reason: '$tag $fieldKey caption',
+              );
+              final materials = tester
+                  .widgetList<Material>(
+                    find.descendant(
+                      of: fieldFinder,
+                      matching: find.byType(Material),
+                    ),
+                  )
+                  .toList();
+              expect(
+                materials.any((m) {
+                  final shape = m.shape;
+                  return shape is RoundedRectangleBorder &&
+                      shape.side.color == theme.colorScheme.error &&
+                      (shape.side.width - 1.2).abs() < 0.01;
+                }),
+                isTrue,
+                reason: '$tag $fieldKey 1.2dp error ring',
+              );
+            }
+
+            // Pinned error banner sits directly above full-width Save button (maxWidth <= 640)
+            final errTextFinder = find.byKey(
+              const Key('guard_bottom_error_text'),
+            );
+            final saveBtnFinder = find.byKey(
+              const Key('guard_bottom_save_btn'),
+            );
+            expect(errTextFinder, findsOneWidget, reason: tag);
+            expect(
+              find.descendant(
+                of: find.byType(TallyEditorBottomBar),
+                matching: find.byIcon(Icons.error_outline_rounded),
+              ),
+              findsOneWidget,
+              reason: tag,
+            );
+            final errRect = tester.getRect(errTextFinder);
+            final saveRect = tester.getRect(saveBtnFinder);
+            expect(errRect.bottom, lessThan(saveRect.top), reason: tag);
+            expect(saveRect.height, greaterThanOrEqualTo(48.0), reason: tag);
+            expect(saveRect.width, lessThanOrEqualTo(640.0), reason: tag);
+
+            // Tapping Save triggers scrollToFirstFormError -> scrolls off-screen field into viewport
+            final scrollable = tester.state<ScrollableState>(
+              find.byType(Scrollable).first,
+            );
+            expect(scrollable.position.pixels, 0.0, reason: tag);
+            await tester.tap(saveBtnFinder);
+            await tester.pumpAndSettle();
+            expect(scrollable.position.pixels, greaterThan(0.0), reason: tag);
+            final offscreenRect = tester.getRect(
+              find.byKey(const Key('guard_offscreen_date')),
+            );
+            final bottomBarTop = tester
+                .getRect(find.byType(TallyEditorBottomBar))
+                .top;
+            expect(offscreenRect.top, greaterThanOrEqualTo(0), reason: tag);
+            expect(
+              offscreenRect.bottom,
+              lessThanOrEqualTo(bottomBarTop),
+              reason: tag,
+            );
+          }
+        }
+      },
+    );
   });
 }

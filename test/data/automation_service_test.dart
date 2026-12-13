@@ -33,6 +33,7 @@ import 'package:tallyisle/domain/rules/template_card_rules.dart'
 import 'package:tallyisle/domain/rules/url_scheme_rules.dart';
 import 'package:tallyisle/platform/app_widgets.dart';
 import 'package:tallyisle/platform/auto_bill_bridge.dart';
+import 'package:tallyisle/platform/files.dart' show Capability;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -3179,7 +3180,357 @@ void main() {
         );
       },
     );
+
+    test(
+      'Decision 7A: prioritizeCaptureId ingests clicked capture first and fires onPrioritizedCaptureIngested before remaining backlog',
+      () async {
+        final foodCat =
+            await (db.select(db.recordCategories)..where(
+                  (t) => t.name.equals('餐饮') & t.accountBookId.equals(1),
+                ))
+                .getSingle();
+        final walletId = await ledger.createAsset(
+          commandId: cmd(),
+          name: '零钱快通卡',
+          initial: Money.minor(BigInt.from(80000)),
+        );
+        final bridge = InMemoryAutoBillBridge(
+          status: const AccessibilityBridgeStatus.android(enabled: true),
+          notificationListenerStatus:
+              const AutoBillPermissionStatus.notificationListener(
+                enabled: true,
+              ),
+          initialCapturedEvents: const [
+            CapturedPaymentEvent(
+              packageName: 'com.tencent.mm',
+              rawText: '微信支付\n老积压早餐A\n-¥11.00',
+              capturedAtMs: 1762845001000,
+              channel: captureChannelNotification,
+              captureId: 'cap-old-1',
+            ),
+            CapturedPaymentEvent(
+              packageName: 'com.tencent.mm',
+              rawText: '微信支付\n老积压午餐B\n-¥22.00',
+              capturedAtMs: 1762845002000,
+              channel: captureChannelNotification,
+              captureId: 'cap-old-2',
+            ),
+            CapturedPaymentEvent(
+              packageName: 'com.tencent.mm',
+              rawText: '微信支付\n被点击奶茶C\n-¥33.00',
+              capturedAtMs: 1762845003000,
+              channel: captureChannelNotification,
+              captureId: 'cap-tapped-target',
+            ),
+          ],
+        );
+        addTearDown(bridge.dispose);
+
+        final timeline = <String>[];
+        late final AutoBillService service;
+        service = AutoBillService(
+          db,
+          ledgerService: ledger,
+          bridge: bridge,
+          afterChange: () async {
+            final drafts = await service.listDrafts();
+            final latestCid = drafts.isEmpty ? 'none' : drafts.first.captureId;
+            timeline.add('afterChange:$latestCid:count=${drafts.length}');
+          },
+        );
+        await service.saveSettings(
+          commandId: cmd(),
+          settings: const AutoBillSettings(autoConfirmMatchedRules: true),
+        );
+        await service.saveRule(
+          commandId: cmd(),
+          key: '被点击奶茶C',
+          info: AutoMapInfo(
+            mapCategoryId: foodCat.id,
+            mapAssetId: walletId,
+            allowAutoConfirm: true,
+          ),
+        );
+
+        final outcomes = await service.ingestCapturedEventsWithOutcomes(
+          forceDraftOnly: true,
+          allowAiFallback: false,
+          prioritizeCaptureId: 'cap-tapped-target',
+          suppressNotificationCaptureIds: const {'cap-tapped-target'},
+          onPrioritizedCaptureIngested: () {
+            timeline.add('onPrioritizedCaptureIngested');
+          },
+        );
+
+        expect(outcomes, hasLength(3));
+        expect(outcomes[0].kind, AutoBillIngestKind.draftQueued);
+        expect(outcomes[0].merchant, '被点击奶茶C');
+        expect(outcomes[0].money?.storageMinor, BigInt.from(3300));
+        expect(outcomes[1].merchant, '老积压早餐A');
+        expect(outcomes[2].merchant, '老积压午餐B');
+
+        // Prioritized draft committed to SQLite and fired callback BEFORE backlog events!
+        expect(timeline, const [
+          'afterChange:cap-tapped-target:count=1',
+          'onPrioritizedCaptureIngested',
+          'afterChange:cap-old-1:count=2',
+          'afterChange:cap-old-2:count=3',
+        ]);
+        // forceDraftOnly kept clicked event out of formal records and suppressed its prompt.
+        expect(await db.select(db.records).get(), isEmpty);
+        expect(
+          bridge.prompts.any((p) => p.merchant.contains('被点击奶茶C')),
+          isFalse,
+        );
+        expect(
+          await service.resolveDraftIdForCaptureId('cap-tapped-target'),
+          outcomes[0].draftId,
+        );
+      },
+    );
+
+    test(
+      'Decision 7A: allowAiFallback=false skips remote AI client while deterministic offline parsing still succeeds',
+      () async {
+        final fakeAi = _FakeAiClient();
+        final bridge = InMemoryAutoBillBridge(
+          notificationListenerStatus:
+              const AutoBillPermissionStatus.notificationListener(
+                enabled: true,
+              ),
+          initialCapturedEvents: const [
+            CapturedPaymentEvent(
+              packageName: 'com.tencent.mm',
+              rawText: '无法离线解析的模糊文本',
+              capturedAtMs: 1762845010000,
+              channel: captureChannelNotification,
+              captureId: 'cap-unparseable',
+            ),
+            CapturedPaymentEvent(
+              packageName: 'com.tencent.mm',
+              rawText: '微信支付\n瑞幸咖啡\n-¥19.90',
+              capturedAtMs: 1762845011000,
+              channel: captureChannelNotification,
+              captureId: 'cap-offline-ok',
+            ),
+          ],
+        );
+        addTearDown(bridge.dispose);
+        final service = AutoBillService(
+          db,
+          ledgerService: ledger,
+          bridge: bridge,
+          aiClient: fakeAi,
+        );
+        await service.saveAiParserConfig(
+          commandId: cmd(),
+          config: const AiBillParserConfig(
+            enabled: true,
+            baseUrl: 'https://api.example.com/v1',
+            apiKey: 'sk-test-no-ai',
+            model: 'gpt-4o-mini',
+          ),
+        );
+
+        // 1. Direct interactive text with allowAiFallback: false MUST skip remote AI.
+        await expectLater(
+          () => service.ingestPaymentTextWithOutcome(
+            commandId: cmd(),
+            rawText: '今天随手买了点东西',
+            allowNonPaymentSkip: false,
+            allowAiFallback: false,
+            dispatchPrompt: false,
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.validation,
+            ),
+          ),
+        );
+        expect(fakeAi.calls, 0);
+
+        // 2. Fast-track capture ingest with allowAiFallback: false never invokes AI,
+        //    while deterministic offline payment parsing still queues KEY_DRAFT.
+        final outcomes = await service.ingestCapturedEventsWithOutcomes(
+          forceDraftOnly: true,
+          allowAiFallback: false,
+          prioritizeCaptureId: 'cap-offline-ok',
+        );
+        expect(fakeAi.calls, 0);
+        expect(outcomes, hasLength(2));
+        expect(outcomes[0].kind, AutoBillIngestKind.draftQueued);
+        expect(outcomes[0].money?.storageMinor, BigInt.from(1990));
+        expect(outcomes[1].kind, AutoBillIngestKind.skipped);
+
+        // 3. Control check: default allowAiFallback: true invokes AI when offline parse fails.
+        final aiOutcome = await service.ingestPaymentTextWithOutcome(
+          commandId: cmd(),
+          rawText: '今天随手买了点东西',
+          allowNonPaymentSkip: false,
+          dispatchPrompt: false,
+        );
+        expect(fakeAi.calls, 1);
+        expect(aiOutcome.kind, AutoBillIngestKind.draftQueued);
+        expect(aiOutcome.money?.storageMinor, BigInt.from(4200));
+      },
+    );
+
+    test(
+      'Decision 7A: single-flight mutex serializes concurrent ingestCapturedEvents calls with zero double-consume or duplicates',
+      () async {
+        final bridge = _SlowConsumeAutoBillBridge(
+          initialCapturedEvents: const [
+            CapturedPaymentEvent(
+              packageName: 'com.tencent.mm',
+              rawText: '微信支付\n并发测试店A\n-¥15.50',
+              capturedAtMs: 1762845020000,
+              channel: captureChannelNotification,
+              captureId: 'cap-race-1',
+            ),
+            CapturedPaymentEvent(
+              packageName: 'com.eg.android.AlipayGphone',
+              rawText: '支付宝付款 28.00 元 并发测试店B',
+              capturedAtMs: 1762845025000,
+              channel: captureChannelNotification,
+              captureId: 'cap-race-2',
+            ),
+          ],
+        );
+        addTearDown(bridge.dispose);
+        final service = AutoBillService(
+          db,
+          ledgerService: ledger,
+          bridge: bridge,
+        );
+
+        final results = await Future.wait<int>([
+          service.ingestCapturedEvents(
+            forceDraftOnly: true,
+            allowAiFallback: false,
+            prioritizeCaptureId: 'cap-race-2',
+            suppressNotificationCaptureIds: const {'cap-race-2'},
+          ),
+          service.ingestCapturedEvents(),
+          service.ingestCapturedEvents(),
+        ]);
+
+        // Strict single-flight serialization: never >1 concurrent consumeCapturedEvents.
+        expect(bridge.maxConcurrentConsume, 1);
+        expect(bridge.totalConsumeCalls, 3);
+        expect(results, const [2, 0, 0]);
+
+        final drafts = await service.listDrafts();
+        expect(drafts, hasLength(2));
+        expect(drafts.map((d) => d.captureId).toSet(), const {
+          'cap-race-1',
+          'cap-race-2',
+        });
+      },
+    );
   });
+}
+
+final class _SlowConsumeAutoBillBridge implements AutoBillBridge {
+  _SlowConsumeAutoBillBridge({
+    List<CapturedPaymentEvent> initialCapturedEvents = const [],
+  }) : _inner = InMemoryAutoBillBridge(
+         initialCapturedEvents: initialCapturedEvents,
+         notificationListenerStatus:
+             const AutoBillPermissionStatus.notificationListener(enabled: true),
+       );
+
+  final InMemoryAutoBillBridge _inner;
+  int _inFlightConsume = 0;
+  int maxConcurrentConsume = 0;
+  int totalConsumeCalls = 0;
+
+  @override
+  Capability get capability => _inner.capability;
+
+  @override
+  Future<AccessibilityBridgeStatus> getAccessibilityStatus() =>
+      _inner.getAccessibilityStatus();
+
+  @override
+  Future<bool> openAccessibilitySettings() =>
+      _inner.openAccessibilitySettings();
+
+  @override
+  Future<AutoBillPermissionStatus> getNotificationListenerStatus() =>
+      _inner.getNotificationListenerStatus();
+
+  @override
+  Future<bool> openNotificationListenerSettings() =>
+      _inner.openNotificationListenerSettings();
+
+  @override
+  Future<AutoBillPermissionStatus> getOverlayPermissionStatus() =>
+      _inner.getOverlayPermissionStatus();
+
+  @override
+  Future<bool> openOverlaySettings() => _inner.openOverlaySettings();
+
+  @override
+  Future<bool> syncAndroidAutoBillConfig(AutoBillNativeConfig config) =>
+      _inner.syncAndroidAutoBillConfig(config);
+
+  @override
+  Future<bool> showAutoBillPrompt(AutoBillPromptRequest request) =>
+      _inner.showAutoBillPrompt(request);
+
+  @override
+  Future<String?> peekPendingDeepLink() => _inner.peekPendingDeepLink();
+
+  @override
+  Future<String?> consumePendingDeepLink() => _inner.consumePendingDeepLink();
+
+  @override
+  Stream<String> get onDeepLink => _inner.onDeepLink;
+
+  @override
+  Future<List<CapturedPaymentEvent>> consumeCapturedEvents() async {
+    totalConsumeCalls++;
+    _inFlightConsume++;
+    if (_inFlightConsume > maxConcurrentConsume) {
+      maxConcurrentConsume = _inFlightConsume;
+    }
+    try {
+      // Simulate async bridge IPC latency before draining native queue;
+      // without a mutex, concurrent callers would overlap here.
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      return await _inner.consumeCapturedEvents();
+    } finally {
+      _inFlightConsume--;
+    }
+  }
+
+  @override
+  Stream<CapturedPaymentEvent> get onCapturedEvent => _inner.onCapturedEvent;
+
+  @override
+  Future<List<AutoBillSharedPayload>> consumePendingSharedPayloads() =>
+      _inner.consumePendingSharedPayloads();
+
+  @override
+  Stream<AutoBillSharedPayload> get onSharedPayload => _inner.onSharedPayload;
+
+  @override
+  Future<List<AutoBillPromptActionEvent>> consumePendingPromptActions() =>
+      _inner.consumePendingPromptActions();
+
+  @override
+  Stream<AutoBillPromptActionEvent> get onPromptAction => _inner.onPromptAction;
+
+  @override
+  Future<OfflineOcrResult> recognizeImageOffline(
+    Uint8List bytes, {
+    String? fileName,
+  }) => _inner.recognizeImageOffline(bytes, fileName: fileName);
+
+  @override
+  Future<void> dispose() => _inner.dispose();
 }
 
 final class _FakeAiClient implements AiBillParserClient {

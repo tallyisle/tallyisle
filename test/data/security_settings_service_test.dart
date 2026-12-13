@@ -177,7 +177,7 @@ void main() {
       );
 
       test(
-        'createBiometricAuthenticator wires Android, iOS, macOS, and HarmonyOS to MethodChannel while keeping Windows and Linux unsupported',
+        'createBiometricAuthenticator wires Android, iOS, macOS, Windows, Linux, and HarmonyOS to MethodChannel while keeping Fuchsia unsupported',
         () async {
           addTearDown(() => debugDefaultTargetPlatformOverride = null);
 
@@ -186,12 +186,19 @@ void main() {
                 (TargetPlatform.android, 'Android'),
                 (TargetPlatform.iOS, 'iOS'),
                 (TargetPlatform.macOS, 'macOS'),
+                (TargetPlatform.windows, 'Windows'),
+                (TargetPlatform.linux, 'Linux'),
               ]) {
             debugDefaultTargetPlatformOverride = platform;
             final auth = createBiometricAuthenticator();
             expect(auth, isA<MethodChannelBiometricAuthenticator>());
             expect(auth.capability.state, CapabilityState.available);
             expect(auth.capability.reason, contains(expectedToken));
+            final headlessAvail = await auth.checkAvailability();
+            expect(
+              headlessAvail.status,
+              BiometricAvailabilityStatus.unsupportedPlatform,
+            );
           }
 
           debugDefaultTargetPlatformOverride = TargetPlatform.linux;
@@ -199,21 +206,12 @@ void main() {
           expect(ohosAuth, isA<MethodChannelBiometricAuthenticator>());
           expect(ohosAuth.capability.reason, contains('HarmonyOS'));
 
-          for (final desktopUnsupported in const <TargetPlatform>[
-            TargetPlatform.windows,
-            TargetPlatform.linux,
-            TargetPlatform.fuchsia,
-          ]) {
-            debugDefaultTargetPlatformOverride = desktopUnsupported;
-            final auth = createBiometricAuthenticator();
-            expect(auth, isA<UnsupportedBiometricAuthenticator>());
-            expect(auth.capability.state, CapabilityState.unsupported);
-            final avail = await auth.checkAvailability();
-            expect(
-              avail.status,
-              BiometricAvailabilityStatus.unsupportedPlatform,
-            );
-          }
+          debugDefaultTargetPlatformOverride = TargetPlatform.fuchsia;
+          final fuchsiaAuth = createBiometricAuthenticator();
+          expect(fuchsiaAuth, isA<UnsupportedBiometricAuthenticator>());
+          expect(fuchsiaAuth.capability.state, CapabilityState.unsupported);
+          final avail = await fuchsiaAuth.checkAvailability();
+          expect(avail.status, BiometricAvailabilityStatus.unsupportedPlatform);
 
           // Verify exhaustive status/outcome mapping & exception resilience.
           const edgeChannel = MethodChannel(

@@ -461,6 +461,8 @@ void main() {
       await tester.enterText(find.byKey(const Key('asset-name')), '测试范围卡');
       await settle();
 
+      await tester.drag(find.byType(ListView), const Offset(0, -320));
+      await settle();
       final billDayField = find.byKey(const Key('bill-day'));
       await tester.ensureVisible(billDayField);
       await settle();
@@ -1007,7 +1009,14 @@ void main() {
     'shared limit setup, FX member sheet, pool *** transitive masking, FIFO mode, and annual fee card zero-render & 0.0 hidden progress bar pass at 360x640@1.35x and 1280x800',
     (tester) async {
       final db = AppDatabase(NativeDatabase.memory());
-      addTearDown(db.close);
+      var closed = false;
+      Future<void> closeDb() async {
+        if (closed) return;
+        closed = true;
+        await tester.runAsync(db.close);
+      }
+
+      addTearDown(closeDb);
       final container = ProviderContainer(
         overrides: [databaseProvider.overrideWith((ref) async => db)],
       );
@@ -1367,7 +1376,14 @@ void main() {
     'switching overpaid card (balance > 0) from FIFO back to newestFirst under per-account hiddenAmountAssetIds hides pending banner, clears calendar badge, and zeroes annual fee amount bar without leaking surplus',
     (tester) async {
       final db = AppDatabase(NativeDatabase.memory());
-      addTearDown(db.close);
+      var closed = false;
+      Future<void> closeDb() async {
+        if (closed) return;
+        closed = true;
+        await tester.runAsync(db.close);
+      }
+
+      addTearDown(closeDb);
       final container = ProviderContainer(
         overrides: [databaseProvider.overrideWith((ref) async => db)],
       );
@@ -1540,6 +1556,483 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       await settle();
       await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'Decision 0 + 1B + 2A: shorthand alloc labels, settlement currency helper, bidirectional shared-limit editor preview/unlock, segmented usage bar with privacy zeroing, and pool member management pass at 360x640@1.35x and 1280x800',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      var closed = false;
+      Future<void> closeDb() async {
+        if (closed) return;
+        closed = true;
+        await tester.runAsync(db.close);
+      }
+
+      addTearDown(closeDb);
+      final container = ProviderContainer(
+        overrides: [databaseProvider.overrideWith((ref) async => db)],
+      );
+      addTearDown(container.dispose);
+
+      Future<void> settle() async {
+        for (var i = 0; i < 12; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+      }
+
+      Widget wrap(Widget child, {double textScale = 1.0}) =>
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: ThemeData(
+                colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
+                useMaterial3: true,
+              ),
+              builder: (context, inner) => MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: TextScaler.linear(textScale)),
+                child: inner!,
+              ),
+              home: child,
+            ),
+          );
+
+      final ledger = LedgerService(db);
+      final currencySvc = CurrencyService(db);
+
+      await tester.runAsync(
+        () => currencySvc.saveCurrency(
+          commandId: 'cmd-2a-usd',
+          code: 'USD',
+          name: '美元',
+          symbol: r'$',
+          price: '8.00',
+        ),
+      );
+
+      final ci = CreditInfo()
+        ..billDay = 10
+        ..repaymentDay = 25
+        ..billDayCounted = true;
+
+      final primaryId = (await tester.runAsync(
+        () => ledger.createAsset(
+          commandId: 'cmd-2a-primary',
+          name: '招行主卡',
+          type: AssetType.credit,
+          limit: Money.parse('20000.00'),
+          initial: -Money.parse('4000.00'),
+          color: '#E53935',
+          creditInfo: ci.encode(),
+        ),
+      ))!;
+      final subUsdId = (await tester.runAsync(
+        () => ledger.createAsset(
+          commandId: 'cmd-2a-sub-usd',
+          name: '招行全币卡',
+          type: AssetType.credit,
+          currency: 'USD',
+          limit: Money.parse('5000.00'),
+          initial: -Money.parse('500.00'), // 4000 CNY
+          color: '#E53935', // same brand color -> tests lightness step
+          creditInfo: ci.encode(),
+        ),
+      ))!;
+      final standaloneId = (await tester.runAsync(
+        () => ledger.createAsset(
+          commandId: 'cmd-2a-standalone',
+          name: '浦发独立卡',
+          type: AssetType.credit,
+          limit: Money.parse('15000.00'),
+          initial: -Money.parse('2000.00'),
+          color: '#1677FF',
+          creditInfo: ci.encode(),
+        ),
+      ))!;
+
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+
+      // 1. AssetEditorPage on normal account keeps '币种' with null helperText
+      await tester.pumpWidget(
+        wrap(const AssetEditorPage(initialType: AssetType.normal)),
+      );
+      await settle();
+      final normalCurrField = tester.widget<TallySelectField<String>>(
+        find.byKey(const Key('asset-currency')),
+      );
+      expect(normalCurrField.label, '币种');
+      expect(normalCurrField.helperText, isNull);
+
+      // 2. AssetEditorPage on credit account (360x640 @ 1.35x):
+      // - Settlement currency label & helperText (1B)
+      // - Shorthand debt allocation mode labels (0)
+      // - Supplementary mode shows primary subtitle & cross-currency preview block (2A)
+      await tester.pumpWidget(
+        wrap(AssetEditorPage(assetId: subUsdId), textScale: 1.35),
+      );
+      await settle();
+      expect(tester.takeException(), isNull);
+      final creditCurrField = tester.widget<TallySelectField<String>>(
+        find.byKey(const Key('asset-currency')),
+      );
+      expect(creditCurrField.label, '结算币种');
+      expect(
+        creditCurrField.helperText,
+        '账单入账与还款币种；刷其他外币记账时切换币种即可自动折算入账（分币种独立出账可另建对应结算币种卡并绑定共享额度）',
+      );
+
+      // Verify shorthand alloc labels
+      final allocField = find.byKey(const Key('credit-alloc-mode'));
+      await tester.drag(find.byType(ListView), const Offset(0, -520));
+      await settle();
+      await tester.ensureVisible(allocField);
+      await settle();
+      await tester.tap(allocField);
+      await settle();
+      expect(find.text('最新期留存欠款'), findsWidgets);
+      expect(find.text('优先冲抵最早未清'), findsOneWidget);
+      expect(find.text('默认（最新期留存欠款）'), findsNothing);
+      expect(find.text('先进先出（优先冲抵最早未清）'), findsNothing);
+      await tester.tap(find.byKey(const Key('credit-alloc-mode-default')));
+      await settle();
+
+      // Scroll back up to credit-limit-mode, open options -> see primary currency/limit subtitle
+      await tester.drag(find.byType(ListView), const Offset(0, 420));
+      await settle();
+      final limitModeField = find.byKey(const Key('credit-limit-mode'));
+      await tester.ensureVisible(limitModeField);
+      await settle();
+      await tester.tap(limitModeField);
+      await settle();
+      expect(find.textContaining('CNY · 总额度 20000.00'), findsOneWidget);
+      await tester.tap(find.byKey(Key('credit-limit-mode-primary-$primaryId')));
+      await settle();
+      expect(tester.takeException(), isNull);
+
+      // Preview block shows pool total (20000.00), remaining (16000.00), and USD converted reference (2500.00 / 2000.00)
+      final previewFinder = find.byKey(
+        const Key('credit-shared-limit-preview'),
+      );
+      expect(previewFinder, findsOneWidget);
+      expect(
+        find.descendant(of: previewFinder, matching: find.text('20000.00')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: previewFinder, matching: find.text('16000.00')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: previewFinder,
+          matching: find.textContaining('折合本卡（USD）总额度 2500.00 · 剩余 2000.00'),
+        ),
+        findsOneWidget,
+      );
+
+      // 3. Primary card editor: bind subUsdId via TallyMultiSelectField, verify credit-limit-mode locks & unlocks on clear
+      await tester.pumpWidget(
+        wrap(AssetEditorPage(assetId: primaryId), textScale: 1.35),
+      );
+      await settle();
+      expect(tester.takeException(), isNull);
+      await tester.drag(find.byType(ListView), const Offset(0, -340));
+      await settle();
+      final membersField = find.byKey(const Key('credit-shared-members-field'));
+      final membersInkWell = find.descendant(
+        of: membersField,
+        matching: find.byType(InkWell),
+      );
+      await tester.ensureVisible(membersField);
+      await settle();
+      expect(membersField, findsOneWidget);
+      await tester.tap(membersInkWell);
+      await settle();
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byKey(Key('credit-shared-member-opt-$subUsdId')));
+      await settle();
+      await tester.tap(find.byKey(const Key('tally-multiselect-confirm-btn')));
+      await settle();
+      expect(
+        tester
+            .widget<TallySelectField<int>>(
+              find.byKey(const Key('credit-limit-mode')),
+            )
+            .enabled,
+        isFalse,
+      );
+
+      // Clear all members -> credit-limit-mode unlocks!
+      await tester.ensureVisible(membersField);
+      await settle();
+      await tester.tap(membersInkWell);
+      await settle();
+      await tester.tap(find.byKey(const Key('tally-multiselect-clear-btn')));
+      await settle();
+      await tester.tap(find.byKey(const Key('tally-multiselect-confirm-btn')));
+      await settle();
+      expect(
+        tester
+            .widget<TallySelectField<int>>(
+              find.byKey(const Key('credit-limit-mode')),
+            )
+            .enabled,
+        isTrue,
+      );
+
+      // Re-select subUsdId & save
+      await tester.ensureVisible(membersField);
+      await settle();
+      await tester.tap(membersInkWell);
+      await settle();
+      await tester.tap(find.byKey(Key('credit-shared-member-opt-$subUsdId')));
+      await settle();
+      await tester.tap(find.byKey(const Key('tally-multiselect-confirm-btn')));
+      await settle();
+      await tester.tap(find.byKey(const Key('asset-save')));
+      await settle();
+      expect(tester.takeException(), isNull);
+
+      // 4. Open AssetDetailPage -> _SharedCreditPoolSheet @ 360x640 1.35x:
+      // Primary owes 4000 (20%), subUsd owes $500 = 4000 CNY (20%) out of 20000 limit
+      await tester.pumpWidget(
+        wrap(AssetDetailPage(assetId: primaryId), textScale: 1.35),
+      );
+      await settle();
+      expect(tester.takeException(), isNull);
+
+      final poolTrigger = find.byKey(const Key('credit-shared-pool-trigger'));
+      await tester.ensureVisible(poolTrigger);
+      await settle();
+      await tester.tap(poolTrigger);
+      await settle();
+      expect(tester.takeException(), isNull);
+
+      expect(find.byKey(const Key('shared-pool-usage-bar')), findsOneWidget);
+      expect(
+        find.byKey(Key('shared-pool-usage-segment-$primaryId')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(Key('shared-pool-usage-segment-$subUsdId')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('招行主卡 20%'), findsOneWidget);
+      expect(find.textContaining('招行全币卡 20%'), findsOneWidget);
+      expect(
+        find.byKey(const Key('shared-pool-over-limit-badge')),
+        findsNothing,
+      );
+
+      // Privacy anti-deduction: hiding primary forces bar segments to 0 & hides legend percentages!
+      await tester.runAsync(
+        () => db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: prefKeyAssetListDisplayPrefs,
+                value: AssetListDisplayPrefs(
+                  hiddenAmountAssetIds: [primaryId],
+                ).encode(),
+              ),
+            ),
+      );
+      await settle();
+      expect(find.byKey(const Key('shared-pool-usage-bar')), findsOneWidget);
+      expect(
+        find.byKey(Key('shared-pool-usage-segment-$primaryId')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(Key('shared-pool-usage-segment-$subUsdId')),
+        findsNothing,
+      );
+      expect(find.textContaining('20%'), findsNothing);
+
+      // Restore visibility
+      await tester.runAsync(
+        () => db
+            .into(db.preferences)
+            .insertOnConflictUpdate(
+              PreferencesCompanion.insert(
+                key: prefKeyAssetListDisplayPrefs,
+                value: AssetListDisplayPrefs().encode(),
+              ),
+            ),
+      );
+      await settle();
+      expect(
+        find.byKey(Key('shared-pool-usage-segment-$primaryId')),
+        findsOneWidget,
+      );
+
+      // 5. Manage members in _SharedCreditPoolSheet: add standaloneId (2000 CNY = 10%) -> live refresh!
+      await tester.tap(find.byKey(const Key('shared-pool-manage-members-btn')));
+      await settle();
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byKey(Key('shared-pool-manage-opt-$standaloneId')));
+      await settle();
+      await tester.tap(find.byKey(const Key('shared-pool-manage-save-btn')));
+      await settle();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(Key('shared-pool-usage-segment-$standaloneId')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('浦发独立卡 10%'), findsOneWidget);
+
+      // 6. Desktop 1280x800: clear all members -> sheet closes smoothly as pool dissolves
+      tester.view.physicalSize = const Size(1280, 800);
+      await settle();
+      await tester.tap(find.byKey(const Key('shared-pool-manage-members-btn')));
+      await settle();
+      await tester.tap(find.byKey(const Key('shared-pool-manage-clear-btn')));
+      await settle();
+      await tester.tap(find.byKey(const Key('shared-pool-manage-save-btn')));
+      await settle();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('credit-shared-pool-sheet')), findsNothing);
+      expect(find.byKey(const Key('credit-shared-pool-trigger')), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'AssetEditorPage pins TallyEditorBottomBar error banner, highlights missing/invalid fields, auto-scrolls below-the-fold annual fee field, and clears immediately on edit',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 680);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      var closed = false;
+      Future<void> closeDb() async {
+        if (closed) return;
+        closed = true;
+        await tester.runAsync(db.close);
+      }
+
+      addTearDown(closeDb);
+
+      Future<void> settle() async {
+        for (var i = 0; i < 10; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 15)),
+          );
+          await tester.pump(const Duration(milliseconds: 40));
+        }
+      }
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: const MaterialApp(
+            home: AssetEditorPage(initialType: AssetType.credit),
+          ),
+        ),
+      );
+      await settle();
+
+      // 1. Tap Save immediately at top of page without entering account name
+      await tester.tap(find.byKey(const Key('asset-save')));
+      await tester.pumpAndSettle();
+
+      // Pinned TallyEditorBottomBar error banner is immediately visible without scrolling
+      expect(find.byType(TallyEditorBottomBar), findsOneWidget);
+      expect(find.byKey(const Key('asset-error')), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('asset-error'))).data,
+        '账户名称须为 1–50 字',
+      );
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('asset-name')))
+            .decoration
+            ?.errorText,
+        '必填项',
+      );
+
+      // Typing into account name clears both inline errorText and bottom banner immediately
+      await tester.enterText(find.byKey(const Key('asset-name')), '测试白金卡');
+      await tester.pump();
+      expect(find.byKey(const Key('asset-error')), findsNothing);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('asset-name')))
+            .decoration
+            ?.errorText,
+        isNull,
+      );
+
+      // 2. Enable annual fee amount policy with empty target amount, scroll back to top, and tap Save
+      final annualModeFinder = find.byKey(const Key('credit-annual-fee-mode'));
+      await tester.scrollUntilVisible(
+        annualModeFinder,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle();
+      await tester.tap(annualModeFinder);
+      await settle();
+      await tester.tap(find.byKey(const Key('credit-annual-fee-mode-amount')));
+      await settle();
+
+      // Scroll back to top (pixels == 0) before tapping Save
+      final scrollable = tester.state<ScrollableState>(
+        find.byType(Scrollable).first,
+      );
+      scrollable.position.jumpTo(0);
+      await tester.pump();
+      expect(scrollable.position.pixels, 0.0);
+
+      await tester.tap(find.byKey(const Key('asset-save')));
+      await tester.pumpAndSettle();
+
+      // Bottom banner shows immediately AND scrollToFirstFormError auto-scrolled down to annual fee target field
+      expect(find.byKey(const Key('asset-error')), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('asset-error'))).data,
+        '达标消费金额须大于 0',
+      );
+      expect(scrollable.position.pixels, greaterThan(0.0));
+      final targetField = find.byKey(
+        const Key('credit-annual-fee-target-amount'),
+      );
+      expect(
+        tester.widget<TextField>(targetField).decoration?.errorText,
+        '须大于 0',
+      );
+
+      // Editing target amount clears error immediately
+      await tester.enterText(targetField, '50000');
+      await tester.pump();
+      expect(find.byKey(const Key('asset-error')), findsNothing);
+      expect(
+        tester.widget<TextField>(targetField).decoration?.errorText,
+        isNull,
+      );
+
+      await tester.pumpWidget(const SizedBox());
+      await settle();
+      await closeDb();
     },
   );
 }

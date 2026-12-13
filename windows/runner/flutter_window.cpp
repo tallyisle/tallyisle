@@ -278,6 +278,8 @@ bool FlutterWindow::OnCreate() {
         result->NotImplemented();
       });
 
+  biometric_bridge_.Attach(flutter_controller_->engine()->messenger(),
+                           GetHandle());
   reminder_bridge_.Attach(flutter_controller_->engine()->messenger());
   speech_bridge_.Attach(flutter_controller_->engine()->messenger());
 
@@ -296,6 +298,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  biometric_bridge_.Detach();
   speech_bridge_.Detach();
   reminder_bridge_.Detach();
   if (automation_channel_) {
@@ -344,6 +347,8 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  biometric_bridge_.HandleWindowMessage(hwnd, message, wparam, lparam);
+
   if (message == WM_COPYDATA && lparam != 0) {
     const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
     if (cds->dwData == kTallyIsleCopyDataDeepLinkMagic &&

@@ -1,4 +1,12 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show Completer, unawaited;
+import 'dart:io'
+    show
+        Directory,
+        HttpOverrides,
+        HttpRequest,
+        HttpServer,
+        HttpStatus,
+        InternetAddress;
 
 import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
@@ -15,14 +23,18 @@ import 'package:tallyisle/app/app.dart';
 import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/automation/auto_bill_service.dart';
+import 'package:tallyisle/data/backup/tally_backup_service.dart';
+import 'package:tallyisle/data/backup/webdav_client.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
+import 'package:tallyisle/data/reminder/reminder_service.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/app_settings_rules.dart'
     show AppSettings, appSettingsPreferenceKey;
 import 'package:tallyisle/domain/rules/asset_overview.dart'
     show AssetListDisplayPrefs, prefKeyAssetListDisplayPrefs;
 import 'package:tallyisle/domain/rules/auto_map_rules.dart';
+import 'package:tallyisle/domain/rules/cloud_sync_rules.dart';
 import 'package:tallyisle/domain/rules/ocr_bill_rules.dart';
 import 'package:tallyisle/domain/rules/smart_bill_nlp_rules.dart';
 import 'package:tallyisle/features/assets/assets_page.dart' show AssetsPage;
@@ -32,6 +44,7 @@ import 'package:tallyisle/features/automation/desktop_widgets_page.dart';
 import 'package:tallyisle/features/automation/ocr_ai_settings_page.dart';
 import 'package:tallyisle/features/automation/ocr_bill_page.dart';
 import 'package:tallyisle/features/automation/url_scheme_page.dart';
+import 'package:tallyisle/features/backup/backup_providers.dart';
 import 'package:tallyisle/features/common/catalog_icons.dart';
 import 'package:tallyisle/features/common/common.dart';
 import 'package:tallyisle/features/home/home_page.dart';
@@ -3359,6 +3372,266 @@ void main() {
         find.byKey(const Key('auto_bill_confirm_draft_dialog')),
         findsNothing,
       );
+
+      await closeCleanly();
+    },
+  );
+
+  testWidgets(
+    'Decision 7A: notification tap (?captureId=) fast-tracks local KEY_DRAFT and pops ConfirmDraftPanel in <300ms while slow WebDAV cloud sync is blocked, and stays undisturbed when cloud sync completes',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final previousHttpOverrides = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = previousHttpOverrides);
+
+      final cloudSyncStarted = Completer<void>();
+      final cloudSyncRelease = Completer<void>();
+      final storedObjects = <String, List<int>>{};
+      late final HttpServer davServer;
+      late final Directory tempRoot;
+
+      await tester.runAsync(() async {
+        tempRoot = await Directory.systemTemp.createTemp(
+          'tallyisle_fasttrack_test_',
+        );
+        davServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        davServer.listen((HttpRequest req) async {
+          final bodyBytes = <int>[];
+          await for (final chunk in req) {
+            bodyBytes.addAll(chunk);
+          }
+          if (!cloudSyncStarted.isCompleted) {
+            cloudSyncStarted.complete();
+          }
+          // Hold the initial WebDAV sync open until the test explicitly releases it.
+          await cloudSyncRelease.future;
+
+          final key = req.uri.path;
+          switch (req.method.toUpperCase()) {
+            case 'MKCOL':
+              req.response.statusCode = HttpStatus.created;
+            case 'PROPFIND':
+              req.response.statusCode = 207;
+              req.response.headers.set('content-type', 'application/xml');
+              req.response.write(
+                '<?xml version="1.0" encoding="utf-8"?>'
+                '<d:multistatus xmlns:d="DAV:"></d:multistatus>',
+              );
+            case 'PUT':
+              storedObjects[key] = bodyBytes;
+              req.response.statusCode = HttpStatus.created;
+            case 'GET':
+              final bytes = storedObjects[key];
+              if (bytes == null) {
+                req.response.statusCode = HttpStatus.notFound;
+              } else {
+                req.response.statusCode = HttpStatus.ok;
+                req.response.add(bytes);
+              }
+            case 'HEAD':
+              final bytes = storedObjects[key];
+              if (bytes == null) {
+                req.response.statusCode = HttpStatus.notFound;
+              } else {
+                req.response.statusCode = HttpStatus.ok;
+                req.response.headers.contentLength = bytes.length;
+              }
+            case 'DELETE':
+              storedObjects.remove(key);
+              req.response.statusCode = HttpStatus.noContent;
+            default:
+              req.response.statusCode = HttpStatus.ok;
+          }
+          await req.response.close();
+        });
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      final autoBridge = InMemoryAutoBillBridge(
+        notificationListenerStatus:
+            const AutoBillPermissionStatus.notificationListener(enabled: true),
+      );
+      final widgetBridge = InMemoryAppWidgetBridge();
+      final reminderScheduler = InMemoryReminderScheduler();
+      final localDir = Directory('${tempRoot.path}/backups');
+      final attDir = Directory('${tempRoot.path}/attachments');
+
+      await tester.runAsync(() async {
+        await localDir.create(recursive: true);
+        await attDir.create(recursive: true);
+        final backupSvc = TallyBackupService(
+          db,
+          reminderService: ReminderService(db, scheduler: reminderScheduler),
+          localBackupsDirectoryProvider: () async => localDir,
+          attachmentsDirectoryProvider: () async => attDir,
+        );
+        await backupSvc.saveWebDavConfig(
+          WebDavConfig(
+            serverUrl: 'http://127.0.0.1:${davServer.port}/dav',
+            username: 'tester',
+            password: 'secret',
+            remoteDirectory: '/TallyIsle',
+          ),
+        );
+        await backupSvc.saveCloudSyncSettings(
+          const CloudSyncSettings(
+            deviceId: 'fasttrack-dev-1',
+            deviceName: 'FastTrackPhone',
+            backend: CloudBackendType.webdav,
+            syncOnStartup: true,
+          ),
+        );
+      });
+
+      // Queue an older backlog event BEFORE the tapped notification event so we also verify
+      // prioritizeCaptureId brings the clicked event to the front.
+      autoBridge.simulateCapturedEvent(
+        const CapturedPaymentEvent(
+          captureId: 'cap-slow-backlog',
+          packageName: 'com.tencent.mm',
+          rawText: '微信支付\n老积压早餐\n-¥12.00',
+          capturedAtMs: 1762871000000,
+          channel: 'notification',
+        ),
+      );
+      autoBridge.simulateCapturedEvent(
+        const CapturedPaymentEvent(
+          captureId: 'cap-slow-clicked',
+          packageName: 'com.tencent.mm',
+          rawText: '微信支付\n秒开测试奶茶\n-¥29.90',
+          capturedAtMs: 1762871005000,
+          channel: 'notification',
+        ),
+      );
+      reminderScheduler.simulateNotificationTap(
+        route: '/automation/auto-bill?captureId=cap-slow-clicked',
+      );
+
+      var closed = false;
+      Future<void> closeCleanly() async {
+        if (closed) return;
+        closed = true;
+        if (!cloudSyncRelease.isCompleted) {
+          cloudSyncRelease.complete();
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        await settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(() async {
+          await davServer.close(force: true);
+          await reminderScheduler.dispose();
+          await autoBridge.dispose();
+          await widgetBridge.dispose();
+          await db.close();
+          if (await tempRoot.exists()) {
+            await tempRoot.delete(recursive: true);
+          }
+        });
+      }
+
+      addTearDown(closeCleanly);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            autoBillBridgeProvider.overrideWithValue(autoBridge),
+            appWidgetBridgeProvider.overrideWithValue(widgetBridge),
+            reminderSchedulerProvider.overrideWithValue(reminderScheduler),
+            backupLocalDirectoryOverrideProvider.overrideWithValue(
+              () async => localDir,
+            ),
+            backupAttachmentsDirectoryOverrideProvider.overrideWithValue(
+              () async => attDir,
+            ),
+          ],
+          child: const TallyIsleApp(),
+        ),
+      );
+
+      // Pump < 300ms total frame time while WebDAV cloud sync is blocked on cloudSyncRelease.
+      for (var i = 0; i < 8; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      await tester.runAsync(
+        () => cloudSyncStarted.future.timeout(const Duration(seconds: 3)),
+      );
+      expect(tester.takeException(), isNull);
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(TallyIsleApp)),
+      );
+
+      // Cloud sync Step ① is STILL blocked, yet ConfirmDraftPanel is ALREADY open!
+      expect(cloudSyncRelease.isCompleted, isFalse);
+      expect(container.read(initialStartupSyncPendingProvider), isTrue);
+      expect(find.byType(AutoBillPage), findsOneWidget);
+      expect(
+        find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+        findsOneWidget,
+      );
+      expect(find.text('29.90'), findsWidgets);
+      expect(find.textContaining('秒开测试奶茶'), findsWidgets);
+      expect(
+        autoBridge.prompts.any((p) => p.merchant.contains('秒开测试奶茶')),
+        isFalse,
+      );
+      expect(await tester.runAsync(() => db.select(db.records).get()), isEmpty);
+
+      // Now release slow cloud sync and allow Step ① + ② + ③ to finish in the background.
+      cloudSyncRelease.complete();
+      for (var i = 0; i < 40; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump(const Duration(milliseconds: 40));
+        if (!container.read(initialStartupSyncPendingProvider)) {
+          break;
+        }
+      }
+      await settle(tester, 8);
+      expect(tester.takeException(), isNull);
+      expect(container.read(initialStartupSyncPendingProvider), isFalse);
+
+      // ConfirmDraftPanel stays undisturbed (single instance, never dismissed or re-stacked).
+      expect(
+        find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+        findsOneWidget,
+      );
+      expect(find.text('29.90'), findsWidgets);
+      expect(find.textContaining('秒开测试奶茶'), findsWidgets);
+
+      // Single tap on 取消 closes it completely (zero duplicate modal stack).
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+          matching: find.text('取消'),
+        ),
+      );
+      await settle(tester);
+      expect(
+        find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+        findsNothing,
+      );
+
+      // Both captured drafts are persisted cleanly with zero duplicates from Step ③.
+      final allDrafts = await tester.runAsync(
+        () => AutoBillService(db, bridge: autoBridge).listDrafts(),
+      );
+      expect(allDrafts, hasLength(2));
+      expect(allDrafts!.map((d) => d.captureId).toSet(), const {
+        'cap-slow-clicked',
+        'cap-slow-backlog',
+      });
 
       await closeCleanly();
     },

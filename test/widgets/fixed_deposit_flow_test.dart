@@ -669,4 +669,138 @@ void main() {
       await tester.runAsync(() => db.close());
     },
   );
+
+  testWidgets(
+    'FixedDepositEditorPage: tapping Save from scroll offset 0 pins error in TallyEditorBottomBar, marks fields with errorText, auto-scrolls off-screen field, and clears on edit',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final nowMs = DateTime(2026, 6, 1, 10, 0).millisecondsSinceEpoch;
+      final db = AppDatabase(NativeDatabase.memory(), nowMs: () => nowMs);
+      final ledger = LedgerService(db);
+
+      await tester.runAsync(() async {
+        await ledger.createAsset(
+          commandId: 'mk-err-host',
+          name: '招商银行储蓄卡',
+          initial: Money.parse('20000.00'),
+        );
+      });
+
+      await tester.pumpWidget(buildApp(const FixedDepositEditorPage(), db));
+      await settle(tester);
+
+      final scrollableState = tester.state<ScrollableState>(
+        find
+            .descendant(
+              of: find.byKey(const Key('fixed_deposit_editor_page')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      expect(scrollableState.position.pixels, 0.0);
+
+      // 1. Tap Save at scroll offset 0 with empty required fields -> error pinned in TallyEditorBottomBar immediately on-screen
+      await tester.tap(find.byKey(const Key('deposit_save_button')));
+      await settle(tester);
+
+      final bottomBarFinder = find.byType(TallyEditorBottomBar);
+      final errorFinder = find.byKey(const Key('deposit_editor_error'));
+      final saveBtnFinder = find.byKey(const Key('deposit_save_button'));
+      expect(bottomBarFinder, findsOneWidget);
+      expect(
+        find.descendant(of: bottomBarFinder, matching: errorFinder),
+        findsOneWidget,
+      );
+      expect(tester.widget<Text>(errorFinder).data, '请选择定存宿主账户');
+
+      final errorRect = tester.getRect(errorFinder);
+      final saveRect = tester.getRect(saveBtnFinder);
+      expect(errorRect.top, greaterThanOrEqualTo(0));
+      expect(errorRect.bottom, lessThanOrEqualTo(saveRect.top));
+      expect(saveRect.bottom, lessThanOrEqualTo(640));
+
+      // Missing fields are marked inline with errorText
+      final hostFinder = find.byKey(const Key('deposit_host_asset_dropdown'));
+      final principalFinder = find.byKey(const Key('deposit_principal_input'));
+      final depositDateFinder = find.byKey(const Key('deposit_date_tile'));
+      expect(
+        tester.widget<TallyAccountSelectField>(hostFinder).errorText,
+        isNotEmpty,
+      );
+      expect(
+        tester.widget<TextField>(principalFinder).decoration?.errorText,
+        isNotEmpty,
+      );
+      expect(
+        tester.widget<TallyDateFormField>(depositDateFinder).errorText,
+        isNotEmpty,
+      );
+
+      // Selecting host account immediately clears host errorText and pinned banner
+      await tester.tap(hostFinder);
+      await settle(tester);
+      await tester.tap(find.text('招商银行储蓄卡').last);
+      await settle(tester);
+      expect(
+        tester.widget<TallyAccountSelectField>(hostFinder).errorText,
+        isNull,
+      );
+      expect(errorFinder, findsNothing);
+
+      // Entering principal clears principal errorText
+      await tester.enterText(principalFinder, '10000.00');
+      await settle(tester);
+      expect(
+        tester.widget<TextField>(principalFinder).decoration?.errorText,
+        isNull,
+      );
+
+      // 2. Ensure scroll offset is back at 0 while deposit_date_tile is off-screen below fold, then tap Save
+      scrollableState.position.jumpTo(0.0);
+      await tester.pump();
+      expect(scrollableState.position.pixels, 0.0);
+      final bottomBarTopBefore = tester.getRect(bottomBarFinder).top;
+      expect(
+        tester.getRect(depositDateFinder).bottom,
+        greaterThan(bottomBarTopBefore),
+      );
+
+      await tester.tap(saveBtnFinder);
+      await settle(tester);
+
+      // Pinned banner shows '请选择存入日期', date field has errorText, and scrollToFirstFormError scrolled it into view!
+      expect(
+        find.descendant(of: bottomBarFinder, matching: errorFinder),
+        findsOneWidget,
+      );
+      expect(tester.widget<Text>(errorFinder).data, '请选择存入日期');
+      expect(
+        tester.widget<TallyDateFormField>(depositDateFinder).errorText,
+        isNotEmpty,
+      );
+      expect(scrollableState.position.pixels, greaterThan(0.0));
+      final dateRectAfter = tester.getRect(depositDateFinder);
+      final bottomBarTopAfter = tester.getRect(bottomBarFinder).top;
+      expect(dateRectAfter.top, greaterThanOrEqualTo(0));
+      expect(dateRectAfter.bottom, lessThanOrEqualTo(bottomBarTopAfter));
+
+      // Picking deposit date clears date errorText and pinned banner
+      await tester.tap(depositDateFinder);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await settle(tester);
+      expect(
+        tester.widget<TallyDateFormField>(depositDateFinder).errorText,
+        isNull,
+      );
+      expect(errorFinder, findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.runAsync(() => db.close());
+    },
+  );
 }

@@ -2,6 +2,8 @@ import 'dart:async' show Completer;
 
 import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -978,7 +980,7 @@ void main() {
   );
 
   testWidgets(
-    'iOS & macOS biometric unlock reuse single-row switch and lock-screen button (with macOS Touch ID hardware gating, post-cancel keyboard focus recovery, and Windows/Linux hiding)',
+    'iOS & macOS biometric unlock reuse single-row switch and lock-screen button (with desktop noHardware gating and post-cancel keyboard focus recovery)',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -1024,13 +1026,23 @@ void main() {
       expect(bio.authenticateCount, 1);
       expect(tester.widget<Switch>(iosSwitchFinder).value, isTrue);
 
-      // 2. Windows & Linux: switch and lock-screen biometric button stay hidden even when bio is available.
-      for (final nonBioDesktop in const <TargetPlatform>[
+      // 2. Windows & Linux without biometric hardware (`noHardware`) while biometricEnabled is false -> hidden!
+      await tester.runAsync(
+        () => lockSvc.updateLockOptions(
+          commandId: 'apple-bio-off-for-win-linux-nohw',
+          biometricEnabled: false,
+        ),
+      );
+      bio.availability = const BiometricAvailability(
+        status: BiometricAvailabilityStatus.noHardware,
+        reason: '当前设备未检测到生物识别硬件',
+      );
+      for (final desktopTarget in const <TargetPlatform>[
         TargetPlatform.windows,
         TargetPlatform.linux,
       ]) {
         await tester.pumpWidget(
-          buildApp(platform: nonBioDesktop, home: const AppLockSettingsPage()),
+          buildApp(platform: desktopTarget, home: const AppLockSettingsPage()),
         );
         await settle(tester);
         expect(
@@ -1040,7 +1052,7 @@ void main() {
 
         await tester.pumpWidget(
           buildApp(
-            platform: nonBioDesktop,
+            platform: desktopTarget,
             home: const AppLockGate(child: Scaffold(body: Text('桌面账本内容'))),
           ),
         );
@@ -2190,6 +2202,504 @@ void main() {
         )..where((t) => t.id.equals(planId))).getSingle(),
       );
       expect(savedPlan!.savedMoneyMinor, BigInt.from(50000));
+
+      await closeCleanly();
+    },
+  );
+
+  test(
+    'createBiometricAuthenticator wires Windows & Linux to MethodChannel and degrades cleanly on MissingPluginException',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      for (final (platform, token) in const <(TargetPlatform, String)>[
+        (TargetPlatform.windows, 'Windows Hello'),
+        (TargetPlatform.linux, 'fprintd'),
+      ]) {
+        debugDefaultTargetPlatformOverride = platform;
+        final auth = createBiometricAuthenticator();
+        expect(auth, isA<MethodChannelBiometricAuthenticator>());
+        expect(auth.capability.state, CapabilityState.available);
+        expect(auth.capability.reason, contains(token));
+        final fallbackAvail = await auth.checkAvailability();
+        expect(
+          fallbackAvail.status,
+          BiometricAvailabilityStatus.unsupportedPlatform,
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'Windows Hello & Linux fprintd biometric unlock: hardware-presence visibility, notEnrolled hints, Linux settings cancelable prompt, and Linux lock-screen Esc / keyboard digit / keypad tap seamless cancel to PIN',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final (db, closeCleanly) = openTestDb(tester);
+      final bio = _QueueBiometricAuthenticator(
+        <Completer<BiometricAuthResult>>[],
+        availability: const BiometricAvailability(
+          status: BiometricAvailabilityStatus.noHardware,
+          reason: '当前设备未启用或不支持 Windows Hello',
+          deviceSecure: false,
+        ),
+      );
+      final lockSvc = AppLockService(db, authenticator: bio);
+      await tester.runAsync(
+        () => lockSvc.enableAppLock(
+          commandId: 'win-linux-bio-seed',
+          pin: '2580',
+          biometricEnabled: false,
+          timeoutSeconds: 30,
+        ),
+      );
+
+      // 1. Windows (`noHardware` -> hidden; `notEnrolled` -> disabled switch + hint; `available` -> toggle ON & unlock).
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey<String>('win-no-hw'),
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            biometricAuthenticatorProvider.overrideWithValue(bio),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(
+              platform: TargetPlatform.windows,
+              useMaterial3: true,
+            ),
+            home: const AppLockSettingsPage(),
+          ),
+        ),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('app_lock_biometric_switch')), findsNothing);
+      expect(find.text('当前设备未启用或不支持 Windows Hello'), findsNothing);
+
+      bio.availability = const BiometricAvailability(
+        status: BiometricAvailabilityStatus.notEnrolled,
+        reason: '尚未配置 Windows Hello，请先在系统设置中设置面容、指纹或 PIN',
+        deviceSecure: false,
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey<String>('win-not-enrolled'),
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            biometricAuthenticatorProvider.overrideWithValue(bio),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(
+              platform: TargetPlatform.windows,
+              useMaterial3: true,
+            ),
+            home: const AppLockSettingsPage(),
+          ),
+        ),
+      );
+      await settle(tester);
+      expect(
+        find.byKey(const Key('app_lock_biometric_switch')),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Switch>(find.byKey(const Key('app_lock_biometric_switch')))
+            .onChanged,
+        isNull,
+      );
+      expect(
+        find.text('尚未配置 Windows Hello，请先在系统设置中设置面容、指纹或 PIN'),
+        findsOneWidget,
+      );
+
+      bio.availability = const BiometricAvailability(
+        status: BiometricAvailabilityStatus.available,
+        reason: '可使用 Windows Hello 解锁',
+        deviceSecure: true,
+      );
+      final winSettingsCompleter = Completer<BiometricAuthResult>();
+      final winGateCompleter = Completer<BiometricAuthResult>();
+      bio.enqueue(winSettingsCompleter);
+      bio.enqueue(winGateCompleter);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey<String>('win-available-settings'),
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            biometricAuthenticatorProvider.overrideWithValue(bio),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(
+              platform: TargetPlatform.windows,
+              useMaterial3: true,
+            ),
+            home: const AppLockSettingsPage(),
+          ),
+        ),
+      );
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('app_lock_biometric_switch')));
+      await tester.pump(const Duration(milliseconds: 50));
+      // Windows Hello uses OS prompt, so Linux in-app prompt dialog is NOT shown on Windows.
+      expect(find.text('请触摸指纹识别器以开启快捷解锁'), findsNothing);
+      winSettingsCompleter.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.authenticated,
+          message: '生物识别验证通过',
+        ),
+      );
+      await settle(tester);
+      expect(
+        tester
+            .widget<Switch>(find.byKey(const Key('app_lock_biometric_switch')))
+            .value,
+        isTrue,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey<String>('win-available-gate'),
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            biometricAuthenticatorProvider.overrideWithValue(bio),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(
+              platform: TargetPlatform.windows,
+              useMaterial3: true,
+            ),
+            home: const AppLockGate(
+              child: Scaffold(body: Text('Windows 私密账本')),
+            ),
+          ),
+        ),
+      );
+      await settle(tester);
+      expect(
+        find.byKey(const Key('app_lock_biometric_button')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('app_lock_biometric_button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('请触摸指纹识别器…'), findsNothing);
+      winGateCompleter.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.authenticated,
+          message: '生物识别验证通过',
+        ),
+      );
+      await settle(tester);
+      expect(find.text('Windows 私密账本'), findsOneWidget);
+
+      // Reset biometricEnabled to false to test Linux hardware & enrollment states.
+      await tester.runAsync(
+        () => lockSvc.updateLockOptions(
+          commandId: 'reset-bio-before-linux',
+          biometricEnabled: false,
+        ),
+      );
+
+      // 2. Linux (`noHardware` -> hidden; `notEnrolled` -> hint; `available` -> cancelable dialog in settings).
+      bio.availability = const BiometricAvailability(
+        status: BiometricAvailabilityStatus.noHardware,
+        reason: '当前设备未检测到可用的指纹识别器',
+        deviceSecure: false,
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey<String>('linux-no-hw'),
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            biometricAuthenticatorProvider.overrideWithValue(bio),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(
+              platform: TargetPlatform.linux,
+              useMaterial3: true,
+            ),
+            home: const AppLockSettingsPage(),
+          ),
+        ),
+      );
+      await settle(tester);
+      expect(find.byKey(const Key('app_lock_biometric_switch')), findsNothing);
+
+      bio.availability = const BiometricAvailability(
+        status: BiometricAvailabilityStatus.notEnrolled,
+        reason: '检测到指纹识别器，请先在系统设置中录入指纹',
+        deviceSecure: false,
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey<String>('linux-not-enrolled'),
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            biometricAuthenticatorProvider.overrideWithValue(bio),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(
+              platform: TargetPlatform.linux,
+              useMaterial3: true,
+            ),
+            home: const AppLockSettingsPage(),
+          ),
+        ),
+      );
+      await settle(tester);
+      expect(
+        find.byKey(const Key('app_lock_biometric_switch')),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Switch>(find.byKey(const Key('app_lock_biometric_switch')))
+            .onChanged,
+        isNull,
+      );
+      expect(find.text('检测到指纹识别器，请先在系统设置中录入指纹'), findsOneWidget);
+
+      // Linux settings toggle-on: 1st attempt cancelled via dialog button, 2nd attempt succeeds.
+      bio.availability = const BiometricAvailability(
+        status: BiometricAvailabilityStatus.available,
+        reason: '可使用系统指纹识别解锁',
+        deviceSecure: true,
+      );
+      final linuxSettingsCancel = Completer<BiometricAuthResult>();
+      final linuxSettingsOk = Completer<BiometricAuthResult>();
+      bio.enqueue(linuxSettingsCancel);
+      bio.enqueue(linuxSettingsOk);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey<String>('linux-available-settings'),
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            biometricAuthenticatorProvider.overrideWithValue(bio),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(
+              platform: TargetPlatform.linux,
+              useMaterial3: true,
+            ),
+            home: const AppLockSettingsPage(),
+          ),
+        ),
+      );
+      await settle(tester);
+
+      await tester.tap(find.byKey(const Key('app_lock_biometric_switch')));
+      await settle(tester);
+      expect(find.text('请触摸指纹识别器以开启快捷解锁'), findsOneWidget);
+      expect(
+        find.byKey(const Key('app_lock_settings_cancel_biometric_btn')),
+        findsOneWidget,
+      );
+
+      final cancelsBeforeSettingsBtn = bio.cancelCount;
+      await tester.tap(
+        find.byKey(const Key('app_lock_settings_cancel_biometric_btn')),
+      );
+      linuxSettingsCancel.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.cancelled,
+          message: '已取消生物识别验证',
+        ),
+      );
+      await settle(tester);
+      expect(bio.cancelCount, cancelsBeforeSettingsBtn + 1);
+      expect(find.text('请触摸指纹识别器以开启快捷解锁'), findsNothing);
+      expect(
+        tester
+            .widget<Switch>(find.byKey(const Key('app_lock_biometric_switch')))
+            .value,
+        isFalse,
+      );
+
+      // 2nd attempt in settings: touch sensor -> dialog closes automatically and switch turns ON!
+      await tester.tap(find.byKey(const Key('app_lock_biometric_switch')));
+      await settle(tester);
+      expect(find.text('请触摸指纹识别器以开启快捷解锁'), findsOneWidget);
+      linuxSettingsOk.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.authenticated,
+          message: '生物识别验证通过',
+        ),
+      );
+      await settle(tester);
+      expect(find.text('请触摸指纹识别器以开启快捷解锁'), findsNothing);
+      expect(
+        tester
+            .widget<Switch>(find.byKey(const Key('app_lock_biometric_switch')))
+            .value,
+        isTrue,
+      );
+
+      // 3. Linux AppLockGate: test Esc auto-cancel, physical keyboard digit auto-cancel,
+      //    on-screen keypad tap auto-cancel, and explicit Cancel button (also checking 360x640 @ 1.35x).
+      final linuxGateEsc = Completer<BiometricAuthResult>();
+      final linuxGateKeyDigit = Completer<BiometricAuthResult>();
+      final linuxGateTapDigit = Completer<BiometricAuthResult>();
+      final linuxGateCancelBtn = Completer<BiometricAuthResult>();
+      bio.enqueue(linuxGateEsc);
+      bio.enqueue(linuxGateKeyDigit);
+      bio.enqueue(linuxGateTapDigit);
+      bio.enqueue(linuxGateCancelBtn);
+
+      late WidgetRef linuxGateRef;
+      await tester.binding.setSurfaceSize(const Size(360, 640));
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey<String>('linux-available-gate'),
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            biometricAuthenticatorProvider.overrideWithValue(bio),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(
+              platform: TargetPlatform.linux,
+              useMaterial3: true,
+            ),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: const TextScaler.linear(1.35)),
+              child: child!,
+            ),
+            home: AppLockGate(
+              child: Consumer(
+                builder: (context, ref, _) {
+                  linuxGateRef = ref;
+                  return const Scaffold(body: Text('Linux 私密账本净值'));
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      int countFilledPinDots() {
+        final dotsRow = tester.widget<Row>(
+          find.byKey(const Key('app_lock_pin_dots')),
+        );
+        final primary = Theme.of(
+          tester.element(find.byKey(const Key('app_lock_pin_dots'))),
+        ).colorScheme.primary;
+        return dotsRow.children
+            .whereType<Container>()
+            .where((c) => (c.decoration as BoxDecoration?)?.color == primary)
+            .length;
+      }
+
+      // 3a. Tap biometric button on Linux -> shows '请触摸指纹识别器…' + Key('app_lock_cancel_biometric_btn') with zero overflow!
+      await tester.tap(find.byKey(const Key('app_lock_biometric_button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(tester.takeException(), isNull);
+      expect(find.text('请触摸指纹识别器…'), findsOneWidget);
+      expect(
+        find.byKey(const Key('app_lock_cancel_biometric_btn')),
+        findsOneWidget,
+      );
+
+      // Press Esc -> immediately cancels fprintd and switches back to PIN!
+      var cancelsBefore = bio.cancelCount;
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(bio.cancelCount, cancelsBefore + 1);
+      expect(find.text('请触摸指纹识别器…'), findsNothing);
+      linuxGateEsc.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.cancelled,
+          message: '已取消生物识别验证',
+        ),
+      );
+      await settle(tester);
+
+      // 3b. Tap biometric button again -> while waiting for fingerprint, directly type '2' on keyboard!
+      await tester.tap(find.byKey(const Key('app_lock_biometric_button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('请触摸指纹识别器…'), findsOneWidget);
+
+      cancelsBefore = bio.cancelCount;
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit2);
+      await tester.pump();
+      // Must have cancelled fprintd AND accepted '2' as the 1st PIN digit immediately!
+      expect(bio.cancelCount, cancelsBefore + 1);
+      expect(find.text('请触摸指纹识别器…'), findsNothing);
+      expect(countFilledPinDots(), 1);
+
+      // Async cancellation reply arriving mid-PIN entry must NOT wipe entered digit or flash error!
+      linuxGateKeyDigit.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.cancelled,
+          message: '已取消生物识别验证',
+        ),
+      );
+      await settle(tester);
+      expect(countFilledPinDots(), 1);
+      expect(find.byKey(const Key('app_lock_message')), findsNothing);
+
+      // Finish typing '5', '8', '0' -> unlocks seamlessly!
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit5);
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit8);
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit0);
+      await settle(tester);
+      expect(find.byKey(const Key('app_lock_overlay')), findsNothing);
+      expect(find.text('Linux 私密账本净值'), findsOneWidget);
+
+      // 3c. Re-lock, tap biometric button, and tap on-screen keypad digit '2' -> cancels fprintd & unlocks!
+      linuxGateRef.read(appLockSessionProvider.notifier).lockNow();
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('app_lock_biometric_button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('请触摸指纹识别器…'), findsOneWidget);
+
+      cancelsBefore = bio.cancelCount;
+      await tester.tap(find.byKey(const Key('app_lock_key_2')));
+      await tester.pump();
+      expect(bio.cancelCount, cancelsBefore + 1);
+      expect(countFilledPinDots(), 1);
+      linuxGateTapDigit.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.cancelled,
+          message: '已取消生物识别验证',
+        ),
+      );
+      await tapPinDigits(tester, '580');
+      expect(find.byKey(const Key('app_lock_overlay')), findsNothing);
+      expect(find.text('Linux 私密账本净值'), findsOneWidget);
+
+      // 3d. Re-lock, tap biometric button, and tap Key('app_lock_cancel_biometric_btn') -> cancels fprintd!
+      linuxGateRef.read(appLockSessionProvider.notifier).lockNow();
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('app_lock_biometric_button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('请触摸指纹识别器…'), findsOneWidget);
+
+      cancelsBefore = bio.cancelCount;
+      await tester.tap(find.byKey(const Key('app_lock_cancel_biometric_btn')));
+      await tester.pump();
+      expect(bio.cancelCount, cancelsBefore + 1);
+      expect(find.text('请触摸指纹识别器…'), findsNothing);
+      linuxGateCancelBtn.complete(
+        const BiometricAuthResult(
+          outcome: BiometricAuthOutcome.cancelled,
+          message: '已取消生物识别验证',
+        ),
+      );
+      await settle(tester);
+      expect(find.text('已取消指纹验证，请输入数字密码'), findsOneWidget);
 
       await closeCleanly();
     },

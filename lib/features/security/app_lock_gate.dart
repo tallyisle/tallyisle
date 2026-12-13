@@ -33,7 +33,10 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
   AppLifecycleState? _lastLifecycleState;
   bool _hideLedgerActive = true;
   String _enteredPin = '';
-  bool _verifying = false;
+  bool _pinVerifying = false;
+  bool _biometricVerifying = false;
+  int _biometricUiSeq = 0;
+  bool _suppressSessionCancelFeedback = false;
   String? _localMessage;
 
   @override
@@ -73,10 +76,13 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
             previousState != AppLifecycleState.detached);
     if (isDownwardBackground &&
         !ref.read(appLockSessionProvider).biometricInFlight &&
-        (_enteredPin.isNotEmpty || _localMessage != null)) {
+        (_enteredPin.isNotEmpty ||
+            _localMessage != null ||
+            _suppressSessionCancelFeedback)) {
       setState(() {
         _enteredPin = '';
         _localMessage = null;
+        _suppressSessionCancelFeedback = false;
       });
     }
     ref
@@ -84,13 +90,38 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
         .onAppLifecycleTransition(previous: previousState, current: state);
   }
 
-  Future<void> _onDigitPressed(String digit, AppLockConfig config) async {
-    if (_verifying) return;
+  void _cancelActiveBiometric({required bool silentForPinInput}) {
+    if (!_biometricVerifying) return;
+    _biometricUiSeq++;
+    setState(() {
+      _biometricVerifying = false;
+      _suppressSessionCancelFeedback = silentForPinInput;
+      _localMessage = silentForPinInput ? null : '已取消指纹验证，请输入数字密码';
+    });
+    unawaited(ref.read(biometricAuthenticatorProvider).cancelAuthentication());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _hideLedgerActive && !_lockFocusNode.hasFocus) {
+        _lockFocusNode.requestFocus();
+      }
+    });
+  }
+
+  Future<void> _onDigitPressed(
+    String digit,
+    AppLockConfig config, {
+    required bool isLinux,
+  }) async {
+    if (_pinVerifying) return;
+    if (_biometricVerifying) {
+      if (!isLinux) return;
+      _cancelActiveBiometric(silentForPinInput: true);
+    }
     final now = ref.read(appLockClockProvider)();
     if (config.isCoolingDownAt(now)) {
       final secs = config.remainingCooldownSecondsAt(now);
       setState(() {
         _enteredPin = '';
+        _suppressSessionCancelFeedback = true;
         _localMessage = '密码连续错误次数过多，请等待 $secs 秒后再试';
       });
       return;
@@ -100,6 +131,7 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
     final nextPin = '$_enteredPin$digit';
     setState(() {
       _enteredPin = nextPin;
+      _suppressSessionCancelFeedback = true;
       _localMessage = null;
     });
 
@@ -109,21 +141,21 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
   }
 
   void _onBackspace() {
-    if (_verifying || _enteredPin.isEmpty) return;
+    if (_pinVerifying || _biometricVerifying || _enteredPin.isEmpty) return;
     setState(() {
       _enteredPin = _enteredPin.substring(0, _enteredPin.length - 1);
     });
   }
 
   void _onClear() {
-    if (_verifying || _enteredPin.isEmpty) return;
+    if (_pinVerifying || _biometricVerifying || _enteredPin.isEmpty) return;
     setState(() {
       _enteredPin = '';
     });
   }
 
   Future<void> _submitPin(String candidate) async {
-    setState(() => _verifying = true);
+    setState(() => _pinVerifying = true);
     try {
       final outcome = await ref
           .read(appLockSessionProvider.notifier)
@@ -131,40 +163,44 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
       if (!mounted) return;
       setState(() {
         _enteredPin = '';
+        _suppressSessionCancelFeedback = false;
         _localMessage = outcome.matched ? null : outcome.message;
       });
     } on Failure catch (e) {
       if (!mounted) return;
       setState(() {
         _enteredPin = '';
+        _suppressSessionCancelFeedback = false;
         _localMessage = e.message;
       });
     } finally {
       if (mounted) {
-        setState(() => _verifying = false);
+        setState(() => _pinVerifying = false);
       }
     }
   }
 
   Future<void> _triggerBiometricUnlock() async {
-    if (_verifying) return;
+    if (_pinVerifying || _biometricVerifying) return;
+    final mySeq = ++_biometricUiSeq;
     setState(() {
-      _verifying = true;
+      _biometricVerifying = true;
+      _suppressSessionCancelFeedback = false;
       _localMessage = null;
     });
     try {
       final result = await ref
           .read(appLockSessionProvider.notifier)
           .unlockWithBiometrics();
-      if (!mounted) return;
+      if (!mounted || mySeq != _biometricUiSeq) return;
       if (!result.isAuthenticated) {
         setState(() => _localMessage = result.message);
       } else {
         setState(() => _enteredPin = '');
       }
     } finally {
-      if (mounted) {
-        setState(() => _verifying = false);
+      if (mounted && mySeq == _biometricUiSeq) {
+        setState(() => _biometricVerifying = false);
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && _hideLedgerActive && !_lockFocusNode.hasFocus) {
             _lockFocusNode.requestFocus();
@@ -202,18 +238,27 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
   @override
   Widget build(BuildContext context) {
     ref.listen<AppLockSessionState>(appLockSessionProvider, (prev, next) {
-      final shouldResetLocalInput =
-          !next.isLocked ||
-          (!(prev?.isLocked ?? false) && next.isLocked) ||
-          (prev != null &&
-              prev.feedbackMessage != null &&
-              next.feedbackMessage == null &&
-              !next.biometricInFlight);
+      final lockBoundaryChanged =
+          !next.isLocked || (!(prev?.isLocked ?? false) && next.isLocked);
+      final feedbackClearedIdle =
+          prev != null &&
+          prev.feedbackMessage != null &&
+          next.feedbackMessage == null &&
+          !next.biometricInFlight &&
+          !(_suppressSessionCancelFeedback && _enteredPin.isNotEmpty);
+      final shouldResetLocalInput = lockBoundaryChanged || feedbackClearedIdle;
+      if (lockBoundaryChanged && _biometricVerifying) {
+        _biometricUiSeq++;
+        _biometricVerifying = false;
+      }
       if (shouldResetLocalInput &&
-          (_enteredPin.isNotEmpty || _localMessage != null)) {
+          (_enteredPin.isNotEmpty ||
+              _localMessage != null ||
+              _suppressSessionCancelFeedback)) {
         setState(() {
           _enteredPin = '';
           _localMessage = null;
+          _suppressSessionCancelFeedback = false;
         });
       }
     });
@@ -232,9 +277,13 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
         isResolvingConfig ||
         (config.isConfigured && session.isLocked);
     _hideLedgerActive = hideLedger;
-    if (!hideLedger && (_enteredPin.isNotEmpty || _localMessage != null)) {
+    if (!hideLedger &&
+        (_enteredPin.isNotEmpty ||
+            _localMessage != null ||
+            _suppressSessionCancelFeedback)) {
       _enteredPin = '';
       _localMessage = null;
+      _suppressSessionCancelFeedback = false;
     }
 
     return PopScope(
@@ -287,24 +336,39 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
                     child: PopScope(
                       canPop: false,
                       child: Builder(
-                        builder: (navContext) => _LockOverlayScreen(
-                          focusNode: _lockFocusNode,
-                          config: config,
-                          enteredLength: _enteredPin.length,
-                          verifying: _verifying,
-                          message: _localMessage ?? session.feedbackMessage,
-                          nowMs: ref.read(appLockClockProvider)(),
-                          canUseBiometric:
-                              config.biometricEnabled &&
-                              (bioAvailAsync.value?.canAuthenticate ?? false),
-                          onDigit: (d) => unawaited(_onDigitPressed(d, config)),
-                          onBackspace: _onBackspace,
-                          onClear: _onClear,
-                          onBiometric: () =>
-                              unawaited(_triggerBiometricUnlock()),
-                          onForgotHelp: () =>
-                              unawaited(_showForgotPinHelpDialog(navContext)),
-                        ),
+                        builder: (navContext) {
+                          final isLinux =
+                              Theme.of(navContext).platform ==
+                              TargetPlatform.linux;
+                          return _LockOverlayScreen(
+                            focusNode: _lockFocusNode,
+                            config: config,
+                            enteredLength: _enteredPin.length,
+                            pinVerifying: _pinVerifying,
+                            biometricVerifying: _biometricVerifying,
+                            message:
+                                _localMessage ??
+                                (_suppressSessionCancelFeedback
+                                    ? null
+                                    : session.feedbackMessage),
+                            nowMs: ref.read(appLockClockProvider)(),
+                            canUseBiometric:
+                                config.biometricEnabled &&
+                                (bioAvailAsync.value?.canAuthenticate ?? false),
+                            onDigit: (d) => unawaited(
+                              _onDigitPressed(d, config, isLinux: isLinux),
+                            ),
+                            onBackspace: _onBackspace,
+                            onClear: _onClear,
+                            onBiometric: () =>
+                                unawaited(_triggerBiometricUnlock()),
+                            onCancelBiometric: () => _cancelActiveBiometric(
+                              silentForPinInput: false,
+                            ),
+                            onForgotHelp: () =>
+                                unawaited(_showForgotPinHelpDialog(navContext)),
+                          );
+                        },
                       ),
                     ),
                   ),
@@ -323,7 +387,8 @@ class _LockOverlayScreen extends StatelessWidget {
     required this.focusNode,
     required this.config,
     required this.enteredLength,
-    required this.verifying,
+    required this.pinVerifying,
+    required this.biometricVerifying,
     required this.message,
     required this.nowMs,
     required this.canUseBiometric,
@@ -331,13 +396,15 @@ class _LockOverlayScreen extends StatelessWidget {
     required this.onBackspace,
     required this.onClear,
     required this.onBiometric,
+    required this.onCancelBiometric,
     required this.onForgotHelp,
   });
 
   final FocusNode focusNode;
   final AppLockConfig config;
   final int enteredLength;
-  final bool verifying;
+  final bool pinVerifying;
+  final bool biometricVerifying;
   final String? message;
   final int nowMs;
   final bool canUseBiometric;
@@ -345,6 +412,7 @@ class _LockOverlayScreen extends StatelessWidget {
   final VoidCallback onBackspace;
   final VoidCallback onClear;
   final VoidCallback onBiometric;
+  final VoidCallback onCancelBiometric;
   final VoidCallback onForgotHelp;
 
   static String? _digitFromLogicalKey(LogicalKeyboardKey key) {
@@ -364,7 +432,8 @@ class _LockOverlayScreen extends StatelessWidget {
   }
 
   KeyEventResult _handleKeyEvent(BuildContext context, KeyEvent event) {
-    if (verifying) {
+    final isLinux = Theme.of(context).platform == TargetPlatform.linux;
+    if (pinVerifying || (biometricVerifying && !isLinux)) {
       return KeyEventResult.ignored;
     }
     if (!(ModalRoute.of(context)?.isCurrent ?? true)) {
@@ -373,6 +442,21 @@ class _LockOverlayScreen extends StatelessWidget {
 
     final hw = HardwareKeyboard.instance;
     if (hw.isControlPressed || hw.isAltPressed || hw.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+
+    if (biometricVerifying && isLinux) {
+      if (event is KeyDownEvent) {
+        if (event.logicalKey == LogicalKeyboardKey.escape) {
+          onCancelBiometric();
+          return KeyEventResult.handled;
+        }
+        final digit = _digitFromLogicalKey(event.logicalKey);
+        if (digit != null) {
+          onDigit(digit);
+          return KeyEventResult.handled;
+        }
+      }
       return KeyEventResult.ignored;
     }
 
@@ -403,11 +487,15 @@ class _LockOverlayScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDesktop = DesktopAdaptive.isDesktop(context);
+    final isLinux = theme.platform == TargetPlatform.linux;
     final coolingDown = config.isCoolingDownAt(nowMs);
     final cooldownSecs = config.remainingCooldownSecondsAt(nowMs);
+    final showLinuxFingerprintPrompt =
+        isLinux && biometricVerifying && !coolingDown;
     final effectiveMessage = coolingDown
         ? '已连续输错 $maxPinFailedAttempts 次，请等待 $cooldownSecs 秒后再试'
         : message;
+    final verifyingBusy = pinVerifying || biometricVerifying;
 
     return Focus(
       focusNode: focusNode,
@@ -469,7 +557,40 @@ class _LockOverlayScreen extends StatelessWidget {
                     ConstrainedBox(
                       constraints: const BoxConstraints(minHeight: 40),
                       child: Center(
-                        child: effectiveMessage == null
+                        child: showLinuxFingerprintPrompt
+                            ? Wrap(
+                                key: const Key(
+                                  'app_lock_linux_biometric_prompt',
+                                ),
+                                alignment: WrapAlignment.center,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 8,
+                                runSpacing: 4,
+                                children: [
+                                  Icon(
+                                    Icons.fingerprint,
+                                    size: 18,
+                                    color: theme.colorScheme.primary,
+                                  ),
+                                  Text(
+                                    '请触摸指纹识别器…',
+                                    textAlign: TextAlign.center,
+                                    style: theme.textTheme.bodyMedium?.copyWith(
+                                      color: theme.colorScheme.primary,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                  TallySoftButton(
+                                    key: const Key(
+                                      'app_lock_cancel_biometric_btn',
+                                    ),
+                                    compact: true,
+                                    onPressed: onCancelBiometric,
+                                    child: const Text('取消'),
+                                  ),
+                                ],
+                              )
+                            : effectiveMessage == null
                             ? const SizedBox.shrink()
                             : Text(
                                 effectiveMessage,
@@ -483,7 +604,9 @@ class _LockOverlayScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 8),
                     _PinNumericKeypad(
-                      enabled: !verifying,
+                      digitsEnabled:
+                          !pinVerifying && (!biometricVerifying || isLinux),
+                      actionsEnabled: !verifyingBusy,
                       onDigit: onDigit,
                       onBackspace: onBackspace,
                       onClear: onClear,
@@ -495,11 +618,10 @@ class _LockOverlayScreen extends StatelessWidget {
                       spacing: 12,
                       runSpacing: 8,
                       children: [
-                        if (canUseBiometric &&
-                            DesktopAdaptive.supportsPlatformBiometrics(context))
+                        if (canUseBiometric)
                           TallySoftButton.icon(
                             key: const Key('app_lock_biometric_button'),
-                            onPressed: verifying ? null : onBiometric,
+                            onPressed: verifyingBusy ? null : onBiometric,
                             icon: const Icon(Icons.fingerprint),
                             label: const Text('使用生物识别解锁'),
                           ),
@@ -523,13 +645,15 @@ class _LockOverlayScreen extends StatelessWidget {
 
 class _PinNumericKeypad extends StatelessWidget {
   const _PinNumericKeypad({
-    required this.enabled,
+    required this.digitsEnabled,
+    required this.actionsEnabled,
     required this.onDigit,
     required this.onBackspace,
     required this.onClear,
   });
 
-  final bool enabled;
+  final bool digitsEnabled;
+  final bool actionsEnabled;
   final ValueChanged<String> onDigit;
   final VoidCallback onBackspace;
   final VoidCallback onClear;
@@ -550,7 +674,7 @@ class _PinNumericKeypad extends StatelessWidget {
               borderRadius: BorderRadius.circular(14),
             ),
           ),
-          onPressed: enabled ? () => onDigit(digit) : null,
+          onPressed: digitsEnabled ? () => onDigit(digit) : null,
           child: Text(digit, style: Theme.of(context).textTheme.titleLarge),
         ),
       ),
@@ -590,7 +714,7 @@ class _PinNumericKeypad extends StatelessWidget {
               child: TextButton(
                 key: const Key('app_lock_key_clear'),
                 style: TextButton.styleFrom(minimumSize: const Size(64, 54)),
-                onPressed: enabled ? onClear : null,
+                onPressed: actionsEnabled ? onClear : null,
                 child: const Text('清空'),
               ),
             ),
@@ -602,7 +726,7 @@ class _PinNumericKeypad extends StatelessWidget {
               child: IconButton(
                 key: const Key('app_lock_key_backspace'),
                 tooltip: '退格',
-                onPressed: enabled ? onBackspace : null,
+                onPressed: actionsEnabled ? onBackspace : null,
                 icon: const Icon(Icons.backspace_outlined),
               ),
             ),

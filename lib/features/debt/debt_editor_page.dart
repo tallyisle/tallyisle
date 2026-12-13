@@ -19,6 +19,10 @@ import 'debt_providers.dart';
 
 final _maxDebtAmount = Money.parse('88888888888.00');
 
+const int _kModeLend = AssetType.debtLend;
+const int _kModeDeposit = 9901;
+const int _kModeBorrow = AssetType.debtBorrow;
+
 final debtAmountInputFormatters = <TextInputFormatter>[
   FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}')),
 ];
@@ -37,12 +41,18 @@ Money parseDebtAmount(String text, {String currency = 'CNY'}) {
   return money;
 }
 
-/// Creates ([debtId] == null) or edits a lending/borrowing project (`docs/modules/debt.md` R1..R5).
+/// Creates ([debtId] == null) or edits a lending/deposit/borrowing project (`docs/modules/debt.md` R1..R6).
 class DebtEditorPage extends ConsumerStatefulWidget {
-  const DebtEditorPage({super.key, this.debtId, this.initialSubType});
+  const DebtEditorPage({
+    super.key,
+    this.debtId,
+    this.initialSubType,
+    this.initialIsDeposit = false,
+  });
 
   final int? debtId;
   final int? initialSubType;
+  final bool initialIsDeposit;
 
   @override
   ConsumerState<DebtEditorPage> createState() => _DebtEditorPageState();
@@ -55,7 +65,15 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
   final _remarkCtrl = TextEditingController();
   final _ids = CommandIds();
 
+  final _nameFieldKey = GlobalKey();
+  final _principalFieldKey = GlobalKey();
+  final _fundingAmountFieldKey = GlobalKey();
+  final _booksFieldKey = GlobalKey();
+  final _startDateFieldKey = GlobalKey();
+  final _endDateFieldKey = GlobalKey();
+
   int _subType = AssetType.debtLend;
+  bool _isDeposit = false;
   String? _currency;
   int _fundingAssetId = noRef;
   Set<int> _selectedBookIds = {};
@@ -68,15 +86,29 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
   bool _loading = true;
   bool _busy = false;
   String? _error;
+  String? _nameError;
+  String? _principalError;
+  String? _fundingAmountError;
+  String? _booksError;
+  String? _startDateError;
+  String? _endDateError;
 
   bool get _editing => widget.debtId != null;
+
+  int get _selectedMode => _isDeposit ? _kModeDeposit : _subType;
 
   @override
   void initState() {
     super.initState();
-    if (widget.initialSubType == AssetType.debtBorrow ||
-        widget.initialSubType == AssetType.debtLend) {
-      _subType = widget.initialSubType!;
+    if (widget.initialSubType == AssetType.debtBorrow) {
+      _subType = AssetType.debtBorrow;
+      _isDeposit = false;
+    } else if (widget.initialSubType == AssetType.debtLend) {
+      _subType = AssetType.debtLend;
+      _isDeposit = widget.initialIsDeposit;
+    } else if (widget.initialIsDeposit) {
+      _subType = AssetType.debtLend;
+      _isDeposit = true;
     }
     _loadInitial();
   }
@@ -110,6 +142,7 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
         ]..sort();
         final info = LoanInfo.parse(debt.loanInfo);
         _subType = debt.subType;
+        _isDeposit = debt.subType == AssetType.debtLend && info.isDeposit;
         _nameCtrl.text = debt.name;
         _remarkCtrl.text = debt.remark ?? '';
         _currency = debt.currency;
@@ -156,8 +189,11 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
       setState(() {
         final next = DateTime(picked.year, picked.month, picked.day);
         _startDate = next;
+        _startDateError = null;
+        _error = null;
         if (_endDate != null && _endDate!.isBefore(next)) {
           _endDate = next;
+          _endDateError = null;
         }
       });
     }
@@ -176,28 +212,115 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
     if (picked != null && mounted) {
       setState(() {
         _endDate = DateTime(picked.year, picked.month, picked.day);
+        _endDateError = null;
+        _error = null;
       });
     }
   }
 
   Future<void> _save() async {
     if (_busy) return;
+    final debtCurr = normalizeCurrency(_currency) ?? baseCurrency;
+
+    String? nameErr;
+    String? principalErr;
+    String? fundingAmtErr;
+    String? booksErr;
+    String? startDateErr;
+    String? endDateErr;
+    String? firstBanner;
+    final errorKeys = <GlobalKey>[];
+
+    final trimmedName = _nameCtrl.text.trim();
+    if (trimmedName.isEmpty || trimmedName.length > 50) {
+      nameErr = trimmedName.isEmpty ? '必填项' : '不能超过 50 字';
+      firstBanner ??= _isDeposit ? '押金名称须为 1–50 字' : '借贷对象名称须为 1–50 字';
+      errorKeys.add(_nameFieldKey);
+    }
+
+    if (!_editing) {
+      try {
+        final parsedPrincipal = parseDebtAmount(
+          _principalCtrl.text,
+          currency: debtCurr,
+        );
+        if (parsedPrincipal.units <= BigInt.zero) {
+          principalErr = '须大于 0';
+          firstBanner ??= _isDeposit ? '押金金额须大于 0' : '本金金额须大于 0';
+          errorKeys.add(_principalFieldKey);
+        }
+      } on Failure catch (f) {
+        principalErr = f.message;
+        firstBanner ??= f.message;
+        errorKeys.add(_principalFieldKey);
+      }
+
+      if (_fundingAssetId != noRef &&
+          _fundingAmountCtrl.text.trim().isNotEmpty) {
+        try {
+          final parsedFunding = parseDebtAmount(_fundingAmountCtrl.text);
+          if (parsedFunding.units <= BigInt.zero) {
+            fundingAmtErr = '须大于 0';
+            firstBanner ??= '资金账户实际变动金额须大于 0';
+            errorKeys.add(_fundingAmountFieldKey);
+          }
+        } on Failure catch (f) {
+          fundingAmtErr = f.message;
+          firstBanner ??= f.message;
+          errorKeys.add(_fundingAmountFieldKey);
+        }
+      }
+    }
+
+    if (_selectedBookIds.isEmpty) {
+      booksErr = '必选项';
+      firstBanner ??= '请至少选择一个关联账本';
+      errorKeys.add(_booksFieldKey);
+    }
+
+    final startDate = _startDate;
+    if (startDate == null) {
+      startDateErr = '必选项';
+      firstBanner ??= _isDeposit ? '请选择交押金日期' : '请选择借款日期';
+      errorKeys.add(_startDateFieldKey);
+    } else if (_endDate != null && _endDate!.isBefore(startDate)) {
+      endDateErr = '不能早于起始日期';
+      firstBanner ??= _isDeposit ? '预计退回日期不能早于交押金日期' : '到期日期不能早于借款日期';
+      errorKeys.add(_endDateFieldKey);
+    }
+
+    if (firstBanner != null) {
+      setState(() {
+        _nameError = nameErr;
+        _principalError = principalErr;
+        _fundingAmountError = fundingAmtErr;
+        _booksError = booksErr;
+        _startDateError = startDateErr;
+        _endDateError = endDateErr;
+        _error = firstBanner;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          scrollToFirstFormError(errorKeys);
+        }
+      });
+      return;
+    }
+
     setState(() {
       _busy = true;
       _error = null;
+      _nameError = null;
+      _principalError = null;
+      _fundingAmountError = null;
+      _booksError = null;
+      _startDateError = null;
+      _endDateError = null;
     });
     try {
-      if (_selectedBookIds.isEmpty) {
-        throw const Failure(FailureCode.validation, '请至少选择一个关联账本');
-      }
-      final startDate = _startDate;
-      if (startDate == null) {
-        throw const Failure(FailureCode.validation, '请选择借款日期');
-      }
       final orderedBooks = _selectedBookIds.toList()..sort();
-      final startMs = startDate.millisecondsSinceEpoch;
+      final startMs = startDate!.millisecondsSinceEpoch;
       final endMs = _endDate == null ? noRef : _endDate!.millisecondsSinceEpoch;
-      final debtCurr = normalizeCurrency(_currency) ?? baseCurrency;
       final service = await ref.read(debtServiceProvider.future);
 
       if (_editing) {
@@ -252,6 +375,7 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
             _countedInNetWorth,
             _currency,
             _remarkCtrl.text,
+            if (_isDeposit) _isDeposit,
           ]),
           subType: _subType,
           name: _nameCtrl.text,
@@ -263,6 +387,7 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
           fundingAssetId: _fundingAssetId,
           fundingAmount: explicitFundingAmount,
           countedInNetWorth: _countedInNetWorth,
+          isDeposit: _isDeposit,
           currency: _currency,
           remark: _remarkCtrl.text,
         );
@@ -303,20 +428,17 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
           appBar: AppBar(
             automaticallyImplyLeading: !isPopupModal,
             scrolledUnderElevation: isDesktop ? 0 : null,
-            title: Text(_editing ? '编辑借贷' : '新建借贷'),
+            title: Text(_editing ? (_isDeposit ? '编辑押金' : '编辑借贷') : '新建借贷'),
             actions: buildModalAppBarActions(context, isModal: isPopupModal),
           ),
-          bottomNavigationBar: SafeArea(
-            child: Padding(
-              padding: isDesktop
-                  ? const EdgeInsets.fromLTRB(20, 8, 20, 14)
-                  : const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              child: FilledButton(
-                key: const Key('save_debt_button'),
-                onPressed: _busy || _loading ? null : _save,
-                child: Text(_busy ? '保存中…' : '保存'),
-              ),
-            ),
+          bottomNavigationBar: TallyEditorBottomBar(
+            isDesktop: isDesktop,
+            onSave: _save,
+            busy: _busy,
+            enabled: !_loading,
+            saveButtonKey: const Key('save_debt_button'),
+            errorText: _error,
+            errorKey: const Key('debt_editor_error'),
           ),
           body: _loading
               ? const Loading()
@@ -328,270 +450,384 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
                           ? const EdgeInsets.fromLTRB(20, 12, 20, 16)
                           : const EdgeInsets.all(16),
                       children: [
-                        TallyFormCard(
-                          title: '基本信息',
-                          spacing: 12,
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            if (!_editing)
-                              SizedBox(
-                                width: double.infinity,
-                                child: SegmentedButton<int>(
-                                  key: const Key('debt_direction_selector'),
-                                  showSelectedIcon: false,
-                                  segments: const [
-                                    ButtonSegment(
-                                      value: AssetType.debtLend,
-                                      label: FittedBox(
-                                        fit: BoxFit.scaleDown,
-                                        child: Text(
-                                          '借出（应收）',
-                                          maxLines: 1,
-                                          softWrap: false,
+                            TallyFormCard(
+                              title: '基本信息',
+                              spacing: 12,
+                              children: [
+                                if (!_editing)
+                                  SizedBox(
+                                    width: double.infinity,
+                                    child: SegmentedButton<int>(
+                                      key: const Key('debt_direction_selector'),
+                                      showSelectedIcon: false,
+                                      style: const ButtonStyle(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: WidgetStatePropertyAll(
+                                          EdgeInsets.symmetric(horizontal: 6),
                                         ),
                                       ),
-                                      icon: Icon(Icons.call_made, size: 18),
-                                    ),
-                                    ButtonSegment(
-                                      value: AssetType.debtBorrow,
-                                      label: FittedBox(
-                                        fit: BoxFit.scaleDown,
-                                        child: Text(
-                                          '借入（应付）',
-                                          maxLines: 1,
-                                          softWrap: false,
-                                        ),
-                                      ),
-                                      icon: Icon(Icons.call_received, size: 18),
-                                    ),
-                                  ],
-                                  selected: {_subType},
-                                  onSelectionChanged: _busy
-                                      ? null
-                                      : (s) =>
-                                            setState(() => _subType = s.first),
-                                ),
-                              )
-                            else
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 2,
-                                  vertical: 4,
-                                ),
-                                child: Row(
-                                  children: [
-                                    Text(
-                                      '借贷方向',
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .bodyMedium
-                                          ?.copyWith(
-                                            color: Theme.of(
-                                              context,
-                                            ).colorScheme.onSurfaceVariant,
+                                      segments: const [
+                                        ButtonSegment<int>(
+                                          value: _kModeLend,
+                                          label: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Text(
+                                              '借出（应收）',
+                                              maxLines: 1,
+                                              softWrap: false,
+                                            ),
                                           ),
-                                    ),
-                                    const Spacer(),
-                                    Text(
-                                      _subType == AssetType.debtBorrow
-                                          ? '借入（应付）'
-                                          : '借出（应收）',
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .bodyMedium
-                                          ?.copyWith(
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            TextField(
-                              key: const Key('debt_name_input'),
-                              controller: _nameCtrl,
-                              enabled: !_busy,
-                              decoration: InputDecoration(
-                                labelText: _subType == AssetType.debtBorrow
-                                    ? '债权人 / 借入方名称'
-                                    : '借款人 / 借出对象名称',
-                                hintText: '如：张三、朋友周转',
-                              ),
-                            ),
-                            if (!_editing) ...[
-                              TextField(
-                                key: const Key('debt_principal_input'),
-                                controller: _principalCtrl,
-                                enabled: !_busy,
-                                keyboardType:
-                                    const TextInputType.numberWithOptions(
-                                      decimal: true,
-                                    ),
-                                inputFormatters: debtAmountInputFormatters,
-                                decoration: InputDecoration(
-                                  labelText: _subType == AssetType.debtBorrow
-                                      ? '借入总本金 ($debtCurr)'
-                                      : '借出总本金 ($debtCurr)',
-                                ),
-                              ),
-                              if (currencies.length > 1 ||
-                                  (_currency != null &&
-                                      _currency != baseCurrency))
-                                TallySelectField<String?>(
-                                  key: const Key('debt_currency_selector'),
-                                  label: '借贷币种',
-                                  value: _currency,
-                                  enabled: !_busy,
-                                  options: [
-                                    const TallySelectOption<String?>(
-                                      value: null,
-                                      label: '默认本位币 (CNY)',
-                                    ),
-                                    if (_currency != null &&
-                                        _currency != baseCurrency &&
-                                        !currencies.any(
-                                          (c) => c.code == _currency,
-                                        ))
-                                      TallySelectOption<String?>(
-                                        value: _currency,
-                                        label: _currency!,
-                                      ),
-                                    for (final c in currencies)
-                                      if (c.code != baseCurrency)
-                                        TallySelectOption<String?>(
-                                          value: c.code,
-                                          label: '${c.name} (${c.code})',
                                         ),
-                                  ],
-                                  onChanged: (v) =>
-                                      setState(() => _currency = v),
-                                ),
-                              TallyAccountSelectField(
-                                key: const Key('debt_funding_selector'),
-                                label: _subType == AssetType.debtBorrow
-                                    ? '收款资金账户（可选）'
-                                    : '付款资金账户（可选）',
-                                assets: fundingAccounts,
-                                value:
-                                    fundingAccounts.any(
-                                      (a) => a.id == _fundingAssetId,
-                                    )
-                                    ? _fundingAssetId
-                                    : null,
-                                allowNone: true,
-                                noneLabel: '不关联资金账户',
-                                enabled: !_busy,
-                                onChanged: (v) => setState(
-                                  () => _fundingAssetId = v ?? noRef,
-                                ),
-                              ),
-                              if (crossCurrency)
-                                TextField(
-                                  key: const Key('debt_funding_amount_input'),
-                                  controller: _fundingAmountCtrl,
-                                  enabled: !_busy,
-                                  keyboardType:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                      ),
-                                  inputFormatters: debtAmountInputFormatters,
-                                  decoration: InputDecoration(
-                                    labelText: '资金账户实际变动金额 ($fundingCurr)',
-                                    helperText: '留空按汇率自动折算',
+                                        ButtonSegment<int>(
+                                          value: _kModeDeposit,
+                                          label: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Text(
+                                              '押金（应收）',
+                                              maxLines: 1,
+                                              softWrap: false,
+                                            ),
+                                          ),
+                                        ),
+                                        ButtonSegment<int>(
+                                          value: _kModeBorrow,
+                                          label: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Text(
+                                              '借入（应付）',
+                                              maxLines: 1,
+                                              softWrap: false,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                      selected: {_selectedMode},
+                                      onSelectionChanged: _busy
+                                          ? null
+                                          : (s) => setState(() {
+                                              final picked = s.first;
+                                              if (picked == _kModeDeposit) {
+                                                _subType = AssetType.debtLend;
+                                                _isDeposit = true;
+                                              } else {
+                                                _subType = picked;
+                                                _isDeposit = false;
+                                              }
+                                              _nameError = null;
+                                              _principalError = null;
+                                              _startDateError = null;
+                                              _endDateError = null;
+                                              _error = null;
+                                            }),
+                                    ),
+                                  )
+                                else
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 2,
+                                      vertical: 4,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Text(
+                                          '借贷方向',
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodyMedium
+                                              ?.copyWith(
+                                                color: Theme.of(
+                                                  context,
+                                                ).colorScheme.onSurfaceVariant,
+                                              ),
+                                        ),
+                                        const Spacer(),
+                                        Text(
+                                          _isDeposit
+                                              ? '押金（应收）'
+                                              : (_subType ==
+                                                        AssetType.debtBorrow
+                                                    ? '借入（应付）'
+                                                    : '借出（应收）'),
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodyMedium
+                                              ?.copyWith(
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                KeyedSubtree(
+                                  key: _nameFieldKey,
+                                  child: TextField(
+                                    key: const Key('debt_name_input'),
+                                    controller: _nameCtrl,
+                                    enabled: !_busy,
+                                    onChanged: (_) {
+                                      if (_nameError != null ||
+                                          _error != null) {
+                                        setState(() {
+                                          _nameError = null;
+                                          _error = null;
+                                        });
+                                      }
+                                    },
+                                    decoration: InputDecoration(
+                                      labelText: _isDeposit
+                                          ? '押金名称 / 对方'
+                                          : (_subType == AssetType.debtBorrow
+                                                ? '债权人 / 借入方名称'
+                                                : '借款人 / 借出对象名称'),
+                                      hintText: _isDeposit
+                                          ? '如：租房押金、酒店押金'
+                                          : '如：张三、朋友周转',
+                                      errorText: _nameError,
+                                    ),
                                   ),
                                 ),
-                            ],
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        TallyFormCard(
-                          title: '账本与日期',
-                          spacing: 12,
-                          children: [
-                            TallyMultiSelectField<int>(
-                              key: const Key('debt_books_picker'),
-                              label: '关联账本',
-                              placeholder: '请选择账本',
-                              enabled: !_busy && books.isNotEmpty,
-                              values: _selectedBookIds,
-                              options: [
-                                for (final b in books)
-                                  TallySelectOption<int>(
-                                    value: b.id,
-                                    label: b.name,
-                                    optionKey: Key('debt_book_chip_${b.id}'),
+                                if (!_editing) ...[
+                                  KeyedSubtree(
+                                    key: _principalFieldKey,
+                                    child: TextField(
+                                      key: const Key('debt_principal_input'),
+                                      controller: _principalCtrl,
+                                      enabled: !_busy,
+                                      keyboardType:
+                                          const TextInputType.numberWithOptions(
+                                            decimal: true,
+                                          ),
+                                      inputFormatters:
+                                          debtAmountInputFormatters,
+                                      onChanged: (_) {
+                                        if (_principalError != null ||
+                                            _error != null) {
+                                          setState(() {
+                                            _principalError = null;
+                                            _error = null;
+                                          });
+                                        }
+                                      },
+                                      decoration: InputDecoration(
+                                        labelText: _isDeposit
+                                            ? (_currency != null &&
+                                                      debtCurr != baseCurrency
+                                                  ? '押金金额 ($debtCurr)'
+                                                  : '押金金额')
+                                            : (_subType == AssetType.debtBorrow
+                                                  ? '借入总本金 ($debtCurr)'
+                                                  : '借出总本金 ($debtCurr)'),
+                                        errorText: _principalError,
+                                      ),
+                                    ),
                                   ),
+                                  if (currencies.length > 1 ||
+                                      (_currency != null &&
+                                          _currency != baseCurrency))
+                                    TallySelectField<String?>(
+                                      key: const Key('debt_currency_selector'),
+                                      label: _isDeposit ? '押金币种' : '借贷币种',
+                                      value: _currency,
+                                      enabled: !_busy,
+                                      options: [
+                                        const TallySelectOption<String?>(
+                                          value: null,
+                                          label: '默认本位币 (CNY)',
+                                        ),
+                                        if (_currency != null &&
+                                            _currency != baseCurrency &&
+                                            !currencies.any(
+                                              (c) => c.code == _currency,
+                                            ))
+                                          TallySelectOption<String?>(
+                                            value: _currency,
+                                            label: _currency!,
+                                          ),
+                                        for (final c in currencies)
+                                          if (c.code != baseCurrency)
+                                            TallySelectOption<String?>(
+                                              value: c.code,
+                                              label: '${c.name} (${c.code})',
+                                            ),
+                                      ],
+                                      onChanged: (v) =>
+                                          setState(() => _currency = v),
+                                    ),
+                                  TallyAccountSelectField(
+                                    key: const Key('debt_funding_selector'),
+                                    label: _isDeposit
+                                        ? '扣款资金账户（可选）'
+                                        : (_subType == AssetType.debtBorrow
+                                              ? '收款资金账户（可选）'
+                                              : '付款资金账户（可选）'),
+                                    assets: fundingAccounts,
+                                    value:
+                                        fundingAccounts.any(
+                                          (a) => a.id == _fundingAssetId,
+                                        )
+                                        ? _fundingAssetId
+                                        : null,
+                                    allowNone: true,
+                                    noneLabel: '不关联资金账户',
+                                    enabled: !_busy,
+                                    onChanged: (v) => setState(() {
+                                      _fundingAssetId = v ?? noRef;
+                                      _fundingAmountError = null;
+                                      _error = null;
+                                    }),
+                                  ),
+                                  if (crossCurrency)
+                                    KeyedSubtree(
+                                      key: _fundingAmountFieldKey,
+                                      child: TextField(
+                                        key: const Key(
+                                          'debt_funding_amount_input',
+                                        ),
+                                        controller: _fundingAmountCtrl,
+                                        enabled: !_busy,
+                                        keyboardType:
+                                            const TextInputType.numberWithOptions(
+                                              decimal: true,
+                                            ),
+                                        inputFormatters:
+                                            debtAmountInputFormatters,
+                                        onChanged: (_) {
+                                          if (_fundingAmountError != null ||
+                                              _error != null) {
+                                            setState(() {
+                                              _fundingAmountError = null;
+                                              _error = null;
+                                            });
+                                          }
+                                        },
+                                        decoration: InputDecoration(
+                                          labelText:
+                                              '资金账户实际变动金额 ($fundingCurr)',
+                                          helperText: '留空按汇率自动折算',
+                                          errorText: _fundingAmountError,
+                                        ),
+                                      ),
+                                    ),
+                                ],
                               ],
-                              onChanged: (next) {
-                                if (next.isEmpty) return;
-                                setState(() => _selectedBookIds = next);
-                              },
                             ),
-                            TallyDateFormField(
-                              key: const Key('debt_start_date_tile'),
-                              label: '借款日期',
-                              valueText: _startDate == null
-                                  ? null
-                                  : formatDate(_startDate!),
-                              placeholder: '请选择借款日期',
-                              enabled: !_busy,
-                              onTap: _pickStartDate,
+                            const SizedBox(height: 12),
+                            TallyFormCard(
+                              title: '账本与日期',
+                              spacing: 12,
+                              children: [
+                                KeyedSubtree(
+                                  key: _booksFieldKey,
+                                  child: TallyMultiSelectField<int>(
+                                    key: const Key('debt_books_picker'),
+                                    label: '关联账本',
+                                    placeholder: '请选择账本',
+                                    errorText: _booksError,
+                                    enabled: !_busy && books.isNotEmpty,
+                                    values: _selectedBookIds,
+                                    options: [
+                                      for (final b in books)
+                                        TallySelectOption<int>(
+                                          value: b.id,
+                                          label: b.name,
+                                          optionKey: Key(
+                                            'debt_book_chip_${b.id}',
+                                          ),
+                                        ),
+                                    ],
+                                    onChanged: (next) {
+                                      if (next.isEmpty) return;
+                                      setState(() {
+                                        _selectedBookIds = next;
+                                        _booksError = null;
+                                        _error = null;
+                                      });
+                                    },
+                                  ),
+                                ),
+                                KeyedSubtree(
+                                  key: _startDateFieldKey,
+                                  child: TallyDateFormField(
+                                    key: const Key('debt_start_date_tile'),
+                                    label: _isDeposit ? '交押金日期' : '借款日期',
+                                    valueText: _startDate == null
+                                        ? null
+                                        : formatDate(_startDate!),
+                                    placeholder: _isDeposit
+                                        ? '请选择交押金日期'
+                                        : '请选择借款日期',
+                                    errorText: _startDateError,
+                                    enabled: !_busy,
+                                    onTap: _pickStartDate,
+                                  ),
+                                ),
+                                KeyedSubtree(
+                                  key: _endDateFieldKey,
+                                  child: TallyDateFormField(
+                                    key: const Key('debt_end_date_tile'),
+                                    label: _isDeposit
+                                        ? '预计退回日期（可选）'
+                                        : '到期日期（可选）',
+                                    valueText: _endDate == null
+                                        ? null
+                                        : formatDate(_endDate!),
+                                    placeholder: '未设置',
+                                    errorText: _endDateError,
+                                    enabled: !_busy,
+                                    onTap: _pickEndDate,
+                                    clearButtonKey: const Key(
+                                      'clear_debt_end_date',
+                                    ),
+                                    clearTooltip: _isDeposit
+                                        ? '清除预计退回日期'
+                                        : '清除到期日期',
+                                    onClear: _endDate == null
+                                        ? null
+                                        : () => setState(() {
+                                            _endDate = null;
+                                            _endDateError = null;
+                                            _error = null;
+                                          }),
+                                  ),
+                                ),
+                              ],
                             ),
-                            TallyDateFormField(
-                              key: const Key('debt_end_date_tile'),
-                              label: '到期日期（可选）',
-                              valueText: _endDate == null
-                                  ? null
-                                  : formatDate(_endDate!),
-                              placeholder: '未设置',
-                              enabled: !_busy,
-                              onTap: _pickEndDate,
-                              clearButtonKey: const Key('clear_debt_end_date'),
-                              clearTooltip: '清除到期日期',
-                              onClear: _endDate == null
-                                  ? null
-                                  : () => setState(() => _endDate = null),
+                            const SizedBox(height: 12),
+                            TallyFormCard(
+                              title: '统计与备注',
+                              spacing: 8,
+                              children: [
+                                SwitchListTile(
+                                  key: const Key('debt_counted_switch'),
+                                  contentPadding: EdgeInsets.zero,
+                                  title: Text(
+                                    _subType == AssetType.debtBorrow
+                                        ? '计入总负债'
+                                        : '计入总资产',
+                                  ),
+                                  subtitle: const Text('关闭后不计入净资产与借贷顶部汇总'),
+                                  value: _countedInNetWorth,
+                                  onChanged: _busy
+                                      ? null
+                                      : (v) => setState(
+                                          () => _countedInNetWorth = v,
+                                        ),
+                                ),
+                                TextField(
+                                  key: const Key('debt_remark_input'),
+                                  controller: _remarkCtrl,
+                                  enabled: !_busy,
+                                  decoration: const InputDecoration(
+                                    labelText: '备注（可选）',
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ),
-                        const SizedBox(height: 12),
-                        TallyFormCard(
-                          title: '统计与备注',
-                          spacing: 8,
-                          children: [
-                            SwitchListTile(
-                              key: const Key('debt_counted_switch'),
-                              contentPadding: EdgeInsets.zero,
-                              title: Text(
-                                _subType == AssetType.debtBorrow
-                                    ? '计入总负债'
-                                    : '计入总资产',
-                              ),
-                              subtitle: const Text('关闭后不计入净资产与借贷顶部汇总'),
-                              value: _countedInNetWorth,
-                              onChanged: _busy
-                                  ? null
-                                  : (v) =>
-                                        setState(() => _countedInNetWorth = v),
-                            ),
-                            TextField(
-                              key: const Key('debt_remark_input'),
-                              controller: _remarkCtrl,
-                              enabled: !_busy,
-                              decoration: const InputDecoration(
-                                labelText: '备注（可选）',
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (_error != null) ...[
-                          const SizedBox(height: 12),
-                          Text(
-                            _error!,
-                            key: const Key('debt_editor_error'),
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.error,
-                            ),
-                          ),
-                        ],
                       ],
                     ),
                   ),

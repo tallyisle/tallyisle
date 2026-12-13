@@ -44,6 +44,11 @@ class _SpecialBudgetEditorPageState
   final _remarkCtrl = TextEditingController();
   final _commandIds = CommandIds();
 
+  final _nameFieldKey = GlobalKey();
+  final _amountFieldKey = GlobalKey();
+  final _startDateFieldKey = GlobalKey();
+  final _endDateFieldKey = GlobalKey();
+
   String? _startDate;
   String? _endDate;
   Set<int> _selectedCatIds = <int>{};
@@ -51,6 +56,10 @@ class _SpecialBudgetEditorPageState
   bool _archived = false;
   bool _busy = false;
   String? _error;
+  String? _nameError;
+  String? _amountError;
+  String? _startDateError;
+  String? _endDateError;
 
   bool get _editing => widget.existing != null;
 
@@ -110,11 +119,14 @@ class _SpecialBudgetEditorPageState
       _error = null;
       if (isStart) {
         _startDate = formatted;
+        _startDateError = null;
         if (_endDate != null && _endDate!.compareTo(formatted) < 0) {
           _endDate = formatted;
+          _endDateError = null;
         }
       } else {
         _endDate = formatted;
+        _endDateError = null;
       }
     });
   }
@@ -302,34 +314,89 @@ class _SpecialBudgetEditorPageState
 
   Future<void> _submit(Set<int> validBookExpenseCatIds) async {
     if (_busy) return;
+
+    String? nameErr;
+    String? amountErr;
+    String? startDateErr;
+    String? endDateErr;
+    String? firstBanner;
+    final errorKeys = <GlobalKey>[];
+
+    final trimmedName = _nameCtrl.text.trim();
+    if (trimmedName.isEmpty) {
+      nameErr = '必填项';
+      firstBanner ??= '请输入专项名称';
+      errorKeys.add(_nameFieldKey);
+    } else if (trimmedName.runes.length > 40) {
+      nameErr = '不能超过 40 个字';
+      firstBanner ??= '专项名称不能超过 40 个字';
+      errorKeys.add(_nameFieldKey);
+    }
+
+    final rawAmount = _amountCtrl.text.trim();
+    Money? parsedMoney;
+    if (rawAmount.isEmpty) {
+      amountErr = '必填项';
+      firstBanner ??= '请输入预算金额';
+      errorKeys.add(_amountFieldKey);
+    } else {
+      try {
+        parsedMoney = Money.parse(rawAmount, rounding: RoundingMode.halfUp);
+        if (parsedMoney.units <= BigInt.zero) {
+          amountErr = '须大于 0';
+          firstBanner ??= '预算金额须大于 0';
+          errorKeys.add(_amountFieldKey);
+        }
+      } on Failure catch (f) {
+        amountErr = f.message;
+        firstBanner ??= f.message;
+        errorKeys.add(_amountFieldKey);
+      }
+    }
+
+    final startDate = _startDate;
+    if (startDate == null || startDate.isEmpty) {
+      startDateErr = '必选项';
+      firstBanner ??= '请选择开始日期';
+      errorKeys.add(_startDateFieldKey);
+    }
+    final endDate = _endDate;
+    if (endDate != null &&
+        startDate != null &&
+        startDate.isNotEmpty &&
+        endDate.compareTo(startDate) < 0) {
+      endDateErr = '不能早于开始日期';
+      firstBanner ??= '截止日期不能早于开始日期';
+      errorKeys.add(_endDateFieldKey);
+    }
+
+    if (firstBanner != null) {
+      setState(() {
+        _nameError = nameErr;
+        _amountError = amountErr;
+        _startDateError = startDateErr;
+        _endDateError = endDateErr;
+        _error = firstBanner;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          scrollToFirstFormError(errorKeys);
+        }
+      });
+      return;
+    }
+
     setState(() {
       _busy = true;
       _error = null;
+      _nameError = null;
+      _amountError = null;
+      _startDateError = null;
+      _endDateError = null;
     });
     try {
-      final trimmedName = _nameCtrl.text.trim();
-      if (trimmedName.isEmpty) {
-        throw const Failure(FailureCode.validation, '请输入专项名称');
-      }
-      if (trimmedName.runes.length > 40) {
-        throw const Failure(FailureCode.validation, '专项名称不能超过 40 个字');
-      }
-      final rawAmount = _amountCtrl.text.trim();
-      if (rawAmount.isEmpty) {
-        throw const Failure(FailureCode.validation, '请输入预算金额');
-      }
-      final parsedMoney = Money.parse(rawAmount, rounding: RoundingMode.halfUp);
-      if (parsedMoney.units <= BigInt.zero) {
-        throw const Failure(FailureCode.validation, '预算金额须大于 0');
-      }
-      final startDate = _startDate;
-      if (startDate == null || startDate.isEmpty) {
-        throw const Failure(FailureCode.validation, '请选择开始日期');
-      }
-      final endDate = _endDate;
-      if (endDate != null && endDate.compareTo(startDate) < 0) {
-        throw const Failure(FailureCode.validation, '截止日期不能早于开始日期');
-      }
+      final resolvedMoney = parsedMoney!;
+      final resolvedStartDate = startDate!;
 
       final cleanCats = <int>[
         for (final id in _selectedCatIds)
@@ -344,8 +411,8 @@ class _SpecialBudgetEditorPageState
           widget.bookId,
           widget.existing?.id,
           trimmedName,
-          parsedMoney.storageMinor.toString(),
-          startDate,
+          resolvedMoney.storageMinor.toString(),
+          resolvedStartDate,
           endDate,
           cleanCats,
           cleanTags,
@@ -355,8 +422,8 @@ class _SpecialBudgetEditorPageState
         bookId: widget.bookId,
         budgetId: widget.existing?.id,
         name: trimmedName,
-        amountMinor: parsedMoney.storageMinor,
-        startDate: startDate,
+        amountMinor: resolvedMoney.storageMinor,
+        startDate: resolvedStartDate,
         endDate: endDate,
         categoryIds: cleanCats,
         tagIds: cleanTags,
@@ -405,72 +472,96 @@ class _SpecialBudgetEditorPageState
           ? const EdgeInsets.fromLTRB(20, 12, 20, 16)
           : const EdgeInsets.all(16),
       children: [
-        if (_error != null) ...[
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: scheme.errorContainer,
-              borderRadius: BorderRadius.circular(kTallyNestedRadius),
-            ),
-            child: Text(
-              _error!,
-              key: const Key('special_budget_editor_error'),
-              style: TextStyle(color: scheme.onErrorContainer),
-            ),
-          ),
-          const SizedBox(height: 12),
-        ],
         TallyFormCard(
           title: '基本信息与周期',
           spacing: 12,
           children: [
-            TextField(
-              key: const Key('special_budget_name_input'),
-              controller: _nameCtrl,
-              enabled: !_busy,
-              decoration: const InputDecoration(
-                labelText: '专项名称',
-                hintText: '例如：旅行、装修、备婚',
+            KeyedSubtree(
+              key: _nameFieldKey,
+              child: TextField(
+                key: const Key('special_budget_name_input'),
+                controller: _nameCtrl,
+                enabled: !_busy,
+                onChanged: (_) {
+                  if (_nameError != null || _error != null) {
+                    setState(() {
+                      _nameError = null;
+                      _error = null;
+                    });
+                  }
+                },
+                decoration: InputDecoration(
+                  labelText: '专项名称',
+                  hintText: '例如：旅行、装修、备婚',
+                  errorText: _nameError,
+                ),
               ),
             ),
-            TextField(
-              key: const Key('special_budget_amount_input'),
-              controller: _amountCtrl,
-              enabled: !_busy,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              decoration: const InputDecoration(
-                labelText: '预算金额',
-                prefixText: '¥ ',
+            KeyedSubtree(
+              key: _amountFieldKey,
+              child: TextField(
+                key: const Key('special_budget_amount_input'),
+                controller: _amountCtrl,
+                enabled: !_busy,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                onChanged: (_) {
+                  if (_amountError != null || _error != null) {
+                    setState(() {
+                      _amountError = null;
+                      _error = null;
+                    });
+                  }
+                },
+                decoration: InputDecoration(
+                  labelText: '预算金额',
+                  prefixText: '¥ ',
+                  errorText: _amountError,
+                ),
               ),
             ),
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
-                  child: TallyDateFormField(
-                    key: const Key('special_budget_start_date_field'),
-                    label: '开始日期',
-                    valueText: _startDate,
-                    placeholder: '请选择',
-                    enabled: !_busy,
-                    onTap: () => _pickDate(isStart: true),
+                  child: KeyedSubtree(
+                    key: _startDateFieldKey,
+                    child: TallyDateFormField(
+                      key: const Key('special_budget_start_date_field'),
+                      label: '开始日期',
+                      valueText: _startDate,
+                      placeholder: '请选择',
+                      errorText: _startDateError,
+                      enabled: !_busy,
+                      onTap: () => _pickDate(isStart: true),
+                    ),
                   ),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: TallyDateFormField(
-                    key: const Key('special_budget_end_date_field'),
-                    label: '截止日期（可选）',
-                    valueText: _endDate,
-                    placeholder: '不限',
-                    enabled: !_busy,
-                    onTap: () => _pickDate(isStart: false),
-                    clearButtonKey: const Key('clear_special_budget_end_date'),
-                    clearTooltip: '清除截止日期',
-                    onClear: _endDate == null
-                        ? null
-                        : () => setState(() => _endDate = null),
+                  child: KeyedSubtree(
+                    key: _endDateFieldKey,
+                    child: TallyDateFormField(
+                      key: const Key('special_budget_end_date_field'),
+                      label: '截止日期（可选）',
+                      valueText: _endDate,
+                      placeholder: '不限',
+                      errorText: _endDateError,
+                      enabled: !_busy,
+                      onTap: () => _pickDate(isStart: false),
+                      clearButtonKey: const Key(
+                        'clear_special_budget_end_date',
+                      ),
+                      clearTooltip: '清除截止日期',
+                      onClear: _endDate == null
+                          ? null
+                          : () => setState(() {
+                              _endDate = null;
+                              _endDateError = null;
+                              _error = null;
+                            }),
+                    ),
                   ),
                 ),
               ],
@@ -555,17 +646,13 @@ class _SpecialBudgetEditorPageState
               ],
             ),
           ),
-          bottomNavigationBar: SafeArea(
-            child: Padding(
-              padding: isDesktop
-                  ? const EdgeInsets.fromLTRB(20, 8, 20, 14)
-                  : const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              child: FilledButton(
-                key: const Key('save_special_budget_button'),
-                onPressed: _busy ? null : () => _submit(validExpenseCatIds),
-                child: Text(_busy ? '保存中…' : '保存'),
-              ),
-            ),
+          bottomNavigationBar: TallyEditorBottomBar(
+            isDesktop: isDesktop,
+            onSave: () => _submit(validExpenseCatIds),
+            busy: _busy,
+            saveButtonKey: const Key('save_special_budget_button'),
+            errorText: _error,
+            errorKey: const Key('special_budget_editor_error'),
           ),
           body: Center(
             child: ConstrainedBox(

@@ -356,19 +356,33 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
       final service = await ref.read(autoBillServiceProvider.future);
       await service.consumeAndExecutePendingPromptActions();
       final pendingOpen = ref.read(pendingAutoBillDraftOpenProvider);
+      final initialCid = widget.initialCaptureId?.trim();
+      final pendingCid = pendingOpen.captureId?.trim();
+      final prioritizeCid = (pendingCid != null && pendingCid.isNotEmpty)
+          ? pendingCid
+          : (initialCid != null && initialCid.isNotEmpty ? initialCid : null);
       final suppressed = <String>{
-        if (widget.initialCaptureId != null &&
-            widget.initialCaptureId!.trim().isNotEmpty)
-          widget.initialCaptureId!.trim(),
-        if (pendingOpen.captureId != null &&
-            pendingOpen.captureId!.trim().isNotEmpty)
-          pendingOpen.captureId!.trim(),
+        if (initialCid != null && initialCid.isNotEmpty) initialCid,
+        if (pendingCid != null && pendingCid.isNotEmpty) pendingCid,
       };
+      var bumpedPrioritized = false;
       await service.ingestCapturedEvents(
-        forceDraftOnly: isBackground,
+        forceDraftOnly: isBackground || prioritizeCid != null,
+        allowAiFallback: prioritizeCid == null,
+        prioritizeCaptureId: prioritizeCid,
         suppressNotificationCaptureIds: suppressed.isEmpty ? null : suppressed,
+        onPrioritizedCaptureIngested: prioritizeCid == null
+            ? null
+            : () {
+                bumpedPrioritized = true;
+                if (mounted) {
+                  ref
+                      .read(pendingAutoBillDraftOpenProvider.notifier)
+                      .bumpIfPending();
+                }
+              },
       );
-      if (mounted) {
+      if (mounted && !bumpedPrioritized) {
         ref.read(pendingAutoBillDraftOpenProvider.notifier).bumpIfPending();
       }
       await service.syncNativeConfig();
@@ -743,6 +757,7 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
     required bool fromProvider,
     required int providerSeq,
     required bool alsoSatisfiesWidgetProps,
+    String? reqCaptureId,
   }) {
     _openingTargetDraftDialog = true;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -754,21 +769,43 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
             )) {
           return;
         }
+        final alreadyShowingTarget =
+            target.id != null &&
+            _openConfirmPanelDraftId == target.id &&
+            _openConfirmPanelContext != null &&
+            _openConfirmPanelContext!.mounted;
         if (fromProvider) {
-          _dismissStackedImperativeRoutesAboveHost();
-          if (!mounted || ModalRoute.of(context)?.isCurrent == false) {
+          final currentPending = ref.read(pendingAutoBillDraftOpenProvider);
+          final samePendingRequest =
+              currentPending.seq == providerSeq ||
+              (currentPending.draftId != null &&
+                  currentPending.draftId == target.id) ||
+              (currentPending.captureId != null &&
+                  reqCaptureId != null &&
+                  currentPending.captureId == reqCaptureId);
+          if (!samePendingRequest) {
             return;
           }
-          _lastHandledOpenSeq = providerSeq;
+          final effectiveSeq = currentPending.seq;
+          if (!alreadyShowingTarget) {
+            _dismissStackedImperativeRoutesAboveHost();
+            if (!mounted || ModalRoute.of(context)?.isCurrent == false) {
+              return;
+            }
+          }
+          _lastHandledOpenSeq = effectiveSeq;
           ref
               .read(pendingAutoBillDraftOpenProvider.notifier)
-              .consume(seq: providerSeq);
+              .consume(seq: effectiveSeq);
         }
         if (!fromProvider || alsoSatisfiesWidgetProps) {
           _openedInitialDraft = true;
         }
+        if (alreadyShowingTarget) {
+          return;
+        }
         if (_tabController.index != 1) {
-          _tabController.animateTo(1);
+          _tabController.animateTo(1, duration: Duration.zero);
         }
         _openingTargetDraftDialog = false;
         await _openEditConfirmDialog(target, categories, fundingAssets);
@@ -776,6 +813,105 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
         _openingTargetDraftDialog = false;
       }
     });
+  }
+
+  void _tryOpenRequestedDraft({
+    required PendingAutoBillDraftOpen pendingOpen,
+    required bool isAppLocked,
+    required AsyncValue<List<AutoBillDraft>> draftsAsync,
+    required AsyncValue<List<RecordCategory>> categoriesAsync,
+    required AsyncValue<List<Asset>> assetsAsync,
+    required List<RecordCategory> categories,
+    required List<Asset> fundingAssets,
+    required int recentAutoCount,
+  }) {
+    final hasProviderOpenReq =
+        pendingOpen.seq > _lastHandledOpenSeq &&
+        (pendingOpen.draftId != null || pendingOpen.captureId != null);
+    final widgetCid = widget.initialCaptureId?.trim();
+    final hasWidgetOpenReq =
+        !_openedInitialDraft &&
+        (widget.initialDraftId != null ||
+            (widgetCid != null && widgetCid.isNotEmpty));
+    if (!hasProviderOpenReq && !hasWidgetOpenReq) return;
+
+    final isForegroundHost = _isForegroundActiveAutoBillHost(
+      context,
+      allowImperativeModalCover: hasProviderOpenReq,
+    );
+    if (!isForegroundHost) return;
+
+    var scheduledOpenInCurrentFrame = false;
+    if (!_openingTargetDraftDialog &&
+        !isAppLocked &&
+        draftsAsync.hasValue &&
+        categoriesAsync.hasValue &&
+        assetsAsync.hasValue) {
+      final drafts = draftsAsync.value!;
+      final reqDraftId = hasProviderOpenReq
+          ? pendingOpen.draftId
+          : widget.initialDraftId;
+      final reqCaptureId = hasProviderOpenReq
+          ? pendingOpen.captureId
+          : (widgetCid != null && widgetCid.isNotEmpty ? widgetCid : null);
+      final alsoMatchesWidget =
+          hasProviderOpenReq &&
+          ((reqDraftId != null && reqDraftId == widget.initialDraftId) ||
+              (reqCaptureId != null && reqCaptureId == widgetCid));
+
+      final syncTarget = _findMatchingDraftSync(
+        drafts,
+        draftId: reqDraftId,
+        captureId: reqCaptureId,
+      );
+      if (syncTarget != null) {
+        scheduledOpenInCurrentFrame = true;
+        _consumeAndScheduleOpenTargetDraft(
+          target: syncTarget,
+          categories: categories,
+          fundingAssets: fundingAssets,
+          fromProvider: hasProviderOpenReq,
+          providerSeq: pendingOpen.seq,
+          alsoSatisfiesWidgetProps: alsoMatchesWidget,
+          reqCaptureId: reqCaptureId,
+        );
+      } else if (reqCaptureId != null && drafts.isNotEmpty) {
+        final draftsSig = [
+          for (final d in drafts)
+            '${d.id}:${d.captureId ?? ''}:${d.raw['cids'] is List ? (d.raw['cids'] as List).join(',') : ''}',
+        ].join(';');
+        final recentCapturesSig =
+            ref.watch(autoBillRecentCapturesSigProvider).value ?? 0;
+        final lookupKey =
+            '${hasProviderOpenReq ? pendingOpen.seq : 0}|$reqCaptureId|'
+            '$recentAutoCount|$recentCapturesSig|$draftsSig';
+        if (_asyncLookupKeyInFlight != lookupKey &&
+            _lastMissLookupKey != lookupKey) {
+          unawaited(
+            _resolveCaptureDraftAsyncAndOpen(
+              lookupKey: lookupKey,
+              captureId: reqCaptureId,
+              fromProvider: hasProviderOpenReq,
+              providerSeq: pendingOpen.seq,
+              alsoSatisfiesWidgetProps: alsoMatchesWidget,
+            ),
+          );
+        }
+      }
+    }
+
+    if (!scheduledOpenInCurrentFrame && _tabController.index != 1) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            _isForegroundActiveAutoBillHost(
+              context,
+              allowImperativeModalCover: hasProviderOpenReq,
+            ) &&
+            _tabController.index != 1) {
+          _tabController.animateTo(1, duration: Duration.zero);
+        }
+      });
+    }
   }
 
   Future<void> _resolveCaptureDraftAsyncAndOpen({
@@ -832,6 +968,7 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
         fromProvider: fromProvider,
         providerSeq: providerSeq,
         alsoSatisfiesWidgetProps: alsoSatisfiesWidgetProps,
+        reqCaptureId: captureId,
       );
     } catch (_) {
       _lastMissLookupKey = lookupKey;
@@ -1021,91 +1158,16 @@ class _AutoBillPageState extends ConsumerState<AutoBillPage>
         )
         .toList(growable: false);
 
-    final hasProviderOpenReq =
-        pendingOpen.seq > _lastHandledOpenSeq &&
-        (pendingOpen.draftId != null || pendingOpen.captureId != null);
-    final widgetCid = widget.initialCaptureId?.trim();
-    final hasWidgetOpenReq =
-        !_openedInitialDraft &&
-        (widget.initialDraftId != null ||
-            (widgetCid != null && widgetCid.isNotEmpty));
-
-    final isForegroundHost = _isForegroundActiveAutoBillHost(
-      context,
-      allowImperativeModalCover: hasProviderOpenReq,
+    _tryOpenRequestedDraft(
+      pendingOpen: pendingOpen,
+      isAppLocked: isAppLocked,
+      draftsAsync: draftsAsync,
+      categoriesAsync: categoriesAsync,
+      assetsAsync: assetsAsync,
+      categories: categories,
+      fundingAssets: fundingAssets,
+      recentAutoCount: recentAutoAsync.value?.length ?? 0,
     );
-    if (isForegroundHost &&
-        (hasProviderOpenReq || hasWidgetOpenReq) &&
-        _tabController.index != 1) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted &&
-            _isForegroundActiveAutoBillHost(
-              context,
-              allowImperativeModalCover: hasProviderOpenReq,
-            ) &&
-            _tabController.index != 1) {
-          _tabController.animateTo(1);
-        }
-      });
-    }
-
-    if (isForegroundHost &&
-        !_openingTargetDraftDialog &&
-        !isAppLocked &&
-        (hasProviderOpenReq || hasWidgetOpenReq) &&
-        draftsAsync.hasValue &&
-        categoriesAsync.hasValue &&
-        assetsAsync.hasValue) {
-      final drafts = draftsAsync.value!;
-      final reqDraftId = hasProviderOpenReq
-          ? pendingOpen.draftId
-          : widget.initialDraftId;
-      final reqCaptureId = hasProviderOpenReq
-          ? pendingOpen.captureId
-          : (widgetCid != null && widgetCid.isNotEmpty ? widgetCid : null);
-      final alsoMatchesWidget =
-          hasProviderOpenReq &&
-          ((reqDraftId != null && reqDraftId == widget.initialDraftId) ||
-              (reqCaptureId != null && reqCaptureId == widgetCid));
-
-      final syncTarget = _findMatchingDraftSync(
-        drafts,
-        draftId: reqDraftId,
-        captureId: reqCaptureId,
-      );
-      if (syncTarget != null) {
-        _consumeAndScheduleOpenTargetDraft(
-          target: syncTarget,
-          categories: categories,
-          fundingAssets: fundingAssets,
-          fromProvider: hasProviderOpenReq,
-          providerSeq: pendingOpen.seq,
-          alsoSatisfiesWidgetProps: alsoMatchesWidget,
-        );
-      } else if (reqCaptureId != null && drafts.isNotEmpty) {
-        final draftsSig = [
-          for (final d in drafts)
-            '${d.id}:${d.captureId ?? ''}:${d.raw['cids'] is List ? (d.raw['cids'] as List).join(',') : ''}',
-        ].join(';');
-        final recentCapturesSig =
-            ref.watch(autoBillRecentCapturesSigProvider).value ?? 0;
-        final lookupKey =
-            '${hasProviderOpenReq ? pendingOpen.seq : 0}|$reqCaptureId|'
-            '${recentAutoAsync.value?.length ?? 0}|$recentCapturesSig|$draftsSig';
-        if (_asyncLookupKeyInFlight != lookupKey &&
-            _lastMissLookupKey != lookupKey) {
-          unawaited(
-            _resolveCaptureDraftAsyncAndOpen(
-              lookupKey: lookupKey,
-              captureId: reqCaptureId,
-              fromProvider: hasProviderOpenReq,
-              providerSeq: pendingOpen.seq,
-              alsoSatisfiesWidgetProps: alsoMatchesWidget,
-            ),
-          );
-        }
-      }
-    }
 
     final isDesktop = DesktopAdaptive.isDesktop(context);
     final isPopupModal = isCenteredModalPopupRoute(context);

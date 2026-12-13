@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 
+#include "biometric_bridge.h"
 #include "reminder_bridge.h"
 #include "speech_bridge.h"
 #include "win32_window.h"
@@ -46,6 +47,7 @@ class FlutterWindow : public Win32Window {
       files_channel_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       automation_channel_;
+  tallyisle::BiometricBridge biometric_bridge_;
   tallyisle::ReminderBridge reminder_bridge_;
   SpeechBridge speech_bridge_;
 };
