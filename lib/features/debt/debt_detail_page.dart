@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -13,10 +15,15 @@ import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart'
     show RateTable, normalizeCurrency;
 import '../../domain/rules/currency_rates.dart';
+import '../../domain/rules/receipt_diy_rules.dart'
+    show DiyToolbarConfig, RecordDatePickerStyle, RecordTimePickerStyle;
+import '../attachments/attachment_providers.dart'
+    show billAttachmentServiceProvider;
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
+import '../receipt/receipt_diy_providers.dart' show diyToolbarConfigProvider;
 import '../records/record_detail_page.dart';
 import 'debt_editor_page.dart';
 import 'debt_providers.dart';
@@ -636,7 +643,7 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                         const SizedBox(height: 12),
                         if (m.loanInfo.startDate > 0)
                           Text(
-                            '${isDeposit ? '交押金日期' : '借款日期'}：${formatDate(DateTime.fromMillisecondsSinceEpoch(m.loanInfo.startDate))}'
+                            '${isDeposit ? '交押金日期' : '借款日期'}：${_formatDebtTimestamp(m.loanInfo.startDate)}'
                             '${m.loanInfo.endDate != noRef && m.loanInfo.endDate > 0 ? ' · ${isDeposit ? '预计退回' : '到期日期'}：${formatDate(DateTime.fromMillisecondsSinceEpoch(m.loanInfo.endDate))}' : ''}',
                             style: theme.textTheme.bodySmall,
                           ),
@@ -839,9 +846,7 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
         ? '无关联账户'
         : (view.accountNames[fundingId] ?? '账户#$fundingId');
     final bookName = view.bookNames[rec.accountBookId] ?? '账本';
-    final dateStr = formatDate(
-      DateTime.fromMillisecondsSinceEpoch(rec.recordTime),
-    );
+    final dateStr = _formatDebtTimestamp(rec.recordTime);
     final currSnap = RecordExtra.parse(rec.extraInfo).currency;
     final debtCurr = normalizeCurrency(view.debt.currency) ?? baseCurrency;
     final displayMinor =
@@ -997,6 +1002,9 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
   bool _pickingDate = false;
   bool _submitting = false;
   String? _dialogError;
+  RecordDatePickerStyle? _localDateStyle;
+  RecordTimePickerStyle? _localTimeStyle;
+  int _styleSeq = 0;
 
   @override
   void initState() {
@@ -1016,7 +1024,7 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
     }
     _selectedBookId = bookId;
     final now = DateTime.now();
-    _operateDate = DateTime(now.year, now.month, now.day);
+    _operateDate = DateTime(now.year, now.month, now.day, now.hour, now.minute);
   }
 
   @override
@@ -1030,20 +1038,54 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final diyConfig = ref.exists(databaseProvider)
+        ? (ref.watch(diyToolbarConfigProvider).value ??
+              DiyToolbarConfig.defaults())
+        : DiyToolbarConfig.defaults();
+    final effectiveDateStyle = _localDateStyle ?? diyConfig.datePickerStyle;
+    final effectiveTimeStyle = _localTimeStyle ?? diyConfig.timePickerStyle;
+
     if (_pickingDate) {
       return EmbeddedRecordDateTimePicker(
-        title: '选择操作日期',
-        selectionMode: TallyDateTimeSelectionMode.dateOnly,
+        title: '选择日期时间',
         initialDateTime: _operateDate,
         firstDate: DateTime(2000),
-        lastDate: DateTime(2100),
+        lastDate: DateTime(2100, 12, 31),
+        initialDateWheelStyle:
+            effectiveDateStyle == RecordDatePickerStyle.wheel,
+        initialTimeDialStyle: effectiveTimeStyle == RecordTimePickerStyle.dial,
+        onStyleChanged: ({required dateWheelStyle, required timeDialStyle}) {
+          final nextDate = dateWheelStyle
+              ? RecordDatePickerStyle.wheel
+              : RecordDatePickerStyle.calendar;
+          final nextTime = timeDialStyle
+              ? RecordTimePickerStyle.dial
+              : RecordTimePickerStyle.wheel;
+          _localDateStyle = nextDate;
+          _localTimeStyle = nextTime;
+          _persistDebtPickerStyles(
+            ref: ref,
+            ids: widget.ids,
+            nextSeq: () => _styleSeq++,
+            nextDate: nextDate,
+            nextTime: nextTime,
+          );
+        },
         onBack: () => setState(() => _pickingDate = false),
         onConfirm: (res) => setState(() {
           _operateDate = DateTime(
             res.dateTime.year,
             res.dateTime.month,
             res.dateTime.day,
+            res.dateTime.hour,
+            res.dateTime.minute,
           );
+          _localDateStyle = res.dateWheelStyle
+              ? RecordDatePickerStyle.wheel
+              : RecordDatePickerStyle.calendar;
+          _localTimeStyle = res.timeDialStyle
+              ? RecordTimePickerStyle.dial
+              : RecordTimePickerStyle.wheel;
           _pickingDate = false;
         }),
       );
@@ -1182,10 +1224,14 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
           ],
           const SizedBox(height: 12),
           TallyDateFormField(
-            label: '操作日期',
-            valueText: formatDate(_operateDate),
+            key: const Key('repay_date_field'),
+            label: '日期时间',
+            valueText: formatDateTime(_operateDate),
             enabled: !_submitting,
-            onTap: () => setState(() => _pickingDate = true),
+            onTap: () {
+              FocusScope.of(context).unfocus();
+              setState(() => _pickingDate = true);
+            },
           ),
           const SizedBox(height: 12),
           TextField(
@@ -1310,6 +1356,9 @@ class _AddPrincipalDialogState extends ConsumerState<_AddPrincipalDialog> {
   bool _pickingDate = false;
   bool _submitting = false;
   String? _dialogError;
+  RecordDatePickerStyle? _localDateStyle;
+  RecordTimePickerStyle? _localTimeStyle;
+  int _styleSeq = 0;
 
   @override
   void initState() {
@@ -1324,7 +1373,7 @@ class _AddPrincipalDialogState extends ConsumerState<_AddPrincipalDialog> {
     }
     _selectedBookId = bookId;
     final now = DateTime.now();
-    _operateDate = DateTime(now.year, now.month, now.day);
+    _operateDate = DateTime(now.year, now.month, now.day, now.hour, now.minute);
   }
 
   @override
@@ -1336,20 +1385,54 @@ class _AddPrincipalDialogState extends ConsumerState<_AddPrincipalDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final diyConfig = ref.exists(databaseProvider)
+        ? (ref.watch(diyToolbarConfigProvider).value ??
+              DiyToolbarConfig.defaults())
+        : DiyToolbarConfig.defaults();
+    final effectiveDateStyle = _localDateStyle ?? diyConfig.datePickerStyle;
+    final effectiveTimeStyle = _localTimeStyle ?? diyConfig.timePickerStyle;
+
     if (_pickingDate) {
       return EmbeddedRecordDateTimePicker(
-        title: '选择操作日期',
-        selectionMode: TallyDateTimeSelectionMode.dateOnly,
+        title: '选择日期时间',
         initialDateTime: _operateDate,
         firstDate: DateTime(2000),
-        lastDate: DateTime(2100),
+        lastDate: DateTime(2100, 12, 31),
+        initialDateWheelStyle:
+            effectiveDateStyle == RecordDatePickerStyle.wheel,
+        initialTimeDialStyle: effectiveTimeStyle == RecordTimePickerStyle.dial,
+        onStyleChanged: ({required dateWheelStyle, required timeDialStyle}) {
+          final nextDate = dateWheelStyle
+              ? RecordDatePickerStyle.wheel
+              : RecordDatePickerStyle.calendar;
+          final nextTime = timeDialStyle
+              ? RecordTimePickerStyle.dial
+              : RecordTimePickerStyle.wheel;
+          _localDateStyle = nextDate;
+          _localTimeStyle = nextTime;
+          _persistDebtPickerStyles(
+            ref: ref,
+            ids: widget.ids,
+            nextSeq: () => _styleSeq++,
+            nextDate: nextDate,
+            nextTime: nextTime,
+          );
+        },
         onBack: () => setState(() => _pickingDate = false),
         onConfirm: (res) => setState(() {
           _operateDate = DateTime(
             res.dateTime.year,
             res.dateTime.month,
             res.dateTime.day,
+            res.dateTime.hour,
+            res.dateTime.minute,
           );
+          _localDateStyle = res.dateWheelStyle
+              ? RecordDatePickerStyle.wheel
+              : RecordDatePickerStyle.calendar;
+          _localTimeStyle = res.timeDialStyle
+              ? RecordTimePickerStyle.dial
+              : RecordTimePickerStyle.wheel;
           _pickingDate = false;
         }),
       );
@@ -1406,10 +1489,14 @@ class _AddPrincipalDialogState extends ConsumerState<_AddPrincipalDialog> {
           ],
           const SizedBox(height: 12),
           TallyDateFormField(
-            label: '操作日期',
-            valueText: formatDate(_operateDate),
+            key: const Key('add_principal_date_field'),
+            label: '日期时间',
+            valueText: formatDateTime(_operateDate),
             enabled: !_submitting,
-            onTap: () => setState(() => _pickingDate = true),
+            onTap: () {
+              FocusScope.of(context).unfocus();
+              setState(() => _pickingDate = true);
+            },
           ),
           const SizedBox(height: 12),
           TextField(
@@ -1519,6 +1606,9 @@ class _DepositSettleSheetState extends ConsumerState<_DepositSettleSheet> {
   bool _submitting = false;
   String? _dialogError;
   late final Map<int, List<RecordCategory>> _categoriesByBook;
+  RecordDatePickerStyle? _localDateStyle;
+  RecordTimePickerStyle? _localTimeStyle;
+  int _styleSeq = 0;
 
   @override
   void initState() {
@@ -1531,7 +1621,7 @@ class _DepositSettleSheetState extends ConsumerState<_DepositSettleSheet> {
       widget.initialBookId: widget.initialCategories,
     };
     final now = DateTime.now();
-    _operateDate = DateTime(now.year, now.month, now.day);
+    _operateDate = DateTime(now.year, now.month, now.day, now.hour, now.minute);
   }
 
   @override
@@ -1559,20 +1649,54 @@ class _DepositSettleSheetState extends ConsumerState<_DepositSettleSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final diyConfig = ref.exists(databaseProvider)
+        ? (ref.watch(diyToolbarConfigProvider).value ??
+              DiyToolbarConfig.defaults())
+        : DiyToolbarConfig.defaults();
+    final effectiveDateStyle = _localDateStyle ?? diyConfig.datePickerStyle;
+    final effectiveTimeStyle = _localTimeStyle ?? diyConfig.timePickerStyle;
+
     if (_pickingDate) {
       return EmbeddedRecordDateTimePicker(
-        title: '选择退回日期',
-        selectionMode: TallyDateTimeSelectionMode.dateOnly,
+        title: '选择退回时间',
         initialDateTime: _operateDate,
         firstDate: DateTime(2000),
-        lastDate: DateTime(2100),
+        lastDate: DateTime(2100, 12, 31),
+        initialDateWheelStyle:
+            effectiveDateStyle == RecordDatePickerStyle.wheel,
+        initialTimeDialStyle: effectiveTimeStyle == RecordTimePickerStyle.dial,
+        onStyleChanged: ({required dateWheelStyle, required timeDialStyle}) {
+          final nextDate = dateWheelStyle
+              ? RecordDatePickerStyle.wheel
+              : RecordDatePickerStyle.calendar;
+          final nextTime = timeDialStyle
+              ? RecordTimePickerStyle.dial
+              : RecordTimePickerStyle.wheel;
+          _localDateStyle = nextDate;
+          _localTimeStyle = nextTime;
+          _persistDebtPickerStyles(
+            ref: ref,
+            ids: widget.ids,
+            nextSeq: () => _styleSeq++,
+            nextDate: nextDate,
+            nextTime: nextTime,
+          );
+        },
         onBack: () => setState(() => _pickingDate = false),
         onConfirm: (res) => setState(() {
           _operateDate = DateTime(
             res.dateTime.year,
             res.dateTime.month,
             res.dateTime.day,
+            res.dateTime.hour,
+            res.dateTime.minute,
           );
+          _localDateStyle = res.dateWheelStyle
+              ? RecordDatePickerStyle.wheel
+              : RecordDatePickerStyle.calendar;
+          _localTimeStyle = res.timeDialStyle
+              ? RecordTimePickerStyle.dial
+              : RecordTimePickerStyle.wheel;
           _pickingDate = false;
         }),
       );
@@ -1734,10 +1858,13 @@ class _DepositSettleSheetState extends ConsumerState<_DepositSettleSheet> {
           const SizedBox(height: 12),
           TallyDateFormField(
             key: const Key('deposit_settle_date_field'),
-            label: '退回日期',
-            valueText: formatDate(_operateDate),
+            label: '退回时间',
+            valueText: formatDateTime(_operateDate),
             enabled: !_submitting,
-            onTap: () => setState(() => _pickingDate = true),
+            onTap: () {
+              FocusScope.of(context).unfocus();
+              setState(() => _pickingDate = true);
+            },
           ),
           const SizedBox(height: 12),
           TextField(
@@ -1875,11 +2002,18 @@ class _EditRecordDialog extends ConsumerStatefulWidget {
 
 class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
   late final TextEditingController _amountCtrl;
+  final _fundingAmountCtrl = TextEditingController();
   late final TextEditingController _discountCtrl;
   late final TextEditingController _remarkCtrl;
+  late final DateTime _initialMinute;
+  late DateTime _operateDateTime;
   late int _selectedFundingId;
+  bool _pickingDateTime = false;
   bool _submitting = false;
   String? _dialogError;
+  RecordDatePickerStyle? _localDateStyle;
+  RecordTimePickerStyle? _localTimeStyle;
+  int _styleSeq = 0;
 
   @override
   void initState() {
@@ -1906,12 +2040,22 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
       text: initialDiscount != null ? formatMinor(initialDiscount) : '',
     );
     _remarkCtrl = TextEditingController(text: widget.rec.remark);
+    final recDt = DateTime.fromMillisecondsSinceEpoch(widget.rec.recordTime);
+    _initialMinute = DateTime(
+      recDt.year,
+      recDt.month,
+      recDt.day,
+      recDt.hour,
+      recDt.minute,
+    );
+    _operateDateTime = _initialMinute;
     _selectedFundingId = widget.initialFundingId;
   }
 
   @override
   void dispose() {
     _amountCtrl.dispose();
+    _fundingAmountCtrl.dispose();
     _discountCtrl.dispose();
     _remarkCtrl.dispose();
     super.dispose();
@@ -1919,6 +2063,60 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final diyConfig = ref.exists(databaseProvider)
+        ? (ref.watch(diyToolbarConfigProvider).value ??
+              DiyToolbarConfig.defaults())
+        : DiyToolbarConfig.defaults();
+    final effectiveDateStyle = _localDateStyle ?? diyConfig.datePickerStyle;
+    final effectiveTimeStyle = _localTimeStyle ?? diyConfig.timePickerStyle;
+
+    if (_pickingDateTime) {
+      return EmbeddedRecordDateTimePicker(
+        title: '选择日期时间',
+        initialDateTime: _operateDateTime,
+        firstDate: DateTime(2000),
+        lastDate: DateTime(2100, 12, 31),
+        initialDateWheelStyle:
+            effectiveDateStyle == RecordDatePickerStyle.wheel,
+        initialTimeDialStyle: effectiveTimeStyle == RecordTimePickerStyle.dial,
+        onStyleChanged: ({required dateWheelStyle, required timeDialStyle}) {
+          final nextDate = dateWheelStyle
+              ? RecordDatePickerStyle.wheel
+              : RecordDatePickerStyle.calendar;
+          final nextTime = timeDialStyle
+              ? RecordTimePickerStyle.dial
+              : RecordTimePickerStyle.wheel;
+          _localDateStyle = nextDate;
+          _localTimeStyle = nextTime;
+          _persistDebtPickerStyles(
+            ref: ref,
+            ids: widget.ids,
+            nextSeq: () => _styleSeq++,
+            nextDate: nextDate,
+            nextTime: nextTime,
+          );
+        },
+        onBack: () => setState(() => _pickingDateTime = false),
+        onConfirm: (res) => setState(() {
+          _operateDateTime = DateTime(
+            res.dateTime.year,
+            res.dateTime.month,
+            res.dateTime.day,
+            res.dateTime.hour,
+            res.dateTime.minute,
+          );
+          _localDateStyle = res.dateWheelStyle
+              ? RecordDatePickerStyle.wheel
+              : RecordDatePickerStyle.calendar;
+          _localTimeStyle = res.timeDialStyle
+              ? RecordTimePickerStyle.dial
+              : RecordTimePickerStyle.wheel;
+          _dialogError = null;
+          _pickingDateTime = false;
+        }),
+      );
+    }
+
     final debtCurr =
         normalizeCurrency(widget.view.debt.currency) ?? baseCurrency;
     final hasInitialInActive =
@@ -1934,6 +2132,8 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
       accountCurrencies: widget.view.accountCurrencies,
       fallbackCurrency: debtCurr,
     );
+    final crossCurrency =
+        _selectedFundingId != noRef && fundingCurr != debtCurr;
     final rates = ref.watch(rateTableProvider).value;
     final discountPreview = showDiscount
         ? _buildRepayDiscountPreview(
@@ -1980,6 +2180,22 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
             ],
             onChanged: (v) => setState(() => _selectedFundingId = v),
           ),
+          if (crossCurrency && !showDiscount) ...[
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('edit_debt_record_funding_amount_input'),
+              controller: _fundingAmountCtrl,
+              enabled: !_submitting,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              inputFormatters: debtAmountInputFormatters,
+              decoration: InputDecoration(
+                labelText: '资金账户实际变动金额 ($fundingCurr)',
+                helperText: '留空保留原入账额或按汇率自动折算',
+              ),
+            ),
+          ],
           if (showDiscount) ...[
             const SizedBox(height: 12),
             TextField(
@@ -2011,6 +2227,17 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
               ),
             ],
           ],
+          const SizedBox(height: 12),
+          TallyDateFormField(
+            key: const Key('edit_debt_record_date_field'),
+            label: '日期时间',
+            valueText: formatDateTime(_operateDateTime),
+            enabled: !_submitting,
+            onTap: () {
+              FocusScope.of(context).unfocus();
+              setState(() => _pickingDateTime = true);
+            },
+          ),
           const SizedBox(height: 12),
           TextField(
             key: const Key('edit_debt_record_remark_input'),
@@ -2046,6 +2273,15 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
                       _amountCtrl.text,
                       currency: debtCurr,
                     );
+                    Money? explicitFundingAmount;
+                    if (crossCurrency &&
+                        !showDiscount &&
+                        _fundingAmountCtrl.text.trim().isNotEmpty) {
+                      explicitFundingAmount = parseDebtAmount(
+                        _fundingAmountCtrl.text,
+                        currency: fundingCurr,
+                      );
+                    }
                     final parsedDiscount = showDiscount
                         ? parseDebtAmount(
                             _discountCtrl.text,
@@ -2056,20 +2292,27 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
                         parsedDiscount != null && !parsedDiscount.isZero
                         ? parsedDiscount
                         : null;
+                    final nextOperateDate = _operateDateTime == _initialMinute
+                        ? null
+                        : _operateDateTime.millisecondsSinceEpoch;
                     final service = await ref.read(debtServiceProvider.future);
                     await service.updateDebtRecord(
                       commandId: widget.ids.forPayload([
                         'edit-rec',
                         widget.rec.recordId,
                         amt.toJson(),
+                        explicitFundingAmount?.toJson(),
                         effectiveDiscount?.toJson(),
+                        nextOperateDate,
                         _selectedFundingId,
                         _remarkCtrl.text,
                         _uuid.v4(),
                       ]),
                       recordId: widget.rec.recordId,
                       amount: amt,
+                      fundingAmount: explicitFundingAmount,
                       discount: effectiveDiscount,
+                      operateDate: nextOperateDate,
                       fundingAssetId: _selectedFundingId,
                       remark: _remarkCtrl.text,
                     );
@@ -2089,6 +2332,43 @@ class _EditRecordDialogState extends ConsumerState<_EditRecordDialog> {
       ],
     );
   }
+}
+
+String _formatDebtTimestamp(int epochMs) {
+  final dt = DateTime.fromMillisecondsSinceEpoch(epochMs);
+  return (dt.hour == 0 && dt.minute == 0) ? formatDate(dt) : formatDateTime(dt);
+}
+
+void _persistDebtPickerStyles({
+  required WidgetRef ref,
+  required CommandIds ids,
+  required int Function() nextSeq,
+  required RecordDatePickerStyle nextDate,
+  required RecordTimePickerStyle nextTime,
+}) {
+  if (!ref.exists(databaseProvider)) return;
+  final providerSnapshot = ref.read(diyToolbarConfigProvider).value;
+  final serviceFuture = ref.read(billAttachmentServiceProvider.future);
+  final seq = nextSeq();
+  unawaited(() async {
+    try {
+      final service = await serviceFuture;
+      DiyToolbarConfig base;
+      try {
+        base = await service.getDiyToolbarConfig();
+      } catch (_) {
+        base = providerSnapshot ?? DiyToolbarConfig.defaults();
+      }
+      final updated = base.copyWithStyles(
+        datePickerStyle: nextDate,
+        timePickerStyle: nextTime,
+      );
+      await service.saveDiyToolbarConfig(
+        commandId: ids.forPayload(['debt-dt-style', seq, updated.toJson()]),
+        config: updated,
+      );
+    } catch (_) {}
+  }());
 }
 
 String _fundingCurrencyOf({

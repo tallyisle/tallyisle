@@ -1647,5 +1647,144 @@ void main() {
         await assertZeroHealthIssues();
       },
     );
+
+    test(
+      'initial principal record <-> loan_info.startDate two-way date-time sync, multi-record isolation, and FX snapshot preservation on date/remark edits (P-02)',
+      () async {
+        await currencyService.saveCurrency(
+          commandId: cmd(),
+          code: 'USD',
+          name: '美元',
+          symbol: r'$',
+          price: '7.20',
+        );
+        final creditCardId = await ledger.createAsset(
+          commandId: cmd(),
+          name: '工商银行信用卡',
+          type: AssetType.credit,
+          initial: m('0.00'),
+        );
+        final tNov06 = DateTime(2026, 11, 6).millisecondsSinceEpoch;
+        final depId = await debtService.createDebt(
+          commandId: cmd(),
+          subType: AssetType.debtLend,
+          name: 'Google Cloud 30美元押金',
+          principal: m('30.00', 'USD'),
+          currency: 'USD',
+          bookId: 1,
+          startDate: tNov06,
+          fundingAssetId: creditCardId,
+          fundingAmount: m('216.80'),
+          countedInNetWorth: false,
+          isDeposit: true,
+        );
+
+        expect(
+          (await assetRow(creditCardId)).balanceMinor,
+          BigInt.from(-21680),
+        );
+        var recs = await debtQueries.watchDebtRecords(depId).first;
+        expect(recs, hasLength(1));
+        final initialRecId = recs.single.recordId;
+        expect(recs.single.recordTime, tNov06 + 1);
+        expect(recs.single.moneyMinor, BigInt.from(21680));
+
+        // 1. Editing startDate via updateDebt syncs the initial deposit record's recordTime
+        final tNov10Morning = DateTime(
+          2026,
+          11,
+          10,
+          9,
+          45,
+        ).millisecondsSinceEpoch;
+        await debtService.updateDebt(
+          commandId: cmd(),
+          debtId: depId,
+          name: 'Google Cloud 30美元押金',
+          startDate: tNov10Morning,
+          countedInNetWorth: false,
+        );
+        expect(
+          LoanInfo.parse((await assetRow(depId)).loanInfo).startDate,
+          tNov10Morning,
+        );
+        recs = await debtQueries.watchDebtRecords(depId).first;
+        expect(recs.single.recordTime, tNov10Morning + 1);
+
+        // 2. FX rate changes from 7.20 to 7.35; editing ONLY date-time & remark via updateDebtRecord
+        //    reverse-syncs loan_info.startDate AND preserves historical CNY 216.80 snapshot without drift!
+        await currencyService.saveCurrency(
+          commandId: cmd(),
+          code: 'USD',
+          name: '美元',
+          symbol: r'$',
+          price: '7.35',
+        );
+        final tNov11Afternoon = DateTime(
+          2026,
+          11,
+          11,
+          16,
+          20,
+        ).millisecondsSinceEpoch;
+        await debtService.updateDebtRecord(
+          commandId: cmd(),
+          recordId: initialRecId,
+          amount: m('30.00', 'USD'),
+          operateDate: tNov11Afternoon,
+          remark: '补改实际刷卡时间',
+        );
+        expect(
+          LoanInfo.parse((await assetRow(depId)).loanInfo).startDate,
+          tNov11Afternoon,
+        );
+        recs = await debtQueries.watchDebtRecords(depId).first;
+        expect(recs.single.recordTime, tNov11Afternoon + 1);
+        expect(recs.single.moneyMinor, BigInt.from(21680));
+        expect(
+          (await assetRow(creditCardId)).balanceMinor,
+          BigInt.from(-21680),
+        );
+
+        // 3. Add a second principal record (追加押金); editing the second record's time
+        //    does NOT overwrite loan_info.startDate, and updateDebt only moves the initial record.
+        final tNov15 = DateTime(2026, 11, 15, 10, 0).millisecondsSinceEpoch;
+        final addRecId = await debtService.addPrincipal(
+          commandId: cmd(),
+          debtId: depId,
+          amount: m('10.00', 'USD'),
+          operateDate: tNov15,
+          bookId: 1,
+          fundingAssetId: creditCardId,
+        );
+        final tNov16 = DateTime(2026, 11, 16, 11, 30).millisecondsSinceEpoch;
+        await debtService.updateDebtRecord(
+          commandId: cmd(),
+          recordId: addRecId,
+          amount: m('10.00', 'USD'),
+          operateDate: tNov16,
+        );
+        expect(
+          LoanInfo.parse((await assetRow(depId)).loanInfo).startDate,
+          tNov11Afternoon,
+        );
+
+        final tNov12 = DateTime(2026, 11, 12, 8, 15).millisecondsSinceEpoch;
+        await debtService.updateDebt(
+          commandId: cmd(),
+          debtId: depId,
+          name: 'Google Cloud 30美元押金',
+          startDate: tNov12,
+          countedInNetWorth: false,
+        );
+        final byId = {
+          for (final r in await debtQueries.watchDebtRecords(depId).first)
+            r.recordId: r,
+        };
+        expect(byId[initialRecId]!.recordTime, tNov12 + 1);
+        expect(byId[addRecId]!.recordTime, tNov16 + 1);
+        await assertZeroHealthIssues();
+      },
+    );
   });
 }

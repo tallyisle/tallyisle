@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,10 +13,15 @@ import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart' show normalizeCurrency;
 import '../../domain/rules/currency_rates.dart';
 import '../../domain/rules/debt_rules.dart';
+import '../../domain/rules/receipt_diy_rules.dart'
+    show DiyToolbarConfig, RecordDatePickerStyle, RecordTimePickerStyle;
+import '../attachments/attachment_providers.dart'
+    show billAttachmentServiceProvider;
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
 import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
+import '../receipt/receipt_diy_providers.dart' show diyToolbarConfigProvider;
 import 'debt_providers.dart';
 
 final _maxDebtAmount = Money.parse('88888888888.00');
@@ -92,6 +99,9 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
   String? _booksError;
   String? _startDateError;
   String? _endDateError;
+  RecordDatePickerStyle? _localDateStyle;
+  RecordTimePickerStyle? _localTimeStyle;
+  int _styleSeq = 0;
 
   bool get _editing => widget.debtId != null;
 
@@ -150,7 +160,7 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
         _selectedBookIds = bound.isEmpty ? {currentBookId} : bound.toSet();
         if (info.startDate > 0) {
           final sd = DateTime.fromMillisecondsSinceEpoch(info.startDate);
-          _startDate = DateTime(sd.year, sd.month, sd.day);
+          _startDate = DateTime(sd.year, sd.month, sd.day, sd.hour, sd.minute);
         }
         if (info.endDate != noRef && info.endDate > 0) {
           final ed = DateTime.fromMillisecondsSinceEpoch(info.endDate);
@@ -176,23 +186,113 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
     super.dispose();
   }
 
+  Future<DiyToolbarConfig> _resolvePickerStyles() async {
+    final cached = ref.exists(databaseProvider)
+        ? ref.read(diyToolbarConfigProvider).value
+        : null;
+    if (cached != null) return cached;
+    if (!ref.exists(databaseProvider)) return DiyToolbarConfig.defaults();
+    try {
+      final service = await ref.read(billAttachmentServiceProvider.future);
+      return await service.getDiyToolbarConfig();
+    } catch (_) {
+      return DiyToolbarConfig.defaults();
+    }
+  }
+
+  void _persistPickerStyles({
+    required RecordDatePickerStyle nextDate,
+    required RecordTimePickerStyle nextTime,
+  }) {
+    if (!ref.exists(databaseProvider)) return;
+    final providerSnapshot = ref.read(diyToolbarConfigProvider).value;
+    final serviceFuture = ref.read(billAttachmentServiceProvider.future);
+    final seq = _styleSeq++;
+    unawaited(() async {
+      try {
+        final service = await serviceFuture;
+        DiyToolbarConfig base;
+        try {
+          base = await service.getDiyToolbarConfig();
+        } catch (_) {
+          base = providerSnapshot ?? DiyToolbarConfig.defaults();
+        }
+        final updated = base.copyWithStyles(
+          datePickerStyle: nextDate,
+          timePickerStyle: nextTime,
+        );
+        await service.saveDiyToolbarConfig(
+          commandId: _ids.forPayload([
+            'debt-editor-dt-style',
+            seq,
+            updated.toJson(),
+          ]),
+          config: updated,
+        );
+      } catch (_) {}
+    }());
+  }
+
   Future<void> _pickStartDate() async {
+    FocusScope.of(context).unfocus();
+    final diyConfig = await _resolvePickerStyles();
+    if (!mounted) return;
+    final effectiveDateStyle = _localDateStyle ?? diyConfig.datePickerStyle;
+    final effectiveTimeStyle = _localTimeStyle ?? diyConfig.timePickerStyle;
     final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final picked = await showTallyDatePickerSheetOrDialog(
-      context: context,
-      initialDate: _startDate ?? today,
-      firstDate: DateTime(2000),
-      lastDate: DateTime(2100),
+    final defaultNow = DateTime(
+      now.year,
+      now.month,
+      now.day,
+      now.hour,
+      now.minute,
     );
-    if (picked != null && mounted) {
+    final res = await showRecordDateTimeDialog(
+      context: context,
+      initialDateTime: _startDate ?? defaultNow,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100, 12, 31),
+      initialDateWheelStyle: effectiveDateStyle == RecordDatePickerStyle.wheel,
+      initialTimeDialStyle: effectiveTimeStyle == RecordTimePickerStyle.dial,
+      onStyleChanged: ({required dateWheelStyle, required timeDialStyle}) {
+        final nextDate = dateWheelStyle
+            ? RecordDatePickerStyle.wheel
+            : RecordDatePickerStyle.calendar;
+        final nextTime = timeDialStyle
+            ? RecordTimePickerStyle.dial
+            : RecordTimePickerStyle.wheel;
+        _localDateStyle = nextDate;
+        _localTimeStyle = nextTime;
+        _persistPickerStyles(nextDate: nextDate, nextTime: nextTime);
+      },
+    );
+    if (res != null && mounted) {
       setState(() {
-        final next = DateTime(picked.year, picked.month, picked.day);
+        final picked = res.dateTime;
+        final next = DateTime(
+          picked.year,
+          picked.month,
+          picked.day,
+          picked.hour,
+          picked.minute,
+        );
+        final nextDay = DateTime(next.year, next.month, next.day);
         _startDate = next;
+        _localDateStyle = res.dateWheelStyle
+            ? RecordDatePickerStyle.wheel
+            : RecordDatePickerStyle.calendar;
+        _localTimeStyle = res.timeDialStyle
+            ? RecordTimePickerStyle.dial
+            : RecordTimePickerStyle.wheel;
         _startDateError = null;
         _error = null;
-        if (_endDate != null && _endDate!.isBefore(next)) {
-          _endDate = next;
+        if (_endDate != null &&
+            DateTime(
+              _endDate!.year,
+              _endDate!.month,
+              _endDate!.day,
+            ).isBefore(nextDay)) {
+          _endDate = nextDay;
           _endDateError = null;
         }
       });
@@ -200,14 +300,33 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
   }
 
   Future<void> _pickEndDate() async {
+    FocusScope.of(context).unfocus();
+    final diyConfig = await _resolvePickerStyles();
+    if (!mounted) return;
+    final effectiveDateStyle = _localDateStyle ?? diyConfig.datePickerStyle;
+    final effectiveTimeStyle = _localTimeStyle ?? diyConfig.timePickerStyle;
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    final anchor = _startDate ?? today;
+    final startDay = _startDate == null
+        ? null
+        : DateTime(_startDate!.year, _startDate!.month, _startDate!.day);
+    final anchor = startDay ?? today;
     final picked = await showTallyDatePickerSheetOrDialog(
       context: context,
       initialDate: _endDate ?? anchor,
-      firstDate: _startDate ?? DateTime(2000),
-      lastDate: DateTime(2100),
+      firstDate: startDay ?? DateTime(2000),
+      lastDate: DateTime(2100, 12, 31),
+      initialDateWheelStyle: effectiveDateStyle == RecordDatePickerStyle.wheel,
+      onDateWheelStyleChanged: (dateWheelStyle) {
+        final nextDate = dateWheelStyle
+            ? RecordDatePickerStyle.wheel
+            : RecordDatePickerStyle.calendar;
+        _localDateStyle = nextDate;
+        _persistPickerStyles(
+          nextDate: nextDate,
+          nextTime: _localTimeStyle ?? effectiveTimeStyle,
+        );
+      },
     );
     if (picked != null && mounted) {
       setState(() {
@@ -283,10 +402,14 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
       startDateErr = '必选项';
       firstBanner ??= _isDeposit ? '请选择交押金日期' : '请选择借款日期';
       errorKeys.add(_startDateFieldKey);
-    } else if (_endDate != null && _endDate!.isBefore(startDate)) {
-      endDateErr = '不能早于起始日期';
-      firstBanner ??= _isDeposit ? '预计退回日期不能早于交押金日期' : '到期日期不能早于借款日期';
-      errorKeys.add(_endDateFieldKey);
+    } else if (_endDate != null) {
+      final startDay = DateTime(startDate.year, startDate.month, startDate.day);
+      final endDay = DateTime(_endDate!.year, _endDate!.month, _endDate!.day);
+      if (endDay.isBefore(startDay)) {
+        endDateErr = '不能早于起始日期';
+        firstBanner ??= _isDeposit ? '预计退回日期不能早于交押金日期' : '到期日期不能早于借款日期';
+        errorKeys.add(_endDateFieldKey);
+      }
     }
 
     if (firstBanner != null) {
@@ -320,7 +443,17 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
     try {
       final orderedBooks = _selectedBookIds.toList()..sort();
       final startMs = startDate!.millisecondsSinceEpoch;
-      final endMs = _endDate == null ? noRef : _endDate!.millisecondsSinceEpoch;
+      final int endMs;
+      if (_endDate == null) {
+        endMs = noRef;
+      } else {
+        final rawEndMs = DateTime(
+          _endDate!.year,
+          _endDate!.month,
+          _endDate!.day,
+        ).millisecondsSinceEpoch;
+        endMs = rawEndMs < startMs ? startMs : rawEndMs;
+      }
       final service = await ref.read(debtServiceProvider.future);
 
       if (_editing) {
@@ -755,7 +888,7 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
                                     label: _isDeposit ? '交押金日期' : '借款日期',
                                     valueText: _startDate == null
                                         ? null
-                                        : formatDate(_startDate!),
+                                        : formatDateTime(_startDate!),
                                     placeholder: _isDeposit
                                         ? '请选择交押金日期'
                                         : '请选择借款日期',

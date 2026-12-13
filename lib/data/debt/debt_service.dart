@@ -277,6 +277,22 @@ final class DebtService {
         ),
       );
 
+      if (startDate != null) {
+        final incRecords = await _loadLiveIncreaseRecords(debt);
+        final initialRec = _findInitialPrincipalRecord(
+          debt,
+          info,
+          incRecords,
+          startDateChanged: nextStart != info.startDate,
+        );
+        final targetRecordTime = principalRecordTimestamp(nextStart);
+        if (initialRec != null && initialRec.recordTime != targetRecordTime) {
+          await (db.update(db.records)
+                ..where((t) => t.recordId.equals(initialRec.recordId)))
+              .write(RecordsCompanion(recordTime: Value(targetRecordTime)));
+        }
+      }
+
       if (bookId != null || bookIds != null) {
         final resolvedBooks = _resolveBookIds(
           bookId ?? (bookIds!.isNotEmpty ? bookIds.first : 1),
@@ -589,20 +605,76 @@ final class DebtService {
           nextFundingId == oldFundingId && nextBookId == old.accountBookId;
       final effectiveDebtCurr =
           normalizeCurrency(debt.currency) ?? baseCurrency;
-      final rates = await _loadValidatedRates({effectiveDebtCurr});
       final isBorrowRepay =
           debt.subType == AssetType.debtBorrow && old.type == RecordType.repay;
-      final resolved = await _resolveAmounts(
-        debtCurrency: effectiveDebtCurr,
-        sourceMinor: amount.storageMinor,
-        fundingAssetId: nextFundingId,
-        explicitFundingAmount: fundingAmount,
-        discount: discount,
-        allowDiscount: isBorrowRepay,
-        rates: rates,
-        requireActiveFunding: !keptHistoricalFunding,
-        bookId: keptHistoricalFunding ? null : nextBookId,
-      );
+      if (discount != null) {
+        _validateNonNegativeMoney(discount, '优惠金额不能为负数');
+        if (!discount.isZero) {
+          if (!isBorrowRepay) {
+            throw const Failure(FailureCode.validation, '仅归还借入债务本金支持填写还款优惠');
+          }
+          if (nextFundingId == noRef) {
+            throw const Failure(FailureCode.validation, '填写还款优惠时须选择扣款资金账户');
+          }
+        }
+      }
+      final oldExtra = RecordExtra.parse(old.extraInfo);
+      final oldSnap = oldExtra.currency;
+      final oldSourceMinor =
+          (oldSnap != null &&
+              oldSnap.isValid &&
+              normalizeCurrency(oldSnap.sourceCode) == effectiveDebtCurr)
+          ? oldSnap.sourceGross
+          : old.moneyMinor;
+      final oldDiscMinor =
+          (old.discountMinor != null && old.discountMinor! > BigInt.zero)
+          ? old.discountMinor!
+          : ((oldSnap?.assetDiscount != null &&
+                    oldSnap!.assetDiscount! > BigInt.zero)
+                ? oldSnap.assetDiscount!
+                : BigInt.zero);
+      final nextDiscMinor = discount?.storageMinor ?? BigInt.zero;
+      final unchangedMonetary =
+          fundingAmount == null &&
+          nextFundingId == oldFundingId &&
+          amount.storageMinor == oldSourceMinor &&
+          nextDiscMinor == oldDiscMinor;
+
+      final ({
+        BigInt recordMoneyMinor,
+        BigInt? discountMinor,
+        CurrencySnapshot? currencySnapshot,
+        String? extraInfo,
+      })
+      resolved;
+      if (unchangedMonetary) {
+        if (!keptHistoricalFunding && nextFundingId != noRef) {
+          await _requireFundingAccount(
+            nextFundingId,
+            requireActive: nextFundingId != oldFundingId,
+            bookId: nextBookId,
+          );
+        }
+        resolved = (
+          recordMoneyMinor: old.moneyMinor,
+          discountMinor: old.discountMinor,
+          currencySnapshot: oldSnap,
+          extraInfo: old.extraInfo,
+        );
+      } else {
+        final rates = await _loadValidatedRates({effectiveDebtCurr});
+        resolved = await _resolveAmounts(
+          debtCurrency: effectiveDebtCurr,
+          sourceMinor: amount.storageMinor,
+          fundingAssetId: nextFundingId,
+          explicitFundingAmount: fundingAmount,
+          discount: discount,
+          allowDiscount: isBorrowRepay,
+          rates: rates,
+          requireActiveFunding: !keptHistoricalFunding,
+          bookId: keptHistoricalFunding ? null : nextBookId,
+        );
+      }
 
       final int nextFrom;
       final int nextTo;
@@ -664,10 +736,57 @@ final class DebtService {
         createDate: Value(old.createDate ?? _now()),
       );
 
+      int? syncedStartDate;
+      int? syncedEndDate;
+      final increaseType = debt.subType == AssetType.debtBorrow
+          ? RecordType.borrowIn
+          : RecordType.lendOut;
+      if (operateDate != null && old.type == increaseType) {
+        final currentInfo = LoanInfo.parse(debt.loanInfo);
+        final incRecords = await _loadLiveIncreaseRecords(debt);
+        final initialRec = _findInitialPrincipalRecord(
+          debt,
+          currentInfo,
+          incRecords,
+          startDateChanged: true,
+        );
+        if (initialRec != null && initialRec.recordId == old.recordId) {
+          if (currentInfo.endDate == noRef ||
+              operateDate <= currentInfo.endDate) {
+            syncedStartDate = operateDate;
+          } else {
+            final opDt = DateTime.fromMillisecondsSinceEpoch(operateDate);
+            final endDt = DateTime.fromMillisecondsSinceEpoch(
+              currentInfo.endDate,
+            );
+            final sameDay =
+                opDt.year == endDt.year &&
+                opDt.month == endDt.month &&
+                opDt.day == endDt.day;
+            if (sameDay) {
+              syncedStartDate = operateDate;
+              syncedEndDate = operateDate;
+            }
+          }
+        }
+      }
+
       await _applyNet(
         netEffects(before: [factsOf(old)], after: [_factsOfCompanion(updated)]),
       );
       await db.into(db.records).insertOnConflictUpdate(updated);
+
+      if (syncedStartDate != null) {
+        final currentInfo = LoanInfo.parse(debt.loanInfo);
+        final syncedInfo = currentInfo.copyWith(
+          schemaVersion: 2,
+          startDate: syncedStartDate,
+          endDate: syncedEndDate ?? currentInfo.endDate,
+        );
+        await (db.update(db.assets)..where((t) => t.id.equals(debt.id))).write(
+          AssetsCompanion(loanInfo: Value(syncedInfo.encode())),
+        );
+      }
 
       if (old.type != RecordType.debtInterest) {
         await _recomputeAndSaveDebt(debt.id);
@@ -1042,6 +1161,48 @@ final class DebtService {
       }, (_) {});
 
   // ---- Internal helpers ----
+
+  Future<List<LedgerRecord>> _loadLiveIncreaseRecords(Asset debt) async {
+    final increaseType = debt.subType == AssetType.debtBorrow
+        ? RecordType.borrowIn
+        : RecordType.lendOut;
+    final rows = await db
+        .customSelect(
+          'SELECT * FROM record '
+          'WHERE type = ?1 AND (from_asset_id = ?2 OR to_asset_id = ?2) '
+          'ORDER BY record_time ASC, create_date ASC, record_id ASC',
+          variables: [
+            Variable.withInt(increaseType),
+            Variable.withInt(debt.id),
+          ],
+        )
+        .get();
+    return [for (final row in rows) db.records.map(row.data)];
+  }
+
+  LedgerRecord? _findInitialPrincipalRecord(
+    Asset debt,
+    LoanInfo info,
+    List<LedgerRecord> incRecords, {
+    required bool startDateChanged,
+  }) {
+    if (incRecords.isEmpty) return null;
+    final byCreateDate = incRecords
+        .where((r) => r.createDate != null && r.createDate == debt.createDate)
+        .firstOrNull;
+    if (byCreateDate != null) return byCreateDate;
+    if (info.startDate > 0) {
+      final expectedTs = principalRecordTimestamp(info.startDate);
+      final byTimestamp = incRecords
+          .where((r) => r.recordTime == expectedTs)
+          .firstOrNull;
+      if (byTimestamp != null) return byTimestamp;
+    }
+    if (startDateChanged && incRecords.length == 1) {
+      return incRecords.single;
+    }
+    return null;
+  }
 
   Future<List<DebtRecordEntry>> _loadLivePrincipalEntries(int debtId) async {
     final rows = await db

@@ -1,3 +1,4 @@
+import '../../core/failure.dart';
 import '../../data/db/database.dart';
 import '../../domain/ledger/effects.dart'
     show effectiveBalanceAdjustAssetId, effectiveReimburseAssetId;
@@ -7,6 +8,7 @@ import '../../domain/rules/asset_overview.dart' show normalizeCurrency;
 import '../../domain/rules/batch_edit_rules.dart'
     show isInstallmentGeneratedRecord;
 import '../../domain/rules/currency_rates.dart' show baseCurrency;
+import '../../domain/rules/debt_rules.dart' show LoanInfo;
 import '../common/common.dart';
 
 final class RecordLabel {
@@ -14,6 +16,21 @@ final class RecordLabel {
   final String title;
   final String subtitle;
   final String amount;
+}
+
+bool _isDepositDebtAsset(List<Asset> assets, int id) {
+  if (id == noRef) return false;
+  final hit = assets.where((a) => a.id == id).firstOrNull;
+  if (hit == null ||
+      hit.type != AssetType.debt ||
+      hit.subType != AssetType.debtLend) {
+    return false;
+  }
+  try {
+    return LoanInfo.parse(hit.loanInfo).isDeposit;
+  } on Failure {
+    return false;
+  }
 }
 
 String assetName(List<Asset> assets, int id) => id == noRef
@@ -394,7 +411,9 @@ RecordLabel _recordLabel(
     case RecordType.borrowIn:
     case RecordType.collect:
       return RecordLabel(
-        RecordType.names[r.type] ?? '借贷',
+        _isDepositDebtAsset(assets, r.fromAssetId)
+            ? '退押金'
+            : (RecordType.names[r.type] ?? '借贷'),
         [
           _pairAssets(assets, r.fromAssetId, r.toAssetId),
           r.remark,
@@ -403,7 +422,9 @@ RecordLabel _recordLabel(
       );
     case RecordType.lendOut:
       return RecordLabel(
-        RecordType.names[r.type] ?? '借贷',
+        _isDepositDebtAsset(assets, r.toAssetId)
+            ? '交押金'
+            : (RecordType.names[r.type] ?? '借贷'),
         [
           _pairAssets(assets, r.fromAssetId, r.toAssetId),
           r.remark,

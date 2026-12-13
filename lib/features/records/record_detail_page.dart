@@ -29,6 +29,7 @@ import '../../domain/rules/batch_edit_rules.dart'
     show isAdvanceSettlementChildRecord, isInstallmentGeneratedRecord;
 import '../../domain/rules/currency_rates.dart'
     show baseCurrency, defaultCurrencySymbol;
+import '../../domain/rules/debt_rules.dart' show LoanInfo;
 import '../../domain/rules/installment_rules.dart'
     show parseInstallmentRecordKey;
 import '../attachments/attachment_providers.dart';
@@ -809,6 +810,8 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
           ? adbiOriginRaw.trim()
           : null;
       final instKey = parseInstallmentRecordKey(r.installment);
+      final linkedDebt = _resolveLinkedDebtAsset(r, assets);
+      final isDepositDebt = _isDepositDebtAsset(linkedDebt);
       final isPlanLinked =
           isInstallmentGeneratedRecord(r.installment) ||
           isAdvanceSettlementChildRecord(extra) ||
@@ -929,7 +932,13 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(RecordType.names[r.type] ?? '账单'),
+                        Text(
+                          isDepositDebt && r.type == RecordType.lendOut
+                              ? '交押金'
+                              : (isDepositDebt && r.type == RecordType.collect
+                                    ? '退押金'
+                                    : (RecordType.names[r.type] ?? '账单')),
+                        ),
                         FittedBox(
                           fit: BoxFit.scaleDown,
                           alignment: Alignment.centerLeft,
@@ -1006,7 +1015,7 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
                       (r.type == RecordType.debtInterest &&
                           r.subType == RecordDirection.income)) ...[
                     ListTile(
-                      title: const Text('借贷项目'),
+                      title: Text(isDepositDebt ? '押金项目' : '借贷项目'),
                       trailing: _buildAccountTrailing(assets, r.fromAssetId),
                     ),
                     ListTile(
@@ -1022,7 +1031,7 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
                       trailing: _buildAccountTrailing(assets, r.fromAssetId),
                     ),
                     ListTile(
-                      title: const Text('借贷项目'),
+                      title: Text(isDepositDebt ? '押金项目' : '借贷项目'),
                       trailing: _buildAccountTrailing(assets, r.toAssetId),
                     ),
                   ] else
@@ -1441,6 +1450,14 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
               child: const Text('查看所属定期存款'),
             ),
           ],
+          if (linkedDebt != null) ...[
+            const SizedBox(height: 12),
+            TallySoftButton(
+              key: const Key('view-debt-project'),
+              onPressed: () => _openPlanRoute('/debts/${linkedDebt.id}'),
+              child: Text(isDepositDebt ? '查看所属押金' : '查看所属借贷'),
+            ),
+          ],
           if (error != null)
             Text(error!, style: TextStyle(color: theme.colorScheme.error)),
           const SizedBox(height: 16),
@@ -1655,6 +1672,48 @@ class _DetailRow extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+Asset? _resolveLinkedDebtAsset(LedgerRecord r, List<Asset> assets) {
+  if (!const {
+    RecordType.borrowIn,
+    RecordType.lendOut,
+    RecordType.repay,
+    RecordType.collect,
+    RecordType.debtInterest,
+  }.contains(r.type)) {
+    return null;
+  }
+  final primaryId =
+      (r.type == RecordType.borrowIn ||
+          r.type == RecordType.collect ||
+          (r.type == RecordType.debtInterest &&
+              r.subType == RecordDirection.income))
+      ? r.fromAssetId
+      : r.toAssetId;
+  if (primaryId != noRef) {
+    final hit = assets.where((a) => a.id == primaryId).firstOrNull;
+    if (hit != null && hit.type == AssetType.debt) return hit;
+  }
+  for (final id in [r.fromAssetId, r.toAssetId]) {
+    if (id == noRef) continue;
+    final hit = assets.where((a) => a.id == id).firstOrNull;
+    if (hit != null && hit.type == AssetType.debt) return hit;
+  }
+  return null;
+}
+
+bool _isDepositDebtAsset(Asset? debt) {
+  if (debt == null ||
+      debt.type != AssetType.debt ||
+      debt.subType != AssetType.debtLend) {
+    return false;
+  }
+  try {
+    return LoanInfo.parse(debt.loanInfo).isDeposit;
+  } on Failure {
+    return false;
   }
 }
 

@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/data/catalog/catalog_service.dart';
+import 'package:tallyisle/data/catalog/currency_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/debt/debt_service.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
@@ -17,6 +18,8 @@ import 'package:tallyisle/features/debt/debt_detail_page.dart';
 import 'package:tallyisle/features/debt/debt_editor_page.dart';
 import 'package:tallyisle/features/debt/debt_page.dart';
 import 'package:tallyisle/features/debt/debt_providers.dart';
+import 'package:tallyisle/features/records/record_detail_page.dart';
+import 'package:tallyisle/features/records/record_labels.dart';
 
 void main() {
   Widget buildApp(Widget child, AppDatabase db, {ThemeData? theme}) =>
@@ -1243,6 +1246,165 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       await settle(tester);
       await closeDb();
+    },
+  );
+
+  testWidgets(
+    'DebtDetailPage & DebtEditorPage edit date-time end-to-end, sync summary startDate <-> initial record, and RecordDetailPage shows 查看所属押金',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final ledger = LedgerService(db);
+      final currencyService = CurrencyService(db);
+      final debtService = DebtService(db);
+
+      await currencyService.saveCurrency(
+        commandId: 'dt-seed-usd',
+        code: 'USD',
+        name: '美元',
+        symbol: r'$',
+        price: '7.20',
+      );
+      final cardId = await ledger.createAsset(
+        commandId: 'dt-seed-icbc',
+        name: '工商银行信用卡',
+        type: AssetType.credit,
+        initial: Money.parse('0.00'),
+      );
+      final depId = await debtService.createDebt(
+        commandId: 'dt-seed-gcp-dep',
+        subType: AssetType.debtLend,
+        name: 'Google Cloud 30美元押金',
+        principal: Money.parse('30.00', currency: 'USD'),
+        currency: 'USD',
+        bookId: 1,
+        startDate: DateTime(2026, 11, 6).millisecondsSinceEpoch,
+        fundingAssetId: cardId,
+        fundingAmount: Money.parse('216.80'),
+        countedInNetWorth: false,
+        isDeposit: true,
+      );
+
+      final allAssets = await db.select(db.assets).get();
+      final depRec = (await db.select(db.records).get()).single;
+      expect(recordLabel(depRec, const [], allAssets).title, '交押金');
+
+      // 1. RecordDetailPage renders deposit labels and '查看所属押金' jump button (keeping generic edit hidden)
+      await tester.pumpWidget(
+        buildApp(RecordDetailPage(recordId: depRec.recordId), db),
+      );
+      await settle(tester);
+      expect(find.text('交押金'), findsWidgets);
+      expect(find.text('押金项目'), findsOneWidget);
+      expect(find.byKey(const Key('edit')), findsNothing);
+      expect(find.byKey(const Key('view-debt-project')), findsOneWidget);
+      expect(find.text('查看所属押金'), findsOneWidget);
+
+      // 2. Mount DebtDetailPage -> tap '交押金' record -> _EditRecordDialog edits date AND time
+      await tester.pumpWidget(buildApp(DebtDetailPage(debtId: depId), db));
+      await settle(tester);
+      expect(find.textContaining('交押金日期：2026-11-06'), findsOneWidget);
+      expect(find.textContaining('2026-11-06 · 工商银行信用卡'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(ListTile, '交押金'));
+      await settle(tester);
+      expect(find.text('编辑交押金'), findsOneWidget);
+      expect(
+        find.byKey(const Key('edit_debt_record_funding_amount_input')),
+        findsOneWidget,
+      );
+      final editDateField = find.byKey(
+        const Key('edit_debt_record_date_field'),
+      );
+      expect(
+        tester.widget<TallyDateFormField>(editDateField).valueText,
+        '2026-11-06 00:00',
+      );
+
+      await tester.tap(editDateField);
+      await settle(tester);
+      // Pick Nov 10 on calendar, switch to Time wheel, scroll to 14:35, and confirm
+      await tester.tap(find.byKey(const Key('datetime-day-10')));
+      await tester.pump();
+      expect(find.byKey(const Key('datetime-switch-mode-btn')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('datetime-switch-mode-btn')));
+      await settle(tester);
+      final hourWheel = tester.widget<ListWheelScrollView>(
+        find.byKey(const Key('datetime-wheel-hour')),
+      );
+      (hourWheel.controller as FixedExtentScrollController).jumpToItem(14);
+      await tester.pump();
+      final minWheel = tester.widget<ListWheelScrollView>(
+        find.byKey(const Key('datetime-wheel-minute')),
+      );
+      (minWheel.controller as FixedExtentScrollController).jumpToItem(35);
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await settle(tester);
+
+      expect(
+        tester.widget<TallyDateFormField>(editDateField).valueText,
+        '2026-11-10 14:35',
+      );
+      await tester.tap(
+        find.byKey(const Key('confirm_edit_debt_record_button')),
+      );
+      await settle(tester);
+
+      // Both summary card AND record tile now reflect 2026-11-10 14:35, with zero FX drift on card balance!
+      expect(find.textContaining('交押金日期：2026-11-10 14:35'), findsOneWidget);
+      expect(find.textContaining('2026-11-10 14:35 · 工商银行信用卡'), findsOneWidget);
+      final cardAfterRecordEdit = await (db.select(
+        db.assets,
+      )..where((t) => t.id.equals(cardId))).getSingle();
+      expect(cardAfterRecordEdit.balanceMinor, BigInt.from(-21680));
+
+      // 3. Open top-right '编辑信息' (DebtEditorPage), update startDate to Nov 12 (keeping 14:35)
+      //    and set same-day endDate Nov 12 -> saves cleanly and syncs initial record!
+      await tester.tap(find.byKey(const Key('debt_detail_menu')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('debt_menu_edit')));
+      await settle(tester);
+
+      final startTile = find.byKey(const Key('debt_start_date_tile'));
+      await tester.scrollUntilVisible(
+        startTile,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
+      expect(
+        tester.widget<TallyDateFormField>(startTile).valueText,
+        '2026-11-10 14:35',
+      );
+      await tester.tap(startTile);
+      await settle(tester);
+      expect(find.byKey(const Key('datetime-switch-mode-btn')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('datetime-day-12')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await settle(tester);
+
+      final endTile = find.byKey(const Key('debt_end_date_tile'));
+      await tester.tap(endTile);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('datetime-day-12')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('datetime-confirm-btn')));
+      await settle(tester);
+
+      await tester.tap(find.byKey(const Key('save_debt_button')));
+      await settle(tester);
+
+      expect(
+        find.textContaining('交押金日期：2026-11-12 14:35 · 预计退回：2026-11-12'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('2026-11-12 14:35 · 工商银行信用卡'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await db.close();
     },
   );
 }
