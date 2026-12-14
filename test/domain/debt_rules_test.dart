@@ -1361,6 +1361,45 @@ void main() {
         expect(listViewMetrics.repaidPrincipalMinor, BigInt.from(20000));
         expect(detailMetrics.repaidPrincipalMinor, BigInt.from(20000));
         expect(listViewMetrics.convertedExpenseMinor, BigInt.zero);
+
+        // Backdated settleDeposit promotion: liveRecordTimesById normalizes +2ms
+        // deduction timestamp instead of stamping wall-clock settledAtMs.
+        const tBackdatedOct = 1760486400000;
+        const tWallClockDec = 1765670400000;
+        final backdatedMixed = LoanInfo(
+          schemaVersion: 2,
+          startDate: 1750000000000,
+          totalDebtMoneyMinor: BigInt.from(100000),
+          manualSettled: true,
+          settledSnapshotMinor: BigInt.from(20000),
+          settledCurrencyCode: 'CNY',
+          settledAtMs: tWallClockDec,
+          isDeposit: true,
+          deductionRecordId: 'backdated-final-ded',
+          deductionMinor: BigInt.from(20000),
+          expenseEntries: [
+            DepositExpenseEntry(
+              recordId: 'earlier-part-ded',
+              amountMinor: BigInt.from(30000),
+              timeMs: 1755000000000,
+            ),
+          ],
+        );
+        final strippedBackdated = stripDeletedDeductionRecordsDetailed(
+          backdatedMixed.encode(),
+          {'earlier-part-ded'},
+          liveRecordTimesById: {
+            'backdated-final-ded': tBackdatedOct + depositDeductionOffsetMs,
+          },
+        )!;
+        final promotedInfo = LoanInfo.parse(strippedBackdated.encodedLoanInfo);
+        expect(promotedInfo.manualSettled, isFalse);
+        expect(promotedInfo.deductionRecordId, isNull);
+        expect(
+          promotedInfo.expenseEntries.single.recordId,
+          'backdated-final-ded',
+        );
+        expect(promotedInfo.expenseEntries.single.timeMs, tBackdatedOct);
       },
     );
   });

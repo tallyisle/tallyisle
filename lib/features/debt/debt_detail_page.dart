@@ -1160,9 +1160,18 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              hideRecord ? '***' : formatMinor(displayMinor),
-              style: Theme.of(context).textTheme.titleMedium,
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 136),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: Text(
+                  hideRecord ? '***' : formatMinor(displayMinor),
+                  maxLines: 1,
+                  softWrap: false,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
             ),
             if (!isLockedDepositPrincipal)
               IconButton(

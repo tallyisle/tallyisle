@@ -33,6 +33,7 @@ import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/app_lock_rules.dart';
 import 'package:tallyisle/domain/rules/app_settings_rules.dart';
+import 'package:tallyisle/domain/rules/debt_rules.dart';
 import 'package:tallyisle/domain/rules/asset_overview.dart'
     show AssetListDisplayPrefs, prefKeyAssetListDisplayPrefs;
 import 'package:tallyisle/domain/rules/budget_rules.dart';
@@ -4903,6 +4904,73 @@ void main() {
           .singleWhere((r) => r['record_id'] == convRecId);
       expect(convRecMasked['money_decimal'], '***');
       expect(convRecMasked['money_minor'], isNull);
+
+      // 3. Multi-owner deposit deduction reference: even when first deposit is
+      // public/active, a second deposit that is `***`-masked or `AssetStatus.hidden`
+      // still masks and protects the deduction record!
+      final dep2Id = await debtSvc.createDebt(
+        commandId: 'mcp-dep-create-2',
+        subType: AssetType.debtLend,
+        name: '第二笔押金',
+        principal: Money.parse('1000.00'),
+        bookId: 1,
+        startDate: DateTime(2026, 11, 2).millisecondsSinceEpoch,
+        fundingAssetId: bankId,
+        isDeposit: true,
+      );
+      final dep2Row = await (db.select(
+        db.assets,
+      )..where((t) => t.id.equals(dep2Id))).getSingle();
+      final dupInfo = LoanInfo.parse(dep2Row.loanInfo).copyWith(
+        expenseEntries: [
+          DepositExpenseEntry(
+            recordId: convRecId,
+            amountMinor: BigInt.from(30000),
+          ),
+        ],
+      );
+      await (db.update(db.assets)..where((t) => t.id.equals(dep2Id))).write(
+        AssetsCompanion(loanInfo: Value(dupInfo.encode())),
+      );
+      await db
+          .into(db.preferences)
+          .insertOnConflictUpdate(
+            PreferencesCompanion.insert(
+              key: prefKeyAssetListDisplayPrefs,
+              value: AssetListDisplayPrefs.defaults
+                  .copyWith(hiddenAmountAssetIds: <int>{dep2Id})
+                  .encode(),
+            ),
+          );
+      final recsMultiMasked = await callTool('query_records', <String, Object?>{
+        'keyword': '押金折旧转支出',
+      });
+      final convMultiMasked = (recsMultiMasked['records'] as List<Object?>)
+          .cast<Map<String, Object?>>()
+          .singleWhere((r) => r['record_id'] == convRecId);
+      expect(convMultiMasked['money_decimal'], '***');
+      expect(convMultiMasked['money_minor'], isNull);
+
+      // Mark dep2 as AssetStatus.hidden -> query_records excludes convRecId and delete_record blocks it!
+      await (db.update(db.assets)..where((t) => t.id.equals(dep2Id))).write(
+        const AssetsCompanion(status: Value(AssetStatus.hidden)),
+      );
+      final recsAfterHide2 = await callTool('query_records', <String, Object?>{
+        'keyword': '押金折旧转支出',
+      });
+      expect(recsAfterHide2['records'] as List<Object?>, isEmpty);
+
+      final delBlockedResp = await dispatcher.dispatchDecoded(<String, Object?>{
+        'jsonrpc': '2.0',
+        'id': 99,
+        'method': 'tools/call',
+        'params': <String, Object?>{
+          'name': 'delete_record',
+          'arguments': <String, Object?>{'record_id': convRecId},
+        },
+      }, permissionTier: McpPermissionTier.fullAccess);
+      final delBlockedRes = delBlockedResp!['result']! as Map<String, Object?>;
+      expect(delBlockedRes['isError'], isTrue);
     },
   );
 }

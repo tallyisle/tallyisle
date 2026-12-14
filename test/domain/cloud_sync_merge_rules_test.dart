@@ -3955,6 +3955,212 @@ void main() {
               .assetId,
           10,
         );
+
+        // Phase 7: Base already has `ded-list-a` (`2000.00`); Device A edits
+        // `ded-list-a` (`record_time` + switches `expense -> reimbursable`),
+        // while Device B adds a second partial conversion `ded-list-b` (`1500.00`).
+        final base7 = local5;
+        final expAReimbEdited = _record(
+          id: 'ded-list-a',
+          type: RecordType.reimbursable,
+          subType: RecordDirection.expense,
+          moneyMinor: 200000,
+          catId: 1,
+          assetId: noRef,
+          recordTime: tSettle + 12000,
+          remark: '本机部分抵扣（改报销垫付）',
+        );
+        final local7 = _seedTables(
+          assets: [
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 1000000,
+              balMinor: 500000,
+            ),
+            depositAsset(
+              status: AssetStatus.active,
+              balMinor: 300000,
+              loanInfo: loanPartA.withUpdatedExpenseEntryTime(
+                'ded-list-a',
+                tSettle + 12000,
+              )!,
+            ),
+          ],
+          assetBooks: base1['asset_book'],
+          records: [lendRec, expAReimbEdited],
+        );
+        final remote7 = _seedTables(
+          assets: [
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 1000000,
+              balMinor: 500000,
+            ),
+            depositAsset(
+              status: AssetStatus.active,
+              balMinor: 150000,
+              loanInfo: activeLoanInfo.copyWith(
+                expenseEntries: [
+                  ...loanPartA.expenseEntries,
+                  ...loanPartB.expenseEntries,
+                ],
+              ),
+            ),
+          ],
+          assetBooks: base1['asset_book'],
+          records: [lendRec, expA, expB],
+        );
+        final merge7 = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: base7,
+            localTables: local7,
+          ),
+          localTables: local7,
+          remoteTables: remote7,
+          nowMs: tSettle + 15000,
+        );
+        expect(merge7.merged, isTrue);
+        final mergedRecA7 = merge7.mergedTables!['record']!.firstWhere(
+          (r) => r['record_id'] == 'ded-list-a',
+        );
+        expect(mergedRecA7['type'], RecordType.reimbursable);
+        expect(mergedRecA7['record_time'], tSettle + 12000);
+        final mergedDep7 = merge7.mergedTables!['asset']!.firstWhere(
+          (a) => a['id'] == 10,
+        );
+        expect(mergedDep7['balance_minor'], 150000);
+        final mergedInfo7 = LoanInfo.parse(mergedDep7['loan_info'] as String?);
+        expect(mergedInfo7.allDeductionRecordIds, {'ded-list-a', 'ded-list-b'});
+        expect(
+          mergedInfo7.expenseEntries
+              .firstWhere((e) => e.recordId == 'ded-list-a')
+              .timeMs,
+          tSettle + 12000,
+        );
+
+        // Phase 8: Base settled via `ded_list + settleDeposit (ded_rid)`:
+        // Device A deletes `ded_rid` (keeping `s = true` per R6) while Device B
+        // deletes `ded_list` (promoting `ded_rid` & setting `s = false`) ->
+        // MUST abort into conflict protection, AND multi-host deposit sample
+        // bills propagate `touchesHiddenAsset` & `relatedAssetIds`!
+        final finalDedRec = _record(
+          id: 'ded-final-r2',
+          type: RecordType.expense,
+          moneyMinor: 300000,
+          catId: 1,
+          assetId: noRef,
+          recordTime: tSettle + 9002,
+          remark: '尾款扣损',
+        );
+        final mixedBaseLoan = loanPartA.copyWith(
+          manualSettled: true,
+          settledSnapshotMinor: BigInt.from(300000),
+          settledCurrencyCode: 'CNY',
+          settledAtMs: tSettle + 9000,
+          deductionRecordId: 'ded-final-r2',
+          deductionMinor: BigInt.from(300000),
+        );
+        final base8 = _seedTables(
+          assets: [
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 1000000,
+              balMinor: 500000,
+            ),
+            depositAsset(
+              status: AssetStatus.settled,
+              balMinor: 0,
+              loanInfo: mixedBaseLoan,
+            ),
+          ],
+          assetBooks: base1['asset_book'],
+          records: [lendRec, expA, finalDedRec],
+        );
+        final strippedLocal8 = stripDeletedDeductionRecordsDetailed(
+          mixedBaseLoan.encode(),
+          {'ded-final-r2'},
+        )!;
+        final local8 = _seedTables(
+          assets: [
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 1000000,
+              balMinor: 500000,
+            ),
+            depositAsset(
+              status: AssetStatus.settled,
+              balMinor: 0,
+              loanInfo: LoanInfo.parse(strippedLocal8.encodedLoanInfo),
+            ),
+          ],
+          assetBooks: base1['asset_book'],
+          records: [lendRec, expA],
+        );
+        final strippedRemote8 = stripDeletedDeductionRecordsDetailed(
+          mixedBaseLoan.encode(),
+          {'ded-list-a'},
+          liveRecordTimesById: {'ded-final-r2': tSettle + 9002},
+        )!;
+        final remote8 = _seedTables(
+          assets: [
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 1000000,
+              balMinor: 500000,
+            ),
+            depositAsset(
+              status: AssetStatus.active,
+              balMinor: 200000,
+              loanInfo: LoanInfo.parse(strippedRemote8.encodedLoanInfo),
+            ),
+            <String, Object?>{
+              ...depositAsset(
+                status: AssetStatus.hidden,
+                balMinor: 0,
+                loanInfo: LoanInfo(
+                  startDate: activeLoanInfo.startDate,
+                  isDeposit: true,
+                  expenseEntries: [
+                    DepositExpenseEntry(
+                      recordId: 'ded-final-r2',
+                      amountMinor: BigInt.from(300000),
+                      timeMs: tSettle + 9000,
+                    ),
+                  ],
+                ),
+              ),
+              'id': 11,
+              'name': '隐藏押金副本',
+            },
+          ],
+          assetBooks: base1['asset_book'],
+          records: [lendRec, finalDedRec],
+        );
+        final merge8 = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: base8,
+            localTables: local8,
+          ),
+          localTables: local8,
+          remoteTables: remote8,
+          nowMs: tSettle + 20000,
+        );
+        expect(merge8.merged, isFalse);
+        final cmp8 = computeSyncConflictComparison(
+          localDeviceName: '本机',
+          localTables: local8,
+          remoteTables: remote8,
+        );
+        final multiHostSample = cmp8.remoteSampleBills.firstWhere(
+          (b) => b.recordId == 'ded-final-r2',
+        );
+        expect(multiHostSample.touchesHiddenAsset, isTrue);
+        expect(multiHostSample.relatedAssetIds, containsAll(<int>[10, 11]));
       },
     );
   });

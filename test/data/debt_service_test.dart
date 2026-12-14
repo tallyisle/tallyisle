@@ -2417,5 +2417,278 @@ void main() {
         );
       },
     );
+
+    test(
+      'saveRecord blocks booked CNY amount tampering on FX/CNY deposit deduction bills, DataHealth safely repairs dangling ded_list with surviving ded_rid, and disabled USD + undoBatch over-settle guards hold',
+      () async {
+        final bank = await createCash('综合审计储蓄卡', '20000.00');
+        final expCatId = await firstExpenseCategoryId();
+        final tStart = DateTime(2026, 7, 1, 9, 0).millisecondsSinceEpoch;
+        final tConv1 = DateTime(2026, 8, 1, 10, 0).millisecondsSinceEpoch;
+        final tBackdatedOct = DateTime(
+          2026,
+          10,
+          15,
+          14,
+          0,
+        ).millisecondsSinceEpoch;
+
+        // --- A. FX deposit deduction bill booked money_minor lock & disabled-USD batchDelete/undoBatch ---
+        await currencyService.saveCurrency(
+          commandId: cmd(),
+          code: 'USD',
+          name: '美元',
+          symbol: r'$',
+          price: '8.00',
+        );
+        final usdDepId = await debtService.createDebt(
+          commandId: cmd(),
+          subType: AssetType.debtLend,
+          name: '海外机房押金',
+          principal: m('100.00', 'USD'),
+          currency: 'USD',
+          bookId: 1,
+          startDate: tStart,
+          fundingAssetId: bank,
+          fundingAmount: m('800.00'),
+          isDeposit: true,
+        );
+        final fxDed1 = await debtService.convertDepositToExpense(
+          commandId: cmd(),
+          debtId: usdDepId,
+          amount: m('30.00', 'USD'),
+          operateDate: tConv1,
+          bookId: 1,
+          expenseCategoryId: expCatId,
+        );
+        final fxDed1Row = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(fxDed1))).getSingle();
+        expect(
+          fxDed1Row.moneyMinor,
+          BigInt.from(24000),
+        ); // 30 USD * 8 = 240 CNY
+
+        // Change USD rate to 7.10: attempting to alter booked CNY moneyMinor (240 -> 500 or 213)
+        // while keeping sourceCode='USD' & sourceGross=3000 MUST be rejected!
+        await currencyService.saveCurrency(
+          commandId: cmd(),
+          code: 'USD',
+          name: '美元',
+          symbol: r'$',
+          price: '7.10',
+        );
+        await expectLater(
+          ledger.saveRecord(
+            commandId: cmd(),
+            recordId: fxDed1,
+            draft: RecordDraft(
+              type: RecordType.expense,
+              money: m('500.00'),
+              bookId: 1,
+              recordTime: fxDed1Row.recordTime,
+              categoryId: expCatId,
+              assetId: noRef,
+              remark: '篡改折算金额',
+              extra: RecordExtra()
+                ..currency = CurrencySnapshot(
+                  sourceCode: 'USD',
+                  sourceGross: BigInt.from(3000),
+                  assetCode: 'CNY',
+                  assetNet: BigInt.from(50000),
+                ),
+            ),
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.validation,
+            ),
+          ),
+        );
+
+        // Settle remaining 70.00 USD (refund 50.00 USD + ded_rid 20.00 USD) at the new 7.10 rate,
+        // THEN disable USD (`enable = false`), switch fxDed1 `expense -> reimbursable` (keeping 240.00 CNY),
+        // and delete fxDed1 via BatchRecordService.batchDelete while USD is disabled!
+        final fxDed2 = await debtService.settleDeposit(
+          commandId: cmd(),
+          debtId: usdDepId,
+          refundPrincipal: m('50.00', 'USD'),
+          operateDate: tBackdatedOct,
+          bookId: 1,
+          fundingAssetId: bank,
+          fundingRefundAmount: m('355.00'),
+          recordDiffAsExpense: true,
+          expenseCategoryId: expCatId,
+        );
+        expect((await assetRow(usdDepId)).status, AssetStatus.settled);
+
+        await (db.update(db.currencies)..where((c) => c.code.equals('USD')))
+            .write(const CurrenciesCompanion(enable: Value(false)));
+        await ledger.saveRecord(
+          commandId: cmd(),
+          recordId: fxDed1,
+          draft: RecordDraft(
+            type: RecordType.reimbursable,
+            subType: RecordDirection.expense,
+            money: m('240.00'),
+            bookId: 1,
+            recordTime: fxDed1Row.recordTime,
+            categoryId: expCatId,
+            assetId: noRef,
+            remark: '禁用外币后改报销垫付',
+            extra: RecordExtra.parse(fxDed1Row.extraInfo),
+          ),
+        );
+
+        await BatchRecordService(
+          db,
+        ).batchDelete(commandId: cmd(), recordIds: [fxDed1]);
+        final usdDepReopened = await assetRow(usdDepId);
+        expect(usdDepReopened.status, AssetStatus.active);
+        expect(
+          usdDepReopened.balanceMinor,
+          BigInt.from(3000),
+        ); // 30.00 USD restored!
+        final usdInfoReopened = LoanInfo.parse(usdDepReopened.loanInfo);
+        expect(usdInfoReopened.manualSettled, isFalse);
+        expect(usdInfoReopened.deductionRecordId, isNull);
+        expect(usdInfoReopened.expenseEntries.single.recordId, fxDed2);
+        expect(
+          usdInfoReopened.expenseEntries.single.amountMinor,
+          BigInt.from(2000),
+        );
+        expect(usdInfoReopened.expenseEntries.single.timeMs, tBackdatedOct);
+        await assertZeroHealthIssues();
+
+        // --- B. DataHealthService.repairDataHealth on mixed ded_list + settleDeposit with dangling ded_list ---
+        final cnyDepId = await debtService.createDebt(
+          commandId: cmd(),
+          subType: AssetType.debtLend,
+          name: '写字楼租赁押金',
+          principal: m('1000.00'),
+          bookId: 1,
+          startDate: tStart,
+          fundingAssetId: bank,
+          isDeposit: true,
+        );
+        final cnyDed1 = await debtService.convertDepositToExpense(
+          commandId: cmd(),
+          debtId: cnyDepId,
+          amount: m('300.00'),
+          operateDate: tConv1,
+          bookId: 1,
+          expenseCategoryId: expCatId,
+        );
+        final cnyDed2 = await debtService.settleDeposit(
+          commandId: cmd(),
+          debtId: cnyDepId,
+          refundPrincipal: m('500.00'),
+          operateDate: tBackdatedOct,
+          bookId: 1,
+          fundingAssetId: bank,
+          recordDiffAsExpense: true,
+          expenseCategoryId: expCatId,
+        );
+
+        // Directly delete cnyDed1 row from SQLite to simulate a dangling ded_list entry while ded_rid (cnyDed2) survives:
+        await (db.delete(
+          db.records,
+        )..where((t) => t.recordId.equals(cnyDed1))).go();
+
+        final preRepairHealth = await DataHealthService(db).checkHealth();
+        expect(
+          preRepairHealth.issues.any(
+            (i) => i.title.contains('转支出账单断链') && i.repairable,
+          ),
+          isTrue,
+        );
+        expect(
+          preRepairHealth.issues.any((i) => i.title.contains('扣损金额与未退本金不一致')),
+          isFalse,
+        );
+
+        final repairRes = await DataHealthService(
+          db,
+        ).repairDataHealth(commandId: cmd());
+        expect(repairRes.remainingManualIssueCount, 0);
+        final repairedCnyDep = await assetRow(cnyDepId);
+        expect(repairedCnyDep.status, AssetStatus.active);
+        expect(repairedCnyDep.balanceMinor, BigInt.from(30000));
+        final repairedCnyInfo = LoanInfo.parse(repairedCnyDep.loanInfo);
+        expect(repairedCnyInfo.manualSettled, isFalse);
+        expect(repairedCnyInfo.deductionRecordId, isNull);
+        expect(repairedCnyInfo.expenseEntries.single.recordId, cnyDed2);
+        expect(repairedCnyInfo.expenseEntries.single.timeMs, tBackdatedOct);
+        await assertZeroHealthIssues();
+
+        // --- C. CsvExcelService.undoBatch rejects over-settling an active deposit with ded_list ---
+        final csvDepId = await debtService.createDebt(
+          commandId: cmd(),
+          subType: AssetType.debtLend,
+          name: '会展展位押金',
+          principal: m('500.00'),
+          bookId: 1,
+          startDate: tStart,
+          fundingAssetId: bank,
+          isDeposit: true,
+        );
+        final appendedRecId = await debtService.addPrincipal(
+          commandId: cmd(),
+          debtId: csvDepId,
+          amount: m('500.00'),
+          operateDate: tConv1,
+          bookId: 1,
+          fundingAssetId: bank,
+        );
+        final histBatchId = await db
+            .into(db.importPlatforms)
+            .insert(
+              ImportPlatformsCompanion.insert(
+                platform: '迁移导入批次',
+                importRecordCount: 1,
+                importCategoryCount: 0,
+                importTime: tConv1,
+              ),
+            );
+        await (db.update(db.records)
+              ..where((t) => t.recordId.equals(appendedRecId)))
+            .write(RecordsCompanion(platformId: Value(histBatchId)));
+        expect((await assetRow(csvDepId)).balanceMinor, BigInt.from(100000));
+
+        // Convert 600.00 to expense (`ded_list = [600.00]`, active balance 400.00 > 0)
+        final csvConvId = await debtService.convertDepositToExpense(
+          commandId: cmd(),
+          debtId: csvDepId,
+          amount: m('600.00'),
+          operateDate: tBackdatedOct,
+          bookId: 1,
+          expenseCategoryId: expCatId,
+        );
+        expect((await assetRow(csvDepId)).status, AssetStatus.active);
+        expect((await assetRow(csvDepId)).balanceMinor, BigInt.from(40000));
+
+        final csvSvc = CsvExcelService(db);
+        // Undoing the +500.00 batch while 600.00 is converted MUST be rejected!
+        await expectLater(
+          csvSvc.undoBatch(commandId: cmd(), batchId: histBatchId),
+          throwsA(
+            isA<Failure>()
+                .having((f) => f.code, 'code', FailureCode.validation)
+                .having(
+                  (f) => f.message,
+                  'message',
+                  contains('累计押金不能低于已退回与已转支出之和'),
+                ),
+          ),
+        );
+        // Deleting the 600.00 conversion bill first allows undoBatch to succeed cleanly!
+        await ledger.deleteRecord(commandId: cmd(), recordId: csvConvId);
+        await csvSvc.undoBatch(commandId: cmd(), batchId: histBatchId);
+        expect((await assetRow(csvDepId)).balanceMinor, BigInt.from(50000));
+        await assertZeroHealthIssues();
+      },
+    );
   });
 }

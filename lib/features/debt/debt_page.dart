@@ -752,12 +752,21 @@ class _DebtItemCard extends ConsumerWidget {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Text(
-                    hideDebt
-                        ? '***'
-                        : formatMinor(item.remainingPrincipalMinor),
-                    key: Key('debt_item_balance_${debt.id}'),
-                    style: theme.textTheme.titleMedium,
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 148),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        hideDebt
+                            ? '***'
+                            : formatMinor(item.remainingPrincipalMinor),
+                        key: Key('debt_item_balance_${debt.id}'),
+                        maxLines: 1,
+                        softWrap: false,
+                        style: theme.textTheme.titleMedium,
+                      ),
+                    ),
                   ),
                 ],
               ),

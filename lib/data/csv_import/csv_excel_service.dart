@@ -1794,6 +1794,15 @@ final class CsvExcelService {
       allowReopen: allowReopen,
       nowMs: nowMs,
     );
+    if (!updateInitMoney &&
+        currentInfo.isDeposit &&
+        currentInfo.expenseEntries.isNotEmpty &&
+        result.isOverSettled) {
+      throw const Failure(
+        FailureCode.validation,
+        '删除后累计押金不能低于已退回与已转支出之和，请先删除关联转支出账单',
+      );
+    }
 
     await (db.update(db.assets)..where((t) => t.id.equals(debtId))).write(
       AssetsCompanion(

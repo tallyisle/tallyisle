@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:drift/drift.dart' show BooleanExpressionOperators, Value;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
@@ -15,6 +18,7 @@ import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/asset_overview.dart'
     show AssetListDisplayPrefs;
 import 'package:tallyisle/features/assets/assets_page.dart';
+import 'package:tallyisle/features/attachments/attachment_providers.dart';
 import 'package:tallyisle/features/common/catalog_icons.dart';
 import 'package:tallyisle/features/common/tally_account_picker.dart';
 import 'package:tallyisle/features/common/tally_card.dart';
@@ -26,6 +30,19 @@ import 'package:tallyisle/features/debt/debt_providers.dart';
 import 'package:tallyisle/features/records/record_detail_page.dart';
 import 'package:tallyisle/features/records/record_editor_page.dart';
 import 'package:tallyisle/features/records/record_labels.dart';
+import 'package:tallyisle/platform/files.dart';
+
+final Uint8List _tinyValidPng = Uint8List.fromList(<int>[
+  0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, //
+  0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+  0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+  0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+  0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+  0x42, 0x60, 0x82,
+]);
 
 void main() {
   Widget buildApp(Widget child, AppDatabase db, {ThemeData? theme}) =>
@@ -1160,7 +1177,11 @@ void main() {
         await tester.runAsync(db.close);
       }
 
-      addTearDown(closeDb);
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        await tester.runAsync(closeDb);
+      });
 
       await tester.pumpWidget(
         buildApp(const DebtEditorPage(initialIsDeposit: true), db),
@@ -2179,7 +2200,11 @@ void main() {
         await db.close();
       }
 
-      addTearDown(closeDb);
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        await tester.runAsync(closeDb);
+      });
       final ledger = LedgerService(db);
       final currSvc = CurrencyService(db);
       final debtSvc = DebtService(db);
@@ -2300,7 +2325,11 @@ void main() {
         await db.close();
       }
 
-      addTearDown(closeDb);
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        await tester.runAsync(closeDb);
+      });
       final ledger = LedgerService(db);
       final debtSvc = DebtService(db);
 
@@ -2432,6 +2461,184 @@ void main() {
       await settle(tester);
       expect(tester.takeException(), isNull);
       expect(find.text('700.00'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await closeDb();
+    },
+  );
+
+  testWidgets(
+    'RecordEditorPage quick 借贷/押金 再记 cleans staged images & resets tags/discount across tab switches, and 360x640 @ 1.5x max balance 88888888888.00 never overflows on DebtPage or DebtDetailPage',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      var dbClosed = false;
+      Future<void> closeDb() async {
+        if (!dbClosed) {
+          dbClosed = true;
+          await db.close();
+        }
+      }
+
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        await tester.runAsync(closeDb);
+      });
+      final attDir = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('quick_debt_att_'),
+      );
+      addTearDown(() async {
+        if (attDir != null && attDir.existsSync()) {
+          attDir.deleteSync(recursive: true);
+        }
+      });
+
+      final ledger = LedgerService(db);
+      final debtSvc = DebtService(db);
+      final catalog = CatalogService(db);
+      final bankId = await ledger.createAsset(
+        commandId: 'qclean-bank',
+        name: '工商储蓄卡',
+        initial: Money.parse('90000000000.00'),
+      );
+      await catalog.createTag(commandId: 'qclean-tag', name: '临时标签');
+      await debtSvc.createDebt(
+        commandId: 'qclean-borrow',
+        subType: AssetType.debtBorrow,
+        name: '周转借款',
+        principal: Money.parse('200.00'),
+        bookId: 1,
+        startDate: DateTime(2026, 11, 1).millisecondsSinceEpoch,
+        fundingAssetId: bankId,
+      );
+
+      final fileAccess = FileAccess(
+        onPickBytes: (_) async =>
+            SelectedBytes('staged_quick.png', _tinyValidPng),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            attachmentDirectoryOverrideProvider.overrideWithValue(
+              () async => attDir!,
+            ),
+            attachmentFileAccessProvider.overrideWithValue(fileAccess),
+          ],
+          child: const MaterialApp(home: RecordEditorPage()),
+        ),
+      );
+      await settle(tester);
+
+      // 1. In 支出: stage an image, select tag, set discount 15.00 with 不选账户
+      await tester.tap(find.byKey(const Key('editor-images-pill')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('att-strip-add-btn')));
+      await settle(tester);
+      final stagedBefore = await tester.runAsync(
+        () async => attDir!.listSync().whereType<File>().toList(),
+      );
+      expect(stagedBefore, isNotEmpty);
+
+      await tester.tap(find.byKey(const Key('editor-tags-pill')));
+      await settle(tester);
+      await tester.tap(find.text('临时标签'));
+      await settle(tester);
+      await tester.tap(find.text('完成'));
+      await settle(tester);
+      expect(find.text('临时标签'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('asset')));
+      await settle(tester);
+      await tester.tap(find.text('不选账户').last);
+      await settle(tester);
+
+      await tester.tap(find.byKey(const Key('keypad-1')));
+      await tester.tap(find.byKey(const Key('keypad-0')));
+      await tester.tap(find.byKey(const Key('keypad-0')));
+      await settle(tester);
+      final discPill = find.byKey(const Key('editor-discount-pill'));
+      await tester.ensureVisible(discPill);
+      await settle(tester);
+      await tester.tap(discPill);
+      await settle(tester);
+      await tester.enterText(find.byKey(const Key('discount')), '15.00');
+      await tester.tap(find.byKey(const Key('discount-confirm-btn')));
+      await settle(tester);
+      expect(find.textContaining('优惠 '), findsOneWidget);
+
+      // 2. Switch to 借贷 -> 还款: discount from 支出 MUST be cleared (no 不选账户 deadlock)!
+      await tester.tap(find.byKey(const Key('type-101')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('quick_debt_seg_repay')));
+      await settle(tester);
+      expect(find.textContaining('优惠 '), findsNothing);
+
+      // 3. Switch to 押金, create a deposit via 再记 (`save-and-new`):
+      //    staged orphan image file MUST be deleted from disk & tags reset!
+      await tester.tap(find.byKey(const Key('type-102')));
+      await settle(tester);
+      await tester.enterText(
+        find.byKey(const Key('quick_deposit_name_input')),
+        '共享单车押金',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('save-and-new')));
+      await settle(tester);
+
+      final stagedAfterReset = await tester.runAsync(
+        () async => attDir!.listSync().whereType<File>().toList(),
+      );
+      expect(stagedAfterReset, isEmpty);
+
+      // Switch back to 支出: neither staged photo nor '临时标签' leaked!
+      final expTypeChip = find.byKey(const Key('type-0'));
+      await tester.ensureVisible(expTypeChip);
+      await settle(tester);
+      await tester.tap(expTypeChip);
+      await settle(tester);
+      expect(find.byKey(const Key('editor-tags-pill')), findsOneWidget);
+      expect(find.text('临时标签'), findsNothing);
+
+      // 4. Max balance 88888888888.00 + 押金 badge at 360x640 @ 1.5x on DebtPage & DebtDetailPage: zero overflow!
+      final maxDepId = await debtSvc.createDebt(
+        commandId: 'qclean-max-dep',
+        subType: AssetType.debtLend,
+        name: '超长名称大型设备履约保证押金项目测试',
+        principal: Money.parse('88888888888.00'),
+        bookId: 1,
+        startDate: DateTime(2026, 11, 5).millisecondsSinceEpoch,
+        fundingAssetId: bankId,
+        isDeposit: true,
+      );
+
+      Widget wrap360At150(Widget child) => MediaQuery(
+        data: const MediaQueryData(
+          size: Size(360, 640),
+          textScaler: TextScaler.linear(1.5),
+        ),
+        child: buildApp(child, db),
+      );
+
+      await tester.pumpWidget(wrap360At150(const DebtPage(initialTab: 1)));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.text('88888888888.00'), findsWidgets);
+
+      await tester.pumpWidget(wrap360At150(DebtDetailPage(debtId: maxDepId)));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);

@@ -523,8 +523,9 @@ typedef StrippedDepositDeductionResult = ({
 /// balance (whereas `s: true` manual settlement stays settled).
 StrippedDepositDeductionResult? stripDeletedDeductionRecordsDetailed(
   String? rawLoanInfo,
-  Set<String> deletedRecordIds,
-) {
+  Set<String> deletedRecordIds, {
+  Map<String, int>? liveRecordTimesById,
+}) {
   if (rawLoanInfo == null ||
       rawLoanInfo.trim().isEmpty ||
       deletedRecordIds.isEmpty) {
@@ -559,11 +560,18 @@ StrippedDepositDeductionResult? stripDeletedDeductionRecordsDetailed(
       info.deductionMinor! > BigInt.zero;
   if (promoteSurvivingFinalToExpenseList &&
       !survivingList.any((e) => e.recordId == dedRid)) {
+    final liveTime = liveRecordTimesById?[dedRid];
+    final normalizedTime = (liveTime != null && liveTime > 0)
+        ? ((liveTime > depositDeductionOffsetMs &&
+                  liveTime % 1000 == depositDeductionOffsetMs)
+              ? liveTime - depositDeductionOffsetMs
+              : liveTime)
+        : info.settledAtMs;
     survivingList.add(
       DepositExpenseEntry(
         recordId: dedRid,
         amountMinor: info.deductionMinor!,
-        timeMs: info.settledAtMs,
+        timeMs: normalizedTime,
       ),
     );
   }

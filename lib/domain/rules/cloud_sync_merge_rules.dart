@@ -160,6 +160,7 @@ final class SyncConflictSampleBill {
     this.toAssetId = noRef,
     this.touchesHiddenAsset = false,
     this.hasAssetMeta = false,
+    this.relatedAssetIds = const <int>[],
   });
 
   final String recordId;
@@ -173,6 +174,7 @@ final class SyncConflictSampleBill {
   final int toAssetId;
   final bool touchesHiddenAsset;
   final bool hasAssetMeta;
+  final List<int> relatedAssetIds;
 
   Map<String, Object> toJson() => <String, Object>{
     'recordId': recordId,
@@ -186,6 +188,7 @@ final class SyncConflictSampleBill {
     'toAssetId': toAssetId,
     'touchesHiddenAsset': touchesHiddenAsset,
     'hasAssetMeta': hasAssetMeta,
+    if (relatedAssetIds.isNotEmpty) 'relatedAssetIds': relatedAssetIds,
   };
 
   factory SyncConflictSampleBill.fromJson(Map<String, Object?> json) =>
@@ -203,6 +206,13 @@ final class SyncConflictSampleBill {
         touchesHiddenAsset: (json['touchesHiddenAsset'] as bool?) ?? false,
         hasAssetMeta:
             (json['hasAssetMeta'] as bool?) ?? json.containsKey('assetId'),
+        relatedAssetIds: switch (json['relatedAssetIds']) {
+          final List<Object?> raw => <int>[
+            for (final item in raw)
+              if (item is int && item > 0) item,
+          ],
+          _ => const <int>[],
+        },
       );
 }
 
@@ -760,6 +770,10 @@ bool _didDepositExpenseEntriesChange(
   try {
     final bInfo = LoanInfo.parse(_asNullableString(baseRow['loan_info']));
     final sInfo = LoanInfo.parse(_asNullableString(sideRow['loan_info']));
+    if (bInfo.deductionRecordId != sInfo.deductionRecordId ||
+        bInfo.deductionMinor != sInfo.deductionMinor) {
+      return true;
+    }
     if (bInfo.expenseEntries.length != sInfo.expenseEntries.length) {
       return true;
     }
@@ -4494,10 +4508,10 @@ SyncConflictComparison computeSyncConflictComparison({
   final localAssetById = <int, Map<String, Object?>>{
     for (final a in localAssets) _asInt(a['id'], noRef): a,
   };
-  Map<String, int> buildDepositHostByDedRecordId(
+  Map<String, List<int>> buildDepositHostsByDedRecordId(
     List<Map<String, Object?>> assets,
   ) {
-    final map = <String, int>{};
+    final map = <String, List<int>>{};
     for (final a in assets) {
       if (_asInt(a['type']) != AssetType.debt) continue;
       final rawLoan = _asNullableString(a['loan_info']);
@@ -4506,7 +4520,8 @@ SyncConflictComparison computeSyncConflictComparison({
         final id = _asInt(a['id'], noRef);
         if (id != noRef) {
           for (final dedRid in LoanInfo.parse(rawLoan).allDeductionRecordIds) {
-            map[dedRid] = id;
+            final owners = map.putIfAbsent(dedRid, () => <int>[]);
+            if (!owners.contains(id)) owners.add(id);
           }
         }
       } catch (_) {}
@@ -4514,7 +4529,7 @@ SyncConflictComparison computeSyncConflictComparison({
     return map;
   }
 
-  final localDepositByDedRecId = buildDepositHostByDedRecordId(localAssets);
+  final localDepositByDedRecId = buildDepositHostsByDedRecordId(localAssets);
   final localById = _indexTableRows('record', localRecords);
 
   final remoteName = remoteHead?.deviceName.trim().isNotEmpty == true
@@ -4526,7 +4541,7 @@ SyncConflictComparison computeSyncConflictComparison({
     Map<String, Object?> r,
     Map<int, Map<String, Object?>> assetById,
     Map<Object, Map<String, Object?>> recordById,
-    Map<String, int> depositHostByDedRecordId,
+    Map<String, List<int>> depositHostsByDedRecordId,
   ) {
     var aid = _asInt(r['asset_id'], noRef);
     var faid = _asInt(r['from_asset_id'], noRef);
@@ -4585,15 +4600,30 @@ SyncConflictComparison computeSyncConflictComparison({
     }
 
     var touchesHidden = rowTouchesHidden(r);
-    void applyDepositHost(String recId) {
-      final hostId = depositHostByDedRecordId[recId];
-      if (hostId == null || hostId == noRef) return;
-      if (_asInt(assetById[hostId]?['status'], AssetStatus.active) ==
-          AssetStatus.hidden) {
-        touchesHidden = true;
+    final relatedAssetIds = <int>[];
+    void addRelatedAssetId(int id) {
+      if (id > 0 && !relatedAssetIds.contains(id)) {
+        relatedAssetIds.add(id);
       }
-      if (aid == noRef && faid == noRef && taid == noRef) {
-        aid = hostId;
+    }
+
+    addRelatedAssetId(aid);
+    addRelatedAssetId(faid);
+    addRelatedAssetId(taid);
+
+    void applyDepositHost(String recId) {
+      final hostIds = depositHostsByDedRecordId[recId];
+      if (hostIds == null || hostIds.isEmpty) return;
+      for (final hostId in hostIds) {
+        if (hostId == noRef) continue;
+        addRelatedAssetId(hostId);
+        if (_asInt(assetById[hostId]?['status'], AssetStatus.active) ==
+            AssetStatus.hidden) {
+          touchesHidden = true;
+        }
+        if (aid == noRef && faid == noRef && taid == noRef) {
+          aid = hostId;
+        }
       }
     }
 
@@ -4603,10 +4633,16 @@ SyncConflictComparison computeSyncConflictComparison({
       final linkedRow = recordById[lid];
       if (linkedRow == null) continue;
       if (rowTouchesHidden(linkedRow)) touchesHidden = true;
+      final laid = _asInt(linkedRow['asset_id'], noRef);
+      final lfaid = _asInt(linkedRow['from_asset_id'], noRef);
+      final ltaid = _asInt(linkedRow['to_asset_id'], noRef);
+      addRelatedAssetId(laid);
+      addRelatedAssetId(lfaid);
+      addRelatedAssetId(ltaid);
       if (aid == noRef && faid == noRef && taid == noRef) {
-        aid = _asInt(linkedRow['asset_id'], noRef);
-        faid = _asInt(linkedRow['from_asset_id'], noRef);
-        taid = _asInt(linkedRow['to_asset_id'], noRef);
+        aid = laid;
+        faid = lfaid;
+        taid = ltaid;
       }
     }
     String? assetCurr(int id) => id == noRef
@@ -4632,6 +4668,7 @@ SyncConflictComparison computeSyncConflictComparison({
       toAssetId: taid,
       touchesHiddenAsset: touchesHidden,
       hasAssetMeta: true,
+      relatedAssetIds: relatedAssetIds,
     );
   }
 
@@ -4672,7 +4709,7 @@ SyncConflictComparison computeSyncConflictComparison({
   final remoteAssetById = <int, Map<String, Object?>>{
     for (final a in remoteAssets) _asInt(a['id'], noRef): a,
   };
-  final remoteDepositByDedRecId = buildDepositHostByDedRecordId(remoteAssets);
+  final remoteDepositByDedRecId = buildDepositHostsByDedRecordId(remoteAssets);
 
   final remoteById = _indexTableRows('record', remoteRecords);
 

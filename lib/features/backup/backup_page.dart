@@ -120,7 +120,8 @@ class _CloudSyncConflictComparisonDialogState
     if (!bill.hasAssetMeta) return true;
     return (bill.assetId > 0 && maskedAssetIds.contains(bill.assetId)) ||
         (bill.fromAssetId > 0 && maskedAssetIds.contains(bill.fromAssetId)) ||
-        (bill.toAssetId > 0 && maskedAssetIds.contains(bill.toAssetId));
+        (bill.toAssetId > 0 && maskedAssetIds.contains(bill.toAssetId)) ||
+        bill.relatedAssetIds.any((id) => id > 0 && maskedAssetIds.contains(id));
   }
 
   static String _formatSampleBill(

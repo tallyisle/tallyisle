@@ -1441,14 +1441,16 @@ DataHealthReport evaluateDataHealth({
                 expRec.type != RecordType.reimbursable) ||
             expRec.assetId != noRef ||
             expRec.fromAssetId != noRef ||
-            expRec.toAssetId != noRef) {
+            expRec.toAssetId != noRef ||
+            (expRec.discountMinor != null &&
+                expRec.discountMinor! > BigInt.zero)) {
           issues.add(
             DataHealthIssue(
               kind: DataHealthIssueKind.brokenRelationLink,
               severity: DataHealthSeverity.error,
               title: '押金项目「${asset.name}」转支出账单关联异常',
               description:
-                  'asset(id=${asset.id}).loan_info.ded_list 指向的账单 ${live.recordId} 须为无关联账户的支出或报销垫付（当前 type=${expRec.type}, asset_id=${expRec.assetId}, from_asset_id=${expRec.fromAssetId}, to_asset_id=${expRec.toAssetId}）。',
+                  'asset(id=${asset.id}).loan_info.ded_list 指向的账单 ${live.recordId} 须为无关联账户且无优惠的支出或报销垫付（当前 type=${expRec.type}, asset_id=${expRec.assetId}, from_asset_id=${expRec.fromAssetId}, to_asset_id=${expRec.toAssetId}, discount_minor=${expRec.discountMinor ?? BigInt.zero}）。',
               repairable: false,
               assetId: asset.id,
               recordId: live.recordId,
@@ -1485,9 +1487,27 @@ DataHealthReport evaluateDataHealth({
         }
       }
 
-      final effectiveInputLoanInfo = danglingExpenseEntries.isEmpty
-          ? currentLoanInfo
-          : currentLoanInfo.copyWith(expenseEntries: liveExpenseEntries);
+      LoanInfo effectiveInputLoanInfo = currentLoanInfo;
+      if (danglingExpenseEntries.isNotEmpty) {
+        final danglingIds = <String>{
+          for (final d in danglingExpenseEntries) d.recordId,
+        };
+        final curDedRid = currentLoanInfo.deductionRecordId;
+        if (curDedRid != null && !recordsById.containsKey(curDedRid)) {
+          danglingIds.add(curDedRid);
+        }
+        final stripped = stripDeletedDeductionRecordsDetailed(
+          asset.loanInfo,
+          danglingIds,
+          liveRecordTimesById: <String, int>{
+            if (curDedRid != null && recordsById.containsKey(curDedRid))
+              curDedRid: recordsById[curDedRid]!.recordTime,
+          },
+        );
+        effectiveInputLoanInfo = stripped != null
+            ? LoanInfo.parse(stripped.encodedLoanInfo)
+            : currentLoanInfo.copyWith(expenseEntries: liveExpenseEntries);
+      }
 
       final recomputed = recomputeDebtPrincipal(
         debtSubType: asset.subType,
@@ -1502,48 +1522,97 @@ DataHealthReport evaluateDataHealth({
 
       final balanceDrifted = asset.balanceMinor != recomputed.balanceMinor;
       final statusDrifted = asset.status != recomputed.status;
+      final origDedRid = currentLoanInfo.deductionRecordId;
       final rawDedRid = recomputed.loanInfo.deductionRecordId;
+      final origDedMissing =
+          origDedRid != null && !recordsById.containsKey(origDedRid);
       final hasDanglingDeduction =
-          danglingExpenseEntries.isNotEmpty ||
-          (rawDedRid != null && !recordsById.containsKey(rawDedRid));
+          danglingExpenseEntries.isNotEmpty || origDedMissing;
       final sanitizedLoanInfo =
           (rawDedRid != null && !recordsById.containsKey(rawDedRid))
           ? recomputed.loanInfo.copyWith(clearDeduction: true)
           : recomputed.loanInfo;
-      if (rawDedRid != null && !recordsById.containsKey(rawDedRid)) {
+      if (origDedMissing) {
         issues.add(
           DataHealthIssue(
             kind: DataHealthIssueKind.brokenRelationLink,
             severity: DataHealthSeverity.warning,
             title: '押金项目「${asset.name}」扣损支出账单断链',
             description:
-                'asset(id=${asset.id}).loan_info.ded_rid 指向不存在的支出账单 $rawDedRid，安全修复将清理该失效关联。',
+                'asset(id=${asset.id}).loan_info.ded_rid 指向不存在的支出账单 $origDedRid，安全修复将清理该失效关联。',
             repairable: canRepair,
             assetId: asset.id,
-            recordId: rawDedRid,
+            recordId: origDedRid,
             currency: curr,
           ),
         );
       } else if (rawDedRid != null) {
         final dedRec = recordsById[rawDedRid]!;
-        if ((dedRec.type != RecordType.expense &&
-                dedRec.type != RecordType.reimbursable) ||
-            dedRec.assetId != noRef ||
-            dedRec.fromAssetId != noRef ||
-            dedRec.toAssetId != noRef) {
+        final dedOwners =
+            depositAssetIdsByDeductionRecordId[rawDedRid] ?? const <int>[];
+        if (dedOwners.length > 1) {
           issues.add(
             DataHealthIssue(
               kind: DataHealthIssueKind.brokenRelationLink,
               severity: DataHealthSeverity.error,
-              title: '押金项目「${asset.name}」扣损支出账单关联异常',
+              title: '押金项目「${asset.name}」扣损支出账单被重复绑定',
               description:
-                  'asset(id=${asset.id}).loan_info.ded_rid 指向的账单 $rawDedRid 须为无关联账户的支出或报销垫付（当前 type=${dedRec.type}, asset_id=${dedRec.assetId}, from_asset_id=${dedRec.fromAssetId}, to_asset_id=${dedRec.toAssetId}），请重新开启该押金后再结算。',
+                  '账单 $rawDedRid 被多个押金项目（asset ids=${dedOwners.join(",")}）同时引用。',
               repairable: false,
               assetId: asset.id,
               recordId: rawDedRid,
               currency: curr,
             ),
           );
+        }
+        if ((dedRec.type != RecordType.expense &&
+                dedRec.type != RecordType.reimbursable) ||
+            dedRec.assetId != noRef ||
+            dedRec.fromAssetId != noRef ||
+            dedRec.toAssetId != noRef ||
+            (dedRec.discountMinor != null &&
+                dedRec.discountMinor! > BigInt.zero)) {
+          issues.add(
+            DataHealthIssue(
+              kind: DataHealthIssueKind.brokenRelationLink,
+              severity: DataHealthSeverity.error,
+              title: '押金项目「${asset.name}」扣损支出账单关联异常',
+              description:
+                  'asset(id=${asset.id}).loan_info.ded_rid 指向的账单 $rawDedRid 须为无关联账户且无优惠的支出或报销垫付（当前 type=${dedRec.type}, asset_id=${dedRec.assetId}, from_asset_id=${dedRec.fromAssetId}, to_asset_id=${dedRec.toAssetId}, discount_minor=${dedRec.discountMinor ?? BigInt.zero}），请重新开启该押金后再结算。',
+              repairable: false,
+              assetId: asset.id,
+              recordId: rawDedRid,
+              currency: curr,
+            ),
+          );
+        } else if (sanitizedLoanInfo.isDeposit &&
+            sanitizedLoanInfo.deductionMinor != null) {
+          final dedCurr = parsedCurrencyByRecordId[rawDedRid];
+          final BigInt? actualDedSourceMinor =
+              (dedCurr != null &&
+                  dedCurr.isValid &&
+                  normalizeCurrency(dedCurr.sourceCode) == curr)
+              ? dedCurr.sourceGross
+              : (curr == effectiveRates.base ? dedRec.moneyMinor : null);
+          if (actualDedSourceMinor == null ||
+              actualDedSourceMinor != sanitizedLoanInfo.deductionMinor) {
+            issues.add(
+              DataHealthIssue(
+                kind: DataHealthIssueKind.debtPrincipalDrift,
+                severity: DataHealthSeverity.warning,
+                title: '押金项目「${asset.name}」扣损金额与账单不一致',
+                description:
+                    'ded_m 记录扣损金额 ${_fmtMoney(sanitizedLoanInfo.deductionMinor!, curr)}，'
+                    '关联账单 $rawDedRid 实际原币金额为 ${actualDedSourceMinor == null ? "缺失外币快照" : _fmtMoney(actualDedSourceMinor, curr)}，请重新开启该押金后再结算。',
+                repairable: false,
+                assetId: asset.id,
+                recordId: rawDedRid,
+                cachedMinor: sanitizedLoanInfo.deductionMinor,
+                expectedMinor: actualDedSourceMinor,
+                currency: curr,
+              ),
+            );
+          }
         }
         if (sanitizedLoanInfo.isDeposit &&
             recomputed.status == AssetStatus.settled &&

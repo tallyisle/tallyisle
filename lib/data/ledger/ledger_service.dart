@@ -325,10 +325,22 @@ final class LedgerService {
                 : old.moneyMinor);
         final bool sameDeductionAmount;
         if (newDedSnap != null && newDedSnap.isValid) {
+          final snapAc =
+              normalizeCurrency(newDedSnap.assetCode) ?? baseCurrency;
+          final snapBc = normalizeCurrency(newDedSnap.baseCode) ?? baseCurrency;
           sameDeductionAmount =
               normalizeCurrency(newDedSnap.sourceCode) ==
                   depositDeductionHost.debtCurrency &&
-              newDedSnap.sourceGross == expectedDedSourceMinor;
+              newDedSnap.sourceGross == expectedDedSourceMinor &&
+              snapAc == baseCurrency &&
+              snapBc == baseCurrency &&
+              draft.money.storageMinor == old.moneyMinor &&
+              (newDedSnap.assetNet == null ||
+                  newDedSnap.assetNet == old.moneyMinor) &&
+              (newDedSnap.baseAmount == null ||
+                  newDedSnap.baseAmount == old.moneyMinor) &&
+              newDedSnap.assetDiscount == null &&
+              newDedSnap.baseDiscount == null;
         } else if (depositDeductionHost.debtCurrency != baseCurrency &&
             oldDedSnap != null &&
             oldDedSnap.isValid) {
@@ -3208,11 +3220,37 @@ Future<void> stripAndRecomputeDepositDeductionLinks(
   final debtAssets = await (db.select(
     db.assets,
   )..where((t) => t.type.equals(AssetType.debt))).get();
+  final candidateSurvivingFinalRids = <String>{};
+  for (final debt in debtAssets) {
+    final raw = debt.loanInfo;
+    if (raw == null || raw.trim().isEmpty) continue;
+    try {
+      final info = LoanInfo.parse(raw);
+      final dedRid = info.deductionRecordId;
+      if (dedRid != null && !deletedRecordIds.contains(dedRid)) {
+        candidateSurvivingFinalRids.add(dedRid);
+      }
+    } on Failure {
+      continue;
+    }
+  }
+  final liveRecordTimesById = <String, int>{};
+  if (candidateSurvivingFinalRids.isNotEmpty) {
+    final rows =
+        await (db.select(db.records)..where(
+              (t) => t.recordId.isIn(candidateSurvivingFinalRids.toList()),
+            ))
+            .get();
+    for (final r in rows) {
+      liveRecordTimesById[r.recordId] = r.recordTime;
+    }
+  }
   RateTable? cachedRates;
   for (final debt in debtAssets) {
     final stripped = stripDeletedDeductionRecordsDetailed(
       debt.loanInfo,
       deletedRecordIds,
+      liveRecordTimesById: liveRecordTimesById,
     );
     if (stripped == null) continue;
     if (!stripped.strippedFromExpenseList) {

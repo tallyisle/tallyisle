@@ -3005,6 +3005,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
 
         if (!mounted) return;
         if (stayAndReset) {
+          _cleanupSessionStagedImages(canReadProviders: true);
           final refreshedAssets = await LedgerQueries(db).getAssets();
           final refreshedAssetBooks = await db.select(db.assetBooks).get();
           final refreshedBindings = _buildAssetBookBindings(
@@ -3035,11 +3036,22 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
             convertedEdited = false;
             _preservingLoadedConversion = false;
             discount.clear();
+            fee.clear();
+            feeFromTarget = false;
             remark.clear();
+            selectedTagIds.clear();
+            excludeBudget = false;
+            _userTouchedExcludeBudget = false;
+            excludeExIn = false;
             _quickTargetName.clear();
             _quickEndDate = null;
             _quickSelectedDebtId = noRef;
             sourceCurrency = null;
+            imageNames = const <String>[];
+            _sessionStagedImageNames.clear();
+            location = null;
+            _attachmentsExpanded = false;
+            _remarksShowAllScope = false;
             _userTouchedAsset = initialAssetStillEligible;
             if (initialAssetStillEligible) {
               assetId =
@@ -3072,6 +3084,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           return;
         }
 
+        _cleanupSessionStagedImages(canReadProviders: true);
         _closeEditor(quickSavedId);
         return;
       }
@@ -5473,17 +5486,18 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         nextType != kQuickEditorTypeDeposit) {
       if (_quickTargetNameFocus.hasFocus) _quickTargetNameFocus.unfocus();
     }
+    final prevType = type;
     setState(() {
       type = nextType;
       if (markUserTouchedType) {
         _userTouchedType = true;
       }
       _userTouchedCategory = false;
-      if (nextType != RecordType.expense &&
-          nextType != RecordType.income &&
-          nextType != RecordType.transfer &&
-          !(nextType == kQuickEditorTypeDebt &&
-              _quickDebtAction == _QuickDebtAction.repay)) {
+      if (prevType == kQuickEditorTypeDebt ||
+          nextType == kQuickEditorTypeDebt ||
+          (nextType != RecordType.expense &&
+              nextType != RecordType.income &&
+              nextType != RecordType.transfer)) {
         discount.clear();
       }
       if (nextType == RecordType.transfer) {

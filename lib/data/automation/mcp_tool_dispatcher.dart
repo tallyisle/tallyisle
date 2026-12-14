@@ -1403,8 +1403,10 @@ final class McpToolDispatcher {
     }
     final allAssets = await _queries.getAssets();
     final assetById = <int, Asset>{for (final a in allAssets) a.id: a};
-    final hostId = _depositDeductionHostAssetId(rec.recordId, assetById);
-    if (hostId != noRef && assetById[hostId]?.status == AssetStatus.hidden) {
+    if (_depositDeductionHostAssetIds(
+      rec.recordId,
+      assetById,
+    ).any((hostId) => assetById[hostId]?.status == AssetStatus.hidden)) {
       return true;
     }
     final rawRel = rec.relInfo;
@@ -1416,9 +1418,10 @@ final class McpToolDispatcher {
           rel.reimbursements?.originId,
         ]) {
           if (oid == null || oid.trim().isEmpty) continue;
-          final originHostId = _depositDeductionHostAssetId(oid, assetById);
-          if (originHostId != noRef &&
-              assetById[originHostId]?.status == AssetStatus.hidden) {
+          if (_depositDeductionHostAssetIds(oid, assetById).any(
+            (originHostId) =>
+                assetById[originHostId]?.status == AssetStatus.hidden,
+          )) {
             return true;
           }
         }
@@ -1557,9 +1560,10 @@ final class McpToolDispatcher {
                 assetById[r.toAssetId]?.status == AssetStatus.hidden)) {
           return true;
         }
-        final hostId = _depositDeductionHostAssetId(r.recordId, assetById);
-        if (hostId != noRef &&
-            assetById[hostId]?.status == AssetStatus.hidden) {
+        if (_depositDeductionHostAssetIds(
+          r.recordId,
+          assetById,
+        ).any((hostId) => assetById[hostId]?.status == AssetStatus.hidden)) {
           return true;
         }
         final rawRel = r.relInfo;
@@ -1571,9 +1575,10 @@ final class McpToolDispatcher {
               rel.reimbursements?.originId,
             ]) {
               if (oid == null || oid.trim().isEmpty) continue;
-              final originHostId = _depositDeductionHostAssetId(oid, assetById);
-              if (originHostId != noRef &&
-                  assetById[originHostId]?.status == AssetStatus.hidden) {
+              if (_depositDeductionHostAssetIds(oid, assetById).any(
+                (originHostId) =>
+                    assetById[originHostId]?.status == AssetStatus.hidden,
+              )) {
                 return true;
               }
             }
@@ -4672,7 +4677,7 @@ final class McpToolDispatcher {
       record.assetId,
       record.fromAssetId,
       record.toAssetId,
-      _depositDeductionHostAssetId(record.recordId, assetById),
+      ..._depositDeductionHostAssetIds(record.recordId, assetById),
     };
 
     final rel = RecordRelations.parse(record.relInfo);
@@ -4701,7 +4706,9 @@ final class McpToolDispatcher {
         rel.reimbursements!.originId!.trim(),
     };
     for (final originId in originIds) {
-      referencedAssetIds.add(_depositDeductionHostAssetId(originId, assetById));
+      referencedAssetIds.addAll(
+        _depositDeductionHostAssetIds(originId, assetById),
+      );
       final origin = await _queries.getRecord(originId);
       if (origin != null) {
         referencedAssetIds
@@ -7049,25 +7056,26 @@ final class McpToolDispatcher {
     }
   }
 
-  int _depositDeductionHostAssetId(
+  List<int> _depositDeductionHostAssetIds(
     String recordId,
     Map<int, Asset>? assetById,
   ) {
     final trimmed = recordId.trim();
-    if (assetById == null || trimmed.isEmpty) return noRef;
+    if (assetById == null || trimmed.isEmpty) return const <int>[];
+    final hostIds = <int>[];
     for (final a in assetById.values) {
       if (a.type != AssetType.debt) continue;
       final raw = a.loanInfo;
       if (raw == null || raw.isEmpty) continue;
       try {
         if (LoanInfo.parse(raw).referencesDeductionRecord(trimmed)) {
-          return a.id;
+          hostIds.add(a.id);
         }
       } on Failure {
         continue;
       }
     }
-    return noRef;
+    return hostIds;
   }
 
   bool _isRecordMoneyMasked(
@@ -7095,7 +7103,10 @@ final class McpToolDispatcher {
       return true;
     }
     if (assetById != null) {
-      if (isMaskedAsset(_depositDeductionHostAssetId(r.recordId, assetById))) {
+      if (_depositDeductionHostAssetIds(
+        r.recordId,
+        assetById,
+      ).any(isMaskedAsset)) {
         return true;
       }
       final rawRel = r.relInfo;
@@ -7104,16 +7115,18 @@ final class McpToolDispatcher {
           final rel = RecordRelations.parse(rawRel);
           final rfOrigin = rel.refunds?.originId;
           if (rfOrigin != null &&
-              isMaskedAsset(
-                _depositDeductionHostAssetId(rfOrigin, assetById),
-              )) {
+              _depositDeductionHostAssetIds(
+                rfOrigin,
+                assetById,
+              ).any(isMaskedAsset)) {
             return true;
           }
           final riOrigin = rel.reimbursements?.originId;
           if (riOrigin != null &&
-              isMaskedAsset(
-                _depositDeductionHostAssetId(riOrigin, assetById),
-              )) {
+              _depositDeductionHostAssetIds(
+                riOrigin,
+                assetById,
+              ).any(isMaskedAsset)) {
             return true;
           }
         } on Failure {

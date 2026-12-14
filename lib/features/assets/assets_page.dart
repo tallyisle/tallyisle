@@ -2630,7 +2630,9 @@ class _DesktopAssetTileState extends State<_DesktopAssetTile> {
                       const SizedBox(width: 4),
                       IconButton(
                         key: Key('manage-edit-asset-${asset.id}'),
-                        tooltip: isDebt ? '编辑借贷项目' : '编辑账户',
+                        tooltip: isDebt
+                            ? (_isDepositAsset(asset) ? '编辑押金项目' : '编辑借贷项目')
+                            : '编辑账户',
                         visualDensity: VisualDensity.compact,
                         constraints: const BoxConstraints.tightFor(
                           width: 32,
