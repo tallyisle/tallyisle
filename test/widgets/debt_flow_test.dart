@@ -14,10 +14,13 @@ import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/debt/debt_service.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/data/settings/app_settings_service.dart';
+import 'package:tallyisle/data/tools/batch_record_service.dart';
 import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/asset_overview.dart'
     show AssetListDisplayPrefs;
+import 'package:tallyisle/domain/rules/asset_trend.dart'
+    show AssetTrendFilter, kAssetTrendDepositCategoryCode;
 import 'package:tallyisle/features/assets/archived_assets_sheet.dart';
 import 'package:tallyisle/features/assets/asset_detail_page.dart';
 import 'package:tallyisle/features/assets/assets_page.dart';
@@ -26,6 +29,7 @@ import 'package:tallyisle/features/common/catalog_icons.dart';
 import 'package:tallyisle/features/common/tally_account_picker.dart';
 import 'package:tallyisle/features/common/tally_card.dart';
 import 'package:tallyisle/features/common/tally_form_fields.dart';
+import 'package:tallyisle/features/common/tally_sheet_or_dialog.dart';
 import 'package:tallyisle/features/debt/debt_detail_page.dart';
 import 'package:tallyisle/features/debt/debt_editor_page.dart';
 import 'package:tallyisle/features/debt/debt_page.dart';
@@ -33,6 +37,8 @@ import 'package:tallyisle/features/debt/debt_providers.dart';
 import 'package:tallyisle/features/records/record_detail_page.dart';
 import 'package:tallyisle/features/records/record_editor_page.dart';
 import 'package:tallyisle/features/records/record_labels.dart';
+import 'package:tallyisle/features/stats/asset_trend_page.dart';
+import 'package:tallyisle/features/stats/asset_trend_providers.dart';
 import 'package:tallyisle/platform/files.dart';
 
 final Uint8List _tinyValidPng = Uint8List.fromList(<int>[
@@ -3121,6 +3127,417 @@ void main() {
         )..where((t) => t.recordId.isIn([convRec1, convRec2]))).get(),
         isEmpty,
       );
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await closeDb();
+    },
+  );
+
+  testWidgets(
+    'Reviewer regressions: AssetDetailPage deposit settle guard, hidden-status deposit reopen guard, quick-deposit *** auto-prefill clearing, and USD/CNY/HKD BatchEdit -> Recon + AssetTrend parity',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      var dbClosed = false;
+      Future<void> closeDb() async {
+        if (dbClosed) return;
+        dbClosed = true;
+        await db.close();
+      }
+
+      addTearDown(closeDb);
+
+      final ledger = LedgerService(db);
+      final debtSvc = DebtService(db);
+      final currencySvc = CurrencyService(db);
+      final batchSvc = BatchRecordService(db);
+      final settingsSvc = AppSettingsService(db);
+
+      await currencySvc.saveCurrency(
+        commandId: 'rev-rate-usd',
+        code: 'USD',
+        name: '美元',
+        symbol: r'$',
+        price: '7.2000',
+      );
+      await currencySvc.saveCurrency(
+        commandId: 'rev-rate-hkd',
+        code: 'HKD',
+        name: '港币',
+        symbol: r'HK$',
+        price: '0.9200',
+      );
+
+      final cnyBankId = await ledger.createAsset(
+        commandId: 'rev-cny-bank',
+        name: '招行人民币卡',
+        initial: Money.parse('50000.00'),
+      );
+      final hkdBankId = await ledger.createAsset(
+        commandId: 'rev-hkd-bank',
+        name: '中银港币户',
+        currency: 'HKD',
+        initial: Money.parse('30000.00', currency: 'HKD'),
+      );
+      final expCat = (await db.select(db.recordCategories).get()).firstWhere(
+        (c) => c.type == RecordType.expense && !c.isHide,
+      );
+
+      // 1) Active deposit on `AssetDetailPage`: '标记为已结清' must show manual-settle guard (and mask as *** when hidden)!
+      final guardDepId = await debtSvc.createDebt(
+        commandId: 'rev-guard-dep',
+        subType: AssetType.debtLend,
+        name: '车位押金',
+        principal: Money.parse('600.00'),
+        bookId: 1,
+        startDate: DateTime(2026, 2, 1, 9, 0).millisecondsSinceEpoch,
+        fundingAssetId: cnyBankId,
+        isDeposit: true,
+      );
+      await saveAssetListDisplayPrefs(
+        db,
+        AssetListDisplayPrefs(hiddenAmountAssetIds: <int>{guardDepId}),
+      );
+
+      await tester.pumpWidget(
+        buildApp(AssetDetailPage(assetId: guardDepId), db),
+      );
+      await settle(tester);
+
+      await tester.tap(find.byKey(const Key('asset-menu')));
+      await settle(tester);
+      await tester.tap(find.text('标记为已结清'));
+      await settle(tester);
+
+      expect(find.text('手动结清“车位押金”？'), findsOneWidget);
+      expect(find.textContaining('当前仍有待退押金 ***'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(TallyModalScaffold),
+          matching: find.textContaining('600.00'),
+        ),
+        findsNothing,
+      );
+      await tester.tap(find.text('取消').last);
+      await settle(tester);
+      expect(
+        (await (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(guardDepId))).getSingle()).status,
+        AssetStatus.active,
+      );
+
+      await tester.tap(find.byKey(const Key('asset-menu')));
+      await settle(tester);
+      await tester.tap(find.text('标记为已结清'));
+      await settle(tester);
+      await tester.tap(
+        find.byKey(const Key('confirm_force_settle_deposit_button')),
+      );
+      await settle(tester);
+      expect(
+        (await (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(guardDepId))).getSingle()).status,
+        AssetStatus.settled,
+      );
+
+      // 2) Legacy/synced `status == AssetStatus.hidden` deposit with surviving `ded_rid` must ask confirmation on
+      //    `ArchivedAssetsSheet` ('已隐藏' tab '恢复'), preserving `ded_rid` on Cancel and withdrawing on Confirm!
+      final hiddenDepId = await debtSvc.createDebt(
+        commandId: 'rev-hidden-dep',
+        subType: AssetType.debtLend,
+        name: '历史归档押金',
+        principal: Money.parse('400.00'),
+        bookId: 1,
+        startDate: DateTime(2026, 2, 5, 10, 0).millisecondsSinceEpoch,
+        fundingAssetId: cnyBankId,
+        isDeposit: true,
+      );
+      final hiddenDedId = await debtSvc.settleDeposit(
+        commandId: 'rev-hidden-dep-settle',
+        debtId: hiddenDepId,
+        refundPrincipal: Money.parse('250.00'),
+        operateDate: DateTime(2026, 2, 10, 10, 0).millisecondsSinceEpoch,
+        bookId: 1,
+        fundingAssetId: cnyBankId,
+        recordDiffAsExpense: true,
+        expenseCategoryId: expCat.id,
+      );
+      await (db.update(db.assets)..where((t) => t.id.equals(hiddenDepId)))
+          .write(const AssetsCompanion(status: Value(AssetStatus.hidden)));
+
+      await tester.pumpWidget(
+        buildApp(const ArchivedAssetsSheet(hiddenAmounts: false), db),
+      );
+      await settle(tester);
+      await tester.tap(find.byKey(Key('restore-archived-asset-$hiddenDepId')));
+      await settle(tester);
+      expect(find.text('恢复押金“历史归档押金”？'), findsOneWidget);
+      await tester.tap(find.text('取消').last);
+      await settle(tester);
+      expect(
+        (await (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(hiddenDepId))).getSingle()).status,
+        AssetStatus.hidden,
+      );
+      expect(
+        await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(hiddenDedId))).getSingleOrNull(),
+        isNotNull,
+      );
+
+      await tester.tap(find.byKey(Key('restore-archived-asset-$hiddenDepId')));
+      await settle(tester);
+      expect(find.text('恢复押金“历史归档押金”？'), findsOneWidget);
+      await tester.tap(find.text('确认恢复'));
+      await settle(tester);
+      expect(
+        (await (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(hiddenDepId))).getSingle()).status,
+        AssetStatus.active,
+      );
+      expect(
+        await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(hiddenDedId))).getSingleOrNull(),
+        isNull,
+      );
+
+      // 3) `RecordEditorPage` quick-deposit refund: switching from unmasked deposit to masked deposit clears untouched
+      //    auto-prefill, and live privacy activation clears untouched auto-prefill immediately!
+      // Create `maskedDepId` FIRST and `unmaskedDepId` SECOND (`nextSort = min - 1`) so `unmaskedDepId` is `activeDeposits.first`!
+      final maskedDepId = await debtSvc.createDebt(
+        commandId: 'rev-qdep-masked',
+        subType: AssetType.debtLend,
+        name: '隐私会所押金',
+        principal: Money.parse('888.00'),
+        bookId: 1,
+        startDate: DateTime(2026, 2, 11, 10, 0).millisecondsSinceEpoch,
+        isDeposit: true,
+      );
+      final unmaskedDepId = await debtSvc.createDebt(
+        commandId: 'rev-qdep-open',
+        subType: AssetType.debtLend,
+        name: '公开单车押金',
+        principal: Money.parse('199.00'),
+        bookId: 1,
+        startDate: DateTime(2026, 2, 12, 10, 0).millisecondsSinceEpoch,
+        isDeposit: true,
+      );
+      await saveAssetListDisplayPrefs(
+        db,
+        AssetListDisplayPrefs(hiddenAmountAssetIds: <int>{maskedDepId}),
+      );
+
+      await tester.pumpWidget(
+        buildApp(
+          const RecordEditorPage(initialType: kQuickEditorTypeDeposit),
+          db,
+        ),
+      );
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('quick_deposit_seg_refund')));
+      await settle(tester);
+      // First active deposit (`unmaskedDepId` 199.00, newest sort) is auto-prefilled:
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('amount')))
+            .controller!
+            .text,
+        '199.00',
+      );
+
+      // Switch target selector directly to `maskedDepId` (`***`) WITHOUT clearing keypad -> untouched '199.00' must clear!
+      await tester.tap(find.byKey(const Key('quick_deposit_target_selector')));
+      await settle(tester);
+      await tester.tap(find.text('隐私会所押金').last);
+      await settle(tester);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('amount')))
+            .controller!
+            .text,
+        isEmpty,
+      );
+      expect(find.textContaining('199.00'), findsNothing);
+      expect(find.textContaining('888.00'), findsNothing);
+
+      // Switch back to `unmaskedDepId` -> '199.00' auto-prefills; now activate global `hideAssetMoney` -> clears live!
+      await tester.tap(find.byKey(const Key('quick_deposit_target_selector')));
+      await settle(tester);
+      await tester.tap(find.text('公开单车押金').last);
+      await settle(tester);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('amount')))
+            .controller!
+            .text,
+        '199.00',
+      );
+
+      final curSettings = await settingsSvc.getSettings();
+      await settingsSvc.saveSettings(
+        commandId: 'rev-global-hide-on',
+        settings: curSettings.copyWith(hideAssetMoney: true),
+      );
+      await settle(tester);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('amount')))
+            .controller!
+            .text,
+        isEmpty,
+      );
+      expect(find.textContaining('199.00'), findsNothing);
+      await settingsSvc.saveSettings(
+        commandId: 'rev-global-hide-off',
+        settings: curSettings.copyWith(hideAssetMoney: false),
+      );
+      await saveAssetListDisplayPrefs(db, AssetListDisplayPrefs.defaults);
+
+      // 4) Multi-currency `USD` deposit funded via `CNY` + `HKD`, two `ded_list` conversions shifted across month
+      //    boundaries via `BatchRecordService.batchEdit(shiftToDate)`, verified simultaneously on `/assets/<usdDepId>`
+      //    (`对账模式`) and `/stats/trend` (`押金` built-in category)!
+      // Close other active deposits first so `押金` category isolates `usdDepId`.
+      await debtSvc.settleDebt(
+        commandId: 'rev-close-hidden',
+        debtId: hiddenDepId,
+      );
+      await debtSvc.settleDebt(
+        commandId: 'rev-close-open',
+        debtId: unmaskedDepId,
+      );
+      await debtSvc.settleDebt(
+        commandId: 'rev-close-masked',
+        debtId: maskedDepId,
+      );
+
+      final usdDepId = await debtSvc.createDebt(
+        commandId: 'rev-usd-dep',
+        subType: AssetType.debtLend,
+        name: '海外公寓押金',
+        principal: Money.parse('600.00', currency: 'USD'),
+        currency: 'USD',
+        bookId: 1,
+        startDate: DateTime(2026, 1, 10, 10, 0).millisecondsSinceEpoch,
+        fundingAssetId: cnyBankId,
+        fundingAmount: Money.parse('4320.00', currency: 'CNY'),
+        isDeposit: true,
+      );
+      await debtSvc.addPrincipal(
+        commandId: 'rev-usd-dep-add',
+        debtId: usdDepId,
+        amount: Money.parse('400.00', currency: 'USD'),
+        operateDate: DateTime(2026, 2, 5, 11, 0).millisecondsSinceEpoch,
+        bookId: 1,
+        fundingAssetId: hkdBankId,
+        fundingAmount: Money.parse('3130.43', currency: 'HKD'),
+      );
+      // Initially create both conversions in April (`$150` + `$250`), then batch-shift `$150` back to Feb and `$250` to Mar!
+      final usdConv1 = await debtSvc.convertDepositToExpense(
+        commandId: 'rev-usd-conv-150',
+        debtId: usdDepId,
+        amount: Money.parse('150.00', currency: 'USD'),
+        operateDate: DateTime(2026, 4, 2, 12, 0).millisecondsSinceEpoch,
+        bookId: 1,
+        expenseCategoryId: expCat.id,
+      );
+      final usdConv2 = await debtSvc.convertDepositToExpense(
+        commandId: 'rev-usd-conv-250',
+        debtId: usdDepId,
+        amount: Money.parse('250.00', currency: 'USD'),
+        operateDate: DateTime(2026, 4, 8, 12, 0).millisecondsSinceEpoch,
+        bookId: 1,
+        expenseCategoryId: expCat.id,
+      );
+      await batchSvc.batchEdit(
+        commandId: 'rev-shift-usd-conv1-feb',
+        recordIds: [usdConv1],
+        patch: BatchEditPatch(shiftToDate: DateTime(2026, 2, 20)),
+      );
+      await batchSvc.batchEdit(
+        commandId: 'rev-shift-usd-conv2-mar',
+        recordIds: [usdConv2],
+        patch: BatchEditPatch(shiftToDate: DateTime(2026, 3, 15)),
+      );
+      // Partial refund `$100` in April -> remaining `$500.00` (`1000 - 150 - 250 - 100 = 500.00 USD`).
+      await debtSvc.settleDeposit(
+        commandId: 'rev-usd-ref-100',
+        debtId: usdDepId,
+        refundPrincipal: Money.parse('100.00', currency: 'USD'),
+        operateDate: DateTime(2026, 4, 20, 15, 0).millisecondsSinceEpoch,
+        bookId: 1,
+        fundingAssetId: cnyBankId,
+        fundingRefundAmount: Money.parse('720.00', currency: 'CNY'),
+      );
+
+      // Inspect `/assets/<usdDepId>` in Reconciliation Mode:
+      // Jan 10 (+600) -> 600.00; Feb 5 (+400, before Feb 20 -150) -> 1000.00;
+      // Feb 20 (-150), Mar 15 (-250), Apr 20 (-100) -> 500.00 matching header 500.00!
+      await tester.pumpWidget(buildApp(AssetDetailPage(assetId: usdDepId), db));
+      await settle(tester);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('asset-detail-balance'))).data,
+        '500.00',
+      );
+      await tester.tap(find.byKey(const Key('reconciliation-switch')));
+      await settle(tester);
+      expect(find.text('剩余本金：600.00'), findsOneWidget);
+      expect(find.text('剩余本金：1000.00'), findsOneWidget);
+      expect(find.text('剩余本金：500.00'), findsOneWidget);
+
+      // Inspect `/stats/trend` under `押金` built-in category (`kAssetTrendDepositCategoryCode`, `@ 7.20 CNY/USD`):
+      // Jan: $600 = ¥4320.00; Feb: $600 + $400 - $150 = $850 = ¥6120.00;
+      // Mar: $850 - $250 = $600 = ¥4320.00; Apr: $600 - $100 = $500 = ¥3600.00!
+      late WidgetRef capturedRef;
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: MaterialApp(
+            home: Consumer(
+              builder: (context, ref, _) {
+                capturedRef = ref;
+                return const AssetTrendPage();
+              },
+            ),
+          ),
+        ),
+      );
+      await settle(tester);
+      capturedRef.read(trendSelectedYearProvider.notifier).setYear(2026);
+      capturedRef
+          .read(trendFilterProvider.notifier)
+          .setFilter(
+            const AssetTrendFilter.assetCategory(
+              kAssetTrendDepositCategoryCode,
+            ),
+          );
+      await settle(tester);
+
+      final depTrendRes = capturedRef.read(assetTrendResultProvider)!;
+      expect(depTrendRes.anchorMinor, BigInt.from(360000)); // $500 * 7.20
+      expect(
+        depTrendRes.chartPoints[0].balanceMinor,
+        BigInt.from(432000),
+      ); // Jan: $600 * 7.20
+      expect(
+        depTrendRes.chartPoints[1].balanceMinor,
+        BigInt.from(612000),
+      ); // Feb: $850 * 7.20
+      expect(
+        depTrendRes.chartPoints[2].balanceMinor,
+        BigInt.from(432000),
+      ); // Mar: $600 * 7.20
+      expect(
+        depTrendRes.chartPoints[3].balanceMinor,
+        BigInt.from(360000),
+      ); // Apr: $500 * 7.20
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);

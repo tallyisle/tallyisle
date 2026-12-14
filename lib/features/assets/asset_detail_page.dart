@@ -146,10 +146,15 @@ Future<bool> hasSurvivingDepositReopenDeductions(
   AppDatabase db,
   Asset asset,
 ) async {
-  if (asset.type != AssetType.debt || asset.subType != AssetType.debtLend) {
+  final fresh =
+      await (db.select(
+        db.assets,
+      )..where((t) => t.id.equals(asset.id))).getSingleOrNull() ??
+      asset;
+  if (fresh.type != AssetType.debt || fresh.subType != AssetType.debtLend) {
     return false;
   }
-  final info = _safeLoanInfo(asset.loanInfo);
+  final info = _safeLoanInfo(fresh.loanInfo);
   if (info == null || !info.isDeposit) return false;
   final Set<String> candidateIds;
   if (!info.manualSettled &&
@@ -1636,6 +1641,64 @@ class _AssetMenuState extends ConsumerState<_AssetMenu> {
             _Action.unsettle:
           final seq = _actionSeq++;
           if (a.type == AssetType.debt && action == _Action.settle) {
+            if (_isDepositDebtAsset(a) && a.balanceMinor > BigInt.zero) {
+              if (!mounted) return;
+              final choice = await showTallyAdaptiveSheetOrDialog<String>(
+                context: context,
+                maxDialogWidth: 420,
+                builder: (ctx) => Consumer(
+                  builder: (ctx, modalRef, _) {
+                    final hideDebt = watchIsAssetAmountHidden(modalRef, a.id);
+                    final remText = hideDebt
+                        ? '***'
+                        : formatMinor(a.balanceMinor);
+                    final theme = Theme.of(ctx);
+                    final cs = theme.colorScheme;
+                    return TallyModalScaffold(
+                      title: '手动结清“${a.name}”？',
+                      body: Text(
+                        '当前仍有待退押金 $remText。直接清零结清仅将待退余额归零，不会计入支出统计。\n\n'
+                        '若属于违约不退、定金抵尾款或押金抵扣消费，建议点击“去转为支出”。',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: cs.onSurfaceVariant,
+                          height: 1.45,
+                        ),
+                      ),
+                      actions: [
+                        TallySoftButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          child: const Text('取消'),
+                        ),
+                        TallySoftButton(
+                          key: const Key('confirm_force_settle_deposit_button'),
+                          onPressed: () => Navigator.pop(ctx, 'force_settle'),
+                          child: const Text('直接清零结清'),
+                        ),
+                        FilledButton(
+                          key: const Key('go_convert_deposit_expense_button'),
+                          onPressed: () => Navigator.pop(ctx, 'convert'),
+                          child: const Text('去转为支出'),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              );
+              if (!mounted || choice == null) return;
+              if (choice == 'convert') {
+                await _pushRouteOrModal(
+                  context,
+                  '/debts/${a.id}',
+                  () => DebtDetailPage(debtId: a.id),
+                  maxWidth: 680,
+                  maxHeight: 740,
+                  replaceIfPageCanPop: true,
+                  embeddedInPane: widget.embeddedInPane,
+                );
+                return;
+              }
+              if (choice != 'force_settle') return;
+            }
             final debtService = await ref.read(debtServiceProvider.future);
             await debtService.settleDebt(
               commandId: ids.forPayload(['settle-debt', a.id, seq]),

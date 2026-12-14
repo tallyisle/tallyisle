@@ -1855,6 +1855,101 @@ void main() {
         expect(postSettleInterest['borrow-1000'], y(1000));
         expect(postSettleInterest['repay-300'], y(700));
         expect(postSettleInterest['int-after'], BigInt.zero);
+
+        // 4) Backdated `settleDeposit` (`ded_rid` at 2002 before `add-500` at 3001, while wall-clock `sa` is 9000)
+        //    anchors `ded_m` at `deductionRecordTimesById[ded_rid]` so the newest row matches header `0.00`!
+        final backdatedSettleLoan = LoanInfo(
+          startDate: 1000,
+          isDeposit: true,
+          manualSettled: true,
+          settledSnapshotMinor: y(200),
+          settledAtMs: 9000,
+          deductionRecordId: 'ded-200',
+          deductionMinor: y(200),
+        ).encode();
+        final backdatedSettleBalances = computeReconciliationBalances(
+          currentBalance: BigInt.zero,
+          accountId: depId,
+          accountCurrency: 'CNY',
+          isDebtAccount: true,
+          loanInfo: backdatedSettleLoan,
+          deductionRecordTimesById: const {'ded-200': 2002},
+          records: [
+            ReconRecord(
+              id: 'add-500',
+              type: RecordType.lendOut,
+              moneyMinor: y(500),
+              recordTime: 3001,
+              fromAssetId: accountA,
+              toAssetId: depId,
+            ),
+            ReconRecord(
+              id: 'refund-800',
+              type: RecordType.collect,
+              moneyMinor: y(800),
+              recordTime: 2001,
+              fromAssetId: depId,
+              toAssetId: accountA,
+            ),
+            ReconRecord(
+              id: 'pay-500',
+              type: RecordType.lendOut,
+              moneyMinor: y(500),
+              recordTime: 1001,
+              fromAssetId: accountA,
+              toAssetId: depId,
+            ),
+          ],
+        );
+        expect(backdatedSettleBalances['pay-500'], y(500));
+        expect(backdatedSettleBalances['refund-800'], BigInt.zero);
+        expect(backdatedSettleBalances['add-500'], BigInt.zero);
+
+        // 5) Future-dated repayment (`3001`) + simultaneous `+2ms` interest (`3002`) settled today (`sa: 1500 < 3001`)
+        //    keeps remaining principal `700` on BOTH `repay-300` and `int-same-op` (never falsely zeroing `int-same-op`).
+        final futureDatedSettledToday = LoanInfo(
+          startDate: 1000,
+          manualSettled: true,
+          settledSnapshotMinor: y(700),
+          settledAtMs: 1500,
+        ).encode();
+        final futureDatedBalances = computeReconciliationBalances(
+          currentBalance: BigInt.zero,
+          accountId: 89,
+          accountCurrency: 'CNY',
+          isDebtAccount: true,
+          loanInfo: futureDatedSettledToday,
+          records: [
+            ReconRecord(
+              id: 'int-same-op',
+              type: RecordType.debtInterest,
+              subType: RecordDirection.expense,
+              moneyMinor: y(20),
+              recordTime: 3002,
+              fromAssetId: accountA,
+              toAssetId: 89,
+            ),
+            ReconRecord(
+              id: 'repay-300',
+              type: RecordType.repay,
+              moneyMinor: y(300),
+              recordTime: 3001,
+              fromAssetId: accountA,
+              toAssetId: 89,
+            ),
+            ReconRecord(
+              id: 'borrow-1000',
+              type: RecordType.borrowIn,
+              moneyMinor: y(1000),
+              recordTime: 1001,
+              fromAssetId: 89,
+              toAssetId: accountA,
+            ),
+          ],
+        );
+        expect(futureDatedBalances['borrow-1000'], y(1000));
+        expect(futureDatedBalances['repay-300'], y(700));
+        expect(futureDatedBalances['int-same-op'], y(700));
       },
     );
   });

@@ -38,7 +38,28 @@ String? _resolveJavaExecutable() {
   return null;
 }
 
-(File compilerJar, File stdlibJar, File androidJar)? _resolveJvmToolchain() {
+File? _findDirectAndroidJar(Directory platformsRoot) {
+  if (!platformsRoot.existsSync()) return null;
+  try {
+    final dirs =
+        platformsRoot
+            .listSync(followLinks: false)
+            .whereType<Directory>()
+            .toList()
+          ..sort((a, b) => b.path.compareTo(a.path));
+    for (final dir in dirs) {
+      final jar = File(p.join(dir.path, 'android.jar'));
+      if (jar.existsSync()) return jar;
+    }
+  } on FileSystemException {
+    return null;
+  }
+  return _findFirstMatchingFile(platformsRoot, (n) => n == 'android.jar');
+}
+
+(File compilerJar, File stdlibJar, File? coroutinesJar, File androidJar)?
+_resolveJvmToolchain() {
+  final stdlibRe = RegExp(r'^kotlin-stdlib-2\.\d+\.\d+\.jar$');
   final gradleRoots = <Directory>[
     if (Platform.environment['GRADLE_USER_HOME'] case final gh?
         when gh.isNotEmpty)
@@ -47,15 +68,74 @@ String? _resolveJavaExecutable() {
   ];
   File? compilerJar;
   File? stdlibJar;
+  File? coroutinesJar;
   for (final root in gradleRoots) {
+    final wrapperDists = Directory(p.join(root.path, 'wrapper', 'dists'));
+    if (wrapperDists.existsSync()) {
+      try {
+        for (final distDir
+            in wrapperDists
+                .listSync(followLinks: false)
+                .whereType<Directory>()) {
+          for (final hashDir
+              in distDir.listSync(followLinks: false).whereType<Directory>()) {
+            for (final gradleHome
+                in hashDir
+                    .listSync(followLinks: false)
+                    .whereType<Directory>()) {
+              final libDir = Directory(p.join(gradleHome.path, 'lib'));
+              if (!libDir.existsSync()) continue;
+              File? cJar;
+              File? sJar;
+              for (final f
+                  in libDir.listSync(followLinks: false).whereType<File>()) {
+                final name = p.basename(f.path);
+                if (cJar == null &&
+                    name.startsWith('kotlin-compiler-embeddable-2.') &&
+                    name.endsWith('.jar')) {
+                  cJar = f;
+                } else if (sJar == null && stdlibRe.hasMatch(name)) {
+                  sJar = f;
+                }
+              }
+              if (cJar != null && sJar != null) {
+                compilerJar = cJar;
+                stdlibJar = sJar;
+                break;
+              }
+            }
+            if (compilerJar != null && stdlibJar != null) break;
+          }
+          if (compilerJar != null && stdlibJar != null) break;
+        }
+      } on FileSystemException {
+        // Fall through to modules-2 / full scan.
+      }
+    }
+    if (compilerJar != null && stdlibJar != null) break;
+
+    final modulesRoot = Directory(
+      p.join(root.path, 'caches', 'modules-2', 'files-2.1'),
+    );
+    final kotlinModulesDir = Directory(
+      p.join(modulesRoot.path, 'org.jetbrains.kotlin'),
+    );
+    final kotlinxModulesDir = Directory(
+      p.join(modulesRoot.path, 'org.jetbrains.kotlinx'),
+    );
+    final searchRoot = kotlinModulesDir.existsSync() ? kotlinModulesDir : root;
     compilerJar ??= _findFirstMatchingFile(
-      root,
+      searchRoot,
       (n) =>
           n.startsWith('kotlin-compiler-embeddable-2.') && n.endsWith('.jar'),
     );
     stdlibJar ??= _findFirstMatchingFile(
-      root,
-      (n) => RegExp(r'^kotlin-stdlib-2\.\d+\.\d+\.jar$').hasMatch(n),
+      searchRoot,
+      (n) => stdlibRe.hasMatch(n),
+    );
+    coroutinesJar ??= _findFirstMatchingFile(
+      kotlinxModulesDir.existsSync() ? kotlinxModulesDir : root,
+      (n) => n.startsWith('kotlinx-coroutines-core-jvm-') && n.endsWith('.jar'),
     );
     if (compilerJar != null && stdlibJar != null) break;
   }
@@ -70,14 +150,14 @@ String? _resolveJavaExecutable() {
   ];
   File? androidJar;
   for (final root in androidRoots) {
-    androidJar ??= _findFirstMatchingFile(root, (n) => n == 'android.jar');
+    androidJar ??= _findDirectAndroidJar(root);
     if (androidJar != null) break;
   }
 
   if (compilerJar == null || stdlibJar == null || androidJar == null) {
     return null;
   }
-  return (compilerJar, stdlibJar, androidJar);
+  return (compilerJar, stdlibJar, coroutinesJar, androidJar);
 }
 
 void main() {
@@ -167,7 +247,7 @@ void main() {
         // Non-Android desktop CI runners without Android SDK skip bytecode execution cleanly.
         return;
       }
-      final (compilerJar, stdlibJar, androidJar) = toolchain;
+      final (compilerJar, stdlibJar, coroutinesJar, androidJar) = toolchain;
 
       final tmpDir = await Directory.systemTemp.createTemp('ti_jvm_parity_');
       addTearDown(() async {
@@ -627,6 +707,7 @@ $matrixKotlinLines        )
       final compilerVmCp = [
         compilerJar.path,
         stdlibJar.path,
+        if (coroutinesJar != null) coroutinesJar.path,
         p.join(compilerJar.parent.path, '*'),
       ].join(sep);
       final compileCp = [stdlibJar.path, androidJar.path].join(sep);
@@ -673,5 +754,6 @@ $matrixKotlinLines        )
       );
       expect('${runRes.stdout}', contains('ALL_JVM_ASSERTIONS_PASSED'));
     },
+    timeout: const Timeout(Duration(seconds: 120)),
   );
 }

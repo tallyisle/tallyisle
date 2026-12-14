@@ -43,6 +43,14 @@ ReconRecord reconRecordOf(LedgerRecord r) => ReconRecord(
   currency: RecordExtra.parse(r.extraInfo).currency,
 );
 
+/// Live `record_id -> record_time` map for deposit deduction / converted-expense
+/// bills referenced by debt/deposit [assetId].
+final depositDeductionRecordTimesProvider =
+    StreamProvider.family<Map<String, int>, int>((ref, assetId) async* {
+      final q = await ref.watch(assetFlowQueriesProvider.future);
+      yield* q.watchDepositDeductionRecordTimes(assetId);
+    });
+
 /// Balance immediately after each record for [assetId], computed backward
 /// from the current asset balance.
 final reconciliationBalancesProvider =
@@ -57,6 +65,10 @@ final reconciliationBalancesProvider =
       final records =
           ref.watch(assetRecordsProvider(assetId)).value ?? const [];
       if (asset == null) return const {};
+      final dedTimes = asset.type == AssetType.debt
+          ? (ref.watch(depositDeductionRecordTimesProvider(assetId)).value ??
+                const <String, int>{})
+          : const <String, int>{};
       return computeReconciliationBalances(
         currentBalance: asset.balanceMinor,
         accountId: asset.id,
@@ -64,6 +76,7 @@ final reconciliationBalancesProvider =
         isDebtAccount: asset.type == AssetType.debt,
         fixedDepositInfo: asset.fixedDepositInfo,
         loanInfo: asset.loanInfo,
+        deductionRecordTimesById: dedTimes,
         records: records.map(reconRecordOf).toList(),
       );
     });

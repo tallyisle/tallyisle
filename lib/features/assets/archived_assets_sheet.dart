@@ -165,7 +165,7 @@ class _ArchivedAssetsSheetState extends ConsumerState<ArchivedAssetsSheet> {
 
   Future<void> _restoreAsset(Asset asset) async {
     if (_restoringIds.contains(asset.id)) return;
-    if (asset.type == AssetType.debt && asset.status == AssetStatus.settled) {
+    if (asset.type == AssetType.debt) {
       try {
         final db = await ref.read(databaseProvider.future);
         final willWithdrawConverted = await hasSurvivingDepositReopenDeductions(

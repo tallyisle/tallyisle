@@ -264,6 +264,7 @@ Map<String, BigInt> computeReconciliationBalances({
   bool isDebtAccount = false,
   String? fixedDepositInfo,
   String? loanInfo,
+  Map<String, int> deductionRecordTimesById = const <String, int>{},
   required List<ReconRecord> records,
 }) {
   final result = <String, BigInt>{};
@@ -296,6 +297,16 @@ Map<String, BigInt> computeReconciliationBalances({
         newestPrincipalTimeMs = r.recordTime;
       }
     }
+    var newestPrincipalTailTimeMs = newestPrincipalTimeMs;
+    if (newestPrincipalTimeMs != null) {
+      for (final r in records) {
+        if (r.type == RecordType.debtInterest &&
+            r.recordTime == newestPrincipalTimeMs + 1) {
+          newestPrincipalTailTimeMs = r.recordTime;
+          break;
+        }
+      }
+    }
 
     final inlineDeductionByRecordId = <String, BigInt>{};
     final anchors = <({int timeMs, BigInt deltaMinor, bool isWriteOff})>[];
@@ -307,7 +318,10 @@ Map<String, BigInt> computeReconciliationBalances({
           continue;
         }
         final int effectiveTimeMs;
-        final rawTime = entry.timeMs;
+        final liveTime = deductionRecordTimesById[entry.recordId];
+        final rawTime = (liveTime != null && liveTime > 0)
+            ? liveTime
+            : entry.timeMs;
         if (rawTime != null && rawTime > 0) {
           effectiveTimeMs = rawTime % 1000 == 0
               ? depositDeductionRecordTimestamp(rawTime)
@@ -335,15 +349,25 @@ Map<String, BigInt> computeReconciliationBalances({
         if (dedRid != null && presentRecordIds.contains(dedRid)) {
           inlineDeductionByRecordId[dedRid] = parsedLoan.deductionMinor!;
         } else {
-          final rawSettleMs =
-              (parsedLoan.settledAtMs != null && parsedLoan.settledAtMs! > 0)
-              ? parsedLoan.settledAtMs!
-              : ((newestPrincipalTimeMs ?? 0) + 1);
-          final effectiveSettleMs =
-              newestPrincipalTimeMs != null &&
-                  rawSettleMs <= newestPrincipalTimeMs
-              ? newestPrincipalTimeMs + 1
-              : rawSettleMs;
+          final liveDedTime = dedRid == null
+              ? null
+              : deductionRecordTimesById[dedRid];
+          final int effectiveSettleMs;
+          if (liveDedTime != null && liveDedTime > 0) {
+            effectiveSettleMs = liveDedTime % 1000 == 0
+                ? depositDeductionRecordTimestamp(liveDedTime)
+                : liveDedTime;
+          } else {
+            final rawSettleMs =
+                (parsedLoan.settledAtMs != null && parsedLoan.settledAtMs! > 0)
+                ? parsedLoan.settledAtMs!
+                : ((newestPrincipalTailTimeMs ?? 0) + 1);
+            effectiveSettleMs =
+                newestPrincipalTimeMs != null &&
+                    rawSettleMs <= newestPrincipalTimeMs
+                ? newestPrincipalTailTimeMs! + 1
+                : rawSettleMs;
+          }
           anchors.add((
             timeMs: effectiveSettleMs,
             deltaMinor: -parsedLoan.deductionMinor!,
@@ -359,10 +383,10 @@ Map<String, BigInt> computeReconciliationBalances({
       final rawSettleMs =
           (parsedLoan.settledAtMs != null && parsedLoan.settledAtMs! > 0)
           ? parsedLoan.settledAtMs!
-          : ((newestPrincipalTimeMs ?? 0) + 1);
+          : ((newestPrincipalTailTimeMs ?? 0) + 1);
       final effectiveWriteOffMs =
           newestPrincipalTimeMs != null && rawSettleMs <= newestPrincipalTimeMs
-          ? newestPrincipalTimeMs + 1
+          ? newestPrincipalTailTimeMs! + 1
           : rawSettleMs;
       anchors.add((
         timeMs: effectiveWriteOffMs,

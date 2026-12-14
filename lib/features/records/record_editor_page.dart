@@ -507,7 +507,11 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       _feeFocus.hasFocus ||
       _quickTargetNameFocus.hasFocus;
 
-  void _setAmountText(String text) {
+  String? _quickDepositAutoPrefilledText;
+
+  void _setAmountText(String text, {bool isQuickDepositAutoPrefill = false}) {
+    _quickDepositAutoPrefilledText =
+        isQuickDepositAutoPrefill && text.isNotEmpty ? text : null;
     amount.value = TextEditingValue(
       text: text,
       selection: TextSelection.collapsed(offset: text.length),
@@ -801,6 +805,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       if (_desktopRemarksExpanded) {
         _desktopRemarksExpanded = false;
       }
+      _quickDepositAutoPrefilledText = null;
       amount.value = nextValue;
       if (_preservingLoadedConversion) {
         _preservingLoadedConversion = false;
@@ -1968,6 +1973,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       error = null;
       _savedAndResetBanner = false;
       _panelMode = _BottomPanelMode.customKeypad;
+      _quickDepositAutoPrefilledText = null;
       amount.value = nextValue;
       if (_preservingLoadedConversion) {
         _preservingLoadedConversion = false;
@@ -6365,6 +6371,16 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                   .where((d) => d.id == _quickSelectedDebtId)
                   .firstOrNull ??
               activeDeposits.firstOrNull);
+    if (!isPay &&
+        selectedExisting != null &&
+        _quickDepositAutoPrefilledText != null &&
+        amount.text == _quickDepositAutoPrefilledText &&
+        watchIsAssetAmountHidden(ref, selectedExisting.id)) {
+      _setAmountText('');
+      if (!convertedEdited) {
+        converted.text = '';
+      }
+    }
 
     return Container(
       key: const Key('quick_deposit_editor_card'),
@@ -6425,7 +6441,10 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                           final firstDep = activeDeposits.first;
                           if (!readIsAssetAmountHidden(ref, firstDep.id) &&
                               firstDep.balanceMinor > BigInt.zero) {
-                            _setAmountText(formatMinor(firstDep.balanceMinor));
+                            _setAmountText(
+                              formatMinor(firstDep.balanceMinor),
+                              isQuickDepositAutoPrefill: true,
+                            );
                           }
                         }
                         convertedEdited = false;
@@ -6551,7 +6570,13 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                   if (picked != null &&
                       !readIsAssetAmountHidden(ref, picked.id) &&
                       picked.balanceMinor > BigInt.zero) {
-                    _setAmountText(formatMinor(picked.balanceMinor));
+                    _setAmountText(
+                      formatMinor(picked.balanceMinor),
+                      isQuickDepositAutoPrefill: true,
+                    );
+                  } else if (_quickDepositAutoPrefilledText != null &&
+                      amount.text == _quickDepositAutoPrefilledText) {
+                    _setAmountText('');
                   }
                   convertedEdited = false;
                   error = null;
@@ -7430,6 +7455,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                                     setState(() {
                                       error = null;
                                       _savedAndResetBanner = false;
+                                      _quickDepositAutoPrefilledText = null;
                                       if (_preservingLoadedConversion) {
                                         _preservingLoadedConversion = false;
                                         convertedEdited = false;

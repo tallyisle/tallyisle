@@ -1,5 +1,7 @@
 import 'package:drift/drift.dart';
 
+import '../../domain/model/codes.dart';
+import '../../domain/rules/debt_rules.dart' show LoanInfo;
 import '../db/database.dart';
 
 /// Data access queries for account bill list and reconciliation mode
@@ -27,6 +29,43 @@ final class AssetFlowQueries {
         )
         .watch()
         .map((rows) => rows.map((row) => db.records.map(row.data)).toList());
+  }
+
+  /// Watches `record_id -> record_time` for surviving deposit deduction /
+  /// converted-expense bills referenced by [assetId]'s `loan_info` (`ded_rid`
+  /// and `ded_list`).
+  Stream<Map<String, int>> watchDepositDeductionRecordTimes(int assetId) {
+    return db
+        .customSelect(
+          'SELECT loan_info FROM asset WHERE id = ? AND type = ?',
+          variables: [
+            Variable.withInt(assetId),
+            Variable.withInt(AssetType.debt),
+          ],
+          readsFrom: {db.assets, db.records},
+        )
+        .watch()
+        .asyncMap((rows) async {
+          if (rows.isEmpty) return const <String, int>{};
+          final rawLoan = rows.first.read<String?>('loan_info');
+          if (rawLoan == null || rawLoan.trim().isEmpty) {
+            return const <String, int>{};
+          }
+          final Set<String> dedIds;
+          try {
+            dedIds = LoanInfo.parse(rawLoan).allDeductionRecordIds;
+          } on Object {
+            return const <String, int>{};
+          }
+          if (dedIds.isEmpty) return const <String, int>{};
+          final recRows = await (db.select(
+            db.records,
+          )..where((t) => t.recordId.isIn(dedIds))).get();
+          return <String, int>{
+            for (final r in recRows)
+              if (r.recordTime > 0) r.recordId: r.recordTime,
+          };
+        });
   }
 
   /// All categories across all books, ordered by sort and id.

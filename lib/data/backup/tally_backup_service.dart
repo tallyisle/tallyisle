@@ -2327,7 +2327,7 @@ final class TallyBackupService {
     bool? includeAttachments,
     String? customFileName,
     BackupProgressCallback? onProgress,
-  }) async {
+  }) => _runCriticalLocalDiskWrite(() async {
     final packed = await createBackupBytes(
       includeAttachments: includeAttachments,
     );
@@ -2347,7 +2347,7 @@ final class TallyBackupService {
       protectedFileName: result.saved.fileName,
     );
     return result.saved;
-  }
+  });
 
   Future<({BackupFileMetadata saved, BackupTarget targetUsed})>
   _writeBytesToLocalWithFallback({
@@ -3363,9 +3363,21 @@ final class TallyBackupService {
   Future<BackupFileMetadata?> runLocalAutoBackupForTrigger(
     AutoTriggerSource source, {
     BackupProgressCallback? onProgress,
-  }) => _runExclusive(
-    () => _runLocalAutoBackupForTriggerUnlocked(source, onProgress: onProgress),
-  );
+  }) => source == AutoTriggerSource.exit
+      ? _runCriticalLocalDiskWrite(
+          () => _runExclusive(
+            () => _runLocalAutoBackupForTriggerUnlocked(
+              source,
+              onProgress: onProgress,
+            ),
+          ),
+        )
+      : _runExclusive(
+          () => _runLocalAutoBackupForTriggerUnlocked(
+            source,
+            onProgress: onProgress,
+          ),
+        );
 
   Future<BackupFileMetadata?> _runLocalAutoBackupForTriggerUnlocked(
     AutoTriggerSource source, {
