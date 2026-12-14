@@ -11,6 +11,7 @@ import '../../domain/ledger/record_relations.dart';
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart' show normalizeCurrency;
 import '../../domain/rules/currency_rates.dart' show baseCurrency;
+import '../../domain/rules/debt_rules.dart' show LoanInfo;
 import '../../platform/files.dart';
 import '../common/common.dart';
 import 'receipt_diy_providers.dart';
@@ -57,6 +58,29 @@ class _RecordReceiptDialogState extends ConsumerState<RecordReceiptDialog> {
       if (p != null) return '${p.name} · ${c.name}';
     }
     return c.name;
+  }
+
+  static bool _isDepositPrincipalRecord(LedgerRecord r, List<Asset> assets) {
+    final int debtId;
+    if (r.type == RecordType.lendOut) {
+      debtId = r.toAssetId;
+    } else if (r.type == RecordType.collect) {
+      debtId = r.fromAssetId;
+    } else {
+      return false;
+    }
+    if (debtId == noRef) return false;
+    final debt = assets.where((a) => a.id == debtId).firstOrNull;
+    if (debt == null ||
+        debt.type != AssetType.debt ||
+        debt.subType != AssetType.debtLend) {
+      return false;
+    }
+    try {
+      return LoanInfo.parse(debt.loanInfo).isDeposit;
+    } on Failure {
+      return false;
+    }
   }
 
   static String _assetLabel(LedgerRecord r, List<Asset> assets) {
@@ -301,6 +325,7 @@ class _RecordReceiptDialogState extends ConsumerState<RecordReceiptDialog> {
       transferFeeCurrencyCode: feeCurrencyCode,
       transferFeeFromTarget: rel.transferFee?.feeFromTarget ?? false,
       attachmentCount: attCount,
+      isDepositDebt: _isDepositPrincipalRecord(record, assets),
     );
 
     final fileAccess = ref.watch(receiptFileAccessProvider);

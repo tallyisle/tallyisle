@@ -633,9 +633,13 @@ final class DebtService {
           : old.moneyMinor;
       if (old.type != RecordType.debtInterest &&
           amount.storageMinor != oldSourceMinor &&
-          debt.status == AssetStatus.settled) {
+          debt.status != AssetStatus.active) {
         final existingInfo = LoanInfo.parse(debt.loanInfo);
-        if (existingInfo.isDeposit &&
+        final lockedStatus =
+            debt.status == AssetStatus.settled ||
+            (debt.status == AssetStatus.hidden && existingInfo.manualSettled);
+        if (lockedStatus &&
+            existingInfo.isDeposit &&
             (existingInfo.deductionRecordId != null ||
                 existingInfo.deductionMinor != null)) {
           throw const Failure(
@@ -831,9 +835,13 @@ final class DebtService {
     final debt = await _findAssociatedDebtOrNull(old);
     if (debt != null &&
         old.type != RecordType.debtInterest &&
-        debt.status == AssetStatus.settled) {
+        debt.status != AssetStatus.active) {
       final existingInfo = LoanInfo.parse(debt.loanInfo);
-      if (existingInfo.isDeposit &&
+      final lockedStatus =
+          debt.status == AssetStatus.settled ||
+          (debt.status == AssetStatus.hidden && existingInfo.manualSettled);
+      if (lockedStatus &&
+          existingInfo.isDeposit &&
           (existingInfo.deductionRecordId != null ||
               existingInfo.deductionMinor != null)) {
         throw const Failure(

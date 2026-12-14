@@ -963,19 +963,24 @@ final desktopRecordLocksProvider = StreamProvider<_DesktopRecordLocks>((
         final settledDepositIds = <int>{};
         final debtRows = await db
             .customSelect(
-              'SELECT id, loan_info FROM asset '
-              'WHERE type = ?1 AND status = ?2 '
+              'SELECT id, status, loan_info FROM asset '
+              'WHERE type = ?1 AND status != ?2 '
               "AND loan_info IS NOT NULL AND TRIM(loan_info) != ''",
               variables: [
                 Variable.withInt(AssetType.debt),
-                Variable.withInt(AssetStatus.settled),
+                Variable.withInt(AssetStatus.active),
               ],
             )
             .get();
         for (final row in debtRows) {
           try {
             final info = LoanInfo.parse(row.read<String?>('loan_info'));
-            if (info.isDeposit &&
+            final st = row.read<int>('status');
+            final lockedStatus =
+                st == AssetStatus.settled ||
+                (st == AssetStatus.hidden && info.manualSettled);
+            if (lockedStatus &&
+                info.isDeposit &&
                 (info.deductionRecordId != null ||
                     info.deductionMinor != null)) {
               settledDepositIds.add(row.read<int>('id'));
@@ -1198,10 +1203,14 @@ class _DesktopHomeBodyState extends ConsumerState<_DesktopHomeBody> {
         ? <int>{}
         : <int>{...locks.deductionSettledDepositAssetIds};
     for (final a in assets) {
-      if (a.type == AssetType.debt && a.status == AssetStatus.settled) {
+      if (a.type == AssetType.debt && a.status != AssetStatus.active) {
         try {
           final info = LoanInfo.parse(a.loanInfo);
-          if (info.isDeposit &&
+          final lockedStatus =
+              a.status == AssetStatus.settled ||
+              (a.status == AssetStatus.hidden && info.manualSettled);
+          if (lockedStatus &&
+              info.isDeposit &&
               (info.deductionRecordId != null || info.deductionMinor != null)) {
             deductionSettledDepositIds.add(a.id);
           }

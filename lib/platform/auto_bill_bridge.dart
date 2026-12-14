@@ -1393,6 +1393,12 @@ final class InMemoryAutoBillBridge implements LiveGatedAutoBillBridge {
     }
   }
 
+  /// Appends [event] directly to the native persisted fallback queue
+  /// (`consumeCapturedEvents`) even while live stream listeners are attached.
+  void enqueuePersistedCapturedEvent(CapturedPaymentEvent event) {
+    _queuedEvents.add(event);
+  }
+
   /// Simulates a system share / shortcut / service card launch.
   void simulateSharedPayload(AutoBillSharedPayload payload) {
     if (!_sharedController.isClosed && _sharedController.hasListener) {

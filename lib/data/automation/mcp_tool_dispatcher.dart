@@ -1401,6 +1401,31 @@ final class McpToolDispatcher {
       final a = await _queries.getAsset(aid);
       if (a?.status == AssetStatus.hidden) return true;
     }
+    final allAssets = await _queries.getAssets();
+    final assetById = <int, Asset>{for (final a in allAssets) a.id: a};
+    final hostId = _depositDeductionHostAssetId(rec.recordId, assetById);
+    if (hostId != noRef && assetById[hostId]?.status == AssetStatus.hidden) {
+      return true;
+    }
+    final rawRel = rec.relInfo;
+    if (rawRel != null && rawRel.isNotEmpty) {
+      try {
+        final rel = RecordRelations.parse(rawRel);
+        for (final oid in <String?>[
+          rel.refunds?.originId,
+          rel.reimbursements?.originId,
+        ]) {
+          if (oid == null || oid.trim().isEmpty) continue;
+          final originHostId = _depositDeductionHostAssetId(oid, assetById);
+          if (originHostId != noRef &&
+              assetById[originHostId]?.status == AssetStatus.hidden) {
+            return true;
+          }
+        }
+      } on Failure {
+        // Ignore malformed rel_info during hidden-asset cache check.
+      }
+    }
     return false;
   }
 
@@ -1524,12 +1549,39 @@ final class McpToolDispatcher {
 
       bool touchesHiddenRecord(LedgerRecord? r) {
         if (r == null) return false;
-        return (r.assetId != noRef &&
+        if ((r.assetId != noRef &&
                 assetById[r.assetId]?.status == AssetStatus.hidden) ||
             (r.fromAssetId != noRef &&
                 assetById[r.fromAssetId]?.status == AssetStatus.hidden) ||
             (r.toAssetId != noRef &&
-                assetById[r.toAssetId]?.status == AssetStatus.hidden);
+                assetById[r.toAssetId]?.status == AssetStatus.hidden)) {
+          return true;
+        }
+        final hostId = _depositDeductionHostAssetId(r.recordId, assetById);
+        if (hostId != noRef &&
+            assetById[hostId]?.status == AssetStatus.hidden) {
+          return true;
+        }
+        final rawRel = r.relInfo;
+        if (rawRel != null && rawRel.isNotEmpty) {
+          try {
+            final rel = RecordRelations.parse(rawRel);
+            for (final oid in <String?>[
+              rel.refunds?.originId,
+              rel.reimbursements?.originId,
+            ]) {
+              if (oid == null || oid.trim().isEmpty) continue;
+              final originHostId = _depositDeductionHostAssetId(oid, assetById);
+              if (originHostId != noRef &&
+                  assetById[originHostId]?.status == AssetStatus.hidden) {
+                return true;
+              }
+            }
+          } on Failure {
+            // Ignore malformed rel_info during hidden-asset check.
+          }
+        }
+        return false;
       }
 
       final touchesHidden =

@@ -23,6 +23,7 @@ import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/ledger/record_relations.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/budget_rules.dart';
+import 'package:tallyisle/domain/rules/debt_rules.dart';
 import 'package:tallyisle/platform/files.dart';
 import 'package:tallyisle/platform/notifications.dart'
     show InMemoryReminderScheduler;
@@ -964,6 +965,90 @@ void main() {
         );
         expect(retry.deletedTotalRowCount, 6);
         expect((await loadAsset(bank)).balanceMinor, BigInt.from(110000));
+      },
+    );
+
+    test(
+      'batchEdit shiftToDate on initial debt/deposit principal syncs loan_info.startDate, rejects crossing endDate, and survives subsequent updateDebt metadata edits',
+      () async {
+        final bank = await ledger.createAsset(
+          commandId: cmd(),
+          name: '押金储蓄卡',
+          initial: m('5000.00'),
+        );
+        final startMs = DateTime(2026, 11, 5, 10, 30).millisecondsSinceEpoch;
+        final endMs = DateTime(2026, 11, 10).millisecondsSinceEpoch;
+        final depId = await debt.createDebt(
+          commandId: cmd(),
+          subType: AssetType.debtLend,
+          name: '写字楼工位押金',
+          principal: m('1500.00'),
+          bookId: defaultBookId,
+          startDate: startMs,
+          endDate: endMs,
+          fundingAssetId: bank,
+          isDeposit: true,
+        );
+        final initRec = (await db.select(db.records).get()).singleWhere(
+          (r) => r.type == RecordType.lendOut && r.toAssetId == depId,
+        );
+
+        // 1. Cross-day shift past `endDate` (2026-11-20 > 2026-11-10) MUST throw validation
+        // and roll back without mutating `record_time` or `loan_info.startDate`!
+        await expectLater(
+          () => batchService.batchEdit(
+            commandId: cmd(),
+            recordIds: [initRec.recordId],
+            patch: BatchEditPatch(shiftToDate: DateTime(2026, 11, 20)),
+          ),
+          _fails(FailureCode.validation),
+        );
+        expect((await loadRecord(initRec.recordId))!.recordTime, startMs + 1);
+        expect(
+          LoanInfo.parse((await loadAsset(depId)).loanInfo).startDate,
+          startMs,
+        );
+
+        // 2. Valid shift to 2026-11-02 preserves 10:30 clock AND syncs `loan_info.startDate`!
+        final expectedStartMs = DateTime(
+          2026,
+          11,
+          2,
+          10,
+          30,
+        ).millisecondsSinceEpoch;
+        await batchService.batchEdit(
+          commandId: cmd(),
+          recordIds: [initRec.recordId],
+          patch: BatchEditPatch(shiftToDate: DateTime(2026, 11, 2)),
+        );
+        expect(
+          (await loadRecord(initRec.recordId))!.recordTime,
+          principalRecordTimestamp(expectedStartMs),
+        );
+        final syncedInfo = LoanInfo.parse((await loadAsset(depId)).loanInfo);
+        expect(syncedInfo.startDate, expectedStartMs);
+        expect(syncedInfo.endDate, endMs);
+
+        // 3. Subsequent `DebtService.updateDebt` (passing current `syncedInfo.startDate`)
+        // preserves the batch-shifted date instead of reverting to 2026-11-05!
+        await debt.updateDebt(
+          commandId: cmd(),
+          debtId: depId,
+          name: '写字楼工位押金（续签）',
+          startDate: syncedInfo.startDate,
+          endDate: syncedInfo.endDate,
+          countedInNetWorth: true,
+          remark: '已同步起始日',
+        );
+        expect(
+          (await loadRecord(initRec.recordId))!.recordTime,
+          principalRecordTimestamp(expectedStartMs),
+        );
+        expect(
+          LoanInfo.parse((await loadAsset(depId)).loanInfo).startDate,
+          expectedStartMs,
+        );
       },
     );
   });

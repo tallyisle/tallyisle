@@ -3312,10 +3312,14 @@ Future<bool> isDeductionSettledDepositPrincipalRecord(
           ))
           .get();
   for (final debt in assets) {
-    if (debt.status != AssetStatus.settled) continue;
+    if (debt.status == AssetStatus.active) continue;
     try {
       final info = LoanInfo.parse(debt.loanInfo);
-      if (info.isDeposit &&
+      final lockedStatus =
+          debt.status == AssetStatus.settled ||
+          (debt.status == AssetStatus.hidden && info.manualSettled);
+      if (lockedStatus &&
+          info.isDeposit &&
           (info.deductionRecordId != null || info.deductionMinor != null)) {
         return true;
       }

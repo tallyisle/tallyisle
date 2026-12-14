@@ -808,6 +808,7 @@ ReceiptViewModel buildReceiptViewModel({
   BigInt? refundedMinor,
   BigInt? reimbursedMinor,
   int attachmentCount = 0,
+  bool isDepositDebt = false,
 }) {
   final effectiveExtra = extra ?? RecordExtra();
   final code = currencyCode.trim().isEmpty
@@ -822,7 +823,11 @@ ReceiptViewModel buildReceiptViewModel({
       moneyMinor < BigInt.zero;
   final typeName = isRefund
       ? (type == RecordType.expense ? '支出退款' : '收入冲回')
-      : '${RecordType.names[type] ?? '账单'}小票';
+      : (isDepositDebt && type == RecordType.lendOut
+            ? '交押金小票'
+            : (isDepositDebt && type == RecordType.collect
+                  ? '退押金小票'
+                  : '${RecordType.names[type] ?? '账单'}小票'));
 
   final absAmount = Money.minor(moneyMinor.abs(), code).decimal;
   final String prefix = switch (type) {

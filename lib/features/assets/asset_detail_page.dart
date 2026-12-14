@@ -1586,7 +1586,8 @@ class _AssetMenuState extends ConsumerState<_AssetMenu> {
               commandId: ids.forPayload(['settle-debt', a.id, seq]),
               debtId: a.id,
             );
-          } else if (a.type == AssetType.debt && action == _Action.unsettle) {
+          } else if (a.type == AssetType.debt &&
+              (action == _Action.unsettle || action == _Action.unhide)) {
             final debtService = await ref.read(debtServiceProvider.future);
             await debtService.reopenDebt(
               commandId: ids.forPayload(['reopen-debt', a.id, seq]),
@@ -1717,7 +1718,7 @@ class _AssetMenuState extends ConsumerState<_AssetMenu> {
           ),
         if (a.status == AssetStatus.hidden)
           const PopupMenuItem(value: _Action.unhide, child: Text('取消隐藏'))
-        else
+        else if (a.type != AssetType.debt)
           const PopupMenuItem(value: _Action.hide, child: Text('隐藏账户')),
         if (a.status == AssetStatus.settled)
           const PopupMenuItem(value: _Action.unsettle, child: Text('恢复为正常'))

@@ -15,6 +15,8 @@ import '../../domain/rules/debt_rules.dart'
     show
         DebtRecordEntry,
         LoanInfo,
+        debtPrincipalOffsetMs,
+        principalRecordTimestamp,
         recomputeDebtPrincipal,
         stripDeletedDeductionRecordsFromLoanInfoRaw;
 import '../db/database.dart';
@@ -488,6 +490,7 @@ final class BatchRecordService {
         final afterFacts = <EntryFacts>[];
         final newlyTouchedAssetIds = <int>{};
         final shiftedDebtRows = <LedgerRecord>[];
+        final shiftedDebtTimes = <String, ({int oldTime, int newTime})>{};
         var updatedChildCount = 0;
 
         for (final r in records) {
@@ -581,6 +584,12 @@ final class BatchRecordService {
                 RecordType.collect,
               }.contains(r.type)) {
             shiftedDebtRows.add(r);
+            if (nextTime != r.recordTime) {
+              shiftedDebtTimes[r.recordId] = (
+                oldTime: r.recordTime,
+                newTime: nextTime,
+              );
+            }
           }
 
           // Update transfer-fee child (`type == 12`) if present.
@@ -695,7 +704,10 @@ final class BatchRecordService {
         }
 
         if (shiftedDebtRows.isNotEmpty) {
-          await _recomputeAffectedDebts(shiftedDebtRows);
+          await _recomputeAffectedDebts(
+            shiftedDebtRows,
+            shiftedTimes: shiftedDebtTimes,
+          );
         }
 
         return BatchEditResult(
@@ -918,8 +930,9 @@ final class BatchRecordService {
   }
 
   Future<void> _recomputeAffectedDebts(
-    Iterable<LedgerRecord> touchedRows,
-  ) async {
+    Iterable<LedgerRecord> touchedRows, {
+    Map<String, ({int oldTime, int newTime})> shiftedTimes = const {},
+  }) async {
     const debtPrincipalTypes = {
       RecordType.borrowIn,
       RecordType.lendOut,
@@ -962,11 +975,66 @@ final class BatchRecordService {
             variables: [Variable.withInt(debt.id)],
           )
           .get();
-      final entries = [
-        for (final row in liveRows)
-          _toDebtRecordEntry(db.records.map(row.data)),
+      final liveRecords = [
+        for (final row in liveRows) db.records.map(row.data),
       ];
-      final currentInfo = LoanInfo.parse(debt.loanInfo);
+      final entries = [for (final r in liveRecords) _toDebtRecordEntry(r)];
+      var currentInfo = LoanInfo.parse(debt.loanInfo);
+      if (shiftedTimes.isNotEmpty) {
+        final increaseType = debt.subType == AssetType.debtBorrow
+            ? RecordType.borrowIn
+            : RecordType.lendOut;
+        final incRecords = liveRecords
+            .where((r) => r.type == increaseType)
+            .toList(growable: false);
+        final initialRec = _findInitialDebtPrincipalRecord(
+          debt,
+          currentInfo,
+          incRecords,
+          shiftedTimes,
+        );
+        if (initialRec != null &&
+            shiftedTimes.containsKey(initialRec.recordId)) {
+          final shift = shiftedTimes[initialRec.recordId]!;
+          final hasPrincipalOffset =
+              (currentInfo.startDate > 0 &&
+                  shift.oldTime ==
+                      principalRecordTimestamp(currentInfo.startDate)) ||
+              shift.oldTime % 1000 == debtPrincipalOffsetMs;
+          final nextOperateDate =
+              hasPrincipalOffset && shift.newTime >= debtPrincipalOffsetMs
+              ? shift.newTime - debtPrincipalOffsetMs
+              : shift.newTime;
+          if (currentInfo.endDate == noRef ||
+              nextOperateDate <= currentInfo.endDate) {
+            currentInfo = currentInfo.copyWith(
+              schemaVersion: 2,
+              startDate: nextOperateDate,
+            );
+          } else {
+            final opDt = DateTime.fromMillisecondsSinceEpoch(nextOperateDate);
+            final endDt = DateTime.fromMillisecondsSinceEpoch(
+              currentInfo.endDate,
+            );
+            final sameDay =
+                opDt.year == endDt.year &&
+                opDt.month == endDt.month &&
+                opDt.day == endDt.day;
+            if (sameDay) {
+              currentInfo = currentInfo.copyWith(
+                schemaVersion: 2,
+                startDate: nextOperateDate,
+                endDate: nextOperateDate,
+              );
+            } else {
+              throw Failure(
+                FailureCode.validation,
+                currentInfo.isDeposit ? '预计退回日期不能早于交押金日期' : '到期日期不能早于借款日期',
+              );
+            }
+          }
+        }
+      }
       final result = recomputeDebtPrincipal(
         debtSubType: debt.subType,
         currentStatus: debt.status,
@@ -985,6 +1053,34 @@ final class BatchRecordService {
         ),
       );
     }
+  }
+
+  LedgerRecord? _findInitialDebtPrincipalRecord(
+    Asset debt,
+    LoanInfo info,
+    List<LedgerRecord> incRecords,
+    Map<String, ({int oldTime, int newTime})> shiftedTimes,
+  ) {
+    if (incRecords.isEmpty) return null;
+    final byCreateDate = incRecords
+        .where((r) => r.createDate != null && r.createDate == debt.createDate)
+        .firstOrNull;
+    if (byCreateDate != null) return byCreateDate;
+    if (info.startDate > 0) {
+      final expectedTs = principalRecordTimestamp(info.startDate);
+      final byTimestamp = incRecords
+          .where(
+            (r) =>
+                (shiftedTimes[r.recordId]?.oldTime ?? r.recordTime) ==
+                expectedTs,
+          )
+          .firstOrNull;
+      if (byTimestamp != null) return byTimestamp;
+    }
+    if (incRecords.length == 1) {
+      return incRecords.single;
+    }
+    return null;
   }
 
   DebtRecordEntry _toDebtRecordEntry(LedgerRecord r) => DebtRecordEntry(

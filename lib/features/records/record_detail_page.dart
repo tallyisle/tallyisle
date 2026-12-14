@@ -817,6 +817,9 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
       final instKey = parseInstallmentRecordKey(r.installment);
       final linkedDebt = _resolveLinkedDebtAsset(r, assets);
       final isDepositDebt = _isDepositDebtAsset(linkedDebt);
+      final isSyncDeductionSettledDepositPrincipal =
+          isDepositDebt &&
+          _isDeductionSettledDepositPrincipalSync(r, linkedDebt);
       final isPlanLinked =
           isInstallmentGeneratedRecord(r.installment) ||
           isAdvanceSettlementChildRecord(extra) ||
@@ -1563,7 +1566,8 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
               ),
               const SizedBox(height: 10),
             ],
-            if (!linkState.isDeleteLocked)
+            if (!linkState.isDeleteLocked &&
+                !isSyncDeductionSettledDepositPrincipal)
               TextButton(
                 key: const Key('delete'),
                 onPressed: busy ? null : () => _delete(r),
@@ -1733,6 +1737,27 @@ bool _isDepositDebtAsset(Asset? debt) {
   }
   try {
     return LoanInfo.parse(debt.loanInfo).isDeposit;
+  } on Failure {
+    return false;
+  }
+}
+
+bool _isDeductionSettledDepositPrincipalSync(LedgerRecord r, Asset? debt) {
+  if (debt == null || debt.status == AssetStatus.active) return false;
+  if (r.type != RecordType.borrowIn &&
+      r.type != RecordType.lendOut &&
+      r.type != RecordType.repay &&
+      r.type != RecordType.collect) {
+    return false;
+  }
+  try {
+    final info = LoanInfo.parse(debt.loanInfo);
+    final lockedStatus =
+        debt.status == AssetStatus.settled ||
+        (debt.status == AssetStatus.hidden && info.manualSettled);
+    return lockedStatus &&
+        info.isDeposit &&
+        (info.deductionRecordId != null || info.deductionMinor != null);
   } on Failure {
     return false;
   }

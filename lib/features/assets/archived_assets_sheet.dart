@@ -162,7 +162,7 @@ class _ArchivedAssetsSheetState extends ConsumerState<ArchivedAssetsSheet> {
     if (_restoringIds.contains(asset.id)) return;
     setState(() => _restoringIds.add(asset.id));
     try {
-      if (asset.type == AssetType.debt && asset.status == AssetStatus.settled) {
+      if (asset.type == AssetType.debt) {
         final debtService = await ref.read(debtServiceProvider.future);
         await debtService.reopenDebt(commandId: _uuid.v4(), debtId: asset.id);
       } else {

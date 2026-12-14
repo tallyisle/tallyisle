@@ -774,6 +774,8 @@ void main() {
       late String fundedIntRecId;
       late String debtOnlyIntRecId;
       late String bareNoAccountIntRecId;
+      late String depPayRecId;
+      late String depRefundRecId;
 
       await tester.runAsync(() async {
         await ccySvc.saveCurrency(
@@ -948,6 +950,39 @@ void main() {
                 ),
               ),
             );
+
+        final cnyCard = await ledger.createAsset(
+          commandId: 'rcpt-dep-bank',
+          name: '押金储蓄卡',
+          initial: Money.parse('5000.00'),
+        );
+        final depId = await debtSvc.createDebt(
+          commandId: 'rcpt-dep-create',
+          subType: AssetType.debtLend,
+          name: '长租公寓押金',
+          principal: Money.parse('2000.00'),
+          bookId: defaultBookId,
+          startDate: nowMs,
+          fundingAssetId: cnyCard,
+          isDeposit: true,
+        );
+        depRefundRecId = await debtSvc.recordRepayment(
+          commandId: 'rcpt-dep-refund',
+          debtId: depId,
+          principal: Money.parse('500.00'),
+          operateDate: nowMs + 60000,
+          bookId: defaultBookId,
+          fundingAssetId: cnyCard,
+        );
+        final depRows =
+            await (db.select(db.records)..where(
+                  (t) =>
+                      t.fromAssetId.equals(depId) | t.toAssetId.equals(depId),
+                ))
+                .get();
+        depPayRecId = depRows
+            .singleWhere((r) => r.type == RecordType.lendOut)
+            .recordId;
       });
 
       Future<void> pumpReceipt(String id) async {
@@ -1012,6 +1047,136 @@ void main() {
       expect(find.text('USD'), findsOneWidget);
       expect(find.text('+5.67'), findsOneWidget);
       expect(find.text('账户'), findsNothing);
+
+      // Verify (b.8): Deposit principal records render `交押金小票` / `退押金小票`
+      await pumpReceipt(depPayRecId);
+      expect(find.text('交押金小票'), findsOneWidget);
+      await pumpReceipt(depRefundRecId);
+      expect(find.text('退押金小票'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.runAsync(db.close);
+    },
+  );
+
+  testWidgets(
+    'AssetDetailPage omits hide-account action on debt/deposit projects, preserves principal delete lock on legacy hidden deduction-settled deposits, and routes unhide through reopenDebt',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final ledger = LedgerService(db);
+      final debtSvc = DebtService(db);
+
+      late int depId;
+      late String depPayRecId;
+      late String dedRecId;
+
+      await tester.runAsync(() async {
+        final bankId = await ledger.createAsset(
+          commandId: 'adp-dep-bank',
+          name: '招商储蓄卡',
+          initial: Money.parse('5000.00'),
+        );
+        final expCat =
+            (await (db.select(db.recordCategories)..where(
+                      (c) =>
+                          c.accountBookId.equals(defaultBookId) &
+                          c.type.equals(RecordType.expense),
+                    ))
+                    .get())
+                .first;
+        final tStart = DateTime(2026, 10, 12, 9, 0).millisecondsSinceEpoch;
+        depId = await debtSvc.createDebt(
+          commandId: 'adp-dep-create',
+          subType: AssetType.debtLend,
+          name: '园区门禁押金',
+          principal: Money.parse('500.00'),
+          bookId: defaultBookId,
+          startDate: tStart,
+          fundingAssetId: bankId,
+          isDeposit: true,
+        );
+        dedRecId = await debtSvc.settleDeposit(
+          commandId: 'adp-dep-settle',
+          debtId: depId,
+          refundPrincipal: Money.parse('400.00'),
+          operateDate: tStart + 86400000,
+          bookId: defaultBookId,
+          fundingAssetId: bankId,
+          recordDiffAsExpense: true,
+          expenseCategoryId: expCat.id,
+          remark: '门禁卡补办扣损',
+        );
+        final rows =
+            await (db.select(db.records)..where(
+                  (t) =>
+                      t.fromAssetId.equals(depId) | t.toAssetId.equals(depId),
+                ))
+                .get();
+        depPayRecId = rows
+            .singleWhere((r) => r.type == RecordType.lendOut)
+            .recordId;
+      });
+
+      await tester.pumpWidget(buildApp(AssetDetailPage(assetId: depId), db));
+      await settle(tester);
+
+      // 1. Opening AssetDetailPage popup menu on a debt/deposit MUST NOT offer '隐藏账户'
+      await tester.tap(find.byIcon(Icons.more_vert));
+      await settle(tester);
+      expect(find.text('隐藏账户'), findsNothing);
+      expect(find.text('恢复为正常'), findsOneWidget);
+      Navigator.of(tester.element(find.byType(AssetDetailPage))).pop();
+      await settle(tester);
+
+      // 2. Even if a legacy/external DB row set `status = AssetStatus.hidden` on the
+      // deduction-settled deposit, principal records stay delete-locked and tapping
+      // '取消隐藏' routes through `DebtService.reopenDebt` (restoring remaining 100.00
+      // principal and cascade-removing `dedRecId`)!
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      Object? blockedErr;
+      await tester.runAsync(() async {
+        await (db.update(db.assets)..where((t) => t.id.equals(depId))).write(
+          const AssetsCompanion(status: Value(AssetStatus.hidden)),
+        );
+        try {
+          await ledger.deleteRecord(
+            commandId: 'adp-blocked-del',
+            recordId: depPayRecId,
+          );
+        } catch (e) {
+          blockedErr = e;
+        }
+      });
+      expect(blockedErr, isNotNull);
+
+      await tester.pumpWidget(buildApp(AssetDetailPage(assetId: depId), db));
+      await settle(tester);
+
+      await tester.tap(find.byIcon(Icons.more_vert));
+      await settle(tester);
+      expect(find.text('取消隐藏'), findsOneWidget);
+      await tester.tap(find.text('取消隐藏'));
+      await settle(tester);
+
+      final restoredDep = await tester.runAsync(
+        () => (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(depId))).getSingle(),
+      );
+      expect(restoredDep!.status, AssetStatus.active);
+      expect(restoredDep.balanceMinor, BigInt.from(10000));
+      expect(LoanInfo.parse(restoredDep.loanInfo).deductionRecordId, isNull);
+      expect(
+        await tester.runAsync(
+          () => (db.select(
+            db.records,
+          )..where((t) => t.recordId.equals(dedRecId))).getSingleOrNull(),
+        ),
+        isNull,
+      );
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);

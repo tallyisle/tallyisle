@@ -37,8 +37,11 @@ bool _isDeductionSettledDepositPrincipalRow(
   LedgerRecord rec,
 ) {
   if (rec.type == RecordType.debtInterest) return false;
-  if (view.debt.status != AssetStatus.settled) return false;
   final info = view.metrics.loanInfo;
+  final lockedStatus =
+      view.debt.status == AssetStatus.settled ||
+      (view.debt.status == AssetStatus.hidden && info.manualSettled);
+  if (!lockedStatus) return false;
   return info.isDeposit &&
       (info.deductionRecordId != null || info.deductionMinor != null);
 }

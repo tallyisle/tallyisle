@@ -4073,6 +4073,222 @@ void main() {
       await closeLiveFgCleanly();
     },
   );
+
+  testWidgets(
+    'Notification shade tap (?captureId=) survives AppLifecycleState.resumed sync and >=1000ms live timeout fallback inside runInBackgroundCaptureScope without losing suppression',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final tempRoot = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('ti_shade_resume_ft_'),
+      );
+      final localDir = Directory('${tempRoot!.path}/backups');
+      final attDir = Directory('${tempRoot.path}/attachments');
+      final db = AppDatabase(NativeDatabase.memory());
+      final autoBridge = InMemoryAutoBillBridge(
+        notificationListenerStatus:
+            const AutoBillPermissionStatus.notificationListener(enabled: true),
+      );
+      final widgetBridge = InMemoryAppWidgetBridge();
+      final reminderScheduler = InMemoryReminderScheduler();
+      Completer<void>? throttledBackupLookupGate;
+      TallyBackupService? cachedBackupSvc;
+
+      var closed = false;
+      Future<void> closeShadeCleanly() async {
+        if (closed) return;
+        closed = true;
+        final pendingGate = throttledBackupLookupGate;
+        if (pendingGate != null && !pendingGate.isCompleted) {
+          pendingGate.complete();
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        await settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(() async {
+          await reminderScheduler.dispose();
+          await autoBridge.dispose();
+          await widgetBridge.dispose();
+          await db.close();
+          if (await tempRoot.exists()) {
+            await tempRoot.delete(recursive: true);
+          }
+        });
+      }
+
+      addTearDown(closeShadeCleanly);
+
+      await tester.runAsync(() async {
+        await localDir.create(recursive: true);
+        await attDir.create(recursive: true);
+        final ledger = LedgerService(db);
+        final walletId = await ledger.createAsset(
+          commandId: 'shade-wallet',
+          name: '微信零钱',
+          initial: Money.parse('1000.00'),
+        );
+        final foodCat =
+            (await (db.select(db.recordCategories)..where(
+                      (c) =>
+                          c.accountBookId.equals(1) &
+                          c.type.equals(RecordType.expense),
+                    ))
+                    .get())
+                .first;
+        final autoSvc = AutoBillService(db, bridge: autoBridge);
+        await autoSvc.saveSettings(
+          commandId: 'shade-settings',
+          settings: const AutoBillSettings(
+            autoConfirmMatchedRules: true,
+            captureStrictness: AutoBillCaptureStrictness.relaxed,
+          ),
+        );
+        await autoSvc.saveRule(
+          commandId: 'shade-rule',
+          key: '通知栏熟店咖啡',
+          info: AutoMapInfo(
+            recordType: RecordType.expense,
+            mapCategoryId: foodCat.id,
+            mapAssetId: walletId,
+            bookId: 1,
+            allowAutoConfirm: true,
+          ),
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            databaseProvider.overrideWith((ref) async => db),
+            autoBillBridgeProvider.overrideWithValue(autoBridge),
+            appWidgetBridgeProvider.overrideWithValue(widgetBridge),
+            reminderSchedulerProvider.overrideWithValue(reminderScheduler),
+            tallyBackupServiceProvider.overrideWith((ref) async {
+              final gate = throttledBackupLookupGate;
+              if (gate != null) {
+                await gate.future;
+              }
+              final remSvc = await ref.watch(reminderServiceProvider.future);
+              return cachedBackupSvc ??= TallyBackupService(
+                db,
+                reminderService: remSvc,
+                localBackupsDirectoryProvider: () async => localDir,
+                attachmentsDirectoryProvider: () async => attDir,
+              );
+            }),
+          ],
+          child: const TallyIsleApp(),
+        ),
+      );
+      await settle(tester, 12);
+      expect(tester.takeException(), isNull);
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(TallyIsleApp)),
+      );
+      final realBackupSvc = await container.read(
+        tallyBackupServiceProvider.future,
+      );
+      var sawBackgroundScopeOnFallbackWrite = false;
+      final autoMapSub = db
+          .tableUpdates(TableUpdateQuery.onTable(db.autoMaps))
+          .listen((_) {
+            if (realBackupSvc.isInBackgroundCaptureScope) {
+              sawBackgroundScopeOnFallbackWrite = true;
+            }
+          });
+      addTearDown(autoMapSub.cancel);
+
+      // 1. User pulls down notification shade (`inactive`), taps `?captureId=cap-throttled-fb`,
+      // and returns to foreground (`resumed`) BEFORE the event arrives in `consumeCapturedEvents()`.
+      // `_consumeUnlockedExternalInputs` MUST NOT wipe `cap-throttled-fb` from `_suppressedNotificationCaptureIds`!
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      reminderScheduler.simulateNotificationTap(
+        route: '/automation/auto-bill?captureId=cap-throttled-fb',
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester, 10);
+
+      // 2. Now arm >1000ms stopwatch delay on `tallyBackupServiceProvider.future` and deliver
+      // `cap-throttled-fb` via `liveCapturedEventHandler`: it MUST return `false` on timeout
+      // without dropping `cap-throttled-fb` from `_suppressedNotificationCaptureIds`!
+      final lookupGate = Completer<void>();
+      throttledBackupLookupGate = lookupGate;
+      container.invalidate(tallyBackupServiceProvider);
+      const throttledEvent = CapturedPaymentEvent(
+        captureId: 'cap-throttled-fb',
+        packageName: 'com.tencent.mm',
+        rawText: '微信支付\n通知栏熟店咖啡\n-¥18.80',
+        capturedAtMs: 1762882000000,
+        channel: 'notification',
+      );
+      final timedOutLiveFuture = autoBridge.liveCapturedEventHandler!(
+        throttledEvent,
+      );
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 1080)),
+      );
+      lookupGate.complete();
+      throttledBackupLookupGate = null;
+      await settle(tester, 6);
+      expect(await timedOutLiveFuture, isFalse);
+      expect(await tester.runAsync(() => db.select(db.records).get()), isEmpty);
+
+      // 3. Native falls back to persisted queue and foreground `resumed` drains it via
+      // `_consumeUnlockedExternalInputs`: `cap-throttled-fb` is STILL suppressed, writes
+      // `KEY_DRAFT` inside `runInBackgroundCaptureScope`, opens `_ConfirmDraftPanel`,
+      // and is then consumed!
+      sawBackgroundScopeOnFallbackWrite = false;
+      autoBridge.enqueuePersistedCapturedEvent(throttledEvent);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester, 12);
+
+      expect(await tester.runAsync(() => db.select(db.records).get()), isEmpty);
+      expect(autoBridge.prompts, isEmpty);
+      expect(sawBackgroundScopeOnFallbackWrite, isTrue);
+      expect(
+        find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+        findsOneWidget,
+      );
+      expect(find.text('18.80'), findsWidgets);
+
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('auto_bill_confirm_draft_dialog')),
+          matching: find.text('取消'),
+        ),
+      );
+      await settle(tester);
+
+      // Verify `cap-throttled-fb` was consumed once actually ingested: a subsequent
+      // unrelated capture (>60s later) reusing that ID auto-confirms into `records`!
+      final postConsumeFuture = autoBridge.liveCapturedEventHandler!(
+        const CapturedPaymentEvent(
+          captureId: 'cap-throttled-fb',
+          packageName: 'com.tencent.mm',
+          rawText: '微信支付\n通知栏熟店咖啡\n-¥27.00',
+          capturedAtMs: 1762882200000,
+          channel: 'notification',
+        ),
+      );
+      await settle(tester, 8);
+      expect(await postConsumeFuture, isTrue);
+      final finalRecords = await tester.runAsync(
+        () => db.select(db.records).get(),
+      );
+      expect(finalRecords!.map((r) => r.moneyMinor), [BigInt.from(2700)]);
+
+      await closeShadeCleanly();
+    },
+  );
 }
 
 final class _SpyAiBillParserClient implements AiBillParserClient {

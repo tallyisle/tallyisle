@@ -1831,6 +1831,8 @@ final class AutoBillService {
     Set<String>? suppressNotificationCaptureIds,
     String? prioritizeCaptureId,
     void Function()? onPrioritizedCaptureIngested,
+    void Function(Set<String> consumedCaptureIds)? onSuppressedCapturesConsumed,
+    Future<T> Function<T>(Future<T> Function() action)? draftOnlyWriteScope,
     bool allowAiFallback = true,
   }) async {
     final outcomes = await ingestCapturedEventsWithOutcomes(
@@ -1838,6 +1840,8 @@ final class AutoBillService {
       suppressNotificationCaptureIds: suppressNotificationCaptureIds,
       prioritizeCaptureId: prioritizeCaptureId,
       onPrioritizedCaptureIngested: onPrioritizedCaptureIngested,
+      onSuppressedCapturesConsumed: onSuppressedCapturesConsumed,
+      draftOnlyWriteScope: draftOnlyWriteScope,
       allowAiFallback: allowAiFallback,
     );
     return outcomes.where((o) => o.created).length;
@@ -1849,6 +1853,8 @@ final class AutoBillService {
     Set<String>? suppressNotificationCaptureIds,
     String? prioritizeCaptureId,
     void Function()? onPrioritizedCaptureIngested,
+    void Function(Set<String> consumedCaptureIds)? onSuppressedCapturesConsumed,
+    Future<T> Function<T>(Future<T> Function() action)? draftOnlyWriteScope,
     bool allowAiFallback = true,
   }) => _runCaptureIngestExclusive(
     () => _ingestCapturedEventsWithOutcomesInternal(
@@ -1856,6 +1862,8 @@ final class AutoBillService {
       suppressNotificationCaptureIds: suppressNotificationCaptureIds,
       prioritizeCaptureId: prioritizeCaptureId,
       onPrioritizedCaptureIngested: onPrioritizedCaptureIngested,
+      onSuppressedCapturesConsumed: onSuppressedCapturesConsumed,
+      draftOnlyWriteScope: draftOnlyWriteScope,
       allowAiFallback: allowAiFallback,
     ),
   );
@@ -1866,6 +1874,10 @@ final class AutoBillService {
     required Set<String>? suppressNotificationCaptureIds,
     required String? prioritizeCaptureId,
     required void Function()? onPrioritizedCaptureIngested,
+    required void Function(Set<String> consumedCaptureIds)?
+    onSuppressedCapturesConsumed,
+    required Future<T> Function<T>(Future<T> Function() action)?
+    draftOnlyWriteScope,
     required bool allowAiFallback,
   }) async {
     final rawEvents = await _bridge.consumeCapturedEvents();
@@ -1909,10 +1921,12 @@ final class AutoBillService {
               if (id.trim().isNotEmpty) id.trim(),
           };
     final suppressedIndices = <int>{};
+    final consumedSuppressedIds = <String>{};
     for (var i = 0; i < events.length; i++) {
       final cid = events[i].captureId?.trim();
       if (cid != null && suppressed.contains(cid)) {
         suppressedIndices.add(i);
+        consumedSuppressedIds.add(cid);
       }
     }
     if (suppressedIndices.isNotEmpty && events.length > 1) {
@@ -2010,15 +2024,19 @@ final class AutoBillService {
     for (var i = 0; i < events.length; i++) {
       final ev = events[i];
       final isSuppressed = suppressedIndices.contains(i);
+      final effectiveDraftOnly = forceDraftOnly || isSuppressed;
+      Future<AutoBillIngestOutcome> runOne() => _ingestCapturedEventInternal(
+        ev,
+        index: i,
+        settings: settings,
+        forceDraftOnly: effectiveDraftOnly,
+        suppressPrompt: isSuppressed,
+        allowAiFallback: allowAiFallback && !isSuppressed,
+      );
       out.add(
-        await _ingestCapturedEventInternal(
-          ev,
-          index: i,
-          settings: settings,
-          forceDraftOnly: forceDraftOnly || isSuppressed,
-          suppressPrompt: isSuppressed,
-          allowAiFallback: allowAiFallback && !isSuppressed,
-        ),
+        effectiveDraftOnly && draftOnlyWriteScope != null
+            ? await draftOnlyWriteScope(runOne)
+            : await runOne(),
       );
       if (prioritizedCount > 0 && i == prioritizedCount - 1) {
         try {
@@ -2027,6 +2045,13 @@ final class AutoBillService {
           // Callback errors must never abort remaining backlog ingestion.
         }
       }
+    }
+    if (consumedSuppressedIds.isNotEmpty) {
+      try {
+        onSuppressedCapturesConsumed?.call(
+          Set<String>.unmodifiable(consumedSuppressedIds),
+        );
+      } catch (_) {}
     }
     return out;
   }

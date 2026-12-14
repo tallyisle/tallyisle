@@ -180,7 +180,11 @@ final batchPlanLockSetProvider = StreamProvider<BatchPlanLockSet>((ref) async* {
             if (dedRid != null && dedRid.trim().isNotEmpty) {
               depositDeductionRecIds.add(dedRid.trim());
             }
-            if (row.read<int>('status') == AssetStatus.settled &&
+            final st = row.read<int>('status');
+            final lockedStatus =
+                st == AssetStatus.settled ||
+                (st == AssetStatus.hidden && info.manualSettled);
+            if (lockedStatus &&
                 info.isDeposit &&
                 (info.deductionRecordId != null ||
                     info.deductionMinor != null)) {

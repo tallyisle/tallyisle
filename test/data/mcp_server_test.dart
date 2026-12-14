@@ -4744,6 +4744,16 @@ void main() {
             'asset': '$bankId',
           },
         ),
+        (
+          // Exact same payload as `okRefundRes` above within shortDedupWindowMs:
+          // MUST invalidate anonymous write cache and block instead of replaying cached success!
+          'record_refund',
+          <String, Object?>{
+            'origin_id': dedId,
+            'amount': '50.00',
+            'asset': '$bankId',
+          },
+        ),
         ('delete_record', <String, Object?>{'record_id': dedId}),
       ]) {
         final blockedRes = await callTool(toolName, toolArgs);
@@ -4753,6 +4763,44 @@ void main() {
           reason: '$toolName must block deduction bill of hidden deposit',
         );
       }
+
+      // 3. Explicit `command_id` written BEFORE deposit was hidden redacts via
+      //    `touchesHiddenRecord` (`money_hidden: true`, `'***'`) when replayed AFTER hiding!
+      await (db.update(db.assets)..where((t) => t.id.equals(depId))).write(
+        const AssetsCompanion(status: Value(AssetStatus.settled)),
+      );
+      await db
+          .into(db.preferences)
+          .insertOnConflictUpdate(
+            PreferencesCompanion.insert(
+              key: prefKeyAssetListDisplayPrefs,
+              value: AssetListDisplayPrefs.defaults.encode(),
+            ),
+          );
+      final preHideCmdRes = await callTool('record_refund', <String, Object?>{
+        'command_id': 'dep-explicit-idemp-1',
+        'origin_id': dedId,
+        'amount': '20.00',
+        'asset': '$bankId',
+      });
+      expect(preHideCmdRes['isError'], isFalse);
+      expect(_decodeToolPayload(preHideCmdRes)['amount_decimal'], '20.00');
+
+      await (db.update(db.assets)..where((t) => t.id.equals(depId))).write(
+        const AssetsCompanion(status: Value(AssetStatus.hidden)),
+      );
+      final replayedHiddenCmdRes =
+          await callTool('record_refund', <String, Object?>{
+            'command_id': 'dep-explicit-idemp-1',
+            'origin_id': dedId,
+            'amount': '20.00',
+            'asset': '$bankId',
+          });
+      expect(replayedHiddenCmdRes['isError'], isFalse);
+      final replayedPayload = _decodeToolPayload(replayedHiddenCmdRes);
+      expect(replayedPayload['amount_decimal'], '***');
+      expect(replayedPayload['amount_minor'], isNull);
+      expect(replayedPayload['money_hidden'], isTrue);
     },
   );
 }

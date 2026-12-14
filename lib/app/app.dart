@@ -1036,18 +1036,17 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
                   .bumpIfPending();
             }
           },
+          onSuppressedCapturesConsumed: (consumedIds) {
+            for (final cid in consumedIds) {
+              if (!_deferredCapturedEvents.any(
+                (e) => e.captureId?.trim() == cid,
+              )) {
+                _suppressedNotificationCaptureIds.remove(cid);
+              }
+            }
+          },
         ),
       );
-      if (bumpedPrioritized &&
-          effectiveCaptureId != null &&
-          !_initialCloudAndFxSyncPending &&
-          !_cloudAndFxStepInProgress &&
-          !_syncRunning &&
-          !_deferredCapturedEvents.any(
-            (e) => e.captureId?.trim() == effectiveCaptureId,
-          )) {
-        _suppressedNotificationCaptureIds.remove(effectiveCaptureId);
-      }
       if (!_disposed && mounted && !bumpedPrioritized) {
         ref.read(pendingAutoBillDraftOpenProvider.notifier).bumpIfPending();
       }
@@ -1449,12 +1448,14 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
         _deferredCapturedEvents.clear();
         final prioritized = <CapturedPaymentEvent>[];
         final remaining = <CapturedPaymentEvent>[];
+        final consumedDeferredCids = <String>{};
         for (final ev in queued) {
           final cid = ev.captureId?.trim();
           if (cid != null &&
               cid.isNotEmpty &&
               _suppressedNotificationCaptureIds.contains(cid)) {
             prioritized.add(ev);
+            consumedDeferredCids.add(cid);
           } else {
             remaining.add(ev);
           }
@@ -1462,12 +1463,20 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
         for (final ev in <CapturedPaymentEvent>[...prioritized, ...remaining]) {
           await _handleCapturedEvent(ev, retainSuppressedCaptureId: true);
         }
+        _suppressedNotificationCaptureIds.removeAll(consumedDeferredCids);
       }
       if (await _isAppLockedNow()) return;
       final suppressedIds = _suppressedNotificationCaptureIds.isEmpty
           ? null
           : Set<String>.of(_suppressedNotificationCaptureIds);
-      _suppressedNotificationCaptureIds.clear();
+      void consumeMatchedSuppressed(Set<String> consumedIds) {
+        for (final cid in consumedIds) {
+          if (!_deferredCapturedEvents.any((e) => e.captureId?.trim() == cid)) {
+            _suppressedNotificationCaptureIds.remove(cid);
+          }
+        }
+      }
+
       if (_isBackgroundedLifecycle) {
         final backupSvc = await ref.read(tallyBackupServiceProvider.future);
         if (_disposed || !mounted) return;
@@ -1475,12 +1484,19 @@ class _TallyIsleAppState extends ConsumerState<TallyIsleApp>
           () => service.ingestCapturedEvents(
             forceDraftOnly: true,
             suppressNotificationCaptureIds: suppressedIds,
+            onSuppressedCapturesConsumed: consumeMatchedSuppressed,
           ),
         );
-      } else {
+      } else if (suppressedIds != null) {
+        final backupSvc = await ref.read(tallyBackupServiceProvider.future);
+        if (_disposed || !mounted) return;
         await service.ingestCapturedEvents(
           suppressNotificationCaptureIds: suppressedIds,
+          draftOnlyWriteScope: backupSvc.runInBackgroundCaptureScope,
+          onSuppressedCapturesConsumed: consumeMatchedSuppressed,
         );
+      } else {
+        await service.ingestCapturedEvents();
       }
       if (_disposed || !mounted) return;
       ref.read(pendingAutoBillDraftOpenProvider.notifier).bumpIfPending();
