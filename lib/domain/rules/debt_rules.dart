@@ -128,6 +128,60 @@ final class LoanCurrencyPosition {
       Object.hash(currencyCode, principalBalanceMinor, totalPrincipalMinor);
 }
 
+/// Single deposit-to-expense conversion item stored in `loan_info.ded_list`
+/// (docs/modules/debt.md R6).
+final class DepositExpenseEntry {
+  DepositExpenseEntry({
+    required String recordId,
+    required this.amountMinor,
+    this.timeMs,
+  }) : recordId = recordId.trim() {
+    if (this.recordId.isEmpty || amountMinor <= BigInt.zero) {
+      throw _corruptLoanInfo;
+    }
+  }
+
+  /// Record ID of the linked no-account expense bill (`rid`).
+  final String recordId;
+
+  /// Converted principal in the deposit's original currency minor units (`m`).
+  final BigInt amountMinor;
+
+  /// Optional conversion operation timestamp in epoch milliseconds (`t`).
+  final int? timeMs;
+
+  Map<String, Object> toJson() => <String, Object>{
+    'rid': recordId,
+    'm': amountMinor.toString(),
+    if (timeMs != null && timeMs! > 0) 't': timeMs!,
+  };
+
+  static DepositExpenseEntry fromJson(Object? json) {
+    if (json is! Map) throw _corruptLoanInfo;
+    final rawRid = json['rid'];
+    if (rawRid is! String || rawRid.trim().isEmpty) throw _corruptLoanInfo;
+    final minor = _parseMinorField(json['m']);
+    if (minor == null || minor <= BigInt.zero) throw _corruptLoanInfo;
+    final rawTime = _parseIntField(json['t']);
+    if (rawTime != null && rawTime < 0) throw _corruptLoanInfo;
+    return DepositExpenseEntry(
+      recordId: rawRid.trim(),
+      amountMinor: minor,
+      timeMs: (rawTime != null && rawTime > 0) ? rawTime : null,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is DepositExpenseEntry &&
+      other.recordId == recordId &&
+      other.amountMinor == amountMinor &&
+      other.timeMs == timeMs;
+
+  @override
+  int get hashCode => Object.hash(recordId, amountMinor, timeMs);
+}
+
 /// Typed representation of `asset.loan_info` JSON (docs/modules/debt.md §2).
 ///
 /// Amounts are serialized as minor-unit strings (ADR-011). Unknown JSON keys
@@ -147,6 +201,7 @@ final class LoanInfo {
     this.isDeposit = false,
     String? deductionRecordId,
     BigInt? deductionMinor,
+    List<DepositExpenseEntry> expenseEntries = const [],
     Map<String, Object?>? preservedRaw,
   }) : totalDebtMoneyMinor = totalDebtMoneyMinor ?? BigInt.zero,
        deductionRecordId =
@@ -156,6 +211,7 @@ final class LoanInfo {
        deductionMinor = (deductionMinor != null && deductionMinor > BigInt.zero)
            ? deductionMinor
            : null,
+       expenseEntries = List<DepositExpenseEntry>.unmodifiable(expenseEntries),
        _preservedRaw = {...?preservedRaw};
 
   final int schemaVersion; // sv
@@ -171,7 +227,57 @@ final class LoanInfo {
   final bool isDeposit; // dep (written only when true)
   final String? deductionRecordId; // ded_rid (omitted when null/empty)
   final BigInt? deductionMinor; // ded_m (minor string, omitted when null/<=0)
+  final List<DepositExpenseEntry> expenseEntries; // ded_list (omitted if empty)
   final Map<String, Object?> _preservedRaw;
+
+  /// Sum of standalone/partial `ded_list` conversions in deposit currency.
+  BigInt get expenseEntriesTotalMinor {
+    var sum = BigInt.zero;
+    for (final e in expenseEntries) {
+      sum += e.amountMinor;
+    }
+    return sum;
+  }
+
+  /// Total deposit principal converted to expense (`sum(ded_list) + ded_m`).
+  BigInt get totalConvertedMinor =>
+      expenseEntriesTotalMinor + (deductionMinor ?? BigInt.zero);
+
+  /// All expense `record_id`s linked via `ded_list` or final `ded_rid`.
+  Set<String> get allDeductionRecordIds => <String>{
+    for (final e in expenseEntries) e.recordId,
+    if (deductionRecordId != null && deductionRecordId!.isNotEmpty)
+      deductionRecordId!,
+  };
+
+  /// True when any deposit-to-expense conversion or final deduction is present.
+  bool get hasAnyDeduction =>
+      expenseEntries.isNotEmpty ||
+      deductionRecordId != null ||
+      deductionMinor != null;
+
+  /// True when [recordId] matches either `ded_rid` or any `ded_list` item.
+  bool referencesDeductionRecord(String recordId) {
+    final trimmed = recordId.trim();
+    if (trimmed.isEmpty) return false;
+    if (deductionRecordId == trimmed) return true;
+    for (final e in expenseEntries) {
+      if (e.recordId == trimmed) return true;
+    }
+    return false;
+  }
+
+  /// Returns the original-currency converted minor amount for [recordId] if
+  /// linked in `ded_list` or `ded_rid`, or `null` otherwise.
+  BigInt? deductionAmountForRecord(String recordId) {
+    final trimmed = recordId.trim();
+    if (trimmed.isEmpty) return null;
+    for (final e in expenseEntries) {
+      if (e.recordId == trimmed) return e.amountMinor;
+    }
+    if (deductionRecordId == trimmed) return deductionMinor;
+    return null;
+  }
 
   static LoanInfo fromRaw(String? text) => parse(text);
 
@@ -220,6 +326,25 @@ final class LoanInfo {
     if (rawDedMinor != null && rawDedMinor < BigInt.zero) {
       throw _corruptLoanInfo;
     }
+    final rawDedList = decoded['ded_list'];
+    final List<DepositExpenseEntry> parsedExpenseEntries;
+    if (rawDedList == null) {
+      parsedExpenseEntries = const <DepositExpenseEntry>[];
+    } else if (rawDedList is List) {
+      final seenIds = <String>{};
+      final items = <DepositExpenseEntry>[];
+      for (final rawItem in rawDedList) {
+        final item = DepositExpenseEntry.fromJson(rawItem);
+        if (!seenIds.add(item.recordId)) {
+          throw _corruptLoanInfo;
+        }
+        items.add(item);
+      }
+      parsedExpenseEntries = items;
+    } else {
+      throw _corruptLoanInfo;
+    }
+    final parsedIsDeposit = _parseBoolField(decoded['dep']) ?? false;
 
     return LoanInfo(
       schemaVersion: _parseIntField(decoded['sv']) ?? 1,
@@ -233,9 +358,12 @@ final class LoanInfo {
       settledAtMs: _parseIntField(decoded['sa']),
       positionsUpdatedAtMs: _parseIntField(decoded['pua']),
       currencyPositions: positions,
-      isDeposit: _parseBoolField(decoded['dep']) ?? false,
+      isDeposit: parsedIsDeposit,
       deductionRecordId: dedRid,
       deductionMinor: rawDedMinor,
+      expenseEntries: parsedIsDeposit
+          ? parsedExpenseEntries
+          : const <DepositExpenseEntry>[],
       preservedRaw: decoded,
     );
   }
@@ -258,6 +386,9 @@ final class LoanInfo {
     BigInt? deductionMinor,
     bool clearDeductionMinor = false,
     bool clearDeduction = false,
+    List<DepositExpenseEntry>? expenseEntries,
+    bool clearExpenseEntries = false,
+    bool clearAllDeductions = false,
   }) => LoanInfo(
     schemaVersion: schemaVersion ?? this.schemaVersion,
     startDate: startDate ?? this.startDate,
@@ -276,12 +407,17 @@ final class LoanInfo {
     positionsUpdatedAtMs: positionsUpdatedAtMs ?? this.positionsUpdatedAtMs,
     currencyPositions: currencyPositions ?? this.currencyPositions,
     isDeposit: isDeposit ?? this.isDeposit,
-    deductionRecordId: (clearDeduction || clearDeductionRecordId)
+    deductionRecordId:
+        (clearAllDeductions || clearDeduction || clearDeductionRecordId)
         ? null
         : (deductionRecordId ?? this.deductionRecordId),
-    deductionMinor: (clearDeduction || clearDeductionMinor)
+    deductionMinor:
+        (clearAllDeductions || clearDeduction || clearDeductionMinor)
         ? null
         : (deductionMinor ?? this.deductionMinor),
+    expenseEntries: (clearAllDeductions || clearExpenseEntries)
+        ? const <DepositExpenseEntry>[]
+        : (expenseEntries ?? this.expenseEntries),
     preservedRaw: _preservedRaw,
   );
 
@@ -328,20 +464,31 @@ final class LoanInfo {
     } else {
       out.remove('ded_m');
     }
+    if (isDeposit && expenseEntries.isNotEmpty) {
+      out['ded_list'] = [for (final e in expenseEntries) e.toJson()];
+    } else {
+      out.remove('ded_list');
+    }
     return out;
   }
 
   String encode() => jsonEncode(toJson());
 }
 
-/// Strips dangling `ded_rid` and `ded_m` from [rawLoanInfo] when its
-/// `deductionRecordId` matches any ID in [deletedRecordIds], while keeping
-/// `s: true` (`manualSettled`) and `sb` intact so deleting the deduction
-/// expense bill never unexpectedly reopens a settled deposit.
+/// Detailed result of stripping deleted deposit-to-expense record references.
+typedef StrippedDepositDeductionResult = ({
+  String encodedLoanInfo,
+  bool strippedFromExpenseList,
+  bool strippedFinalDeduction,
+});
+
+/// Strips matching `ded_list` items and/or `ded_rid` & `ded_m` from
+/// [rawLoanInfo] when their record IDs appear in [deletedRecordIds].
 ///
-/// Returns the updated encoded JSON string when matched, or `null` if
-/// [rawLoanInfo] is null/empty, malformed, or unaffected.
-String? stripDeletedDeductionRecordsFromLoanInfoRaw(
+/// When [strippedFromExpenseList] is `true`, callers should run principal
+/// recomputation so any non-manually-settled deposit restores its remaining
+/// balance (whereas `s: true` manual settlement stays settled).
+StrippedDepositDeductionResult? stripDeletedDeductionRecordsDetailed(
   String? rawLoanInfo,
   Set<String> deletedRecordIds,
 ) {
@@ -357,11 +504,40 @@ String? stripDeletedDeductionRecordsFromLoanInfoRaw(
     return null;
   }
   final dedRid = info.deductionRecordId;
-  if (dedRid == null || !deletedRecordIds.contains(dedRid)) {
+  final strippedFinal = dedRid != null && deletedRecordIds.contains(dedRid);
+  final survivingList = <DepositExpenseEntry>[
+    for (final e in info.expenseEntries)
+      if (!deletedRecordIds.contains(e.recordId)) e,
+  ];
+  final strippedList = survivingList.length != info.expenseEntries.length;
+  if (!strippedFinal && !strippedList) {
     return null;
   }
-  return info.copyWith(clearDeduction: true).encode();
+  final updated = info.copyWith(
+    clearDeduction: strippedFinal,
+    expenseEntries: survivingList,
+  );
+  return (
+    encodedLoanInfo: updated.encode(),
+    strippedFromExpenseList: strippedList,
+    strippedFinalDeduction: strippedFinal,
+  );
 }
+
+/// Strips dangling `ded_list` items and/or `ded_rid` & `ded_m` from
+/// [rawLoanInfo] when matching any ID in [deletedRecordIds], while keeping
+/// `s: true` (`manualSettled`) and `sb` intact so deleting a final-settlement
+/// deduction bill never unexpectedly reopens a manually settled deposit.
+///
+/// Returns the updated encoded JSON string when matched, or `null` if
+/// [rawLoanInfo] is null/empty, malformed, or unaffected.
+String? stripDeletedDeductionRecordsFromLoanInfoRaw(
+  String? rawLoanInfo,
+  Set<String> deletedRecordIds,
+) => stripDeletedDeductionRecordsDetailed(
+  rawLoanInfo,
+  deletedRecordIds,
+)?.encodedLoanInfo;
 
 /// Direction and column routing for debt principal records `{5, 6, 7, 8}` (R2):
 /// - `type=5` 借入 (`fromAssetId = debtId`, `toAssetId = fundingAssetId`)
@@ -606,6 +782,17 @@ DebtRecomputeResult recomputeDebtPrincipal({
     }
   }
 
+  var totalConverted = BigInt.zero;
+  if (currentLoanInfo.isDeposit &&
+      debtSubType == AssetType.debtLend &&
+      currentLoanInfo.expenseEntries.isNotEmpty) {
+    trackCode(targetCurrency);
+    for (final e in currentLoanInfo.expenseEntries) {
+      totalConverted += e.amountMinor;
+      pbByCode[targetCurrency] = pbByCode[targetCurrency]! - e.amountMinor;
+    }
+  }
+
   final positions = <LoanCurrencyPosition>[
     for (final code in codeOrder)
       if (pbByCode[code] != BigInt.zero || tpByCode[code]! > BigInt.zero)
@@ -618,7 +805,7 @@ DebtRecomputeResult recomputeDebtPrincipal({
 
   final hasPos = positions.any((p) => p.principalBalanceMinor > BigInt.zero);
   final hasNeg = positions.any((p) => p.principalBalanceMinor < BigInt.zero);
-  final netDiff = totalPrincipal - totalRepaid;
+  final netDiff = totalPrincipal - totalRepaid - totalConverted;
   final isOverSettled = netDiff < BigInt.zero && (!hasPos || hasNeg);
 
   final BigInt rawRemaining;
@@ -701,6 +888,9 @@ DebtRecomputeResult recomputeDebtPrincipal({
     deductionMinor: lockedByManualSettle
         ? currentLoanInfo.deductionMinor
         : null,
+    expenseEntries: currentLoanInfo.isDeposit
+        ? currentLoanInfo.expenseEntries
+        : const <DepositExpenseEntry>[],
     preservedRaw: currentLoanInfo.toJson(),
   );
 
@@ -771,7 +961,7 @@ BigInt computeDebtTotalInterest(
   return sum;
 }
 
-/// Input projection for top-of-page debt overview aggregation.
+/// Input projection for top-of-page debt / deposit overview aggregation.
 final class DebtSummaryInput {
   const DebtSummaryInput({
     required this.subType,
@@ -779,6 +969,8 @@ final class DebtSummaryInput {
     required this.balanceMinor,
     required this.isEffectiveAsset,
     this.currency,
+    this.isDeposit = false,
+    this.loanInfoJson,
   });
 
   final int subType;
@@ -786,18 +978,20 @@ final class DebtSummaryInput {
   final BigInt balanceMinor;
   final int isEffectiveAsset;
   final String? currency;
+  final bool isDeposit;
+  final String? loanInfoJson;
 
   bool get countedInNetWorth => isDebtCountedInNetWorth(isEffectiveAsset);
 }
 
-/// Top summary card values for the debt management page (docs/modules/debt.md R1).
+/// Top summary card values for the Loans (`借贷`) tab (docs/modules/debt.md R1).
 final class DebtOverviewSummary {
   const DebtOverviewSummary({
     required this.totalReceivableMinor,
     required this.totalPayableMinor,
   });
 
-  /// Sum of active, counted lent debts (`subType == 99`) in base currency.
+  /// Sum of active, counted non-deposit lent debts (`subType == 99`) in base currency.
   final BigInt totalReceivableMinor;
 
   /// Sum of active, counted borrowed debts (`subType == 100`) in base currency.
@@ -806,8 +1000,8 @@ final class DebtOverviewSummary {
   BigInt get netReceivableMinor => totalReceivableMinor - totalPayableMinor;
 }
 
-/// Aggregates active, counted debts into base-currency receivable and payable
-/// totals (docs/modules/debt.md R1).
+/// Aggregates active, counted non-deposit debts into base-currency receivable
+/// and payable totals (docs/modules/debt.md R1).
 DebtOverviewSummary computeDebtOverview(
   Iterable<DebtSummaryInput> debts,
   RateTable rates,
@@ -815,6 +1009,7 @@ DebtOverviewSummary computeDebtOverview(
   var receivable = BigInt.zero;
   var payable = BigInt.zero;
   for (final d in debts) {
+    if (d.isDeposit) continue;
     if (d.status != AssetStatus.active || !d.countedInNetWorth) continue;
     if (d.balanceMinor <= BigInt.zero) continue;
     final converted = rates.convert(d.balanceMinor, d.currency, rates.base);
@@ -831,9 +1026,82 @@ DebtOverviewSummary computeDebtOverview(
   );
 }
 
-/// Complete detail metrics derived for a single debt and its records.
+/// Top summary card values for the Deposits (`押金`) tab (docs/modules/debt.md R6):
+/// `待退押金 | 已退金额 | 已转支出`.
+final class DepositOverviewSummary {
+  const DepositOverviewSummary({
+    required this.pendingRefundMinor,
+    required this.refundedMinor,
+    required this.convertedExpenseMinor,
+  });
+
+  /// Current active unreturned deposit principal in base currency (`待退押金`).
+  final BigInt pendingRefundMinor;
+
+  /// Cumulative refunded deposit principal in base currency (`已退金额`).
+  final BigInt refundedMinor;
+
+  /// Cumulative deposit principal converted to expense in base currency (`已转支出`).
+  final BigInt convertedExpenseMinor;
+}
+
+/// Aggregates counted deposits (`isDeposit == true`, active & settled) into
+/// base-currency `待退押金`, `已退金额`, and `已转支出` totals.
+DepositOverviewSummary computeDepositOverview(
+  Iterable<DebtSummaryInput> items,
+  RateTable rates,
+) {
+  var pending = BigInt.zero;
+  var refunded = BigInt.zero;
+  var convertedExp = BigInt.zero;
+  for (final d in items) {
+    if (!d.isDeposit || d.subType != AssetType.debtLend) continue;
+    if (!d.countedInNetWorth || d.status == AssetStatus.hidden) continue;
+    final metrics = computeDebtDetailMetrics(
+      status: d.status,
+      balanceMinor: d.balanceMinor,
+      isEffectiveAsset: d.isEffectiveAsset,
+      loanInfoJson: d.loanInfoJson,
+      currency: d.currency,
+      records: const [],
+      rates: rates,
+    );
+    if (d.status == AssetStatus.active &&
+        metrics.remainingPrincipalMinor > BigInt.zero) {
+      final convPending = rates.convert(
+        metrics.remainingPrincipalMinor,
+        d.currency,
+        rates.base,
+      );
+      if (convPending > BigInt.zero) pending += convPending;
+    }
+    if (metrics.repaidPrincipalMinor > BigInt.zero) {
+      final convRefunded = rates.convert(
+        metrics.repaidPrincipalMinor,
+        d.currency,
+        rates.base,
+      );
+      if (convRefunded > BigInt.zero) refunded += convRefunded;
+    }
+    if (metrics.convertedExpenseMinor > BigInt.zero) {
+      final convExp = rates.convert(
+        metrics.convertedExpenseMinor,
+        d.currency,
+        rates.base,
+      );
+      if (convExp > BigInt.zero) convertedExp += convExp;
+    }
+  }
+  return DepositOverviewSummary(
+    pendingRefundMinor: pending,
+    refundedMinor: refunded,
+    convertedExpenseMinor: convertedExp,
+  );
+}
+
+/// Complete detail metrics derived for a single debt/deposit and its records.
 final class DebtDetailMetrics {
-  const DebtDetailMetrics({
+  DebtDetailMetrics({
     required this.loanInfo,
     required this.countedInNetWorth,
     required this.totalPrincipalMinor,
@@ -842,7 +1110,8 @@ final class DebtDetailMetrics {
     required this.totalInterestMinor,
     required this.progressPermille,
     required this.progressLabel,
-  });
+    BigInt? convertedExpenseMinor,
+  }) : convertedExpenseMinor = convertedExpenseMinor ?? BigInt.zero;
 
   final LoanInfo loanInfo;
   final bool countedInNetWorth;
@@ -852,10 +1121,11 @@ final class DebtDetailMetrics {
   final BigInt totalInterestMinor;
   final int progressPermille;
   final String progressLabel;
+  final BigInt convertedExpenseMinor;
 }
 
-/// Computes detail-page summary metrics (total, repaid, remaining, progress,
-/// cumulative interest) for a debt account.
+/// Computes detail-page summary metrics (total, repaid, remaining, converted
+/// expense, progress, cumulative interest) for a debt or deposit account.
 DebtDetailMetrics computeDebtDetailMetrics({
   required int status,
   required BigInt balanceMinor,
@@ -872,27 +1142,39 @@ DebtDetailMetrics computeDebtDetailMetrics({
   final total = info.totalDebtMoneyMinor > BigInt.zero
       ? info.totalDebtMoneyMinor
       : remaining;
-  final BigInt settledUnreturned;
-  if (info.isDeposit && status == AssetStatus.settled) {
-    settledUnreturned =
-        info.deductionMinor ??
-        (info.manualSettled
-            ? (info.settledSnapshotMinor ?? BigInt.zero)
-            : BigInt.zero);
+  final convertedExpense = info.isDeposit
+      ? info.totalConvertedMinor
+      : BigInt.zero;
+  final BigInt unreturnedNonRefund;
+  if (info.isDeposit) {
+    final ongoingConverted = info.expenseEntriesTotalMinor;
+    if (status == AssetStatus.settled) {
+      final finalUnreturned =
+          info.deductionMinor ??
+          (info.manualSettled
+              ? (info.settledSnapshotMinor ?? BigInt.zero)
+              : BigInt.zero);
+      unreturnedNonRefund = ongoingConverted + finalUnreturned;
+    } else {
+      unreturnedNonRefund = ongoingConverted;
+    }
   } else {
-    settledUnreturned = BigInt.zero;
+    unreturnedNonRefund = BigInt.zero;
   }
-  final rawRepaid = total - remaining - settledUnreturned;
+  final rawRepaid = total - remaining - unreturnedNonRefund;
   final repaid = rawRepaid > BigInt.zero ? rawRepaid : BigInt.zero;
+  final progressNumerator = info.isDeposit
+      ? repaid + info.expenseEntriesTotalMinor
+      : repaid;
   final permille = computeDebtProgressPermille(
     status: status,
     totalPrincipalMinor: total,
-    repaidPrincipalMinor: repaid,
+    repaidPrincipalMinor: progressNumerator,
   );
   final label = formatDebtProgress(
     status: status,
     totalPrincipalMinor: total,
-    repaidPrincipalMinor: repaid,
+    repaidPrincipalMinor: progressNumerator,
   );
   final totalInterest = computeDebtTotalInterest(
     records,
@@ -909,5 +1191,6 @@ DebtDetailMetrics computeDebtDetailMetrics({
     totalInterestMinor: totalInterest,
     progressPermille: permille,
     progressLabel: label,
+    convertedExpenseMinor: convertedExpense,
   );
 }

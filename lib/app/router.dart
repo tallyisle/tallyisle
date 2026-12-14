@@ -409,7 +409,12 @@ GoRouter buildRouter({
         ),
       ),
     ),
-    GoRoute(path: '/debts', builder: (_, _) => const DebtPage()),
+    GoRoute(
+      path: '/debts',
+      builder: (_, state) => DebtPage(
+        initialTab: state.uri.queryParameters['tab'] == 'deposit' ? 1 : 0,
+      ),
+    ),
     GoRoute(
       path: '/debts/new',
       pageBuilder: (context, state) => _adaptiveFormPage(
@@ -419,6 +424,9 @@ GoRouter buildRouter({
           initialSubType: int.tryParse(
             state.uri.queryParameters['subType'] ?? '',
           ),
+          initialIsDeposit:
+              state.uri.queryParameters['isDeposit'] == '1' ||
+              state.uri.queryParameters['isDeposit'] == 'true',
         ),
       ),
     ),

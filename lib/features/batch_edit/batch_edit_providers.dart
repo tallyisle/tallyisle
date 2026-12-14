@@ -176,18 +176,16 @@ final batchPlanLockSetProvider = StreamProvider<BatchPlanLockSet>((ref) async* {
         for (final row in debtRows) {
           try {
             final info = LoanInfo.parse(row.read<String?>('loan_info'));
-            final dedRid = info.deductionRecordId;
-            if (dedRid != null && dedRid.trim().isNotEmpty) {
-              depositDeductionRecIds.add(dedRid.trim());
+            for (final dedRid in info.allDeductionRecordIds) {
+              if (dedRid.trim().isNotEmpty) {
+                depositDeductionRecIds.add(dedRid.trim());
+              }
             }
             final st = row.read<int>('status');
             final lockedStatus =
                 st == AssetStatus.settled ||
                 (st == AssetStatus.hidden && info.manualSettled);
-            if (lockedStatus &&
-                info.isDeposit &&
-                (info.deductionRecordId != null ||
-                    info.deductionMinor != null)) {
+            if (lockedStatus && info.isDeposit && info.hasAnyDeduction) {
               deductionSettledDepositIds.add(row.read<int>('id'));
             }
           } on Failure {

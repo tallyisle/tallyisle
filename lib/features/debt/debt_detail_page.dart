@@ -1,4 +1,5 @@
 import 'dart:async' show unawaited;
+import 'dart:convert' show jsonDecode;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -36,14 +37,42 @@ bool _isDeductionSettledDepositPrincipalRow(
   DebtDetailView view,
   LedgerRecord rec,
 ) {
-  if (rec.type == RecordType.debtInterest) return false;
+  if (rec.type == RecordType.debtInterest ||
+      view.convertedRecordIds.contains(rec.recordId)) {
+    return false;
+  }
   final info = view.metrics.loanInfo;
   final lockedStatus =
       view.debt.status == AssetStatus.settled ||
       (view.debt.status == AssetStatus.hidden && info.manualSettled);
   if (!lockedStatus) return false;
-  return info.isDeposit &&
-      (info.deductionRecordId != null || info.deductionMinor != null);
+  return info.isDeposit && info.hasAnyDeduction;
+}
+
+bool _categoryDefaultsExcludeBudget(
+  RecordCategory? cat, {
+  RecordCategory? parent,
+}) {
+  bool? parseNib(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map || !decoded.containsKey('nib')) return null;
+      final v = decoded['nib'];
+      if (v is bool) return v;
+      if (v is int) return v != 0;
+      if (v is String) {
+        final s = v.trim().toLowerCase();
+        if (s == '1' || s == 'true') return true;
+        if (s == '0' || s == 'false') return false;
+      }
+    } on FormatException {
+      return null;
+    }
+    return null;
+  }
+
+  return parseNib(cat?.extraInfo) ?? parseNib(parent?.extraInfo) ?? false;
 }
 
 /// Detail page for one lending/borrowing project (`docs/modules/debt.md` R1..R5).
@@ -90,15 +119,25 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
           _toast('余额校准完成');
         case _DetailMenuAction.settle:
           if (!mounted) return;
-          final ok = await confirm(
-            context,
-            title: '手动结清“${debt.name}”？',
-            message: isDeposit
-                ? '标记结清后待退押金将归零，后续自动校准不会意外重开。'
-                : '标记结清后剩余本金将归零，后续自动校准不会意外重开。',
-            ok: '确认结清',
-          );
-          if (!ok || !mounted) return;
+          if (isDeposit && view.metrics.remainingPrincipalMinor > BigInt.zero) {
+            final choice = await _showDepositManualSettleGuard(view);
+            if (!mounted || choice == null) return;
+            if (choice == 'convert') {
+              await _showDepositConvertExpenseSheet(view);
+              return;
+            }
+            if (choice != 'force_settle') return;
+          } else {
+            final ok = await confirm(
+              context,
+              title: '手动结清“${debt.name}”？',
+              message: isDeposit
+                  ? '标记结清后待退押金将归零，后续自动校准不会意外重开。'
+                  : '标记结清后剩余本金将归零，后续自动校准不会意外重开。',
+              ok: '确认结清',
+            );
+            if (!ok || !mounted) return;
+          }
           await service.settleDebt(
             commandId: _ids.forPayload(['settle', debt.id, _uuid.v4()]),
             debtId: debt.id,
@@ -107,11 +146,16 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
           _toast('已标记为已结清');
         case _DetailMenuAction.reopen:
           if (!mounted) return;
+          final willWithdrawConverted =
+              isDeposit &&
+              (loanInfo.deductionRecordId != null ||
+                  (!loanInfo.manualSettled &&
+                      loanInfo.expenseEntries.isNotEmpty));
           final ok = await confirm(
             context,
             title: '重新开启“${debt.name}”？',
-            message: isDeposit && loanInfo.deductionRecordId != null
-                ? '重新开启将一并撤回关联的押金扣损支出账单，并恢复待退押金余额。'
+            message: willWithdrawConverted
+                ? '重新开启将一并撤回关联的转支出/扣损账单，并恢复待退押金余额。'
                 : (isDeposit ? '将根据历史流水重新计算当前待退押金。' : '将根据历史本金流水重新计算当前未结清本金。'),
             ok: '重新开启',
           );
@@ -128,7 +172,7 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
             context,
             title: isDeposit ? '删除押金“${debt.name}”？' : '删除借贷“${debt.name}”？',
             message: isDeposit
-                ? '将一并删除关联流水与扣损支出单，并回滚资金账户余额。'
+                ? '将一并删除关联流水与已转支出账单，并回滚资金账户余额。'
                 : '将一并删除关联流水并回滚资金账户余额。',
             ok: '删除',
           );
@@ -215,6 +259,78 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
     );
   }
 
+  Future<String?> _showDepositManualSettleGuard(DebtDetailView view) {
+    final hideDebt = watchIsAssetAmountHidden(ref, view.debt.id);
+    final remText = hideDebt
+        ? '***'
+        : formatMinor(view.metrics.remainingPrincipalMinor);
+    return showTallyAdaptiveSheetOrDialog<String>(
+      context: context,
+      maxDialogWidth: 420,
+      builder: (ctx) {
+        final theme = Theme.of(ctx);
+        final cs = theme.colorScheme;
+        return TallyModalScaffold(
+          title: '手动结清“${view.debt.name}”？',
+          body: Text(
+            '当前仍有待退押金 $remText。直接清零结清仅将待退余额归零，不会计入支出统计。\n\n'
+            '若属于违约不退、定金抵尾款或押金抵扣消费，建议点击“去转为支出”。',
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: cs.onSurfaceVariant,
+              height: 1.45,
+            ),
+          ),
+          actions: [
+            TallySoftButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            TallySoftButton(
+              key: const Key('confirm_force_settle_deposit_button'),
+              onPressed: () => Navigator.pop(ctx, 'force_settle'),
+              child: const Text('直接清零结清'),
+            ),
+            FilledButton(
+              key: const Key('go_convert_deposit_expense_button'),
+              onPressed: () => Navigator.pop(ctx, 'convert'),
+              child: const Text('去转为支出'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _showDepositConvertExpenseSheet(DebtDetailView view) async {
+    final ledgerQ = await ref.read(queriesProvider.future);
+    final catalogQ = await ref.read(catalogQueriesProvider.future);
+    final currentBookId = await ledgerQ.getCurrentBookId();
+    final books = await ledgerQ.getBooks();
+    var initialBookId = view.boundBookIds.contains(currentBookId)
+        ? currentBookId
+        : (view.boundBookIds.isNotEmpty
+              ? view.boundBookIds.first
+              : currentBookId);
+    if (books.isNotEmpty && !books.any((b) => b.id == initialBookId)) {
+      initialBookId = books.first.id;
+    }
+    final initialCategories = await ledgerQ.getCategories(initialBookId);
+    final initialTags = await catalogQ.getActiveTags();
+    if (!mounted) return;
+
+    await showTallyAdaptiveSheetOrDialog<void>(
+      context: context,
+      builder: (_) => _DepositConvertExpenseSheet(
+        view: view,
+        initialBookId: initialBookId,
+        books: books,
+        initialCategories: initialCategories,
+        initialTags: initialTags,
+        ids: _ids,
+      ),
+    );
+  }
+
   Future<void> _openDeductionRecord(String recordId) async {
     final router = GoRouter.maybeOf(context);
     if (router != null) {
@@ -274,6 +390,28 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
     LedgerRecord rec,
   ) async {
     if (_isDeductionSettledDepositPrincipalRow(view, rec)) return;
+    if (view.convertedRecordIds.contains(rec.recordId)) {
+      final ok = await confirm(
+        context,
+        title: '删除此笔转为支出账单？',
+        message: view.metrics.loanInfo.manualSettled
+            ? '删除后将撤回该笔支出账单（当前押金仍保持手动结清状态）。'
+            : '删除后将撤回该笔支出账单并恢复待退押金余额。',
+        ok: '删除',
+      );
+      if (!ok || !mounted) return;
+      try {
+        final ledgerSvc = await ref.read(ledgerServiceProvider.future);
+        await ledgerSvc.deleteRecord(
+          commandId: _ids.forPayload(['del-conv-rec', rec.recordId]),
+          recordId: rec.recordId,
+        );
+        await syncDesktopWidgetsBestEffort(ref);
+      } catch (e) {
+        _toast(safeMessage(e));
+      }
+      return;
+    }
     final isDeposit =
         view.debt.subType == AssetType.debtLend &&
         view.metrics.loanInfo.isDeposit;
@@ -418,12 +556,16 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
           final isDeposit = !isBorrow && m.loanInfo.isDeposit;
           final settled = debt.status == AssetStatus.settled;
           final permille = hideDebt ? 0 : m.progressPermille;
-          final deductionMinor = m.loanInfo.deductionMinor;
-          final hasDeduction =
-              isDeposit &&
-              deductionMinor != null &&
-              deductionMinor > BigInt.zero;
-          final deductionRecordId = m.loanInfo.deductionRecordId;
+          final convertedExpenseMinor = m.convertedExpenseMinor;
+          final hasConvertedExpense =
+              isDeposit && convertedExpenseMinor > BigInt.zero;
+          final survivingConvertedIds = view.convertedRecordIds.toList();
+          final singleDeductionRecordId = survivingConvertedIds.length == 1
+              ? survivingConvertedIds.first
+              : (survivingConvertedIds.isEmpty &&
+                        m.loanInfo.allDeductionRecordIds.length == 1
+                    ? m.loanInfo.allDeductionRecordIds.first
+                    : null);
 
           final list = ListView(
             padding: const EdgeInsets.all(16),
@@ -568,18 +710,18 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                               valueKey: const Key('debt_repaid_principal'),
                             ),
                           ),
-                          if (hasDeduction)
+                          if (isDeposit)
                             Expanded(
                               child: _MetricColumn(
-                                label: '押金扣损',
+                                label: '已转支出',
                                 value: hideDebt
                                     ? '***'
-                                    : formatMinor(deductionMinor),
+                                    : formatMinor(convertedExpenseMinor),
                                 valueKey: const Key('deposit_deduction_amount'),
                               ),
                             )
-                          else if (!isDeposit ||
-                              m.totalInterestMinor > BigInt.zero)
+                          else if (m.totalInterestMinor > BigInt.zero ||
+                              !isDeposit)
                             Expanded(
                               child: _MetricColumn(
                                 label: '累计利息',
@@ -591,9 +733,9 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                             ),
                         ],
                       ),
-                      if (hasDeduction &&
-                          deductionRecordId != null &&
-                          deductionRecordId.isNotEmpty) ...[
+                      if (hasConvertedExpense &&
+                          singleDeductionRecordId != null &&
+                          singleDeductionRecordId.isNotEmpty) ...[
                         const SizedBox(height: 12),
                         Material(
                           color: tallyNestedSurfaceColor(colorScheme),
@@ -604,7 +746,7 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                           child: InkWell(
                             key: const Key('deposit_deduction_record_link'),
                             onTap: () =>
-                                _openDeductionRecord(deductionRecordId),
+                                _openDeductionRecord(singleDeductionRecordId),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 12,
@@ -621,8 +763,8 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                                   Expanded(
                                     child: Text(
                                       hideDebt
-                                          ? '已生成押金扣损支出账单'
-                                          : '押金扣损 ${formatMinor(deductionMinor)} 已记为支出',
+                                          ? '已生成转支出账单'
+                                          : '已转支出 ${formatMinor(convertedExpenseMinor)}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: theme.textTheme.bodySmall
@@ -651,6 +793,45 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                             ),
                           ),
                         ),
+                      ] else if (hasConvertedExpense &&
+                          survivingConvertedIds.length > 1) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          key: const Key('deposit_deduction_multi_summary'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: tallyNestedSurfaceColor(colorScheme),
+                            borderRadius: BorderRadius.circular(
+                              kTallyNestedRadius,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.receipt_long_outlined,
+                                size: 18,
+                                color: colorScheme.primary,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  hideDebt
+                                      ? '共 ${survivingConvertedIds.length} 笔转为支出，见下方关联流水'
+                                      : '共 ${survivingConvertedIds.length} 笔转为支出（合计 ${formatMinor(convertedExpenseMinor)}），见下方关联流水',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: colorScheme.onSurface,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ],
                       if (m.loanInfo.startDate > 0 ||
                           m.loanInfo.endDate != noRef ||
@@ -673,7 +854,7 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
               ),
               const SizedBox(height: 12),
               if (isDeposit) ...[
-                if (!settled)
+                if (!settled) ...[
                   Row(
                     children: [
                       Expanded(
@@ -686,11 +867,7 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                           ),
                           label: const FittedBox(
                             fit: BoxFit.scaleDown,
-                            child: Text(
-                              '退回 / 结算',
-                              maxLines: 1,
-                              softWrap: false,
-                            ),
+                            child: Text('退回押金', maxLines: 1, softWrap: false),
                           ),
                           onPressed: () => _showDepositSettleSheet(view),
                         ),
@@ -698,18 +875,37 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: TallySoftButton.icon(
-                          key: const Key('debt_action_add_principal'),
+                          key: const Key('deposit_action_convert_expense'),
                           padding: const EdgeInsets.symmetric(horizontal: 10),
-                          icon: const Icon(Icons.add_circle_outline, size: 18),
+                          icon: const Icon(
+                            Icons.receipt_long_outlined,
+                            size: 18,
+                          ),
                           label: const FittedBox(
                             fit: BoxFit.scaleDown,
-                            child: Text('追加押金', maxLines: 1, softWrap: false),
+                            child: Text('转为支出', maxLines: 1, softWrap: false),
                           ),
-                          onPressed: () => _showAddPrincipalDialog(view),
+                          onPressed: () =>
+                              _showDepositConvertExpenseSheet(view),
                         ),
                       ),
                     ],
                   ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: TallySoftButton.icon(
+                      key: const Key('debt_action_add_principal'),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      icon: const Icon(Icons.add_circle_outline, size: 18),
+                      label: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('追加押金', maxLines: 1, softWrap: false),
+                      ),
+                      onPressed: () => _showAddPrincipalDialog(view),
+                    ),
+                  ),
+                ],
               ] else if (!settled) ...[
                 SizedBox(
                   width: double.infinity,
@@ -827,7 +1023,9 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
         view.metrics.loanInfo.isDeposit;
     final buckets = <String, List<LedgerRecord>>{};
     for (final r in view.records) {
-      final label = _recordTypeLabel(r, isDeposit: isDeposit);
+      final label = view.convertedRecordIds.contains(r.recordId)
+          ? '转为支出'
+          : _recordTypeLabel(r, isDeposit: isDeposit);
       buckets.putIfAbsent(label, () => []).add(r);
     }
     final widgets = <Widget>[];
@@ -853,23 +1051,40 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
     final isDeposit =
         view.debt.subType == AssetType.debtLend &&
         view.metrics.loanInfo.isDeposit;
-    final fundingId = _fundingIdOfRecord(rec, debtId);
+    final isConverted = view.convertedRecordIds.contains(rec.recordId);
+    final fundingId = isConverted ? noRef : _fundingIdOfRecord(rec, debtId);
     final hideRecord =
         watchIsAssetAmountHidden(ref, debtId) ||
         (fundingId != noRef && watchIsAssetAmountHidden(ref, fundingId));
-    final fundingName = fundingId == noRef
-        ? '无关联账户'
-        : (view.accountNames[fundingId] ?? '账户#$fundingId');
+    final fundingName = isConverted
+        ? '押金抵扣'
+        : (fundingId == noRef
+              ? '无关联账户'
+              : (view.accountNames[fundingId] ?? '账户#$fundingId'));
     final bookName = view.bookNames[rec.accountBookId] ?? '账本';
     final dateStr = _formatDebtTimestamp(rec.recordTime);
     final currSnap = RecordExtra.parse(rec.extraInfo).currency;
     final debtCurr = normalizeCurrency(view.debt.currency) ?? baseCurrency;
-    final displayMinor =
-        (currSnap != null &&
-            currSnap.isValid &&
-            normalizeCurrency(currSnap.sourceCode) == debtCurr)
-        ? currSnap.sourceGross
-        : rec.moneyMinor;
+    final BigInt displayMinor;
+    if (isConverted) {
+      final exactConverted = view.metrics.loanInfo.deductionAmountForRecord(
+        rec.recordId,
+      );
+      displayMinor =
+          exactConverted ??
+          ((currSnap != null &&
+                  currSnap.isValid &&
+                  normalizeCurrency(currSnap.sourceCode) == debtCurr)
+              ? currSnap.sourceGross
+              : rec.moneyMinor);
+    } else {
+      displayMinor =
+          (currSnap != null &&
+              currSnap.isValid &&
+              normalizeCurrency(currSnap.sourceCode) == debtCurr)
+          ? currSnap.sourceGross
+          : rec.moneyMinor;
+    }
     final discountMinor = rec.discountMinor;
     final hasDiscount =
         rec.type == RecordType.repay &&
@@ -896,6 +1111,11 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
       if (rec.remark.isNotEmpty) rec.remark,
     ].join(' · ');
 
+    final catName = isConverted ? view.categoryNames[rec.recordCatId] : null;
+    final tileTitle = isConverted
+        ? (catName != null && catName.isNotEmpty ? '转为支出 · $catName' : '转为支出')
+        : _recordTypeLabel(rec, isDeposit: isDeposit);
+
     return Card(
       key: Key('debt_record_${rec.recordId}'),
       elevation: 0,
@@ -905,8 +1125,10 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
       shape: _tonalCardShape,
       margin: const EdgeInsets.symmetric(vertical: 4),
       child: ListTile(
-        onTap: () => _showEditRecordDialog(view, rec),
-        title: Text(_recordTypeLabel(rec, isDeposit: isDeposit)),
+        onTap: () => isConverted
+            ? _openDeductionRecord(rec.recordId)
+            : _showEditRecordDialog(view, rec),
+        title: Text(tileTitle),
         subtitle: hasDiscount
             ? Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1993,6 +2215,402 @@ class _DepositSettleSheetState extends ConsumerState<_DepositSettleSheet> {
                   }
                 },
           child: Text(_submitting ? '保存中…' : '确认结算'),
+        ),
+      ],
+    );
+  }
+}
+
+class _DepositConvertExpenseSheet extends ConsumerStatefulWidget {
+  const _DepositConvertExpenseSheet({
+    required this.view,
+    required this.initialBookId,
+    required this.books,
+    required this.initialCategories,
+    required this.initialTags,
+    required this.ids,
+  });
+
+  final DebtDetailView view;
+  final int initialBookId;
+  final List<AccountBook> books;
+  final List<RecordCategory> initialCategories;
+  final List<Tag> initialTags;
+  final CommandIds ids;
+
+  @override
+  ConsumerState<_DepositConvertExpenseSheet> createState() =>
+      _DepositConvertExpenseSheetState();
+}
+
+class _DepositConvertExpenseSheetState
+    extends ConsumerState<_DepositConvertExpenseSheet> {
+  late final TextEditingController _amountCtrl;
+  final _remarkCtrl = TextEditingController();
+  late int _selectedBookId;
+  int _expenseCategoryId = noRef;
+  Set<String> _selectedTagIds = const <String>{};
+  bool _excludeBudget = false;
+  bool _userToggledExcludeBudget = false;
+  bool _excludeExIn = false;
+  late DateTime _operateDate;
+  bool _pickingDate = false;
+  bool _submitting = false;
+  String? _dialogError;
+  late final Map<int, List<RecordCategory>> _categoriesByBook;
+  RecordDatePickerStyle? _localDateStyle;
+  RecordTimePickerStyle? _localTimeStyle;
+  int _styleSeq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _amountCtrl = TextEditingController(
+      text: formatMinor(widget.view.metrics.remainingPrincipalMinor),
+    );
+    _selectedBookId = widget.initialBookId;
+    _categoriesByBook = <int, List<RecordCategory>>{
+      widget.initialBookId: widget.initialCategories,
+    };
+    _syncCategoryAndDefaultBudget(widget.initialCategories);
+    final now = DateTime.now();
+    _operateDate = DateTime(now.year, now.month, now.day, now.hour, now.minute);
+  }
+
+  void _syncCategoryAndDefaultBudget(List<RecordCategory> allCats) {
+    final expenseCats = <RecordCategory>[
+      for (final c in allCats)
+        if (c.type == RecordType.expense && !c.isHide) c,
+    ];
+    final options = buildCategorySelectOptions(expenseCats);
+    final nextId = options.any((o) => o.value == _expenseCategoryId)
+        ? _expenseCategoryId
+        : (options.isNotEmpty ? options.first.value : noRef);
+    _expenseCategoryId = nextId;
+    if (!_userToggledExcludeBudget && nextId != noRef) {
+      _excludeBudget = _defaultExcludeBudgetFor(nextId, allCats);
+    }
+  }
+
+  bool _defaultExcludeBudgetFor(int catId, List<RecordCategory> allCats) {
+    RecordCategory? cat;
+    for (final c in allCats) {
+      if (c.id == catId) {
+        cat = c;
+        break;
+      }
+    }
+    if (cat == null) return false;
+    RecordCategory? parent;
+    if (cat.parentCatId != noRef && cat.parentCatId != -1) {
+      for (final c in allCats) {
+        if (c.id == cat.parentCatId) {
+          parent = c;
+          break;
+        }
+      }
+    }
+    return _categoryDefaultsExcludeBudget(cat, parent: parent);
+  }
+
+  @override
+  void dispose() {
+    _amountCtrl.dispose();
+    _remarkCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _onBookChanged(int nextBookId) async {
+    setState(() {
+      _selectedBookId = nextBookId;
+      _expenseCategoryId = noRef;
+    });
+    var cats = _categoriesByBook[nextBookId];
+    if (cats == null) {
+      final ledgerQ = await ref.read(queriesProvider.future);
+      cats = await ledgerQ.getCategories(nextBookId);
+      if (!mounted) return;
+      _categoriesByBook[nextBookId] = cats;
+    }
+    setState(() {
+      _syncCategoryAndDefaultBudget(cats!);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final diyConfig = ref.exists(databaseProvider)
+        ? (ref.watch(diyToolbarConfigProvider).value ??
+              DiyToolbarConfig.defaults())
+        : DiyToolbarConfig.defaults();
+    final effectiveDateStyle = _localDateStyle ?? diyConfig.datePickerStyle;
+    final effectiveTimeStyle = _localTimeStyle ?? diyConfig.timePickerStyle;
+
+    if (_pickingDate) {
+      return EmbeddedRecordDateTimePicker(
+        title: '选择支出时间',
+        initialDateTime: _operateDate,
+        firstDate: DateTime(2000),
+        lastDate: DateTime(2100, 12, 31),
+        initialDateWheelStyle:
+            effectiveDateStyle == RecordDatePickerStyle.wheel,
+        initialTimeDialStyle: effectiveTimeStyle == RecordTimePickerStyle.dial,
+        onStyleChanged: ({required dateWheelStyle, required timeDialStyle}) {
+          final nextDate = dateWheelStyle
+              ? RecordDatePickerStyle.wheel
+              : RecordDatePickerStyle.calendar;
+          final nextTime = timeDialStyle
+              ? RecordTimePickerStyle.dial
+              : RecordTimePickerStyle.wheel;
+          _localDateStyle = nextDate;
+          _localTimeStyle = nextTime;
+          _persistDebtPickerStyles(
+            ref: ref,
+            ids: widget.ids,
+            nextSeq: () => _styleSeq++,
+            nextDate: nextDate,
+            nextTime: nextTime,
+          );
+        },
+        onBack: () => setState(() => _pickingDate = false),
+        onConfirm: (res) => setState(() {
+          _operateDate = DateTime(
+            res.dateTime.year,
+            res.dateTime.month,
+            res.dateTime.day,
+            res.dateTime.hour,
+            res.dateTime.minute,
+          );
+          _localDateStyle = res.dateWheelStyle
+              ? RecordDatePickerStyle.wheel
+              : RecordDatePickerStyle.calendar;
+          _localTimeStyle = res.timeDialStyle
+              ? RecordTimePickerStyle.dial
+              : RecordTimePickerStyle.wheel;
+          _pickingDate = false;
+        }),
+      );
+    }
+
+    final debt = widget.view.debt;
+    final remainingMinor = widget.view.metrics.remainingPrincipalMinor;
+    final debtCurr = normalizeCurrency(debt.currency) ?? baseCurrency;
+    final watchedCats = ref.watch(categoriesProvider(_selectedBookId)).value;
+    final allCats =
+        watchedCats ??
+        _categoriesByBook[_selectedBookId] ??
+        const <RecordCategory>[];
+    final expenseCats = <RecordCategory>[
+      for (final c in allCats)
+        if (c.type == RecordType.expense && !c.isHide) c,
+    ];
+    final categoryOptions = buildCategorySelectOptions(expenseCats);
+    final effectiveCategoryId =
+        categoryOptions.any((o) => o.value == _expenseCategoryId)
+        ? _expenseCategoryId
+        : (categoryOptions.isNotEmpty ? categoryOptions.first.value : noRef);
+
+    final activeTags =
+        (ref.watch(activeTagsProvider).value ?? widget.initialTags)
+            .where((t) => t.parent != 1)
+            .toList(growable: false);
+
+    return TallyModalScaffold(
+      title: '押金转为支出',
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '将押金抵扣或违约不退部分直接记入支出账单，不会再次扣减资金账户余额；满额转出后押金将自动结清。',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('deposit_convert_amount_input'),
+            controller: _amountCtrl,
+            enabled: !_submitting,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            inputFormatters: debtAmountInputFormatters,
+            onChanged: (_) => setState(() => _dialogError = null),
+            decoration: InputDecoration(
+              labelText: debtCurr == baseCurrency
+                  ? '转为支出金额'
+                  : '转为支出金额 ($debtCurr)',
+              helperText: '当前待退押金 ${formatMinor(remainingMinor)}，支持部分或全额转为支出',
+            ),
+          ),
+          const SizedBox(height: 12),
+          TallySelectField<int>(
+            key: const Key('deposit_convert_category_selector'),
+            label: '支出分类',
+            value: effectiveCategoryId == noRef ? null : effectiveCategoryId,
+            hintText: '请选择支出分类',
+            enabled: !_submitting && categoryOptions.isNotEmpty,
+            options: categoryOptions,
+            onChanged: (v) => setState(() {
+              _expenseCategoryId = v;
+              if (!_userToggledExcludeBudget) {
+                _excludeBudget = _defaultExcludeBudgetFor(v, allCats);
+              }
+            }),
+          ),
+          if (activeTags.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            TallyMultiSelectField<String>(
+              key: const Key('deposit_convert_tags_selector'),
+              label: '标签（可选）',
+              placeholder: '不选标签',
+              enabled: !_submitting,
+              values: _selectedTagIds,
+              options: [
+                for (final t in activeTags)
+                  TallySelectOption<String>(
+                    value: t.tagId,
+                    label: '#${t.name}',
+                    searchKeywords: t.name,
+                    optionKey: Key('deposit_convert_tag_${t.tagId}'),
+                  ),
+              ],
+              onChanged: (next) => setState(() => _selectedTagIds = next),
+            ),
+          ],
+          if (widget.books.length > 1) ...[
+            const SizedBox(height: 12),
+            TallySelectField<int>(
+              key: const Key('deposit_convert_book_selector'),
+              label: '记入账本',
+              value: _selectedBookId,
+              enabled: !_submitting,
+              options: [
+                for (final b in widget.books)
+                  TallySelectOption<int>(value: b.id, label: b.name),
+              ],
+              onChanged: (v) => _onBookChanged(v),
+            ),
+          ],
+          const SizedBox(height: 12),
+          TallyDateFormField(
+            key: const Key('deposit_convert_date_field'),
+            label: '支出时间',
+            valueText: formatDateTime(_operateDate),
+            enabled: !_submitting,
+            onTap: () {
+              FocusScope.of(context).unfocus();
+              setState(() => _pickingDate = true);
+            },
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('deposit_convert_remark_input'),
+            controller: _remarkCtrl,
+            enabled: !_submitting,
+            decoration: InputDecoration(
+              labelText: '备注（可选）',
+              hintText: '留空默认记录“${debt.name}转为支出”',
+            ),
+          ),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            key: const Key('deposit_convert_exclude_budget_switch'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('不计入预算'),
+            value: _excludeBudget,
+            onChanged: _submitting
+                ? null
+                : (v) => setState(() {
+                    _userToggledExcludeBudget = true;
+                    _excludeBudget = v;
+                  }),
+          ),
+          SwitchListTile(
+            key: const Key('deposit_convert_exclude_exin_switch'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('不计入收支'),
+            value: _excludeExIn,
+            onChanged: _submitting
+                ? null
+                : (v) => setState(() => _excludeExIn = v),
+          ),
+          if (_dialogError != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _dialogError!,
+              key: const Key('deposit_convert_error'),
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TallySoftButton(
+          onPressed: _submitting ? null : () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('confirm_deposit_convert_button'),
+          onPressed: _submitting
+              ? null
+              : () async {
+                  setState(() {
+                    _submitting = true;
+                    _dialogError = null;
+                  });
+                  try {
+                    if (_amountCtrl.text.trim().isEmpty) {
+                      throw const Failure(FailureCode.validation, '请填写转为支出金额');
+                    }
+                    final convertMoney = parseDebtAmount(
+                      _amountCtrl.text,
+                      currency: debtCurr,
+                    );
+                    if (convertMoney.isZero || convertMoney.isNegative) {
+                      throw const Failure(
+                        FailureCode.validation,
+                        '转为支出金额必须大于 0',
+                      );
+                    }
+                    final sortedTags = _selectedTagIds.toList()..sort();
+                    final service = await ref.read(debtServiceProvider.future);
+                    await service.convertDepositToExpense(
+                      commandId: widget.ids.forPayload([
+                        'deposit-convert-sheet',
+                        debt.id,
+                        convertMoney.toJson(),
+                        _operateDate.millisecondsSinceEpoch,
+                        _selectedBookId,
+                        effectiveCategoryId,
+                        sortedTags,
+                        _excludeBudget,
+                        _excludeExIn,
+                        _remarkCtrl.text,
+                        _uuid.v4(),
+                      ]),
+                      debtId: debt.id,
+                      amount: convertMoney,
+                      operateDate: _operateDate.millisecondsSinceEpoch,
+                      bookId: _selectedBookId,
+                      expenseCategoryId: effectiveCategoryId,
+                      tagIds: sortedTags,
+                      excludeBudget: _excludeBudget,
+                      excludeExIn: _excludeExIn,
+                      remark: _remarkCtrl.text,
+                    );
+                    await syncDesktopWidgetsBestEffort(ref);
+                    if (context.mounted) Navigator.pop(context);
+                  } catch (e) {
+                    if (mounted) {
+                      setState(() {
+                        _submitting = false;
+                        _dialogError = safeMessage(e);
+                      });
+                    }
+                  }
+                },
+          child: Text(_submitting ? '保存中…' : '确认转为支出'),
         ),
       ],
     );

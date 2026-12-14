@@ -1425,7 +1425,12 @@ void main() {
                 .getSingle(),
       );
       final parsed = AssetListDisplayPrefs.parse(savedPref!.value);
-      expect(parsed.groupOrder, const <String>['credit', 'normal', 'debts']);
+      expect(parsed.groupOrder, const <String>[
+        'credit',
+        'normal',
+        'debts',
+        'deposits',
+      ]);
       expect(parsed.collapsedGroups, equals(<String>{'credit'}));
 
       // Long-press entry also works on desktop, and '完成' exits cleanly!

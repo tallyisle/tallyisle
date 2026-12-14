@@ -55,11 +55,13 @@ class DebtEditorPage extends ConsumerStatefulWidget {
     this.debtId,
     this.initialSubType,
     this.initialIsDeposit = false,
+    this.onSavedWithDepositFlag,
   });
 
   final int? debtId;
   final int? initialSubType;
   final bool initialIsDeposit;
+  final ValueChanged<bool>? onSavedWithDepositFlag;
 
   @override
   ConsumerState<DebtEditorPage> createState() => _DebtEditorPageState();
@@ -526,6 +528,7 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
         );
       }
       await syncDesktopWidgetsBestEffort(ref);
+      widget.onSavedWithDepositFlag?.call(_isDeposit);
       if (mounted) Navigator.of(context).pop(true);
     } catch (e) {
       if (mounted) setState(() => _error = safeMessage(e));
@@ -561,7 +564,11 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
           appBar: AppBar(
             automaticallyImplyLeading: !isPopupModal,
             scrolledUnderElevation: isDesktop ? 0 : null,
-            title: Text(_editing ? (_isDeposit ? '编辑押金' : '编辑借贷') : '新建借贷'),
+            title: Text(
+              _editing
+                  ? (_isDeposit ? '编辑押金' : '编辑借贷')
+                  : (_isDeposit ? '新建押金' : '新建借贷'),
+            ),
             actions: buildModalAppBarActions(context, isModal: isPopupModal),
           ),
           bottomNavigationBar: TallyEditorBottomBar(
@@ -716,7 +723,7 @@ class _DebtEditorPageState extends ConsumerState<DebtEditorPage> {
                                                 ? '债权人 / 借入方名称'
                                                 : '借款人 / 借出对象名称'),
                                       hintText: _isDeposit
-                                          ? '如：租房押金、酒店押金'
+                                          ? '如：租房押金、酒店押金、购物定金'
                                           : '如：张三、朋友周转',
                                       errorText: _nameError,
                                     ),

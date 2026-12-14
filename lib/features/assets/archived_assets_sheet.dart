@@ -9,6 +9,7 @@ import '../../app/providers.dart';
 import '../../data/db/database.dart';
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart' show normalizeCurrency;
+import '../../domain/rules/debt_rules.dart' show LoanInfo;
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
 import '../common/catalog_icons.dart';
@@ -457,9 +458,19 @@ class _ArchivedAssetRow extends StatelessWidget {
     final scheme = theme.colorScheme;
     final isDebt = asset.type == AssetType.debt;
     final isCredit = asset.type == AssetType.credit;
+    var isDeposit = false;
+    if (isDebt && asset.subType == AssetType.debtLend) {
+      try {
+        isDeposit = LoanInfo.parse(asset.loanInfo).isDeposit;
+      } on Object {
+        isDeposit = false;
+      }
+    }
 
     final typeLabel = isDebt
-        ? (asset.subType == AssetType.debtLend ? '借出' : '借入')
+        ? (isDeposit
+              ? '押金'
+              : (asset.subType == AssetType.debtLend ? '借出' : '借入'))
         : (isCredit ? '信用账户' : '资金账户');
     final subtitleParts = <String>[
       typeLabel,

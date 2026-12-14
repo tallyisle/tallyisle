@@ -189,6 +189,10 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     (n) => n.select(AssetStatus.active),
   );
   safeReset(
+    depositStatusTabProvider.notifier,
+    (n) => n.select(AssetStatus.active),
+  );
+  safeReset(
     reimburseScopeAllBooksProvider.notifier,
     (n) => n.setAllBooks(false),
   );
@@ -280,6 +284,8 @@ Future<void> _invalidateAllAfterDatabaseReplaceImpl({
     debtAssetStreamProvider,
     debtBoundBookIdsProvider,
     debtRecordsStreamProvider,
+    debtConvertedRecordsStreamProvider,
+    debtAllCategoriesStreamProvider,
     debtListViewProvider,
     debtDetailViewProvider,
     bankCardsProvider,

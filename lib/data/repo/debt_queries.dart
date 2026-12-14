@@ -89,6 +89,30 @@ final class DebtQueries {
       .watch()
       .map((rows) => [for (final r in rows) db.records.map(r.data)]);
 
+  /// Watches surviving deposit-to-expense bills (`ded_list` / `ded_rid`) by
+  /// [recordIds], newest first.
+  Stream<List<LedgerRecord>> watchRecordsByIds(Iterable<String> recordIds) {
+    final ids = <String>{
+      for (final id in recordIds)
+        if (id.trim().isNotEmpty) id.trim(),
+    }.toList()..sort();
+    if (ids.isEmpty) {
+      return Stream<List<LedgerRecord>>.value(const <LedgerRecord>[]);
+    }
+    return (db.select(db.records)
+          ..where((t) => t.recordId.isIn(ids))
+          ..orderBy([
+            (t) => OrderingTerm.desc(t.recordTime),
+            (t) => OrderingTerm.desc(t.createDate),
+            (t) => OrderingTerm.desc(t.recordId),
+          ]))
+        .watch();
+  }
+
+  /// Watches all record categories across books for deposit expense timeline labels.
+  Stream<List<RecordCategory>> watchAllCategories() =>
+      db.select(db.recordCategories).watch();
+
   /// Watches active non-debt accounts eligible as funding accounts.
   Stream<List<Asset>> watchFundingAccounts() =>
       (db.select(db.assets)

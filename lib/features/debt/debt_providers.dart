@@ -34,8 +34,8 @@ final debtAllBooksScopeProvider =
       DebtAllBooksScopeNotifier.new,
     );
 
-/// Active tab on `DebtPage`: `AssetStatus.active` (`0`) or
-/// `AssetStatus.settled` (`2`).
+/// Active status tab on the `借贷` tab of `DebtPage`:
+/// `AssetStatus.active` (`0`) or `AssetStatus.settled` (`2`).
 final class DebtStatusTabNotifier extends Notifier<int> {
   @override
   int build() => AssetStatus.active;
@@ -46,6 +46,20 @@ final class DebtStatusTabNotifier extends Notifier<int> {
 final debtStatusTabProvider = NotifierProvider<DebtStatusTabNotifier, int>(
   DebtStatusTabNotifier.new,
 );
+
+/// Active status tab on the `押金` tab of `DebtPage`:
+/// `AssetStatus.active` (`0`) or `AssetStatus.settled` (`2`).
+final class DepositStatusTabNotifier extends Notifier<int> {
+  @override
+  int build() => AssetStatus.active;
+
+  void select(int status) => state = status;
+}
+
+final depositStatusTabProvider =
+    NotifierProvider<DepositStatusTabNotifier, int>(
+      DepositStatusTabNotifier.new,
+    );
 
 /// Debts visible under the active book scope (`docs/modules/debt.md` R1).
 final scopedDebtsProvider = StreamProvider<List<Asset>>((ref) async* {
@@ -86,7 +100,24 @@ final debtRecordsStreamProvider =
       yield* q.watchDebtRecords(debtId);
     });
 
-/// Presentation row for one debt card on `DebtPage`.
+final debtConvertedRecordsStreamProvider =
+    StreamProvider.family<List<LedgerRecord>, String>((ref, joinedIds) async* {
+      if (joinedIds.isEmpty) {
+        yield const <LedgerRecord>[];
+        return;
+      }
+      final q = await ref.watch(debtQueriesProvider.future);
+      yield* q.watchRecordsByIds(joinedIds.split(','));
+    });
+
+final debtAllCategoriesStreamProvider = StreamProvider<List<RecordCategory>>((
+  ref,
+) async* {
+  final q = await ref.watch(debtQueriesProvider.future);
+  yield* q.watchAllCategories();
+});
+
+/// Presentation row for one debt or deposit card on `DebtPage`.
 final class DebtListItem {
   const DebtListItem({
     required this.debt,
@@ -95,6 +126,7 @@ final class DebtListItem {
     required this.totalPrincipalMinor,
     required this.repaidPrincipalMinor,
     required this.remainingPrincipalMinor,
+    required this.convertedExpenseMinor,
     required this.progressPermille,
     required this.progressLabel,
   });
@@ -105,40 +137,39 @@ final class DebtListItem {
   final BigInt totalPrincipalMinor;
   final BigInt repaidPrincipalMinor;
   final BigInt remainingPrincipalMinor;
+  final BigInt convertedExpenseMinor;
   final int progressPermille;
   final String progressLabel;
 }
 
-/// Aggregated view state for `DebtPage`.
+/// Aggregated view state for the dual-tab `DebtPage` (`借贷 | 押金`).
 final class DebtListView {
   const DebtListView({
     required this.summary,
+    required this.depositSummary,
     required this.activeItems,
     required this.settledItems,
+    required this.activeDeposits,
+    required this.settledDeposits,
   });
 
   final DebtOverviewSummary summary;
+  final DepositOverviewSummary depositSummary;
   final List<DebtListItem> activeItems;
   final List<DebtListItem> settledItems;
+  final List<DebtListItem> activeDeposits;
+  final List<DebtListItem> settledDeposits;
 }
 
 final debtListViewProvider = FutureProvider<DebtListView>((ref) async {
   final debts = await ref.watch(scopedDebtsProvider.future);
   final rates = await ref.watch(rateTableProvider.future);
 
-  final summary = computeDebtOverview([
-    for (final d in debts)
-      DebtSummaryInput(
-        subType: d.subType,
-        status: d.status,
-        balanceMinor: d.balanceMinor,
-        isEffectiveAsset: d.isEffectiveAsset,
-        currency: d.currency,
-      ),
-  ], rates);
-
-  final active = <DebtListItem>[];
-  final settled = <DebtListItem>[];
+  final activeLoans = <DebtListItem>[];
+  final settledLoans = <DebtListItem>[];
+  final activeDeposits = <DebtListItem>[];
+  final settledDeposits = <DebtListItem>[];
+  final summaryInputs = <DebtSummaryInput>[];
 
   for (final d in debts) {
     final metrics = computeDebtDetailMetrics(
@@ -150,6 +181,19 @@ final debtListViewProvider = FutureProvider<DebtListView>((ref) async {
       records: const [],
       rates: rates,
     );
+    final isDeposit =
+        d.subType == AssetType.debtLend && metrics.loanInfo.isDeposit;
+    summaryInputs.add(
+      DebtSummaryInput(
+        subType: d.subType,
+        status: d.status,
+        balanceMinor: d.balanceMinor,
+        isEffectiveAsset: d.isEffectiveAsset,
+        currency: d.currency,
+        isDeposit: isDeposit,
+        loanInfoJson: d.loanInfo,
+      ),
+    );
     final item = DebtListItem(
       debt: d,
       loanInfo: metrics.loanInfo,
@@ -157,20 +201,35 @@ final debtListViewProvider = FutureProvider<DebtListView>((ref) async {
       totalPrincipalMinor: metrics.totalPrincipalMinor,
       repaidPrincipalMinor: metrics.repaidPrincipalMinor,
       remainingPrincipalMinor: metrics.remainingPrincipalMinor,
+      convertedExpenseMinor: metrics.convertedExpenseMinor,
       progressPermille: metrics.progressPermille,
       progressLabel: metrics.progressLabel,
     );
-    if (d.status == AssetStatus.settled) {
-      settled.add(item);
-    } else if (d.status == AssetStatus.active) {
-      active.add(item);
+    if (isDeposit) {
+      if (d.status == AssetStatus.settled) {
+        settledDeposits.add(item);
+      } else if (d.status == AssetStatus.active) {
+        activeDeposits.add(item);
+      }
+    } else {
+      if (d.status == AssetStatus.settled) {
+        settledLoans.add(item);
+      } else if (d.status == AssetStatus.active) {
+        activeLoans.add(item);
+      }
     }
   }
 
+  final summary = computeDebtOverview(summaryInputs, rates);
+  final depositSummary = computeDepositOverview(summaryInputs, rates);
+
   return DebtListView(
     summary: summary,
-    activeItems: active,
-    settledItems: settled,
+    depositSummary: depositSummary,
+    activeItems: activeLoans,
+    settledItems: settledLoans,
+    activeDeposits: activeDeposits,
+    settledDeposits: settledDeposits,
   );
 });
 
@@ -184,6 +243,8 @@ final class DebtDetailView {
     required this.accountNames,
     required this.bookNames,
     this.accountCurrencies = const {},
+    this.convertedRecordIds = const {},
+    this.categoryNames = const {},
   });
 
   final Asset debt;
@@ -193,6 +254,8 @@ final class DebtDetailView {
   final Map<int, String> accountNames;
   final Map<int, String> bookNames;
   final Map<int, String> accountCurrencies;
+  final Set<String> convertedRecordIds;
+  final Map<int, String> categoryNames;
 }
 
 final debtDetailViewProvider = FutureProvider.family<DebtDetailView?, int>((
@@ -202,14 +265,35 @@ final debtDetailViewProvider = FutureProvider.family<DebtDetailView?, int>((
   final debt = await ref.watch(debtAssetStreamProvider(debtId).future);
   if (debt == null) return null;
 
-  final records = await ref.watch(debtRecordsStreamProvider(debtId).future);
+  final principalRecords = await ref.watch(
+    debtRecordsStreamProvider(debtId).future,
+  );
   final boundBookIds = await ref.watch(debtBoundBookIdsProvider(debtId).future);
   final allAssets = await ref.watch(assetsProvider.future);
   final allBooks = await ref.watch(booksProvider.future);
   final rates = await ref.watch(rateTableProvider.future);
 
+  Set<String> dedIds = const <String>{};
+  try {
+    final parsed = LoanInfo.parse(debt.loanInfo);
+    if (debt.subType == AssetType.debtLend && parsed.isDeposit) {
+      dedIds = parsed.allDeductionRecordIds;
+    }
+  } on Object {
+    dedIds = const <String>{};
+  }
+  final sortedDedIdsKey = (dedIds.toList()..sort()).join(',');
+  final convertedRecords = sortedDedIdsKey.isEmpty
+      ? const <LedgerRecord>[]
+      : await ref.watch(
+          debtConvertedRecordsStreamProvider(sortedDedIdsKey).future,
+        );
+  final allCategories = sortedDedIdsKey.isEmpty
+      ? const <RecordCategory>[]
+      : await ref.watch(debtAllCategoriesStreamProvider.future);
+
   final entries = [
-    for (final r in records)
+    for (final r in principalRecords)
       DebtRecordEntry(
         recordId: r.recordId,
         type: r.type,
@@ -230,10 +314,35 @@ final debtDetailViewProvider = FutureProvider.family<DebtDetailView?, int>((
     rates: rates,
   );
 
+  final catById = <int, RecordCategory>{for (final c in allCategories) c.id: c};
+  final categoryNames = <int, String>{
+    for (final c in allCategories)
+      c.id: () {
+        if (c.parentCatId != noRef && c.parentCatId != -1) {
+          final parent = catById[c.parentCatId];
+          if (parent != null) return '${parent.name} · ${c.name}';
+        }
+        return c.name;
+      }(),
+  };
+
+  final mergedById = <String, LedgerRecord>{
+    for (final r in principalRecords) r.recordId: r,
+    for (final r in convertedRecords) r.recordId: r,
+  };
+  final timelineRecords = mergedById.values.toList()
+    ..sort((a, b) {
+      final t = b.recordTime.compareTo(a.recordTime);
+      if (t != 0) return t;
+      final c = (b.createDate ?? 0).compareTo(a.createDate ?? 0);
+      if (c != 0) return c;
+      return b.recordId.compareTo(a.recordId);
+    });
+
   return DebtDetailView(
     debt: debt,
     metrics: metrics,
-    records: records,
+    records: timelineRecords,
     boundBookIds: boundBookIds,
     accountNames: {for (final a in allAssets) a.id: a.name},
     bookNames: {for (final b in allBooks) b.id: b.name},
@@ -241,5 +350,7 @@ final debtDetailViewProvider = FutureProvider.family<DebtDetailView?, int>((
       for (final a in allAssets)
         a.id: normalizeCurrency(a.currency) ?? baseCurrency,
     },
+    convertedRecordIds: {for (final r in convertedRecords) r.recordId},
+    categoryNames: categoryNames,
   );
 });

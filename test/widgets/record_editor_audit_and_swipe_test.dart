@@ -1260,11 +1260,14 @@ void main() {
         await _settle(tester, 2);
         expect(_isTypeSelected(tester, RecordType.expense), isTrue);
 
-        // 4. Swipe left across all 6 types: 支出 -> 收入 -> 转账 -> 报销 -> 预支 -> 预收, then clamp at 预收!
+        // 4. Swipe left across all 8 create-mode types:
+        //    支出 -> 收入 -> 转账 -> 报销 -> 借贷 -> 押金 -> 预支 -> 预收, then clamp at 预收!
         const expectedOrder = <int>[
           RecordType.income,
           RecordType.transfer,
           RecordType.reimbursable,
+          kQuickEditorTypeDebt,
+          kQuickEditorTypeDeposit,
           RecordType.advanceExpense,
           RecordType.advanceIncome,
         ];
@@ -1282,10 +1285,18 @@ void main() {
         await _settle(tester, 3);
         expect(_isTypeSelected(tester, RecordType.advanceIncome), isTrue);
 
-        // Swipe right steps backward cleanly: 预收 -> 预支 -> 报销!
+        // Swipe right steps backward cleanly: 预收 -> 预支 -> 押金 -> 借贷 -> 报销!
         await tester.fling(zone2, const Offset(100, 0), 800);
         await _settle(tester, 3);
         expect(_isTypeSelected(tester, RecordType.advanceExpense), isTrue);
+
+        await tester.drag(zone2, const Offset(120, 0));
+        await _settle(tester, 3);
+        expect(_isTypeSelected(tester, kQuickEditorTypeDeposit), isTrue);
+
+        await tester.drag(zone2, const Offset(120, 0));
+        await _settle(tester, 3);
+        expect(_isTypeSelected(tester, kQuickEditorTypeDebt), isTrue);
 
         await tester.drag(zone2, const Offset(120, 0));
         await _settle(tester, 3);

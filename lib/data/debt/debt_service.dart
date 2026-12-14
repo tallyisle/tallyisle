@@ -640,11 +640,10 @@ final class DebtService {
             (debt.status == AssetStatus.hidden && existingInfo.manualSettled);
         if (lockedStatus &&
             existingInfo.isDeposit &&
-            (existingInfo.deductionRecordId != null ||
-                existingInfo.deductionMinor != null)) {
+            existingInfo.hasAnyDeduction) {
           throw const Failure(
             FailureCode.validation,
-            '该押金已按扣损支出结清，请先重新开启后再修改本金金额',
+            '该押金已存在转支出或扣损结清记录，请先重新开启或撤回转支出账单后再修改本金金额',
           );
         }
       }
@@ -817,7 +816,7 @@ final class DebtService {
       }
 
       if (old.type != RecordType.debtInterest) {
-        await _recomputeAndSaveDebt(debt.id);
+        await _recomputeAndSaveDebt(debt.id, rejectDepositOverSettled: true);
       }
       return old.recordId;
     },
@@ -842,11 +841,10 @@ final class DebtService {
           (debt.status == AssetStatus.hidden && existingInfo.manualSettled);
       if (lockedStatus &&
           existingInfo.isDeposit &&
-          (existingInfo.deductionRecordId != null ||
-              existingInfo.deductionMinor != null)) {
+          existingInfo.hasAnyDeduction) {
         throw const Failure(
           FailureCode.validation,
-          '该押金已按扣损支出结清，请先重新开启后再删除本金流水',
+          '该押金已存在转支出或扣损结清记录，请先重新开启或撤回转支出账单后再删除本金流水',
         );
       }
     }
@@ -860,7 +858,7 @@ final class DebtService {
     )..where((t) => t.recordId.equals(recordId))).go();
 
     if (debt != null && old.type != RecordType.debtInterest) {
-      await _recomputeAndSaveDebt(debt.id);
+      await _recomputeAndSaveDebt(debt.id, rejectDepositOverSettled: true);
     }
     return recordId;
   }, (_) {});
@@ -1146,13 +1144,206 @@ final class DebtService {
     (id) => id,
   );
 
-  /// Explicitly reopens a manually settled debt (`allowReopen: true`),
-  /// symmetrically removing any surviving deposit deduction expense record and
-  /// restoring its remaining principal from live `{5, 6, 7, 8}` records.
+  /// Converts all or part of an active deposit's remaining principal into a
+  /// formal categorized expense record (`type = 0, asset_id = noRef`) without
+  /// twice-deducting any funding account (`docs/modules/debt.md` R6).
+  ///
+  /// Appends `{rid, m, t}` to `loan_info.ded_list` and recomputes remaining
+  /// deposit principal: keeps `status = active` when partial (`amount < remaining`)
+  /// and automatically settles (`status = settled, balance_minor = 0`) when
+  /// full (`amount == remaining`).
+  Future<String> convertDepositToExpense({
+    required String commandId,
+    required int debtId,
+    required Money amount,
+    required int operateDate,
+    required int bookId,
+    required int expenseCategoryId,
+    List<String> tagIds = const [],
+    bool excludeBudget = false,
+    bool excludeExIn = false,
+    String remark = '',
+  }) => _command(
+    commandId,
+    [
+      'deposit-convert-expense-v1',
+      debtId,
+      amount.toJson(),
+      operateDate,
+      bookId,
+      expenseCategoryId,
+      [...tagIds]..sort(),
+      excludeBudget,
+      excludeExIn,
+      remark,
+    ],
+    () async {
+      final debt = await _requireDebt(debtId);
+      final currentInfo = LoanInfo.parse(debt.loanInfo);
+      if (debt.subType != AssetType.debtLend || !currentInfo.isDeposit) {
+        throw const Failure(FailureCode.validation, '该项目不是押金项目');
+      }
+      if (debt.status != AssetStatus.active) {
+        throw const Failure(FailureCode.validation, '该押金已结清，请先重新开启后再转为支出');
+      }
+      _validatePositiveMoney(amount, '转支出金额须大于 0');
+      await _requireBook(bookId);
+      final trimmedRemark = _normalizeRemark(remark);
+
+      if (expenseCategoryId == noRef || expenseCategoryId < 0) {
+        throw const Failure(FailureCode.validation, '请选择支出分类');
+      }
+      final cat = await (db.select(
+        db.recordCategories,
+      )..where((t) => t.id.equals(expenseCategoryId))).getSingleOrNull();
+      if (cat == null ||
+          cat.type != RecordType.expense ||
+          cat.accountBookId != bookId ||
+          cat.isHide) {
+        throw const Failure(FailureCode.validation, '请选择当前账本下的有效支出分类');
+      }
+
+      final normalizedTags = <String>{
+        for (final rawTag in tagIds)
+          if (rawTag.trim().isNotEmpty) rawTag.trim(),
+      }.toList()..sort();
+      if (normalizedTags.isNotEmpty) {
+        final foundTags = await (db.select(
+          db.tags,
+        )..where((t) => t.tagId.isIn(normalizedTags))).get();
+        if (foundTags.length != normalizedTags.length) {
+          throw const Failure(FailureCode.validation, '所选标签不存在或已删除');
+        }
+        if (foundTags.any((t) => t.parent == 1)) {
+          throw const Failure(FailureCode.validation, '不能直接选择标签组');
+        }
+      }
+
+      final effectiveDebtCurr =
+          normalizeCurrency(debt.currency) ?? baseCurrency;
+      final rates = await _loadValidatedRates({effectiveDebtCurr});
+      final now = _now();
+
+      final preEntries = await _loadLivePrincipalEntries(debtId);
+      final preRecomputed = recomputeDebtPrincipal(
+        debtSubType: debt.subType,
+        currentStatus: debt.status,
+        currentLoanInfo: currentInfo,
+        records: preEntries,
+        debtCurrency: effectiveDebtCurr,
+        rates: rates,
+        allowReopen: false,
+        nowMs: now,
+      );
+      final remainingMinor = preRecomputed.remainingPrincipalMinor;
+      if (remainingMinor <= BigInt.zero) {
+        throw const Failure(FailureCode.validation, '当前待退押金为 0，无需重复转为支出');
+      }
+      final convertMinor = amount.storageMinor;
+      if (convertMinor > remainingMinor) {
+        throw const Failure(FailureCode.validation, '转支出金额不能超过当前待退押金');
+      }
+
+      final BigInt expenseMoneyMinor;
+      final String? expenseExtraInfo;
+      if (effectiveDebtCurr == baseCurrency) {
+        expenseMoneyMinor = convertMinor;
+        expenseExtraInfo = null;
+      } else {
+        final baseConvMinor = rates.convertStrict(
+          convertMinor,
+          effectiveDebtCurr,
+          baseCurrency,
+        );
+        final snap = billSnapshot(
+          source: effectiveDebtCurr,
+          sourceMinor: convertMinor,
+          account: baseCurrency,
+          assetMinor: baseConvMinor,
+          rates: rates,
+          strict: true,
+        );
+        final extra = RecordExtra()..currency = snap;
+        expenseMoneyMinor = baseConvMinor;
+        expenseExtraInfo = extra.encode();
+      }
+
+      final rExpId = _uuid.v4();
+      final effectiveRemark = trimmedRemark.isEmpty
+          ? '${debt.name}转为支出'
+          : trimmedRemark;
+      final expRow = RecordsCompanion(
+        recordId: Value(rExpId),
+        type: const Value(RecordType.expense),
+        subType: const Value(RecordDirection.none),
+        moneyMinor: Value(expenseMoneyMinor),
+        remark: Value(effectiveRemark),
+        recordTime: Value(depositDeductionRecordTimestamp(operateDate)),
+        recordCatId: Value(expenseCategoryId),
+        assetId: const Value(noRef),
+        fromAssetId: const Value(noRef),
+        toAssetId: const Value(noRef),
+        accountBookId: Value(bookId),
+        excludeBudget: Value(excludeBudget),
+        excludeExIn: Value(excludeExIn),
+        extraInfo: Value(expenseExtraInfo),
+        createDate: Value(now),
+      );
+      await db.into(db.records).insert(expRow);
+      for (final tid in normalizedTags) {
+        await db
+            .into(db.tagRecords)
+            .insert(TagRecordsCompanion.insert(tagId: tid, recordId: rExpId));
+      }
+
+      final updatedInfo = currentInfo.copyWith(
+        schemaVersion: 2,
+        isDeposit: true,
+        expenseEntries: [
+          ...currentInfo.expenseEntries,
+          DepositExpenseEntry(
+            recordId: rExpId,
+            amountMinor: convertMinor,
+            timeMs: operateDate,
+          ),
+        ],
+      );
+      await (db.update(db.assets)..where((t) => t.id.equals(debtId))).write(
+        AssetsCompanion(loanInfo: Value(updatedInfo.encode())),
+      );
+      await _recomputeAndSaveDebt(debtId);
+      return rExpId;
+    },
+    (id) => id,
+  );
+
+  /// Explicitly reopens a settled debt or deposit (`allowReopen: true`),
+  /// symmetrically removing any surviving final settlement deduction record
+  /// (`ded_rid`)—or `ded_list` conversion records when the deposit was
+  /// auto-settled solely by full expense conversion—and restoring its remaining
+  /// principal from live records.
   Future<void> reopenDebt({required String commandId, required int debtId}) =>
       _command(commandId, ['debt-reopen-v1', debtId], () async {
         final debt = await _requireDebt(debtId);
-        await _deleteDepositDeductionRecordIfLive(debt.loanInfo);
+        LoanInfo? info;
+        try {
+          info = LoanInfo.parse(debt.loanInfo);
+        } on Failure {
+          info = null;
+        }
+        if (info != null &&
+            info.isDeposit &&
+            !info.manualSettled &&
+            info.deductionRecordId == null &&
+            info.expenseEntries.isNotEmpty) {
+          await _deleteDepositDeductionRecordsByIds(info.allDeductionRecordIds);
+          final cleared = info.copyWith(clearExpenseEntries: true);
+          await (db.update(db.assets)..where((t) => t.id.equals(debtId))).write(
+            AssetsCompanion(loanInfo: Value(cleared.encode())),
+          );
+        } else {
+          await _deleteFinalDepositDeductionRecordIfLive(debt.loanInfo);
+        }
         await _recomputeAndSaveDebt(debtId, allowReopen: true);
         return '$debtId';
       }, (_) {});
@@ -1169,12 +1360,13 @@ final class DebtService {
   }, (_) {});
 
   /// Deletes an entire debt project and all its associated records (including
-  /// any surviving deposit deduction expense record), reversing funding account
-  /// balances strictly via `netEffects(before: ...)` (R5 / `docs/modules/debt.md` R5).
+  /// any surviving deposit deduction / expense conversion records), reversing
+  /// funding account balances strictly via `netEffects(before: ...)`
+  /// (R5 / `docs/modules/debt.md` R5, R6).
   Future<void> deleteDebt({required String commandId, required int debtId}) =>
       _command(commandId, ['debt-delete-project-v1', debtId], () async {
         final debt = await _requireDebt(debtId);
-        await _deleteDepositDeductionRecordIfLive(debt.loanInfo);
+        await _deleteAllDepositDeductionRecordsIfLive(debt.loanInfo);
         final rows = await db
             .customSelect(
               'SELECT * FROM record '
@@ -1264,7 +1456,9 @@ final class DebtService {
     ];
   }
 
-  Future<void> _deleteDepositDeductionRecordIfLive(String? rawLoanInfo) async {
+  Future<void> _deleteFinalDepositDeductionRecordIfLive(
+    String? rawLoanInfo,
+  ) async {
     if (rawLoanInfo == null || rawLoanInfo.trim().isEmpty) return;
     final LoanInfo info;
     try {
@@ -1274,50 +1468,75 @@ final class DebtService {
     }
     final dedRid = info.deductionRecordId;
     if (dedRid == null || dedRid.isEmpty) return;
-    final rec = await (db.select(
-      db.records,
-    )..where((t) => t.recordId.equals(dedRid))).getSingleOrNull();
-    if (rec == null) return;
-    if ((rec.type != RecordType.expense &&
-            rec.type != RecordType.reimbursable) ||
-        rec.assetId != noRef ||
-        rec.fromAssetId != noRef) {
+    await _deleteDepositDeductionRecordsByIds({dedRid});
+  }
+
+  Future<void> _deleteAllDepositDeductionRecordsIfLive(
+    String? rawLoanInfo,
+  ) async {
+    if (rawLoanInfo == null || rawLoanInfo.trim().isEmpty) return;
+    final LoanInfo info;
+    try {
+      info = LoanInfo.parse(rawLoanInfo);
+    } on Failure {
       return;
     }
+    await _deleteDepositDeductionRecordsByIds(info.allDeductionRecordIds);
+  }
 
-    final rel = RecordRelations.parse(rec.relInfo);
-    final linkedChildIds = <String>{
-      for (final c in rel.refunds?.children ?? const <LinkedBill>[])
-        if (c.billId.trim().isNotEmpty) c.billId.trim(),
-      for (final c in rel.reimbursements?.children ?? const <LinkedBill>[])
-        if (c.billId.trim().isNotEmpty) c.billId.trim(),
-    };
-    if (linkedChildIds.isNotEmpty) {
-      final childRows = await (db.select(
+  Future<void> _deleteDepositDeductionRecordsByIds(
+    Set<String> targetRecordIds,
+  ) async {
+    for (final dedRid in targetRecordIds) {
+      if (dedRid.isEmpty) continue;
+      final rec = await (db.select(
         db.records,
-      )..where((t) => t.recordId.isIn(linkedChildIds))).get();
-      if (childRows.isNotEmpty) {
-        await _applyNet(netEffects(before: childRows.map(factsOf)));
-        for (final child in childRows) {
-          await (db.delete(
-            db.tagRecords,
-          )..where((t) => t.recordId.equals(child.recordId))).go();
-          await (db.delete(
-            db.records,
-          )..where((t) => t.recordId.equals(child.recordId))).go();
+      )..where((t) => t.recordId.equals(dedRid))).getSingleOrNull();
+      if (rec == null) continue;
+      if ((rec.type != RecordType.expense &&
+              rec.type != RecordType.reimbursable) ||
+          rec.assetId != noRef ||
+          rec.fromAssetId != noRef) {
+        continue;
+      }
+
+      final rel = RecordRelations.parse(rec.relInfo);
+      final linkedChildIds = <String>{
+        for (final c in rel.refunds?.children ?? const <LinkedBill>[])
+          if (c.billId.trim().isNotEmpty) c.billId.trim(),
+        for (final c in rel.reimbursements?.children ?? const <LinkedBill>[])
+          if (c.billId.trim().isNotEmpty) c.billId.trim(),
+      };
+      if (linkedChildIds.isNotEmpty) {
+        final childRows = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.isIn(linkedChildIds))).get();
+        if (childRows.isNotEmpty) {
+          await _applyNet(netEffects(before: childRows.map(factsOf)));
+          for (final child in childRows) {
+            await (db.delete(
+              db.tagRecords,
+            )..where((t) => t.recordId.equals(child.recordId))).go();
+            await (db.delete(
+              db.records,
+            )..where((t) => t.recordId.equals(child.recordId))).go();
+          }
         }
       }
-    }
 
-    await (db.delete(
-      db.tagRecords,
-    )..where((t) => t.recordId.equals(dedRid))).go();
-    await (db.delete(db.records)..where((t) => t.recordId.equals(dedRid))).go();
+      await (db.delete(
+        db.tagRecords,
+      )..where((t) => t.recordId.equals(dedRid))).go();
+      await (db.delete(
+        db.records,
+      )..where((t) => t.recordId.equals(dedRid))).go();
+    }
   }
 
   Future<void> _recomputeAndSaveDebt(
     int debtId, {
     bool allowReopen = false,
+    bool rejectDepositOverSettled = false,
   }) async {
     final debt = await _requireDebt(debtId);
     final entries = await _loadLivePrincipalEntries(debtId);
@@ -1337,6 +1556,15 @@ final class DebtService {
       allowReopen: allowReopen,
       nowMs: _now(),
     );
+    if (rejectDepositOverSettled &&
+        currentInfo.isDeposit &&
+        currentInfo.expenseEntries.isNotEmpty &&
+        result.isOverSettled) {
+      throw const Failure(
+        FailureCode.validation,
+        '调整后累计押金不能低于已退回与已转支出之和，请先删除关联转支出账单',
+      );
+    }
 
     await (db.update(db.assets)..where((t) => t.id.equals(debtId))).write(
       AssetsCompanion(

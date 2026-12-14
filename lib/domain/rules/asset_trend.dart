@@ -888,8 +888,13 @@ AssetTrendResult computeAssetTrend({
     monthHasRecords[key] = true;
   }
 
-  // Anchor recordless Mode B1 fixed deposits and manual debt settlements ([P2-06]).
+  // Anchor recordless Mode B1 fixed deposits, deposit-to-expense conversions,
+  // and manual debt settlements ([P2-06]).
   if (explicitAnchorMinor == null) {
+    final recordTimeById = <String, int>{
+      for (final r in records)
+        if (r.recordTime > 0) r.id: r.recordTime,
+    };
     for (final a in targetAccounts) {
       for (final dep in recordlessFixedDepositAnchors(a.fixedDepositInfo)) {
         final acctCurr = normalizeCurrency(a.currency) ?? rates.base;
@@ -902,6 +907,38 @@ AssetTrendResult computeAssetTrend({
         monthInflow[depKey] = (monthInflow[depKey] ?? BigInt.zero) + amt;
         monthHasRecords[depKey] = true;
         addAcctDeltaAt(depKey, a.id, amt);
+      }
+
+      if (a.type == AssetType.debt && a.subType == AssetType.debtLend) {
+        LoanInfo? depInfo;
+        try {
+          depInfo = LoanInfo.parse(a.loanInfo);
+        } on Object {
+          depInfo = null;
+        }
+        if (depInfo != null &&
+            depInfo.isDeposit &&
+            depInfo.expenseEntries.isNotEmpty) {
+          final acctCurr = normalizeCurrency(a.currency) ?? rates.base;
+          for (final entry in depInfo.expenseEntries) {
+            final amt = acctCurr == targetCurrency
+                ? entry.amountMinor
+                : rates.convert(entry.amountMinor, acctCurr, targetCurrency);
+            if (amt <= BigInt.zero) continue;
+            final convMs =
+                recordTimeById[entry.recordId] ??
+                entry.timeMs ??
+                depInfo.settledAtMs ??
+                (maxRecordTimeByAccount[a.id] ?? 0);
+            if (convMs <= 0) continue;
+            final convKey = getPeriodKey(convMs, effectiveStartDay);
+            recordYears.add(int.parse(convKey.substring(0, 4)));
+            monthHasRecords[convKey] = true;
+            monthWriteOffFlow[convKey] =
+                (monthWriteOffFlow[convKey] ?? BigInt.zero) - amt;
+            addAcctDeltaAt(convKey, a.id, -amt, recordTime: convMs);
+          }
+        }
       }
 
       if (a.type == AssetType.debt &&

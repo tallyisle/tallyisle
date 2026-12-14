@@ -12,6 +12,7 @@ import 'package:tallyisle/data/debt/debt_service.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/features/assets/assets_page.dart';
 import 'package:tallyisle/features/common/catalog_icons.dart';
 import 'package:tallyisle/features/common/tally_account_picker.dart';
 import 'package:tallyisle/features/common/tally_card.dart';
@@ -894,7 +895,7 @@ void main() {
           find.byKey(const Key('debt_name_input')),
         );
         expect(nameField.decoration?.labelText, '押金名称 / 对方');
-        expect(nameField.decoration?.hintText, '如：租房押金、酒店押金');
+        expect(nameField.decoration?.hintText, '如：租房押金、酒店押金、购物定金');
 
         final principalField = tester.widget<TextField>(
           find.byKey(const Key('debt_principal_input')),
@@ -973,16 +974,26 @@ void main() {
       await tester.tap(find.byKey(const Key('save_debt_button')));
       await settle(tester);
 
-      // 2. Verify DebtPage shows tonal '押金' badge and includes 5000.00 in receivable summary
+      // 2. Verify DebtPage auto-switches to 押金 tab, shows '押金' badge, and keeps 借贷 receivable isolated
       expect(find.byKey(const Key('debt_page')), findsOneWidget);
       expect(find.text('自如租房押金'), findsOneWidget);
-      expect(find.text('押金'), findsOneWidget);
+      expect(find.text('押金'), findsWidgets);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('deposit_total_pending')))
+            .data,
+        '5000.00',
+      );
+      await tester.tap(find.byKey(const Key('debt_hub_tab_loans')));
+      await settle(tester);
       expect(
         tester
             .widget<Text>(find.byKey(const Key('debt_total_receivable')))
             .data,
-        '5000.00',
+        '0.00',
       );
+      await tester.tap(find.byKey(const Key('debt_hub_tab_deposits')));
+      await settle(tester);
 
       // 3. Open DebtDetailPage and verify deposit-specific header & actions
       await tester.tap(find.text('自如租房押金'));
@@ -993,11 +1004,13 @@ void main() {
       expect(find.text('退回进度'), findsOneWidget);
       expect(find.text('累计交纳'), findsOneWidget);
       expect(find.text('已退金额'), findsOneWidget);
-      expect(find.text('退回 / 结算'), findsOneWidget);
+      expect(find.text('已转支出'), findsOneWidget);
+      expect(find.text('退回押金'), findsOneWidget);
+      expect(find.text('转为支出'), findsOneWidget);
       expect(find.text('追加押金'), findsOneWidget);
 
       // 4. Open _DepositSettleSheet
-      await tester.tap(find.text('退回 / 结算'));
+      await tester.tap(find.text('退回押金'));
       await settle(tester);
 
       final refundInput = find.byKey(const Key('deposit_refund_amount_input'));
@@ -1732,6 +1745,416 @@ void main() {
       );
       expect(unlockedAmountField.enabled, isTrue);
       expect(unlockedAmountField.readOnly, isFalse);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await db.close();
+    },
+  );
+
+  testWidgets(
+    'Deposit 转为支出 lifecycle: manual-settle anti-omission shortcut, partial & full conversion, timeline row & delete restore',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final ledger = LedgerService(db);
+      final catalog = CatalogService(db);
+      final debtSvc = DebtService(db);
+
+      final bankId = await ledger.createAsset(
+        commandId: 'conv-bank',
+        name: '招商储蓄卡',
+        initial: Money.parse('3000.00'),
+      );
+      final rentCatId = await catalog.createCategory(
+        commandId: 'conv-cat-rent',
+        accountBookId: 1,
+        name: '住房物业',
+        type: RecordType.expense,
+      );
+      await catalog.createTag(commandId: 'conv-tag-1', name: '违约抵扣');
+      final depId = await debtSvc.createDebt(
+        commandId: 'conv-dep',
+        subType: AssetType.debtLend,
+        name: '泊寓押金',
+        principal: Money.parse('1000.00'),
+        bookId: 1,
+        startDate: DateTime(2026, 6, 1, 9, 0).millisecondsSinceEpoch,
+        fundingAssetId: bankId,
+        isDeposit: true,
+      );
+
+      await tester.pumpWidget(buildApp(DebtDetailPage(debtId: depId), db));
+      await settle(tester);
+
+      // 1. Trigger top-right 手动结清 while remaining deposit > 0 -> opens anti-omission prompt!
+      await tester.tap(find.byKey(const Key('debt_detail_menu')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('debt_menu_settle')));
+      await settle(tester);
+
+      expect(
+        find.byKey(const Key('go_convert_deposit_expense_button')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('confirm_force_settle_deposit_button')),
+        findsOneWidget,
+      );
+
+      // Tap '去转为支出' -> seamlessly opens _DepositConvertExpenseSheet prefilled with 1000.00!
+      await tester.tap(
+        find.byKey(const Key('go_convert_deposit_expense_button')),
+      );
+      await settle(tester);
+
+      final amtInput = find.byKey(const Key('deposit_convert_amount_input'));
+      expect(tester.widget<TextField>(amtInput).controller?.text, '1000.00');
+
+      // 2. Partial conversion: convert 300.00 first -> deposit stays 进行中 with 700.00 remaining
+      await tester.enterText(amtInput, '300.00');
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const Key('deposit_convert_category_selector')),
+      );
+      await settle(tester);
+      await tester.scrollUntilVisible(
+        find.text('住房物业').last,
+        150,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await settle(tester);
+      await tester.tap(find.text('住房物业').last);
+      await settle(tester);
+
+      await tester.tap(find.byKey(const Key('confirm_deposit_convert_button')));
+      await settle(tester);
+
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('debt_status_chip')),
+          matching: find.text('进行中'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('debt_remaining_principal')))
+            .data,
+        '700.00',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('deposit_deduction_amount')))
+            .data,
+        '300.00',
+      );
+      expect(find.text('转为支出 · 住房物业'), findsOneWidget);
+
+      // Verify bank balance was NEVER deducted a second time (3000 - 1000 = 2000.00)
+      final bankMid = await (db.select(
+        db.assets,
+      )..where((t) => t.id.equals(bankId))).getSingle();
+      expect(bankMid.balanceMinor, BigInt.from(200000));
+      final firstExp = await (db.select(
+        db.records,
+      )..where((t) => t.recordCatId.equals(rentCatId))).getSingle();
+      expect(firstExp.remark, '泊寓押金转为支出');
+
+      // 3. Full remaining conversion: convert 700.00 -> auto-settles deposit to 0.00!
+      await tester.tap(find.byKey(const Key('deposit_action_convert_expense')));
+      await settle(tester);
+      expect(
+        tester
+            .widget<TextField>(
+              find.byKey(const Key('deposit_convert_amount_input')),
+            )
+            .controller
+            ?.text,
+        '700.00',
+      );
+      await tester.tap(find.byKey(const Key('confirm_deposit_convert_button')));
+      await settle(tester);
+
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('debt_status_chip')),
+          matching: find.text('已结清'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('debt_remaining_principal')))
+            .data,
+        '0.00',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('deposit_deduction_amount')))
+            .data,
+        '1000.00',
+      );
+      expect(
+        find.byKey(const Key('deposit_deduction_multi_summary')),
+        findsOneWidget,
+      );
+
+      // 4. Delete the 700.00 converted expense bill from timeline -> restores 700.00 & reopens deposit!
+      final allExps = await (db.select(
+        db.records,
+      )..where((t) => t.type.equals(RecordType.expense))).get();
+      expect(allExps.length, 2);
+      final secondExp = allExps.singleWhere(
+        (r) => r.moneyMinor == BigInt.from(70000),
+      );
+      final delSecondBtn = find.byKey(
+        Key('delete_debt_record_${secondExp.recordId}'),
+      );
+      await tester.scrollUntilVisible(
+        delSecondBtn,
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settle(tester);
+      await tester.tap(delSecondBtn);
+      await settle(tester);
+      await tester.tap(find.text('删除').last);
+      await settle(tester);
+
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('debt_status_chip')),
+          matching: find.text('进行中'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('debt_remaining_principal')))
+            .data,
+        '700.00',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('deposit_deduction_amount')))
+            .data,
+        '300.00',
+      );
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await db.close();
+    },
+  );
+
+  testWidgets('AssetsPage independent 押金 group & ArchivedAssetsSheet 押金 label', (
+    tester,
+  ) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    final ledger = LedgerService(db);
+    final debtSvc = DebtService(db);
+
+    final bankId = await ledger.createAsset(
+      commandId: 'ap-bank',
+      name: '工商储蓄卡',
+      initial: Money.parse('5000.00'),
+    );
+    await debtSvc.createDebt(
+      commandId: 'ap-loan',
+      subType: AssetType.debtLend,
+      name: '借给同事',
+      principal: Money.parse('600.00'),
+      bookId: 1,
+      startDate: DateTime(2026, 5, 10, 10, 0).millisecondsSinceEpoch,
+      fundingAssetId: bankId,
+      isDeposit: false,
+    );
+
+    await tester.pumpWidget(buildApp(const AssetsPage(), db));
+    await settle(tester);
+
+    // Quick bar shows 4-char '借贷押金'; 'deposits' group is hidden when no deposit exists!
+    expect(find.text('借贷押金'), findsOneWidget);
+    expect(find.byKey(const Key('asset-group-header-debts')), findsOneWidget);
+    expect(find.byKey(const Key('asset-group-header-deposits')), findsNothing);
+
+    // Create an active deposit -> independent '押金' group appears!
+    final depId = await debtSvc.createDebt(
+      commandId: 'ap-dep',
+      subType: AssetType.debtLend,
+      name: '亚朵酒店押金',
+      principal: Money.parse('400.00'),
+      bookId: 1,
+      startDate: DateTime(2026, 5, 11, 10, 0).millisecondsSinceEpoch,
+      fundingAssetId: bankId,
+      isDeposit: true,
+    );
+    await settle(tester);
+
+    expect(
+      find.byKey(const Key('asset-group-header-deposits')),
+      findsOneWidget,
+    );
+    expect(find.text('亚朵酒店押金'), findsOneWidget);
+
+    // Refund the deposit -> settles & moves to ArchivedAssetsSheet with '押金' label (never '借出')
+    await debtSvc.settleDeposit(
+      commandId: 'ap-dep-refund',
+      debtId: depId,
+      refundPrincipal: Money.parse('400.00'),
+      operateDate: DateTime(2026, 5, 12, 11, 0).millisecondsSinceEpoch,
+      bookId: 1,
+      fundingAssetId: bankId,
+    );
+    await settle(tester);
+
+    expect(find.byKey(const Key('asset-group-header-deposits')), findsNothing);
+    final archivedBtn = find.byKey(const Key('toggle-hidden-assets'));
+    await tester.scrollUntilVisible(
+      archivedBtn,
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await settle(tester);
+    await tester.tap(archivedBtn);
+    await settle(tester);
+
+    expect(find.byKey(Key('archived-asset-$depId')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(Key('archived-asset-$depId')),
+        matching: find.text('押金'),
+      ),
+      findsOneWidget,
+    );
+
+    await tester.pumpWidget(const SizedBox());
+    await settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+    await db.close();
+  });
+
+  testWidgets(
+    'RecordEditorPage in-place quick entry for 借贷 (借出/借入/还款立减) & 押金 (交押金/退押金)',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final ledger = LedgerService(db);
+
+      final bankId = await ledger.createAsset(
+        commandId: 'qe-bank',
+        name: '招行一卡通',
+        initial: Money.parse('2000.00'),
+      );
+
+      // 1. Open RecordEditorPage in create mode -> verify 借贷 & 押金 chips exist
+      await tester.pumpWidget(
+        buildApp(RecordEditorPage(initialAsset: bankId), db),
+      );
+      await settle(tester);
+
+      expect(find.byKey(const Key('type-101')), findsOneWidget);
+      expect(find.byKey(const Key('type-102')), findsOneWidget);
+
+      // Switch to 押金 -> 交押金 500.00 via calculator expression '200+300' and 再记!
+      await tester.tap(find.byKey(const Key('type-102')));
+      await settle(tester);
+
+      // Irrelevant pills (tags / images / excludeBudget / excludeExIn) are hidden
+      expect(find.byKey(const Key('editor-tags-pill')), findsNothing);
+      expect(find.byKey(const Key('editor-images-pill')), findsNothing);
+      expect(find.byKey(const Key('editor-exclude-budget-pill')), findsNothing);
+
+      await tester.enterText(
+        find.byKey(const Key('quick_deposit_name_input')),
+        '全季酒店押金',
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('amount-tap-area')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('keypad-2')));
+      await tester.tap(find.byKey(const Key('keypad-0')));
+      await tester.tap(find.byKey(const Key('keypad-0')));
+      await tester.tap(find.byKey(const Key('editor-op-add')));
+      await tester.tap(find.byKey(const Key('keypad-3')));
+      await tester.tap(find.byKey(const Key('keypad-0')));
+      await tester.tap(find.byKey(const Key('keypad-0')));
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('save-and-new')));
+      await settle(tester);
+
+      // Verify deposit created with 500.00 and bank deducted to 1500.00!
+      final allDebts1 = await (db.select(
+        db.assets,
+      )..where((t) => t.type.equals(AssetType.debt))).get();
+      expect(allDebts1.length, 1);
+      expect(allDebts1.single.name, '全季酒店押金');
+      expect(allDebts1.single.balanceMinor, BigInt.from(50000));
+      final bank1 = await (db.select(
+        db.assets,
+      )..where((t) => t.id.equals(bankId))).getSingle();
+      expect(bank1.balanceMinor, BigInt.from(150000));
+
+      // 2. Switch segment to 退押金 -> auto-fills 500.00 -> save & new settles deposit and restores bank to 2000.00!
+      await tester.tap(find.byKey(const Key('quick_deposit_seg_refund')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('save-and-new')));
+      await settle(tester);
+
+      final settledDep = await (db.select(
+        db.assets,
+      )..where((t) => t.id.equals(allDebts1.single.id))).getSingle();
+      expect(settledDep.status, AssetStatus.settled);
+      expect(settledDep.balanceMinor, BigInt.zero);
+      final bank2 = await (db.select(
+        db.assets,
+      )..where((t) => t.id.equals(bankId))).getSingle();
+      expect(bank2.balanceMinor, BigInt.from(200000));
+
+      // 3. Switch to 借贷 -> 借入 800.00 ('朋友周转'), then 还款 800.00!
+      await tester.tap(find.byKey(const Key('type-101')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('quick_debt_seg_borrow')));
+      await settle(tester);
+      await tester.enterText(
+        find.byKey(const Key('quick_debt_name_input')),
+        '朋友周转',
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('amount-tap-area')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('keypad-8')));
+      await tester.tap(find.byKey(const Key('keypad-0')));
+      await tester.tap(find.byKey(const Key('keypad-0')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('save-and-new')));
+      await settle(tester);
+
+      final bank3 = await (db.select(
+        db.assets,
+      )..where((t) => t.id.equals(bankId))).getSingle();
+      expect(bank3.balanceMinor, BigInt.from(280000));
+
+      // Switch to 还款 -> discount pill appears -> tap 填入全额 -> save!
+      await tester.tap(find.byKey(const Key('quick_debt_seg_repay')));
+      await settle(tester);
+      expect(find.byKey(const Key('editor-discount-pill')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('quick_debt_fill_remaining_btn')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('save')));
+      await settle(tester);
+
+      final borrowRow = await (db.select(
+        db.assets,
+      )..where((t) => t.name.equals('朋友周转'))).getSingle();
+      expect(borrowRow.status, AssetStatus.settled);
+      expect(borrowRow.balanceMinor, BigInt.zero);
+      final bank4 = await (db.select(
+        db.assets,
+      )..where((t) => t.id.equals(bankId))).getSingle();
+      expect(bank4.balanceMinor, BigInt.from(200000));
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);

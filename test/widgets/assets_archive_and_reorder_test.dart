@@ -2347,6 +2347,7 @@ void main() {
         'debts',
         'credit',
         'normal',
+        'deposits',
       ]);
       expect(parsedAfterReorder.collapsedGroups, equals(<String>{'debts'}));
 

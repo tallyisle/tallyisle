@@ -14,6 +14,7 @@ import '../../app/providers.dart';
 import '../../core/failure.dart';
 import '../../core/money.dart';
 import '../../data/db/database.dart';
+import '../../data/debt/debt_service.dart';
 import '../../data/ledger/ledger_service.dart';
 import '../../data/repo/ledger_queries.dart';
 import '../../data/tools/template_remark_service.dart';
@@ -27,6 +28,7 @@ import '../../domain/rules/asset_overview.dart'
 import '../../domain/rules/batch_edit_rules.dart'
     show isAdvanceSettlementChildRecord, isInstallmentGeneratedRecord;
 import '../../domain/rules/currency_rates.dart';
+import '../../domain/rules/debt_rules.dart' show LoanInfo, isDebtVisibleInBook;
 import '../../domain/rules/record_keypad_calc.dart';
 import '../assets/assets_page.dart';
 import '../attachments/attachment_providers.dart';
@@ -89,6 +91,16 @@ Money parseAmount(String text) {
 }
 
 enum _BottomPanelMode { customKeypad, osKeyboard, frequentRemarks }
+
+/// Virtual create-only editor mode for in-place lending/borrowing quick entry.
+const int kQuickEditorTypeDebt = 101;
+
+/// Virtual create-only editor mode for in-place deposit quick entry.
+const int kQuickEditorTypeDeposit = 102;
+
+enum _QuickDebtAction { lendOut, collect, borrowIn, repay }
+
+enum _QuickDepositAction { payDeposit, refundDeposit }
 
 const String _followAccountCurrencySentinel = '__FOLLOW_ACCOUNT__';
 
@@ -245,6 +257,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   final discount = TextEditingController();
   final fee = TextEditingController();
   final remark = TextEditingController();
+  final _quickTargetName = TextEditingController();
   late final FocusNode _amountFocus = FocusNode(
     debugLabel: 'record-editor-amount',
     onKeyEvent: _handleAmountFieldKeyEvent,
@@ -255,6 +268,10 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   );
   late final FocusNode _feeFocus = FocusNode(
     debugLabel: 'record-editor-fee',
+    onKeyEvent: _handleAuxFieldKeyEvent,
+  );
+  late final FocusNode _quickTargetNameFocus = FocusNode(
+    debugLabel: 'record-editor-quick-target-name',
     onKeyEvent: _handleAuxFieldKeyEvent,
   );
   late final FocusNode _desktopScopeFocus = FocusNode(
@@ -283,11 +300,17 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     RecordType.income,
     RecordType.transfer,
     RecordType.reimbursable,
+    kQuickEditorTypeDebt,
+    kQuickEditorTypeDeposit,
     RecordType.advanceExpense,
     RecordType.advanceIncome,
   ];
 
   int type = RecordType.expense;
+  _QuickDebtAction _quickDebtAction = _QuickDebtAction.lendOut;
+  _QuickDepositAction _quickDepositAction = _QuickDepositAction.payDeposit;
+  int _quickSelectedDebtId = noRef;
+  DateTime? _quickEndDate;
   bool _userTouchedType = false;
   int? categoryId;
   int? parentCatId;
@@ -339,6 +362,125 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
 
   bool get editing => widget.recordId != null;
 
+  bool get _isQuickDebtMode => !editing && type == kQuickEditorTypeDebt;
+
+  bool get _isQuickDepositMode => !editing && type == kQuickEditorTypeDeposit;
+
+  bool get _isQuickDebtOrDepositMode => _isQuickDebtMode || _isQuickDepositMode;
+
+  bool get _isNonCategoryMode =>
+      type == RecordType.transfer || _isQuickDebtOrDepositMode;
+
+  bool get _isQuickDebtRepay =>
+      _isQuickDebtMode && _quickDebtAction == _QuickDebtAction.repay;
+
+  static bool _isDepositDebtAsset(Asset a) {
+    if (a.type != AssetType.debt || a.subType != AssetType.debtLend) {
+      return false;
+    }
+    try {
+      return LoanInfo.parse(a.loanInfo).isDeposit;
+    } on Object {
+      return false;
+    }
+  }
+
+  List<Asset> _quickEligibleDebts({
+    required int wantSubType,
+    required bool wantDeposit,
+    int? bookId,
+    Iterable<Asset>? sourceAssets,
+    Map<int, Set<int>>? bindings,
+  }) {
+    final all =
+        sourceAssets ?? (ref.read(assetsProvider).value ?? _initialAssets);
+    final map =
+        bindings ??
+        _buildAssetBookBindings(
+          ref.read(assetBooksProvider).value ?? _initialAssetBooks,
+        );
+    final resolvedBook =
+        bookId ?? (ref.read(currentBookIdProvider).value ?? _resolvedBookId);
+    return [
+      for (final a in all)
+        if (a.type == AssetType.debt &&
+            a.status == AssetStatus.active &&
+            a.subType == wantSubType &&
+            _isDepositDebtAsset(a) == wantDeposit &&
+            (resolvedBook == null ||
+                isDebtVisibleInBook(
+                  boundBookIds: map[a.id] ?? const <int>{},
+                  queryBookId: resolvedBook,
+                )))
+          a,
+    ];
+  }
+
+  Asset? _resolveActiveQuickTargetDebt({
+    int? bookId,
+    Iterable<Asset>? sourceAssets,
+    Map<int, Set<int>>? bindings,
+  }) {
+    if (_isQuickDebtMode) {
+      switch (_quickDebtAction) {
+        case _QuickDebtAction.lendOut:
+          if (_quickSelectedDebtId == noRef) return null;
+          return _quickEligibleDebts(
+            wantSubType: AssetType.debtLend,
+            wantDeposit: false,
+            bookId: bookId,
+            sourceAssets: sourceAssets,
+            bindings: bindings,
+          ).where((d) => d.id == _quickSelectedDebtId).firstOrNull;
+        case _QuickDebtAction.borrowIn:
+          if (_quickSelectedDebtId == noRef) return null;
+          return _quickEligibleDebts(
+            wantSubType: AssetType.debtBorrow,
+            wantDeposit: false,
+            bookId: bookId,
+            sourceAssets: sourceAssets,
+            bindings: bindings,
+          ).where((d) => d.id == _quickSelectedDebtId).firstOrNull;
+        case _QuickDebtAction.collect:
+          final list = _quickEligibleDebts(
+            wantSubType: AssetType.debtLend,
+            wantDeposit: false,
+            bookId: bookId,
+            sourceAssets: sourceAssets,
+            bindings: bindings,
+          );
+          return list.where((d) => d.id == _quickSelectedDebtId).firstOrNull ??
+              list.firstOrNull;
+        case _QuickDebtAction.repay:
+          final list = _quickEligibleDebts(
+            wantSubType: AssetType.debtBorrow,
+            wantDeposit: false,
+            bookId: bookId,
+            sourceAssets: sourceAssets,
+            bindings: bindings,
+          );
+          return list.where((d) => d.id == _quickSelectedDebtId).firstOrNull ??
+              list.firstOrNull;
+      }
+    }
+    if (_isQuickDepositMode) {
+      final list = _quickEligibleDebts(
+        wantSubType: AssetType.debtLend,
+        wantDeposit: true,
+        bookId: bookId,
+        sourceAssets: sourceAssets,
+        bindings: bindings,
+      );
+      if (_quickDepositAction == _QuickDepositAction.payDeposit) {
+        if (_quickSelectedDebtId == noRef) return null;
+        return list.where((d) => d.id == _quickSelectedDebtId).firstOrNull;
+      }
+      return list.where((d) => d.id == _quickSelectedDebtId).firstOrNull ??
+          list.firstOrNull;
+    }
+    return null;
+  }
+
   bool get _isDesktopActive => mounted && DesktopAdaptive.isDesktop(context);
 
   bool get _isEmbeddedInDesktopDialog =>
@@ -361,7 +503,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   bool get _canSubmitNow => !busy && !loading && (!editing || original != null);
 
   bool get _hasOsKeyboardFieldFocus =>
-      _remarkFocus.hasFocus || _feeFocus.hasFocus;
+      _remarkFocus.hasFocus ||
+      _feeFocus.hasFocus ||
+      _quickTargetNameFocus.hasFocus;
 
   void _setAmountText(String text) {
     amount.value = TextEditingValue(
@@ -373,6 +517,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   void _unfocusOsKeyboardFields() {
     if (_remarkFocus.hasFocus) _remarkFocus.unfocus();
     if (_feeFocus.hasFocus) _feeFocus.unfocus();
+    if (_quickTargetNameFocus.hasFocus) _quickTargetNameFocus.unfocus();
   }
 
   void _ensureInitialDesktopFocusScheduled() {
@@ -585,8 +730,17 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
 
   void _cycleDesktopFieldFocus({required bool reverse}) {
     if (busy || loading) return;
+    final showQuickTargetField =
+        (_isQuickDebtMode &&
+            (_quickDebtAction == _QuickDebtAction.lendOut ||
+                _quickDebtAction == _QuickDebtAction.borrowIn) &&
+            _resolveActiveQuickTargetDebt() == null) ||
+        (_isQuickDepositMode &&
+            _quickDepositAction == _QuickDepositAction.payDeposit &&
+            _resolveActiveQuickTargetDebt() == null);
     final ring = <FocusNode>[
       _amountFocus,
+      if (showQuickTargetField) _quickTargetNameFocus,
       if (type == RecordType.transfer) _feeFocus,
       _remarkFocus,
     ];
@@ -605,6 +759,10 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       remark.selection = TextSelection.collapsed(offset: remark.text.length);
     } else if (identical(target, _feeFocus)) {
       fee.selection = TextSelection.collapsed(offset: fee.text.length);
+    } else if (identical(target, _quickTargetNameFocus)) {
+      _quickTargetName.selection = TextSelection.collapsed(
+        offset: _quickTargetName.text.length,
+      );
     } else if (identical(target, _amountFocus)) {
       amount.selection = TextSelection.collapsed(offset: amount.text.length);
     }
@@ -659,6 +817,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     for (final c in <TextEditingController>[
       remark,
       fee,
+      _quickTargetName,
       discount,
       converted,
       amount,
@@ -756,7 +915,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     if (!_isTopmostRoute) {
       return KeyEventResult.ignored;
     }
-    final activeCtrl = identical(node, _feeFocus) ? fee : remark;
+    final activeCtrl = identical(node, _feeFocus)
+        ? fee
+        : (identical(node, _quickTargetNameFocus) ? _quickTargetName : remark);
     final composing =
         activeCtrl.value.composing.isValid &&
         !activeCtrl.value.composing.isCollapsed;
@@ -882,7 +1043,11 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   }
 
   static int? _categoryTypeForRecordType(int targetType) {
-    if (targetType == RecordType.transfer) return null;
+    if (targetType == RecordType.transfer ||
+        targetType == kQuickEditorTypeDebt ||
+        targetType == kQuickEditorTypeDeposit) {
+      return null;
+    }
     return (targetType == RecordType.income ||
             targetType == RecordType.advanceIncome)
         ? RecordType.income
@@ -1164,6 +1329,17 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     if (type == RecordType.transfer) {
       return (_currencyOf(fromAssetId), _currencyOf(toAssetId));
     }
+    if (_isQuickDebtOrDepositMode) {
+      final targetDebt = _resolveActiveQuickTargetDebt();
+      if (targetDebt != null) {
+        final debtCurr = normalizeCurrency(targetDebt.currency) ?? baseCurrency;
+        final ac = assetId == noRef ? debtCurr : _currencyOf(assetId);
+        return (debtCurr, ac);
+      }
+      final ac = _currencyOf(assetId);
+      final sc = sourceCurrency ?? ac;
+      return (sc, assetId == noRef ? sc : ac);
+    }
     final ac = _currencyOf(assetId);
     return (sourceCurrency ?? ac, ac);
   }
@@ -1171,7 +1347,8 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   BigInt _currentDiscountMinor() {
     if (type != RecordType.expense &&
         type != RecordType.income &&
-        type != RecordType.transfer) {
+        type != RecordType.transfer &&
+        !_isQuickDebtRepay) {
       return BigInt.zero;
     }
     final raw = discount.text.trim();
@@ -1210,7 +1387,8 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     }
     try {
       final grossMinor = evaluateKeypadExpression(text).clampedMinor;
-      final netMinor = type == RecordType.transfer
+      final netMinor =
+          (type == RecordType.transfer || _isQuickDebtOrDepositMode)
           ? grossMinor
           : _netSourceMinorFromGross(grossMinor);
       converted.text = formatMinor(rates.convert(netMinor, sc, ac));
@@ -1233,7 +1411,8 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     if (rates == null || text.isEmpty) return '0.00';
     try {
       final grossMinor = evaluateKeypadExpression(text).clampedMinor;
-      final netMinor = type == RecordType.transfer
+      final netMinor =
+          (type == RecordType.transfer || _isQuickDebtOrDepositMode)
           ? grossMinor
           : _netSourceMinorFromGross(grossMinor);
       return formatMinor(rates.convert(netMinor, sc, ac));
@@ -1243,7 +1422,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   }
 
   void _syncExcludeBudgetForCategory(int? catId, List<RecordCategory> cats) {
-    if (_userTouchedExcludeBudget || type == RecordType.transfer) return;
+    if (_userTouchedExcludeBudget || _isNonCategoryMode) return;
     if (catId == null) return;
     final cat = cats.where((c) => c.id == catId).firstOrNull;
     if (cat == null) return;
@@ -1670,7 +1849,8 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                 ? converted.text.trim()
                 : _previewConvertedAmount(sc, ac),
             initialEdited: convertedEdited,
-            isTransfer: type == RecordType.transfer,
+            isTransfer:
+                type == RecordType.transfer || _isQuickDebtOrDepositMode,
             sourceCurrency: sc,
             sourceSymbol: _symbolForCurrency(sc, currencies),
             targetCurrency: ac,
@@ -1834,6 +2014,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     _amountFocus.addListener(_onAmountFocusChanged);
     _remarkFocus.addListener(_onOsKeyboardFieldFocusChanged);
     _feeFocus.addListener(_onOsKeyboardFieldFocusChanged);
+    _quickTargetNameFocus.addListener(_onOsKeyboardFieldFocusChanged);
     final hasCopySource =
         widget.copyFromRecordId != null &&
         widget.copyFromRecordId!.trim().isNotEmpty;
@@ -2369,7 +2550,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
             }
           }
           if (widget.initialCategory == null &&
-              type != RecordType.transfer &&
+              !_isNonCategoryMode &&
               categoryId == null &&
               !_userTouchedCategory) {
             if (diyConfig.isEnabled(DiyToolbarAction.autoSelectFirstCategory)) {
@@ -2378,13 +2559,13 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                   mounted &&
                   categoryId == null &&
                   !_userTouchedCategory &&
-                  type != RecordType.transfer) {
+                  !_isNonCategoryMode) {
                 categoryId = first.id;
                 parentCatId = first.id;
                 _syncExcludeBudgetForCategory(first.id, cats);
               }
             }
-          } else if (categoryId != null && type != RecordType.transfer) {
+          } else if (categoryId != null && !_isNonCategoryMode) {
             _syncExcludeBudgetForCategory(categoryId, cats);
           }
           if (mounted) {
@@ -2447,14 +2628,17 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     _amountFocus.removeListener(_onAmountFocusChanged);
     _remarkFocus.removeListener(_onOsKeyboardFieldFocusChanged);
     _feeFocus.removeListener(_onOsKeyboardFieldFocusChanged);
+    _quickTargetNameFocus.removeListener(_onOsKeyboardFieldFocusChanged);
     amount.dispose();
     converted.dispose();
     discount.dispose();
     fee.dispose();
     remark.dispose();
+    _quickTargetName.dispose();
     _amountFocus.dispose();
     _remarkFocus.dispose();
     _feeFocus.dispose();
+    _quickTargetNameFocus.dispose();
     _desktopScopeFocus.dispose();
     super.dispose();
   }
@@ -2524,6 +2708,349 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           text: money.decimal,
           selection: TextSelection.collapsed(offset: money.decimal.length),
         );
+      }
+
+      if (_isQuickDebtOrDepositMode) {
+        if (money.units <= BigInt.zero) {
+          throw const Failure(FailureCode.validation, '金额须大于 0');
+        }
+        final effectiveDiyConfig = await _resolveLatestDiyConfig(db);
+        final liveAssets = await LedgerQueries(db).getAssets();
+        final liveAssetBooks = await db.select(db.assetBooks).get();
+        _initialAssets = liveAssets;
+        _initialAssetBooks = liveAssetBooks;
+        final liveBindings = _buildAssetBookBindings(liveAssetBooks);
+        final reconciledBeforeSave = _computeReconciledCreateModeAccounts(
+          bookId: bookId,
+          latestAssets: liveAssets,
+          latestBindings: liveBindings,
+          latestConfig: effectiveDiyConfig,
+        );
+        if (reconciledBeforeSave.changed) {
+          assetId = reconciledBeforeSave.assetId;
+          fromAssetId = reconciledBeforeSave.fromAssetId;
+          toAssetId = reconciledBeforeSave.toAssetId;
+          convertedEdited = false;
+          _preservingLoadedConversion = false;
+          _autoConvert();
+        }
+
+        final targetExisting = _resolveActiveQuickTargetDebt(
+          bookId: bookId,
+          sourceAssets: liveAssets,
+          bindings: liveBindings,
+        );
+        final (sc, ac) = _currencies();
+        Money? explicitFundingAmount;
+        if (assetId != noRef &&
+            sc != ac &&
+            convertedEdited &&
+            converted.text.trim().isNotEmpty) {
+          final parsedConv = parseAmount(converted.text);
+          if (parsedConv.units <= BigInt.zero) {
+            throw const Failure(FailureCode.validation, '折算金额须大于 0');
+          }
+          explicitFundingAmount = Money.minor(parsedConv.storageMinor, ac);
+        }
+
+        final operateDateMs = time.millisecondsSinceEpoch;
+        final debtSvc = DebtService(db);
+        late final String quickSavedId;
+
+        if (_isQuickDebtMode) {
+          if (_quickDebtAction == _QuickDebtAction.lendOut ||
+              _quickDebtAction == _QuickDebtAction.borrowIn) {
+            if (targetExisting == null) {
+              final trimmedName = _quickTargetName.text.trim();
+              if (trimmedName.isEmpty) {
+                throw const Failure(FailureCode.validation, '请填写借贷名称');
+              }
+              final subType = _quickDebtAction == _QuickDebtAction.lendOut
+                  ? AssetType.debtLend
+                  : AssetType.debtBorrow;
+              final principalMoney = Money.minor(money.storageMinor, sc);
+              final endDateMs = _quickEndDate == null
+                  ? noRef
+                  : _quickEndDate!.millisecondsSinceEpoch;
+              final createdDebtId = await debtSvc.createDebt(
+                commandId: ids.forPayload([
+                  'quick-create-debt',
+                  _draftNonce,
+                  subType,
+                  trimmedName,
+                  principalMoney.toJson(),
+                  bookId,
+                  operateDateMs,
+                  endDateMs,
+                  assetId,
+                  explicitFundingAmount?.toJson(),
+                  sc,
+                  remark.text,
+                ]),
+                subType: subType,
+                name: trimmedName,
+                principal: principalMoney,
+                bookId: bookId,
+                startDate: operateDateMs,
+                endDate: endDateMs,
+                fundingAssetId: assetId,
+                fundingAmount: explicitFundingAmount,
+                isDeposit: false,
+                currency: sc == baseCurrency ? null : sc,
+                remark: remark.text,
+              );
+              quickSavedId = 'debt:$createdDebtId';
+            } else {
+              final debtCurr =
+                  normalizeCurrency(targetExisting.currency) ?? baseCurrency;
+              quickSavedId = await debtSvc.addPrincipal(
+                commandId: ids.forPayload([
+                  'quick-add-principal',
+                  _draftNonce,
+                  targetExisting.id,
+                  money.storageMinor.toString(),
+                  operateDateMs,
+                  bookId,
+                  assetId,
+                  explicitFundingAmount?.toJson(),
+                  remark.text,
+                ]),
+                debtId: targetExisting.id,
+                amount: Money.minor(money.storageMinor, debtCurr),
+                operateDate: operateDateMs,
+                bookId: bookId,
+                fundingAssetId: assetId,
+                fundingAmount: explicitFundingAmount,
+                remark: remark.text,
+              );
+            }
+          } else {
+            if (targetExisting == null) {
+              throw Failure(
+                FailureCode.validation,
+                _quickDebtAction == _QuickDebtAction.collect
+                    ? '请选择要收款的借出项目'
+                    : '请选择要还款的借入项目',
+              );
+            }
+            final debtCurr =
+                normalizeCurrency(targetExisting.currency) ?? baseCurrency;
+            Money? repayDiscount;
+            if (_quickDebtAction == _QuickDebtAction.repay &&
+                discount.text.trim().isNotEmpty) {
+              final parsedDisc = parseAmount(discount.text);
+              if (parsedDisc.isNegative) {
+                throw const Failure(FailureCode.validation, '优惠金额不能为负数');
+              }
+              if (!parsedDisc.isZero) {
+                if (assetId == noRef) {
+                  throw const Failure(
+                    FailureCode.validation,
+                    '填写还款优惠时须选择扣款资金账户',
+                  );
+                }
+                final fundingCurr = _currencyOf(assetId);
+                repayDiscount = Money.minor(
+                  parsedDisc.storageMinor,
+                  fundingCurr,
+                );
+              }
+            }
+            quickSavedId = await debtSvc.recordRepayment(
+              commandId: ids.forPayload([
+                'quick-repay',
+                _draftNonce,
+                targetExisting.id,
+                money.storageMinor.toString(),
+                repayDiscount?.toJson(),
+                operateDateMs,
+                bookId,
+                assetId,
+                explicitFundingAmount?.toJson(),
+                remark.text,
+              ]),
+              debtId: targetExisting.id,
+              principal: Money.minor(money.storageMinor, debtCurr),
+              discount: repayDiscount,
+              operateDate: operateDateMs,
+              bookId: bookId,
+              fundingAssetId: assetId,
+              fundingPrincipalAmount: explicitFundingAmount,
+              remark: remark.text,
+            );
+          }
+        } else {
+          if (_quickDepositAction == _QuickDepositAction.payDeposit) {
+            if (targetExisting == null) {
+              final trimmedName = _quickTargetName.text.trim();
+              if (trimmedName.isEmpty) {
+                throw const Failure(FailureCode.validation, '请填写押金名称');
+              }
+              final principalMoney = Money.minor(money.storageMinor, sc);
+              final endDateMs = _quickEndDate == null
+                  ? noRef
+                  : _quickEndDate!.millisecondsSinceEpoch;
+              final createdDepositId = await debtSvc.createDebt(
+                commandId: ids.forPayload([
+                  'quick-create-deposit',
+                  _draftNonce,
+                  trimmedName,
+                  principalMoney.toJson(),
+                  bookId,
+                  operateDateMs,
+                  endDateMs,
+                  assetId,
+                  explicitFundingAmount?.toJson(),
+                  sc,
+                  remark.text,
+                ]),
+                subType: AssetType.debtLend,
+                name: trimmedName,
+                principal: principalMoney,
+                bookId: bookId,
+                startDate: operateDateMs,
+                endDate: endDateMs,
+                fundingAssetId: assetId,
+                fundingAmount: explicitFundingAmount,
+                isDeposit: true,
+                currency: sc == baseCurrency ? null : sc,
+                remark: remark.text,
+              );
+              quickSavedId = 'deposit:$createdDepositId';
+            } else {
+              final debtCurr =
+                  normalizeCurrency(targetExisting.currency) ?? baseCurrency;
+              quickSavedId = await debtSvc.addPrincipal(
+                commandId: ids.forPayload([
+                  'quick-add-deposit',
+                  _draftNonce,
+                  targetExisting.id,
+                  money.storageMinor.toString(),
+                  operateDateMs,
+                  bookId,
+                  assetId,
+                  explicitFundingAmount?.toJson(),
+                  remark.text,
+                ]),
+                debtId: targetExisting.id,
+                amount: Money.minor(money.storageMinor, debtCurr),
+                operateDate: operateDateMs,
+                bookId: bookId,
+                fundingAssetId: assetId,
+                fundingAmount: explicitFundingAmount,
+                remark: remark.text,
+              );
+            }
+          } else {
+            if (targetExisting == null) {
+              throw const Failure(FailureCode.validation, '请选择要退回的押金项目');
+            }
+            final debtCurr =
+                normalizeCurrency(targetExisting.currency) ?? baseCurrency;
+            quickSavedId = await debtSvc.settleDeposit(
+              commandId: ids.forPayload([
+                'quick-refund-deposit',
+                _draftNonce,
+                targetExisting.id,
+                money.storageMinor.toString(),
+                operateDateMs,
+                bookId,
+                assetId,
+                explicitFundingAmount?.toJson(),
+                remark.text,
+              ]),
+              debtId: targetExisting.id,
+              refundPrincipal: Money.minor(money.storageMinor, debtCurr),
+              operateDate: operateDateMs,
+              bookId: bookId,
+              fundingAssetId: assetId,
+              fundingRefundAmount: explicitFundingAmount,
+              recordDiffAsExpense: false,
+              remark: remark.text,
+            );
+          }
+        }
+
+        try {
+          final widgetSvc = await ref.read(
+            widgetSnapshotServiceProvider.future,
+          );
+          await widgetSvc.syncToPlatform();
+        } catch (_) {
+          // Non-blocking desktop widget refresh.
+        }
+
+        if (!mounted) return;
+        if (stayAndReset) {
+          final refreshedAssets = await LedgerQueries(db).getAssets();
+          final refreshedAssetBooks = await db.select(db.assetBooks).get();
+          final refreshedBindings = _buildAssetBookBindings(
+            refreshedAssetBooks,
+          );
+          final nextDefaultAccountId = _computeEffectiveDefaultAccountId(
+            config: effectiveDiyConfig,
+            bookId: bookId,
+            assets: refreshedAssets,
+            assetBookBindings: refreshedBindings,
+          );
+          final initialAssetStillEligible =
+              widget.initialAsset != null &&
+              _isSelectableBookAsset(
+                widget.initialAsset!,
+                bookId: bookId,
+                assets: refreshedAssets,
+                assetBookBindings: refreshedBindings,
+              );
+          if (!mounted) return;
+          setState(() {
+            busy = false;
+            _draftNonce++;
+            _initialAssets = refreshedAssets;
+            _initialAssetBooks = refreshedAssetBooks;
+            _setAmountText('');
+            converted.clear();
+            convertedEdited = false;
+            _preservingLoadedConversion = false;
+            discount.clear();
+            remark.clear();
+            _quickTargetName.clear();
+            _quickEndDate = null;
+            _quickSelectedDebtId = noRef;
+            sourceCurrency = null;
+            _userTouchedAsset = initialAssetStillEligible;
+            if (initialAssetStillEligible) {
+              assetId =
+                  _isSelectableBookAsset(
+                    assetId,
+                    bookId: bookId,
+                    assets: refreshedAssets,
+                    assetBookBindings: refreshedBindings,
+                  )
+                  ? assetId
+                  : widget.initialAsset!;
+            } else if (effectiveDiyConfig.autoSelectDefaultAccount) {
+              assetId = nextDefaultAccountId;
+            } else if (assetId != noRef &&
+                !_isSelectableBookAsset(
+                  assetId,
+                  bookId: bookId,
+                  assets: refreshedAssets,
+                  assetBookBindings: refreshedBindings,
+                )) {
+              assetId = noRef;
+            }
+            _autoConvert();
+            _panelMode = _BottomPanelMode.customKeypad;
+            _desktopRemarksExpanded = false;
+            _savedAndResetBanner = true;
+            error = null;
+          });
+          _activateCustomKeypad();
+          return;
+        }
+
+        _closeEditor(quickSavedId);
+        return;
       }
 
       if (type == RecordType.transfer) {
@@ -3341,7 +3868,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           )
         : null;
 
-    final showRemarksToggle = remarksEnabled && type != RecordType.transfer;
+    final showRemarksToggle = remarksEnabled && !_isNonCategoryMode;
     final inRemarksMode = _isDesktopActive
         ? _desktopRemarksExpanded
         : (_panelMode == _BottomPanelMode.frequentRemarks);
@@ -3654,7 +4181,11 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   }
 
   Future<void> _openCurrencyPickerSheet(List<Currency> currencies) async {
-    if (type == RecordType.transfer) return;
+    if (type == RecordType.transfer ||
+        (_isQuickDebtOrDepositMode &&
+            _resolveActiveQuickTargetDebt() != null)) {
+      return;
+    }
     _unfocusOsKeyboardFields();
     final ac = _currencyOf(assetId);
     final String? chosen;
@@ -4016,7 +4547,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
             ref.read(categoriesProvider(nextBookId)).value ??
             const <RecordCategory>[];
         final autoFirst =
-            type != RecordType.transfer &&
+            !_isNonCategoryMode &&
             diyConfig.isEnabled(DiyToolbarAction.autoSelectFirstCategory);
         final fallback = autoFirst
             ? _firstTopCategoryForType(type, nextCats)
@@ -4208,7 +4739,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           nowEnabled &&
           !loading &&
           !editing &&
-          type != RecordType.transfer &&
+          !_isNonCategoryMode &&
           categoryId == null &&
           !_userTouchedCategory) {
         final currentBookId =
@@ -4246,7 +4777,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     });
 
     final wantCategoryType = _categoryTypeForRecordType(type);
-    if (!loading && type != RecordType.transfer && categoriesLoaded) {
+    if (!loading && !_isNonCategoryMode && categoriesLoaded) {
       final matchedCategory = categoryId == null
           ? null
           : categories
@@ -4254,7 +4785,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                 .firstOrNull;
       if (categoryId != null && matchedCategory == null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || loading || type == RecordType.transfer) return;
+          if (!mounted || loading || _isNonCategoryMode) return;
           final curWant = _categoryTypeForRecordType(type);
           if (categoryId == null ||
               categories.any((c) => c.id == categoryId && c.type == curWant)) {
@@ -4285,7 +4816,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
             : matchedCategory.id;
         if (parentCatId != expectedParentId) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted || loading || type == RecordType.transfer) return;
+            if (!mounted || loading || _isNonCategoryMode) return;
             final curWant = _categoryTypeForRecordType(type);
             final curMatched = categoryId == null
                 ? null
@@ -4314,7 +4845,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
             if (!mounted ||
                 loading ||
                 editing ||
-                type == RecordType.transfer ||
+                _isNonCategoryMode ||
                 categoryId != null ||
                 _userTouchedCategory) {
               return;
@@ -4538,6 +5069,24 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     List<Currency> currencies,
   ) {
     var count = 1 + (type != RecordType.transfer ? 1 : 0);
+    if (_isQuickDebtOrDepositMode) {
+      for (final item in diyConfig.items) {
+        if (item.action == DiyToolbarAction.discount &&
+            _isQuickDebtRepay &&
+            (item.enabled || discount.text.trim().isNotEmpty)) {
+          count++;
+        } else if (item.action == DiyToolbarAction.currency &&
+            _resolveActiveQuickTargetDebt() == null) {
+          final acctCurr = _currencyOf(assetId);
+          final (sc, _) = _currencies();
+          if ((item.enabled && currencies.length > 1) ||
+              (sourceCurrency != null && sc != acctCurr)) {
+            count++;
+          }
+        }
+      }
+      return count;
+    }
     for (final item in diyConfig.items) {
       switch (item.action) {
         case DiyToolbarAction.tags:
@@ -4632,6 +5181,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           (isExpenseSideBudgetType ||
               (isIncomeSideBudgetType && categoryId != null));
       final showAttachments =
+          !_isQuickDebtOrDepositMode &&
           (_attachmentsExpanded || imageNames.isNotEmpty) &&
           (diyConfig.isEnabled(DiyToolbarAction.images) ||
               imageNames.isNotEmpty);
@@ -4678,7 +5228,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
 
       final showRemarksActionBtn =
           diyConfig.isEnabled(DiyToolbarAction.frequentRemarks) &&
-          type != RecordType.transfer;
+          !_isNonCategoryMode;
       final compactActionBar = areaConstraints.maxWidth < 550.0 * textScale;
       final estLeftActionW =
           (41.0 + 39.0 * textScale) +
@@ -4752,7 +5302,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           ),
           hardMaxPanelHeight,
         );
-      } else if (_desktopRemarksExpanded && type != RecordType.transfer) {
+      } else if (_desktopRemarksExpanded && !_isNonCategoryMode) {
         desktopPanelSlotHeight = math.min(
           compactViewport ? 156.0 : 184.0,
           hardMaxPanelHeight,
@@ -4891,6 +5441,10 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     if (nextType != RecordType.transfer) {
       if (_feeFocus.hasFocus) _feeFocus.unfocus();
     }
+    if (nextType != kQuickEditorTypeDebt &&
+        nextType != kQuickEditorTypeDeposit) {
+      if (_quickTargetNameFocus.hasFocus) _quickTargetNameFocus.unfocus();
+    }
     setState(() {
       type = nextType;
       if (markUserTouchedType) {
@@ -4899,7 +5453,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       _userTouchedCategory = false;
       if (nextType != RecordType.expense &&
           nextType != RecordType.income &&
-          nextType != RecordType.transfer) {
+          nextType != RecordType.transfer &&
+          !(nextType == kQuickEditorTypeDebt &&
+              _quickDebtAction == _QuickDebtAction.repay)) {
         discount.clear();
       }
       if (nextType == RecordType.transfer) {
@@ -4917,6 +5473,19 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                   effectiveDefaultAccountId != toAssetId)
               ? effectiveDefaultAccountId
               : noRef;
+        }
+      } else if (nextType == kQuickEditorTypeDebt ||
+          nextType == kQuickEditorTypeDeposit) {
+        categoryId = null;
+        parentCatId = null;
+        convertedEdited = false;
+        _attachmentsExpanded = false;
+        _desktopRemarksExpanded = false;
+        if (_panelMode == _BottomPanelMode.frequentRemarks) {
+          _panelMode = _BottomPanelMode.customKeypad;
+        }
+        if (!_userTouchedAsset && assetId == noRef) {
+          assetId = effectiveDefaultAccountId;
         }
       } else {
         if (diyConfig.isEnabled(DiyToolbarAction.autoSelectFirstCategory)) {
@@ -4957,8 +5526,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           Scrollable.ensureVisible(
             targetElement!,
             alignment: 0.5,
-            duration: const Duration(milliseconds: 160),
-            curve: Curves.easeOutCubic,
+            duration: Duration.zero,
           ),
         );
       }
@@ -5018,6 +5586,8 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         ? cs.surfaceContainerHigh.withAlpha(155)
         : cs.surfaceContainerLow;
 
+    final compactEight = !isDesktop && !editing;
+
     ChoiceChip buildChip(int value, String label, {required bool primary}) {
       final selected = type == value;
       return ChoiceChip(
@@ -5025,13 +5595,22 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         showCheckmark: false,
         visualDensity: isDesktop
             ? VisualDensity.compact
-            : (primary
-                  ? const VisualDensity(horizontal: -1, vertical: -2)
-                  : const VisualDensity(horizontal: -2, vertical: -3)),
+            : (compactEight
+                  ? (primary
+                        ? const VisualDensity(horizontal: -2, vertical: -2)
+                        : const VisualDensity(horizontal: -3, vertical: -3))
+                  : (primary
+                        ? const VisualDensity(horizontal: -1, vertical: -2)
+                        : const VisualDensity(horizontal: -2, vertical: -3))),
         materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
         padding: isDesktop
             ? const EdgeInsets.symmetric(horizontal: 10, vertical: 4)
-            : EdgeInsets.symmetric(horizontal: primary ? 8 : 5, vertical: 0),
+            : EdgeInsets.symmetric(
+                horizontal: compactEight
+                    ? (primary ? 6 : 3.5)
+                    : (primary ? 8 : 5),
+                vertical: 0,
+              ),
         shape: const StadiumBorder(),
         side: BorderSide.none,
         selectedColor: primary ? cs.primary : cs.secondaryContainer,
@@ -5056,22 +5635,36 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       );
     }
 
+    final gap = compactEight ? 4.0 : 6.0;
+    final groupGap = compactEight ? 7.0 : 10.0;
+
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+      padding: EdgeInsets.fromLTRB(
+        compactEight ? 10 : 12,
+        4,
+        compactEight ? 10 : 12,
+        6,
+      ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           buildChip(RecordType.expense, '支出', primary: true),
-          const SizedBox(width: 6),
+          SizedBox(width: gap),
           buildChip(RecordType.income, '收入', primary: true),
-          const SizedBox(width: 6),
+          SizedBox(width: gap),
           buildChip(RecordType.transfer, '转账', primary: true),
-          const SizedBox(width: 10),
+          SizedBox(width: groupGap),
           buildChip(RecordType.reimbursable, '报销', primary: false),
-          const SizedBox(width: 6),
+          if (!editing) ...[
+            SizedBox(width: gap),
+            buildChip(kQuickEditorTypeDebt, '借贷', primary: false),
+            SizedBox(width: gap),
+            buildChip(kQuickEditorTypeDeposit, '押金', primary: false),
+          ],
+          SizedBox(width: gap),
           buildChip(RecordType.advanceExpense, '预支', primary: false),
-          const SizedBox(width: 6),
+          SizedBox(width: gap),
           buildChip(RecordType.advanceIncome, '预收', primary: false),
         ],
       ),
@@ -5119,6 +5712,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       key: const Key('editor-zone2-scroll'),
       slivers: [
         if (!editing &&
+            !_isQuickDebtOrDepositMode &&
             bookId != null &&
             diyConfig.isEnabled(DiyToolbarAction.templates))
           SliverPadding(
@@ -5144,6 +5738,20 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
             sliver: SliverToBoxAdapter(
               child: _buildTransferCard(context, assets, diyConfig: diyConfig),
+            ),
+          )
+        else if (_isQuickDebtMode)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+            sliver: SliverToBoxAdapter(
+              child: _buildQuickDebtCard(context, bookId: bookId),
+            ),
+          )
+        else if (_isQuickDepositMode)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+            sliver: SliverToBoxAdapter(
+              child: _buildQuickDepositCard(context, bookId: bookId),
             ),
           )
         else ...[
@@ -5322,6 +5930,630 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           );
         },
         child: scrollView,
+      ),
+    );
+  }
+
+  Future<void> _pickQuickEndDate() async {
+    _unfocusOsKeyboardFields();
+    var diyConfig = ref.read(diyToolbarConfigProvider).value;
+    if (diyConfig == null) {
+      try {
+        final service = await ref.read(billAttachmentServiceProvider.future);
+        diyConfig = await service.getDiyToolbarConfig();
+      } catch (_) {
+        diyConfig = DiyToolbarConfig.defaults();
+      }
+    }
+    if (!mounted) return;
+    final effectiveDateStyle =
+        _localDatePickerStyle ?? diyConfig.datePickerStyle;
+    final baseDay = DateTime(time.year, time.month, time.day);
+    final initialDay =
+        _quickEndDate != null && !_quickEndDate!.isBefore(baseDay)
+        ? _quickEndDate!
+        : baseDay;
+    final picked = await showTallyDatePickerSheetOrDialog(
+      context: context,
+      initialDate: initialDay,
+      firstDate: baseDay,
+      lastDate: DateTime(2100, 12, 31),
+      initialDateWheelStyle: effectiveDateStyle == RecordDatePickerStyle.wheel,
+      onDateWheelStyleChanged: (dateWheelStyle) {
+        final nextDateStyle = dateWheelStyle
+            ? RecordDatePickerStyle.wheel
+            : RecordDatePickerStyle.calendar;
+        final nextTimeStyle =
+            _localTimePickerStyle ?? diyConfig!.timePickerStyle;
+        _localDatePickerStyle = nextDateStyle;
+        _persistDateTimePickerStyles(
+          datePickerStyle: nextDateStyle,
+          timePickerStyle: nextTimeStyle,
+        );
+      },
+    );
+    if (!mounted) return;
+    if (picked != null) {
+      setState(() {
+        _quickEndDate = DateTime(picked.year, picked.month, picked.day);
+        _savedAndResetBanner = false;
+      });
+    }
+    if (!_hasOsKeyboardFieldFocus &&
+        _panelMode != _BottomPanelMode.frequentRemarks) {
+      _activateCustomKeypad();
+    }
+  }
+
+  String _quickDebtBalanceText(Asset debt) {
+    final debtCurr = normalizeCurrency(debt.currency) ?? baseCurrency;
+    final prefix = debtCurr == baseCurrency ? '' : '$debtCurr ';
+    if (watchIsAssetAmountHidden(ref, debt.id)) {
+      return '$prefix***';
+    }
+    final displayMinor = debt.balanceMinor < BigInt.zero
+        ? BigInt.zero
+        : debt.balanceMinor;
+    return '$prefix${formatMinor(displayMinor)}';
+  }
+
+  Widget _buildQuickDebtCard(BuildContext context, {required int? bookId}) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final rawAssets = ref.watch(assetsProvider).value ?? _initialAssets;
+    final rawAssetBooks =
+        ref.watch(assetBooksProvider).value ?? _initialAssetBooks;
+    final bindings = _buildAssetBookBindings(rawAssetBooks);
+
+    final activeLend = _quickEligibleDebts(
+      wantSubType: AssetType.debtLend,
+      wantDeposit: false,
+      bookId: bookId,
+      sourceAssets: rawAssets,
+      bindings: bindings,
+    );
+    final activeBorrow = _quickEligibleDebts(
+      wantSubType: AssetType.debtBorrow,
+      wantDeposit: false,
+      bookId: bookId,
+      sourceAssets: rawAssets,
+      bindings: bindings,
+    );
+
+    final isCreateOrAppend =
+        _quickDebtAction == _QuickDebtAction.lendOut ||
+        _quickDebtAction == _QuickDebtAction.borrowIn;
+    final isLendSide =
+        _quickDebtAction == _QuickDebtAction.lendOut ||
+        _quickDebtAction == _QuickDebtAction.collect;
+    final candidates = isLendSide ? activeLend : activeBorrow;
+
+    final Asset? selectedExisting = isCreateOrAppend
+        ? (_quickSelectedDebtId == noRef
+              ? null
+              : candidates
+                    .where((d) => d.id == _quickSelectedDebtId)
+                    .firstOrNull)
+        : (candidates.where((d) => d.id == _quickSelectedDebtId).firstOrNull ??
+              candidates.firstOrNull);
+
+    return Container(
+      key: const Key('quick_debt_editor_card'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: isDark ? cs.surfaceContainerLow : cs.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: cs.outlineVariant.withAlpha(120)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<_QuickDebtAction>(
+              key: const Key('quick_debt_action_segmented'),
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(
+                  value: _QuickDebtAction.lendOut,
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '借出',
+                      key: Key('quick_debt_seg_lend'),
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
+                ),
+                ButtonSegment(
+                  value: _QuickDebtAction.collect,
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '收款',
+                      key: Key('quick_debt_seg_collect'),
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
+                ),
+                ButtonSegment(
+                  value: _QuickDebtAction.borrowIn,
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '借入',
+                      key: Key('quick_debt_seg_borrow'),
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
+                ),
+                ButtonSegment(
+                  value: _QuickDebtAction.repay,
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '还款',
+                      key: Key('quick_debt_seg_repay'),
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
+                ),
+              ],
+              selected: {_quickDebtAction},
+              onSelectionChanged: busy
+                  ? null
+                  : (s) {
+                      final next = s.first;
+                      if (next == _quickDebtAction) return;
+                      _unfocusOsKeyboardFields();
+                      setState(() {
+                        _quickDebtAction = next;
+                        _quickSelectedDebtId = noRef;
+                        if (next != _QuickDebtAction.repay) {
+                          discount.clear();
+                        }
+                        convertedEdited = false;
+                        error = null;
+                        _savedAndResetBanner = false;
+                        _autoConvert();
+                      });
+                      _activateCustomKeypad();
+                    },
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (isCreateOrAppend) ...[
+            if (candidates.isNotEmpty) ...[
+              TallySelectField<int>(
+                key: const Key('quick_debt_existing_selector'),
+                label: isLendSide ? '借出项目' : '借入项目',
+                value: selectedExisting?.id ?? noRef,
+                enabled: !busy,
+                isDense: true,
+                options: [
+                  TallySelectOption<int>(
+                    value: noRef,
+                    label: isLendSide ? '+ 新建借出项目' : '+ 新建借入项目',
+                  ),
+                  for (final d in candidates)
+                    TallySelectOption<int>(
+                      value: d.id,
+                      label: d.name,
+                      subtitle:
+                          '追加本金 · 当前${isLendSide ? '应收' : '待还'} ${_quickDebtBalanceText(d)}',
+                    ),
+                ],
+                onChanged: (v) {
+                  _unfocusOsKeyboardFields();
+                  setState(() {
+                    _quickSelectedDebtId = v;
+                    convertedEdited = false;
+                    error = null;
+                    _autoConvert();
+                  });
+                  _activateCustomKeypad();
+                },
+              ),
+              const SizedBox(height: 10),
+            ],
+            if (selectedExisting == null) ...[
+              TextField(
+                key: const Key('quick_debt_name_input'),
+                controller: _quickTargetName,
+                focusNode: _quickTargetNameFocus,
+                enabled: !busy,
+                textInputAction: TextInputAction.done,
+                onChanged: (_) => setState(() {
+                  error = null;
+                  _savedAndResetBanner = false;
+                }),
+                onEditingComplete: () {
+                  if (!_isDesktopActive) _activateCustomKeypad();
+                },
+                onSubmitted: (_) {
+                  if (_isDesktopActive) {
+                    _focusDesktopAmountIfIdle();
+                  } else {
+                    _activateCustomKeypad();
+                  }
+                },
+                decoration: InputDecoration(
+                  isDense: true,
+                  labelText: isLendSide ? '借款方 / 项目名称' : '出借方 / 项目名称',
+                  hintText: isLendSide ? '如：借给朋友、项目周转' : '如：向家人周转、朋友借款',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TallyDateFormField(
+                key: const Key('quick_debt_end_date_field'),
+                label: '到期日期（可选）',
+                placeholder: '不设置',
+                valueText: _quickEndDate == null
+                    ? null
+                    : formatDate(_quickEndDate!),
+                enabled: !busy,
+                isDense: true,
+                onTap: () => unawaited(_pickQuickEndDate()),
+                onClear: _quickEndDate == null
+                    ? null
+                    : () => setState(() => _quickEndDate = null),
+              ),
+            ],
+          ] else if (candidates.isEmpty) ...[
+            Container(
+              key: const Key('quick_debt_empty_hint'),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              decoration: BoxDecoration(
+                color: tallyNestedSurfaceColor(cs),
+                borderRadius: BorderRadius.circular(kTallyNestedRadius),
+              ),
+              child: Text(
+                isLendSide
+                    ? '当前没有进行中的借出项目，请先切到“借出”新建一笔。'
+                    : '当前没有进行中的借入项目，请先切到“借入”新建一笔。',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                  height: 1.4,
+                ),
+              ),
+            ),
+          ] else ...[
+            TallySelectField<int>(
+              key: const Key('quick_debt_target_selector'),
+              label: isLendSide ? '收回哪笔借出' : '归还哪笔借入',
+              value: selectedExisting!.id,
+              enabled: !busy,
+              isDense: true,
+              options: [
+                for (final d in candidates)
+                  TallySelectOption<int>(
+                    value: d.id,
+                    label: d.name,
+                    subtitle:
+                        '剩余${isLendSide ? '应收' : '待还'} ${_quickDebtBalanceText(d)}',
+                  ),
+              ],
+              onChanged: (v) {
+                setState(() {
+                  _quickSelectedDebtId = v;
+                  convertedEdited = false;
+                  error = null;
+                  _autoConvert();
+                });
+                _activateCustomKeypad();
+              },
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '剩余${isLendSide ? '应收' : '待还'} ${_quickDebtBalanceText(selectedExisting)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                if (!watchIsAssetAmountHidden(ref, selectedExisting.id) &&
+                    selectedExisting.balanceMinor > BigInt.zero)
+                  TallySoftButton(
+                    key: const Key('quick_debt_fill_remaining_btn'),
+                    compact: true,
+                    minimumSize: const Size(0, 28),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    onPressed: busy
+                        ? null
+                        : () {
+                            setState(() {
+                              _setAmountText(
+                                formatMinor(selectedExisting.balanceMinor),
+                              );
+                              convertedEdited = false;
+                              error = null;
+                              _autoConvert();
+                            });
+                            _activateCustomKeypad();
+                          },
+                    child: const Text('填入全额', style: TextStyle(fontSize: 12)),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQuickDepositCard(BuildContext context, {required int? bookId}) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final rawAssets = ref.watch(assetsProvider).value ?? _initialAssets;
+    final rawAssetBooks =
+        ref.watch(assetBooksProvider).value ?? _initialAssetBooks;
+    final bindings = _buildAssetBookBindings(rawAssetBooks);
+
+    final activeDeposits = _quickEligibleDebts(
+      wantSubType: AssetType.debtLend,
+      wantDeposit: true,
+      bookId: bookId,
+      sourceAssets: rawAssets,
+      bindings: bindings,
+    );
+
+    final isPay = _quickDepositAction == _QuickDepositAction.payDeposit;
+    final Asset? selectedExisting = isPay
+        ? (_quickSelectedDebtId == noRef
+              ? null
+              : activeDeposits
+                    .where((d) => d.id == _quickSelectedDebtId)
+                    .firstOrNull)
+        : (activeDeposits
+                  .where((d) => d.id == _quickSelectedDebtId)
+                  .firstOrNull ??
+              activeDeposits.firstOrNull);
+
+    return Container(
+      key: const Key('quick_deposit_editor_card'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: isDark ? cs.surfaceContainerLow : cs.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: cs.outlineVariant.withAlpha(120)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<_QuickDepositAction>(
+              key: const Key('quick_deposit_action_segmented'),
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(
+                  value: _QuickDepositAction.payDeposit,
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '交押金',
+                      key: Key('quick_deposit_seg_pay'),
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
+                ),
+                ButtonSegment(
+                  value: _QuickDepositAction.refundDeposit,
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '退押金',
+                      key: Key('quick_deposit_seg_refund'),
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
+                ),
+              ],
+              selected: {_quickDepositAction},
+              onSelectionChanged: busy
+                  ? null
+                  : (s) {
+                      final next = s.first;
+                      if (next == _quickDepositAction) return;
+                      _unfocusOsKeyboardFields();
+                      setState(() {
+                        _quickDepositAction = next;
+                        _quickSelectedDebtId = noRef;
+                        if (next == _QuickDepositAction.refundDeposit &&
+                            amount.text.trim().isEmpty &&
+                            activeDeposits.isNotEmpty) {
+                          final firstDep = activeDeposits.first;
+                          if (!watchIsAssetAmountHidden(ref, firstDep.id) &&
+                              firstDep.balanceMinor > BigInt.zero) {
+                            _setAmountText(formatMinor(firstDep.balanceMinor));
+                          }
+                        }
+                        convertedEdited = false;
+                        error = null;
+                        _savedAndResetBanner = false;
+                        _autoConvert();
+                      });
+                      _activateCustomKeypad();
+                    },
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (isPay) ...[
+            if (activeDeposits.isNotEmpty) ...[
+              TallySelectField<int>(
+                key: const Key('quick_deposit_existing_selector'),
+                label: '押金项目',
+                value: selectedExisting?.id ?? noRef,
+                enabled: !busy,
+                isDense: true,
+                options: [
+                  const TallySelectOption<int>(value: noRef, label: '+ 新建押金项目'),
+                  for (final d in activeDeposits)
+                    TallySelectOption<int>(
+                      value: d.id,
+                      label: d.name,
+                      subtitle: '追加押金 · 当前待退 ${_quickDebtBalanceText(d)}',
+                    ),
+                ],
+                onChanged: (v) {
+                  _unfocusOsKeyboardFields();
+                  setState(() {
+                    _quickSelectedDebtId = v;
+                    convertedEdited = false;
+                    error = null;
+                    _autoConvert();
+                  });
+                  _activateCustomKeypad();
+                },
+              ),
+              const SizedBox(height: 10),
+            ],
+            if (selectedExisting == null) ...[
+              TextField(
+                key: const Key('quick_deposit_name_input'),
+                controller: _quickTargetName,
+                focusNode: _quickTargetNameFocus,
+                enabled: !busy,
+                textInputAction: TextInputAction.done,
+                onChanged: (_) => setState(() {
+                  error = null;
+                  _savedAndResetBanner = false;
+                }),
+                onEditingComplete: () {
+                  if (!_isDesktopActive) _activateCustomKeypad();
+                },
+                onSubmitted: (_) {
+                  if (_isDesktopActive) {
+                    _focusDesktopAmountIfIdle();
+                  } else {
+                    _activateCustomKeypad();
+                  }
+                },
+                decoration: const InputDecoration(
+                  isDense: true,
+                  labelText: '押金 / 定金名称',
+                  hintText: '如：租房押金、酒店押金、购物定金',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TallyDateFormField(
+                key: const Key('quick_deposit_end_date_field'),
+                label: '预计退回日期（可选）',
+                placeholder: '不设置',
+                valueText: _quickEndDate == null
+                    ? null
+                    : formatDate(_quickEndDate!),
+                enabled: !busy,
+                isDense: true,
+                onTap: () => unawaited(_pickQuickEndDate()),
+                onClear: _quickEndDate == null
+                    ? null
+                    : () => setState(() => _quickEndDate = null),
+              ),
+            ],
+          ] else if (activeDeposits.isEmpty) ...[
+            Container(
+              key: const Key('quick_deposit_empty_hint'),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              decoration: BoxDecoration(
+                color: tallyNestedSurfaceColor(cs),
+                borderRadius: BorderRadius.circular(kTallyNestedRadius),
+              ),
+              child: Text(
+                '当前没有进行中的押金项目，请先切到“交押金”新建一笔。',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                  height: 1.4,
+                ),
+              ),
+            ),
+          ] else ...[
+            TallySelectField<int>(
+              key: const Key('quick_deposit_target_selector'),
+              label: '退回哪笔押金',
+              value: selectedExisting!.id,
+              enabled: !busy,
+              isDense: true,
+              options: [
+                for (final d in activeDeposits)
+                  TallySelectOption<int>(
+                    value: d.id,
+                    label: d.name,
+                    subtitle: '待退 ${_quickDebtBalanceText(d)}',
+                  ),
+              ],
+              onChanged: (v) {
+                final picked = activeDeposits
+                    .where((d) => d.id == v)
+                    .firstOrNull;
+                setState(() {
+                  _quickSelectedDebtId = v;
+                  if (picked != null &&
+                      !watchIsAssetAmountHidden(ref, picked.id) &&
+                      picked.balanceMinor > BigInt.zero) {
+                    _setAmountText(formatMinor(picked.balanceMinor));
+                  }
+                  convertedEdited = false;
+                  error = null;
+                  _autoConvert();
+                });
+                _activateCustomKeypad();
+              },
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '待退押金 ${_quickDebtBalanceText(selectedExisting)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                if (!watchIsAssetAmountHidden(ref, selectedExisting.id) &&
+                    selectedExisting.balanceMinor > BigInt.zero)
+                  TallySoftButton(
+                    key: const Key('quick_deposit_fill_remaining_btn'),
+                    compact: true,
+                    minimumSize: const Size(0, 28),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    onPressed: busy
+                        ? null
+                        : () {
+                            setState(() {
+                              _setAmountText(
+                                formatMinor(selectedExisting.balanceMinor),
+                              );
+                              convertedEdited = false;
+                              error = null;
+                              _autoConvert();
+                            });
+                            _activateCustomKeypad();
+                          },
+                    child: const Text('填入全额', style: TextStyle(fontSize: 12)),
+                  ),
+              ],
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -5722,6 +6954,67 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           Expanded(
             child: Text(
               transferSummary,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: cs.onSurface,
+              ),
+            ),
+          ),
+        ],
+      );
+    } else if (_isQuickDebtOrDepositMode) {
+      final targetDebt = _resolveActiveQuickTargetDebt(bookId: bookId);
+      final String quickLabel;
+      final IconData quickIcon;
+      if (_isQuickDebtMode) {
+        quickIcon = Icons.swap_horiz_rounded;
+        final actionText = switch (_quickDebtAction) {
+          _QuickDebtAction.lendOut => '借出',
+          _QuickDebtAction.collect => '收款',
+          _QuickDebtAction.borrowIn => '借入',
+          _QuickDebtAction.repay => '还款',
+        };
+        if (targetDebt != null) {
+          quickLabel = '$actionText · ${targetDebt.name}';
+        } else {
+          final typed = _quickTargetName.text.trim();
+          quickLabel = typed.isNotEmpty
+              ? '$actionText · $typed'
+              : '$actionText · 新建项目';
+        }
+      } else {
+        quickIcon = Icons.assignment_return_outlined;
+        final actionText = _quickDepositAction == _QuickDepositAction.payDeposit
+            ? '交押金'
+            : '退押金';
+        if (targetDebt != null) {
+          quickLabel = '$actionText · ${targetDebt.name}';
+        } else {
+          final typed = _quickTargetName.text.trim();
+          quickLabel = typed.isNotEmpty
+              ? '$actionText · $typed'
+              : '$actionText · 新建押金';
+        }
+      }
+      summaryLeft = Row(
+        children: [
+          Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: cs.primary,
+              shape: BoxShape.circle,
+            ),
+            alignment: Alignment.center,
+            child: Icon(quickIcon, size: 16, color: cs.onPrimary),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              quickLabel,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -6195,6 +7488,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         remarksEnabled: remarksEnabled,
       );
       final showAttachmentStrip =
+          !_isQuickDebtOrDepositMode &&
           (_attachmentsExpanded || imageNames.isNotEmpty) &&
           (diyConfig.isEnabled(DiyToolbarAction.images) ||
               imageNames.isNotEmpty);
@@ -6314,12 +7608,12 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
             // Row 4: Optional Compact Adaptive Keypad or Frequent Remarks Panel
             if (panelSlotHeight > 0 &&
                 (_desktopKeypadExpanded ||
-                    (_desktopRemarksExpanded && type != RecordType.transfer)))
+                    (_desktopRemarksExpanded && !_isNonCategoryMode)))
               Container(
                 key: const Key('editor-bottom-panel-slot'),
                 height: panelSlotHeight,
                 color: trayColor,
-                child: _desktopRemarksExpanded && type != RecordType.transfer
+                child: _desktopRemarksExpanded && !_isNonCategoryMode
                     ? _buildFrequentRemarksPanel(
                         context,
                         categories: categories,
@@ -6349,7 +7643,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
             _buildDesktopActionBar(
               context,
               trayColor: trayColor,
-              remarksEnabled: remarksEnabled && type != RecordType.transfer,
+              remarksEnabled: remarksEnabled && !_isNonCategoryMode,
               pendingOp: pendingOp,
               canSubmit: canSubmit,
             ),
@@ -6378,7 +7672,8 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                   ...topBanners,
 
                   // Collapsible image attachment strip
-                  if ((_attachmentsExpanded || imageNames.isNotEmpty) &&
+                  if (!_isQuickDebtOrDepositMode &&
+                      (_attachmentsExpanded || imageNames.isNotEmpty) &&
                       (diyConfig.isEnabled(DiyToolbarAction.images) ||
                           imageNames.isNotEmpty))
                     Padding(
@@ -7087,11 +8382,14 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
 
     final (sc, _) = _currencies();
     final scSymbol = _symbolForCurrency(sc, currencies);
+    final acForQuickDisc = _currencyOf(assetId);
+    final acSymbolForQuickDisc = _symbolForCurrency(acForQuickDisc, currencies);
 
     for (final item in diyConfig.items) {
       switch (item.action) {
         case DiyToolbarAction.tags:
-          if (item.enabled || selectedTagIds.isNotEmpty) {
+          if (!_isQuickDebtOrDepositMode &&
+              (item.enabled || selectedTagIds.isNotEmpty)) {
             final String tagLabel;
             if (selectedTags.isEmpty) {
               tagLabel = '标签';
@@ -7115,16 +8413,19 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         case DiyToolbarAction.discount:
           if ((type == RecordType.expense ||
                   type == RecordType.income ||
-                  type == RecordType.transfer) &&
+                  type == RecordType.transfer ||
+                  _isQuickDebtRepay) &&
               (item.enabled || discount.text.trim().isNotEmpty)) {
+            final discCurr = _isQuickDebtRepay ? acForQuickDisc : sc;
+            final discSym = _isQuickDebtRepay ? acSymbolForQuickDisc : scSymbol;
             final discRaw = discount.text.trim();
             final hasDisc = discRaw.isNotEmpty;
             String discLabel = '优惠';
             if (hasDisc) {
               try {
-                discLabel = '优惠 $scSymbol${parseAmount(discRaw).decimal}';
+                discLabel = '优惠 $discSym${parseAmount(discRaw).decimal}';
               } on Failure {
-                discLabel = '优惠 $scSymbol$discRaw';
+                discLabel = '优惠 $discSym$discRaw';
               }
             }
             pills.add(
@@ -7133,18 +8434,27 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                 icon: Icons.local_offer_outlined,
                 label: discLabel,
                 active: hasDisc,
-                onTap: () => unawaited(
-                  _openDiscountDialog(
-                    currencyCode: sc,
-                    currencySymbol: scSymbol,
-                  ),
-                ),
+                onTap: () {
+                  if (_isQuickDebtRepay && assetId == noRef) {
+                    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                      const SnackBar(content: Text('填写还款优惠前请先选择扣款账户')),
+                    );
+                    return;
+                  }
+                  unawaited(
+                    _openDiscountDialog(
+                      currencyCode: discCurr,
+                      currencySymbol: discSym,
+                    ),
+                  );
+                },
               ),
             );
           }
 
         case DiyToolbarAction.images:
-          if (item.enabled || imageNames.isNotEmpty) {
+          if (!_isQuickDebtOrDepositMode &&
+              (item.enabled || imageNames.isNotEmpty)) {
             pills.add(
               pill(
                 key: const Key('editor-images-pill'),
@@ -7159,7 +8469,8 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           }
 
         case DiyToolbarAction.location:
-          if (item.enabled || (location != null && !location!.isEmpty)) {
+          if (!_isQuickDebtOrDepositMode &&
+              (item.enabled || (location != null && !location!.isEmpty))) {
             final hasLoc = location != null && !location!.isEmpty;
             pills.add(
               pill(
@@ -7173,8 +8484,10 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           }
 
         case DiyToolbarAction.currency:
-          if (type != RecordType.transfer) {
-            final (sc, acctCurr) = _currencies();
+          if (type != RecordType.transfer &&
+              (!_isQuickDebtOrDepositMode ||
+                  _resolveActiveQuickTargetDebt() == null)) {
+            final acctCurr = _currencyOf(assetId);
             if ((item.enabled && currencies.length > 1) ||
                 (sourceCurrency != null && sc != acctCurr)) {
               pills.add(
@@ -7190,7 +8503,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           }
 
         case DiyToolbarAction.excludeExIn:
-          if (type != RecordType.transfer && (item.enabled || excludeExIn)) {
+          if (!_isNonCategoryMode && (item.enabled || excludeExIn)) {
             pills.add(
               pill(
                 key: const Key('editor-exclude-exin-pill'),
@@ -7205,7 +8518,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           }
 
         case DiyToolbarAction.excludeBudget:
-          if (type != RecordType.transfer && (item.enabled || excludeBudget)) {
+          if (!_isNonCategoryMode && (item.enabled || excludeBudget)) {
             pills.add(
               pill(
                 key: const Key('editor-exclude-budget-pill'),

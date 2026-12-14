@@ -1692,7 +1692,7 @@ Asset? _resolveLinkedDebtAsset(LedgerRecord r, List<Asset> assets) {
       }
       try {
         final info = LoanInfo.parse(a.loanInfo);
-        if (info.isDeposit && info.deductionRecordId == r.recordId) {
+        if (info.isDeposit && info.referencesDeductionRecord(r.recordId)) {
           return a;
         }
       } on Failure {
@@ -1755,9 +1755,7 @@ bool _isDeductionSettledDepositPrincipalSync(LedgerRecord r, Asset? debt) {
     final lockedStatus =
         debt.status == AssetStatus.settled ||
         (debt.status == AssetStatus.hidden && info.manualSettled);
-    return lockedStatus &&
-        info.isDeposit &&
-        (info.deductionRecordId != null || info.deductionMinor != null);
+    return lockedStatus && info.isDeposit && info.hasAnyDeduction;
   } on Failure {
     return false;
   }

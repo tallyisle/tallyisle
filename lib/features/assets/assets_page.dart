@@ -12,6 +12,7 @@ import '../../data/db/database.dart';
 import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart';
 import '../../domain/rules/currency_rates.dart';
+import '../../domain/rules/debt_rules.dart' show LoanInfo;
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
 import '../common/catalog_icons.dart';
@@ -38,8 +39,20 @@ String _assetGroupTitle(String groupKey) => switch (groupKey) {
   'normal' => '资金账户',
   'credit' => '信用账户',
   'debts' => '借入 / 借出',
+  'deposits' => '押金',
   _ => groupKey,
 };
+
+bool _isDepositAsset(Asset a) {
+  if (a.type != AssetType.debt || a.subType != AssetType.debtLend) {
+    return false;
+  }
+  try {
+    return LoanInfo.parse(a.loanInfo).isDeposit;
+  } on Object {
+    return false;
+  }
+}
 
 OverviewAccount _overviewAccountOf(Asset a) => OverviewAccount(
   id: a.id,
@@ -554,7 +567,19 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                   .where(
                     (a) =>
                         a.type == AssetType.debt &&
-                        a.status == AssetStatus.active,
+                        a.status == AssetStatus.active &&
+                        !_isDepositAsset(a),
+                  )
+                  .toList(),
+            );
+            final deposits = _applyOptimisticOrder(
+              'deposits',
+              list
+                  .where(
+                    (a) =>
+                        a.type == AssetType.debt &&
+                        a.status == AssetStatus.active &&
+                        _isDepositAsset(a),
                   )
                   .toList(),
             );
@@ -569,7 +594,10 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                   .toList(),
             );
             final allVisibleEmpty =
-                normal.isEmpty && credit.isEmpty && debts.isEmpty;
+                normal.isEmpty &&
+                credit.isEmpty &&
+                debts.isEmpty &&
+                deposits.isEmpty;
             if (_isGroupReorderMode && (allVisibleEmpty || isManagementMode)) {
               _isGroupReorderMode = false;
             }
@@ -879,8 +907,12 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                   '/stats/trend?assetId=${a.id}',
                   () => AssetTrendPage(initialAssetId: a.id),
                 ),
-                onManageDebts: () =>
-                    _pushFullPageOrModal('/debts', () => const DebtPage()),
+                onManageDebts: () => _isDepositAsset(a)
+                    ? _pushFullPageOrModal(
+                        '/debts?tab=deposit',
+                        () => const DebtPage(initialTab: 1),
+                      )
+                    : _pushFullPageOrModal('/debts', () => const DebtPage()),
               );
             }
 
@@ -1181,6 +1213,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
               'normal': normal,
               'credit': credit,
               'debts': debts,
+              'deposits': deposits,
             };
             final visibleGroupKeys = <String>[
               for (final groupKey in prefs.groupOrder)
@@ -1257,7 +1290,7 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                               _AssetQuickEntryItem(
                                 itemKey: const Key('assets-quick-debts'),
                                 icon: Icons.swap_horiz_rounded,
-                                label: '借贷管理',
+                                label: '借贷押金',
                                 onTap: () => _pushFullPageOrModal(
                                   '/debts',
                                   () => const DebtPage(),
@@ -1387,6 +1420,13 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                       debts,
                       isDebtSection: true,
                     ),
+                  if (deposits.isNotEmpty)
+                    ...buildReorderableSection(
+                      'deposits',
+                      '押金',
+                      deposits,
+                      isDebtSection: true,
+                    ),
                 ] else if (isGroupReorderActive) ...[
                   SliverToBoxAdapter(
                     child: Container(
@@ -1459,7 +1499,8 @@ class _AssetsPageState extends ConsumerState<AssetsPage> {
                       groupKey,
                       _assetGroupTitle(groupKey),
                       groupsByKey[groupKey]!,
-                      isDebtSection: groupKey == 'debts',
+                      isDebtSection:
+                          groupKey == 'debts' || groupKey == 'deposits',
                       collapsible: true,
                     ),
                 ],
@@ -1593,7 +1634,9 @@ class _AssetDisplaySettingsPanelState
 
   static String _groupKeyOfAsset(Asset a) {
     if (a.type == AssetType.credit) return 'credit';
-    if (a.type == AssetType.debt) return 'debts';
+    if (a.type == AssetType.debt) {
+      return _isDepositAsset(a) ? 'deposits' : 'debts';
+    }
     return 'normal';
   }
 
@@ -2118,7 +2161,9 @@ Widget? _buildAssetSubtitle({
       : null;
 
   if (isDebt) {
-    final dirLabel = asset.subType == AssetType.debtLend ? '借出' : '借入';
+    final dirLabel = _isDepositAsset(asset)
+        ? '押金'
+        : (asset.subType == AssetType.debtLend ? '借出' : '借入');
     final parts = <String>[dirLabel, ?statusLabel, ?asset.currency, ?remark];
     if (parts.isEmpty) return null;
     return Text(
@@ -2357,19 +2402,20 @@ class _DesktopAssetTileState extends State<_DesktopAssetTile> {
     );
 
     final hideToggleLabel = widget.customHidden ? '显示该账户金额' : '隐藏该账户金额';
+    final isDeposit = isDebt && _isDepositAsset(asset);
 
     final action = await showMenu<_AssetContextAction>(
       context: context,
       position: position,
       items: isDebt
           ? <PopupMenuEntry<_AssetContextAction>>[
-              const PopupMenuItem<_AssetContextAction>(
+              PopupMenuItem<_AssetContextAction>(
                 value: _AssetContextAction.viewDebtDetail,
-                child: Text('查看借贷详情'),
+                child: Text(isDeposit ? '查看押金详情' : '查看借贷详情'),
               ),
-              const PopupMenuItem<_AssetContextAction>(
+              PopupMenuItem<_AssetContextAction>(
                 value: _AssetContextAction.editDebt,
-                child: Text('编辑借贷项目'),
+                child: Text(isDeposit ? '编辑押金项目' : '编辑借贷项目'),
               ),
               const PopupMenuItem<_AssetContextAction>(
                 value: _AssetContextAction.customizeIcon,
@@ -2382,7 +2428,7 @@ class _DesktopAssetTileState extends State<_DesktopAssetTile> {
                 ),
               const PopupMenuItem<_AssetContextAction>(
                 value: _AssetContextAction.manageDebts,
-                child: Text('进入借贷管理'),
+                child: Text('进入借贷与押金'),
               ),
             ]
           : <PopupMenuEntry<_AssetContextAction>>[

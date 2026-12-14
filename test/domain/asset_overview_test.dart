@@ -154,6 +154,7 @@ void main() {
         'normal',
         'credit',
         'debts',
+        'deposits',
       ]);
       expect(AssetListDisplayPrefs.defaults.collapsedGroups, isEmpty);
       expect(AssetListDisplayPrefs.defaults.hiddenAmountAssetIds, isEmpty);
@@ -256,7 +257,12 @@ void main() {
           }),
         );
 
-        expect(parsed.groupOrder, <String>['debts', 'credit', 'normal']);
+        expect(parsed.groupOrder, <String>[
+          'debts',
+          'credit',
+          'normal',
+          'deposits',
+        ]);
         expect(parsed.collapsedGroups, <String>{'credit'});
         expect(parsed.hiddenAmountAssetIds, <int>{5, 12});
         expect(parsed.hideOverviewHeader, isTrue);
@@ -281,7 +287,12 @@ void main() {
         expect(cleared.hiddenAmountAssetIds, isEmpty);
         expect(cleared.hasCustomHiddenAmounts, isFalse);
         // Preserves groupOrder and collapsedGroups when showing all amounts!
-        expect(cleared.groupOrder, <String>['debts', 'credit', 'normal']);
+        expect(cleared.groupOrder, <String>[
+          'debts',
+          'credit',
+          'normal',
+          'deposits',
+        ]);
         expect(cleared.collapsedGroups, <String>{'normal'});
       },
     );

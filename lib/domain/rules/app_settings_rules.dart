@@ -170,7 +170,7 @@ const List<SidebarPinnableItem> sidebarPinnableCatalog = <SidebarPinnableItem>[
   ),
   SidebarPinnableItem(
     route: '/debts',
-    title: '借贷管理',
+    title: '借贷与押金',
     shortLabel: '借贷',
     groupTitle: '计划与提醒',
   ),

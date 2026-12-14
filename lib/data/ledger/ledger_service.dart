@@ -35,7 +35,7 @@ import '../../domain/rules/debt_rules.dart'
         DebtRecordEntry,
         LoanInfo,
         recomputeDebtPrincipal,
-        stripDeletedDeductionRecordsFromLoanInfoRaw;
+        stripDeletedDeductionRecordsDetailed;
 import '../../domain/rules/fixed_deposit.dart' show decodeFixedDepositList;
 import '../../domain/rules/installment_rules.dart'
     show
@@ -2637,23 +2637,7 @@ final class LedgerService {
 
   Future<void> _stripDeletedDepositDeductionLinksAfterDelete(
     Set<String> deletedRecordIds,
-  ) async {
-    if (deletedRecordIds.isEmpty) return;
-    final debtAssets = await (db.select(
-      db.assets,
-    )..where((t) => t.type.equals(AssetType.debt))).get();
-    for (final debt in debtAssets) {
-      final stripped = stripDeletedDeductionRecordsFromLoanInfoRaw(
-        debt.loanInfo,
-        deletedRecordIds,
-      );
-      if (stripped != null) {
-        await (db.update(db.assets)..where((t) => t.id.equals(debt.id))).write(
-          AssetsCompanion(loanInfo: Value(stripped)),
-        );
-      }
-    }
-  }
+  ) => stripAndRecomputeDepositDeductionLinks(db, deletedRecordIds);
 
   Future<void> _recomputeAffectedDebtsAfterDelete(
     Iterable<LedgerRecord> deletedRows,
@@ -2712,6 +2696,14 @@ final class LedgerService {
         allowReopen: false,
         nowMs: now,
       );
+      if (currentInfo.isDeposit &&
+          currentInfo.expenseEntries.isNotEmpty &&
+          result.isOverSettled) {
+        throw const Failure(
+          FailureCode.validation,
+          '删除后累计押金不能低于已退回与已转支出之和，请先删除关联转支出账单',
+        );
+      }
       await (db.update(db.assets)..where((t) => t.id.equals(debt.id))).write(
         AssetsCompanion(
           balanceMinor: Value(result.balanceMinor),
@@ -3195,8 +3187,82 @@ typedef DepositDeductionRecordHost = ({
   BigInt? deductionMinor,
 });
 
+/// Strips deleted deposit-to-expense record IDs (`ded_list` / `ded_rid`) across
+/// all deposit projects and recomputes remaining deposit principal when any
+/// `ded_list` conversion bill was removed (`docs/modules/debt.md` R6).
+Future<void> stripAndRecomputeDepositDeductionLinks(
+  AppDatabase db,
+  Set<String> deletedRecordIds,
+) async {
+  if (deletedRecordIds.isEmpty) return;
+  final debtAssets = await (db.select(
+    db.assets,
+  )..where((t) => t.type.equals(AssetType.debt))).get();
+  RateTable? cachedRates;
+  for (final debt in debtAssets) {
+    final stripped = stripDeletedDeductionRecordsDetailed(
+      debt.loanInfo,
+      deletedRecordIds,
+    );
+    if (stripped == null) continue;
+    if (!stripped.strippedFromExpenseList) {
+      await (db.update(db.assets)..where((t) => t.id.equals(debt.id))).write(
+        AssetsCompanion(loanInfo: Value(stripped.encodedLoanInfo)),
+      );
+      continue;
+    }
+    if (cachedRates == null) {
+      final currencies = await db.select(db.currencies).get();
+      cachedRates = RateTable.usable([
+        for (final c in currencies)
+          (code: c.code, rateToAnchor: c.rateToAnchor),
+      ]);
+    }
+    final liveRows = await db
+        .customSelect(
+          'SELECT * FROM record '
+          'WHERE (from_asset_id = ?1 OR to_asset_id = ?1) '
+          'AND type IN (5, 6, 7, 8) '
+          'ORDER BY record_time ASC, create_date ASC, record_id ASC',
+          variables: [Variable.withInt(debt.id)],
+        )
+        .get();
+    final entries = [
+      for (final row in liveRows)
+        () {
+          final rec = db.records.map(row.data);
+          return DebtRecordEntry(
+            recordId: rec.recordId,
+            type: rec.type,
+            subType: rec.subType,
+            moneyMinor: rec.moneyMinor,
+            recordTime: rec.recordTime,
+            currency: RecordExtra.parse(rec.extraInfo).currency,
+          );
+        }(),
+    ];
+    final recomputed = recomputeDebtPrincipal(
+      debtSubType: debt.subType,
+      currentStatus: debt.status,
+      currentLoanInfo: LoanInfo.parse(stripped.encodedLoanInfo),
+      records: entries,
+      debtCurrency: debt.currency,
+      rates: cachedRates,
+      allowReopen: false,
+      nowMs: db.nowMs(),
+    );
+    await (db.update(db.assets)..where((t) => t.id.equals(debt.id))).write(
+      AssetsCompanion(
+        balanceMinor: Value(recomputed.balanceMinor),
+        status: Value(recomputed.status),
+        loanInfo: Value(recomputed.loanInfo.encode()),
+      ),
+    );
+  }
+}
+
 /// Returns the owning deposit debt item when [recordId] is referenced by
-/// `asset.loan_info.ded_rid`.
+/// `asset.loan_info.ded_rid` or `asset.loan_info.ded_list`.
 Future<DepositDeductionRecordHost?> findDepositDeductionHostForRecord(
   AppDatabase db,
   String recordId,
@@ -3214,13 +3280,13 @@ Future<DepositDeductionRecordHost?> findDepositDeductionHostForRecord(
   for (final row in rows) {
     try {
       final info = LoanInfo.parse(row.read<String?>('loan_info'));
-      if (info.deductionRecordId == trimmed) {
+      if (info.referencesDeductionRecord(trimmed)) {
         return (
           debtId: row.read<int>('id'),
           debtName: row.read<String>('name'),
           debtCurrency:
               normalizeCurrency(row.read<String?>('currency')) ?? baseCurrency,
-          deductionMinor: info.deductionMinor,
+          deductionMinor: info.deductionAmountForRecord(trimmed),
         );
       }
     } on Failure {
@@ -3318,9 +3384,7 @@ Future<bool> isDeductionSettledDepositPrincipalRecord(
       final lockedStatus =
           debt.status == AssetStatus.settled ||
           (debt.status == AssetStatus.hidden && info.manualSettled);
-      if (lockedStatus &&
-          info.isDeposit &&
-          (info.deductionRecordId != null || info.deductionMinor != null)) {
+      if (lockedStatus && info.isDeposit && info.hasAnyDeduction) {
         return true;
       }
     } on Failure {

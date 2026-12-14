@@ -2167,5 +2167,138 @@ void main() {
         );
       },
     );
+
+    test(
+      'convertDepositToExpense supports partial multi-step conversion, full forfeiture auto-settle, single-bill delete balance restoration, reopen rollback, and whole-project cascade delete',
+      () async {
+        final bank = await createCash('储蓄卡', '5000.00');
+        final expCatId = await firstExpenseCategoryId();
+        await db
+            .into(db.tags)
+            .insert(TagsCompanion.insert(tagId: 'tag-rent-dep', name: '租房违约'));
+        const tCreate = 1700000000000;
+        const tStep1 = 1701000000000;
+        const tStep2 = 1702000000000;
+
+        // 1. Pay 1000.00 deposit -> bank = 4000.00, deposit = 1000.00 (active)
+        final depId = await debtService.createDebt(
+          commandId: cmd(),
+          subType: AssetType.debtLend,
+          name: '民宿预订押金',
+          principal: m('1000.00'),
+          bookId: 1,
+          startDate: tCreate,
+          fundingAssetId: bank,
+          isDeposit: true,
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(400000));
+        expect((await assetRow(depId)).balanceMinor, BigInt.from(100000));
+
+        // 2. Partial conversion: 300.00 -> deposit stays active at 700.00, bank untouched at 4000.00!
+        final exp1Id = await debtService.convertDepositToExpense(
+          commandId: cmd(),
+          debtId: depId,
+          amount: m('300.00'),
+          operateDate: tStep1,
+          bookId: 1,
+          expenseCategoryId: expCatId,
+          tagIds: const ['tag-rent-dep'],
+          excludeBudget: true,
+        );
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(400000));
+        final depAfter1 = await assetRow(depId);
+        expect(depAfter1.status, AssetStatus.active);
+        expect(depAfter1.balanceMinor, BigInt.from(70000));
+        final exp1Row = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(exp1Id))).getSingle();
+        expect(exp1Row.assetId, noRef);
+        expect(exp1Row.moneyMinor, BigInt.from(30000));
+        expect(exp1Row.remark, '民宿预订押金转为支出');
+        expect(exp1Row.excludeBudget, isTrue);
+        final tagLinks = await (db.select(
+          db.tagRecords,
+        )..where((t) => t.recordId.equals(exp1Id))).get();
+        expect(tagLinks.map((t) => t.tagId), ['tag-rent-dep']);
+        await assertZeroHealthIssues();
+
+        // Guard: reducing deposit principal below 300.00 already converted is rejected!
+        final initRec = await (db.select(
+          db.records,
+        )..where((t) => t.toAssetId.equals(depId))).getSingle();
+        await expectLater(
+          debtService.updateDebtRecord(
+            commandId: cmd(),
+            recordId: initRec.recordId,
+            amount: m('200.00'),
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.validation,
+            ),
+          ),
+        );
+
+        // 3. Convert remaining 700.00 -> deposit auto-settles to 0.00, bank still 4000.00!
+        final exp2Id = await debtService.convertDepositToExpense(
+          commandId: cmd(),
+          debtId: depId,
+          amount: m('700.00'),
+          operateDate: tStep2,
+          bookId: 1,
+          expenseCategoryId: expCatId,
+          excludeExIn: true,
+          remark: '逾期违约不退',
+        );
+        final depAfter2 = await assetRow(depId);
+        expect(depAfter2.status, AssetStatus.settled);
+        expect(depAfter2.balanceMinor, BigInt.zero);
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(400000));
+        await assertZeroHealthIssues();
+
+        // 4. Deleting exp2Id via LedgerService.deleteRecord automatically restores deposit to active 700.00!
+        await ledger.deleteRecord(commandId: cmd(), recordId: exp2Id);
+        final depRestored = await assetRow(depId);
+        expect(depRestored.status, AssetStatus.active);
+        expect(depRestored.balanceMinor, BigInt.from(70000));
+        await assertZeroHealthIssues();
+
+        // 5. Re-convert 700.00 to settle again, then call reopenDebt -> withdraws ded_list bills & restores full 1000.00!
+        await debtService.convertDepositToExpense(
+          commandId: cmd(),
+          debtId: depId,
+          amount: m('700.00'),
+          operateDate: tStep2,
+          bookId: 1,
+          expenseCategoryId: expCatId,
+        );
+        expect((await assetRow(depId)).status, AssetStatus.settled);
+        await debtService.reopenDebt(commandId: cmd(), debtId: depId);
+        final depReopened = await assetRow(depId);
+        expect(depReopened.status, AssetStatus.active);
+        expect(depReopened.balanceMinor, BigInt.from(100000));
+        expect(LoanInfo.parse(depReopened.loanInfo).expenseEntries, isEmpty);
+        await assertZeroHealthIssues();
+
+        // 6. Convert 400.00 partially, then deleteDebt -> cascades expense bill and restores bank to 5000.00!
+        final exp3Id = await debtService.convertDepositToExpense(
+          commandId: cmd(),
+          debtId: depId,
+          amount: m('400.00'),
+          operateDate: tStep2,
+          bookId: 1,
+          expenseCategoryId: expCatId,
+        );
+        await debtService.deleteDebt(commandId: cmd(), debtId: depId);
+        expect((await assetRow(bank)).balanceMinor, BigInt.from(500000));
+        final exp3Left = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(exp3Id))).getSingleOrNull();
+        expect(exp3Left, isNull);
+        await assertZeroHealthIssues();
+      },
+    );
   });
 }

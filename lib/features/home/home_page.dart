@@ -979,10 +979,7 @@ final desktopRecordLocksProvider = StreamProvider<_DesktopRecordLocks>((
             final lockedStatus =
                 st == AssetStatus.settled ||
                 (st == AssetStatus.hidden && info.manualSettled);
-            if (lockedStatus &&
-                info.isDeposit &&
-                (info.deductionRecordId != null ||
-                    info.deductionMinor != null)) {
+            if (lockedStatus && info.isDeposit && info.hasAnyDeduction) {
               settledDepositIds.add(row.read<int>('id'));
             }
           } on Failure {
@@ -1209,9 +1206,7 @@ class _DesktopHomeBodyState extends ConsumerState<_DesktopHomeBody> {
           final lockedStatus =
               a.status == AssetStatus.settled ||
               (a.status == AssetStatus.hidden && info.manualSettled);
-          if (lockedStatus &&
-              info.isDeposit &&
-              (info.deductionRecordId != null || info.deductionMinor != null)) {
+          if (lockedStatus && info.isDeposit && info.hasAnyDeduction) {
             deductionSettledDepositIds.add(a.id);
           }
         } on Object {

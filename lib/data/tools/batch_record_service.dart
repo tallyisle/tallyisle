@@ -17,8 +17,7 @@ import '../../domain/rules/debt_rules.dart'
         LoanInfo,
         debtPrincipalOffsetMs,
         principalRecordTimestamp,
-        recomputeDebtPrincipal,
-        stripDeletedDeductionRecordsFromLoanInfoRaw;
+        recomputeDebtPrincipal;
 import '../db/database.dart';
 import '../db/failures.dart';
 import '../ledger/ledger_service.dart'
@@ -31,6 +30,7 @@ import '../ledger/ledger_service.dart'
         findSavingsPlanIdForRecord,
         handleAdvanceLinksForDeletedRecords,
         isAssetVisibleInBook,
+        stripAndRecomputeDepositDeductionLinks,
         syncAffectedInstallmentCreditInfoAfterDelete,
         unlinkAndReanchorSurvivingOrigin;
 
@@ -911,23 +911,7 @@ final class BatchRecordService {
 
   Future<void> _stripDeletedDepositDeductionLinks(
     Set<String> deletedRecordIds,
-  ) async {
-    if (deletedRecordIds.isEmpty) return;
-    final debtAssets = await (db.select(
-      db.assets,
-    )..where((t) => t.type.equals(AssetType.debt))).get();
-    for (final debt in debtAssets) {
-      final stripped = stripDeletedDeductionRecordsFromLoanInfoRaw(
-        debt.loanInfo,
-        deletedRecordIds,
-      );
-      if (stripped != null) {
-        await (db.update(db.assets)..where((t) => t.id.equals(debt.id))).write(
-          AssetsCompanion(loanInfo: Value(stripped)),
-        );
-      }
-    }
-  }
+  ) => stripAndRecomputeDepositDeductionLinks(db, deletedRecordIds);
 
   Future<void> _recomputeAffectedDebts(
     Iterable<LedgerRecord> touchedRows, {
@@ -1045,6 +1029,14 @@ final class BatchRecordService {
         allowReopen: false,
         nowMs: now,
       );
+      if (currentInfo.isDeposit &&
+          currentInfo.expenseEntries.isNotEmpty &&
+          result.isOverSettled) {
+        throw const Failure(
+          FailureCode.validation,
+          '删除后累计押金不能低于已退回与已转支出之和，请先删除关联转支出账单',
+        );
+      }
       await (db.update(db.assets)..where((t) => t.id.equals(debt.id))).write(
         AssetsCompanion(
           balanceMinor: Value(result.balanceMinor),

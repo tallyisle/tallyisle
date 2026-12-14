@@ -773,6 +773,7 @@ String _debtLoanConfigSignature(String? rawLoanInfo, int rawStatus) {
       'dep',
       'ded_rid',
       'ded_m',
+      'ded_list',
     };
     final rawMap = info.toJson();
     final extraKeys =
@@ -3078,9 +3079,32 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
       final curr =
           normalizeCurrency(_asNullableString(row['currency'])) ??
           effectiveRates.base;
-      final currentLoanInfo = LoanInfo.parse(
-        _asNullableString(row['loan_info']),
-      );
+      var currentLoanInfo = LoanInfo.parse(_asNullableString(row['loan_info']));
+      if (currentLoanInfo.isDeposit) {
+        final lRow = localAssetsById[aid];
+        final rRow = remoteAssetsById[aid];
+        final unionEntries = <DepositExpenseEntry>[];
+        final seenRids = <String>{};
+        void collectEntries(Map<String, Object?>? side) {
+          if (side == null) return;
+          try {
+            final sInfo = LoanInfo.parse(_asNullableString(side['loan_info']));
+            for (final item in sInfo.expenseEntries) {
+              if (mergedRecById.containsKey(item.recordId) &&
+                  seenRids.add(item.recordId)) {
+                unionEntries.add(item);
+              }
+            }
+          } catch (_) {}
+        }
+
+        collectEntries(lRow);
+        collectEntries(rRow);
+        collectEntries(row);
+        currentLoanInfo = currentLoanInfo.copyWith(
+          expenseEntries: unionEntries,
+        );
+      }
       final principalRecs = [...?mergedDebtRecordsByAsset[aid]]
         ..sort((a, b) {
           final t = _asInt(
@@ -4438,10 +4462,11 @@ SyncConflictComparison computeSyncConflictComparison({
       final rawLoan = _asNullableString(a['loan_info']);
       if (rawLoan == null || rawLoan.trim().isEmpty) continue;
       try {
-        final dedRid = LoanInfo.parse(rawLoan).deductionRecordId;
         final id = _asInt(a['id'], noRef);
-        if (dedRid != null && id != noRef) {
-          map[dedRid] = id;
+        if (id != noRef) {
+          for (final dedRid in LoanInfo.parse(rawLoan).allDeductionRecordIds) {
+            map[dedRid] = id;
+          }
         }
       } catch (_) {}
     }

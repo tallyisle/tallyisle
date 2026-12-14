@@ -287,10 +287,11 @@ const List<String> kStandardAssetGroupKeys = <String>[
   'normal',
   'credit',
   'debts',
+  'deposits',
 ];
 
 /// Normalizes an arbitrary group key sequence into a deterministic permutation
-/// of [kStandardAssetGroupKeys] (`['normal', 'credit', 'debts']`), filtering
+/// of [kStandardAssetGroupKeys] (`['normal', 'credit', 'debts', 'deposits']`), filtering
 /// out unknown keys, removing duplicates, and appending any missing standard
 /// groups in canonical order.
 List<String> normalizeAssetGroupOrder(Iterable<Object?>? raw) {

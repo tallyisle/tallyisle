@@ -6,6 +6,8 @@ import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/asset_overview.dart';
 import 'package:tallyisle/domain/rules/asset_trend.dart';
 import 'package:tallyisle/domain/rules/currency_rates.dart';
+import 'package:tallyisle/domain/rules/debt_rules.dart'
+    show DepositExpenseEntry, LoanInfo;
 
 BigInt y(num yuan) => BigInt.from((yuan * 100).round());
 
@@ -964,6 +966,82 @@ void main() {
         );
         expect(customUsdOrig.chartPoints[1].inflowMinor, y(120));
         expect(customUsdOrig.chartPoints[0].balanceMinor, BigInt.zero);
+      },
+    );
+
+    test(
+      'deposit partial expense conversion (ded_list) deducts historical net worth in exact conversion month',
+      () {
+        final janMs = DateTime(2026, 1, 10).millisecondsSinceEpoch;
+        final marMs = DateTime(2026, 3, 15).millisecondsSinceEpoch;
+        final depLoanJson = LoanInfo(
+          schemaVersion: 2,
+          startDate: janMs,
+          totalDebtMoneyMinor: y(5000),
+          isDeposit: true,
+          expenseEntries: [
+            DepositExpenseEntry(
+              recordId: 'dep-exp-mar',
+              amountMinor: y(2000),
+              timeMs: marMs,
+            ),
+          ],
+        ).encode();
+        final accounts = [
+          acc(301, '招行储蓄卡', 5000, currency: 'CNY'),
+          TrendAccount(
+            id: 302,
+            name: '租房押金',
+            type: AssetType.debt,
+            subType: AssetType.debtLend,
+            balanceMinor: y(3000),
+            isEffectiveAsset: 0,
+            status: AssetStatus.active,
+            loanInfo: depLoanJson,
+          ),
+        ];
+        final records = [
+          TrendRecord(
+            id: 'init-bank',
+            type: RecordType.income,
+            moneyMinor: y(10000),
+            recordTime: DateTime(2026, 1, 2).millisecondsSinceEpoch,
+            assetId: 301,
+          ),
+          TrendRecord(
+            id: 'pay-dep',
+            type: RecordType.lendOut,
+            moneyMinor: y(5000),
+            recordTime: janMs,
+            fromAssetId: 301,
+            toAssetId: 302,
+          ),
+          TrendRecord(
+            id: 'dep-exp-mar',
+            type: RecordType.expense,
+            moneyMinor: y(2000),
+            recordTime: marMs,
+            assetId: noRef,
+          ),
+        ];
+
+        final netTrend = computeAssetTrend(
+          accounts: accounts,
+          records: records,
+          rates: rates,
+          filter: const AssetTrendFilter.allEffective(),
+          perspective: AssetTrendPerspective.netWorth,
+          selectedYear: 2026,
+          referenceDate: DateTime(2026, 4, 20),
+        );
+        // Jan: 10000 (bank 5000 + deposit 5000)
+        // Feb: 10000 (carried forward)
+        // Mar: 8000 (deposit converted 2000 -> expense)
+        // Apr: 8000
+        expect(netTrend.chartPoints[0].balanceMinor, y(10000));
+        expect(netTrend.chartPoints[1].balanceMinor, y(10000));
+        expect(netTrend.chartPoints[2].balanceMinor, y(8000));
+        expect(netTrend.chartPoints[3].balanceMinor, y(8000));
       },
     );
   });

@@ -1048,5 +1048,143 @@ void main() {
         expect(metricsAfterStrip.repaidPrincipalMinor, BigInt.from(480000));
       },
     );
+
+    test(
+      'multi-step deposit-to-expense (ded_list) golden vector: partial conversion, full forfeiture auto-settle, single-bill strip restoration, and computeDepositOverview separation',
+      () {
+        final principalRecords = [
+          DebtRecordEntry(
+            recordId: 'dep-init-1000',
+            type: RecordType.lendOut,
+            moneyMinor: BigInt.from(100000),
+            recordTime: 1000,
+          ),
+        ];
+
+        // Step 1: Convert 300.00 to expense -> remaining 700.00 (active), progress 30.0%
+        final infoStep1 = LoanInfo(
+          schemaVersion: 2,
+          startDate: 1000,
+          totalDebtMoneyMinor: BigInt.from(100000),
+          isDeposit: true,
+          expenseEntries: [
+            DepositExpenseEntry(
+              recordId: 'exp-1',
+              amountMinor: BigInt.from(30000),
+              timeMs: 2000,
+            ),
+          ],
+        );
+        final res1 = recomputeDebtPrincipal(
+          debtSubType: AssetType.debtLend,
+          currentStatus: AssetStatus.active,
+          currentLoanInfo: infoStep1,
+          records: principalRecords,
+        );
+        expect(res1.status, AssetStatus.active);
+        expect(res1.balanceMinor, BigInt.from(70000));
+        expect(res1.remainingPrincipalMinor, BigInt.from(70000));
+        expect(res1.loanInfo.totalConvertedMinor, BigInt.from(30000));
+
+        final m1 = computeDebtDetailMetrics(
+          status: res1.status,
+          balanceMinor: res1.balanceMinor,
+          isEffectiveAsset: 0,
+          loanInfoJson: res1.loanInfo.encode(),
+          records: principalRecords,
+        );
+        expect(m1.remainingPrincipalMinor, BigInt.from(70000));
+        expect(m1.repaidPrincipalMinor, BigInt.zero);
+        expect(m1.convertedExpenseMinor, BigInt.from(30000));
+        expect(m1.progressLabel, '30.0%');
+
+        // Step 2: Convert remaining 700.00 to expense -> remaining 0.00, auto-settled!
+        final infoStep2 = res1.loanInfo.copyWith(
+          expenseEntries: [
+            ...res1.loanInfo.expenseEntries,
+            DepositExpenseEntry(
+              recordId: 'exp-2',
+              amountMinor: BigInt.from(70000),
+              timeMs: 3000,
+            ),
+          ],
+        );
+        final res2 = recomputeDebtPrincipal(
+          debtSubType: AssetType.debtLend,
+          currentStatus: res1.status,
+          currentLoanInfo: infoStep2,
+          records: principalRecords,
+        );
+        expect(res2.status, AssetStatus.settled);
+        expect(res2.balanceMinor, BigInt.zero);
+        expect(res2.loanInfo.manualSettled, isFalse);
+        expect(res2.loanInfo.totalConvertedMinor, BigInt.from(100000));
+        expect(res2.loanInfo.allDeductionRecordIds, {'exp-1', 'exp-2'});
+
+        // Step 3: Deleting exp-2 strips it from ded_list and restores 700.00 active balance!
+        final stripped2 = stripDeletedDeductionRecordsDetailed(
+          res2.loanInfo.encode(),
+          {'exp-2'},
+        );
+        expect(stripped2, isNotNull);
+        expect(stripped2!.strippedFromExpenseList, isTrue);
+        final res3 = recomputeDebtPrincipal(
+          debtSubType: AssetType.debtLend,
+          currentStatus: res2.status,
+          currentLoanInfo: LoanInfo.parse(stripped2.encodedLoanInfo),
+          records: principalRecords,
+        );
+        expect(res3.status, AssetStatus.active);
+        expect(res3.balanceMinor, BigInt.from(70000));
+
+        // Step 4: computeDebtOverview excludes deposits while computeDepositOverview partitions 待退 / 已退 / 已转支出
+        final rates = RateTable.usable([]);
+        final mixedInputs = [
+          DebtSummaryInput(
+            subType: AssetType.debtLend,
+            status: AssetStatus.active,
+            balanceMinor: BigInt.zero,
+            isEffectiveAsset: 0,
+          ),
+          DebtSummaryInput(
+            subType: AssetType.debtLend,
+            status: AssetStatus.active,
+            balanceMinor: BigInt.from(80000),
+            isEffectiveAsset: 0,
+          ),
+          DebtSummaryInput(
+            subType: AssetType.debtLend,
+            status: res3.status,
+            balanceMinor: res3.balanceMinor,
+            isEffectiveAsset: 0,
+            isDeposit: true,
+            loanInfoJson: res3.loanInfo.encode(),
+          ),
+          DebtSummaryInput(
+            subType: AssetType.debtLend,
+            status: AssetStatus.settled,
+            balanceMinor: BigInt.zero,
+            isEffectiveAsset: 0,
+            isDeposit: true,
+            loanInfoJson: LoanInfo(
+              schemaVersion: 2,
+              totalDebtMoneyMinor: BigInt.from(50000),
+              manualSettled: true,
+              settledSnapshotMinor: BigInt.from(10000),
+              isDeposit: true,
+              deductionRecordId: 'ded-final',
+              deductionMinor: BigInt.from(10000),
+            ).encode(),
+          ),
+        ];
+        final loanSummary = computeDebtOverview(mixedInputs, rates);
+        expect(loanSummary.totalReceivableMinor, BigInt.from(80000));
+
+        final depSummary = computeDepositOverview(mixedInputs, rates);
+        expect(depSummary.pendingRefundMinor, BigInt.from(70000));
+        expect(depSummary.refundedMinor, BigInt.from(40000));
+        expect(depSummary.convertedExpenseMinor, BigInt.from(40000));
+      },
+    );
   });
 }

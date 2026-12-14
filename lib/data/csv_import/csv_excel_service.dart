@@ -32,6 +32,7 @@ import '../ledger/ledger_service.dart'
         ensureRecordDeletableInLedger,
         factsOf,
         handleAdvanceLinksForDeletedRecords,
+        stripAndRecomputeDepositDeductionLinks,
         syncAffectedInstallmentCreditInfoAfterDelete,
         unlinkAndReanchorSurvivingOrigin;
 import '../tools/bill_attachment_service.dart';
@@ -1346,23 +1347,7 @@ final class CsvExcelService {
 
   Future<void> _stripDeletedDepositDeductionLinks(
     Set<String> deletedRecordIds,
-  ) async {
-    if (deletedRecordIds.isEmpty) return;
-    final debtAssets = await (db.select(
-      db.assets,
-    )..where((t) => t.type.equals(AssetType.debt))).get();
-    for (final debt in debtAssets) {
-      final stripped = stripDeletedDeductionRecordsFromLoanInfoRaw(
-        debt.loanInfo,
-        deletedRecordIds,
-      );
-      if (stripped != null) {
-        await (db.update(db.assets)..where((t) => t.id.equals(debt.id))).write(
-          AssetsCompanion(loanInfo: Value(stripped)),
-        );
-      }
-    }
-  }
+  ) => stripAndRecomputeDepositDeductionLinks(db, deletedRecordIds);
 
   /// Moves a batch into or out of the hidden list (`import_platform.hidden`).
   Future<void> setBatchHidden({

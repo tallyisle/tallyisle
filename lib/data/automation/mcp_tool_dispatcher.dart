@@ -7022,7 +7022,7 @@ final class McpToolDispatcher {
       final raw = a.loanInfo;
       if (raw == null || raw.isEmpty) continue;
       try {
-        if (LoanInfo.parse(raw).deductionRecordId == trimmed) {
+        if (LoanInfo.parse(raw).referencesDeductionRecord(trimmed)) {
           return a.id;
         }
       } on Failure {
@@ -7172,12 +7172,14 @@ final class McpToolDispatcher {
     final dedIds = <String>{};
     for (final dRow in debtRows) {
       try {
-        final dedRid = LoanInfo.parse(
+        final allDedIds = LoanInfo.parse(
           dRow.read<String?>('loan_info'),
-        ).deductionRecordId;
-        if (dedRid != null && dedRid.isNotEmpty) {
-          dedIds.add(dedRid);
-          out.add(dedRid);
+        ).allDeductionRecordIds;
+        for (final dedRid in allDedIds) {
+          if (dedRid.isNotEmpty) {
+            dedIds.add(dedRid);
+            out.add(dedRid);
+          }
         }
       } on Failure {}
     }

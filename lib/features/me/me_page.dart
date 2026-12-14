@@ -165,7 +165,7 @@ List<_MeSectionData> _buildMeSections({
         _MeMenuEntry(
           key: Key('me-debts'),
           icon: Icons.swap_horiz_outlined,
-          title: '借贷管理',
+          title: '借贷与押金',
           route: '/debts',
         ),
         _MeMenuEntry(
@@ -333,6 +333,7 @@ final class _NormalizedEmbeddedTarget {
     this.autoBillCaptureId,
     this.savingsTab = 0,
     this.depositAssetId,
+    this.debtsTab = 0,
     this.notesTab = 0,
     this.externalTab = 0,
   });
@@ -346,6 +347,7 @@ final class _NormalizedEmbeddedTarget {
   final String? autoBillCaptureId;
   final int savingsTab;
   final int? depositAssetId;
+  final int debtsTab;
   final int notesTab;
   final int externalTab;
 
@@ -361,6 +363,7 @@ final class _NormalizedEmbeddedTarget {
       other.autoBillCaptureId == autoBillCaptureId &&
       other.savingsTab == savingsTab &&
       other.depositAssetId == depositAssetId &&
+      other.debtsTab == debtsTab &&
       other.notesTab == notesTab &&
       other.externalTab == externalTab;
 
@@ -375,6 +378,7 @@ final class _NormalizedEmbeddedTarget {
     autoBillCaptureId,
     savingsTab,
     depositAssetId,
+    debtsTab,
     notesTab,
     externalTab,
   );
@@ -420,6 +424,10 @@ _NormalizedEmbeddedTarget? _resolveEmbeddedTarget(
         route: '/savings',
         savingsTab: (int.tryParse(q['tab'] ?? '') ?? 0).clamp(0, 1),
       );
+    case '/debts':
+      final rawTab = q['tab'];
+      final tabIndex = (rawTab == 'deposit' || rawTab == '1') ? 1 : 0;
+      return _NormalizedEmbeddedTarget(route: '/debts', debtsTab: tabIndex);
     case '/deposits':
       return _NormalizedEmbeddedTarget(
         route: '/savings',
@@ -514,7 +522,7 @@ Widget _buildEmbeddedMePage(
   '/installments' => InstallmentPage(
     onRecordTap: (id) => context.push('/record/$id'),
   ),
-  '/debts' => const DebtPage(),
+  '/debts' => DebtPage(initialTab: target.debtsTab),
   '/savings' => SavingsDepositHubPage(
     initialTab: target.savingsTab,
     initialDepositAssetId: target.depositAssetId,
