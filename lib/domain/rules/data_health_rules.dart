@@ -499,13 +499,17 @@ DataHealthReport evaluateDataHealth({
   final recordsById = <String, HealthRecordRow>{
     for (final r in records) r.recordId: r,
   };
-  final depositAssetIdByDeductionRecordId = <String, int>{};
+  final depositAssetIdsByDeductionRecordId = <String, List<int>>{};
   for (final a in sortedAssets) {
     if (a.type != AssetType.debt) continue;
     if (a.loanInfo == null || a.loanInfo!.trim().isEmpty) continue;
     try {
       for (final dedRid in LoanInfo.parse(a.loanInfo).allDeductionRecordIds) {
-        depositAssetIdByDeductionRecordId[dedRid] = a.id;
+        final list = depositAssetIdsByDeductionRecordId.putIfAbsent(
+          dedRid,
+          () => <int>[],
+        );
+        if (!list.contains(a.id)) list.add(a.id);
       }
     } catch (_) {}
   }
@@ -702,19 +706,25 @@ DataHealthReport evaluateDataHealth({
           r.toAssetId != r.fromAssetId)
         r.toAssetId,
     ];
-    final directDepositHost = depositAssetIdByDeductionRecordId[r.recordId];
-    if (directDepositHost != null &&
-        !recordRelatedAssetIds.contains(directDepositHost)) {
-      recordRelatedAssetIds.add(directDepositHost);
+    final directDepositHosts = depositAssetIdsByDeductionRecordId[r.recordId];
+    if (directDepositHosts != null) {
+      for (final hid in directDepositHosts) {
+        if (!recordRelatedAssetIds.contains(hid)) {
+          recordRelatedAssetIds.add(hid);
+        }
+      }
     }
     void addLinkedRecordAssets(String? targetId) {
       if (targetId == null || targetId.trim().isEmpty) return;
       final trimmedTarget = targetId.trim();
-      final linkedDepositHost =
-          depositAssetIdByDeductionRecordId[trimmedTarget];
-      if (linkedDepositHost != null &&
-          !recordRelatedAssetIds.contains(linkedDepositHost)) {
-        recordRelatedAssetIds.add(linkedDepositHost);
+      final linkedDepositHosts =
+          depositAssetIdsByDeductionRecordId[trimmedTarget];
+      if (linkedDepositHosts != null) {
+        for (final hid in linkedDepositHosts) {
+          if (!recordRelatedAssetIds.contains(hid)) {
+            recordRelatedAssetIds.add(hid);
+          }
+        }
       }
       final target = recordsById[trimmedTarget];
       if (target == null) return;
@@ -1410,6 +1420,23 @@ DataHealthReport evaluateDataHealth({
       }
       for (final live in liveExpenseEntries) {
         final expRec = recordsById[live.recordId]!;
+        final owners =
+            depositAssetIdsByDeductionRecordId[live.recordId] ?? const <int>[];
+        if (owners.length > 1) {
+          issues.add(
+            DataHealthIssue(
+              kind: DataHealthIssueKind.brokenRelationLink,
+              severity: DataHealthSeverity.error,
+              title: '押金项目「${asset.name}」转支出账单被重复绑定',
+              description:
+                  '账单 ${live.recordId} 被多个押金项目（asset ids=${owners.join(",")}）同时引用。',
+              repairable: false,
+              assetId: asset.id,
+              recordId: live.recordId,
+              currency: curr,
+            ),
+          );
+        }
         if ((expRec.type != RecordType.expense &&
                 expRec.type != RecordType.reimbursable) ||
             expRec.assetId != noRef ||
@@ -1428,6 +1455,33 @@ DataHealthReport evaluateDataHealth({
               currency: curr,
             ),
           );
+        } else {
+          final expCurr = parsedCurrencyByRecordId[live.recordId];
+          final BigInt? actualSourceMinor =
+              (expCurr != null &&
+                  expCurr.isValid &&
+                  normalizeCurrency(expCurr.sourceCode) == curr)
+              ? expCurr.sourceGross
+              : (curr == effectiveRates.base ? expRec.moneyMinor : null);
+          if (actualSourceMinor == null ||
+              actualSourceMinor != live.amountMinor) {
+            issues.add(
+              DataHealthIssue(
+                kind: DataHealthIssueKind.debtPrincipalDrift,
+                severity: DataHealthSeverity.warning,
+                title: '押金项目「${asset.name}」转支出金额与账单不一致',
+                description:
+                    'ded_list 记录转支出金额 ${_fmtMoney(live.amountMinor, curr)}，'
+                    '关联账单 ${live.recordId} 实际原币金额为 ${actualSourceMinor == null ? "缺失外币快照" : _fmtMoney(actualSourceMinor, curr)}。',
+                repairable: false,
+                assetId: asset.id,
+                recordId: live.recordId,
+                cachedMinor: live.amountMinor,
+                expectedMinor: actualSourceMinor,
+                currency: curr,
+              ),
+            );
+          }
         }
       }
 
@@ -1513,6 +1567,28 @@ DataHealthReport evaluateDataHealth({
             ),
           );
         }
+      }
+      if (sanitizedLoanInfo.isDeposit &&
+          sanitizedLoanInfo.expenseEntries.isNotEmpty &&
+          recomputed.isOverSettled) {
+        issues.add(
+          DataHealthIssue(
+            kind: DataHealthIssueKind.debtPrincipalDrift,
+            severity: DataHealthSeverity.warning,
+            title: '押金项目「${asset.name}」已退回与已转支出总额超过累计本金',
+            description:
+                '累计交纳 ${_fmtMoney(recomputed.totalPrincipalMinor, curr)}，'
+                '累计退回 ${_fmtMoney(recomputed.totalRepaidMinor, curr)}、'
+                '已转支出 ${_fmtMoney(sanitizedLoanInfo.expenseEntriesTotalMinor, curr)}，请核查关联流水。',
+            repairable: false,
+            assetId: asset.id,
+            cachedMinor:
+                recomputed.totalRepaidMinor +
+                sanitizedLoanInfo.expenseEntriesTotalMinor,
+            expectedMinor: recomputed.totalPrincipalMinor,
+            currency: curr,
+          ),
+        );
       }
       if (balanceDrifted || statusDrifted) {
         issues.add(

@@ -770,8 +770,9 @@ class _DebtItemCard extends ConsumerWidget {
                       [
                         if (isDeposit) ...[
                           '累计交纳 ${hideDebt ? '***' : formatMinor(item.totalPrincipalMinor)}',
-                          if (item.convertedExpenseMinor > BigInt.zero)
-                            '已转支出 ${hideDebt ? '***' : formatMinor(item.convertedExpenseMinor)}',
+                          if (!hideDebt &&
+                              item.convertedExpenseMinor > BigInt.zero)
+                            '已转支出 ${formatMinor(item.convertedExpenseMinor)}',
                         ] else ...[
                           isBorrow ? '借入' : '借出',
                           '总额 ${hideDebt ? '***' : formatMinor(item.totalPrincipalMinor)}',

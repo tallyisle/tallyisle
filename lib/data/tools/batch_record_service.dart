@@ -32,6 +32,7 @@ import '../ledger/ledger_service.dart'
         isAssetVisibleInBook,
         stripAndRecomputeDepositDeductionLinks,
         syncAffectedInstallmentCreditInfoAfterDelete,
+        syncDepositExpenseEntryTimestampIfNeeded,
         unlinkAndReanchorSurvivingOrigin;
 
 export '../../domain/rules/batch_edit_rules.dart';
@@ -575,6 +576,20 @@ final class BatchRecordService {
               excludeExIn: Value(nextExcludeExIn),
             ),
           );
+
+          if (patch.shiftToDate != null &&
+              nextTime != r.recordTime &&
+              (r.type == RecordType.expense ||
+                  r.type == RecordType.reimbursable) &&
+              r.assetId == noRef &&
+              r.fromAssetId == noRef &&
+              r.toAssetId == noRef) {
+            await syncDepositExpenseEntryTimestampIfNeeded(
+              db,
+              r.recordId,
+              nextTime,
+            );
+          }
 
           if (patch.shiftToDate != null &&
               const {

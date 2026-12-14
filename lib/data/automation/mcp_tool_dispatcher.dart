@@ -3670,16 +3670,42 @@ final class McpToolDispatcher {
             final code = normalizeCurrency(d.currency) ?? baseCurrency;
             final hideDebt =
                 settings.hideAssetMoney || maskedAmountAssetIds.contains(d.id);
+            var isDeposit = false;
+            var convertedMinor = BigInt.zero;
+            if (d.subType == AssetType.debtLend &&
+                d.loanInfo != null &&
+                d.loanInfo!.trim().isNotEmpty) {
+              try {
+                final info = LoanInfo.parse(d.loanInfo);
+                if (info.isDeposit) {
+                  isDeposit = true;
+                  convertedMinor = info.totalConvertedMinor;
+                }
+              } on Failure {
+                isDeposit = false;
+              }
+            }
             return <String, Object?>{
               'id': d.id,
               'name': d.name,
-              'direction': d.subType == AssetType.debtBorrow ? '借入' : '借出',
+              'direction': isDeposit
+                  ? '押金'
+                  : (d.subType == AssetType.debtBorrow ? '借入' : '借出'),
+              'is_deposit': isDeposit,
               'status': d.status == AssetStatus.settled ? 'settled' : 'active',
               'currency': code,
               'balance_minor': hideDebt ? null : d.balanceMinor.toString(),
               'balance_decimal': hideDebt
                   ? '***'
                   : Money.minor(d.balanceMinor, code).decimal,
+              if (isDeposit) ...<String, Object?>{
+                'converted_expense_minor': hideDebt
+                    ? null
+                    : convertedMinor.toString(),
+                'converted_expense_decimal': hideDebt
+                    ? '***'
+                    : Money.minor(convertedMinor, code).decimal,
+              },
               if (hideDebt) 'money_hidden': true,
               'remark': d.remark,
             };
@@ -6896,10 +6922,22 @@ final class McpToolDispatcher {
     final uncreditedInst = a.type == AssetType.credit
         ? uncreditedInstallment(a.creditInfo)
         : null;
+    var isDepositDebt = false;
+    if (a.type == AssetType.debt &&
+        a.subType == AssetType.debtLend &&
+        a.loanInfo != null &&
+        a.loanInfo!.trim().isNotEmpty) {
+      try {
+        isDepositDebt = LoanInfo.parse(a.loanInfo).isDeposit;
+      } on Failure {
+        isDepositDebt = false;
+      }
+    }
     return <String, Object?>{
       'id': a.id,
       'name': a.name,
       'kind': categoryKind,
+      if (a.type == AssetType.debt) 'is_deposit': isDepositDebt,
       'type': a.type,
       'sub_type': a.subType,
       'status': statusName,

@@ -391,10 +391,15 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
   ) async {
     if (_isDeductionSettledDepositPrincipalRow(view, rec)) return;
     if (view.convertedRecordIds.contains(rec.recordId)) {
+      final loanInfo = view.metrics.loanInfo;
+      final keepsManualSettle =
+          loanInfo.manualSettled &&
+          (rec.recordId == loanInfo.deductionRecordId ||
+              loanInfo.deductionRecordId == null);
       final ok = await confirm(
         context,
         title: '删除此笔转为支出账单？',
-        message: view.metrics.loanInfo.manualSettled
+        message: keepsManualSettle
             ? '删除后将撤回该笔支出账单（当前押金仍保持手动结清状态）。'
             : '删除后将撤回该笔支出账单并恢复待退押金余额。',
         ok: '删除',

@@ -961,10 +961,12 @@ AssetTrendResult computeAssetTrend({
           } on Object {
             loanInfo = null;
           }
-          final settleMs =
-              (loanInfo?.settledAtMs != null && loanInfo!.settledAtMs! > 0)
-              ? loanInfo.settledAtMs!
-              : (maxRecordTimeByAccount[a.id] ?? 0);
+          final dedRid = loanInfo?.deductionRecordId;
+          final settleMs = (dedRid != null && (recordTimeById[dedRid] ?? 0) > 0)
+              ? recordTimeById[dedRid]!
+              : ((loanInfo?.settledAtMs != null && loanInfo!.settledAtMs! > 0)
+                    ? loanInfo.settledAtMs!
+                    : (maxRecordTimeByAccount[a.id] ?? 0));
           if (settleMs > 0) {
             final settleKey = getPeriodKey(settleMs, effectiveStartDay);
             recordYears.add(int.parse(settleKey.substring(0, 4)));

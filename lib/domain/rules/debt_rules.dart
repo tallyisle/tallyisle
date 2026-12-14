@@ -331,7 +331,7 @@ final class LoanInfo {
     if (rawDedList == null) {
       parsedExpenseEntries = const <DepositExpenseEntry>[];
     } else if (rawDedList is List) {
-      final seenIds = <String>{};
+      final seenIds = <String>{?dedRid};
       final items = <DepositExpenseEntry>[];
       for (final rawItem in rawDedList) {
         final item = DepositExpenseEntry.fromJson(rawItem);
@@ -473,6 +473,39 @@ final class LoanInfo {
   }
 
   String encode() => jsonEncode(toJson());
+
+  /// Returns an updated [LoanInfo] when [recordId] matches an item in
+  /// [expenseEntries] whose timestamp differs from [newRecordTimeMs]
+  /// (accounting for the `+2ms` [depositDeductionOffsetMs] record offset), or
+  /// `null` when unaffected.
+  LoanInfo? withUpdatedExpenseEntryTime(String recordId, int newRecordTimeMs) {
+    final trimmed = recordId.trim();
+    if (!isDeposit || trimmed.isEmpty || newRecordTimeMs <= 0) return null;
+    var changed = false;
+    final nextEntries = <DepositExpenseEntry>[];
+    for (final entry in expenseEntries) {
+      if (entry.recordId != trimmed) {
+        nextEntries.add(entry);
+        continue;
+      }
+      final curTime = entry.timeMs;
+      if (curTime != null &&
+          (curTime == newRecordTimeMs ||
+              depositDeductionRecordTimestamp(curTime) == newRecordTimeMs)) {
+        return null;
+      }
+      changed = true;
+      nextEntries.add(
+        DepositExpenseEntry(
+          recordId: entry.recordId,
+          amountMinor: entry.amountMinor,
+          timeMs: newRecordTimeMs,
+        ),
+      );
+    }
+    if (!changed) return null;
+    return copyWith(expenseEntries: nextEntries);
+  }
 }
 
 /// Detailed result of stripping deleted deposit-to-expense record references.
@@ -513,8 +546,31 @@ StrippedDepositDeductionResult? stripDeletedDeductionRecordsDetailed(
   if (!strippedFinal && !strippedList) {
     return null;
   }
+  // If a partial `ded_list` conversion is deleted while a final `settleDeposit`
+  // deduction record (`ded_rid`) is still alive, promote the surviving final
+  // deduction into `ded_list` and release the settlement lock so principal
+  // recomputation restores the unreturned balance cleanly without drift.
+  final promoteSurvivingFinalToExpenseList =
+      strippedList &&
+      !strippedFinal &&
+      info.isDeposit &&
+      dedRid != null &&
+      info.deductionMinor != null &&
+      info.deductionMinor! > BigInt.zero;
+  if (promoteSurvivingFinalToExpenseList &&
+      !survivingList.any((e) => e.recordId == dedRid)) {
+    survivingList.add(
+      DepositExpenseEntry(
+        recordId: dedRid,
+        amountMinor: info.deductionMinor!,
+        timeMs: info.settledAtMs,
+      ),
+    );
+  }
   final updated = info.copyWith(
-    clearDeduction: strippedFinal,
+    manualSettled: promoteSurvivingFinalToExpenseList ? false : null,
+    clearSettledSnapshot: promoteSurvivingFinalToExpenseList,
+    clearDeduction: strippedFinal || promoteSurvivingFinalToExpenseList,
     expenseEntries: survivingList,
   );
   return (
@@ -1145,24 +1201,52 @@ DebtDetailMetrics computeDebtDetailMetrics({
   final convertedExpense = info.isDeposit
       ? info.totalConvertedMinor
       : BigInt.zero;
-  final BigInt unreturnedNonRefund;
+  final targetCurr = normalizeCurrency(currency) ?? baseCurrency;
+  final BigInt repaid;
   if (info.isDeposit) {
-    final ongoingConverted = info.expenseEntriesTotalMinor;
-    if (status == AssetStatus.settled) {
-      final finalUnreturned =
-          info.deductionMinor ??
-          (info.manualSettled
-              ? (info.settledSnapshotMinor ?? BigInt.zero)
-              : BigInt.zero);
-      unreturnedNonRefund = ongoingConverted + finalUnreturned;
+    final hasLivePrincipalRecords = records.any(
+      (r) => r.type == RecordType.lendOut || r.type == RecordType.collect,
+    );
+    if (hasLivePrincipalRecords) {
+      var sumCollect = BigInt.zero;
+      for (final r in records) {
+        if (r.type == RecordType.collect) {
+          sumCollect += _entryAmountInCurrency(r, targetCurr, rates: rates);
+        }
+      }
+      repaid = sumCollect > BigInt.zero ? sumCollect : BigInt.zero;
+    } else if (info.currencyPositions.isNotEmpty) {
+      var totalReduced = BigInt.zero;
+      for (final p in info.currencyPositions) {
+        final reduced = p.totalPrincipalMinor - p.principalBalanceMinor;
+        if (p.currencyCode == targetCurr || rates == null) {
+          totalReduced += reduced;
+        } else {
+          totalReduced += rates.convert(reduced, p.currencyCode, targetCurr);
+        }
+      }
+      final rawFromPositions = totalReduced - info.expenseEntriesTotalMinor;
+      repaid = rawFromPositions > BigInt.zero ? rawFromPositions : BigInt.zero;
     } else {
-      unreturnedNonRefund = ongoingConverted;
+      final ongoingConverted = info.expenseEntriesTotalMinor;
+      final BigInt unreturnedNonRefund;
+      if (status == AssetStatus.settled) {
+        final finalUnreturned =
+            info.deductionMinor ??
+            (info.manualSettled
+                ? (info.settledSnapshotMinor ?? BigInt.zero)
+                : BigInt.zero);
+        unreturnedNonRefund = ongoingConverted + finalUnreturned;
+      } else {
+        unreturnedNonRefund = ongoingConverted;
+      }
+      final rawRepaid = total - remaining - unreturnedNonRefund;
+      repaid = rawRepaid > BigInt.zero ? rawRepaid : BigInt.zero;
     }
   } else {
-    unreturnedNonRefund = BigInt.zero;
+    final rawRepaid = total - remaining;
+    repaid = rawRepaid > BigInt.zero ? rawRepaid : BigInt.zero;
   }
-  final rawRepaid = total - remaining - unreturnedNonRefund;
-  final repaid = rawRepaid > BigInt.zero ? rawRepaid : BigInt.zero;
   final progressNumerator = info.isDeposit
       ? repaid + info.expenseEntriesTotalMinor
       : repaid;

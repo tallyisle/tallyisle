@@ -3811,6 +3811,150 @@ void main() {
           nowMs: tSettle + 1000,
         );
         expect(merge4.merged, isFalse);
+
+        // Phase 5: Two offline devices concurrently converting partial `ded_list`
+        // amounts within total principal (`2000.00` + `1500.00` on `5000.00`)
+        // converge cleanly to `1500.00` remaining and sync edited `record_time`.
+        final expA = _record(
+          id: 'ded-list-a',
+          type: RecordType.expense,
+          moneyMinor: 200000,
+          catId: 1,
+          assetId: noRef,
+          recordTime: tSettle + 5000,
+          remark: '本机部分抵扣',
+        );
+        final expB = _record(
+          id: 'ded-list-b',
+          type: RecordType.expense,
+          moneyMinor: 150000,
+          catId: 1,
+          assetId: noRef,
+          recordTime: tSettle + 8000,
+          remark: '远端部分抵扣',
+        );
+        final loanPartA = activeLoanInfo.copyWith(
+          expenseEntries: [
+            DepositExpenseEntry(
+              recordId: 'ded-list-a',
+              amountMinor: BigInt.from(200000),
+              timeMs: tSettle,
+            ),
+          ],
+        );
+        final loanPartB = activeLoanInfo.copyWith(
+          expenseEntries: [
+            DepositExpenseEntry(
+              recordId: 'ded-list-b',
+              amountMinor: BigInt.from(150000),
+              timeMs: tSettle + 8000,
+            ),
+          ],
+        );
+        final local5 = _seedTables(
+          assets: [
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 1000000,
+              balMinor: 500000,
+            ),
+            depositAsset(
+              status: AssetStatus.active,
+              balMinor: 300000,
+              loanInfo: loanPartA,
+            ),
+          ],
+          assetBooks: base1['asset_book'],
+          records: [lendRec, expA],
+        );
+        final remote5 = _seedTables(
+          assets: [
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 1000000,
+              balMinor: 500000,
+            ),
+            depositAsset(
+              status: AssetStatus.active,
+              balMinor: 350000,
+              loanInfo: loanPartB,
+            ),
+          ],
+          assetBooks: base1['asset_book'],
+          records: [lendRec, expB],
+        );
+        final merge5 = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: base1,
+            localTables: local5,
+          ),
+          localTables: local5,
+          remoteTables: remote5,
+          nowMs: tSettle + 9000,
+        );
+        expect(merge5.merged, isTrue);
+        final mergedDep5 = merge5.mergedTables!['asset']!.firstWhere(
+          (a) => a['id'] == 10,
+        );
+        expect(mergedDep5['status'], AssetStatus.active);
+        expect(mergedDep5['balance_minor'], 150000);
+        final mergedInfo5 = LoanInfo.parse(mergedDep5['loan_info'] as String?);
+        expect(mergedInfo5.allDeductionRecordIds, {'ded-list-a', 'ded-list-b'});
+        expect(
+          mergedInfo5.expenseEntries
+              .firstWhere((e) => e.recordId == 'ded-list-a')
+              .timeMs,
+          tSettle + 5000,
+        );
+
+        // Phase 6: Concurrent direct manual settle (`s = true`, no `ded_rid`) on Local
+        // vs partial `ded_list` conversion on Remote MUST abort into conflict protection!
+        final directManualSettleLoan = activeLoanInfo.copyWith(
+          manualSettled: true,
+          settledSnapshotMinor: BigInt.from(500000),
+          settledCurrencyCode: 'CNY',
+          settledAtMs: tSettle,
+        );
+        final local6 = _seedTables(
+          assets: [
+            _ordinaryAsset(
+              id: 1,
+              name: '储蓄卡',
+              initMinor: 1000000,
+              balMinor: 500000,
+            ),
+            depositAsset(
+              status: AssetStatus.settled,
+              balMinor: 0,
+              loanInfo: directManualSettleLoan,
+            ),
+          ],
+          assetBooks: base1['asset_book'],
+          records: [lendRec],
+        );
+        final merge6 = tryThreeWayMergeSyncSnapshots(
+          baseLocalDiff: buildBaseLocalDiffRepresentation(
+            baseTables: base1,
+            localTables: local6,
+          ),
+          localTables: local6,
+          remoteTables: remote5,
+          nowMs: tSettle + 9000,
+        );
+        expect(merge6.merged, isFalse);
+        final cmp6 = computeSyncConflictComparison(
+          localDeviceName: '本机',
+          localTables: local6,
+          remoteTables: remote5,
+        );
+        expect(
+          cmp6.remoteSampleBills
+              .firstWhere((b) => b.recordId == 'ded-list-b')
+              .assetId,
+          10,
+        );
       },
     );
   });

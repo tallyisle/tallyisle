@@ -1796,7 +1796,17 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       try {
         final eval = evaluateKeypadExpression(rawAmt);
         if (!eval.dividedByZero && !eval.isNegative) {
-          maxGrossMinor = eval.clampedMinor;
+          final (sc, ac) = _currencies();
+          if (_isQuickDebtRepay && sc != ac) {
+            if (convertedEdited && converted.text.trim().isNotEmpty) {
+              maxGrossMinor = parseAmount(converted.text).storageMinor;
+            } else {
+              final rates = ref.read(rateTableProvider).value;
+              maxGrossMinor = rates?.convert(eval.clampedMinor, sc, ac);
+            }
+          } else {
+            maxGrossMinor = eval.clampedMinor;
+          }
         }
       } on Failure {
         maxGrossMinor = null;
@@ -2033,7 +2043,15 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         type = RecordType.expense;
       }
     } else {
-      type = widget.initialType ?? RecordType.expense;
+      final candidateType = widget.initialType;
+      type =
+          (!editing &&
+              candidateType != null &&
+              _creatableRecordTypes.contains(candidateType))
+          ? candidateType
+          : (editing
+                ? (candidateType ?? RecordType.expense)
+                : RecordType.expense);
     }
     categoryId = widget.initialCategory;
     assetId = widget.initialAsset ?? noRef;
@@ -2727,9 +2745,14 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           latestConfig: effectiveDiyConfig,
         );
         if (reconciledBeforeSave.changed) {
+          final prevAc = _currencyOf(assetId);
           assetId = reconciledBeforeSave.assetId;
           fromAssetId = reconciledBeforeSave.fromAssetId;
           toAssetId = reconciledBeforeSave.toAssetId;
+          if (_isQuickDebtRepay &&
+              (assetId == noRef || prevAc != _currencyOf(assetId))) {
+            discount.clear();
+          }
           convertedEdited = false;
           _preservingLoadedConversion = false;
           _autoConvert();
@@ -3138,9 +3161,14 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           latestConfig: effectiveDiyConfig,
         );
         if (reconciledBeforeSave.changed) {
+          final prevAc = _currencyOf(assetId);
           assetId = reconciledBeforeSave.assetId;
           fromAssetId = reconciledBeforeSave.fromAssetId;
           toAssetId = reconciledBeforeSave.toAssetId;
+          if (_isQuickDebtRepay &&
+              (assetId == noRef || prevAc != _currencyOf(assetId))) {
+            discount.clear();
+          }
           convertedEdited = false;
           _preservingLoadedConversion = false;
           _autoConvert();
@@ -8362,9 +8390,16 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
               defaultAccountId: configuredDefaultId,
               onSelected: (v) => setState(() {
                 _userTouchedAsset = true;
-                if (assetId != v && _preservingLoadedConversion) {
+                final prevAssetId = assetId;
+                final prevAc = _currencyOf(prevAssetId);
+                final nextAc = _currencyOf(v);
+                if (prevAssetId != v &&
+                    (_preservingLoadedConversion || prevAc != nextAc)) {
                   _preservingLoadedConversion = false;
                   convertedEdited = false;
+                }
+                if (_isQuickDebtRepay && (v == noRef || prevAc != nextAc)) {
+                  discount.clear();
                 }
                 assetId = v;
                 _autoConvert();
@@ -8436,6 +8471,12 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                 active: hasDisc,
                 onTap: () {
                   if (_isQuickDebtRepay && assetId == noRef) {
+                    if (discount.text.trim().isNotEmpty) {
+                      setState(() {
+                        discount.clear();
+                        error = null;
+                      });
+                    }
                     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
                       const SnackBar(content: Text('填写还款优惠前请先选择扣款账户')),
                     );

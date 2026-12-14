@@ -2300,5 +2300,122 @@ void main() {
         await assertZeroHealthIssues();
       },
     );
+
+    test(
+      'mixed ded_list + settleDeposit partial bill delete reopens cleanly, saveRecord/batchEdit syncs ded_list.t, and DataHealth flags tampered ded_list drift',
+      () async {
+        final bank = await createCash('平安储蓄卡', '8000.00');
+        final expCatId = await firstExpenseCategoryId();
+        final tStart = DateTime(2026, 9, 1, 9, 0).millisecondsSinceEpoch;
+        final tConv1 = DateTime(2026, 9, 10, 14, 0).millisecondsSinceEpoch;
+        final tSettle = DateTime(2026, 9, 25, 16, 0).millisecondsSinceEpoch;
+
+        final depId = await debtService.createDebt(
+          commandId: cmd(),
+          subType: AssetType.debtLend,
+          name: '商铺押金',
+          principal: m('1000.00'),
+          bookId: 1,
+          startDate: tStart,
+          fundingAssetId: bank,
+          isDeposit: true,
+        );
+
+        // 1. Convert 300.00 via ded_list -> remaining 700.00
+        final r1Id = await debtService.convertDepositToExpense(
+          commandId: cmd(),
+          debtId: depId,
+          amount: m('300.00'),
+          operateDate: tConv1,
+          bookId: 1,
+          expenseCategoryId: expCatId,
+        );
+
+        // 2. Edit r1's timestamp via LedgerService.saveRecord and via BatchRecordService.batchEdit:
+        //    verify `loan_info.ded_list[0].t` syncs in both paths!
+        final r1Row = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(r1Id))).getSingle();
+        final tEdited = DateTime(2026, 8, 20, 11, 30).millisecondsSinceEpoch;
+        await ledger.saveRecord(
+          commandId: cmd(),
+          recordId: r1Id,
+          draft: RecordDraft(
+            type: r1Row.type,
+            subType: r1Row.subType,
+            money: m('300.00'),
+            bookId: r1Row.accountBookId,
+            recordTime: tEdited,
+            categoryId: r1Row.recordCatId,
+            assetId: noRef,
+            remark: r1Row.remark,
+          ),
+        );
+        expect(
+          LoanInfo.parse(
+            (await assetRow(depId)).loanInfo,
+          ).expenseEntries.single.timeMs,
+          tEdited,
+        );
+
+        final batchSvc = BatchRecordService(db);
+        await batchSvc.batchEdit(
+          commandId: cmd(),
+          recordIds: [r1Id],
+          patch: BatchEditPatch(shiftToDate: DateTime(2026, 9, 5)),
+        );
+        final r1Shifted = await (db.select(
+          db.records,
+        )..where((t) => t.recordId.equals(r1Id))).getSingle();
+        expect(
+          LoanInfo.parse(
+            (await assetRow(depId)).loanInfo,
+          ).expenseEntries.single.timeMs,
+          r1Shifted.recordTime,
+        );
+        await assertZeroHealthIssues();
+
+        // 3. Settle remaining 700.00 via settleDeposit (refund 300.00 + diff 400.00 -> ded_rid)
+        final r2Id = await debtService.settleDeposit(
+          commandId: cmd(),
+          debtId: depId,
+          refundPrincipal: m('300.00'),
+          operateDate: tSettle,
+          bookId: 1,
+          fundingAssetId: bank,
+          recordDiffAsExpense: true,
+          expenseCategoryId: expCatId,
+        );
+        expect((await assetRow(depId)).status, AssetStatus.settled);
+        await assertZeroHealthIssues();
+
+        // 4. Delete r1 (300.00 partial ded_list bill) -> promotes r2 (400.00) to ded_list,
+        //    reopens deposit with 300.00 pending balance, and keeps 0 DataHealth issues!
+        await ledger.deleteRecord(commandId: cmd(), recordId: r1Id);
+        final depAfterR1Del = await assetRow(depId);
+        expect(depAfterR1Del.status, AssetStatus.active);
+        expect(depAfterR1Del.balanceMinor, BigInt.from(30000));
+        final infoAfterR1Del = LoanInfo.parse(depAfterR1Del.loanInfo);
+        expect(infoAfterR1Del.manualSettled, isFalse);
+        expect(infoAfterR1Del.deductionRecordId, isNull);
+        expect(infoAfterR1Del.expenseEntries.single.recordId, r2Id);
+        expect(
+          infoAfterR1Del.expenseEntries.single.amountMinor,
+          BigInt.from(40000),
+        );
+        await assertZeroHealthIssues();
+
+        // 5. Tamper r2's money_minor in SQLite -> DataHealthService flags ded_list amount drift!
+        await (db.update(db.records)..where((t) => t.recordId.equals(r2Id)))
+            .write(RecordsCompanion(moneyMinor: Value(BigInt.from(12345))));
+        final driftReport = await DataHealthService(db).checkHealth();
+        expect(
+          driftReport.issues.any(
+            (i) => i.title.contains('转支出金额与账单不一致') && i.recordId == r2Id,
+          ),
+          isTrue,
+        );
+      },
+    );
   });
 }

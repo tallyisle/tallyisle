@@ -2147,7 +2147,7 @@ AssetIconSpec? _matchAssetByKeyword(
 
   // Debt accounts match direction first unless explicit keyword overrides.
   if (assetType == AssetType.debt) {
-    if (name.contains('押金') || name.contains('保证金')) {
+    if (name.contains('押金') || name.contains('保证金') || name.contains('定金')) {
       return _assetSpecByKey['iou_note'];
     }
     if (subType == AssetType.debtLend ||

@@ -12,6 +12,8 @@ import 'package:tallyisle/data/debt/debt_service.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
 import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/asset_overview.dart'
+    show AssetListDisplayPrefs;
 import 'package:tallyisle/features/assets/assets_page.dart';
 import 'package:tallyisle/features/common/catalog_icons.dart';
 import 'package:tallyisle/features/common/tally_account_picker.dart';
@@ -2160,6 +2162,281 @@ void main() {
       await settle(tester);
       await tester.pump(const Duration(seconds: 1));
       await db.close();
+    },
+  );
+
+  testWidgets(
+    'RecordEditorPage cross-currency quick debt repayment validates discount in funding currency and clears discount on 不选账户',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final db = AppDatabase(NativeDatabase.memory());
+      var closed = false;
+      Future<void> closeDb() async {
+        if (closed) return;
+        closed = true;
+        await db.close();
+      }
+
+      addTearDown(closeDb);
+      final ledger = LedgerService(db);
+      final currSvc = CurrencyService(db);
+      final debtSvc = DebtService(db);
+
+      await currSvc.saveCurrency(
+        commandId: 'qe-fx-usd',
+        code: 'USD',
+        name: '美元',
+        symbol: r'$',
+        price: '8.00',
+      );
+      final bankId = await ledger.createAsset(
+        commandId: 'qe-fx-bank',
+        name: '招行一卡通',
+        initial: Money.parse('2000.00'),
+      );
+      await debtSvc.createDebt(
+        commandId: 'qe-fx-borrow',
+        subType: AssetType.debtBorrow,
+        name: '海外差旅借入',
+        principal: Money.parse('100.00', currency: 'USD'),
+        currency: 'USD',
+        bookId: 1,
+        startDate: DateTime(2026, 7, 1, 10, 0).millisecondsSinceEpoch,
+      );
+
+      await tester.pumpWidget(
+        buildApp(
+          RecordEditorPage(
+            initialType: kQuickEditorTypeDebt,
+            initialAsset: bankId,
+          ),
+          db,
+        ),
+      );
+      await settle(tester);
+
+      await tester.tap(find.byKey(const Key('quick_debt_seg_repay')));
+      await settle(tester);
+      final fillBtn = find.byKey(const Key('quick_debt_fill_remaining_btn'));
+      await tester.ensureVisible(fillBtn);
+      await settle(tester);
+      await tester.tap(fillBtn);
+      await settle(tester);
+
+      // 100.00 USD @ 8.00 = 800.00 CNY gross funding amount:
+      // 850.00 CNY (> 800.00) must be rejected; 150.00 CNY (> 100 raw USD units, <= 800.00 CNY) must pass!
+      final discPill = find.byKey(const Key('editor-discount-pill'));
+      await tester.ensureVisible(discPill);
+      await settle(tester);
+      await tester.tap(discPill);
+      await settle(tester);
+
+      await tester.enterText(find.byKey(const Key('discount')), '850.00');
+      await tester.tap(find.byKey(const Key('discount-confirm-btn')));
+      await tester.pump();
+      expect(find.text('优惠金额不能大于原金额'), findsOneWidget);
+
+      await tester.enterText(find.byKey(const Key('discount')), '150.00');
+      await tester.tap(find.byKey(const Key('discount-confirm-btn')));
+      await settle(tester);
+      expect(find.text('优惠 ¥150.00'), findsOneWidget);
+
+      // Switching funding account to 不选账户 clears active discount automatically without deadlock
+      await tester.tap(find.byKey(const Key('asset')));
+      await settle(tester);
+      await tester.tap(find.text('不选账户').last);
+      await settle(tester);
+      expect(find.text('优惠 ¥150.00'), findsNothing);
+
+      // Re-select 招行一卡通, apply 150.00 CNY discount, and save
+      await tester.tap(find.byKey(const Key('asset')));
+      await settle(tester);
+      await tester.tap(find.text('招行一卡通').last);
+      await settle(tester);
+
+      await tester.ensureVisible(discPill);
+      await settle(tester);
+      await tester.tap(discPill);
+      await settle(tester);
+      await tester.enterText(find.byKey(const Key('discount')), '150.00');
+      await tester.tap(find.byKey(const Key('discount-confirm-btn')));
+      await settle(tester);
+
+      await tester.tap(find.byKey(const Key('save')));
+      await settle(tester);
+
+      final borrowRow = await (db.select(
+        db.assets,
+      )..where((t) => t.name.equals('海外差旅借入'))).getSingle();
+      expect(borrowRow.status, AssetStatus.settled);
+      expect(borrowRow.balanceMinor, BigInt.zero);
+
+      final bankAfter = await (db.select(
+        db.assets,
+      )..where((t) => t.id.equals(bankId))).getSingle();
+      // 2000.00 - (800.00 - 150.00) = 1350.00 CNY
+      expect(bankAfter.balanceMinor, BigInt.from(135000));
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await closeDb();
+    },
+  );
+
+  testWidgets(
+    '360x640 @ 1.35x large-font & *** privacy guard across DebtPage, DebtDetailPage, AssetsPage deposits group, and RecordEditorPage quick entry + invalid initialType fallback',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final db = AppDatabase(NativeDatabase.memory());
+      var closed = false;
+      Future<void> closeDb() async {
+        if (closed) return;
+        closed = true;
+        await db.close();
+      }
+
+      addTearDown(closeDb);
+      final ledger = LedgerService(db);
+      final debtSvc = DebtService(db);
+
+      final bankId = await ledger.createAsset(
+        commandId: 'priv-360-bank',
+        name: '招商储蓄卡',
+        initial: Money.parse('6000.00'),
+      );
+      await debtSvc.createDebt(
+        commandId: 'priv-360-loan',
+        subType: AssetType.debtLend,
+        name: '同事周转借款超长名称测试',
+        principal: Money.parse('1200.00'),
+        bookId: 1,
+        startDate: DateTime(2026, 8, 1, 9, 0).millisecondsSinceEpoch,
+        fundingAssetId: bankId,
+        isDeposit: false,
+      );
+      final depId = await debtSvc.createDebt(
+        commandId: 'priv-360-dep',
+        subType: AssetType.debtLend,
+        name: '长租公寓房屋押金超长名称测试',
+        principal: Money.parse('1000.00'),
+        bookId: 1,
+        startDate: DateTime(2026, 8, 2, 9, 0).millisecondsSinceEpoch,
+        fundingAssetId: bankId,
+        isDeposit: true,
+      );
+      final expCat = (await db.select(db.recordCategories).get()).firstWhere(
+        (c) => c.accountBookId == 1 && c.type == RecordType.expense,
+      );
+      await debtSvc.convertDepositToExpense(
+        commandId: 'priv-360-conv',
+        debtId: depId,
+        amount: Money.parse('300.00'),
+        operateDate: DateTime(2026, 8, 3, 10, 0).millisecondsSinceEpoch,
+        bookId: 1,
+        expenseCategoryId: expCat.id,
+      );
+
+      // Mask the deposit account via per-account privacy prefs
+      await saveAssetListDisplayPrefs(
+        db,
+        AssetListDisplayPrefs(hiddenAmountAssetIds: {depId}),
+      );
+
+      Widget wrap360(Widget child) => MediaQuery(
+        data: const MediaQueryData(
+          size: Size(360, 640),
+          textScaler: TextScaler.linear(1.35),
+        ),
+        child: buildApp(child, db),
+      );
+
+      // 1. DebtPage (借贷 & 押金 tabs) at 360x640 @ 1.35x: zero overflow & no '已转支出' leak on masked deposit!
+      await tester.pumpWidget(wrap360(const DebtPage()));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byKey(const Key('debt_hub_tab_deposits')));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('deposit_total_pending')))
+            .data,
+        '***',
+      );
+      expect(find.textContaining('已转支出 '), findsNothing);
+      expect(find.textContaining('700.00'), findsNothing);
+      expect(find.textContaining('300.00'), findsNothing);
+
+      // 2. DebtDetailPage + 3-button manual-settle sheet + _DepositConvertExpenseSheet at 360x640 @ 1.35x
+      await tester.pumpWidget(wrap360(DebtDetailPage(debtId: depId)));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('debt_remaining_principal')))
+            .data,
+        '***',
+      );
+
+      await tester.tap(find.byKey(const Key('debt_detail_menu')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('debt_menu_settle')));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(
+        find.byKey(const Key('go_convert_deposit_expense_button')),
+      );
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      // Close sheet
+      Navigator.of(
+        tester.element(find.byKey(const Key('deposit_convert_amount_input'))),
+      ).pop();
+      await settle(tester);
+
+      // 3. AssetsPage standalone 'deposits' group at 360x640 @ 1.35x
+      await tester.pumpWidget(wrap360(const AssetsPage()));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const Key('asset-group-header-deposits')),
+        findsOneWidget,
+      );
+
+      // 4. RecordEditorPage invalid initialType fallback (999 -> expense) + 借贷/押金 quick entry at 360x640 @ 1.35x
+      await tester.pumpWidget(
+        wrap360(const RecordEditorPage(initialType: 999)),
+      );
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('type-101')), findsOneWidget);
+      expect(find.byKey(const Key('type-102')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('type-101')));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byKey(const Key('type-102')));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      // Switch to 退押金: masked deposit must NOT auto-fill or leak 700.00!
+      await tester.tap(find.byKey(const Key('quick_deposit_seg_refund')));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.text('700.00'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await closeDb();
     },
   );
 }

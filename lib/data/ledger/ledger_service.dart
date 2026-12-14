@@ -801,6 +801,16 @@ final class LedgerService {
       }
       await _applyReanchoredChildSnapshots(reanchoredChildSnaps);
       if (old != null &&
+          depositDeductionHost != null &&
+          old.recordTime != draft.recordTime) {
+        await syncDepositExpenseEntryTimestampIfNeeded(
+          db,
+          id,
+          draft.recordTime,
+          hintDebtId: depositDeductionHost.debtId,
+        );
+      }
+      if (old != null &&
           (old.accountBookId != draft.bookId ||
               old.recordCatId != draft.categoryId ||
               old.excludeBudget != draft.excludeBudget ||
@@ -3294,6 +3304,46 @@ Future<DepositDeductionRecordHost?> findDepositDeductionHostForRecord(
     }
   }
   return null;
+}
+
+/// Syncs `asset.loan_info.ded_list[i].t` when a deposit-to-expense conversion
+/// bill's `record_time` is edited via `LedgerService.saveRecord` or
+/// `BatchRecordService.batchEdit` (`shiftToDate`).
+Future<void> syncDepositExpenseEntryTimestampIfNeeded(
+  AppDatabase db,
+  String recordId,
+  int newRecordTime, {
+  int? hintDebtId,
+}) async {
+  final trimmed = recordId.trim();
+  if (trimmed.isEmpty || newRecordTime <= 0) return;
+  final List<Asset> candidates;
+  if (hintDebtId != null && hintDebtId != noRef) {
+    final hit = await (db.select(
+      db.assets,
+    )..where((t) => t.id.equals(hintDebtId))).getSingleOrNull();
+    candidates = hit == null ? const <Asset>[] : <Asset>[hit];
+  } else {
+    candidates = await (db.select(
+      db.assets,
+    )..where((t) => t.type.equals(AssetType.debt))).get();
+  }
+  for (final debt in candidates) {
+    final raw = debt.loanInfo;
+    if (raw == null || raw.trim().isEmpty) continue;
+    try {
+      final updated = LoanInfo.parse(
+        raw,
+      ).withUpdatedExpenseEntryTime(trimmed, newRecordTime);
+      if (updated != null) {
+        await (db.update(db.assets)..where((t) => t.id.equals(debt.id))).write(
+          AssetsCompanion(loanInfo: Value(updated.encode())),
+        );
+      }
+    } on Failure {
+      continue;
+    }
+  }
 }
 
 /// Returns live settlement child `record_id`s pointing to [originId] via

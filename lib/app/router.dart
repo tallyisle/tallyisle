@@ -49,6 +49,8 @@ import '../features/periodic/periodic_page.dart';
 import '../features/receipt/diy_toolbar_settings_page.dart';
 import '../features/records/desktop_record_editor_dialog.dart';
 import '../features/records/record_detail_page.dart';
+import '../features/records/record_editor_page.dart'
+    show kQuickEditorTypeDebt, kQuickEditorTypeDeposit;
 import '../features/reimburse/reimburse_page.dart';
 import '../features/reminder/reminder_page.dart';
 import '../features/savings/savings_deposit_hub_page.dart';
@@ -221,7 +223,12 @@ GoRouter buildRouter({
         final copyFromRecordId = (rawCopyFrom != null && rawCopyFrom.isNotEmpty)
             ? rawCopyFrom
             : null;
-        final initialType = int.tryParse(q['type'] ?? '');
+        final rawTypeParam = q['type']?.trim().toLowerCase();
+        final initialType = switch (rawTypeParam) {
+          'debt' => kQuickEditorTypeDebt,
+          'deposit' => kQuickEditorTypeDeposit,
+          _ => int.tryParse(rawTypeParam ?? ''),
+        };
         final initialCategory = int.tryParse(q['cat'] ?? q['category'] ?? '');
         final initialTemplateId = int.tryParse(q['templateId'] ?? '');
         final initialAsset = int.tryParse(q['asset'] ?? q['assetId'] ?? '');
@@ -411,9 +418,12 @@ GoRouter buildRouter({
     ),
     GoRoute(
       path: '/debts',
-      builder: (_, state) => DebtPage(
-        initialTab: state.uri.queryParameters['tab'] == 'deposit' ? 1 : 0,
-      ),
+      builder: (_, state) {
+        final rawTab = state.uri.queryParameters['tab'];
+        return DebtPage(
+          initialTab: (rawTab == 'deposit' || rawTab == '1') ? 1 : 0,
+        );
+      },
     ),
     GoRoute(
       path: '/debts/new',

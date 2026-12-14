@@ -1186,5 +1186,182 @@ void main() {
         expect(depSummary.convertedExpenseMinor, BigInt.from(40000));
       },
     );
+
+    test(
+      'mixed ded_list + settleDeposit / manual write-off conservation, duplicate rid guard, and timestamp sync',
+      () {
+        // 1. LoanInfo.parse rejects duplicate record_id shared between ded_rid and ded_list
+        expect(
+          () => LoanInfo.parse(
+            '{"sv":2,"dep":true,"ded_rid":"dup-1","ded_m":"10000",'
+            '"ded_list":[{"rid":"dup-1","m":"10000"}]}',
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (f) => f.code,
+              'code',
+              FailureCode.corruptData,
+            ),
+          ),
+        );
+
+        // 2. withUpdatedExpenseEntryTime ignores +2ms offset and updates edited timestamps
+        final infoWithTime = LoanInfo(
+          schemaVersion: 2,
+          isDeposit: true,
+          expenseEntries: [
+            DepositExpenseEntry(
+              recordId: 'exp-a',
+              amountMinor: BigInt.from(15000),
+              timeMs: 10000,
+            ),
+          ],
+        );
+        expect(
+          infoWithTime.withUpdatedExpenseEntryTime('exp-a', 10002),
+          isNull,
+        );
+        final shifted = infoWithTime.withUpdatedExpenseEntryTime(
+          'exp-a',
+          90000,
+        );
+        expect(shifted, isNotNull);
+        expect(shifted!.expenseEntries.single.timeMs, 90000);
+
+        // 3. Mixed ded_list (300) + settleDeposit (refund 300 + ded_rid 400):
+        //    deleting ded_list item promotes surviving ded_rid (400) to ded_list and reopens 300 active!
+        final records = [
+          DebtRecordEntry(
+            recordId: 'dep-pay-1000',
+            type: RecordType.lendOut,
+            moneyMinor: BigInt.from(100000),
+            recordTime: 1001,
+          ),
+          DebtRecordEntry(
+            recordId: 'dep-ref-300',
+            type: RecordType.collect,
+            moneyMinor: BigInt.from(30000),
+            recordTime: 3001,
+          ),
+        ];
+        final settledMixed = LoanInfo(
+          schemaVersion: 2,
+          startDate: 1000,
+          totalDebtMoneyMinor: BigInt.from(100000),
+          manualSettled: true,
+          settledSnapshotMinor: BigInt.from(40000),
+          settledCurrencyCode: 'CNY',
+          settledAtMs: 3000,
+          isDeposit: true,
+          deductionRecordId: 'exp-final-400',
+          deductionMinor: BigInt.from(40000),
+          expenseEntries: [
+            DepositExpenseEntry(
+              recordId: 'exp-part-300',
+              amountMinor: BigInt.from(30000),
+              timeMs: 2000,
+            ),
+          ],
+          currencyPositions: [
+            LoanCurrencyPosition(
+              currencyCode: 'CNY',
+              principalBalanceMinor: BigInt.from(40000),
+              totalPrincipalMinor: BigInt.from(100000),
+            ),
+          ],
+        );
+        final strippedPart = stripDeletedDeductionRecordsDetailed(
+          settledMixed.encode(),
+          {'exp-part-300'},
+        );
+        expect(strippedPart, isNotNull);
+        expect(strippedPart!.strippedFromExpenseList, isTrue);
+        final recomputedAfterPartDel = recomputeDebtPrincipal(
+          debtSubType: AssetType.debtLend,
+          currentStatus: AssetStatus.settled,
+          currentLoanInfo: LoanInfo.parse(strippedPart.encodedLoanInfo),
+          records: records,
+        );
+        expect(recomputedAfterPartDel.status, AssetStatus.active);
+        expect(recomputedAfterPartDel.balanceMinor, BigInt.from(30000));
+        expect(recomputedAfterPartDel.loanInfo.manualSettled, isFalse);
+        expect(recomputedAfterPartDel.loanInfo.deductionRecordId, isNull);
+        expect(
+          recomputedAfterPartDel.loanInfo.expenseEntries.single.recordId,
+          'exp-final-400',
+        );
+
+        // 4. Direct manual write-off (pay 1000, refund 200, ded_list 300, manual waive 500):
+        //    deleting ded_list (300) keeps manual settle AND preserves 已退金额 == 200.00!
+        final waiveRecords = [
+          DebtRecordEntry(
+            recordId: 'w-pay-1000',
+            type: RecordType.lendOut,
+            moneyMinor: BigInt.from(100000),
+            recordTime: 1001,
+          ),
+          DebtRecordEntry(
+            recordId: 'w-ref-200',
+            type: RecordType.collect,
+            moneyMinor: BigInt.from(20000),
+            recordTime: 2001,
+          ),
+        ];
+        final waivedInfo = LoanInfo(
+          schemaVersion: 2,
+          startDate: 1000,
+          totalDebtMoneyMinor: BigInt.from(100000),
+          manualSettled: true,
+          settledSnapshotMinor: BigInt.from(50000),
+          settledCurrencyCode: 'CNY',
+          settledAtMs: 4000,
+          isDeposit: true,
+          expenseEntries: [
+            DepositExpenseEntry(
+              recordId: 'w-exp-300',
+              amountMinor: BigInt.from(30000),
+              timeMs: 3000,
+            ),
+          ],
+          currencyPositions: [
+            LoanCurrencyPosition(
+              currencyCode: 'CNY',
+              principalBalanceMinor: BigInt.from(50000),
+              totalPrincipalMinor: BigInt.from(100000),
+            ),
+          ],
+        );
+        final strippedWaive = stripDeletedDeductionRecordsDetailed(
+          waivedInfo.encode(),
+          {'w-exp-300'},
+        )!;
+        final recomputedWaive = recomputeDebtPrincipal(
+          debtSubType: AssetType.debtLend,
+          currentStatus: AssetStatus.settled,
+          currentLoanInfo: LoanInfo.parse(strippedWaive.encodedLoanInfo),
+          records: waiveRecords,
+        );
+        expect(recomputedWaive.status, AssetStatus.settled);
+        expect(recomputedWaive.loanInfo.manualSettled, isTrue);
+
+        final listViewMetrics = computeDebtDetailMetrics(
+          status: recomputedWaive.status,
+          balanceMinor: recomputedWaive.balanceMinor,
+          isEffectiveAsset: 0,
+          loanInfoJson: recomputedWaive.loanInfo.encode(),
+          records: const [],
+        );
+        final detailMetrics = computeDebtDetailMetrics(
+          status: recomputedWaive.status,
+          balanceMinor: recomputedWaive.balanceMinor,
+          isEffectiveAsset: 0,
+          loanInfoJson: recomputedWaive.loanInfo.encode(),
+          records: waiveRecords,
+        );
+        expect(listViewMetrics.repaidPrincipalMinor, BigInt.from(20000));
+        expect(detailMetrics.repaidPrincipalMinor, BigInt.from(20000));
+        expect(listViewMetrics.convertedExpenseMinor, BigInt.zero);
+      },
+    );
   });
 }

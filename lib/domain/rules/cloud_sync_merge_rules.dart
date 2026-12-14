@@ -753,6 +753,28 @@ bool _didDebtManualSettlementTransition(
   }
 }
 
+bool _didDepositExpenseEntriesChange(
+  Map<String, Object?> baseRow,
+  Map<String, Object?> sideRow,
+) {
+  try {
+    final bInfo = LoanInfo.parse(_asNullableString(baseRow['loan_info']));
+    final sInfo = LoanInfo.parse(_asNullableString(sideRow['loan_info']));
+    if (bInfo.expenseEntries.length != sInfo.expenseEntries.length) {
+      return true;
+    }
+    final bByRid = <String, BigInt>{
+      for (final e in bInfo.expenseEntries) e.recordId: e.amountMinor,
+    };
+    for (final e in sInfo.expenseEntries) {
+      if (bByRid[e.recordId] != e.amountMinor) return true;
+    }
+    return false;
+  } catch (_) {
+    return false;
+  }
+}
+
 String _debtLoanConfigSignature(String? rawLoanInfo, int rawStatus) {
   try {
     final info = LoanInfo.parse(rawLoanInfo);
@@ -2334,9 +2356,14 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
           _asMinor(e.value['init_money_minor'])) {
         touched.add(e.key as int);
       }
-      if (_asInt(e.value['type']) == AssetType.debt &&
-          _didDebtManualSettlementTransition(baseA, e.value)) {
-        manualSettleDebts.add(e.key as int);
+      if (_asInt(e.value['type']) == AssetType.debt) {
+        if (_didDebtManualSettlementTransition(baseA, e.value)) {
+          manualSettleDebts.add(e.key as int);
+        }
+        if (_didDepositExpenseEntriesChange(baseA, e.value)) {
+          touched.add(e.key as int);
+          debtPrincipalAssets.add(e.key as int);
+        }
       }
     }
     return (
@@ -3090,9 +3117,23 @@ SyncThreeWayMergeResult _tryThreeWayMergeInner({
           try {
             final sInfo = LoanInfo.parse(_asNullableString(side['loan_info']));
             for (final item in sInfo.expenseEntries) {
-              if (mergedRecById.containsKey(item.recordId) &&
-                  seenRids.add(item.recordId)) {
-                unionEntries.add(item);
+              final mergedRec = mergedRecById[item.recordId];
+              if (mergedRec != null && seenRids.add(item.recordId)) {
+                final recTime = _asInt(mergedRec['record_time']);
+                final itemTime = item.timeMs;
+                final syncedItem =
+                    (recTime > 0 &&
+                        (itemTime == null ||
+                            (recTime != itemTime &&
+                                recTime !=
+                                    depositDeductionRecordTimestamp(itemTime))))
+                    ? DepositExpenseEntry(
+                        recordId: item.recordId,
+                        amountMinor: item.amountMinor,
+                        timeMs: recTime,
+                      )
+                    : item;
+                unionEntries.add(syncedItem);
               }
             }
           } catch (_) {}

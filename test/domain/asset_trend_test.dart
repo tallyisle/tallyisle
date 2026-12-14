@@ -1044,5 +1044,88 @@ void main() {
         expect(netTrend.chartPoints[3].balanceMinor, y(8000));
       },
     );
+
+    test(
+      'backdated settleDeposit (ded_rid in Feb, settledAtMs in Apr) deducts net worth in Feb bill month',
+      () {
+        final janMs = DateTime(2026, 1, 10).millisecondsSinceEpoch;
+        final febMs = DateTime(2026, 2, 18).millisecondsSinceEpoch;
+        final aprNowMs = DateTime(2026, 4, 20).millisecondsSinceEpoch;
+        final settledLoanJson = LoanInfo(
+          schemaVersion: 2,
+          startDate: janMs,
+          totalDebtMoneyMinor: y(2000),
+          manualSettled: true,
+          settledSnapshotMinor: y(500),
+          settledCurrencyCode: 'CNY',
+          settledAtMs: aprNowMs,
+          isDeposit: true,
+          deductionRecordId: 'ded-feb-500',
+          deductionMinor: y(500),
+        ).encode();
+        final accounts = [
+          acc(401, '储蓄卡', 9500, currency: 'CNY'),
+          TrendAccount(
+            id: 402,
+            name: '酒店押金',
+            type: AssetType.debt,
+            subType: AssetType.debtLend,
+            balanceMinor: BigInt.zero,
+            isEffectiveAsset: 0,
+            status: AssetStatus.settled,
+            loanInfo: settledLoanJson,
+          ),
+        ];
+        final records = [
+          TrendRecord(
+            id: 'init-401',
+            type: RecordType.income,
+            moneyMinor: y(10000),
+            recordTime: DateTime(2026, 1, 2).millisecondsSinceEpoch,
+            assetId: 401,
+          ),
+          TrendRecord(
+            id: 'pay-402',
+            type: RecordType.lendOut,
+            moneyMinor: y(2000),
+            recordTime: janMs,
+            fromAssetId: 401,
+            toAssetId: 402,
+          ),
+          TrendRecord(
+            id: 'ref-402',
+            type: RecordType.collect,
+            moneyMinor: y(1500),
+            recordTime: febMs + 1,
+            fromAssetId: 402,
+            toAssetId: 401,
+          ),
+          TrendRecord(
+            id: 'ded-feb-500',
+            type: RecordType.expense,
+            moneyMinor: y(500),
+            recordTime: febMs + 2,
+            assetId: noRef,
+          ),
+        ];
+
+        final depTrend = computeAssetTrend(
+          accounts: accounts,
+          records: records,
+          rates: rates,
+          filter: const AssetTrendFilter.singleAsset(402),
+          selectedYear: 2026,
+          referenceDate: DateTime(2026, 4, 20),
+        );
+        // Jan: 2000 (active deposit)
+        // Feb: 0 (refund 1500 + ded_rid 500 deducted in Feb, not Apr!)
+        // Mar: 0
+        // Apr: 0
+        expect(depTrend.chartPoints[0].balanceMinor, y(2000));
+        expect(depTrend.chartPoints[1].balanceMinor, BigInt.zero);
+        expect(depTrend.chartPoints[2].balanceMinor, BigInt.zero);
+        expect(depTrend.chartPoints[3].balanceMinor, BigInt.zero);
+      },
+    );
   });
 }

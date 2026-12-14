@@ -4803,6 +4803,108 @@ void main() {
       expect(replayedPayload['money_hidden'], isTrue);
     },
   );
+
+  test(
+    'MCP list_plans_and_notes, assets catalog, and query_records distinguish 押金 & mask ded_list bills',
+    () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final ledger = LedgerService(db);
+      final debtSvc = DebtService(db);
+
+      final bankId = await ledger.createAsset(
+        commandId: 'mcp-dedlist-bank',
+        name: '工商储蓄卡',
+        initial: Money.parse('6000.00'),
+      );
+      final expCat =
+          (await (db.select(db.recordCategories)..where(
+                    (c) =>
+                        c.accountBookId.equals(1) &
+                        c.type.equals(RecordType.expense),
+                  ))
+                  .get())
+              .first;
+      final tStart = DateTime(2026, 11, 1, 9, 0).millisecondsSinceEpoch;
+      final depId = await debtSvc.createDebt(
+        commandId: 'mcp-dedlist-dep',
+        subType: AssetType.debtLend,
+        name: '公寓押金',
+        principal: Money.parse('2000.00'),
+        bookId: 1,
+        startDate: tStart,
+        fundingAssetId: bankId,
+        isDeposit: true,
+      );
+      final convRecId = await debtSvc.convertDepositToExpense(
+        commandId: 'mcp-dedlist-conv',
+        debtId: depId,
+        amount: Money.parse('500.00'),
+        operateDate: tStart + 3600000,
+        bookId: 1,
+        expenseCategoryId: expCat.id,
+        remark: '押金折旧转支出',
+      );
+
+      final dispatcher = McpToolDispatcher(db);
+      Future<Map<String, Object?>> callTool(
+        String name, [
+        Map<String, Object?> args = const <String, Object?>{},
+      ]) async {
+        final rpc = await dispatcher.dispatchDecoded(<String, Object?>{
+          'jsonrpc': '2.0',
+          'id': 'mcp-dep-$name',
+          'method': 'tools/call',
+          'params': <String, Object?>{'name': name, 'arguments': args},
+        }, permissionTier: McpPermissionTier.fullAccess);
+        return _decodeToolPayload(rpc!['result']! as Map<String, Object?>);
+      }
+
+      // 1. Unmasked: list_plans_and_notes reports direction='押金', is_deposit=true, converted_expense_decimal='500.00'
+      final plansPlain = await callTool('list_plans_and_notes');
+      final debtEntryPlain = (plansPlain['debts'] as List<Object?>)
+          .cast<Map<String, Object?>>()
+          .singleWhere((d) => d['id'] == depId);
+      expect(debtEntryPlain['direction'], '押金');
+      expect(debtEntryPlain['is_deposit'], isTrue);
+      expect(debtEntryPlain['balance_decimal'], '1500.00');
+      expect(debtEntryPlain['converted_expense_decimal'], '500.00');
+
+      final catPlain = await callTool('list_catalog');
+      final assetEntryPlain = (catPlain['accounts'] as List<Object?>)
+          .cast<Map<String, Object?>>()
+          .singleWhere((a) => a['id'] == depId);
+      expect(assetEntryPlain['is_deposit'], isTrue);
+
+      // 2. Single-account `***` hide on deposit masks converted_expense_decimal & ded_list bill!
+      await db
+          .into(db.preferences)
+          .insertOnConflictUpdate(
+            PreferencesCompanion.insert(
+              key: prefKeyAssetListDisplayPrefs,
+              value: AssetListDisplayPrefs.defaults
+                  .copyWith(hiddenAmountAssetIds: <int>{depId})
+                  .encode(),
+            ),
+          );
+      final plansMasked = await callTool('list_plans_and_notes');
+      final debtEntryMasked = (plansMasked['debts'] as List<Object?>)
+          .cast<Map<String, Object?>>()
+          .singleWhere((d) => d['id'] == depId);
+      expect(debtEntryMasked['balance_decimal'], '***');
+      expect(debtEntryMasked['converted_expense_decimal'], '***');
+      expect(debtEntryMasked['converted_expense_minor'], isNull);
+
+      final recsMasked = await callTool('query_records', <String, Object?>{
+        'keyword': '押金折旧转支出',
+      });
+      final convRecMasked = (recsMasked['records'] as List<Object?>)
+          .cast<Map<String, Object?>>()
+          .singleWhere((r) => r['record_id'] == convRecId);
+      expect(convRecMasked['money_decimal'], '***');
+      expect(convRecMasked['money_minor'], isNull);
+    },
+  );
 }
 
 final class _FailBothOnRebindBinding implements McpHttpBinding {
