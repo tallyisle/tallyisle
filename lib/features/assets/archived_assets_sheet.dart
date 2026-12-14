@@ -17,7 +17,11 @@ import '../common/common.dart';
 import '../common/desktop_modal_page.dart';
 import '../debt/debt_detail_page.dart';
 import '../debt/debt_providers.dart' show debtServiceProvider;
-import 'asset_detail_page.dart' show AssetDetailPage, creditBalanceLabel;
+import 'asset_detail_page.dart'
+    show
+        AssetDetailPage,
+        creditBalanceLabel,
+        hasSurvivingDepositReopenDeductions;
 
 const _uuid = Uuid();
 
@@ -160,6 +164,32 @@ class _ArchivedAssetsSheetState extends ConsumerState<ArchivedAssetsSheet> {
   }
 
   Future<void> _restoreAsset(Asset asset) async {
+    if (_restoringIds.contains(asset.id)) return;
+    if (asset.type == AssetType.debt && asset.status == AssetStatus.settled) {
+      try {
+        final db = await ref.read(databaseProvider.future);
+        final willWithdrawConverted = await hasSurvivingDepositReopenDeductions(
+          db,
+          asset,
+        );
+        if (willWithdrawConverted) {
+          if (!mounted) return;
+          final ok = await confirm(
+            context,
+            title: '恢复押金“${asset.name}”？',
+            message: '恢复后将一并撤回关联的转支出/扣损账单，并恢复待退押金余额。',
+            ok: '确认恢复',
+          );
+          if (!ok || !mounted) return;
+        }
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.maybeOf(
+          context,
+        )?.showSnackBar(SnackBar(content: Text(safeMessage(e))));
+        return;
+      }
+    }
     if (_restoringIds.contains(asset.id)) return;
     setState(() => _restoringIds.add(asset.id));
     try {

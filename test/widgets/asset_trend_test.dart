@@ -7,6 +7,7 @@ import 'package:tallyisle/app/providers.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/asset_trend.dart';
+import 'package:tallyisle/domain/rules/debt_rules.dart' show LoanInfo;
 import 'package:tallyisle/features/common/catalog_icons.dart';
 import 'package:tallyisle/features/stats/asset_trend_page.dart';
 import 'package:tallyisle/features/stats/asset_trend_providers.dart';
@@ -444,6 +445,80 @@ void main() {
         container.read(trendFilterProvider),
         const AssetTrendFilter.allEffective(),
       );
+
+      await cleanUp(tester);
+    },
+  );
+
+  testWidgets(
+    'Built-in scope picker separates 借出债权 from 押金 and updates page title & Card 1 distribution',
+    (tester) async {
+      await db
+          .into(db.assets)
+          .insert(
+            AssetsCompanion.insert(
+              id: const drift.Value(201),
+              name: '同事周转借出',
+              balanceMinor: BigInt.from(60000),
+              initMoneyMinor: BigInt.zero,
+              type: AssetType.debt,
+              subType: const drift.Value(AssetType.debtLend),
+              isEffectiveAsset: const drift.Value(0),
+              createDate: 1700000000,
+              loanInfo: drift.Value(
+                LoanInfo(startDate: 1700000000000).encode(),
+              ),
+            ),
+          );
+      await db
+          .into(db.assets)
+          .insert(
+            AssetsCompanion.insert(
+              id: const drift.Value(202),
+              name: '长租公寓押金',
+              balanceMinor: BigInt.from(35000),
+              initMoneyMinor: BigInt.zero,
+              type: AssetType.debt,
+              subType: const drift.Value(AssetType.debtLend),
+              isEffectiveAsset: const drift.Value(0),
+              createDate: 1700000000,
+              loanInfo: drift.Value(
+                LoanInfo(startDate: 1700000000000, isDeposit: true).encode(),
+              ),
+            ),
+          );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [databaseProvider.overrideWith((ref) async => db)],
+          child: const MaterialApp(home: AssetTrendPage()),
+        ),
+      );
+      await settle(tester);
+
+      // 1. Filter by '借出债权' -> must include '同事周转借出' and exclude '长租公寓押金'
+      await tester.tap(find.byKey(const Key('trend-filter-button')));
+      await settle(tester);
+      await tester.tap(find.text('借出债权'));
+      await settle(tester);
+
+      expect(find.text('借出债权趋势'), findsOneWidget);
+      expect(find.text('同事周转借出'), findsOneWidget);
+      expect(find.text('长租公寓押金'), findsNothing);
+
+      // 2. Filter by '押金' -> must include '长租公寓押金' and exclude '同事周转借出'
+      await tester.tap(find.byKey(const Key('trend-filter-button')));
+      await settle(tester);
+      final depTile = find.byKey(const Key('trend-scope-category-deposit'));
+      await tester.ensureVisible(depTile);
+      await settle(tester);
+      await tester.tap(depTile);
+      await settle(tester);
+
+      expect(find.text('押金趋势'), findsOneWidget);
+      expect(find.text('长租公寓押金'), findsOneWidget);
+      expect(find.text('同事周转借出'), findsNothing);
 
       await cleanUp(tester);
     },

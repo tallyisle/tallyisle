@@ -389,6 +389,7 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
         AssetType.credit => '信用账户趋势',
         AssetType.debtLend => '借出债权趋势',
         AssetType.debtBorrow => '借入债务趋势',
+        kAssetTrendDepositCategoryCode => '押金趋势',
         _ => '分类资产趋势',
       },
       AssetTrendFilterCustomGroup(:final groupName) => '$groupName 趋势',
@@ -1174,6 +1175,24 @@ class _AssetTrendPageState extends ConsumerState<AssetTrendPage> {
                   .read(trendFilterProvider.notifier)
                   .setFilter(
                     const AssetTrendFilter.assetCategory(AssetType.debtBorrow),
+                  );
+              Navigator.pop(pickerContext);
+            },
+          ),
+          ListTile(
+            key: const Key('trend-scope-category-deposit'),
+            leading: const Icon(Icons.shield_outlined),
+            title: const Text('押金'),
+            selected:
+                currentFilter is AssetTrendFilterCategory &&
+                currentFilter.categoryCode == kAssetTrendDepositCategoryCode,
+            onTap: () {
+              ref
+                  .read(trendFilterProvider.notifier)
+                  .setFilter(
+                    const AssetTrendFilter.assetCategory(
+                      kAssetTrendDepositCategoryCode,
+                    ),
                   );
               Navigator.pop(pickerContext);
             },

@@ -63,6 +63,7 @@ final reconciliationBalancesProvider =
         accountCurrency: asset.currency,
         isDebtAccount: asset.type == AssetType.debt,
         fixedDepositInfo: asset.fixedDepositInfo,
+        loanInfo: asset.loanInfo,
         records: records.map(reconRecordOf).toList(),
       );
     });

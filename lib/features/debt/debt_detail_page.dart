@@ -260,44 +260,46 @@ class _DebtDetailPageState extends ConsumerState<DebtDetailPage> {
   }
 
   Future<String?> _showDepositManualSettleGuard(DebtDetailView view) {
-    final hideDebt = watchIsAssetAmountHidden(ref, view.debt.id);
-    final remText = hideDebt
-        ? '***'
-        : formatMinor(view.metrics.remainingPrincipalMinor);
     return showTallyAdaptiveSheetOrDialog<String>(
       context: context,
       maxDialogWidth: 420,
-      builder: (ctx) {
-        final theme = Theme.of(ctx);
-        final cs = theme.colorScheme;
-        return TallyModalScaffold(
-          title: '手动结清“${view.debt.name}”？',
-          body: Text(
-            '当前仍有待退押金 $remText。直接清零结清仅将待退余额归零，不会计入支出统计。\n\n'
-            '若属于违约不退、定金抵尾款或押金抵扣消费，建议点击“去转为支出”。',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: cs.onSurfaceVariant,
-              height: 1.45,
+      builder: (ctx) => Consumer(
+        builder: (ctx, modalRef, _) {
+          final hideDebt = watchIsAssetAmountHidden(modalRef, view.debt.id);
+          final remText = hideDebt
+              ? '***'
+              : formatMinor(view.metrics.remainingPrincipalMinor);
+          final theme = Theme.of(ctx);
+          final cs = theme.colorScheme;
+          return TallyModalScaffold(
+            title: '手动结清“${view.debt.name}”？',
+            body: Text(
+              '当前仍有待退押金 $remText。直接清零结清仅将待退余额归零，不会计入支出统计。\n\n'
+              '若属于违约不退、定金抵尾款或押金抵扣消费，建议点击“去转为支出”。',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: cs.onSurfaceVariant,
+                height: 1.45,
+              ),
             ),
-          ),
-          actions: [
-            TallySoftButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('取消'),
-            ),
-            TallySoftButton(
-              key: const Key('confirm_force_settle_deposit_button'),
-              onPressed: () => Navigator.pop(ctx, 'force_settle'),
-              child: const Text('直接清零结清'),
-            ),
-            FilledButton(
-              key: const Key('go_convert_deposit_expense_button'),
-              onPressed: () => Navigator.pop(ctx, 'convert'),
-              child: const Text('去转为支出'),
-            ),
-          ],
-        );
-      },
+            actions: [
+              TallySoftButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('取消'),
+              ),
+              TallySoftButton(
+                key: const Key('confirm_force_settle_deposit_button'),
+                onPressed: () => Navigator.pop(ctx, 'force_settle'),
+                child: const Text('直接清零结清'),
+              ),
+              FilledButton(
+                key: const Key('go_convert_deposit_expense_button'),
+                onPressed: () => Navigator.pop(ctx, 'convert'),
+                child: const Text('去转为支出'),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 
@@ -1258,6 +1260,7 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
   bool _pickingDate = false;
   bool _submitting = false;
   String? _dialogError;
+  bool _userEditedPrincipal = false;
   RecordDatePickerStyle? _localDateStyle;
   RecordTimePickerStyle? _localTimeStyle;
   int _styleSeq = 0;
@@ -1265,10 +1268,13 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
   @override
   void initState() {
     super.initState();
+    final hideDebt = readIsAssetAmountHidden(ref, widget.view.debt.id);
     _principalCtrl = TextEditingController(
       text: widget.pureInterestOnly
           ? '0'
-          : formatMinor(widget.view.metrics.remainingPrincipalMinor),
+          : (hideDebt
+                ? ''
+                : formatMinor(widget.view.metrics.remainingPrincipalMinor)),
     );
     var bookId = widget.view.boundBookIds.contains(widget.currentBookId)
         ? widget.currentBookId
@@ -1348,6 +1354,14 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
     }
 
     final debt = widget.view.debt;
+    final hideDebt = watchIsAssetAmountHidden(ref, debt.id);
+    if (hideDebt &&
+        !widget.pureInterestOnly &&
+        !_userEditedPrincipal &&
+        _principalCtrl.text ==
+            formatMinor(widget.view.metrics.remainingPrincipalMinor)) {
+      _principalCtrl.clear();
+    }
     final isBorrow = debt.subType == AssetType.debtBorrow;
     final debtCurr = normalizeCurrency(debt.currency) ?? baseCurrency;
     final showDiscount =
@@ -1384,7 +1398,9 @@ class _RepayDialogState extends ConsumerState<_RepayDialog> {
                 decimal: true,
               ),
               inputFormatters: debtAmountInputFormatters,
-              onChanged: (_) => setState(() {}),
+              onChanged: (_) => setState(() {
+                _userEditedPrincipal = true;
+              }),
               decoration: InputDecoration(
                 labelText: isBorrow ? '归还本金 ($debtCurr)' : '收回本金 ($debtCurr)',
                 helperText: '填 0 表示仅记录纯利息',
@@ -1861,6 +1877,7 @@ class _DepositSettleSheetState extends ConsumerState<_DepositSettleSheet> {
   bool _pickingDate = false;
   bool _submitting = false;
   String? _dialogError;
+  bool _userEditedRefund = false;
   late final Map<int, List<RecordCategory>> _categoriesByBook;
   RecordDatePickerStyle? _localDateStyle;
   RecordTimePickerStyle? _localTimeStyle;
@@ -1869,8 +1886,11 @@ class _DepositSettleSheetState extends ConsumerState<_DepositSettleSheet> {
   @override
   void initState() {
     super.initState();
+    final hideDebt = readIsAssetAmountHidden(ref, widget.view.debt.id);
     _refundCtrl = TextEditingController(
-      text: formatMinor(widget.view.metrics.remainingPrincipalMinor),
+      text: hideDebt
+          ? ''
+          : formatMinor(widget.view.metrics.remainingPrincipalMinor),
     );
     _selectedBookId = widget.initialBookId;
     _categoriesByBook = <int, List<RecordCategory>>{
@@ -1960,6 +1980,12 @@ class _DepositSettleSheetState extends ConsumerState<_DepositSettleSheet> {
 
     final debt = widget.view.debt;
     final remainingMinor = widget.view.metrics.remainingPrincipalMinor;
+    final hideDebt = watchIsAssetAmountHidden(ref, debt.id);
+    if (hideDebt &&
+        !_userEditedRefund &&
+        _refundCtrl.text == formatMinor(remainingMinor)) {
+      _refundCtrl.clear();
+    }
     final debtCurr = normalizeCurrency(debt.currency) ?? baseCurrency;
     final fundingCurr = _fundingCurrencyOf(
       assetId: _selectedFundingId,
@@ -2003,6 +2029,11 @@ class _DepositSettleSheetState extends ConsumerState<_DepositSettleSheet> {
             parsedRefund.storageMinor < remainingMinor)
         ? (remainingMinor - parsedRefund.storageMinor)
         : null;
+    final showDiffSwitch = hideDebt
+        ? (remainingMinor > BigInt.zero &&
+              parsedRefund != null &&
+              !parsedRefund.isNegative)
+        : (diffMinor != null && diffMinor > BigInt.zero);
 
     return TallyModalScaffold(
       title: '退回 / 结算押金',
@@ -2017,13 +2048,15 @@ class _DepositSettleSheetState extends ConsumerState<_DepositSettleSheet> {
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             inputFormatters: debtAmountInputFormatters,
             onChanged: (_) => setState(() {
+              _userEditedRefund = true;
               _dialogError = null;
             }),
             decoration: InputDecoration(
               labelText: debtCurr == baseCurrency
                   ? '本次退回金额'
                   : '本次退回金额 ($debtCurr)',
-              helperText: '待退押金 ${formatMinor(remainingMinor)}，全额扣损可填 0',
+              helperText:
+                  '待退押金 ${hideDebt ? '***' : formatMinor(remainingMinor)}，全额扣损可填 0',
             ),
           ),
           if (showFundingPicker) ...[
@@ -2058,12 +2091,14 @@ class _DepositSettleSheetState extends ConsumerState<_DepositSettleSheet> {
               ),
             ],
           ],
-          if (diffMinor != null && diffMinor > BigInt.zero) ...[
+          if (showDiffSwitch) ...[
             const SizedBox(height: 8),
             SwitchListTile(
               key: const Key('deposit_diff_as_expense_switch'),
               contentPadding: EdgeInsets.zero,
-              title: Text('将未退差额 ${formatMinor(diffMinor)} 记为支出并结清'),
+              title: Text(
+                '将未退差额 ${hideDebt ? '***' : formatMinor(diffMinor!)} 记为支出并结清',
+              ),
               value: _recordDiffAsExpense,
               onChanged: _submitting
                   ? null
@@ -2129,10 +2164,7 @@ class _DepositSettleSheetState extends ConsumerState<_DepositSettleSheet> {
             enabled: !_submitting,
             decoration: InputDecoration(
               labelText: '备注（可选）',
-              hintText:
-                  diffMinor != null &&
-                      diffMinor > BigInt.zero &&
-                      _recordDiffAsExpense
+              hintText: showDiffSwitch && _recordDiffAsExpense
                   ? '留空默认记录“${debt.name}押金扣损”'
                   : null,
             ),
@@ -2271,6 +2303,7 @@ class _DepositConvertExpenseSheetState
   bool _pickingDate = false;
   bool _submitting = false;
   String? _dialogError;
+  bool _userEditedAmount = false;
   late final Map<int, List<RecordCategory>> _categoriesByBook;
   RecordDatePickerStyle? _localDateStyle;
   RecordTimePickerStyle? _localTimeStyle;
@@ -2279,8 +2312,11 @@ class _DepositConvertExpenseSheetState
   @override
   void initState() {
     super.initState();
+    final hideDebt = readIsAssetAmountHidden(ref, widget.view.debt.id);
     _amountCtrl = TextEditingController(
-      text: formatMinor(widget.view.metrics.remainingPrincipalMinor),
+      text: hideDebt
+          ? ''
+          : formatMinor(widget.view.metrics.remainingPrincipalMinor),
     );
     _selectedBookId = widget.initialBookId;
     _categoriesByBook = <int, List<RecordCategory>>{
@@ -2408,6 +2444,12 @@ class _DepositConvertExpenseSheetState
 
     final debt = widget.view.debt;
     final remainingMinor = widget.view.metrics.remainingPrincipalMinor;
+    final hideDebt = watchIsAssetAmountHidden(ref, debt.id);
+    if (hideDebt &&
+        !_userEditedAmount &&
+        _amountCtrl.text == formatMinor(remainingMinor)) {
+      _amountCtrl.clear();
+    }
     final debtCurr = normalizeCurrency(debt.currency) ?? baseCurrency;
     final watchedCats = ref.watch(categoriesProvider(_selectedBookId)).value;
     final allCats =
@@ -2449,12 +2491,16 @@ class _DepositConvertExpenseSheetState
             enabled: !_submitting,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             inputFormatters: debtAmountInputFormatters,
-            onChanged: (_) => setState(() => _dialogError = null),
+            onChanged: (_) => setState(() {
+              _userEditedAmount = true;
+              _dialogError = null;
+            }),
             decoration: InputDecoration(
               labelText: debtCurr == baseCurrency
                   ? '转为支出金额'
                   : '转为支出金额 ($debtCurr)',
-              helperText: '当前待退押金 ${formatMinor(remainingMinor)}，支持部分或全额转为支出',
+              helperText:
+                  '当前待退押金 ${hideDebt ? '***' : formatMinor(remainingMinor)}，支持部分或全额转为支出',
             ),
           ),
           const SizedBox(height: 12),

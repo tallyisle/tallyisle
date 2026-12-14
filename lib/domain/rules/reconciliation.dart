@@ -1,6 +1,7 @@
 import '../ledger/record_extra.dart';
 import '../model/codes.dart';
 import 'asset_overview.dart' show normalizeCurrency;
+import 'debt_rules.dart' show LoanInfo, depositDeductionRecordTimestamp;
 import 'fixed_deposit.dart' show recordlessFixedDepositAnchors;
 
 /// A transaction entry used for reconciliation running balance calculation.
@@ -262,21 +263,140 @@ Map<String, BigInt> computeReconciliationBalances({
   String? accountCurrency,
   bool isDebtAccount = false,
   String? fixedDepositInfo,
+  String? loanInfo,
   required List<ReconRecord> records,
 }) {
   final result = <String, BigInt>{};
   if (isDebtAccount) {
+    LoanInfo? parsedLoan;
+    if (loanInfo != null && loanInfo.trim().isNotEmpty) {
+      try {
+        parsedLoan = LoanInfo.parse(loanInfo);
+      } on Object {
+        parsedLoan = null;
+      }
+    }
+
+    final presentRecordIds = <String>{for (final r in records) r.id};
+    int? oldestPrincipalTimeMs;
+    int? newestPrincipalTimeMs;
+    for (final r in records) {
+      final isPrincipal =
+          r.type == RecordType.borrowIn ||
+          r.type == RecordType.lendOut ||
+          r.type == RecordType.repay ||
+          r.type == RecordType.collect;
+      if (!isPrincipal) continue;
+      if (oldestPrincipalTimeMs == null ||
+          r.recordTime < oldestPrincipalTimeMs) {
+        oldestPrincipalTimeMs = r.recordTime;
+      }
+      if (newestPrincipalTimeMs == null ||
+          r.recordTime > newestPrincipalTimeMs) {
+        newestPrincipalTimeMs = r.recordTime;
+      }
+    }
+
+    final inlineDeductionByRecordId = <String, BigInt>{};
+    final anchors = <({int timeMs, BigInt deltaMinor, bool isWriteOff})>[];
+
+    if (parsedLoan != null && parsedLoan.isDeposit) {
+      for (final entry in parsedLoan.expenseEntries) {
+        if (presentRecordIds.contains(entry.recordId)) {
+          inlineDeductionByRecordId[entry.recordId] = entry.amountMinor;
+          continue;
+        }
+        final int effectiveTimeMs;
+        final rawTime = entry.timeMs;
+        if (rawTime != null && rawTime > 0) {
+          effectiveTimeMs = rawTime % 1000 == 0
+              ? depositDeductionRecordTimestamp(rawTime)
+              : rawTime;
+        } else if (parsedLoan.settledAtMs != null &&
+            parsedLoan.settledAtMs! > 0) {
+          effectiveTimeMs = parsedLoan.settledAtMs!;
+        } else if (parsedLoan.startDate > 0) {
+          effectiveTimeMs = depositDeductionRecordTimestamp(
+            parsedLoan.startDate,
+          );
+        } else {
+          effectiveTimeMs = (oldestPrincipalTimeMs ?? 0) + 1;
+        }
+        anchors.add((
+          timeMs: effectiveTimeMs,
+          deltaMinor: -entry.amountMinor,
+          isWriteOff: false,
+        ));
+      }
+
+      if (parsedLoan.deductionMinor != null &&
+          parsedLoan.deductionMinor! > BigInt.zero) {
+        final dedRid = parsedLoan.deductionRecordId;
+        if (dedRid != null && presentRecordIds.contains(dedRid)) {
+          inlineDeductionByRecordId[dedRid] = parsedLoan.deductionMinor!;
+        } else {
+          final rawSettleMs =
+              (parsedLoan.settledAtMs != null && parsedLoan.settledAtMs! > 0)
+              ? parsedLoan.settledAtMs!
+              : ((newestPrincipalTimeMs ?? 0) + 1);
+          final effectiveSettleMs =
+              newestPrincipalTimeMs != null &&
+                  rawSettleMs <= newestPrincipalTimeMs
+              ? newestPrincipalTimeMs + 1
+              : rawSettleMs;
+          anchors.add((
+            timeMs: effectiveSettleMs,
+            deltaMinor: -parsedLoan.deductionMinor!,
+            isWriteOff: false,
+          ));
+        }
+      }
+    }
+
+    if (parsedLoan != null &&
+        parsedLoan.manualSettled &&
+        currentBalance <= BigInt.zero) {
+      final rawSettleMs =
+          (parsedLoan.settledAtMs != null && parsedLoan.settledAtMs! > 0)
+          ? parsedLoan.settledAtMs!
+          : ((newestPrincipalTimeMs ?? 0) + 1);
+      final effectiveWriteOffMs =
+          newestPrincipalTimeMs != null && rawSettleMs <= newestPrincipalTimeMs
+          ? newestPrincipalTimeMs + 1
+          : rawSettleMs;
+      anchors.add((
+        timeMs: effectiveWriteOffMs,
+        deltaMinor: BigInt.zero,
+        isWriteOff: true,
+      ));
+    }
+
+    anchors.sort((a, b) => a.timeMs.compareTo(b.timeMs));
+
     var running = BigInt.zero;
+    var anchorIdx = 0;
     for (final record in records.reversed) {
-      final delta = recordForwardDelta(
-        record: record,
-        accountId: accountId,
-        accountCurrency: accountCurrency,
-        isDebtAccount: true,
-      );
+      while (anchorIdx < anchors.length &&
+          anchors[anchorIdx].timeMs <= record.recordTime) {
+        final anchor = anchors[anchorIdx];
+        if (anchor.isWriteOff) {
+          if (running > BigInt.zero) running = BigInt.zero;
+        } else {
+          running += anchor.deltaMinor;
+        }
+        anchorIdx++;
+      }
+      final inlineDed = inlineDeductionByRecordId[record.id];
+      final delta = inlineDed != null
+          ? -inlineDed
+          : recordForwardDelta(
+              record: record,
+              accountId: accountId,
+              accountCurrency: accountCurrency,
+              isDebtAccount: true,
+            );
       running = running + delta;
-      if (running < BigInt.zero) running = BigInt.zero;
-      result[record.id] = running;
+      result[record.id] = running < BigInt.zero ? BigInt.zero : running;
     }
     return result;
   }

@@ -16,6 +16,7 @@ import '../../domain/model/codes.dart';
 import '../../domain/rules/asset_overview.dart';
 import '../../domain/rules/credit_cycle.dart';
 import '../../domain/rules/currency_rates.dart';
+import '../../domain/rules/debt_rules.dart' show LoanInfo;
 import '../automation/automation_providers.dart'
     show syncDesktopWidgetsBestEffort;
 import '../common/catalog_icons.dart';
@@ -124,6 +125,55 @@ Future<int> _readCurrentBookId(AppDatabase db) async {
 String creditBalanceLabel(BigInt balance) => balance > BigInt.zero
     ? '溢存款 ${formatMinor(balance)}'
     : '欠款 ${formatMinor(-balance)}';
+
+LoanInfo? _safeLoanInfo(String? raw) {
+  if (raw == null || raw.trim().isEmpty) return null;
+  try {
+    return LoanInfo.parse(raw);
+  } on Object {
+    return null;
+  }
+}
+
+bool _isDepositDebtAsset(Asset a) =>
+    a.type == AssetType.debt &&
+    a.subType == AssetType.debtLend &&
+    (_safeLoanInfo(a.loanInfo)?.isDeposit ?? false);
+
+/// Returns `true` when calling `DebtService.reopenDebt` on [asset] will delete
+/// at least one surviving deposit-to-expense / settlement deduction bill.
+Future<bool> hasSurvivingDepositReopenDeductions(
+  AppDatabase db,
+  Asset asset,
+) async {
+  if (asset.type != AssetType.debt || asset.subType != AssetType.debtLend) {
+    return false;
+  }
+  final info = _safeLoanInfo(asset.loanInfo);
+  if (info == null || !info.isDeposit) return false;
+  final Set<String> candidateIds;
+  if (!info.manualSettled &&
+      info.deductionRecordId == null &&
+      info.expenseEntries.isNotEmpty) {
+    candidateIds = info.allDeductionRecordIds;
+  } else if (info.deductionRecordId != null &&
+      info.deductionRecordId!.isNotEmpty) {
+    candidateIds = {info.deductionRecordId!};
+  } else {
+    return false;
+  }
+  if (candidateIds.isEmpty) return false;
+  final rows = await (db.select(
+    db.records,
+  )..where((t) => t.recordId.isIn(candidateIds))).get();
+  return rows.any(
+    (rec) =>
+        (rec.type == RecordType.expense ||
+            rec.type == RecordType.reimbursable) &&
+        rec.assetId == noRef &&
+        rec.fromAssetId == noRef,
+  );
+}
 
 /// Account detail (`/assets/:id`): unified dual-metric compact header card,
 /// pinned 48dp sticky control bar (`StickyStatementYearSwitcher` + `对账模式`),
@@ -652,6 +702,7 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
     final isDark = theme.brightness == Brightness.dark;
     final credit = asset.type == AssetType.credit;
     final debt = asset.type == AssetType.debt;
+    final isDeposit = _isDepositDebtAsset(asset);
     final info = credit ? CreditInfo.parse(asset.creditInfo) : null;
     final extra = credit ? AssetExtra.parse(asset.extraInfo) : null;
 
@@ -666,7 +717,7 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
     final accountTypeLabel = credit
         ? '信用账户'
         : debt
-        ? '借贷账户'
+        ? (isDeposit ? '押金' : '借贷账户')
         : '资金账户';
 
     // Credit limit & interest-free calculations (synchronous fallback avoids
@@ -869,9 +920,13 @@ class _UnifiedAssetHeaderCard extends ConsumerWidget {
           minimumSize: const Size(0, 36),
           padding: const EdgeInsets.symmetric(horizontal: 12),
           icon: const Icon(Icons.swap_horiz_outlined, size: 17),
-          label: const FittedBox(
+          label: FittedBox(
             fit: BoxFit.scaleDown,
-            child: Text('借贷详情', maxLines: 1, softWrap: false),
+            child: Text(
+              isDeposit ? '押金详情' : '借贷详情',
+              maxLines: 1,
+              softWrap: false,
+            ),
           ),
           onPressed: () => _pushRouteOrModal(
             context,
@@ -1588,6 +1643,21 @@ class _AssetMenuState extends ConsumerState<_AssetMenu> {
             );
           } else if (a.type == AssetType.debt &&
               (action == _Action.unsettle || action == _Action.unhide)) {
+            if (action == _Action.unsettle) {
+              final db = await ref.read(databaseProvider.future);
+              final willWithdrawConverted =
+                  await hasSurvivingDepositReopenDeductions(db, a);
+              if (willWithdrawConverted) {
+                if (!mounted) return;
+                final ok = await confirm(
+                  context,
+                  title: '恢复押金“${a.name}”？',
+                  message: '恢复后将一并撤回关联的转支出/扣损账单，并恢复待退押金余额。',
+                  ok: '确认恢复',
+                );
+                if (!ok || !mounted) return;
+              }
+            }
             final debtService = await ref.read(debtServiceProvider.future);
             await debtService.reopenDebt(
               commandId: ids.forPayload(['reopen-debt', a.id, seq]),
@@ -1609,11 +1679,14 @@ class _AssetMenuState extends ConsumerState<_AssetMenu> {
         case _Action.delete:
           if (!mounted) return;
           final isDebt = a.type == AssetType.debt;
+          final isDeposit = _isDepositDebtAsset(a);
           final ok = await confirm(
             context,
-            title: '删除“${a.name}”？',
+            title: isDeposit ? '删除押金“${a.name}”？' : '删除“${a.name}”？',
             message: isDebt
-                ? '删除该借贷将同时删除其关联的借贷流水，并回滚关联资金账户余额。此操作不可恢复。'
+                ? (isDeposit
+                      ? '删除该押金将同时删除其关联流水与已转支出账单，并回滚关联资金账户余额。此操作不可恢复。'
+                      : '删除该借贷将同时删除其关联的借贷流水，并回滚关联资金账户余额。此操作不可恢复。')
                 : '只有没有任何账单的账户可以删除。',
             ok: '删除',
           );

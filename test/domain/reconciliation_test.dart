@@ -3,6 +3,8 @@ import 'package:tallyisle/core/money.dart';
 import 'package:tallyisle/domain/ledger/effects.dart';
 import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/model/codes.dart';
+import 'package:tallyisle/domain/rules/debt_rules.dart'
+    show DepositExpenseEntry, LoanInfo;
 import 'package:tallyisle/domain/rules/fixed_deposit.dart';
 import 'package:tallyisle/domain/rules/reconciliation.dart';
 import 'package:tallyisle/features/assets/asset_detail_page.dart';
@@ -1714,6 +1716,145 @@ void main() {
         );
         expect(usdRecon['usd-adj'], y(250));
         expect(usdRecon['fx-in'], y(350)); // +50 recordlessFd at t=3000 -> 400!
+      },
+    );
+
+    test(
+      'Deposit reconciliation balances honor loan_info ded_list, same-minute +2ms ordering, backdated ded_list, and manual settlement anchors',
+      () {
+        const depId = 77;
+        // 1) Deposit 1000 at t=1001, ded_list 300 at t=2000 (+2ms -> 2002), partial refund 200 at t=3001 -> current header 500
+        final loanWithDedList = LoanInfo(
+          startDate: 1000,
+          isDeposit: true,
+          expenseEntries: [
+            DepositExpenseEntry(
+              recordId: 'conv-1',
+              amountMinor: y(300),
+              timeMs: 2000,
+            ),
+          ],
+        ).encode();
+
+        final balances = computeReconciliationBalances(
+          currentBalance: y(500),
+          accountId: depId,
+          accountCurrency: 'CNY',
+          isDebtAccount: true,
+          loanInfo: loanWithDedList,
+          records: [
+            ReconRecord(
+              id: 'refund-200',
+              type: RecordType.collect,
+              moneyMinor: y(200),
+              recordTime: 3001,
+              fromAssetId: depId,
+              toAssetId: accountA,
+            ),
+            ReconRecord(
+              id: 'pay-1000',
+              type: RecordType.lendOut,
+              moneyMinor: y(1000),
+              recordTime: 1001,
+              fromAssetId: accountA,
+              toAssetId: depId,
+            ),
+          ],
+        );
+        expect(balances['pay-1000'], y(1000));
+        expect(balances['refund-200'], y(500));
+
+        // 2) Same-minute conversion (`timeMs == 1000` -> 1002 > `pay` 1001) + backdated conversion (`timeMs == 500` -> 502 < `pay` 1001)
+        final backdatedAndSameMinLoan = LoanInfo(
+          startDate: 1000,
+          isDeposit: true,
+          expenseEntries: [
+            DepositExpenseEntry(
+              recordId: 'conv-early',
+              amountMinor: y(150),
+              timeMs: 500,
+            ),
+            DepositExpenseEntry(
+              recordId: 'conv-same-min',
+              amountMinor: y(250),
+              timeMs: 1000,
+            ),
+          ],
+        ).encode();
+        final backdatedBalances = computeReconciliationBalances(
+          currentBalance: y(500),
+          accountId: depId,
+          accountCurrency: 'CNY',
+          isDebtAccount: true,
+          loanInfo: backdatedAndSameMinLoan,
+          records: [
+            ReconRecord(
+              id: 'refund-100',
+              type: RecordType.collect,
+              moneyMinor: y(100),
+              recordTime: 2001,
+              fromAssetId: depId,
+              toAssetId: accountA,
+            ),
+            ReconRecord(
+              id: 'pay-1000',
+              type: RecordType.lendOut,
+              moneyMinor: y(1000),
+              recordTime: 1001,
+              fromAssetId: accountA,
+              toAssetId: depId,
+            ),
+          ],
+        );
+        // After pay-1000 (1001): 1000 - 150 (early) = 850 (conv-same-min at 1002 not yet applied)
+        expect(backdatedBalances['pay-1000'], y(850));
+        // After refund-100 (2001): 850 - 250 (1002) - 100 = 500 (matches currentBalance 500 without premature 0 clamp drift!)
+        expect(backdatedBalances['refund-100'], y(500));
+
+        // 3) Manually settled loan with post-settlement pure interest row (`type = 10`) zeroes running principal after `sa`
+        final settledLoan = LoanInfo(
+          startDate: 1000,
+          manualSettled: true,
+          settledSnapshotMinor: y(700),
+          settledAtMs: 2500,
+        ).encode();
+        final postSettleInterest = computeReconciliationBalances(
+          currentBalance: BigInt.zero,
+          accountId: 88,
+          accountCurrency: 'CNY',
+          isDebtAccount: true,
+          loanInfo: settledLoan,
+          records: [
+            ReconRecord(
+              id: 'int-after',
+              type: RecordType.debtInterest,
+              subType: RecordDirection.expense,
+              moneyMinor: y(20),
+              recordTime: 3002,
+              fromAssetId: accountA,
+              toAssetId: 88,
+            ),
+            ReconRecord(
+              id: 'repay-300',
+              type: RecordType.repay,
+              moneyMinor: y(300),
+              recordTime: 2001,
+              fromAssetId: accountA,
+              toAssetId: 88,
+            ),
+            ReconRecord(
+              id: 'borrow-1000',
+              type: RecordType.borrowIn,
+              moneyMinor: y(1000),
+              recordTime: 1001,
+              fromAssetId: 88,
+              toAssetId: accountA,
+            ),
+          ],
+        );
+        expect(postSettleInterest['borrow-1000'], y(1000));
+        expect(postSettleInterest['repay-300'], y(700));
+        expect(postSettleInterest['int-after'], BigInt.zero);
       },
     );
   });

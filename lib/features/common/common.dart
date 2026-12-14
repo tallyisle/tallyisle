@@ -65,6 +65,34 @@ bool watchIsAssetAmountHidden(WidgetRef ref, int? assetId) {
   return watchAssetListDisplayPrefs(ref).hiddenAmountAssetIds.contains(assetId);
 }
 
+/// Non-watching counterpart of [watchHideAssetMoney] for `initState` and
+/// event callbacks outside `build()`.
+bool readHideAssetMoney(WidgetRef ref) {
+  if (!ref.exists(databaseProvider) && !ref.exists(appSettingsProvider)) {
+    return false;
+  }
+  return ref.read(appSettingsProvider).value?.hideAssetMoney ?? false;
+}
+
+/// Non-watching counterpart of [watchAssetListDisplayPrefs] for `initState`
+/// and event callbacks outside `build()`.
+AssetListDisplayPrefs readAssetListDisplayPrefs(WidgetRef ref) {
+  if (!ref.exists(databaseProvider) &&
+      !ref.exists(assetListDisplayPrefsProvider)) {
+    return AssetListDisplayPrefs.defaults;
+  }
+  return ref.read(assetListDisplayPrefsProvider).value ??
+      AssetListDisplayPrefs.defaults;
+}
+
+/// Non-watching counterpart of [watchIsAssetAmountHidden] for `initState` and
+/// event callbacks outside `build()`.
+bool readIsAssetAmountHidden(WidgetRef ref, int? assetId) {
+  if (readHideAssetMoney(ref)) return true;
+  if (assetId == null || assetId <= 0) return false;
+  return readAssetListDisplayPrefs(ref).hiddenAmountAssetIds.contains(assetId);
+}
+
 /// Keeps the same command id while the submitted payload is unchanged, so a
 /// retried submit is idempotent and an edited form gets a new id (ADR-009).
 final class CommandIds {

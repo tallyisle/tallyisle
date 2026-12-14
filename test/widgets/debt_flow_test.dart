@@ -13,10 +13,13 @@ import 'package:tallyisle/data/catalog/currency_service.dart';
 import 'package:tallyisle/data/db/database.dart';
 import 'package:tallyisle/data/debt/debt_service.dart';
 import 'package:tallyisle/data/ledger/ledger_service.dart';
+import 'package:tallyisle/data/settings/app_settings_service.dart';
 import 'package:tallyisle/domain/ledger/record_extra.dart';
 import 'package:tallyisle/domain/model/codes.dart';
 import 'package:tallyisle/domain/rules/asset_overview.dart'
     show AssetListDisplayPrefs;
+import 'package:tallyisle/features/assets/archived_assets_sheet.dart';
+import 'package:tallyisle/features/assets/asset_detail_page.dart';
 import 'package:tallyisle/features/assets/assets_page.dart';
 import 'package:tallyisle/features/attachments/attachment_providers.dart';
 import 'package:tallyisle/features/common/catalog_icons.dart';
@@ -2639,6 +2642,485 @@ void main() {
       await tester.pumpWidget(wrap360At150(DebtDetailPage(debtId: maxDepId)));
       await settle(tester);
       expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await closeDb();
+    },
+  );
+
+  testWidgets(
+    'Riverpod ref.watch lifecycle & *** privacy guards on DebtDetailPage sheets, RecordEditorPage quick deposit, and cross-currency conversion dialog copy',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      var closed = false;
+      Future<void> closeDb() async {
+        if (!closed) {
+          closed = true;
+          await db.close();
+        }
+      }
+
+      addTearDown(closeDb);
+      final ledger = LedgerService(db);
+      final debtSvc = DebtService(db);
+      final currencySvc = CurrencyService(db);
+      final settingsSvc = AppSettingsService(db);
+
+      await currencySvc.saveCurrency(
+        commandId: 'audit-usd',
+        code: 'USD',
+        name: '美元',
+        symbol: r'$',
+        price: '8.00',
+      );
+
+      final bankId = await ledger.createAsset(
+        commandId: 'audit-bank-cny',
+        name: '招行储蓄卡',
+        initial: Money.parse('10000.00'),
+      );
+      final depOpenId = await debtSvc.createDebt(
+        commandId: 'audit-dep-open',
+        subType: AssetType.debtLend,
+        name: '明文押金A',
+        principal: Money.parse('642.50'),
+        bookId: 1,
+        startDate: DateTime(2026, 6, 1, 9, 0).millisecondsSinceEpoch,
+        fundingAssetId: bankId,
+        isDeposit: true,
+      );
+      final depMaskedId = await debtSvc.createDebt(
+        commandId: 'audit-dep-masked',
+        subType: AssetType.debtLend,
+        name: '隐私押金B',
+        principal: Money.parse('987.65'),
+        bookId: 1,
+        startDate: DateTime(2026, 6, 2, 9, 0).millisecondsSinceEpoch,
+        fundingAssetId: bankId,
+        isDeposit: true,
+      );
+      final usdBorrowId = await debtSvc.createDebt(
+        commandId: 'audit-usd-borrow',
+        subType: AssetType.debtBorrow,
+        name: '美元借款C',
+        principal: Money.parse('123.45', currency: 'USD'),
+        bookId: 1,
+        startDate: DateTime(2026, 6, 3, 9, 0).millisecondsSinceEpoch,
+        fundingAssetId: noRef,
+        currency: 'USD',
+      );
+
+      await saveAssetListDisplayPrefs(
+        db,
+        AssetListDisplayPrefs(hiddenAmountAssetIds: {depMaskedId}),
+      );
+
+      // 1. RecordEditorPage quick deposit: toggling 交押金 -> 退押金 & switching target deposit
+      //    must NOT trigger Riverpod `ref.watch` outside `build()`, must prefill unmasked
+      //    deposit (642.50), and must NOT prefill masked deposit (987.65)!
+      await tester.pumpWidget(
+        buildApp(const RecordEditorPage(initialType: 102), db),
+      );
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+
+      // `depMaskedId` was created second so `nextSort = min(sort) - 1` places it first!
+      // Toggling 交押金 -> 退押金 must NOT prefill masked `depMaskedId` (987.65) and must NOT throw `ref.watch` error!
+      await tester.tap(find.byKey(const Key('quick_deposit_seg_refund')));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('amount')))
+            .controller!
+            .text,
+        isEmpty,
+      );
+      expect(find.textContaining('987.65'), findsNothing);
+      expect(
+        find.byKey(const Key('quick_deposit_fill_remaining_btn')),
+        findsNothing,
+      );
+
+      // Switching selector to unmasked `明文押金A` prefills 642.50 cleanly
+      await tester.tap(find.byKey(const Key('quick_deposit_target_selector')));
+      await settle(tester);
+      await tester.tap(find.text('明文押金A').last);
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('amount')))
+            .controller!
+            .text,
+        '642.50',
+      );
+      expect(find.textContaining('642.50'), findsWidgets);
+
+      // Clear keypad amount, then switch selector back to masked `隐私押金B` -> stays empty!
+      final clearKey = find.byKey(const Key('keypad-backspace'));
+      await tester.longPress(clearKey);
+      await settle(tester);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('amount')))
+            .controller!
+            .text,
+        isEmpty,
+      );
+      await tester.tap(find.byKey(const Key('quick_deposit_target_selector')));
+      await settle(tester);
+      await tester.tap(find.text('隐私押金B').last);
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('amount')))
+            .controller!
+            .text,
+        isEmpty,
+      );
+      expect(find.textContaining('987.65'), findsNothing);
+      expect(
+        find.byKey(const Key('quick_deposit_fill_remaining_btn')),
+        findsNothing,
+      );
+
+      // 2. Quick-entry cross-currency conversion dialog copy (`借出`, `还款`, `交押金`)
+      //    must show '折合入账（CNY）' instead of '转入金额（CNY）', while preserving gross recalc!
+      await tester.tap(find.byKey(const Key('type-101')));
+      await settle(tester);
+      // Select CNY funding account + USD currency for `借出`
+      await tester.tap(find.byKey(const Key('asset')));
+      await settle(tester);
+      await tester.tap(find.text('招行储蓄卡').last);
+      await settle(tester);
+      final currPill = find.byKey(const Key('editor-currency-pill'));
+      await tester.ensureVisible(currPill);
+      await settle(tester);
+      await tester.tap(currPill);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('currency-option-USD')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('keypad-5')));
+      await tester.tap(find.byKey(const Key('keypad-0')));
+      await settle(tester);
+
+      await tester.tap(find.byKey(const Key('converted-summary-tap')));
+      await settle(tester);
+      expect(find.text('折合入账（CNY）'), findsWidgets);
+      expect(find.text('转入金额（CNY）'), findsNothing);
+      await tester.tap(find.text('取消').last);
+      await settle(tester);
+
+      // Also verify `借贷 -> 还款` cross-currency with CNY discount: still shows '折合入账（CNY）'
+      // and clicking '按汇率算' recalculates gross 50 USD -> 400.00 CNY without subtracting CNY discount!
+      await tester.tap(find.byKey(const Key('quick_debt_seg_repay')));
+      await settle(tester);
+      await tester.longPress(find.byKey(const Key('keypad-backspace')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('keypad-5')));
+      await tester.tap(find.byKey(const Key('keypad-0')));
+      await settle(tester);
+      final discPill = find.byKey(const Key('editor-discount-pill'));
+      await tester.ensureVisible(discPill);
+      await settle(tester);
+      await tester.tap(discPill);
+      await settle(tester);
+      await tester.enterText(find.byKey(const Key('discount')), '10.00');
+      await tester.tap(find.byKey(const Key('discount-confirm-btn')));
+      await settle(tester);
+
+      await tester.tap(find.byKey(const Key('converted-summary-tap')));
+      await settle(tester);
+      expect(find.text('折合入账（CNY）'), findsWidgets);
+      expect(find.text('转入金额（CNY）'), findsNothing);
+      await tester.enterText(find.byKey(const Key('converted')), '410.00');
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('auto-convert-btn')));
+      await settle(tester);
+      final convField = tester.widget<TextField>(
+        find.byKey(const Key('converted')),
+      );
+      expect(convField.controller!.text, '400.00');
+      await tester.tap(find.text('取消').last);
+      await settle(tester);
+
+      // Also verify `押金 -> 交押金` cross-currency (USD deposit paid from CNY bank) shows '折合入账（CNY）'
+      await tester.tap(find.byKey(const Key('type-102')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('quick_deposit_seg_pay')));
+      await settle(tester);
+      await tester.ensureVisible(currPill);
+      await settle(tester);
+      await tester.tap(currPill);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('currency-option-USD')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('converted-summary-tap')));
+      await settle(tester);
+      expect(find.text('折合入账（CNY）'), findsWidgets);
+      expect(find.text('转入金额（CNY）'), findsNothing);
+      await tester.tap(find.text('取消').last);
+      await settle(tester);
+
+      // 3. DebtDetailPage on per-account masked deposit (`depMaskedId`, 987.65):
+      //    - Manual settle guard opens with zero `ref.watch` lifecycle error and shows '***'
+      //    - `_DepositConvertExpenseSheet` & `_DepositSettleSheet` never prefill or leak 987.65 / diffMinor!
+      await tester.pumpWidget(
+        buildApp(DebtDetailPage(debtId: depMaskedId), db),
+      );
+      await settle(tester);
+      expect(find.text('987.65'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('debt_detail_menu')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('debt_menu_settle')));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('当前仍有待退押金 ***'), findsOneWidget);
+      expect(find.textContaining('987.65'), findsNothing);
+      await tester.tap(find.text('取消').last);
+      await settle(tester);
+
+      // Open `_DepositConvertExpenseSheet`
+      await tester.tap(find.byKey(const Key('deposit_action_convert_expense')));
+      await settle(tester);
+      final convAmtField = tester.widget<TextField>(
+        find.byKey(const Key('deposit_convert_amount_input')),
+      );
+      expect(convAmtField.controller!.text, isEmpty);
+      expect(find.textContaining('当前待退押金 ***'), findsOneWidget);
+      expect(find.textContaining('987.65'), findsNothing);
+      await tester.tap(find.text('取消').last);
+      await settle(tester);
+
+      // Open `_DepositSettleSheet`
+      await tester.tap(find.byKey(const Key('debt_action_repay')));
+      await settle(tester);
+      final refundAmtField = tester.widget<TextField>(
+        find.byKey(const Key('deposit_refund_amount_input')),
+      );
+      expect(refundAmtField.controller!.text, isEmpty);
+      expect(find.textContaining('待退押金 ***'), findsOneWidget);
+      expect(find.textContaining('987.65'), findsNothing);
+      // Enter partial refund 100.00 -> diff 887.65 MUST stay masked as '***'!
+      await tester.enterText(
+        find.byKey(const Key('deposit_refund_amount_input')),
+        '100.00',
+      );
+      await settle(tester);
+      expect(find.text('将未退差额 *** 记为支出并结清'), findsOneWidget);
+      expect(find.textContaining('887.65'), findsNothing);
+      expect(find.textContaining('987.65'), findsNothing);
+      await tester.tap(find.text('取消').last);
+      await settle(tester);
+
+      // 4. Enable global `hideAssetMoney: true` and open `_RepayDialog` on `usdBorrowId` (123.45):
+      //    principal must NOT be prefilled in plaintext!
+      final curSettings = await settingsSvc.getSettings();
+      await settingsSvc.saveSettings(
+        commandId: 'audit-global-hide-on',
+        settings: curSettings.copyWith(hideAssetMoney: true),
+      );
+      await tester.pumpWidget(
+        buildApp(DebtDetailPage(debtId: usdBorrowId), db),
+      );
+      await settle(tester);
+      expect(find.text('123.45'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('debt_action_repay')));
+      await settle(tester);
+      final repayField = tester.widget<TextField>(
+        find.byKey(const Key('repay_principal_input')),
+      );
+      expect(repayField.controller!.text, isEmpty);
+      expect(find.textContaining('123.45'), findsNothing);
+      await tester.tap(find.text('取消').last);
+      await settle(tester);
+
+      // `pureInterestOnly` still prefills '0' without leaking 123.45
+      await tester.tap(find.byKey(const Key('debt_action_interest_only')));
+      await settle(tester);
+      expect(find.textContaining('123.45'), findsNothing);
+      await tester.tap(find.text('取消').last);
+      await settle(tester);
+
+      // Verify unmasked deposit `depOpenId` still prefills normally once global hide is turned off
+      await settingsSvc.saveSettings(
+        commandId: 'audit-global-hide-off',
+        settings: curSettings.copyWith(hideAssetMoney: false),
+      );
+      await tester.pumpWidget(buildApp(DebtDetailPage(debtId: depOpenId), db));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('deposit_action_convert_expense')));
+      await settle(tester);
+      final openConvField = tester.widget<TextField>(
+        find.byKey(const Key('deposit_convert_amount_input')),
+      );
+      expect(openConvField.controller!.text, '642.50');
+      await tester.tap(find.text('取消').last);
+      await settle(tester);
+
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await closeDb();
+    },
+  );
+
+  testWidgets(
+    'AssetDetailPage (/assets/<depositId>) & ArchivedAssetsSheet deposit reconciliation, labels, delete copy, and reopen confirmation guard',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      var closed = false;
+      Future<void> closeDb() async {
+        if (!closed) {
+          closed = true;
+          await db.close();
+        }
+      }
+
+      addTearDown(closeDb);
+      final ledger = LedgerService(db);
+      final debtSvc = DebtService(db);
+
+      final bankId = await ledger.createAsset(
+        commandId: 'adep-bank',
+        name: '建设储蓄卡',
+        initial: Money.parse('8000.00'),
+      );
+      final cats = await db.select(db.recordCategories).get();
+      final expCat = cats.firstWhere((c) => c.type == RecordType.expense);
+
+      final depId = await debtSvc.createDebt(
+        commandId: 'adep-create',
+        subType: AssetType.debtLend,
+        name: '写字楼租赁押金',
+        principal: Money.parse('1000.00'),
+        bookId: 1,
+        startDate: DateTime(2026, 5, 1, 10, 0).millisecondsSinceEpoch,
+        fundingAssetId: bankId,
+        isDeposit: true,
+      );
+      // Partial `ded_list` conversion: 300.00 -> remaining 700.00
+      final convRec1 = await debtSvc.convertDepositToExpense(
+        commandId: 'adep-conv-300',
+        debtId: depId,
+        amount: Money.parse('300.00'),
+        operateDate: DateTime(2026, 5, 5, 11, 0).millisecondsSinceEpoch,
+        bookId: 1,
+        expenseCategoryId: expCat.id,
+      );
+      // Partial refund: 200.00 -> remaining 500.00
+      await debtSvc.settleDeposit(
+        commandId: 'adep-ref-200',
+        debtId: depId,
+        refundPrincipal: Money.parse('200.00'),
+        operateDate: DateTime(2026, 5, 10, 12, 0).millisecondsSinceEpoch,
+        bookId: 1,
+        fundingAssetId: bankId,
+      );
+
+      // 1. Open `/assets/<depositId>`: header shows '押金' & '押金详情' (never '借贷账户' / '借贷详情'),
+      //    reconciliation running principal matches header 500.00 (never 800.00), and delete menu shows deposit copy!
+      await tester.pumpWidget(buildApp(AssetDetailPage(assetId: depId), db));
+      await settle(tester);
+
+      expect(find.text('押金'), findsOneWidget);
+      expect(find.text('押金详情'), findsOneWidget);
+      expect(find.text('借贷账户'), findsNothing);
+      expect(find.text('借贷详情'), findsNothing);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('asset-detail-balance'))).data,
+        '500.00',
+      );
+
+      await tester.tap(find.byKey(const Key('reconciliation-switch')));
+      await settle(tester);
+      expect(find.text('剩余本金：500.00'), findsOneWidget);
+      expect(find.text('剩余本金：1000.00'), findsOneWidget);
+      expect(find.text('剩余本金：800.00'), findsNothing);
+
+      // Open delete dialog -> deposit-specific title & warning copy
+      await tester.tap(find.byKey(const Key('asset-menu')));
+      await settle(tester);
+      await tester.tap(find.text('删除账户'));
+      await settle(tester);
+      expect(find.text('删除押金“写字楼租赁押金”？'), findsOneWidget);
+      expect(find.textContaining('已转支出账单'), findsOneWidget);
+      await tester.tap(find.text('取消').last);
+      await settle(tester);
+
+      // 2. Convert remaining 500.00 to expense -> deposit auto-settles (`status = 2`, 2 `ded_list` bills alive).
+      final convRec2 = await debtSvc.convertDepositToExpense(
+        commandId: 'adep-conv-500',
+        debtId: depId,
+        amount: Money.parse('500.00'),
+        operateDate: DateTime(2026, 5, 15, 14, 0).millisecondsSinceEpoch,
+        bookId: 1,
+        expenseCategoryId: expCat.id,
+      );
+      await settle(tester);
+
+      // On `AssetDetailPage`, tapping '恢复为正常' must ask confirmation before deleting converted bills!
+      await tester.tap(find.byKey(const Key('asset-menu')));
+      await settle(tester);
+      await tester.tap(find.text('恢复为正常'));
+      await settle(tester);
+      expect(find.text('恢复押金“写字楼租赁押金”？'), findsOneWidget);
+      expect(find.textContaining('撤回关联的转支出/扣损账单'), findsOneWidget);
+      // Cancel -> deposit stays settled and both converted bills remain intact!
+      await tester.tap(find.text('取消').last);
+      await settle(tester);
+      expect(
+        (await (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(depId))).getSingle()).status,
+        AssetStatus.settled,
+      );
+      expect(
+        await (db.select(
+          db.records,
+        )..where((t) => t.recordId.isIn([convRec1, convRec2]))).get(),
+        hasLength(2),
+      );
+
+      // 3. Open `ArchivedAssetsSheet`: tapping '恢复' also prompts confirmation; Cancel keeps settled, Confirm reopens & withdraws!
+      await tester.pumpWidget(
+        buildApp(const ArchivedAssetsSheet(hiddenAmounts: false), db),
+      );
+      await settle(tester);
+      await tester.tap(find.byKey(Key('restore-archived-asset-$depId')));
+      await settle(tester);
+      expect(find.text('恢复押金“写字楼租赁押金”？'), findsOneWidget);
+      await tester.tap(find.text('取消').last);
+      await settle(tester);
+      expect(
+        (await (db.select(
+          db.assets,
+        )..where((t) => t.id.equals(depId))).getSingle()).status,
+        AssetStatus.settled,
+      );
+
+      await tester.tap(find.byKey(Key('restore-archived-asset-$depId')));
+      await settle(tester);
+      await tester.tap(find.text('确认恢复'));
+      await settle(tester);
+
+      final reopened = await (db.select(
+        db.assets,
+      )..where((t) => t.id.equals(depId))).getSingle();
+      expect(reopened.status, AssetStatus.active);
+      expect(reopened.balanceMinor, BigInt.from(80000)); // 1000 - 200 refund
+      expect(
+        await (db.select(
+          db.records,
+        )..where((t) => t.recordId.isIn([convRec1, convRec2]))).get(),
+        isEmpty,
+      );
 
       await tester.pumpWidget(const SizedBox());
       await settle(tester);

@@ -1127,5 +1127,128 @@ void main() {
         expect(depTrend.chartPoints[3].balanceMinor, BigInt.zero);
       },
     );
+
+    test(
+      'AssetTrendFilterCategory separates 借出债权 (AssetType.debtLend) from 押金 (kAssetTrendDepositCategoryCode)',
+      () {
+        final janMs = DateTime(2026, 1, 10, 10).millisecondsSinceEpoch;
+        final febMs = DateTime(2026, 2, 12, 10).millisecondsSinceEpoch;
+        final activeDepositLoan = LoanInfo(
+          startDate: janMs,
+          isDeposit: true,
+          expenseEntries: [
+            DepositExpenseEntry(
+              recordId: 'dep-conv-100',
+              amountMinor: y(100),
+              timeMs: febMs,
+            ),
+          ],
+        ).encode();
+        final settledDepositLoan = LoanInfo(
+          startDate: janMs,
+          isDeposit: true,
+          manualSettled: true,
+        ).encode();
+
+        final lendLoan = TrendAccount(
+          id: 501,
+          name: '朋友周转借出',
+          type: AssetType.debt,
+          subType: AssetType.debtLend,
+          balanceMinor: y(600),
+          isEffectiveAsset: 0,
+        );
+        final activeDep = TrendAccount(
+          id: 502,
+          name: '租房押金',
+          type: AssetType.debt,
+          subType: AssetType.debtLend,
+          balanceMinor: y(400),
+          isEffectiveAsset: 0,
+          loanInfo: activeDepositLoan,
+        );
+        final settledDep = TrendAccount(
+          id: 503,
+          name: '已退酒店押金',
+          type: AssetType.debt,
+          subType: AssetType.debtLend,
+          balanceMinor: BigInt.zero,
+          isEffectiveAsset: 0,
+          status: AssetStatus.settled,
+          loanInfo: settledDepositLoan,
+        );
+        final borrowLoan = TrendAccount(
+          id: 504,
+          name: '借入款',
+          type: AssetType.debt,
+          subType: AssetType.debtBorrow,
+          balanceMinor: y(250),
+          isEffectiveAsset: 0,
+        );
+        final all = [lendLoan, activeDep, settledDep, borrowLoan];
+
+        const lendFilter = AssetTrendFilter.assetCategory(AssetType.debtLend);
+        const depFilter = AssetTrendFilter.assetCategory(
+          kAssetTrendDepositCategoryCode,
+        );
+
+        expect(all.where(lendFilter.matches).map((a) => a.id), [501]);
+        expect(all.where(depFilter.matches).map((a) => a.id), [502]);
+
+        final records = [
+          TrendRecord(
+            id: 'lend-501',
+            type: RecordType.lendOut,
+            moneyMinor: y(600),
+            recordTime: janMs + 1,
+            toAssetId: 501,
+          ),
+          TrendRecord(
+            id: 'dep-502',
+            type: RecordType.lendOut,
+            moneyMinor: y(500),
+            recordTime: janMs + 1,
+            toAssetId: 502,
+          ),
+          TrendRecord(
+            id: 'dep-conv-100',
+            type: RecordType.expense,
+            moneyMinor: y(100),
+            recordTime: febMs + 2,
+            assetId: noRef,
+          ),
+        ];
+
+        final lendTrend = computeAssetTrend(
+          accounts: all,
+          records: records,
+          rates: rates,
+          filter: lendFilter,
+          selectedYear: 2026,
+          referenceDate: DateTime(2026, 3, 1),
+        );
+        expect(lendTrend.anchorMinor, y(600));
+        expect(lendTrend.chartPoints[0].balanceMinor, y(600));
+        expect(lendTrend.chartPoints[1].balanceMinor, y(600));
+
+        final depTrend = computeAssetTrend(
+          accounts: all,
+          records: records,
+          rates: rates,
+          filter: depFilter,
+          selectedYear: 2026,
+          referenceDate: DateTime(2026, 3, 1),
+        );
+        expect(depTrend.anchorMinor, y(400));
+        expect(
+          depTrend.chartPoints[0].balanceMinor,
+          y(500),
+        ); // Jan before 100 conv
+        expect(
+          depTrend.chartPoints[1].balanceMinor,
+          y(400),
+        ); // Feb after 100 conv
+      },
+    );
   });
 }

@@ -1859,7 +1859,8 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                 ? converted.text.trim()
                 : _previewConvertedAmount(sc, ac),
             initialEdited: convertedEdited,
-            isTransfer:
+            isTransfer: type == RecordType.transfer,
+            convertsGrossAmount:
                 type == RecordType.transfer || _isQuickDebtOrDepositMode,
             sourceCurrency: sc,
             sourceSymbol: _symbolForCurrency(sc, currencies),
@@ -6338,6 +6339,8 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
+    watchHideAssetMoney(ref);
+    watchAssetListDisplayPrefs(ref);
     final rawAssets = ref.watch(assetsProvider).value ?? _initialAssets;
     final rawAssetBooks =
         ref.watch(assetBooksProvider).value ?? _initialAssetBooks;
@@ -6420,7 +6423,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                             amount.text.trim().isEmpty &&
                             activeDeposits.isNotEmpty) {
                           final firstDep = activeDeposits.first;
-                          if (!watchIsAssetAmountHidden(ref, firstDep.id) &&
+                          if (!readIsAssetAmountHidden(ref, firstDep.id) &&
                               firstDep.balanceMinor > BigInt.zero) {
                             _setAmountText(formatMinor(firstDep.balanceMinor));
                           }
@@ -6546,7 +6549,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                 setState(() {
                   _quickSelectedDebtId = v;
                   if (picked != null &&
-                      !watchIsAssetAmountHidden(ref, picked.id) &&
+                      !readIsAssetAmountHidden(ref, picked.id) &&
                       picked.balanceMinor > BigInt.zero) {
                     _setAmountText(formatMinor(picked.balanceMinor));
                   }
@@ -8938,6 +8941,7 @@ class _ConversionEditDialog extends StatefulWidget {
     required this.initialText,
     required this.initialEdited,
     required this.isTransfer,
+    this.convertsGrossAmount = false,
     required this.sourceCurrency,
     required this.sourceSymbol,
     required this.targetCurrency,
@@ -8949,6 +8953,7 @@ class _ConversionEditDialog extends StatefulWidget {
   final String initialText;
   final bool initialEdited;
   final bool isTransfer;
+  final bool convertsGrossAmount;
   final String sourceCurrency;
   final String sourceSymbol;
   final String targetCurrency;
@@ -8986,7 +8991,8 @@ class _ConversionEditDialogState extends State<_ConversionEditDialog> {
       try {
         final grossMinor = evaluateKeypadExpression(rawAmt).clampedMinor;
         final disc = widget.discountMinor ?? BigInt.zero;
-        final netMinor = !widget.isTransfer && disc > BigInt.zero
+        final convertsGross = widget.isTransfer || widget.convertsGrossAmount;
+        final netMinor = !convertsGross && disc > BigInt.zero
             ? (grossMinor > disc ? grossMinor - disc : BigInt.zero)
             : grossMinor;
         next = formatMinor(

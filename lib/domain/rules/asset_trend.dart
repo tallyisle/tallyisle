@@ -35,6 +35,11 @@ final class AssetTrendFilterAllEffective extends AssetTrendFilter {
   int get hashCode => runtimeType.hashCode;
 }
 
+/// Built-in category code for deposits (`type == 4, sub_type == 99, loan_info.dep == true`)
+/// in [AssetTrendFilterCategory], keeping [AssetType.debtLend] strictly for
+/// non-deposit lending receivables (`借出债权`).
+const int kAssetTrendDepositCategoryCode = 9901;
+
 final class AssetTrendFilterCategory extends AssetTrendFilter {
   const AssetTrendFilterCategory(this.categoryCode);
   final int categoryCode;
@@ -42,9 +47,17 @@ final class AssetTrendFilterCategory extends AssetTrendFilter {
   @override
   bool matches(TrendAccount account) {
     if (account.status != AssetStatus.active) return false;
-    if (categoryCode == AssetType.debtLend ||
-        categoryCode == AssetType.debtBorrow) {
-      return account.type == AssetType.debt && account.subType == categoryCode;
+    if (categoryCode == kAssetTrendDepositCategoryCode) {
+      return account.isDeposit;
+    }
+    if (categoryCode == AssetType.debtLend) {
+      return account.type == AssetType.debt &&
+          account.subType == AssetType.debtLend &&
+          !account.isDeposit;
+    }
+    if (categoryCode == AssetType.debtBorrow) {
+      return account.type == AssetType.debt &&
+          account.subType == AssetType.debtBorrow;
     }
     return account.type == categoryCode;
   }
@@ -129,6 +142,19 @@ final class TrendAccount {
       type == AssetType.debt ? isEffectiveAsset == 0 : isEffectiveAsset == 1;
 
   bool get isCredit => type == AssetType.credit;
+
+  bool get isDeposit {
+    if (type != AssetType.debt || subType != AssetType.debtLend) {
+      return false;
+    }
+    final raw = loanInfo;
+    if (raw == null || raw.trim().isEmpty) return false;
+    try {
+      return LoanInfo.parse(raw).isDeposit;
+    } on Object {
+      return false;
+    }
+  }
 }
 
 /// Transaction record used for asset trend backward walk.
