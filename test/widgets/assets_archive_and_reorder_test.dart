@@ -902,6 +902,10 @@ void main() {
         find.byKey(const Key('diy-drag-handle-auto_select_first_cat')),
         findsNothing,
       );
+      expect(
+        find.byKey(const Key('diy-drag-handle-auto_link_category_account')),
+        findsNothing,
+      );
 
       final handleImages = find.byKey(const Key('diy-drag-handle-images'));
       final rowTags = find.byKey(const ValueKey('diy-row-tags'));
@@ -926,6 +930,7 @@ void main() {
           DiyToolbarAction.frequentRemarks,
           DiyToolbarAction.keypadMultiplyDivide,
           DiyToolbarAction.autoSelectFirstCategory,
+          DiyToolbarAction.autoLinkCategoryAccount,
         ],
       );
 

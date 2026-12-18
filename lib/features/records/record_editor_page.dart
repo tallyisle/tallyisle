@@ -317,6 +317,10 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
   bool _userTouchedCategory = false;
   bool _bookSwitchedInSession = false;
   bool _userTouchedAsset = false;
+  bool _assetAutoLinked = false;
+  int? _categoryHistoryBookId;
+  Map<int, List<int>> _categoryRecentAccountIds = const <int, List<int>>{};
+  int _categoryHistoryLoadSeq = 0;
   int? _middleActivePointer;
   int? _lastBlockedMiddlePointer;
   Offset? _middlePointerDownPos;
@@ -1195,13 +1199,176 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     );
   }
 
-  ({int assetId, int fromAssetId, int toAssetId, bool changed})
+  Map<int, List<int>> _categoryRecentAccountIdsForBook(int? bookId) {
+    if (bookId == null || _categoryHistoryBookId != bookId) {
+      return const <int, List<int>>{};
+    }
+    return _categoryRecentAccountIds;
+  }
+
+  int _computeCategoryLinkedAccountId({
+    required DiyToolbarConfig config,
+    required int? catId,
+    required int? bookId,
+    required Iterable<Asset> assets,
+    required Map<int, Set<int>> assetBookBindings,
+  }) {
+    if (bookId == null || catId == null) return noRef;
+    return resolveCategoryLinkedAccountId(
+      config: config,
+      categoryId: catId,
+      bookId: bookId,
+      categoryRecentAccountIds: _categoryRecentAccountIdsForBook(bookId),
+      assets: assets.map((a) => (id: a.id, type: a.type, status: a.status)),
+      assetBookBindings: assetBookBindings,
+    );
+  }
+
+  Future<Map<int, List<int>>> _loadCategoryAccountHistory(
+    AppDatabase db,
+    int bookId, {
+    required DiyToolbarConfig diyConfig,
+  }) async {
+    final seq = ++_categoryHistoryLoadSeq;
+    if (editing ||
+        !diyConfig.isEnabled(DiyToolbarAction.autoLinkCategoryAccount)) {
+      return const <int, List<int>>{};
+    }
+    final map = await LedgerQueries(db).getCategoryRecentAccountIds(bookId);
+    if (mounted && seq == _categoryHistoryLoadSeq) {
+      _categoryHistoryBookId = bookId;
+      _categoryRecentAccountIds = map;
+    }
+    return map;
+  }
+
+  Future<void> _refreshCategoryAccountHistoryAsync(
+    int bookId, {
+    required bool applyIfCategorySelected,
+  }) async {
+    if (editing) return;
+    final seq = ++_categoryHistoryLoadSeq;
+    try {
+      final AppDatabase db =
+          _cachedDatabase ?? await ref.read(databaseProvider.future);
+      _cachedDatabase = db;
+      final map = await LedgerQueries(db).getCategoryRecentAccountIds(bookId);
+      if (!mounted || editing || seq != _categoryHistoryLoadSeq) return;
+      final activeBookId =
+          (_copiedSourceBookId != null && !_bookSwitchedInSession)
+          ? _copiedSourceBookId
+          : (ref.read(currentBookIdProvider).value ?? _resolvedBookId);
+      if (activeBookId != bookId) return;
+      _categoryHistoryBookId = bookId;
+      _categoryRecentAccountIds = map;
+      if (!applyIfCategorySelected) return;
+      final latestConfig =
+          ref.read(diyToolbarConfigProvider).value ??
+          DiyToolbarConfig.defaults();
+      if (!latestConfig.isEnabled(DiyToolbarAction.autoLinkCategoryAccount)) {
+        return;
+      }
+      if (_userTouchedAsset || _isNonCategoryMode || categoryId == null) return;
+      final latestAssets = ref.read(assetsProvider).value ?? _initialAssets;
+      final latestAssetBooks =
+          ref.read(assetBooksProvider).value ?? _initialAssetBooks;
+      final bindings = _buildAssetBookBindings(latestAssetBooks);
+      final effectiveDefaultId = _computeEffectiveDefaultAccountId(
+        config: latestConfig,
+        bookId: bookId,
+        assets: latestAssets,
+        assetBookBindings: bindings,
+      );
+      final linkedId = _computeCategoryLinkedAccountId(
+        config: latestConfig,
+        catId: categoryId,
+        bookId: bookId,
+        assets: latestAssets,
+        assetBookBindings: bindings,
+      );
+      final desired = linkedId != noRef ? linkedId : effectiveDefaultId;
+      final nextAutoLinked = linkedId != noRef;
+      if (assetId != desired || _assetAutoLinked != nextAutoLinked) {
+        setState(() {
+          _applyAutoAccountSelection(desired, autoLinked: nextAutoLinked);
+        });
+      }
+    } catch (_) {
+      // Non-blocking background category-history sync.
+    }
+  }
+
+  void _applyAutoAccountSelection(int nextAssetId, {required bool autoLinked}) {
+    final prevAssetId = assetId;
+    final prevAc = _currencyOf(prevAssetId);
+    final nextAc = _currencyOf(nextAssetId);
+    if (prevAssetId != nextAssetId &&
+        (_preservingLoadedConversion || prevAc != nextAc)) {
+      _preservingLoadedConversion = false;
+      convertedEdited = false;
+    }
+    assetId = nextAssetId;
+    _assetAutoLinked = autoLinked;
+    _autoConvert();
+  }
+
+  /// Syncs [assetId] when [catId] is selected in create mode
+  /// (`docs/modules/record-entry.md` R1).
+  void _syncAssetForCategory(
+    int? catId, {
+    required int? bookId,
+    required DiyToolbarConfig diyConfig,
+    required Iterable<Asset> assets,
+    required Map<int, Set<int>> assetBookBindings,
+    int? effectiveDefaultAccountId,
+  }) {
+    if (editing || _userTouchedAsset || _isNonCategoryMode) return;
+    final fallbackDefault =
+        effectiveDefaultAccountId ??
+        _computeEffectiveDefaultAccountId(
+          config: diyConfig,
+          bookId: bookId,
+          assets: assets,
+          assetBookBindings: assetBookBindings,
+        );
+    if (!diyConfig.isEnabled(DiyToolbarAction.autoLinkCategoryAccount)) {
+      if (_assetAutoLinked) {
+        _applyAutoAccountSelection(fallbackDefault, autoLinked: false);
+      }
+      return;
+    }
+    final linkedId = _computeCategoryLinkedAccountId(
+      config: diyConfig,
+      catId: catId,
+      bookId: bookId,
+      assets: assets,
+      assetBookBindings: assetBookBindings,
+    );
+    if (linkedId != noRef) {
+      _applyAutoAccountSelection(linkedId, autoLinked: true);
+    } else if (_assetAutoLinked || assetId == noRef) {
+      _applyAutoAccountSelection(fallbackDefault, autoLinked: false);
+    } else if (diyConfig.autoSelectDefaultAccount &&
+        assetId != fallbackDefault) {
+      _applyAutoAccountSelection(fallbackDefault, autoLinked: false);
+    }
+  }
+
+  ({
+    int assetId,
+    int fromAssetId,
+    int toAssetId,
+    bool assetAutoLinked,
+    bool changed,
+  })
   _computeReconciledCreateModeAccounts({
     required int? bookId,
     required Iterable<Asset> latestAssets,
     required Map<int, Set<int>> latestBindings,
     required DiyToolbarConfig latestConfig,
     int? previousEffectiveDefaultId,
+    bool? previousAutoLinkEnabled,
+    bool allowCategoryAutoLinkWhenCurrentEligible = true,
   }) {
     bool isEligible(int id) => _isSelectableBookAsset(
       id,
@@ -1220,6 +1387,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     var nextAssetId = assetId;
     var nextFromAssetId = fromAssetId;
     var nextToAssetId = toAssetId;
+    var nextAssetAutoLinked = _assetAutoLinked;
 
     if (nextToAssetId != noRef && !isEligible(nextToAssetId)) {
       nextToAssetId = noRef;
@@ -1249,16 +1417,60 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       nextFromAssetId = noRef;
     }
 
+    final canAutoLinkCategory =
+        !_isNonCategoryMode &&
+        categoryId != null &&
+        latestConfig.isEnabled(DiyToolbarAction.autoLinkCategoryAccount);
+    final categoryLinkedId = canAutoLinkCategory
+        ? _computeCategoryLinkedAccountId(
+            config: latestConfig,
+            catId: categoryId,
+            bookId: bookId,
+            assets: latestAssets,
+            assetBookBindings: latestBindings,
+          )
+        : noRef;
+    final desiredAutoAssetId = categoryLinkedId != noRef
+        ? categoryLinkedId
+        : effectiveDefaultId;
+
     if (nextAssetId != noRef && !isEligible(nextAssetId)) {
-      nextAssetId = !_userTouchedAsset ? effectiveDefaultId : noRef;
+      if (!_userTouchedAsset) {
+        nextAssetId = desiredAutoAssetId;
+        nextAssetAutoLinked =
+            desiredAutoAssetId != noRef &&
+            desiredAutoAssetId == categoryLinkedId;
+      } else {
+        nextAssetId = noRef;
+        nextAssetAutoLinked = false;
+      }
     } else if (!_userTouchedAsset && type != RecordType.transfer) {
-      final shouldApplyDefault =
+      final toggledAutoLinkOn =
+          previousAutoLinkEnabled == false &&
+          latestConfig.isEnabled(DiyToolbarAction.autoLinkCategoryAccount);
+      final shouldReapplyAuto =
           nextAssetId == noRef ||
+          _assetAutoLinked ||
           (previousEffectiveDefaultId != null &&
               previousEffectiveDefaultId != noRef &&
-              nextAssetId == previousEffectiveDefaultId);
-      if (shouldApplyDefault) {
-        nextAssetId = effectiveDefaultId;
+              nextAssetId == previousEffectiveDefaultId) ||
+          (allowCategoryAutoLinkWhenCurrentEligible &&
+              categoryLinkedId != noRef &&
+              (toggledAutoLinkOn ||
+                  (previousEffectiveDefaultId == null &&
+                      nextAssetId == effectiveDefaultId)));
+      if (shouldReapplyAuto) {
+        if (allowCategoryAutoLinkWhenCurrentEligible) {
+          nextAssetId = desiredAutoAssetId;
+          nextAssetAutoLinked =
+              desiredAutoAssetId != noRef &&
+              desiredAutoAssetId == categoryLinkedId;
+        } else if (nextAssetId == noRef) {
+          nextAssetId = desiredAutoAssetId;
+          nextAssetAutoLinked =
+              desiredAutoAssetId != noRef &&
+              desiredAutoAssetId == categoryLinkedId;
+        }
       }
     }
 
@@ -1270,6 +1482,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       assetId: nextAssetId,
       fromAssetId: nextFromAssetId,
       toAssetId: nextToAssetId,
+      assetAutoLinked: nextAssetAutoLinked,
       changed: changed,
     );
   }
@@ -1297,14 +1510,21 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       );
       if (reconciled.changed) {
         setState(() {
+          final prevAc = _currencyOf(assetId);
+          final nextAc = _currencyOf(reconciled.assetId);
           assetId = reconciled.assetId;
           fromAssetId = reconciled.fromAssetId;
           toAssetId = reconciled.toAssetId;
-          convertedEdited = false;
+          _assetAutoLinked = reconciled.assetAutoLinked;
+          if (_preservingLoadedConversion || prevAc != nextAc) {
+            _preservingLoadedConversion = false;
+            convertedEdited = false;
+          }
           _autoConvert();
         });
       } else {
         setState(() {
+          _assetAutoLinked = reconciled.assetAutoLinked;
           _autoConvert();
         });
       }
@@ -1549,6 +1769,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     int nextFromAssetId = noRef;
     int nextToAssetId = noRef;
     bool nextUserTouchedAsset = false;
+    bool nextAssetAutoLinked = false;
 
     if (prefill.type == RecordType.transfer) {
       final validFrom = _isSelectableBookAsset(
@@ -1585,7 +1806,18 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         nextAssetId = prefill.assetId;
         nextUserTouchedAsset = true;
       } else {
-        nextAssetId = effectiveDefaultId;
+        final targetCatId = prefill.categoryId ?? resolvedFallback?.id;
+        final linkedId = editing
+            ? noRef
+            : _computeCategoryLinkedAccountId(
+                config: effectiveConfig,
+                catId: targetCatId,
+                bookId: currentBookId,
+                assets: currentAssets,
+                assetBookBindings: bindings,
+              );
+        nextAssetId = linkedId != noRef ? linkedId : effectiveDefaultId;
+        nextAssetAutoLinked = linkedId != noRef;
         nextUserTouchedAsset = false;
       }
     }
@@ -1611,6 +1843,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       fromAssetId = nextFromAssetId;
       toAssetId = nextToAssetId;
       _userTouchedAsset = nextUserTouchedAsset;
+      _assetAutoLinked = nextAssetAutoLinked;
       _setAmountText(prefill.amountText);
       discount.clear();
       fee.text = prefill.feeText;
@@ -1750,6 +1983,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       fromAssetId = nextFromAssetId;
       toAssetId = nextToAssetId;
       _userTouchedAsset = nextUserTouchedAsset;
+      _assetAutoLinked = false;
       _setAmountText(prefill.money.decimal);
       sourceCurrency = prefill.type == RecordType.transfer
           ? null
@@ -2312,6 +2546,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     final cats = await LedgerQueries(db).getCategories(targetBookId);
     _initialCategoriesBookId = targetBookId;
     _initialCategories = cats;
+    await _loadCategoryAccountHistory(db, targetBookId, diyConfig: diyConfig);
 
     final feeRow = r.type == RecordType.transfer
         ? await LedgerQueries(db).feeChildOf(r.recordId)
@@ -2407,6 +2642,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       if (origAcctId == noRef) {
         assetId = noRef;
         _userTouchedAsset = true;
+        _assetAutoLinked = false;
       } else if (_isSelectableBookAsset(
         origAcctId,
         bookId: targetBookId,
@@ -2415,8 +2651,17 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       )) {
         assetId = origAcctId;
         _userTouchedAsset = true;
+        _assetAutoLinked = false;
       } else {
-        assetId = effectiveDefaultId;
+        final linkedId = _computeCategoryLinkedAccountId(
+          config: diyConfig,
+          catId: categoryId,
+          bookId: targetBookId,
+          assets: loadedAssets,
+          assetBookBindings: bindings,
+        );
+        assetId = linkedId != noRef ? linkedId : effectiveDefaultId;
+        _assetAutoLinked = linkedId != noRef;
         _userTouchedAsset = false;
       }
       fromAssetId = noRef;
@@ -2527,6 +2772,11 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         _initialCategoriesBookId = _resolvedBookId;
         _initialCategories = cats;
         final diyConfig = await _resolveLatestDiyConfig(db);
+        await _loadCategoryAccountHistory(
+          db,
+          _resolvedBookId!,
+          diyConfig: diyConfig,
+        );
         if (widget.initialTemplateId != null) {
           final prefill = await TemplateRemarkService(
             db,
@@ -2604,6 +2854,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
             assetId = reconciled.assetId;
             fromAssetId = reconciled.fromAssetId;
             toAssetId = reconciled.toAssetId;
+            _assetAutoLinked = reconciled.assetAutoLinked;
             if (type == RecordType.transfer &&
                 widget.initialTargetAmount != null &&
                 widget.initialTargetAmount!.trim().isNotEmpty) {
@@ -2750,12 +3001,14 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           latestAssets: liveAssets,
           latestBindings: liveBindings,
           latestConfig: effectiveDiyConfig,
+          allowCategoryAutoLinkWhenCurrentEligible: false,
         );
         if (reconciledBeforeSave.changed) {
           final prevAc = _currencyOf(assetId);
           assetId = reconciledBeforeSave.assetId;
           fromAssetId = reconciledBeforeSave.fromAssetId;
           toAssetId = reconciledBeforeSave.toAssetId;
+          _assetAutoLinked = reconciledBeforeSave.assetAutoLinked;
           if (_isQuickDebtRepay &&
               (assetId == noRef || prevAc != _currencyOf(assetId))) {
             discount.clear();
@@ -3060,6 +3313,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
             _attachmentsExpanded = false;
             _remarksShowAllScope = false;
             _userTouchedAsset = initialAssetStillEligible;
+            _assetAutoLinked = false;
             if (initialAssetStillEligible) {
               assetId =
                   _isSelectableBookAsset(
@@ -3179,12 +3433,14 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           latestAssets: liveAssets,
           latestBindings: _buildAssetBookBindings(liveAssetBooks),
           latestConfig: effectiveDiyConfig,
+          allowCategoryAutoLinkWhenCurrentEligible: false,
         );
         if (reconciledBeforeSave.changed) {
           final prevAc = _currencyOf(assetId);
           assetId = reconciledBeforeSave.assetId;
           fromAssetId = reconciledBeforeSave.fromAssetId;
           toAssetId = reconciledBeforeSave.toAssetId;
+          _assetAutoLinked = reconciledBeforeSave.assetAutoLinked;
           if (_isQuickDebtRepay &&
               (assetId == noRef || prevAc != _currencyOf(assetId))) {
             discount.clear();
@@ -3547,6 +3803,11 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           final refreshedBindings = _buildAssetBookBindings(
             refreshedAssetBooks,
           );
+          await _loadCategoryAccountHistory(
+            db,
+            bookId,
+            diyConfig: effectiveDiyConfig,
+          );
           final resetToDefaultAccount =
               effectiveDiyConfig.autoSelectDefaultAccount;
           final nextDefaultAccountId = _computeEffectiveDefaultAccountId(
@@ -3596,6 +3857,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
               }
             }
             _userTouchedAsset = initialAssetStillEligible;
+            _assetAutoLinked = false;
             if (initialAssetStillEligible) {
               if (type == RecordType.transfer) {
                 toAssetId = noRef;
@@ -3622,6 +3884,23 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                 fromAssetId = noRef;
                 toAssetId = noRef;
               }
+            } else if (!_isNonCategoryMode &&
+                effectiveDiyConfig.isEnabled(
+                  DiyToolbarAction.autoLinkCategoryAccount,
+                )) {
+              final linkedId = _computeCategoryLinkedAccountId(
+                config: effectiveDiyConfig,
+                catId: categoryId,
+                bookId: bookId,
+                assets: refreshedAssets,
+                assetBookBindings: refreshedBindings,
+              );
+              assetId = linkedId != noRef
+                  ? linkedId
+                  : (resetToDefaultAccount ? nextDefaultAccountId : noRef);
+              _assetAutoLinked = linkedId != noRef;
+              fromAssetId = noRef;
+              toAssetId = noRef;
             } else if (resetToDefaultAccount) {
               if (type == RecordType.transfer) {
                 toAssetId = noRef;
@@ -4549,15 +4828,26 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         latestBindings: latestBindings,
         latestConfig: currentCfg,
         previousEffectiveDefaultId: prevEffective,
+        previousAutoLinkEnabled: prevConfig?.isEnabled(
+          DiyToolbarAction.autoLinkCategoryAccount,
+        ),
       );
       if (reconciled.changed) {
         setState(() {
+          final prevAc = _currencyOf(assetId);
+          final nextAc = _currencyOf(reconciled.assetId);
           assetId = reconciled.assetId;
           fromAssetId = reconciled.fromAssetId;
           toAssetId = reconciled.toAssetId;
-          convertedEdited = false;
+          _assetAutoLinked = reconciled.assetAutoLinked;
+          if (_preservingLoadedConversion || prevAc != nextAc) {
+            _preservingLoadedConversion = false;
+            convertedEdited = false;
+          }
           _autoConvert();
         });
+      } else {
+        _assetAutoLinked = reconciled.assetAutoLinked;
       }
     }
 
@@ -4591,6 +4881,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       _resolvedBookId = nextBookId;
       if (switchedBook) {
         _bookSwitchedInSession = true;
+        _categoryHistoryLoadSeq++;
+        _categoryHistoryBookId = null;
+        _categoryRecentAccountIds = const <int, List<int>>{};
         final nextCats =
             ref.read(categoriesProvider(nextBookId)).value ??
             const <RecordCategory>[];
@@ -4611,6 +4904,14 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                 : categoryDefaultsExcludeBudget(fallback);
           }
         });
+        if (diyConfig.isEnabled(DiyToolbarAction.autoLinkCategoryAccount)) {
+          unawaited(
+            _refreshCategoryAccountHistoryAsync(
+              nextBookId,
+              applyIfCategorySelected: true,
+            ),
+          );
+        }
       }
       reconcileCreateModeAccountsFromLiveCatalog(
         latestAssets: ref.read(assetsProvider).value ?? _initialAssets,
@@ -4813,6 +5114,26 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           });
         }
       }
+      final wasAutoLink =
+          prev?.value?.isEnabled(DiyToolbarAction.autoLinkCategoryAccount) ??
+          false;
+      final nowAutoLink =
+          next.value?.isEnabled(DiyToolbarAction.autoLinkCategoryAccount) ??
+          false;
+      if (!wasAutoLink && nowAutoLink && !loading && !editing) {
+        final currentBookId =
+            (_copiedSourceBookId != null && !_bookSwitchedInSession)
+            ? _copiedSourceBookId
+            : (ref.read(currentBookIdProvider).value ?? _resolvedBookId);
+        if (currentBookId != null && _categoryHistoryBookId != currentBookId) {
+          unawaited(
+            _refreshCategoryAccountHistoryAsync(
+              currentBookId,
+              applyIfCategorySelected: true,
+            ),
+          );
+        }
+      }
       if (!loading && !editing && next.hasValue) {
         reconcileCreateModeAccountsFromLiveCatalog(
           latestAssets: ref.read(assetsProvider).value ?? _initialAssets,
@@ -4853,6 +5174,16 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
               excludeBudget = fallback == null
                   ? false
                   : categoryDefaultsExcludeBudget(fallback);
+            }
+            if (!editing) {
+              _syncAssetForCategory(
+                fallback?.id,
+                bookId: bookId,
+                diyConfig: diyConfig,
+                assets: rawAssets,
+                assetBookBindings: assetBookBindings,
+                effectiveDefaultAccountId: effectiveDefaultAccountId,
+              );
             }
           });
         });
@@ -4906,6 +5237,14 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
               if (!_userTouchedExcludeBudget) {
                 excludeBudget = categoryDefaultsExcludeBudget(first);
               }
+              _syncAssetForCategory(
+                first.id,
+                bookId: bookId,
+                diyConfig: diyConfig,
+                assets: rawAssets,
+                assetBookBindings: assetBookBindings,
+                effectiveDefaultAccountId: effectiveDefaultAccountId,
+              );
             });
           });
         }
@@ -5172,6 +5511,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         case DiyToolbarAction.frequentRemarks:
         case DiyToolbarAction.keypadMultiplyDivide:
         case DiyToolbarAction.autoSelectFirstCategory:
+        case DiyToolbarAction.autoLinkCategoryAccount:
           break;
       }
     }
@@ -5494,6 +5834,14 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       if (_quickTargetNameFocus.hasFocus) _quickTargetNameFocus.unfocus();
     }
     final prevType = type;
+    final currentBookId =
+        (_copiedSourceBookId != null && !_bookSwitchedInSession)
+        ? _copiedSourceBookId
+        : (ref.read(currentBookIdProvider).value ?? _resolvedBookId);
+    final currentRawAssets = ref.read(assetsProvider).value ?? _initialAssets;
+    final currentBindings = _buildAssetBookBindings(
+      ref.read(assetBooksProvider).value ?? _initialAssetBooks,
+    );
     setState(() {
       type = nextType;
       if (markUserTouchedType) {
@@ -5516,6 +5864,10 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         if (_panelMode == _BottomPanelMode.frequentRemarks) {
           _panelMode = _BottomPanelMode.customKeypad;
         }
+        if (!_userTouchedAsset && _assetAutoLinked) {
+          assetId = effectiveDefaultAccountId;
+          _assetAutoLinked = false;
+        }
         if (!_userTouchedAsset && fromAssetId == noRef) {
           fromAssetId =
               (effectiveDefaultAccountId != noRef &&
@@ -5533,8 +5885,11 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         if (_panelMode == _BottomPanelMode.frequentRemarks) {
           _panelMode = _BottomPanelMode.customKeypad;
         }
-        if (!_userTouchedAsset && assetId == noRef) {
-          assetId = effectiveDefaultAccountId;
+        if (!_userTouchedAsset && (_assetAutoLinked || assetId == noRef)) {
+          _applyAutoAccountSelection(
+            effectiveDefaultAccountId,
+            autoLinked: false,
+          );
         }
       } else {
         if (diyConfig.isEnabled(DiyToolbarAction.autoSelectFirstCategory)) {
@@ -5542,15 +5897,26 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           categoryId = first?.id;
           parentCatId = first?.id;
           _syncExcludeBudgetForCategory(first?.id, categories);
+          _syncAssetForCategory(
+            first?.id,
+            bookId: currentBookId,
+            diyConfig: diyConfig,
+            assets: currentRawAssets,
+            assetBookBindings: currentBindings,
+            effectiveDefaultAccountId: effectiveDefaultAccountId,
+          );
         } else {
           categoryId = null;
           parentCatId = null;
           if (!_userTouchedExcludeBudget) {
             excludeBudget = false;
           }
-        }
-        if (!_userTouchedAsset && assetId == noRef) {
-          assetId = effectiveDefaultAccountId;
+          if (!_userTouchedAsset && (_assetAutoLinked || assetId == noRef)) {
+            _applyAutoAccountSelection(
+              effectiveDefaultAccountId,
+              autoLinked: false,
+            );
+          }
         }
       }
       _remarksShowAllScope = false;
@@ -5815,12 +6181,27 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                     selectedCategoryId: categoryId,
                     enabled: !busy,
                     onSelectCategoryId: (id) {
+                      final liveRawAssets =
+                          ref.read(assetsProvider).value ?? _initialAssets;
+                      final liveBindings = _buildAssetBookBindings(
+                        ref.read(assetBooksProvider).value ??
+                            _initialAssetBooks,
+                      );
                       setState(() {
                         _userTouchedCategory = true;
                         categoryId = id;
                         _remarksShowAllScope = false;
                         if (!editing) {
                           _syncExcludeBudgetForCategory(id, categories);
+                          _syncAssetForCategory(
+                            id,
+                            bookId: bookId,
+                            diyConfig: diyConfig,
+                            assets: liveRawAssets,
+                            assetBookBindings: liveBindings,
+                            effectiveDefaultAccountId:
+                                effectiveDefaultAccountId,
+                          );
                         }
                       });
                       _focusDesktopAmountIfIdle();
@@ -5836,6 +6217,11 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
               selectedParentId: parentCatId,
               enabled: !busy,
               onSelectCategory: (cat) {
+                final liveRawAssets =
+                    ref.read(assetsProvider).value ?? _initialAssets;
+                final liveBindings = _buildAssetBookBindings(
+                  ref.read(assetBooksProvider).value ?? _initialAssetBooks,
+                );
                 setState(() {
                   _userTouchedCategory = true;
                   parentCatId = cat.id;
@@ -5843,6 +6229,14 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                   _remarksShowAllScope = false;
                   if (!editing) {
                     _syncExcludeBudgetForCategory(cat.id, categories);
+                    _syncAssetForCategory(
+                      cat.id,
+                      bookId: bookId,
+                      diyConfig: diyConfig,
+                      assets: liveRawAssets,
+                      assetBookBindings: liveBindings,
+                      effectiveDefaultAccountId: effectiveDefaultAccountId,
+                    );
                   }
                 });
                 _focusDesktopAmountIfIdle();
@@ -6671,6 +7065,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                       defaultAccountId: configuredDefaultId,
                       onSelected: (v) => setState(() {
                         _userTouchedAsset = true;
+                        _assetAutoLinked = false;
                         onPick(v);
                         convertedEdited = false;
                         _autoConvert();
@@ -6785,6 +7180,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                       ? null
                       : () => setState(() {
                           _userTouchedAsset = true;
+                          _assetAutoLinked = false;
                           final tmp = fromAssetId;
                           fromAssetId = toAssetId;
                           toAssetId = tmp;
@@ -8433,6 +8829,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
               defaultAccountId: configuredDefaultId,
               onSelected: (v) => setState(() {
                 _userTouchedAsset = true;
+                _assetAutoLinked = false;
                 final prevAssetId = assetId;
                 final prevAc = _currencyOf(prevAssetId);
                 final nextAc = _currencyOf(v);
@@ -8623,6 +9020,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         case DiyToolbarAction.frequentRemarks:
         case DiyToolbarAction.keypadMultiplyDivide:
         case DiyToolbarAction.autoSelectFirstCategory:
+        case DiyToolbarAction.autoLinkCategoryAccount:
           break;
       }
     }

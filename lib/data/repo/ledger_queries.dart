@@ -4,6 +4,7 @@ import '../../domain/ledger/record_extra.dart';
 import '../../domain/ledger/record_relations.dart';
 import '../../domain/model/codes.dart';
 import '../../domain/rules/income_expense.dart';
+import '../../domain/rules/receipt_diy_rules.dart';
 import '../db/database.dart';
 
 /// Read side: each page watches only the tables/rows it needs (ADR-014).
@@ -187,6 +188,45 @@ final class LedgerQueries {
       )
       .watch()
       .map((rows) => rows.isEmpty ? null : db.records.map(rows.first.data));
+
+  /// Returns `exactCategoryId -> distinctRecentAccountIds` ordered newest first
+  /// by `(record_time DESC, COALESCE(create_date, 0) DESC, record_id DESC)` for
+  /// eligible categorized bills in [bookId] (`docs/modules/record-entry.md` R1).
+  Future<Map<int, List<int>>> getCategoryRecentAccountIds(int bookId) async {
+    final rows = await db
+        .customSelect(
+          'SELECT record_id, type, record_cat_id, asset_id, from_asset_id, '
+          'record_time, create_date, installment, rel_info, extra_info '
+          'FROM record '
+          'WHERE account_book_id = ? '
+          'AND record_cat_id > 0 '
+          'AND type IN (0, 1, 3, 9, 16) '
+          "AND (installment IS NULL OR TRIM(installment) = '') "
+          'AND ((type = 3 AND (from_asset_id > 0 OR asset_id > 0)) '
+          'OR (type != 3 AND asset_id > 0)) '
+          'ORDER BY record_time DESC, COALESCE(create_date, 0) DESC, record_id DESC',
+          variables: [Variable.withInt(bookId)],
+          readsFrom: {db.records},
+        )
+        .get();
+
+    final historyRecords = <CategoryAccountHistoryRecord>[
+      for (final row in rows)
+        (
+          recordId: row.read<String>('record_id'),
+          type: row.read<int>('type'),
+          recordCatId: row.read<int>('record_cat_id'),
+          assetId: row.read<int>('asset_id'),
+          fromAssetId: row.read<int>('from_asset_id'),
+          recordTime: row.read<int>('record_time'),
+          createDate: row.readNullable<int>('create_date'),
+          installment: row.readNullable<String>('installment'),
+          relInfo: row.readNullable<String>('rel_info'),
+          extraInfo: row.readNullable<String>('extra_info'),
+        ),
+    ];
+    return buildCategoryRecentAccountIds(historyRecords, alreadySorted: true);
+  }
 }
 
 StatEntry statEntryOf(LedgerRecord r) => StatEntry(

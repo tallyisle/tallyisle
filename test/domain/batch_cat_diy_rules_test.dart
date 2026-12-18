@@ -740,7 +740,7 @@ void main() {
       final roundTrip = DiyToolbarConfig.decode(moved.encode());
       expect(roundTrip.items, moved.items);
 
-      // Two-group split (7 sortable toolbar pills + 4 fixed auxiliary switches)
+      // Two-group split (7 sortable toolbar pills + 5 fixed auxiliary switches)
       expect(
         DiyToolbarAction.values.where((a) => a.isSortableToolbarPill).toList(),
         const <DiyToolbarAction>[
@@ -760,10 +760,11 @@ void main() {
           DiyToolbarAction.frequentRemarks,
           DiyToolbarAction.keypadMultiplyDivide,
           DiyToolbarAction.autoSelectFirstCategory,
+          DiyToolbarAction.autoLinkCategoryAccount,
         ],
       );
       expect(def.sortableItems, hasLength(7));
-      expect(def.fixedSwitchItems, hasLength(4));
+      expect(def.fixedSwitchItems, hasLength(5));
 
       // moveSortableItem reorders ONLY among the 7 sortable pills while preserving
       // fixed switches, picker styles, default account, and version: 1 JSON storage.
@@ -797,6 +798,7 @@ void main() {
           DiyToolbarAction.frequentRemarks,
           DiyToolbarAction.keypadMultiplyDivide,
           DiyToolbarAction.autoSelectFirstCategory,
+          DiyToolbarAction.autoLinkCategoryAccount,
         ],
       );
       expect(
@@ -836,6 +838,7 @@ void main() {
           DiyToolbarAction.frequentRemarks,
           DiyToolbarAction.keypadMultiplyDivide,
           DiyToolbarAction.autoSelectFirstCategory,
+          DiyToolbarAction.autoLinkCategoryAccount,
         ],
       );
       expect(legacyInterleaved.isEnabled(DiyToolbarAction.templates), isFalse);

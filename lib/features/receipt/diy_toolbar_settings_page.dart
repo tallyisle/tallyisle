@@ -147,6 +147,7 @@ class _DiyToolbarSettingsPageState
         DiyToolbarAction.frequentRemarks => '展示分类常用备注并统计词频',
         DiyToolbarAction.keypadMultiplyDivide => '数字键盘长按 + / − 输入 × / ÷',
         DiyToolbarAction.autoSelectFirstCategory => '进入记一笔或切类型自动选首分类',
+        DiyToolbarAction.autoLinkCategoryAccount => '选分类时自动带出该分类上一笔的账户',
         _ => action.description,
       };
 

@@ -690,6 +690,7 @@ void main() {
         'frequent_remarks',
         'keypad_mul_div',
         'auto_select_first_cat',
+        'auto_link_category_account',
       ]) {
         expect(find.byKey(Key('diy-drag-handle-$fixedKey')), findsNothing);
       }
@@ -785,6 +786,7 @@ void main() {
           DiyToolbarAction.frequentRemarks,
           DiyToolbarAction.keypadMultiplyDivide,
           DiyToolbarAction.autoSelectFirstCategory,
+          DiyToolbarAction.autoLinkCategoryAccount,
         ],
       );
       expect(persistedAfterEdits.datePickerStyle, RecordDatePickerStyle.wheel);

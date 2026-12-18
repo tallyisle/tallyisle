@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../../core/failure.dart';
 import '../../core/money.dart';
+import '../ledger/effects.dart';
 import '../ledger/record_extra.dart';
 import '../ledger/record_relations.dart';
 import '../model/codes.dart';
@@ -340,6 +341,12 @@ enum DiyToolbarAction {
     '默认选中首个分类',
     '每次进入记一笔或切换类型时，自动选中排在第一位的分类',
     defaultEnabled: false,
+  ),
+  autoLinkCategoryAccount(
+    'auto_link_category_account',
+    '分类关联上次账户',
+    '选分类时自动带出该分类上一笔的账户',
+    defaultEnabled: false,
   );
 
   const DiyToolbarAction(
@@ -354,7 +361,7 @@ enum DiyToolbarAction {
   final bool defaultEnabled;
 
   /// Whether this action renders as a reorderable pill in the record-editor
-  /// toolbar (`true` for the 7 draggable toolbar pills; `false` for the 4 fixed
+  /// toolbar (`true` for the 7 draggable toolbar pills; `false` for the 5 fixed
   /// auxiliary switches).
   bool get isSortableToolbarPill => switch (this) {
     DiyToolbarAction.tags ||
@@ -367,7 +374,8 @@ enum DiyToolbarAction {
     DiyToolbarAction.templates ||
     DiyToolbarAction.frequentRemarks ||
     DiyToolbarAction.keypadMultiplyDivide ||
-    DiyToolbarAction.autoSelectFirstCategory => false,
+    DiyToolbarAction.autoSelectFirstCategory ||
+    DiyToolbarAction.autoLinkCategoryAccount => false,
   };
 
   static DiyToolbarAction? fromKey(String key) {
@@ -491,7 +499,7 @@ final class DiyToolbarConfig {
       if (item.action.isSortableToolbarPill) item,
   ]);
 
-  /// The 4 fixed auxiliary switches in canonical order (not reorderable).
+  /// The 5 fixed auxiliary switches in canonical order (not reorderable).
   List<DiyToolbarItem> get fixedSwitchItems {
     final byAction = <DiyToolbarAction, DiyToolbarItem>{
       for (final item in items)
@@ -712,6 +720,23 @@ final class DiyToolbarConfig {
   );
 }
 
+/// Returns `true` when [asset] is an active (`status == 0`), non-debt
+/// (`type != 4`) account visible in [bookId] according to [assetBookBindings].
+bool isEligibleBookAccount({
+  required ({int id, int type, int status}) asset,
+  required int bookId,
+  required Map<int, Set<int>> assetBookBindings,
+}) {
+  if (asset.id <= 0) return false;
+  if (asset.status != AssetStatus.active) return false;
+  if (asset.type == AssetType.debt) return false;
+  final bound = assetBookBindings[asset.id];
+  if (bound != null && bound.isNotEmpty && !bound.contains(bookId)) {
+    return false;
+  }
+  return true;
+}
+
 /// Resolves the effective default account ID for a new bill in [bookId].
 ///
 /// Returns [noRef] unless [config.autoSelectDefaultAccount] is `true` and
@@ -737,13 +762,171 @@ int resolveEffectiveDefaultAccountId({
     }
   }
   if (target == null) return noRef;
-  if (target.status != AssetStatus.active) return noRef;
-  if (target.type == AssetType.debt) return noRef;
-  final bound = assetBookBindings[target.id];
-  if (bound != null && bound.isNotEmpty && !bound.contains(bookId)) {
+  return isEligibleBookAccount(
+        asset: target,
+        bookId: bookId,
+        assetBookBindings: assetBookBindings,
+      )
+      ? target.id
+      : noRef;
+}
+
+/// Record types eligible to participate in category-linked last-account lookup
+/// (`docs/modules/record-entry.md` R1).
+const Set<int> kCategoryLinkedAccountRecordTypes = <int>{
+  RecordType.expense,
+  RecordType.income,
+  RecordType.reimbursable,
+  RecordType.advanceIncome,
+  RecordType.advanceExpense,
+};
+
+/// Minimal record fields needed to derive each category's most recently used
+/// funding accounts in a book (`docs/modules/record-entry.md` R1).
+typedef CategoryAccountHistoryRecord = ({
+  String recordId,
+  int type,
+  int recordCatId,
+  int assetId,
+  int fromAssetId,
+  int recordTime,
+  int? createDate,
+  String? installment,
+  String? relInfo,
+  String? extraInfo,
+});
+
+/// Extracts the funding account ID of [record] if it qualifies as a normal
+/// categorized bill for category-linked last-account history, or [noRef] if it
+/// must be ignored (no category, non-categorized type, no funding account such
+/// as deposit deductions, installment-generated bill, refund/reimbursement/fee
+/// child, advance settlement child, or corrupt JSON metadata).
+int extractCategoryHistoryAccountId(CategoryAccountHistoryRecord record) {
+  if (record.recordCatId <= 0) return noRef;
+  if (!kCategoryLinkedAccountRecordTypes.contains(record.type)) return noRef;
+  final inst = record.installment;
+  if (inst != null && inst.trim().isNotEmpty) return noRef;
+
+  final accountId = record.type == RecordType.reimbursable
+      ? effectiveReimburseAssetId(record.fromAssetId, record.assetId)
+      : record.assetId;
+  if (accountId <= 0) return noRef;
+
+  final rawRel = record.relInfo;
+  if (rawRel != null && rawRel.trim().isNotEmpty) {
+    final RecordRelations rel;
+    try {
+      rel = RecordRelations.parse(rawRel);
+    } on Object {
+      return noRef;
+    }
+    final refundOrigin = rel.refunds?.originId;
+    if (refundOrigin != null && refundOrigin.trim().isNotEmpty) return noRef;
+    final reimburseOrigin = rel.reimbursements?.originId;
+    if (reimburseOrigin != null && reimburseOrigin.trim().isNotEmpty) {
+      return noRef;
+    }
+    final feeParent = rel.transferFee?.parentId;
+    if (feeParent != null && feeParent.trim().isNotEmpty) return noRef;
+  }
+
+  final rawExtra = record.extraInfo;
+  if (rawExtra != null && rawExtra.trim().isNotEmpty) {
+    final RecordExtra extra;
+    try {
+      extra = RecordExtra.parse(rawExtra);
+    } on Object {
+      return noRef;
+    }
+    final advanceOrigin = extra.raw['adbi_origin_id'];
+    if (advanceOrigin is String && advanceOrigin.trim().isNotEmpty) {
+      return noRef;
+    }
+  }
+
+  return accountId;
+}
+
+/// Builds a map of `exactCategoryId -> distinctRecentAccountIds` ordered newest
+/// first by `(recordTime DESC, createDate DESC, recordId DESC)`
+/// (`docs/modules/record-entry.md` R1).
+///
+/// Deduplicates account IDs per category while preserving first-seen (newest)
+/// order so callers can walk backward seamlessly when the newest account has
+/// been hidden, settled, deleted, or unbound from the active book.
+Map<int, List<int>> buildCategoryRecentAccountIds(
+  Iterable<CategoryAccountHistoryRecord> records, {
+  bool alreadySorted = false,
+}) {
+  final Iterable<CategoryAccountHistoryRecord> ordered;
+  if (alreadySorted) {
+    ordered = records;
+  } else {
+    final list = records.toList()
+      ..sort((a, b) {
+        final byTime = b.recordTime.compareTo(a.recordTime);
+        if (byTime != 0) return byTime;
+        final byCreate = (b.createDate ?? 0).compareTo(a.createDate ?? 0);
+        if (byCreate != 0) return byCreate;
+        return b.recordId.compareTo(a.recordId);
+      });
+    ordered = list;
+  }
+
+  final byCategory = <int, List<int>>{};
+  final seenByCategory = <int, Set<int>>{};
+  for (final record in ordered) {
+    final accountId = extractCategoryHistoryAccountId(record);
+    if (accountId == noRef) continue;
+    final seen = seenByCategory.putIfAbsent(record.recordCatId, () => <int>{});
+    if (seen.add(accountId)) {
+      byCategory.putIfAbsent(record.recordCatId, () => <int>[]).add(accountId);
+    }
+  }
+
+  return Map<int, List<int>>.unmodifiable({
+    for (final entry in byCategory.entries)
+      entry.key: List<int>.unmodifiable(entry.value),
+  });
+}
+
+/// Resolves the most recently used eligible account ID for [categoryId] in
+/// [bookId] when [config] enables [DiyToolbarAction.autoLinkCategoryAccount]
+/// (`docs/modules/record-entry.md` R1).
+///
+/// Matches [categoryId] strictly (a subcategory with no history does NOT fall
+/// back to its parent category). Returns [noRef] when disabled, no exact
+/// history exists, or no historical account remains eligible in [bookId].
+int resolveCategoryLinkedAccountId({
+  required DiyToolbarConfig config,
+  required int? categoryId,
+  required int bookId,
+  required Map<int, List<int>> categoryRecentAccountIds,
+  required Iterable<({int id, int type, int status})> assets,
+  required Map<int, Set<int>> assetBookBindings,
+}) {
+  if (!config.isEnabled(DiyToolbarAction.autoLinkCategoryAccount)) {
     return noRef;
   }
-  return target.id;
+  if (categoryId == null || categoryId <= 0) return noRef;
+  final candidates = categoryRecentAccountIds[categoryId];
+  if (candidates == null || candidates.isEmpty) return noRef;
+
+  final assetById = <int, ({int id, int type, int status})>{
+    for (final a in assets) a.id: a,
+  };
+  for (final candidateId in candidates) {
+    final asset = assetById[candidateId];
+    if (asset == null) continue;
+    if (isEligibleBookAccount(
+      asset: asset,
+      bookId: bookId,
+      assetBookBindings: assetBookBindings,
+    )) {
+      return asset.id;
+    }
+  }
+  return noRef;
 }
 
 // ---------------------------------------------------------------------------
