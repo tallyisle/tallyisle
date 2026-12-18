@@ -196,11 +196,13 @@ final class LedgerQueries {
     final rows = await db
         .customSelect(
           'SELECT record_id, type, record_cat_id, asset_id, from_asset_id, '
-          'record_time, create_date, installment, rel_info, extra_info '
+          'money_minor, record_time, create_date, installment, rel_info, '
+          'extra_info '
           'FROM record '
           'WHERE account_book_id = ? '
           'AND record_cat_id > 0 '
           'AND type IN (0, 1, 3, 9, 16) '
+          'AND money_minor >= 0 '
           "AND (installment IS NULL OR TRIM(installment) = '') "
           'AND ((type = 3 AND (from_asset_id > 0 OR asset_id > 0)) '
           'OR (type != 3 AND asset_id > 0)) '
@@ -210,21 +212,21 @@ final class LedgerQueries {
         )
         .get();
 
-    final historyRecords = <CategoryAccountHistoryRecord>[
-      for (final row in rows)
-        (
-          recordId: row.read<String>('record_id'),
-          type: row.read<int>('type'),
-          recordCatId: row.read<int>('record_cat_id'),
-          assetId: row.read<int>('asset_id'),
-          fromAssetId: row.read<int>('from_asset_id'),
-          recordTime: row.read<int>('record_time'),
-          createDate: row.readNullable<int>('create_date'),
-          installment: row.readNullable<String>('installment'),
-          relInfo: row.readNullable<String>('rel_info'),
-          extraInfo: row.readNullable<String>('extra_info'),
-        ),
-    ];
+    final historyRecords = rows.map<CategoryAccountHistoryRecord>(
+      (row) => (
+        recordId: row.read<String>('record_id'),
+        type: row.read<int>('type'),
+        recordCatId: row.read<int>('record_cat_id'),
+        assetId: row.read<int>('asset_id'),
+        fromAssetId: row.read<int>('from_asset_id'),
+        moneyMinor: row.read<BigInt>('money_minor'),
+        recordTime: row.read<int>('record_time'),
+        createDate: row.readNullable<int>('create_date'),
+        installment: row.readNullable<String>('installment'),
+        relInfo: row.readNullable<String>('rel_info'),
+        extraInfo: row.readNullable<String>('extra_info'),
+      ),
+    );
     return buildCategoryRecentAccountIds(historyRecords, alreadySorted: true);
   }
 }

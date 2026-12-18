@@ -789,6 +789,7 @@ typedef CategoryAccountHistoryRecord = ({
   int recordCatId,
   int assetId,
   int fromAssetId,
+  BigInt moneyMinor,
   int recordTime,
   int? createDate,
   String? installment,
@@ -796,21 +797,28 @@ typedef CategoryAccountHistoryRecord = ({
   String? extraInfo,
 });
 
-/// Extracts the funding account ID of [record] if it qualifies as a normal
-/// categorized bill for category-linked last-account history, or [noRef] if it
-/// must be ignored (no category, non-categorized type, no funding account such
-/// as deposit deductions, installment-generated bill, refund/reimbursement/fee
-/// child, advance settlement child, or corrupt JSON metadata).
-int extractCategoryHistoryAccountId(CategoryAccountHistoryRecord record) {
+int _rawCategoryHistoryCandidateAccountId(CategoryAccountHistoryRecord record) {
   if (record.recordCatId <= 0) return noRef;
   if (!kCategoryLinkedAccountRecordTypes.contains(record.type)) return noRef;
+  if (record.moneyMinor < BigInt.zero) return noRef;
   final inst = record.installment;
   if (inst != null && inst.trim().isNotEmpty) return noRef;
 
   final accountId = record.type == RecordType.reimbursable
       ? effectiveReimburseAssetId(record.fromAssetId, record.assetId)
       : record.assetId;
-  if (accountId <= 0) return noRef;
+  return accountId > 0 ? accountId : noRef;
+}
+
+/// Extracts the funding account ID of [record] if it qualifies as a normal
+/// categorized bill for category-linked last-account history, or [noRef] if it
+/// must be ignored (no category, non-categorized type, negative standalone
+/// refund/clawback bill, no funding account such as deposit deductions,
+/// installment-generated bill, refund/reimbursement/fee child, advance
+/// settlement child, or corrupt JSON metadata).
+int extractCategoryHistoryAccountId(CategoryAccountHistoryRecord record) {
+  final accountId = _rawCategoryHistoryCandidateAccountId(record);
+  if (accountId == noRef) return noRef;
 
   final rawRel = record.relInfo;
   if (rawRel != null && rawRel.trim().isNotEmpty) {
@@ -876,12 +884,18 @@ Map<int, List<int>> buildCategoryRecentAccountIds(
   final byCategory = <int, List<int>>{};
   final seenByCategory = <int, Set<int>>{};
   for (final record in ordered) {
+    final candidateId = _rawCategoryHistoryCandidateAccountId(record);
+    if (candidateId == noRef) continue;
+    final existingSeen = seenByCategory[record.recordCatId];
+    if (existingSeen != null && existingSeen.contains(candidateId)) {
+      continue;
+    }
     final accountId = extractCategoryHistoryAccountId(record);
     if (accountId == noRef) continue;
-    final seen = seenByCategory.putIfAbsent(record.recordCatId, () => <int>{});
-    if (seen.add(accountId)) {
-      byCategory.putIfAbsent(record.recordCatId, () => <int>[]).add(accountId);
-    }
+    (existingSeen ??
+            seenByCategory.putIfAbsent(record.recordCatId, () => <int>{}))
+        .add(accountId);
+    byCategory.putIfAbsent(record.recordCatId, () => <int>[]).add(accountId);
   }
 
   return Map<int, List<int>>.unmodifiable({

@@ -485,6 +485,7 @@ void main() {
       int catId = 10,
       int assetId = 1,
       int fromAssetId = noRef,
+      BigInt? moneyMinor,
       required int time,
       int? createDate,
       String? installment,
@@ -496,6 +497,7 @@ void main() {
       recordCatId: catId,
       assetId: assetId,
       fromAssetId: fromAssetId,
+      moneyMinor: moneyMinor ?? BigInt.from(1000),
       recordTime: time,
       createDate: createDate,
       installment: installment,
@@ -672,6 +674,41 @@ void main() {
           ),
           // 8. Missing category
           rec(id: 'r-no-cat', catId: noRef, assetId: 1, time: 9900),
+          // 9. Standalone negative refund/clawback without rfobid (e.g. CSV/converter import)
+          rec(
+            id: 'r-standalone-neg-expense',
+            type: RecordType.expense,
+            catId: 10,
+            assetId: 91,
+            moneyMinor: BigInt.from(-500),
+            time: 9950,
+          ),
+          rec(
+            id: 'r-standalone-neg-income',
+            type: RecordType.income,
+            catId: 10,
+            assetId: 90,
+            moneyMinor: BigInt.from(-800),
+            time: 9960,
+          ),
+          // 10. Zero-amount (e.g. 100% discounted) valid bill IS eligible, and an excluded
+          // newer row on the SAME account must NOT poison pre-dedup short-circuiting.
+          rec(
+            id: 'r-excluded-same-acct-newer',
+            type: RecordType.expense,
+            catId: 32,
+            assetId: 11,
+            time: 9970,
+            extraInfo: jsonEncode({'adbi_origin_id': 'r-adv-ex'}),
+          ),
+          rec(
+            id: 'r-zero-net-valid',
+            type: RecordType.expense,
+            catId: 32,
+            assetId: 11,
+            moneyMinor: BigInt.zero,
+            time: 6200,
+          ),
         ]);
 
         expect(history[10], const <int>[1, 3, 4, 2]);
@@ -679,6 +716,7 @@ void main() {
         expect(history[21], const <int>[8, 7]);
         expect(history[30], const <int>[9]);
         expect(history[31], const <int>[10]);
+        expect(history[32], const <int>[11]);
         expect(history.containsKey(noRef), isFalse);
       },
     );

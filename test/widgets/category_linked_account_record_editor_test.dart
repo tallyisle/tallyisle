@@ -229,6 +229,33 @@ void main() {
               extraInfo: Value(advExtra.encode()),
             ),
           );
+      // Standalone negative refund / income clawback without rfobid (e.g. CSV import) -> ignored
+      await db
+          .into(db.records)
+          .insert(
+            RecordsCompanion.insert(
+              recordId: 'q-standalone-neg-refund',
+              type: RecordType.expense,
+              moneyMinor: BigInt.from(-1200),
+              recordTime: 9500,
+              accountBookId: defaultBookId,
+              recordCatId: Value(foodCat.id),
+              assetId: Value(acctC),
+            ),
+          );
+      await db
+          .into(db.records)
+          .insert(
+            RecordsCompanion.insert(
+              recordId: 'q-standalone-neg-income',
+              type: RecordType.income,
+              moneyMinor: BigInt.from(-800),
+              recordTime: 9600,
+              accountBookId: defaultBookId,
+              recordCatId: Value(foodCat.id),
+              assetId: Value(acctC),
+            ),
+          );
       // Book 2 bill at newest time -> isolated from book 1
       await ledger.saveRecord(
         commandId: 'q-book2-r',
@@ -806,6 +833,281 @@ void main() {
       expect(tester.takeException(), isNull);
 
       expect(secondExpenseCatId, greaterThan(0));
+
+      await closeCleanly();
+    },
+  );
+
+  testWidgets(
+    'RecordEditorPage invalidates history across ON->OFF->再记->ON, aligns in-editor smart quick prefill & save invariant, and resolves cross-book copyFrom template history',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final (db, closeCleanly) = await _openTestDb(tester);
+      final ledger = LedgerService(db);
+      final catalog = CatalogService(db);
+      final attSvc = BillAttachmentService(db);
+      final tplSvc = TemplateRemarkService(db);
+      final queries = LedgerQueries(db);
+
+      late int wechatId;
+      late int alipayId;
+      late int book2Id;
+      late int book2AcctId;
+      late int foodCatId;
+      late String foodCatName;
+      late int emptyCatId;
+      late String emptyCatName;
+      late String book2CopySourceId;
+      late int book2NoAcctTemplateId;
+
+      await tester.runAsync(() async {
+        wechatId = await ledger.createAsset(
+          commandId: 'edge-wechat',
+          name: '微信零钱',
+          initial: Money.parse('1000.00'),
+        );
+        alipayId = await ledger.createAsset(
+          commandId: 'edge-alipay',
+          name: '支付宝余额',
+          initial: Money.parse('1000.00'),
+        );
+        book2Id = await catalog.createBook(
+          commandId: 'edge-book2',
+          name: '差旅账本',
+        );
+        book2AcctId = await ledger.createAsset(
+          commandId: 'edge-book2-acct',
+          name: '差旅专卡',
+          initial: Money.parse('2000.00'),
+        );
+        await db
+            .into(db.assetBooks)
+            .insert(
+              AssetBooksCompanion.insert(assetId: book2AcctId, bookId: book2Id),
+            );
+
+        final cats1 = (await queries.getCategories(defaultBookId))
+            .where((c) => c.type == 0 && !c.isHide && c.parentCatId == noRef)
+            .toList();
+        foodCatId = cats1.first.id;
+        foodCatName = cats1.first.name;
+        emptyCatId = await catalog.createCategory(
+          commandId: 'edge-empty-cat',
+          accountBookId: defaultBookId,
+          name: '专属空白项',
+          type: 0,
+        );
+        emptyCatName = '专属空白项';
+
+        // Seed foodCat history in defaultBookId -> wechatId.
+        await ledger.saveRecord(
+          commandId: 'edge-seed-food',
+          draft: RecordDraft(
+            type: RecordType.expense,
+            money: Money.parse('20.00'),
+            bookId: defaultBookId,
+            categoryId: foodCatId,
+            assetId: wechatId,
+            recordTime: 1000,
+          ),
+        );
+
+        // Seed Book 2: a copy source bill on cat2A (with no account) + history on cat2B (book2AcctId)
+        // + a no-account template pointing to cat2B.
+        final cats2 = (await queries.getCategories(book2Id))
+            .where((c) => c.type == 0 && !c.isHide && c.parentCatId == noRef)
+            .toList();
+        final cat2A = cats2[0];
+        final cat2B = cats2[1];
+        book2CopySourceId = await ledger.saveRecord(
+          commandId: 'edge-book2-copy-src',
+          draft: RecordDraft(
+            type: RecordType.expense,
+            money: Money.parse('30.00'),
+            bookId: book2Id,
+            categoryId: cat2A.id,
+            assetId: noRef,
+            recordTime: 2000,
+          ),
+        );
+        await ledger.saveRecord(
+          commandId: 'edge-book2-cat2b-hist',
+          draft: RecordDraft(
+            type: RecordType.expense,
+            money: Money.parse('80.00'),
+            bookId: book2Id,
+            categoryId: cat2B.id,
+            assetId: book2AcctId,
+            recordTime: 3000,
+          ),
+        );
+        book2NoAcctTemplateId = await tplSvc.saveTemplate(
+          commandId: 'edge-book2-noacct-tpl',
+          draft: TemplateDraft(
+            name: '差旅无户模板',
+            type: RecordType.expense,
+            bookId: book2Id,
+            money: Money.parse('45.00'),
+            categoryId: cat2B.id,
+            assetId: noRef,
+          ),
+        );
+
+        // Start with autoLinkCategoryAccount ON (no default account).
+        await attSvc.saveDiyToolbarConfig(
+          commandId: 'edge-cfg-init-on',
+          config: DiyToolbarConfig.defaults().setEnabled(
+            DiyToolbarAction.autoLinkCategoryAccount,
+            true,
+          ),
+        );
+      });
+
+      // 1. Live ON -> OFF -> save bill with alipay via 再记 -> ON must refresh history to alipay!
+      await tester.pumpWidget(
+        _wrapApp(
+          db,
+          scopeKey: const ValueKey('edge-cache-invalidation'),
+          home: const RecordEditorPage(),
+        ),
+      );
+      await _settle(tester);
+
+      await tester.tap(find.byKey(Key('cat-$foodCatName')));
+      await _settle(tester, 4);
+      expect(_assetPillLabel('微信零钱'), findsOneWidget);
+
+      // Toggle OFF while editor stays mounted.
+      await tester.runAsync(() async {
+        final cur = await attSvc.getDiyToolbarConfig();
+        await attSvc.saveDiyToolbarConfig(
+          commandId: 'edge-cfg-toggle-off',
+          config: cur.setEnabled(
+            DiyToolbarAction.autoLinkCategoryAccount,
+            false,
+          ),
+        );
+      });
+      await _settle(tester);
+      expect(_assetPillLabel('不选账户'), findsOneWidget);
+
+      // Manually pick 支付宝余额 and save via 再记 while switch is OFF.
+      await tester.tap(find.byKey(const Key('asset')));
+      await _settle(tester, 4);
+      await tester.tap(find.text('支付宝余额').last);
+      await _settle(tester, 4);
+      await _tapKeypadDigits(tester, const ['3', '5']);
+      await tester.tap(find.byKey(const Key('save-and-new')));
+      await _settle(tester, 14);
+
+      // Reset to 不选账户 manually? No: re-open or clear touched lock — after 再记, _userTouchedAsset is false!
+      //Wait: when autoSelectDefaultAccount is false and autoLinkCategoryAccount is false, 再记 keeps assetId = alipayId with _userTouchedAsset = false;
+      // let's switch to another category and switch type so assetId is noRef, OR toggle autoLinkCategoryAccount ON after switching to foodCat!
+      await tester.tap(find.byKey(const Key('type-1')));
+      await _settle(tester, 4);
+      await tester.tap(find.byKey(const Key('type-0')));
+      await _settle(tester, 4);
+      await tester.tap(find.byKey(Key('cat-$foodCatName')));
+      await _settle(tester, 4);
+      // Now turn switch back ON live -> must pull fresh history (支付宝余额, NOT stale 微信零钱)!
+      await tester.runAsync(() async {
+        final cur = await attSvc.getDiyToolbarConfig();
+        await attSvc.saveDiyToolbarConfig(
+          commandId: 'edge-cfg-toggle-on-again',
+          config: cur.setEnabled(
+            DiyToolbarAction.autoLinkCategoryAccount,
+            true,
+          ),
+        );
+      });
+      await _settle(tester);
+      expect(_assetPillLabel('支付宝余额'), findsOneWidget);
+
+      // 2. First switch to emptyCat so account reverts to 不选账户, then run in-editor
+      // Smart Quick Prefill without account ('午饭 26') -> must actively auto-link 支付宝余额!
+      final zoneScrollable = find
+          .descendant(
+            of: find.byKey(const Key('editor-zone2-scroll')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.byKey(Key('cat-$emptyCatName')),
+        140,
+        scrollable: zoneScrollable,
+      );
+      await _settle(tester, 2);
+      await tester.tap(find.byKey(Key('cat-$emptyCatName')));
+      await _settle(tester, 4);
+      expect(_assetPillLabel('不选账户'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('record_editor_smart_fill_button')),
+      );
+      await _settle(tester, 6);
+      await tester.enterText(
+        find.byKey(const Key('smart_quick_text_input')),
+        '午饭 26',
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('smart_quick_parse_button')));
+      await _settle(tester, 6);
+      final sheetScrollable = find
+          .descendant(
+            of: find.byKey(const Key('smart_quick_list_view')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('smart_quick_confirm_button')),
+        160,
+        scrollable: sheetScrollable,
+      );
+      await _settle(tester, 2);
+      await tester.tap(find.byKey(const Key('smart_quick_confirm_button')));
+      await _settle(tester, 6);
+      // "午饭" resolves to 餐饮 (foodCatId) with no account in text -> immediately links 支付宝余额 on screen!
+      expect(_assetPillLabel('支付宝余额'), findsOneWidget);
+      expect(alipayId, greaterThan(0));
+
+      // Switch back to emptyCat (no history -> 不选账户 on screen) and save via 再记 -> saved record MUST have assetId == noRef!
+      await tester.scrollUntilVisible(
+        find.byKey(Key('cat-$emptyCatName')),
+        140,
+        scrollable: zoneScrollable,
+      );
+      await _settle(tester, 2);
+      await tester.tap(find.byKey(Key('cat-$emptyCatName')));
+      await _settle(tester, 4);
+      expect(_assetPillLabel('不选账户'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('save-and-new')));
+      await _settle(tester, 14);
+      final emptyCatRecords = await tester.runAsync(
+        () => (db.select(
+          db.records,
+        )..where((r) => r.recordCatId.equals(emptyCatId))).get(),
+      );
+      expect(emptyCatRecords, hasLength(1));
+      expect(emptyCatRecords!.single.assetId, noRef);
+
+      // 3. Cross-book copyFrom (active book = defaultBookId, copied bill in book2Id) + tapping Book 2 no-account template chip!
+      await tester.pumpWidget(
+        _wrapApp(
+          db,
+          scopeKey: const ValueKey('edge-cross-book-copy-template'),
+          home: RecordEditorPage(copyFromRecordId: book2CopySourceId),
+        ),
+      );
+      await _settle(tester);
+      expect(_assetPillLabel('不选账户'), findsOneWidget);
+
+      final tplChip = find.byKey(Key('quick_template_$book2NoAcctTemplateId'));
+      expect(tplChip, findsOneWidget);
+      await tester.tap(tplChip);
+      await _settle(tester, 6);
+      expect(_assetPillLabel('差旅专卡'), findsOneWidget);
 
       await closeCleanly();
     },

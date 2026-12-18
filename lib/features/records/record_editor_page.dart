@@ -1232,6 +1232,8 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     final seq = ++_categoryHistoryLoadSeq;
     if (editing ||
         !diyConfig.isEnabled(DiyToolbarAction.autoLinkCategoryAccount)) {
+      _categoryHistoryBookId = null;
+      _categoryRecentAccountIds = const <int, List<int>>{};
       return const <int, List<int>>{};
     }
     final map = await LedgerQueries(db).getCategoryRecentAccountIds(bookId);
@@ -1465,11 +1467,9 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           nextAssetAutoLinked =
               desiredAutoAssetId != noRef &&
               desiredAutoAssetId == categoryLinkedId;
-        } else if (nextAssetId == noRef) {
-          nextAssetId = desiredAutoAssetId;
-          nextAssetAutoLinked =
-              desiredAutoAssetId != noRef &&
-              desiredAutoAssetId == categoryLinkedId;
+        } else if (nextAssetId == noRef && effectiveDefaultId != noRef) {
+          nextAssetId = effectiveDefaultId;
+          nextAssetAutoLinked = false;
         }
       }
     }
@@ -1733,9 +1733,11 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         DiyToolbarConfig.defaults();
     final currentBookId = editing
         ? (original?.accountBookId ?? _resolvedBookId)
-        : (ref.read(currentBookIdProvider).value ??
-              _resolvedBookId ??
-              (prefill.bookExists ? prefill.bookId : null));
+        : ((_copiedSourceBookId != null && !_bookSwitchedInSession)
+              ? _copiedSourceBookId
+              : (ref.read(currentBookIdProvider).value ??
+                    _resolvedBookId ??
+                    (prefill.bookExists ? prefill.bookId : null)));
     RecordCategory? resolvedFallback = fallbackFirstCategory;
     if (prefill.categoryId == null && prefill.type != RecordType.transfer) {
       final autoSelectEnabled =
@@ -1860,6 +1862,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           prefill.type == RecordType.transfer) {
         _panelMode = _BottomPanelMode.customKeypad;
       }
+      _preservingLoadedConversion = false;
       convertedEdited = false;
       _autoConvert();
     });
@@ -1928,6 +1931,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
     var nextFromAssetId = noRef;
     var nextToAssetId = noRef;
     var nextUserTouchedAsset = false;
+    var nextAssetAutoLinked = false;
 
     if (prefill.type == RecordType.transfer) {
       final fromCandidate = prefill.assetId ?? noRef;
@@ -1967,7 +1971,15 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         nextAssetId = candidate;
         nextUserTouchedAsset = true;
       } else {
-        nextAssetId = effectiveDefaultId;
+        final linkedId = _computeCategoryLinkedAccountId(
+          config: effectiveConfig,
+          catId: nextCategoryId,
+          bookId: currentBookId,
+          assets: currentAssets,
+          assetBookBindings: bindings,
+        );
+        nextAssetId = linkedId != noRef ? linkedId : effectiveDefaultId;
+        nextAssetAutoLinked = linkedId != noRef;
         nextUserTouchedAsset = false;
       }
     }
@@ -1983,7 +1995,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       fromAssetId = nextFromAssetId;
       toAssetId = nextToAssetId;
       _userTouchedAsset = nextUserTouchedAsset;
-      _assetAutoLinked = false;
+      _assetAutoLinked = nextAssetAutoLinked;
       _setAmountText(prefill.money.decimal);
       sourceCurrency = prefill.type == RecordType.transfer
           ? null
@@ -5104,6 +5116,11 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
                       : const <RecordCategory>[]));
         final first = _firstTopCategoryForType(type, currentCats);
         if (first != null) {
+          final latestAssets = ref.read(assetsProvider).value ?? _initialAssets;
+          final latestBindings = _buildAssetBookBindings(
+            ref.read(assetBooksProvider).value ?? _initialAssetBooks,
+          );
+          final latestCfg = next.value ?? DiyToolbarConfig.defaults();
           setState(() {
             categoryId = first.id;
             parentCatId = first.id;
@@ -5111,6 +5128,13 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
             if (!_userTouchedExcludeBudget) {
               excludeBudget = categoryDefaultsExcludeBudget(first);
             }
+            _syncAssetForCategory(
+              first.id,
+              bookId: currentBookId,
+              diyConfig: latestCfg,
+              assets: latestAssets,
+              assetBookBindings: latestBindings,
+            );
           });
         }
       }
@@ -5120,12 +5144,17 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
       final nowAutoLink =
           next.value?.isEnabled(DiyToolbarAction.autoLinkCategoryAccount) ??
           false;
+      if (wasAutoLink && !nowAutoLink && !editing) {
+        _categoryHistoryLoadSeq++;
+        _categoryHistoryBookId = null;
+        _categoryRecentAccountIds = const <int, List<int>>{};
+      }
       if (!wasAutoLink && nowAutoLink && !loading && !editing) {
         final currentBookId =
             (_copiedSourceBookId != null && !_bookSwitchedInSession)
             ? _copiedSourceBookId
             : (ref.read(currentBookIdProvider).value ?? _resolvedBookId);
-        if (currentBookId != null && _categoryHistoryBookId != currentBookId) {
+        if (currentBookId != null) {
           unawaited(
             _refreshCategoryAccountHistoryAsync(
               currentBookId,
@@ -5859,6 +5888,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
         categoryId = null;
         parentCatId = null;
         sourceCurrency = null;
+        _preservingLoadedConversion = false;
         convertedEdited = false;
         _desktopRemarksExpanded = false;
         if (_panelMode == _BottomPanelMode.frequentRemarks) {
@@ -5879,6 +5909,7 @@ class _RecordEditorPageState extends ConsumerState<RecordEditorPage>
           nextType == kQuickEditorTypeDeposit) {
         categoryId = null;
         parentCatId = null;
+        _preservingLoadedConversion = false;
         convertedEdited = false;
         _attachmentsExpanded = false;
         _desktopRemarksExpanded = false;
