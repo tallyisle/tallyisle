@@ -2,11 +2,29 @@
 # Builds symmetric Android arm64 and x64 Release APKs in release/, signed
 # with the fixed debug.keystore so local and CI builds share the same signing key.
 #
+# Note: Local full APK builds are disabled by default to prevent Gradle/Kotlin/R8/qemu
+# from exhausting host RAM; all platform builds run on GitHub Actions.
+# Pass TALLYISLE_ALLOW_LOCAL_BUILD=1 only when explicitly requested by the user.
+#
 # Usage:
-#   bash tool/build_android.sh [--arch arm64|x64|all] [extra flutter build flags...]
+#   TALLYISLE_ALLOW_LOCAL_BUILD=1 bash tool/build_android.sh [--arch arm64|x64|all] [extra flutter build flags...]
 set -euo pipefail
+
+if [[ "${TALLYISLE_ALLOW_LOCAL_BUILD:-}" != "1" ]]; then
+  echo "error: local APK builds are disabled by default (all platform builds run on GitHub Actions)." >&2
+  echo "Re-run with TALLYISLE_ALLOW_LOCAL_BUILD=1 only if the user explicitly requested a local build." >&2
+  exit 1
+fi
+
 source "$(dirname "$0")/env.sh"
 cd "$TALLYISLE_PROJECT"
+
+cleanup_gradle_daemons() {
+  if [[ -x "$TALLYISLE_PROJECT/android/gradlew" ]]; then
+    "$TALLYISLE_PROJECT/android/gradlew" -p "$TALLYISLE_PROJECT/android" --stop >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup_gradle_daemons EXIT
 
 ARCH="all"
 EXTRA_ARGS=()

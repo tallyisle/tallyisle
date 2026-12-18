@@ -83,4 +83,4 @@ if [[ -f "$OHOS_APP_JSON5" ]]; then
 fi
 
 echo "Bumped $current_name+$current_build -> $new_name+$new_build"
-echo "Next: bash tool/check.sh && bash tool/build_android.sh, then commit 'Bump version to $new_name+$new_build'"
+echo "Next: bash tool/check.sh && bash tool/check_ohos.sh, then commit 'Bump version to $new_name+$new_build' (CI builds all platforms)"
